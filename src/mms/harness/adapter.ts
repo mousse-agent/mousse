@@ -161,6 +161,12 @@ export interface TurnInput {
    */
   session?: 'thread' | 'ephemeral'
   /**
+   * Nothing of the turn may stay on disk (a bot's turn in a chat Group): the runtime runs it in a session it does not
+   * save, and resumes none. The turn brings all it needs. Antigravity has no such session: it saves its own copy, which
+   * the owner accepted (docs/group-chats.md).
+   */
+  unwritten?: true
+  /**
    * The turn's own instructions (an agent definition's system prompt): they replace the runtime's
    * default instructions or are appended to them. Only an `exact` runtime is given them.
    */
@@ -616,6 +622,12 @@ export interface ProviderAdapter {
   stopNativeHelper?(hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active'>
   /** Whether the adapter keeps a process for `threadId` between turns now (Claude's live query). */
   hasLiveProcess?(threadId: string): boolean
+  /**
+   * Whether the runtime can prove that nothing it ran for `threadId` is left: no turn starting, running or being
+   * stopped, no background work, and no process kept or still exiting. False: it holds something of the thread.
+   * Synchronous. Undefined or absent: it can't tell.
+   */
+  threadQuiet?(threadId: string): boolean | undefined
   /**
    * Closes the process a bot's chat keeps warm on `threadId` between its turns (its bot was paused or deleted, or its
    * permissions or model changed); one running a turn closes when that turn ends. True when there was one.

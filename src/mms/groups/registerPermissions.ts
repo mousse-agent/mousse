@@ -13,7 +13,7 @@ type Input<M extends GroupPermissionMethod> = GroupPermissionCalls[M][0]
 type Handler<M extends Method> = (input: Input<M>, signal?: AbortSignal) => Promise<GroupPermissionCalls[M][1]>
 export type GroupPermissionHandlers = { [M in Method]?: Handler<M> }
 
-/** Explicit evidence that a resolved binding ended, allowing one bounded retry for idempotent reads. */
+/** Explicit evidence that a resolved binding ended, allowing bounded retries for idempotent reads. */
 export interface ReadRenewal {
   ended(method: GroupPermissionMethod): boolean
   renew(method: GroupPermissionMethod, signal?: AbortSignal): Promise<ResolvedPermissions | undefined>
@@ -26,6 +26,7 @@ export type ResolvedPermissions = GroupPermissionHandlers & {
   still?: () => boolean
 }
 
+const MAX_READ_RENEWALS = 4
 const RENEWABLE_READS = new Set<GroupPermissionMethod>([
   'groups.rights.read', 'groups.private.list', 'groups.features', 'groups.personal.list', 'groups.roles.list'
 ])
@@ -116,7 +117,7 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
   'groups.tools.signIn': { result: { text: ['name', 'account'] } },
   'groups.tools.cancel': 'none',
   'groups.tools.remove': 'none',
-  'groups.personal.list': { result: { bots: ['bots[].mousseBotId'], text: [
+  'groups.personal.list': { result: { bots: ['bots[].mousseBotId', 'joinedElsewhere[]'], text: [
     'bots[].name', 'bots[].about', ...rights.text.map((field) => 'template.' + field)
   ] } },
   'groups.personal.add': { params: { text: ['about'], bots: ['mousseBotId'] }, result: { bots: ['botId'] } },
@@ -184,11 +185,11 @@ export function registerPermissions(
         const handlers = source && (available.length || method === 'groups.features') ? await source.resolve(profile, groupId, c.lifetime) : {}
         check()
         if (method === 'groups.features') {
-          let renewed = false
-          const renewOnce = async (resolved: ResolvedPermissions): Promise<ResolvedPermissions> => {
-            if (renewed || !resolved.readRenewal)
+          let renewals = 0
+          const renewNext = async (resolved: ResolvedPermissions): Promise<ResolvedPermissions> => {
+            if (renewals >= MAX_READ_RENEWALS || !resolved.readRenewal)
               throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
-            renewed = true
+            renewals += 1
             const next = await resolved.readRenewal.renew('groups.features', c.lifetime)
             check()
             if (!next) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
@@ -197,7 +198,7 @@ export function registerPermissions(
           const isEnded = (resolved: ResolvedPermissions) =>
             resolved.still ? !resolved.still() : !!resolved.readRenewal?.ended('groups.features')
           const buildFeatures = async (resolved: ResolvedPermissions): Promise<GroupPermissionCalls['groups.features'][1]> => {
-            if (isEnded(resolved)) return buildFeatures(await renewOnce(resolved))
+            if (isEnded(resolved)) return buildFeatures(await renewNext(resolved))
             let needsRenew = false
             try {
               // Resolving the verified owner can create the first calendar binding.
@@ -223,31 +224,38 @@ export function registerPermissions(
               }
             } catch (error) {
               check()
-              if (!renewed && isEndedError(error) && resolved.readRenewal?.ended('groups.features')) needsRenew = true
+              if (renewals < MAX_READ_RENEWALS && isEndedError(error) && resolved.readRenewal?.ended('groups.features')) needsRenew = true
               else throw error
             }
-            if (needsRenew) return buildFeatures(await renewOnce(resolved))
+            if (needsRenew) return buildFeatures(await renewNext(resolved))
             throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
           }
           return buildFeatures(handlers)
         }
         const key = method as Method
-        const readRenewal = RENEWABLE_READS.has(method) ? handlers.readRenewal : undefined
         if (!available.includes(key)) throw new DomainRpcError('not_available', 'Group request unavailable')
-        const retryOnce = async (): Promise<GroupPermissionCalls[Method][1]> => {
-          const renewed = await readRenewal!.renew(method, c.lifetime)
+        let renewals = 0
+        const retry = async (current: ReadRenewal): Promise<GroupPermissionCalls[Method][1]> => {
+          if (renewals >= MAX_READ_RENEWALS)
+            throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
+          renewals += 1
+          const renewed = await current.renew(method, c.lifetime)
           check()
           if (!renewed || !renewed[key]) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
-          return runOnce(renewed, false)
+          return runOnce(renewed)
         }
-        const runOnce = async (resolved: ResolvedPermissions, canRetry: boolean): Promise<GroupPermissionCalls[Method][1]> => {
+        const runOnce = async (resolved: ResolvedPermissions): Promise<GroupPermissionCalls[Method][1]> => {
+          const readRenewal = RENEWABLE_READS.has(method) ? resolved.readRenewal : undefined
+          const canRetry = !!readRenewal && renewals < MAX_READ_RENEWALS
           const call = resolved[key] as Handler<Method> | undefined
           if (!call) {
-            if (canRetry && readRenewal?.ended(method)) return retryOnce()
-            if (handlers.readRenewal?.error) throw handlers.readRenewal.error
+            if (canRetry && readRenewal && readRenewal.ended(method)) return retry(readRenewal)
+            const error = resolved.readRenewal?.error ?? handlers.readRenewal?.error
+            if (error) throw error
             throw new DomainRpcError('not_available', 'Group request unavailable')
           }
           const invoke = () => call(params as Input<Method>, c.lifetime)
+          let needsRenew = false
           try {
             const value = (method === 'groups.tools.signIn' || method === 'groups.tools.remove') &&
               groupId && 'toolId' in params
@@ -256,15 +264,17 @@ export function registerPermissions(
               : await invoke()
             check()
             // Discard a stale reply resolved on a session that ended while running.
-            if (canRetry && readRenewal?.ended(method)) return retryOnce()
-            return value
+            if (canRetry && readRenewal && readRenewal.ended(method)) needsRenew = true
+            else return value
           } catch (error) {
             check()
-            if (canRetry && isEndedError(error) && readRenewal?.ended(method)) return retryOnce()
-            throw error
+            if (canRetry && readRenewal && isEndedError(error) && readRenewal.ended(method)) needsRenew = true
+            else throw error
           }
+          if (needsRenew && readRenewal) return retry(readRenewal)
+          throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
         }
-        const result = await runOnce(handlers, !!readRenewal)
+        const result = await runOnce(handlers)
         check()
         // A Group can revoke access while the window stays open. The connection's part cache
         // cannot recheck that permission, so these responses must fit a single envelope.

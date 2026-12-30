@@ -18,6 +18,7 @@ import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
 import { responders } from './responders'
+import { schedules } from './schedules'
 import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
@@ -90,7 +91,27 @@ if (asked && params.has('phone')) asked.reviews.push(phoneBotReview(asked, now +
 if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unread = Number(params.get('unread'))
 const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
+// `bot-add` with step=about shows its second step, and with computers=1 another computer to run it on.
 const sampleBots = responders(api)
+// `view=bots`: schedules in each state. The plus beside the heading opens the dialog.
+const sampleSchedules = schedules()
+if (mode.startsWith('bot')) {
+  const at = (hours: number) => new Date(now + hours * 36e5).toISOString()
+  const base = { revision: '1', botId: 'bot-0', paused: false }
+  sampleSchedules.state.byChannel.set('general', [
+    { ...base, id: 's-1', text: 'Which release steps are still open today?', when: { days: [1, 2, 3, 4, 5], time: '09:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, nextAt: at(15) },
+    { ...base, id: 's-2', text: 'Summarize what shipped this week.', when: { days: [5], time: '17:00', timeZone: 'America/New_York' }, paused: true, pausedReason: 'Its bot is no longer in this channel.' },
+    { ...base, id: 's-3', text: 'Any new bug reports?', when: { days: [0, 1, 2, 3, 4, 5, 6], time: '18:30', timeZone: 'Europe/Berlin' }, nextAt: at(20), skipped: { at: at(-4), reason: 'The Group could not be reached.' } }
+  ])
+}
+if (mode.startsWith('bot'))
+  sampleSchedules.state.rollups.set('general', [
+    { id: 'r-1', revision: '1', instanceId: 'openai', model: 'mini', when: { days: [1, 2, 3, 4, 5], time: '17:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, paused: false, nextAt: new Date(now + 23 * 36e5).toISOString() }
+  ])
+if (params.has('computers')) {
+  sampleBots.state.computers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_studio', name: 'Studio', offline: true }]
+  sampleBots.state.providers.set('nod_laptop', [{ id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Claude Opus' }] }])
+}
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -125,10 +146,11 @@ Object.assign(window, {
         if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
-        if (method.startsWith('groups.responders.')) return sampleBots.request(method, input)
+        if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
@@ -248,7 +270,7 @@ if (chat) {
 }
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
-  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot'] : ['Edit Release helper']) {
+  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Agent settings of Release helper']) {
     const control = () => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === wanted && !b.disabled && b.ariaDisabled !== 'true')
     while (!control()) await new Promise((resolve) => setTimeout(resolve, 20))
     control()!.click()

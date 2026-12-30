@@ -44,6 +44,11 @@ export interface BotThreads {
   ownerAskLaunchAllowed?(botId: string, activationId: string, key: string): boolean
   ownerAskRemoteAllowed?(key: string): boolean
   /**
+   * Whether a message waiting on `threadId` (its request key) is for a saved ask that none of the runs `stopped` worked
+   * on: a Stop of those leaves it waiting, and it runs after them.
+   */
+  waitsForItself?(threadId: string, requestKey: string, stopped: readonly string[]): boolean
+  /**
    * The bot's chat thread (its home) for any of its threads (its chat, its work, a subagent, a consult): what it owns as
    * one bot, whichever turn made it (the scheduled jobs it made, the secrets its owner gave it). Undefined when the thread
    * is no bot's. Never throws.
@@ -121,6 +126,24 @@ export interface OwnerReplyBindings {
   reserve(botId: string, ownerReply: string, key: string, target: { threadId: string; requestId: string; rowId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState }
   /** What became of a reserved binding: delivered to the thread (its transcript row), or closed with nothing delivered. */
   record(botId: string, ownerReply: string, outcome: { delivered: { threadId: string; rowId?: string } } | { closed: string }): void
+}
+
+/**
+ * A picture a tool returned, or a file the bot handed its owner, waiting for the activation's next message. `source`: the
+ * file it was copied from. `lost`: a handed file that was let go of, kept without its name after a Forget.
+ */
+export interface BotWaitingFile {
+  name: string
+  path: string
+  kind: 'picture' | 'file' | 'lost'
+  source?: string
+  /** Identifies a file handed over again under a new name. */
+  fileId?: string
+}
+
+export interface BotWaitingFiles {
+  read(): readonly BotWaitingFile[]
+  write(files: readonly BotWaitingFile[]): void
 }
 
 /**
@@ -264,6 +287,8 @@ export interface BotOwnerWait {
  * run policy, which carries only `RunPolicy.authority`'s kind and digest).
  */
 export interface BotAuthority {
+  /** Only a message from the owner in private chat can select a previous worker. */
+  workerChoice?: true
   /** Local service-read ledger, never serialized. Only main work and scheduled turns receive it.
    * The callback releases a reserved slot when a changed response folder makes the save unsafe.
    */
@@ -303,6 +328,8 @@ export interface BotAuthority {
   tools: ReadonlySet<NeutralTool>
   /** Granted Mousse app tools, by their app-tool name. */
   appTools: ReadonlySet<string>
+  /** A turn in a chat Group: it is shown only the tools it holds, not every one a bot can ask for. */
+  heldOnly?: true
   skills: ReadonlySet<string>
   /** Every skill the owner has is this turn's too (skills are on by default): `skills` names none of them. */
   allSkills?: true
@@ -381,6 +408,8 @@ export interface BotAuthority {
    * From then on the turn asks before it looks up a password.
    */
   readsOutside?(): void
+  /** Keeps what waits for the activation's next message (pictures, files it handed over) where a restart finds it. */
+  waitingFiles?: BotWaitingFiles
   /**
    * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
    * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.

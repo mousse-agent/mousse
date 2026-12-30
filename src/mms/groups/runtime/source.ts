@@ -85,9 +85,10 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     id: string,
     groupId: string | undefined,
     signal: AbortSignal | undefined,
-    opts: { allowRenew: boolean; watch?: object; ownerKey?: string; nextSession?: Session }
+    opts: { allowRenew: boolean; watch?: object; ownerKey?: string; deadline?: number; nextSession?: Session }
   ): Promise<ResolvedPermissions> {
     const { allowRenew } = opts
+    let renewDeadline = opts.deadline
     const groups = await service(id, signal)
     if (!groupId) {
       const owner = await groups.approvalSession(signal)
@@ -103,7 +104,10 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       ...(error ? { error } : {}),
       async renew(method, abort) {
         if (abort?.aborted) return undefined
-        if (!await groups.watchReady(groupId, watch, abort, 10_000)) return undefined
+        renewDeadline ??= Date.now() + 10_000
+        const remaining = renewDeadline - Date.now()
+        if (remaining <= 0) return undefined
+        if (!await groups.watchReady(groupId, watch, abort, remaining)) return undefined
         if (abort?.aborted || groups.profileId !== id) return undefined
         const next = await groups.permissionSession(groupId, abort).catch(() => undefined)
         if (!next?.watch || next.watch !== watch || !next.still()) return undefined
@@ -112,7 +116,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
         if (method === 'groups.rights.read' && (!next.rights || !next.methods.includes(method))) return undefined
         if (method === 'groups.personal.list' && !next.personal.includes(method)) return undefined
         if (method === 'groups.roles.list' && !next.methods.includes(method)) return undefined
-        return resolveWith(id, groupId, abort, { allowRenew: false, watch, ownerKey: requireOwnerKey, nextSession: next })
+        return resolveWith(id, groupId, abort, { allowRenew: false, watch, ownerKey: requireOwnerKey, deadline: renewDeadline, nextSession: next })
       }
     })
     const beforeWatch = allowRenew && !opts.nextSession ? groups.activeWatch(groupId) : undefined
@@ -245,8 +249,8 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     }
     // Require renewal evidence independent of the read's own failure: only when the
     // permission session, watch or epoch ended — never merely an aborted/missing sealed reader.
-    const readRenewal = allowRenew && watch
-      ? makeReadRenewal(watch, () => !session.still(), owner?.ownerKey)
+    const readRenewal = watch
+      ? makeReadRenewal(watch, () => !session.still(), opts.ownerKey ?? owner?.ownerKey)
       : undefined
     if (!sealed || sealed.lifetime.aborted) {
       return {

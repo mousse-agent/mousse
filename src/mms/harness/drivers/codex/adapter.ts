@@ -41,7 +41,7 @@ function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
 export type CodexClient = Pick<
   CodexProviderService,
   'chat' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
-> & Partial<Pick<CodexProviderService, 'keepsThread' | 'stopThread' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
+> & Partial<Pick<CodexProviderService, 'keepsThread' | 'stopThread' | 'threadQuiet' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
 
 /** How Codex 0.162.1 begins the message of a turn its `auth.command` failed (wire test). */
 const TOKEN_COMMAND_FAILED = 'provider auth command '
@@ -242,6 +242,7 @@ export class CodexAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
@@ -396,6 +397,10 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     return (await this.service()?.stopThread?.(threadId)) ?? 'not_active'
+  }
+
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.service()?.threadQuiet?.(threadId)
   }
 
   async stopNativeHelpers(threadId: string): Promise<void> {

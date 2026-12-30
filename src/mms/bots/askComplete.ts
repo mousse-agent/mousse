@@ -7,7 +7,7 @@
 export const ASK_COMPLETE_MARKER = '[ASK_COMPLETE]'
 
 /** What work on a saved owner request is told about the marker, with its request. */
-export const ASK_COMPLETE_REPORT_LINE = `This job works on a request your owner saved. If your report fully resolves it, end the report with ${ASK_COMPLETE_MARKER} on its own line. Leave that line out if work remains or you need anything more from your owner.`
+export const ASK_COMPLETE_REPORT_LINE = `If it settles their whole request, end it with ${ASK_COMPLETE_MARKER} on its own line, which closes its item; leave that out if work remains or you need anything from them.`
 
 /** A line that is the marker alone, in any case, with surrounding spaces. */
 const ASK_COMPLETE_LINE = /^[ \t]*\[ask_complete\][ \t]*$/i

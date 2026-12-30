@@ -1,10 +1,11 @@
 import { lstat, readdir, readFile, rm } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import { assertLifecyclePathAsync } from './ResourceLifecycleStore'
+import type { ScheduledJob, Thread } from '../../shared/types'
 
 /**
  * What a deleted thread kept outside its own folder in the profile, found from the records that name it and removed
- * with it (`ThreadDeleter`): its scheduled jobs, and its workflow and Try Agent records with the scratch folders, run
+ * with it (`ThreadDeleter`): the scheduled jobs that end with it (`releaseJobs`), and its workflow and Try Agent records with the scratch folders, run
  * folders and change journals they own. Reads only the profile's workflow folders, which hold few records; never
  * another thread's folder. A record that names another thread, or that cannot be read, is left as it is. Worktrees are
  * not here: the worktree list keeps them (`WorktreeList.handToDeletedThread`). Nor are the copies of browser
@@ -69,13 +70,35 @@ export interface ThreadOwnDataDeps {
    * (`workspaces/<thread>/`) and cleanup's note that it retired one (`storage-cleanup/<thread>.json`).
    */
   lifecycleRoot: string
-  /** The scheduled jobs bound to a thread, and how one is deleted (`ScheduledJobService`). */
-  jobs?: { listJobs(): Array<{ id: string; threadId?: string }>; deleteJob(id: string): boolean }
+  /** The thread as its folder still has it; undefined when that can't be read. */
+  thread?: Partial<Thread>
+  /** The profile's scheduled jobs (`ScheduledJobService`). */
+  jobs?: { listJobs(): ScheduledJob[]; updateJob(id: string, patch: Partial<ScheduledJob>): unknown; deleteJob(id: string): boolean }
+}
+
+/**
+ * A job that ran in the deleted thread goes on in a thread of its own, in the same project and mode. Deleted with the
+ * thread are a private thread's jobs (or those of one that can't be read), which must not run in a shared one, and those
+ * that need what goes with it: its pull request, wherever they run, or its worktree. A job that left a private thread
+ * before keeps nothing of what it said there.
+ */
+function releaseJobs(jobs: NonNullable<ThreadOwnDataDeps['jobs']>, threadId: string, thread: Partial<Thread> | undefined): void {
+  const shared = thread && !thread.localOnly && !thread.lineage
+  for (const job of jobs.listJobs()) {
+    const watches = job.trigger?.threadEvent?.threadId === threadId
+    if (job.threadId !== threadId && !watches) {
+      if (!shared && job.runHistory?.some((run) => run.threadId === threadId)) jobs.updateJob(job.id, { runHistory: job.runHistory.filter((run) => run.threadId !== threadId) })
+      continue
+    }
+    const goesOn = shared && !watches && job.workspace?.kind !== 'worktree'
+    if (goesOn) jobs.updateJob(job.id, { threadId: undefined, projectId: job.projectId ?? thread.projectId, permissionMode: thread.permissionMode })
+    else jobs.deleteJob(job.id)
+  }
 }
 
 /** Removes what `threadId` keeps outside its folder (see the top of this file). Safe to run again. */
 export async function removeThreadOwnData(deps: ThreadOwnDataDeps, threadId: string): Promise<void> {
-  for (const job of deps.jobs?.listJobs() ?? []) if (job.threadId === threadId) deps.jobs!.deleteJob(job.id)
+  if (deps.jobs) releaseJobs(deps.jobs, threadId, deps.thread)
   const remove = new Set<string>()
   for (const name of RECORD_ROOTS) {
     const root = join(deps.profileHome, name)

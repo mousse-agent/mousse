@@ -1,0 +1,541 @@
+// Opt-in live check proving that an added personal bot actually starts under a real GNOME keyring, replies via a
+// loopback model stand-in, respects allowed/non-allowed permissions, and recovers after a failed start without joining
+// twice. Leaves scripts/groups-bench/live-check.mjs unchanged.
+//
+//   node scripts/groups-bench/bot-startup-check.mjs --server <mousse-spaces> --out <folder> [--split-reply]
+//
+// With --split-reply: runs the reusable owner streaming + local MCP tool + [NEXT MESSAGE] split-reply scenario ONLY
+// when this checkout has src/mms/groups/bots/replyMessages.ts. Otherwise logs a skip and exits 0.
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { Desktop } from './desktop.mjs'
+import { NativeDevice } from './device.mjs'
+import { GnomeKeyring } from './keyring.mjs'
+import { Failed, sleep, until } from './lib.mjs'
+import { ModelStandin } from './model-standin.mjs'
+import { Server } from './server.mjs'
+
+const { values: option } = parseArgs({
+  options: {
+    server: { type: 'string' },
+    out: { type: 'string' },
+    'split-reply': { type: 'boolean', default: false }
+  }
+})
+if (!option.server || !option.out) throw new Error('--server and --out are needed')
+
+const root = resolve(import.meta.dirname, '../..')
+const client = join(root, 'native/spaces-client/target/package/mousse-spaces-client')
+const out = resolve(option.out)
+mkdirSync(out, { recursive: true })
+
+if (option['split-reply'] && !existsSync(join(root, 'src/mms/groups/bots/replyMessages.ts'))) {
+  const skipped = [{ name: 'split-reply scenario', passed: true, skipped: true, why: 'src/mms/groups/bots/replyMessages.ts is absent on this branch' }]
+  console.log('skipped  split-reply scenario: src/mms/groups/bots/replyMessages.ts is absent on this branch')
+  writeFileSync(join(out, 'bot-startup-results.json'), JSON.stringify(skipped, null, 2))
+  process.exit(0)
+}
+
+const folder = mkdtempSync(join(tmpdir(), 'groups-bot-start-'))
+const place = (name) => join(folder, name)
+const id = () => randomBytes(16).toString('hex')
+let said = ''
+const log = (who) => (text) => (said += String(text).replace(/^(?=.)/gm, `[${who}] `))
+const must = (ok, why) => {
+  if (!ok) throw new Failed(why)
+}
+
+const results = []
+async function check(name, act, { stops = false } = {}) {
+  const start = Date.now()
+  try {
+    const more = await act()
+    results.push({ name, passed: true, ms: Date.now() - start })
+    console.log(`passed  ${name}${more ? '  ' + more : ''}`)
+    return true
+  } catch (error) {
+    results.push({ name, passed: false, why: error.message, ms: Date.now() - start })
+    // What the model was asked, and what the bot said, tell where an answer was lost.
+    const heard = desktop && groupId && botId ? await botSaid().catch((e) => 'not read: ' + e.message) : 'no bot yet'
+    console.log(`        model ${JSON.stringify(model.stats)}, tools offered ${JSON.stringify(model.offered ?? [])}, bot said ${JSON.stringify(heard)}`)
+    console.log(`FAILED  ${name}\n        ${error.message}`)
+    if (stops) throw error
+    return false
+  }
+}
+
+const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
+const keyring = new GnomeKeyring({ home: place('keyring'), log: log('keyring') })
+const SPLIT_TRIGGER = 'BENCH_SPLIT_REPLY'
+const SEND_TRIGGER = 'BENCH_SEND'
+const SENT_NOTE = 'Rolls are ready at nine.'
+const WAITS = 'It waits for you in our own chat.'
+const OVENS = 'Oven three is free on Monday.'
+const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
+const model = new ModelStandin(option['split-reply'] ? {
+  toolName: 'bench_note',
+  toolArgs: { note: 'solo-group-note' },
+  toolTrigger: SPLIT_TRIGGER,
+  engineReply: 'one\n[NEXT MESSAGE]\ntwo',
+  more: [{ toolName: 'bench_send', toolArgs: { note: SENT_NOTE }, toolTrigger: SEND_TRIGGER, engineReply: WAITS }],
+  oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
+} : {
+  oneShotReply: (text) => text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
+})
+
+let desktop, groupId, botId, botChannel
+// Only with `includeMeta` does the client say which messages a bot wrote.
+const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
+const picture = (name) => desktop?.picture(join(out, name + '.png'))
+const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
+
+async function press(role, name, inside = 'body') {
+  const spot = `(() => {
+    const it = [...document.querySelectorAll(${JSON.stringify(inside)})].flatMap((place) => [...place.querySelectorAll('[role=${role}]')]).filter((x) => { const n = x.getAttribute('aria-label') ?? x.innerText.trim(); return (n === ${JSON.stringify(name)} || n.startsWith(${JSON.stringify(name + ', ID')})) && x.checkVisibility() }).at(-1)
+    if (!it || it.disabled) return null
+    it.scrollIntoView({ block: 'nearest' })
+    const r = it.getBoundingClientRect()
+    return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+  })()`
+  await until(`"${name}" can be pressed`, 15_000, async () => (await desktop.js(spot)) ?? undefined)
+  await sleep(200)
+  const { x, y } = await desktop.js(spot)
+  await desktop.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y })
+  for (const type of ['mousePressed', 'mouseReleased']) await desktop.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 })
+  await sleep(300)
+}
+
+async function confirmed(button) {
+  await desktop.armConsent()
+  await desktop.click(button)
+  return until(`"${button}" is confirmed on the first press`, 25_000, async () => {
+    const now = await dialog()
+    if (/Can’t confirm|could not|Nothing was/.test(now)) throw new Failed('the dialog says: ' + now)
+    if (/was added, but it (isn’t in|couldn’t be put in)/.test(now)) return /isn’t in/.test(now) ? 'pending' : 'refused'
+    return now ? undefined : 'closed'
+  })
+}
+
+async function as(groupName, who, act) {
+  const device = new NativeDevice({ binary: client, folder: place(who) })
+  try {
+    const group = await device.group(groupName)
+    await device.request('groups.watch', { groupId: group.groupId, channelIds: group.channels.map((c) => c.channelId), resume: true })
+    return await act({
+      group,
+      channel: (name) => group.channels.find((c) => c.name === name)?.channelId,
+      ask: (op, input = {}) => device.request(op, { groupId: group.groupId, ...input })
+    })
+  } finally {
+    await device.stop()
+  }
+}
+
+/**
+ * Before the app starts: the stand-in as a model of an API provider. A local model names only its own threads, so Mousse
+ * never answers in a Group with one.
+ */
+function offerModel() {
+  writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: { moonshotai: [{
+    id: model.model, name: 'Bench model', api: 'openai-completions', provider: 'moonshotai', baseUrl: model.url + '/v1', reasoning: false, input: ['text'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 1024
+  }] } }))
+}
+
+async function connectModel() {
+  const instanceId = await desktop.js(`window.mousse.providers.instances.add({ driver: 'pi', config: { provider: 'moonshotai' } }).then((added) => window.mousse.providers.instances.setSecret(added.instanceId, 'made-up-key').then(() => added.instanceId))`)
+  must(instanceId, 'the app added no provider for the model stand-in')
+  const choices = await until('the loopback model is pickable for bots', 15_000, async () => {
+    const res = await desktop.request('bots.model.choices', {})
+    const entry = res?.providers?.find((p) => (p.instanceId ?? p.id) === instanceId)
+    const chosen = entry?.models.find((m) => m.id === model.model)
+    return chosen ? { instanceId, model: chosen.id } : undefined
+  })
+  return choices
+}
+
+function sealedCount(groupsFolder) {
+  const dir = join(groupsFolder, 'responders')
+  if (!existsSync(dir)) return 0
+  return readdirSync(dir).filter((name) => /^[0-9a-f]{32}\.sealed$/.test(name)).length
+}
+
+function assertKeyringAccepted() {
+  const lines = said.split('\n').filter((line) => /Could not start the admitted personal bot|a bot could not be saved|unprotected|storage_unavailable/.test(line))
+  if (lines.length) throw new Failed(`keyring refusal in app log: ${lines[0].trim()}`)
+}
+
+async function runDefaultScenario() {
+  const GROUP = 'Harbour Bakery'
+  const BOT = 'Travel planner'
+  const JO_Q1 = 'First allowed question about trains.'
+  const SAM_Q = 'Sam is not allowed to ask.'
+  const JO_Q_DOWN = 'Question while keyring is unavailable.'
+  const JO_Q_BACK = 'Second allowed question after recovery.'
+  let minaGroups, designId
+
+  await check('start server, keyring, loopback model and Group', async () => {
+    await model.start()
+    await keyring.start()
+    await server.prepare()
+    desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
+    minaGroups = await desktop.makeProfile()
+    offerModel()
+    const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key'), sam: await server.keygen('sam.key') }
+    const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
+    await server.cli(server.data, 'mina.key', group, 'apply', await server.cli('op'), '2', 'member', 'Sam', keys.sam)
+    for (const [who, to] of [['mina', minaGroups], ['jo', place('jo')], ['sam', place('sam')]]) {
+      server.provision(to, { profileId: id(), groups: [group], keys: { [group]: who + '.key' } })
+    }
+    await server.start()
+    const mina = new NativeDevice({ binary: client, folder: minaGroups })
+    try {
+      const info = await mina.group(GROUP)
+      groupId = info.groupId
+      const { members } = await mina.request('groups.info', { groupId })
+      const member = (name) => members.find((m) => m.name === name).memberId
+      ;({ channelId: designId } = await mina.request('groups.channels.create', { groupId, opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [member('Mina'), member('Jo'), member('Sam')], botIds: [] }))
+      botChannel = designId
+    } finally {
+      await mina.stop()
+    }
+    await desktop.start()
+    await desktop.enter()
+    await desktop.openChannel(GROUP, 'design')
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    assertKeyringAccepted()
+  }, { stops: true })
+
+  await check('add personal bot through the real sheet and confirm keyring-backed responder start', async () => {
+    const pick = await connectModel()
+    await desktop.request('bots.create', {
+      look: { colour: 'teal', accessory: 'glasses' },
+      name: BOT,
+      description: 'Answers brief Group questions.',
+      clientRequestId: id(),
+      slots: { talk: pick }
+    })
+    await desktop.openChannel(GROUP, 'design')
+    if (!(await desktop.has('Add a bot'))) await desktop.click('Channel info')
+    await desktop.click('Add a bot')
+    await desktop.click('Add my bot')
+    await desktop.click('Your bot')
+    await press('option', BOT)
+    await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
+    await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
+    await press('radio', 'Choose', '[role=radiogroup][aria-label="Answer questions"]')
+    await desktop.click('Add a role or a person: Answer questions')
+    await press('checkbox', 'Jo')
+    await desktop.click('Add a role or a person: Answer questions')
+    const outcome = await confirmed(`Add ${BOT}`)
+    if (outcome !== 'closed') await desktop.click('Close')
+    const info = await desktop.request('groups.info', { groupId })
+    const added = info.bots.filter((b) => b.name === BOT)
+    must(added.length === 1, `expected 1 ${BOT} in Group, saw ${added.length}`)
+    botId = added[0].botId
+    const joMemberId = info.members.find((m) => m.name === 'Jo')?.memberId
+    const samMemberId = info.members.find((m) => m.name === 'Sam')?.memberId
+    const rights = await desktop.request('groups.rights.read', { groupId, botId })
+    const answer = rights.abilities?.find((a) => a.abilityId === 'answer')
+    must(answer && answer.to?.some((target) => target.kind === 'person' && target.memberId === joMemberId), `expected Jo granted answer rights, saw ${JSON.stringify(answer)}`)
+    must(!answer.to?.some((target) => target.kind === 'everyone' || (target.kind === 'person' && target.memberId === samMemberId)), `Sam must not be granted answer rights: ${JSON.stringify(answer)}`)
+    await sleep(1500)
+    assertKeyringAccepted()
+    must(sealedCount(minaGroups) === 1, `expected 1 sealed responder file, saw ${sealedCount(minaGroups)}`)
+    await picture('startup-added')
+    return `sealed=1 outcome=${outcome}`
+  }, { stops: true })
+
+  await check('allowed member mention receives exactly one reply from the bot', async () => {
+    const before = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
+    const priorReplies = before.messages.filter((m) => m.botId === botId).length
+    model.resetStats()
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q1}`, mentions: [botId] }))
+    const page = await until('the bot replies to Jo', 40_000, async () => {
+      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
+      return now.messages.filter((m) => m.botId === botId).length > priorReplies ? now : undefined
+    })
+    const replies = page.messages.filter((m) => m.botId === botId)
+    must(replies.length === priorReplies + 1, `expected ${priorReplies + 1} bot replies, saw ${replies.length}`)
+    must(replies.at(-1).text.includes('Bench reply:'), `unexpected reply text: ${replies.at(-1).text}`)
+    await picture('startup-replied')
+  }, { stops: true })
+
+  await check('non-allowed member mention gets no reply', async () => {
+    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
+    const beforeModel = model.stats.total
+    await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
+    await sleep(5000)
+    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
+    must(afterReplies === beforeReplies, `Sam triggered ${afterReplies - beforeReplies} bot reply`)
+    must(model.stats.total === beforeModel, `Sam triggered ${model.stats.total - beforeModel} model request(s)`)
+  })
+
+  // A bot's messages are its own, also for its owner, whose own messages count nowhere. Read from the sidebar alone, as
+  // reading the channel in the owner's app would mark it read.
+  await check("the bot's replies count as unread for its owner, who looks at another channel", async () => {
+    const badge = () => desktop.js(`document.querySelector('.groups-tree section[aria-label="${GROUP}"] button[aria-label="Open #design"] small[aria-label$=" unread"]')?.textContent ?? ''`)
+    const asks = async (question, replies) => {
+      await desktop.openChannel(GROUP, 'design')
+      await desktop.openChannel(GROUP, 'general')
+      await until('nothing is unread in #design', 15_000, async () => (await badge()) === '' || undefined)
+      const said = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+      const before = await said()
+      await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${question}`, mentions: [botId] }))
+      await until(`${replies} replies to Jo`, 40_000, async () => (await said()) >= before + replies || undefined)
+      await sleep(3000)
+      must((await said()) === before + replies, `expected ${replies} replies, saw ${(await said()) - before}`)
+      return badge()
+    }
+    const one = await asks('Which oven is free?', 1)
+    await picture('unread-one-reply')
+    const two = await asks(`Tell me in two messages ${TWO_MESSAGES}`, 2)
+    await picture('unread-two-replies')
+    const seen = `badge after one reply "${one}", after two "${two}"`
+    must(one === '2' && two === '3', `${seen}, expected "2" and "3"`)
+    return seen
+  })
+
+  const botReplies = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+  let beforeDown = 0
+
+  // The provider's key is sealed by the keyring, so Mousse does not start without one rather than run with half its settings.
+  await check('without its keyring Mousse does not start, and the bot answers nothing', async () => {
+    beforeDown = await botReplies()
+    await desktop.stop()
+    await keyring.stop()
+    desktop = new Desktop({ home: place('mina'), log: log('app-no-keyring') })
+    const outcome = await desktop.start().then(() => 'it started', (error) => error.message)
+    must(outcome === 'the desktop service ended while starting', `expected a refused start, saw: ${outcome}`)
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_DOWN}`, mentions: [botId] }))
+    await sleep(5000)
+    const after = await botReplies()
+    must(after === beforeDown, `the bot replied ${after - beforeDown} time(s) while Mousse was off`)
+  }, { stops: true })
+
+  await check('with the keyring back the same bot answers a new question once, and not the one asked while Mousse was off', async () => {
+    await desktop.stop()
+    await keyring.start()
+    desktop = new Desktop({ home: place('mina'), log: log('app-recovered'), keyring })
+    // A restart is a new login, and nothing unread crosses it for a personal bot (`restoreOwner`). It saves the place it
+    // goes on from, and only what is asked after that is answered.
+    const kept = () => {
+      const dir = join(minaGroups, 'responders')
+      return Math.max(...readdirSync(dir).filter((name) => name.endsWith('.sealed')).map((name) => statSync(join(dir, name)).mtimeMs))
+    }
+    const keptBefore = kept()
+    await desktop.start()
+    await desktop.enterAgain()
+    await until('the bot is back', 60_000, () => (kept() > keptBefore && Date.now() - kept() > 3000) || undefined)
+    await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q_BACK}`, mentions: [botId] }))
+    await until('the new question is answered', 45_000, async () => (await botReplies()) > beforeDown || undefined)
+    await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
+    await sleep(5000)
+    const total = await botReplies()
+    must(total === beforeDown + 1, `expected 1 reply after recovery and none to Sam, saw ${total - beforeDown}`)
+    must((await botSaid()).at(-1).includes(JO_Q_BACK), 'the reply is not to the new question')
+    const info = await desktop.request('groups.info', { groupId })
+    const bots = info.bots.filter((b) => b.name === BOT)
+    must(bots.length === 1 && bots[0].botId === botId, `expected single original bot ${botId} after recovery, saw ${JSON.stringify(bots)}`)
+    await desktop.openChannel(GROUP, 'design')
+    await picture('startup-recovered')
+  }, { stops: true })
+
+  // Until the first answer the header says something else. Only the names of all who can read it prove the answer.
+  await check('after the restart the channel header says who can read it', async () => {
+    const start = Date.now()
+    const took = () => `${Date.now() - start} ms`
+    const header = () => desktop.js(`document.querySelector('.group-audience')?.innerText.trim() ?? ''`)
+    const first = await header()
+    const read = desktop.request('groups.audience', { groupId, channelId: designId }).then((reply) => `OK, ${reply.readers.length} readers`, (error) => 'refused: ' + error.message).then((said) => `${said}, after ${took()}`)
+    const changed = await until('the header says who can read it', 15_000, async () => {
+      const now = await header()
+      return ['You', BOT, 'Jo', 'Sam'].every((name) => now.includes(name)) ? now : undefined
+    }).then((now) => `"${now}" after ${took()}`, () => undefined)
+    await picture('header-after-restart')
+    const seen = `header at first "${first}", then ${changed ?? `"${await header()}" still after ${took()}`}; groups.audience ${await read}`
+    must(changed, seen)
+    return seen
+  })
+}
+
+async function runSplitReplyScenario() {
+  const GROUP = 'Solo Notes'
+  const BOT = 'Solo helper'
+  const toolLog = place('mcp-calls.jsonl')
+  let minaGroups, generalId, mousseBotId, priorPrivateSeq = 0
+
+  await check('start solo Group with local MCP tool and streaming loopback model', async () => {
+    await model.start()
+    await keyring.start()
+    await server.prepare()
+    desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
+    minaGroups = await desktop.makeProfile()
+    offerModel()
+    await server.keygen('mina.key')
+    const [group] = (await server.cli(server.data, 'mina.key', 'create', await server.cli('op'), GROUP, 'Mina')).split(' ')
+    must(/^[0-9a-f]{32}$/.test(group), `server CLI gave no Group id: ${group}`)
+    server.provision(minaGroups, { profileId: id(), groups: [group], keys: { [group]: 'mina.key' } })
+    await server.start()
+    const mina = new NativeDevice({ binary: client, folder: minaGroups })
+    try {
+      const info = await mina.group(GROUP)
+      groupId = info.groupId
+      generalId = info.channels.find((c) => c.name === 'general').channelId
+      botChannel = generalId
+    } finally {
+      await mina.stop()
+    }
+    await desktop.start()
+    await desktop.enter()
+    await desktop.openChannel(GROUP, 'general')
+    await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
+    assertKeyringAccepted()
+    const added = await desktop.request('mcp.create', {
+      name: 'bench-note',
+      scope: 'global',
+      transport: 'stdio',
+      command: process.execPath,
+      args: [join(root, 'scripts/groups-bench/bench-mcp.mjs'), toolLog],
+      enable: true
+    })
+    const tools = await desktop.js(`window.mousse.mcp.listTools(${JSON.stringify(added.server.id)})`)
+    must(tools.some((tool) => JSON.stringify(tool).includes('bench_note')), `the local MCP server offers no bench_note: ${JSON.stringify(tools).slice(0, 300)}`)
+  }, { stops: true })
+
+  await check('owner asks in solo Group: one tool call, two split replies, nothing in private chat', async () => {
+    const pick = await connectModel()
+    const created = await desktop.request('bots.create', {
+      look: { colour: 'teal', accessory: 'glasses' },
+      name: BOT,
+      description: 'Uses bench_note and answers briefly.',
+      clientRequestId: id(),
+      slots: { talk: pick }
+    })
+    mousseBotId = created.bot.id
+    const detail = await desktop.request('bots.get', { botId: mousseBotId })
+    for (const perm of detail.permissions ?? []) {
+      if (perm.enabled === false && (/bench[-_]note/.test(perm.id ?? '') || /bench[-_]note/.test(perm.title ?? ''))) {
+        await desktop.request('bots.permissions.set', { botId: mousseBotId, permissionId: perm.id, enabled: true })
+      }
+    }
+    // bots.create posts the bot's first message in the background; wait for it before recording priorPrivateSeq.
+    const beforePrivate = await until('the bot posts its first private message', 30_000, async () => {
+      const list = await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })
+      return list?.messages?.some((m) => m.author === 'bot') ? list : undefined
+    })
+    priorPrivateSeq = (beforePrivate.messages ?? []).reduce((max, m) => Math.max(max, m.seq ?? 0), 0)
+
+    await desktop.click('Channel info')
+    await desktop.click('Add a bot')
+    await desktop.click('Add my bot')
+    await desktop.click('Your bot')
+    await press('option', BOT)
+    await until('its choices are there', 20_000, async () => /Answer questions/.test(await dialog()) || undefined)
+    await desktop.js(`document.querySelector('[role=radiogroup][aria-label="Answer questions"]').scrollIntoView({ block: 'center' })`)
+    await press('radio', 'Everyone', '[role=radiogroup][aria-label="Answer questions"]')
+    const outcome = await confirmed(`Add ${BOT}`)
+    if (outcome !== 'closed') await desktop.click('Close')
+    const info = await desktop.request('groups.info', { groupId })
+    const added = info.bots.filter((b) => b.name === BOT)
+    must(added.length === 1, `expected 1 ${BOT}, saw ${added.length}`)
+    botId = added[0].botId
+    await sleep(1500)
+    assertKeyringAccepted()
+
+    const asked = `please save a note and reply ${SPLIT_TRIGGER}`
+    // The bundled Groups client may not carry files yet. The rest is checked all the same, and the line says which it was.
+    const { offered: files } = await desktop.request('groups.files.offered', { groupId })
+    if (files) {
+      writeFileSync(place('ovens.txt'), OVENS)
+      const { result } = await until('files can be attached', 20_000, async () => {
+        const found = await desktop.send('Runtime.evaluate', { expression: `document.querySelector('.group-input-area input[type=file]')` })
+        return found.result.objectId ? found : undefined
+      })
+      await desktop.send('DOM.setFileInputFiles', { files: [place('ovens.txt')], objectId: result.objectId })
+      await until('the file is in the box', 20_000, async () => (await desktop.js(`(() => { const box = document.querySelector('.group-input-area .composer-attachments')?.innerText ?? ''; return box.includes('ovens.txt') && !box.includes('Adding') })()`)) || undefined)
+    }
+    await desktop.click('Message #general')
+    await desktop.send('Input.insertText', { text: '@Solo' })
+    await until('the bot is suggested', 10_000, async () => (await desktop.js(`document.querySelector('.composer-command-suggestions')?.innerText.includes(${JSON.stringify(BOT)})`)) || undefined)
+    await desktop.press('Enter', 13)
+    await until('the bot is picked', 5000, async () => (await desktop.js(`document.querySelector('.group-input-area textarea').value.trim() === ${JSON.stringify('@' + BOT)}`)) || undefined)
+    await desktop.send('Input.insertText', { text: ' ' + asked })
+    await desktop.press('Enter', 13)
+    const page = await until('two split replies appear in #general', 60_000, async () => {
+      const now = await desktop.request('groups.open', { groupId, channelId: generalId, includeMeta: true })
+      return now.messages.filter((m) => m.botId === botId).length >= 2 ? now : undefined
+    })
+    const botMessages = page.messages.filter((m) => m.botId === botId)
+    const replies = botMessages.map((m) => m.text.trim())
+    must(JSON.stringify(replies) === JSON.stringify(['one', 'two']), `expected ["one","two"], saw ${JSON.stringify(replies)}`)
+    const question = page.messages.find((m) => !m.botId && m.text.includes(asked))
+    must(question, 'the question is not there')
+    if (files) must(question.files?.length === 1, `the question has no file: ${JSON.stringify(question)}`)
+    if (files) must(model.asked?.includes(OVENS), `the model did not get what the file says: ${JSON.stringify(model.asked)}`)
+    const questionId = question.messageId
+    if ( botMessages.some((m) => m.replyTo !== undefined)) {
+      for (const reply of botMessages) {
+        must(reply.replyTo === questionId, `expected replyTo ${questionId}, saw ${String(reply.replyTo)}`)
+      }
+    }
+    const toolCalls = existsSync(toolLog) ? readFileSync(toolLog, 'utf8').trim().split('\n').filter(Boolean).map((line) => JSON.parse(line)) : []
+    must(toolCalls.length === 1, `expected exactly 1 bench_note tool call, saw ${toolCalls.length}`)
+    const afterPrivate = await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })
+    const allPrivate = afterPrivate?.messages ?? []
+    const leaked = allPrivate.filter((m) => (m.seq ?? 0) > priorPrivateSeq)
+    must(!leaked.length, `expected nothing new in bot private chat, saw ${leaked.length} message(s)`)
+    const leakedText = allPrivate.filter((m) => ['one', 'two'].includes((m.text ?? '').trim()) || (m.text ?? '').includes(SPLIT_TRIGGER) || (m.text ?? '').includes(OVENS))
+    must(!leakedText.length, `expected no Group text in bot private chat, saw ${leakedText.length} match(es)`)
+    await until('the window shows the second message', 15_000, async () => (await desktop.js(`[...document.querySelectorAll('.group-message-text')].some((x) => x.innerText.trim() === 'two')`)) || undefined)
+    await picture('split-reply')
+    return files ? 'with a file' : 'without a file: the Groups client takes none yet'
+  }, { stops: true })
+
+  await check("a tool that asks first waits on a card in the owner's own chat, runs once on Send, and tells the Group nothing", async () => {
+    const calls = () => readFileSync(toolLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.tool === 'bench_send')
+    const inGroup = async () => (await botSaid()).length
+    const before = await inGroup()
+    await desktop.request('groups.send', { groupId, channelId: generalId, clientMessageId: id(), text: `@${BOT} please send it ${SEND_TRIGGER}`, mentions: [botId] })
+    await until('the bot says in the Group that it waits', 60_000, async () => (await inGroup()) > before || undefined)
+    must((await botSaid()).at(-1).trim() === WAITS, `the bot said ${JSON.stringify((await botSaid()).at(-1))}`)
+    must(!calls().length, 'the tool ran before Send')
+    const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(BOT)}) && x.checkVisibility())`
+    await until('the bot is listed', 20_000, async () => (await desktop.js(`!!${row}`)) || undefined)
+    await desktop.js(`${row}.click()`)
+    const card = await until('the card is in the private chat', 20_000, async () => (await desktop.js(`[...document.querySelectorAll('.bot-action-card')].map((x) => x.innerText).find((x) => x.includes('You asked in') && x.includes(${JSON.stringify(SENT_NOTE)}))`)) || undefined)
+    must(card.includes(`${GROUP} · #general`), `the card does not name the Group: ${card}`)
+    await picture('group-card-open')
+    const seqs = async () => (await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })).messages.map((m) => m.seq ?? 0)
+    const last = Math.max(...await seqs())
+    await desktop.click('Send', 20_000, '.bot-action-card')
+    await until('the tool ran', 30_000, () => calls().length || undefined)
+    await until('its result is told in the private chat', 60_000, async () => (await seqs()).some((seq) => seq > last) || undefined)
+    await sleep(5000)
+    must(calls().length === 1 && calls()[0].note === SENT_NOTE, `expected one exact call, saw ${JSON.stringify(calls())}`)
+    must((await inGroup()) === before + 1, `the Group got ${(await inGroup()) - before} messages, expected 1`)
+    await picture('group-card-sent')
+  })
+}
+
+try {
+  if (option['split-reply']) await runSplitReplyScenario()
+  else await runDefaultScenario()
+} catch (error) {
+  console.log('stopped:', error.message)
+  if (!results.some((r) => !r.passed)) results.push({ name: 'the run', passed: false, why: error.message })
+} finally {
+  await desktop?.stop().catch((error) => console.log('the app did not end:', error.message))
+  await keyring.stop().catch((error) => console.log('the keyring did not end:', error.message))
+  await model.close().catch((error) => console.log('the model stand-in did not end:', error.message))
+  await server.stop().catch((error) => console.log('the server did not end:', error.message))
+  writeFileSync(join(out, 'bot-startup-log.txt'), said)
+  writeFileSync(join(out, 'bot-startup-results.json'), JSON.stringify(results, null, 2))
+  rmSync(folder, { recursive: true, force: true })
+}
+const failed = results.filter((r) => !r.passed)
+console.log(failed.length ? `${failed.length} of ${results.length} failed` : `all ${results.length} passed`)
+process.exit(failed.length ? 1 : 0)

@@ -82,6 +82,7 @@ const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/sto
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
+const { REPLY_AFTER_MS } = await import('../../src/renderer/components/bots/replyGesture')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { botMessageScroller, DOING_HOLD_MS, BOT_HANDOFF_MS } = await import('../../src/renderer/components/bots/BotChatView')
 const { SETTLE_MS, clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -406,6 +407,21 @@ describe('while it works', () => {
     await act(async () => answer!(message(2, { id: 'srv-2', author: 'owner', text: '' })))
     expect(order()).toEqual(['again', 'and this', 'typing'])
     expect(transcript().querySelector('.bot-you.is-pending')).toBeNull()
+  })
+
+  it('starts the words beside its dots anew under a reply it posts while it works on', async () => {
+    const chat = { ...inbox, state: 'working' as const, stateText: 'Working…', chat: { activationId: 'act1' } }
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'plan it, then a quiz' })]
+    fake.live.inbox = { activationId: 'act1', status: 'Writing the plan' }
+    await open(chat)
+    await settle()
+    const doing = () => transcript().querySelector('.bot-typing')?.textContent
+    expect(doing()).toContain('Writing the plan')
+    fake.live.inbox = { activationId: 'act1' }
+    await act(async () => { useBotsStore.setState({ statuses: {} }); fake.emit.message('inbox', message(2, { text: 'Your plan: plan.md', activationId: 'act1' })) })
+    // The dots come back a moment after its reply, as it works on.
+    await vi.waitFor(async () => { await settle(); expect(doing()).toBeDefined() }, { timeout: 5_000 })
+    expect(doing()).not.toContain('Writing the plan')
   })
 })
 
@@ -877,6 +893,24 @@ describe('reply quotes', () => {
     await settle()
     expect(quoted()).toEqual(['m3', 'm4', 'm6'])
   })
+})
+
+it('a double-click on a message replies to it, and never while the bot’s computer is away', async () => {
+  fake.chats.inbox = [message(1, { text: 'First' })]
+  await open()
+  // The reply waits for a third click, which would select the paragraph instead.
+  const twice = async () => {
+    await act(async () => {
+      for (const type of ['mousedown', 'dblclick']) transcript().querySelector('[data-find-text]')!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+    })
+    await act(() => new Promise((resolve) => setTimeout(resolve, REPLY_AFTER_MS + 20)))
+  }
+  await twice()
+  expect(useBotsStore.getState().replyingTo.inbox).toMatchObject({ id: 'm1', author: 'bot' })
+  await act(async () => useBotsStore.getState().setReplyingTo('inbox', null))
+  await act(async () => useBotsStore.setState((state) => ({ bots: state.bots.map((bot) => ({ ...bot, lives: { node: 'laptop', name: 'Laptop', offline: true as const } })) })))
+  await twice()
+  expect(useBotsStore.getState().replyingTo.inbox ?? null).toBeNull()
 })
 
 describe('long replies', () => {

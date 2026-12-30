@@ -106,6 +106,11 @@ export interface CompileInput {
    */
   allSkills?: boolean
   /**
+   * A turn that answers its owner's mention in a chat Group (`BotEngine.answerInGroup`): it holds only `groupTurnManifest`
+   * of the grant, whatever `botTools` says, as others read the answer. `alone`: only the owner reads that channel.
+   */
+  inGroup?: { alone: boolean }
+  /**
    * The bot tools the thread gets beside its grant (6c-2): `permission_ask` on every bot thread, and
    * `consult` on the activation thread of a bot with context threads. `memory`: the five
    * `memory_*` tools (Bot Phase 1 §5.10), Mousse's file tools (`BOT_FILE_TOOLS`) and the listing of the owner's MCP servers (`mcp_servers`), always on and
@@ -227,6 +232,25 @@ export function systemTempDirs(): string[] {
   return [...new Set(candidates.map(real))]
 }
 
+const GROUP_WEB: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
+
+/**
+ * What a turn in a chat Group keeps of a grant (`CompileInput.inGroup`): the web, as Mousse's own tools, and, while only
+ * the owner reads the channel, their MCP servers, connected extensions and skills, whose results can be private. Never
+ * the bot's memory, files, chats and threads, nor what runs on the computer.
+ */
+export function groupTurnManifest(manifest: BotManifest, { alone }: { alone: boolean }): BotManifest {
+  const { extensions, ...rest } = frontDeskManifest(manifest)
+  return {
+    ...rest,
+    tools: [],
+    appTools: rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
+    mcp: alone ? rest.mcp : [],
+    skills: alone ? rest.skills : [],
+    ...(alone && extensions ? { extensions } : {})
+  }
+}
+
 export function compileBotThread(input: CompileInput): CompileResult {
   const narrowed = narrowManifest(input.revision ? intersectManifest(input.revision, input.grant) : input.grant, input.thread.narrow)
   // A tool bots no longer have, still listed by a grant an older build approved, gives nothing. One it names by an old
@@ -236,9 +260,9 @@ export function compileBotThread(input: CompileInput): CompileResult {
   // but what a thread's subagent may use (the owner's threads, the profiler, subagents of its own) and
   // what its work shows and says (cards, and messages to the owner's other bots where its work sends them).
   const subagent = input.botTools?.subagent === true
-  const own = subagent ? undefined : input.botTools
-  const shared = subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots, commandRun: input.botTools?.commandRun } : own
-  const manifest = subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
+  const own = subagent || input.inGroup ? undefined : input.botTools
+  const shared = input.inGroup ? undefined : subagent ? { threads: input.botTools?.threads, profiler: input.botTools?.profiler, subagents: input.botTools?.subagents, cards: input.botTools?.cards, bots: input.botTools?.bots, commandRun: input.botTools?.commandRun } : own
+  const manifest = input.inGroup ? groupTurnManifest(held, input.inGroup) : subagent ? subagentManifest(held) : own?.frontDesk ? frontDeskManifest(held) : held
   // Checked again here, so a grant stored before a tool was refused can never widen later.
   const refusedApp = manifest.appTools.find((tool) => !BOT_APP_TOOLS.has(tool) && !BOT_EXTENSION_PANEL_TOOLS.has(tool))
   if (refusedApp !== undefined) return unenforceable(`The Mousse tool ${refusedApp} would reach other threads, act in your name or ask you.`)
@@ -280,8 +304,9 @@ export function compileBotThread(input: CompileInput): CompileResult {
   const quickActions = own?.owner === true
   // Every skill, unless the owner switched skills off for the bot; a thread narrowed to some skills has just those.
   const narrowSkills = input.thread.narrow?.skills
-  const allSkills = input.allSkills === true && !narrowSkills
-  const skills = [...new Set([...manifest.skills, ...(input.allSkills === true && narrowSkills ? narrowSkills : [])])].sort()
+  const skillsHere = input.allSkills === true && (!input.inGroup || input.inGroup.alone)
+  const allSkills = skillsHere && !narrowSkills
+  const skills = [...new Set([...manifest.skills, ...(skillsHere && narrowSkills ? narrowSkills : [])])].sort()
   // Connected extensions (opt-in): already narrowed by the revision and the thread (`narrowManifest` only removes).
   const extensions = [...new Set(manifest.extensions ?? [])].sort()
   // Turning automations on (`automation_enable`): only a main turn that may act for the owner (`threads: 'all'`, its start
@@ -319,7 +344,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.memory ? BOT_FILE_TOOLS : []),
     // What runs in its folders, on every turn (chat, work, consults and subagents alike), so it reuses a running server
     // instead of starting another: it only reads.
-    BOT_RUNNING_TOOL,
+    ...(input.inGroup ? [] : [BOT_RUNNING_TOOL]),
     ...(own?.frontDesk ? BOT_WORK_TOOLS.filter((tool) => tool !== 'watch_start' || own.watcherStart === true) : []),
     ...(own?.frontDesk ? [BOT_OWNER_NAME_TOOL] : []),
     ...(own?.viewAttachments ? [BOT_CHAT_ATTACHMENT_TOOL] : []),

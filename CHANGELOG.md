@@ -6,10 +6,23 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
+- When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
+- Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
+- Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
+- In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
+- When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- "Worked for" in a thread on your phone now leaves out the time it waited for you.
+- A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
+- "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
+- A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
 - The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
 - A failed check now opens to the end of its log. Press Fix to give a failed check, a comment or a merge conflict to an agent.
+- Pictures you open from a chat can now be zoomed: click the picture, use the buttons under it, Ctrl or Cmd with the wheel, or a pinch, then drag to move around.
+- Right-clicking a thread under Working no longer folds the list away while the menu is open.
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
@@ -17,12 +30,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
+- In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
+- In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
+- Your own messages in a Group channel no longer count as unread for you.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
 
+- An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
+- You can ask for an automation in the chat you are in, or in a fork of it.
+- Archiving a thread no longer stops its automation, and deleting one no longer deletes it. It goes on in a new thread that starts with its last results.
+- An automation that deletes itself while it runs no longer shows as working forever.
 - Automations now read like a mailbox: what is running, new and earlier on the left, and one run beside it with its steps, what it said and the files it made. Steps move on as they happen, you can answer a question right there, and short files show without opening them.
 - Repeat this… and the + in Automations now start a normal thread where you say what to automate. Its draft stays in view there until you turn it on.
 - With Pi and local models, the chat now shows a tool as soon as the model starts writing it, such as "Publishing an applet", with about how many tokens it has written so far. Before, nothing showed until it was written.
@@ -31,6 +51,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
+- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look. It can also run on another of your computers that gives this one Full access.
+- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it. This also works for one that runs on another of your computers.
+- Open Agent settings of a Group bot on another of your computers now show at once when it was paused or resumed there.
+- Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
 - If a Group bot runs on another computer, update Mousse there too. Until then it can't reply.
@@ -51,6 +75,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group no longer shows up a second time as "Group from another device" while Mousse checks your access to it. Once access is back, the one you had open opens by itself.
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
+- Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
+- Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
+- When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
+- Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
+- Your bot reuses what it learned in earlier work for a related request, also after a restart, and keeps each request separate.
+- When one request changes something another depends on, such as a date or an allergy, your bot checks the other work too.
+- Your bot can handle separate requests in one project thread, and stop or report on each one on its own.
+- Your bot asks you less: it settles routine details from what it already knows, and only the job that needs your permission waits for it.
+- Your bot no longer loses requests sent together, marks the wrong one done or adds its own introduction to its to-do list.
+- Your bot withdraws an old Send card when you change or drop the request it belongs to.
+- Your bot keeps attachments across restarts and warns you if a file goes missing.
+- Turning off one of a bot's permissions closes its old approval cards.
+- Your bot reads long messages to the end, and its background work picks up memory you changed since it started.
+- You can reverse a rule you gave your bot, such as "always ask" to "never ask". A cancelled or expired rule stays out of later chats.
+- Forget History and Reset now also hide old titles and reports from your bot's recent work.
 - When Mousse restarts or crashes while a bot or agent is replying, it now goes on in the same conversation. Before, it started a new one and could lose track of what it was doing.
 - Personal bots no longer answer in Groups, and can no longer be added there. You can still read what they said, remove them and delete the notes they kept.
 - You can now remove a bot from a Group or withdraw one that waits for approval, even when bots can no longer be added there.
@@ -795,6 +834,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
+- Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
+- In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
+- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
+- A Group now warns you when your message looks like it holds a key, and can take it out for you.
+- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
+- Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

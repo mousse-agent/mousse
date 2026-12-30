@@ -171,6 +171,9 @@ it('shows the bot face and name for bot replies and mention chips from message h
     forgetDrafts: vi.fn(),
     edit: vi.fn(),
     send: vi.fn(),
+    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
+    files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
+    reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
   await act(async () => {
@@ -259,6 +262,7 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     revision: 0,
     live: 'off' as const
   }))
+  const reply = vi.fn()
   const edit = vi.fn((_view: unknown, text: string) => {
     chatStore.setState({ drafts: new Map([['k', text]]) })
   })
@@ -272,7 +276,11 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     keepPlace: vi.fn(),
     forgetDrafts: vi.fn(),
     edit,
+    reply,
     send: vi.fn(),
+    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
+    files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
+    reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
   await act(async () => {
@@ -320,11 +328,12 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   expect(ownRow!.querySelector('button[aria-label="Read aloud"]')).toBeNull()
   expect(ownRow!.querySelector('.bot-worked')).toBeNull()
 
-  // Clicking Reply inserts a Markdown quote into the composer draft.
+  // Reply names the message it answers, and leaves the words in the box alone.
   await act(async () => {
     botWithMetaRow!.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click()
   })
-  expect(edit).toHaveBeenCalledWith(localView, '> Helper: Bot reply with metadata\n\n')
+  expect(reply).toHaveBeenCalledWith(localView, { messageId: '2'.repeat(32), sender: 'Helper', text: 'Bot reply with metadata' })
+  expect(edit).not.toHaveBeenCalled()
 
   // Uses the shared bot chat composer: Emoji, Dictation, and Send shown; Attach and Voice chat hidden.
   expect(host.querySelector('.group-input-area .composer .composer-footer')).not.toBeNull()

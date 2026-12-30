@@ -92,6 +92,7 @@ import { slotModels, submitBotChat } from './runBotCommand'
 import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
+import { replyOnDoubleClick } from './replyGesture'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
 import { BotImageFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } from './BotImages'
@@ -1681,7 +1682,9 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   const wordsStart = !(beforeWords?.kind === 'message' && beforeWords.message.author === 'bot')
   const writing = replyPlace !== undefined && !wordsAbove
   // What the bot says it is doing now, beside its typing dots; nothing of Mousse's own.
-  const doing = useDoingLine(turn, botDoingLine({ status }))
+  // What it said before a reply it has posted is done, so the line starts anew under each.
+  const lastReply = useMemo(() => [...messages].reverse().find((message) => message.author === 'bot')?.id, [messages])
+  const doing = useDoingLine(turn && `${turn} ${lastReply}`, botDoingLine({ status }))
   // The turn's live bubble is drawn as the bot message it becomes, under the key its message takes over.
   const replyKeys = useReplyKeys(shown, turn, wordsAbove ? replyPlace?.messageId : undefined)
   // How many more things run beside the lead: "+2 more" in its bubble.
@@ -1689,7 +1692,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // A chat turn that waits for the internet says so, still; otherwise the bot's own words beside its dots.
   const chatWaits = chatLead?.waiting ? chatLead.line : undefined
   const live = useMemo<BotLive>(() => (chatWaits !== undefined ? { doing: chatWaits, more, waiting: true, onWords } : { doing, more, onWords }), [chatWaits, doing, more, onWords])
-  const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, wordsAbove: true } : live), [wordsAbove, live])
+  // Its words stand above: the dots at the end don't say them again.
+  const endLive = useMemo<BotLive>(() => (wordsAbove ? { ...live, ...(live.waiting ? {} : { doing: '' }), wordsAbove: true } : live), [wordsAbove, live])
   const liveMessage = useMemo<BotChatMessage>(() => ({ id: replyKeys.live, seq: -1, at: '', author: 'bot', kind: 'text', text: '', chips: [], ...(turn ? { activationId: turn } : {}) }), [replyKeys.live, turn])
   const aboveMessage = useMemo<BotChatMessage | undefined>(() => (replyKeys.above ? { ...liveMessage, id: replyKeys.above } : undefined), [replyKeys.above, liveMessage])
   // A reply of the turn just posted: typing shows again only if the turn still works a moment later.
@@ -1811,7 +1815,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
       <div className="bot-transcript-area">
-      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
+      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
         const element = event.currentTarget
         const { following, down } = scroll.onScroll()
         measure()

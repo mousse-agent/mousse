@@ -118,13 +118,13 @@ const NOTIFY_SCHEMA = {
  * What a personal bot's result says next when it set `notify`: it wakes in its chat when the thread finishes (a wake on
  * the thread, as `wake` with `thread` sets), so it ends its turn instead of waiting.
  */
-export const BOT_NOTIFY_NEXT = 'You wake here in your chat when that thread finishes its turn, with this note to yourself; reminder_list shows it. Do not call thread_wait to check: tell your owner in one line what you started, and end your turn.'
+export const BOT_NOTIFY_NEXT = 'When the thread finishes its turn, you wake in chat with this note. Do not call thread_wait to check.'
 
 /**
  * What a personal bot's result says next when the message it sent opened a job in its ledger (docs/plans/bot-context.md
  * §16): it is told in its chat when the thread finishes or waits for a person, so `notify` is not needed.
  */
-export const BOT_JOB_NEXT = 'This job is in your ledger: you are told here in your chat when that thread finishes or waits for a person, with its report and link. Do not call thread_wait to check: tell your owner in one line what you started, with the link, and end your turn.'
+export const BOT_JOB_NEXT = 'This job is in your ledger. Its report and link come back to chat when the thread finishes or needs someone. Do not call thread_wait to check.'
 
 const AGENT_HIDDEN_NOTE = 'It is out of the person\'s sidebar: the side panel of your thread lists it, and so does All in the sidebar; it notifies them like any thread when it needs them, and shows in the sidebar once they write in it. thread_update with hidden: false shows it there.'
 
@@ -1556,13 +1556,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    * which tells the bot in its chat when the thread finishes or waits for a person. Nothing when the ledger is not here
    * or can't keep it; the message stays sent either way.
    */
-  const botJob = (threadId: string, title: string | undefined, projectId: string | null | undefined, sent: string, ctx: ToolCallContext): { job: { jobId: string; next: string } } | undefined => {
+  const botJob = (threadId: string, title: string | undefined, projectId: string | null | undefined, sent: string, ctx: ToolCallContext, runId?: string): { job: { jobId: string; next: string } } | undefined => {
     const deps = bots?.()
     const activation = deps?.host.activationOf(ctx.caller.threadId)
     if (!deps?.host.jobs || !activation) return undefined
     try {
       const project = projectName(projectId) ?? undefined
-      const { jobId } = deps.host.jobs.open(activation.botId, activation.activationId, { threadId, title: title?.trim() || 'Untitled thread', sent, ...(project ? { project } : {}) })
+      const { jobId } = deps.host.jobs.open(activation.botId, activation.activationId, { threadId, title: title?.trim() || 'Untitled thread', sent, ...(project ? { project } : {}), ...(runId ? { runId } : {}) })
       return { job: { jobId, next: BOT_JOB_NEXT } }
     } catch {
       return undefined
@@ -1831,12 +1831,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   }
   /** A `thread_send` of work reserved under a saved ask (`reserveOwnerAsk`). */
   type SavedSend = NonNullable<ReturnType<typeof reserveOwnerAsk<{ content: string }>>>
-  /** `send`: a message of work, which a restart the owner's tap chose for that thread may be (`checkThread`). */
-  const checkAssignedThread = (ctx: ToolCallContext, threadId: string, send = false) => {
+  /** `send`: a message of work, which a restart the owner's tap chose for that thread may be; `runId`: the run the call names (`checkThread`). */
+  const checkAssignedThread = (ctx: ToolCallContext, threadId: string, options?: { send?: true; runId?: string }) => {
     const owner = ownerAskTools(ctx)
     if (!owner) return
     try {
-      owner.policy.checkThread(owner.botId, owner.activationId, threadId, send ? { send: true } : undefined)
+      owner.policy.checkThread(owner.botId, owner.activationId, threadId, options)
     } catch (error) {
       throw new McpToolError('mousse_scope_denied', error instanceof Error ? error.message : String(error))
     }
@@ -1844,6 +1844,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   const trackedOwnerThread = (ctx: ToolCallContext, threadId: string) => {
     const owner = ownerAskTools(ctx)
     return owner?.policy.trackedThread(owner.botId, threadId)
+  }
+  const hasOwnerAsks = (ctx: ToolCallContext, threadId: string): boolean => {
+    const owner = ownerAskTools(ctx)
+    return owner?.policy.hasAsks(owner.botId, threadId) === true
   }
   /** The bot notes still waiting on `threadId` for another ask than `ask` (`AgentNotePayload.assignment`), dropped unread. */
   const dropPinnedNotes = (threadId: string, ask: string): void => {
@@ -1871,8 +1875,13 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
    */
   const botSteersAsOwner = (ctx: ToolCallContext, threadId: string): boolean =>
     ctx.turn.bot !== undefined && (botStarted(threadId, ctx) || trackedOwnerThread(ctx, threadId) !== undefined)
-  /** A bot's note that may only inform its target: a thread it neither started nor works in for its owner's saved ask, that this turn was not given. */
+  /**
+   * A bot's note that may only inform its target: a thread it neither started nor works in for its owner's saved ask, that
+   * this turn was not given; and one that works on another ask now than the one this turn was issued for.
+   */
   const passiveNoteTarget = (ctx: ToolCallContext, threadId: string): boolean => {
+    const owner = ownerAskTools(ctx)
+    if (owner?.policy.givenOther(owner.botId, owner.activationId, threadId)) return true
     if (botSteersAsOwner(ctx, threadId)) return false
     try {
       checkAssignedThread(ctx, threadId)
@@ -2423,15 +2432,22 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /**
    * A bot's chat reaching its own running work, its child in the thread tree (`delegation/botWork.ts`): a message is the
    * owner's note to the work (a note, intent "note", is the bot's own, never the owner's words) and a Stop stops it, both through the bot port (`RunEngine.noteBotWork`, `stopBotWork`),
-   * never the work thread's inbox or runs. Any other caller or target is left to the tool's own rules.
+   * never the work thread's inbox or runs. Any other caller, or a thread that is no bot work's, is left to the tool's own
+   * rules. A bot work's thread this chat holds nothing on now (its work ended since the call was checked, say) is refused
+   * here in the words of `botThreadReach`: never an ordinary thread's action.
    */
-  const ownBotWork = (threadId: string, ctx: ToolCallContext): boolean =>
-    ctx.turn.bot !== undefined && engine.runningBotWork(threadId)?.parentThreadId === ctx.caller.threadId
+  const ownBotWork = (threadId: string, ctx: ToolCallContext): boolean => {
+    const work = ctx.turn.bot !== undefined && !isQualifiedId(threadId) ? engine.botWorkOn(threadId) : null
+    if (!work) return false
+    if (work.state !== 'held' || work.homeThreadId !== ctx.caller.threadId) throw new McpToolError('mousse_scope_denied', `Thread ${threadId} is not available to you.`)
+    return true
+  }
   const noteOwnBotWork = (threadId: string, args: Record<string, unknown>, ctx: ToolCallContext): ToolOutcome => {
     if (typeof args.content !== 'string' || !args.content.trim()) throw new Error('thread_send requires content')
     // Credited to the turn that sent it, as `work_note` is, and noted once per request.
     const activationId = ctx.turn.bot!.activationId
-    const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}) })
+    const outcome = engine.noteBotWork(threadId, args.content, { from: activationId, requestKey: `${botRequestPrefix('thread_send', ctx.caller.threadId, activationId)}${toolRequestId(args, ctx)}`, ...(args.intent === 'note' ? { own: true } : {}), ...(args.runId !== undefined ? { runId: requiredId(args, 'runId') } : {}) })
+    if (outcome === 'changed') throw new McpToolError('mousse_conflict', 'The work this message was for is no longer the one on this thread, so it was not passed on. Read the thread again.', { conflict: 'bot_work_changed' })
     if (outcome === 'other_starter') throw new McpToolError('mousse_conflict', "Mousse can't tell which device this work came from, so the message was not added. Start a new piece of work for it.", { conflict: 'bot_work_other_starter' })
     if (outcome !== 'noted') throw new McpToolError('mousse_conflict', `The work did not take the message (${outcome}).`, { conflict: `bot_work_${outcome}` })
     return json({ threadId, work: 'noted' })
@@ -2476,6 +2492,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     const active = prior ? undefined : engine.getActiveRun(threadId)
     if (!prior && !active) return {}
     if (!prior && startedByWebhook(ctx)) return { notJoined: 'started_by_webhook' }
+    // The run works on another of the owner's asks: this ask's work gets a run of its own.
+    const owner = saved ?? ownerAskTools(ctx)
+    if (owner && active && !owner.policy.joins(owner.botId, saved?.launch.ask, threadId, active.runId)) return { notJoined: 'other_ask_running' }
     let result: { runId: string; sequence: number; replayed: boolean; followUp?: true }
     if (prior) {
       const stored = (prior.result ?? {}) as { runId?: string; sequence?: number }
@@ -2502,13 +2521,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const savedJob = saved.policy.settle(saved.botId, saved.activationId, saved.launch, {
         threadId, ...(result.followUp ? {} : { runId: result.runId }), title, project: projectName(host.threadMeta?.(threadId)?.projectId) ?? undefined, sent: content
       })
-      // An ask's new attempt that joined here: its notes waiting on the thread it left are dropped there. The asks that
-      // share this thread keep theirs.
-      if (!saved.launch.operation) dropLeftNotes(saved.launch.ask, threadId)
       return { outcome: json({ threadId, title: title ?? null, ...result, delivery, ...(savedJob ? { job: { ...savedJob, next: BOT_JOB_NEXT } } : {}),
         ask: saved.launch.ask, attempt: requestKey, ...(saved.launch.operation ? { continued: true } : {}), note }) }
     }
-    const job = result.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, content, ctx)
+    const job = result.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, content, ctx, result.followUp ? undefined : result.runId)
     const told = job ?? (notifyArg(args) && !result.replayed ? await botNotify(threadId, title, content, ctx) : {})
     return { outcome: json({ threadId, title: title ?? null, ...result, delivery, ...told, note }) }
   }
@@ -2917,7 +2933,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
   /** Runs one queue command as the caller: journaled under a request key scoped to the caller's thread, so a retry returns the first result. */
   const queueCommand = (tool: string, args: Record<string, unknown>, ctx: ToolCallContext, threadId: string, command: AgentQueueCommand, summary: string | ((result: AgentQueueResult) => string)): ToolOutcome => {
     checkAssignedThread(ctx, threadId)
-    if (command.op === 'enqueue' && trackedOwnerThread(ctx, threadId))
+    if (command.op === 'enqueue' && hasOwnerAsks(ctx, threadId))
       throw new McpToolError('mousse_scope_denied', 'That thread works for a saved ask. Send its work with thread_send and the ask: it joins or waits behind a running turn, or starts one when the thread is idle. To only tell it something, send intent "note".')
     if (!host.queueCommand) return notAvailable(tool)
     const actor = actorOf(ctx)
@@ -3291,15 +3307,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
     {
       name: 'thread_send',
       description: `Send a message to another thread, as work (the default) or as a note. A note (intent "note") is information that grants nothing: you may send one to any thread of your family (your parent, siblings, your subagents and those below them), from a read-only subagent too. It arrives labelled with your thread and what you may do, never as the user's words, and returns delivery: presented (it reached the running turn), waiting_on_command (the runtime injects it when the running command ends), waiting_for_boundary (it arrives with that turn's next Mousse tool call, otherwise at its next turn), started (an idle thread got a turn for it), queued (attention "none": it waits for the thread's next turn) or after_answer (the thread waits on a question or approval; a note never answers one). interrupt: true restarts the running reply of a thread of your family with the note on a runtime that cannot inject it; it is refused (waiting_on_request) while that thread waits on a person. A note to a thread outside your family joins the running turn you name with runId. Anyone in your family can assign work. For a runtime-owned helper, delivery runtime_owned gives its agent ID and native message tool. Work is attributed to your thread and runs in that thread's permission mode; a thread that may do more than yours takes no work or note that starts a turn from you (reporting to your parent with message_parent always works). Work starts an idle thread and unarchives an archived one. When the thread is writing a reply, work joins that reply at its next safe point, never cutting off a command or an edit (delivery presented, with joinedRunId); pass queue: true for work that is really separate, to wait for a turn of its own at the back of the queue. It waits first in the queue instead, ahead of what people queued or steered and behind earlier agent messages (delivery queued, and notJoined says why), while the reply is starting or ending, a question or approval is open, or a usage limit paused the thread. On this computer, a matching message from the same sender in the same chain joins a queued or held copy (joined: true). After delivery, a fresh clientRequestId sends the same text again. Reuse the earlier clientRequestId to get its result. When the agent messages that followed one person\'s message reach their limit, the next is kept for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. For a message to a thread, set notify when you need the result: Mousse then tells you when the work settles (and once before that if it waits for a person), and you end your turn instead of waiting. Returns the run and delivery: started, presented or queued. Sent to your own subagent (threadId, or subagent: its title), it is a follow-up task on its thread, which keeps its context (the same clientRequestId never starts it twice, under any name, and Mousse sends you the result without notify); a subagent of another tree is reached only through its parent. Send to any of the owner's bots with thread "bot:<name>" (or "bot:<id>") and content; it need not be tagged ([@Name](mousse://bot/<id>)) in this thread, though work a webhook started reaches only a tagged one. A tag alone sends nothing. Bots do not send a done notice. Mousse skips notify on bot messages. ${REMOTE_REACH} A message there is at most ${ROUTED_AGENT_BODY_MAX.toLocaleString('en-US')} characters; status uncertain means that computer did not confirm it (call again with the same clientRequestId: it is never sent twice); notify works there too: Mousse follows that computer's run and tells you when it settles.`,
-      botDescription: `Send a message to one of your owner's threads. Its model receives it labelled as a message from you, not from your owner, in that thread's own mode; its questions and approvals come to you in a thread you started, else they wait for your owner. When the thread is running a turn, the message joins that turn now, as Steer in the app does (delivery presented); pass queue: true to have it wait at the back of the thread's queue instead (delivery queued). A thread you started, or one that works for a saved ask of your owner, takes it as your owner's Steer: it gets in at the turn's next step rather than waiting as another agent's message does. More work for the saved ask a thread works on, or another ask's first work there, joins its running turn the same way; other first work for a saved ask, and a run carried on or restarted, never joins: it waits behind the running turn, first in the queue (delivery queued). When the thread is idle it starts a turn (delivery started). If the running turn can't take it (it just ended or has not started yet), it starts a turn or waits first in the queue instead and notJoined says why. A thread on another computer: the message waits behind its running turn, first in the queue. While the thread waits for your owner to answer a question or approval, or is paused by a usage limit, the message waits in its queue; an archived thread is unarchived by it. Send as many messages as the work needs: there is no count per turn, per run or per day, and no limit on messages in a row. Give the saved ask for a new job here. More work for an ask goes to the thread it works in, running or idle, under the same ask (and job); a run a restart cut off there is carried on, once, unless someone stopped it. The job reports when it ends or needs someone. intent "note" is information rather than a task. A thread you started, or one that works for a saved ask of your owner, takes a note as your owner's Steer: attention needed (the default) joins the running turn now, or starts a turn when the thread is idle; none waits for the running turn's next Mousse tool call or the thread's next turn; interrupt: true restarts its running reply with the note. A note to any other thread joins its running turn; to one this turn was not given it never starts or interrupts a turn there: it waits for that thread's next turn.`,
+      botDescription: `Message an owner's thread in its own mode. The thread sees you as the sender. Its questions and approvals come to you if you started it, otherwise to the owner. For a separate job on a thread already doing other work, save the request with asks_save and pass its ask ID. A follow-up can join only that ask's current turn (delivery presented). New asks, restarts and work on another computer wait behind a running turn (queued). Use queue: true to wait at the back. An idle thread starts a turn (started). A message unarchives the thread and waits through a usage pause or a pending question or approval. The job reports when it ends or needs someone. intent "note" is information rather than a task. A thread you started, or one that works for a saved ask of your owner, takes a note as your owner's Steer: attention needed (the default) joins the running turn now, or starts a turn when the thread is idle; none waits for the running turn's next Mousse tool call or the thread's next turn; interrupt: true restarts its running reply with the note. A note to any other thread joins its running turn; to one this turn was not given it never starts or interrupts a turn there: it waits for that thread's next turn.`,
       botInputSchema: {
         type: 'object',
         properties: {
           threadId: { type: 'string', description: 'The thread to send to: one of your owner\'s threads (thread_list).' },
           content: { type: 'string' },
-          ask: { type: 'string', description: 'The saved ask this work is for: a new job here (the thread then works for it), or more work in the thread it works in (it keeps its job). Left out: the ask the thread works for, else one Mousse saves.' },
+          ask: { type: 'string', description: 'Saved ask ID. Omit when the current request is clear. If several requests fit, name the one to continue.' },
           retryFrom: { type: 'string', description: 'Previous attempt ID for an owner-requested retry.' },
-          queue: { type: 'boolean', description: 'true: wait at the back of the thread\'s queue instead of joining the running turn. Leave it out to join the running turn (a saved ask\'s first work waits unless the thread works for another ask).' },
+          queue: { type: 'boolean', description: 'Wait at the back of the queue even when this could join the running turn.' },
           expectedRevision: { type: 'string', description: 'The queue revision you read (queue_list): the message is added to the end of that thread\'s queue, and is refused if the queue changed since.' },
           intent: { type: 'string', enum: ['work', 'note'], description: 'Leave it out for a message. note: information rather than a task.' },
           attention: { type: 'string', enum: ['needed', 'none'], description: 'Notes to a thread you started or one that works for a saved ask of your owner. needed (default): the note joins the running turn now, as your owner\'s Steer, or an idle thread gets a turn for it. none: it waits for the running turn\'s next Mousse tool call, or the thread\'s next turn.' },
@@ -3341,7 +3357,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         // decided with the ask (`reserveOwnerAsk`).
         // A restart this same turn already admitted there replays below (`restarted`), whatever has opened on the thread since.
         const ownRestart = ctx.turn.bot && engine.store.getReceipt(`${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}restart:${threadId}`) !== null
-        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !trackedOwnerThread(ctx, threadId)) checkAssignedThread(ctx, threadId, true)
+        if (args.ask === undefined && args.intent !== 'note' && !ownRestart && !hasOwnerAsks(ctx, threadId)) checkAssignedThread(ctx, threadId, { send: true })
         if (ownBotWork(threadId, ctx)) return noteOwnBotWork(threadId, args, ctx)
         if (args.intent === 'note') {
           // A note is information that grants nothing: it may reach a related thread this turn was not given, but there it
@@ -3380,7 +3396,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
         assertNotBotThread(host, threadId, 'thread_send')
         const target = ctx.turn.bot ? ownerAskTarget(threadId) : undefined
         // This turn's own restart of a thread with no saved ask, asked again: nothing new to reserve, it replays below.
-        const saved = ownRestart && args.ask === undefined && !trackedOwnerThread(ctx, threadId) ? undefined : reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
+        const saved = ownRestart && args.ask === undefined && !hasOwnerAsks(ctx, threadId) ? undefined : reserveOwnerAsk(ctx, args, 'send', threadId, { content: args.content }, target)
         // A saved message that became the thread's next turn as it joined was settled with no run: it is still queued.
         if (saved?.launch.threadId) return json({ threadId, runId: saved.launch.runId, ask: saved.launch.ask, attempt: saved.launch.key, replayed: true, ...(saved.launch.runId ? {} : { delivery: 'queued' satisfies SendDelivery }) })
         // The run a restart cut off there, carried on by this message (`OwnerAskTarget`, `unsavedSend`): admitted once.
@@ -3410,16 +3426,14 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           ? `${botRequestPrefix('thread_send', ctx.caller.threadId, ctx.turn.bot.activationId)}${restartKey ?? toolRequestId(args, ctx)}`
           : `thread_send:${ctx.caller.threadId}:${toolRequestId(args, ctx)}`)
         // A personal bot's message joins the turn the thread is running, unless it asks to queue (queue: true). More work
-        // for the saved ask the thread already works on joins too, and its ledger row settles on the run it joined, as does
-        // a saved ask's first work in a thread that works for another of the owner's asks (each ask keeps its own job on
-        // that run). Any other saved ask's first work there waits behind the running turn, as its row settles on the run
-        // its send creates.
+        // for the saved ask the running turn works on joins too, and its ledger row settles on the run it joined
+        // (`botJoinRunning`). A saved ask's first work there waits behind the running turn, as its row settles on the run
+        // its send creates: two asks never share a run, so each has a Stop and a report of its own.
         let notJoined: string | undefined
-        const sharesThread = saved !== undefined && !saved.launch.operation && (trackedOwnerThread(ctx, threadId) ?? saved.launch.ask) !== saved.launch.ask
-        // Another ask still running there keeps its notes: the new ask shares the thread rather than taking it over.
-        const keepsOtherNotes = sharesThread && engine.getActiveRun(threadId) !== null
+        // What still runs or waits there for another ask keeps its notes; they go when that work ends (`BotEngine.checkJobs`).
+        const goingBefore = saved ? engine.store.listNonTerminalRunsOf([threadId]).map((run) => run.runId) : []
         // A restart the owner tapped (its fixed carry-on message) is never a join, whatever its launch says.
-        const joinsSaved = (saved?.launch.operation === 'continue' || sharesThread) && !saved!.launch.fence && saved!.launch.payload.content !== RESTART_CHOICE_MESSAGE
+        const joinsSaved = saved?.launch.operation === 'continue' && !saved.launch.fence && saved.launch.payload.content !== RESTART_CHOICE_MESSAGE
         // A restart never joins or steers a run: one running now came after the run it restarts, and is not its to touch.
         if ((!saved || joinsSaved) && !recover && !restarted && !fence && ctx.turn.bot && args.queue !== true && host.steerRun) {
           const joined = await botJoinRunning(threadId, saved ? saved.launch.payload.content : args.content, requestKey, args, ctx, saved)
@@ -3462,12 +3476,12 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           // And this ask's notes waiting on a thread it left are dropped there. A replay too: a call whose reply was lost
           // after its run was admitted never cleaned up (both only drop pending notes, so a second pass drops nothing).
           if (saved && !saved.launch.operation) {
-            if (!keepsOtherNotes) dropPinnedNotes(threadId, saved.launch.ask)
+            if (!goingBefore.some((runId) => runId !== sent.runId)) dropPinnedNotes(threadId, saved.launch.ask)
             dropLeftNotes(saved.launch.ask, threadId)
           }
           const job = saved
             ? savedJob && { job: { ...savedJob, next: BOT_JOB_NEXT } }
-            : sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx)
+            : sent.replayed ? undefined : botJob(threadId, title, host.threadMeta?.(threadId)?.projectId, args.content, ctx, sent.runId)
           const told = job ?? (notify && !sent.replayed ? await botNotify(threadId, title, args.content, ctx) : {})
           return json({ threadId, title: title ?? null, ...sent, delivery: deliveryOf(sent), ...(notJoined ? { notJoined } : {}), ...told, ...await setupOf(host, threadId, sent),
             ...(saved ? { ask: saved.launch.ask, attempt: requestKey, ...(saved.launch.operation ? { continued: true } : {}) } : {}), ...(recover ? { recovered: recover } : {}),
@@ -3738,14 +3752,15 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       target: localTarget,
       handler: async (args, ctx) => {
         const threadId = requiredId(args, 'threadId')
-        checkAssignedThread(ctx, threadId)
+        checkAssignedThread(ctx, threadId, typeof args.runId === 'string' ? { runId: args.runId } : undefined)
         if (isQualifiedId(threadId)) return interruptOnComputer(threadId, args, ctx)
         if (ownBotWork(threadId, ctx)) {
           // The run it names must be the work's active turn, as for any Stop: an old turn's Stop stops nothing.
           const runId = requiredId(args, 'runId')
           const work = await engine.stopBotWork(threadId, { runId, starter: engine.store.starterOf(ctx.caller.runId) })
-          if (work === null) throw new McpToolError('mousse_conflict', `Run ${runId} is not the work's running turn, so nothing was stopped. Read the thread again and name its active run.`, { conflict: 'run_not_active', expectedRunId: runId })
-          return json({ threadId, work })
+          if (work?.status === 'rejected') throw new McpToolError('mousse_conflict', 'Which work is on this thread could not be confirmed, so nothing was stopped. Try again.', { conflict: 'bot_work_unclear' })
+          if (work?.status !== 'stopped') throw new McpToolError('mousse_conflict', `Run ${runId} is not the work's running turn, so nothing was stopped. Read the thread again and name its active run.`, { conflict: 'run_not_active', expectedRunId: runId })
+          return json({ threadId, work: 'stopped' })
         }
         const runId = requiredId(args, 'runId')
         if (!host.stopRun) return notAvailable('thread_stop')

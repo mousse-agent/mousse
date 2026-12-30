@@ -722,6 +722,8 @@ export type CodexChatInput = {
    * `sandbox.startFailed`.
    */
   bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox'>>
+  /** Codex writes no rollout of the thread, and it is not kept to be resumed (`TurnInput.unwritten`). */
+  unwritten?: true
   onText: (text: string) => void
   onThinking?: (text: string) => void
   /** The run put `sep` into the cumulative text at `atOffset` (between two messages): not the model's words. */
@@ -1625,8 +1627,10 @@ export class CodexProviderService {
   private readonly strays = new Map<string, StrayThread>()
   /** Stops in progress by Mousse thread: the sweep that still interrupts a released chat's turn and helpers. */
   private readonly pendingSweeps = new Map<string, Promise<void>>()
-  /** Helpers of finished chats that were told to stop before their turn id was known. */
-  private readonly orphans = new Set<NativeHelpers>()
+  /** Helpers of finished chats that were told to stop before their turn id was known, with their Mousse thread. */
+  private readonly orphans = new Map<NativeHelpers, string>()
+  /** Mousse threads with a turn or command that did not confirm its end: it may run on in the shared process or beside it. */
+  private readonly unproven = new Set<string>()
   /** The Codex package each app-server process runs (`codexPackageOf`), for a bot's profile. */
   private readonly packages = new WeakMap<CodexConnection, string | undefined>()
   /**
@@ -3579,7 +3583,7 @@ export class CodexProviderService {
     if (run) return run.inScope(() => run.handle(notification))
     // A native helper's own thread: its turn belongs to the run that started it.
     const owner = [...this.turns.values()].find((candidate) => candidate.helpers.has(threadId))
-    const tracker = owner?.helpers ?? [...this.orphans].find((helpers) => helpers.has(threadId))
+    const tracker = owner?.helpers ?? [...this.orphans.keys()].find((helpers) => helpers.has(threadId))
     if (tracker) {
       tracker.handle(notification)
       // A helper's own helpers keep the run open and are stopped with it, but get no rows of their own.
@@ -3826,9 +3830,14 @@ export class CodexProviderService {
     const left = mine()
     if (left.length === 0) return 'stopped'
     for (const [key] of left) this.runningCommands.delete(key)
+    const proven = !this.unproven.has(threadId)
+    this.unproven.add(threadId)
     const roots = [...this.processes].flatMap((entry) => (!entry.done && entry.process.pid ? [entry.process.pid] : []))
     // No process is left: its commands ended with it.
-    if (roots.length === 0) return 'stopped'
+    if (roots.length === 0) {
+      if (proven) this.unproven.delete(threadId)
+      return 'stopped'
+    }
     const commands = left.map(([, entry]) => entry.command)
     let survivors: Array<{ pid: number; command: string }>
     try {
@@ -3840,7 +3849,20 @@ export class CodexProviderService {
       const names = survivors.map((entry) => `${entry.command} (process ${entry.pid})`).join(', ')
       throw new Error(`Codex's ${survivors.length === 1 ? 'command' : 'commands'} ${names} could not be stopped and may still be running.`)
     }
+    if (proven) this.unproven.delete(threadId)
     return 'stopped'
+  }
+
+  /**
+   * `ProviderAdapter.threadQuiet`: no turn, sweep, helper or command of the thread, each confirmed ended by the process
+   * that ran it. While a replaced app-server is still closing it can't tell: what that one still runs is not known.
+   */
+  threadQuiet(threadId: string): boolean | undefined {
+    if (this.activeThreads.has(threadId) || this.pendingSweeps.has(threadId) || this.unproven.has(threadId) ||
+      [...this.turns.values()].some((run) => run.mousseThreadId === threadId) ||
+      [...this.runningCommands.values()].some((command) => command.owner === threadId) ||
+      [...this.orphans.values()].includes(threadId)) return false
+    return [...this.processes].every((entry) => entry.conn === this.app?.conn) || undefined
   }
 
   /**
@@ -3917,6 +3939,8 @@ export class CodexProviderService {
   }
 
   private forgetCommands(): void {
+    // The process ended without saying these did.
+    for (const { owner } of this.runningCommands.values()) this.unproven.add(owner)
     this.runningCommands.clear()
     for (const waiter of [...this.commandWaiters]) waiter()
   }
@@ -3978,7 +4002,7 @@ export class CodexProviderService {
     run.helpers.stopAll(interrupt)
     if (everyRound) for (const threadId of run.helpers.running()) interrupt(threadId, '')
     // A known helper whose turn has not started is interrupted when it does, even after this chat ended.
-    if (run.helpers.awaitingTurn()) this.orphans.add(run.helpers)
+    if (run.helpers.awaitingTurn()) this.orphans.set(run.helpers, run.mousseThreadId)
   }
 
   private sendInterrupt(run: TurnRun): void {
@@ -4126,7 +4150,7 @@ export class CodexProviderService {
           interruptFloor: () => this.stopHelpers(run, true),
           dead: () => conn.signal.aborted
         })
-        if (outcome === 'deadline') console.warn('[codex] a thread or helper did not stop after being interrupted; releasing the run')
+        if (outcome === 'deadline') this.sweepGaveUp(run)
         return
       } catch (error) {
         if (!(error instanceof TreeOff)) throw error
@@ -4144,11 +4168,16 @@ export class CodexProviderService {
       if (run.isIdle() && run.helpers.running().length === 0) return
       const left = deadlineAt - Date.now()
       if (left <= 0) {
-        console.warn('[codex] a thread or helper did not stop after being interrupted; releasing the run')
+        this.sweepGaveUp(run)
         return
       }
       await run.nextActivity(Math.min(this.dependencies.helperTiming?.sweepRoundMs ?? 500, left), signal)
     }
+  }
+
+  private sweepGaveUp(run: TurnRun): void {
+    this.unproven.add(run.mousseThreadId)
+    console.warn('[codex] a thread or helper did not stop after being interrupted; releasing the run')
   }
 
   /**
@@ -4159,7 +4188,10 @@ export class CodexProviderService {
   private startSweep(run: TurnRun): Promise<void> {
     if (run.sweeping) return run.sweeping
     const done = this.sweep(run)
-      .catch((error: unknown) => console.warn('[codex] stopping the helpers failed', error instanceof Error ? error.message : String(error)))
+      .catch((error: unknown) => {
+        this.unproven.add(run.mousseThreadId)
+        console.warn('[codex] stopping the helpers failed', error instanceof Error ? error.message : String(error))
+      })
       .then(() => {
         this.release(run)
         if (this.pendingSweeps.get(run.mousseThreadId) === done) this.pendingSweeps.delete(run.mousseThreadId)
@@ -4419,9 +4451,10 @@ export class CodexProviderService {
       // Pinned twice: the request field and the config layer above user and workspace config.
       modelProvider: this.modelProvider,
       config: { ...overrides, model_provider: this.modelProvider },
-      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {})
+      ...(input.developerInstructions ? { developerInstructions: input.developerInstructions } : {}),
+      ...(input.unwritten ? { ephemeral: true } : {})
     }
-    const saved = this.settings.threads?.[input.threadId]
+    const saved = input.unwritten ? undefined : this.settings.threads?.[input.threadId]
     const headNow = input.headEntryId ?? null
     const sameInstance = saved && (saved.instanceId ?? CODEX_INSTANCE_ID) === (input.instanceId ?? CODEX_INSTANCE_ID)
     const sameCwd = saved && saved.cwd === cwd
@@ -4537,6 +4570,7 @@ export class CodexProviderService {
     let scope = this.scope
     let run: TurnRun | undefined
     let completedDelegateThread: { conn: CodexConnection; id: string } | undefined
+    let unwrittenThread: typeof completedDelegateThread
     let releaseThreads: (() => Promise<void> | undefined) | undefined
     let unopened: { conn: CodexConnection; id: string } | undefined
     // Hands back the batches the turn took that Codex never read (set once the turn's delivery exists).
@@ -4578,8 +4612,9 @@ export class CodexProviderService {
       unopened = { conn, id: codexThreadId }
       signal.throwIfAborted()
       const account = this.threadOwner(conn)
+      if (input.unwritten) unwrittenThread = { conn, id: codexThreadId }
       // The thread is not resumable until the turn's end is recorded (`commitConversation`).
-      this.saveThread(input.threadId, { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) })
+      else this.saveThread(input.threadId, { codexThreadId, account, cwd: resolve(input.cwd), instanceId: input.instanceId ?? CODEX_INSTANCE_ID, ...botInstructionsKey(input) })
       input.onSession?.({ codexThreadId })
       let current!: TurnRun
       const abortRetryTurn = (turnId: string | undefined): void => {
@@ -4895,6 +4930,7 @@ export class CodexProviderService {
       run?.mute()
       run?.cancelQuestions()
       await releaseThreads?.()
+      if (unwrittenThread) void this.unloadThread(unwrittenThread.conn, unwrittenThread.id)
       if (completedDelegateThread) this.scheduleThreadUnload(completedDelegateThread.conn, completedDelegateThread.id)
       this.closeWhenIdle(CODEX_IDLE_CLOSE_MS)
       timing.end(outcome)

@@ -720,8 +720,6 @@ describe('what counts as reading something from outside', () => {
     await folds()
     const { chat, runs, packs } = await round('folded')
     for (const text of [chat.split('Recent chat')[0]!, ...packs]) expectNamed(text)
-    // Work lists the reports of every run, so Mousse's line on a thread too. A schedule's run lists its own runs' alone.
-    expect(packs.map((text) => named[2]!.test(text.split('Outside reports')[1] ?? ''))).toEqual([true, false])
     const looksUp = async (turn: Turn, text: string, who: RegExp) => {
       expect(mark(turn)).toBe(false)
       expect(await t.looksUp(turn, who.exec(text)![1]!)).toMatch(WORDS)

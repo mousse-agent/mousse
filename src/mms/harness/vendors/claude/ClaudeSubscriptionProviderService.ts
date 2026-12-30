@@ -288,6 +288,8 @@ export type ClaudeSubscriptionChatInput = {
   cwd: string
   model: string
   prompt: string
+  /** A bot's turn Claude Code saves no session of, and none is resumed for (`TurnInput.unwritten`). */
+  unwritten?: true
   /** Prefixed to the prompt: the turn's skills, mode, applet catalogue and usable Mousse tools. */
   turnPreamble?: string
   /** Immutable head entry ID before this turn (`latestModelHeadEntryId`), or `null`. */
@@ -3090,7 +3092,10 @@ export class ClaudeSubscriptionProviderService {
    * said in the thread, so it does not look stopped while it still runs.
    */
   private reapClosed(threadId: string, target: ClaudeProcess | undefined): Promise<boolean> | undefined {
-    if (target === undefined) return
+    if (target === undefined) {
+      this.unproven.add(threadId)
+      return
+    }
     const { pid, root } = target
     // The process is known by its handle and the time it was started, so a pid given to another program meanwhile is never killed.
     const reap = this.dependencies.reap ?? ((at: number, known?: SpawnedRoot) => reapProcessTree(at, { graceMs: CLAUDE_STOP_GRACE_MS, ...(known ? { root: known } : {}) }))
@@ -3107,12 +3112,24 @@ export class ClaudeSubscriptionProviderService {
         console.warn('[claude-subscription] could not end a stopped Claude Code process', { threadId, pid, error: error instanceof Error ? error.message : String(error) })
         return false
       }
-    ).finally(() => this.reaping.delete(reaping))
-    this.reaping.add(reaping)
+    ).then((gone) => {
+      this.reaping.delete(reaping)
+      if (!gone) this.unproven.add(threadId)
+      return gone
+    })
+    this.reaping.set(reaping, threadId)
     return reaping
   }
-  /** Process trees being ended (`reapClosed`). */
-  private readonly reaping = new Set<Promise<boolean>>()
+  /** Process trees being ended (`reapClosed`), with their thread. */
+  private readonly reaping = new Map<Promise<boolean>, string>()
+  /** Threads with a Claude Code process whose end was not confirmed: closed without a reap, or it survived one. */
+  private readonly unproven = new Set<string>()
+
+  /** `ProviderAdapter.threadQuiet`: no turn or process of the thread, and every process it had is confirmed gone. */
+  threadQuiet(threadId: string): boolean {
+    return !this.activeThreads.has(threadId) && !this.queries.has(threadId) && !this.oneShotExits.has(threadId) && !this.live.has(threadId) &&
+      !this.unproven.has(threadId) && ![...this.reaping.values()].includes(threadId)
+  }
   private readonly windowsTrees = new Set<WindowsProviderTree>()
 
   private trackWindowsTree(tree: WindowsProviderTree): void {
@@ -3272,8 +3289,9 @@ export class ClaudeSubscriptionProviderService {
         notice: (text) => this.notifyHost(() => this.liveHost?.notice?.(threadId, text)),
         taskEnded: (info) => this.notifyHost(() => this.liveHost?.taskEnded?.(threadId, info)),
         movedCommand: (event) => this.notifyHost(() => this.liveHost?.movedCommand?.(threadId, event)),
-        ended: () => {
+        ended: (reason) => {
           if (this.live.get(threadId) === created) this.live.delete(threadId)
+          if (reason === 'died') this.unproven.add(threadId)
           const cleanup = created.meta.cleanup as (() => void) | undefined
           created.meta.cleanup = undefined
           cleanup?.()
@@ -3832,6 +3850,13 @@ export class ClaudeSubscriptionProviderService {
       else if (query) endOneShot(query)
       this.questions.dismissAllForThread(input.threadId)
     }
+    /** The last one-shot query whose process is being reaped. */
+    let reaped: Query | undefined
+    /** Closes a one-shot query that has ended: the SDK's close alone does not say when its process is gone. */
+    const closeOneShot = (ended: Query): void => {
+      ended.close()
+      if (reaped !== ended) this.unproven.add(input.threadId)
+    }
     /**
      * A one-shot query ends its process with the turn; one that does not exit is killed (`reapClosed`). One whose prompt
      * carries steers Claude Code has not been seen reading is sent SIGTERM at once through Mousse's handle, as a warm
@@ -3840,6 +3865,7 @@ export class ClaudeSubscriptionProviderService {
      * the turn reads what the process wrote before it died (`drainCarried`), then closes it.
      */
     const endOneShot = (ending: Query): void => {
+      reaped = ending
       const target = claudeQueryProcess(ending)
       if (carried) {
         if (!target?.terminate?.())
@@ -3866,7 +3892,8 @@ export class ClaudeSubscriptionProviderService {
       }
     }
     // A native session belongs to one instance; another instance starts fresh.
-    let stored = this.sessions.get(input.threadId)
+    // A turn nothing is kept of goes on with nothing either.
+    let stored = input.unwritten ? undefined : this.sessions.get(input.threadId)
     if (stored?.fork && (input.historyHandedOver || input.handoffUnplanned || locked)) {
       // The prompt carries the parent's history, or whether turns ran elsewhere since the branch was made
       // is unknown: the branch is not resumed beside it.
@@ -3928,6 +3955,7 @@ export class ClaudeSubscriptionProviderService {
       [...turnsBefore(sessionId), promptId ? { prompt: promptId } : {}].slice(-KEPT_TURNS)
     /** Saves `sessionId`, which this turn runs in, as the thread's session; `holds`: it holds this turn (`SessionHead.midTurn`). */
     const saveSession = (sessionId: string, holds: boolean, turns?: SessionTurn[]): void => {
+      if (input.unwritten) return
       if (holds) this.ranHere.add(input.threadId)
       const current = this.sessions.get(input.threadId)
       // A fork's branch Claude Code made is the thread's session now, whatever became of the turn.
@@ -4310,7 +4338,9 @@ export class ClaudeSubscriptionProviderService {
         readOnlyChild,
         botWarm ? claudeBotLaunchKey(botWarm, claudeBotOptions(lockedTurn!, { env, mousseTools: Boolean(input.mcp) }), flags) : null,
         signIn.identity ?? null,
-        credentialKey ?? null
+        credentialKey ?? null,
+        // A process whose turns are not saved never takes one that is, nor the other way round.
+        input.unwritten ?? false
       ]
       const reusable = input.continuation || fresh ? undefined : this.reusableLive(input.threadId, hard, resume, headNow)
       if (!resume && !branch && !reusable && candidate) {
@@ -4468,11 +4498,14 @@ export class ClaudeSubscriptionProviderService {
         for (const name of CLAUDE_BOT_REMOVED_OPTIONS) delete options[name]
         // The same thread's own session resumes; nothing else is carried over.
         Object.assign(options, continued())
+        if (input.unwritten) options.persistSession = false
         return options
       }
       // A batch offered before the live run exists would have nowhere to go, so a turn takes queued messages only once
       // its message is pushed.
       const startSteering = (): void => {
+        // Without a saved session there is nothing to start over from for a message taken in on the way: it waits for the end.
+        if (input.unwritten) return
         unregister ??= input.delivery?.register({ offer })
         if (holdTimer) return
         holdTimer = setInterval(() => {
@@ -4793,7 +4826,7 @@ export class ClaudeSubscriptionProviderService {
           query = undefined
           // The query is over: what waits for the turn's end restarts it.
           if (!interruptRequested && !controller.signal.aborted) await input.delivery?.atBoundary()
-          if (!detached) completed.close()
+          if (!detached) closeOneShot(completed)
           if (!steers.length) {
             if (steerUnanswered) input.onSteerUnanswered?.()
             break
@@ -4851,6 +4884,7 @@ export class ClaudeSubscriptionProviderService {
       assertSignIn()
       const sessionId = frames.sessionId
       if (!success || !sessionId) throw new Error('Claude Code ended before completing the turn')
+      if (input.unwritten) return frames.text
       saveSession(sessionId, true, withTurn(sessionId))
       if (live && liveRun) this.liveCommits.set(input.threadId, { live, run: liveRun })
       input.onSession?.({ sessionId, ...(promptId ? { promptId } : {}) })
@@ -4861,6 +4895,7 @@ export class ClaudeSubscriptionProviderService {
         controller.abort(sessionLost)
         if (live) this.closeLiveSession(input.threadId, live)
         else if (query) {
+          reaped = query
           const target = claudeQueryProcess(query)
           target?.terminate?.()
           void this.reapClosed(input.threadId, target)
@@ -4891,7 +4926,7 @@ export class ClaudeSubscriptionProviderService {
         liveRun.onRead = undefined
         liveRun.onWaiting = undefined
         liveRun.onTaken = undefined
-      } else query?.close()
+      } else if (query) closeOneShot(query)
       // A bot's warm process outlives only a turn that finished: one that failed, was stopped or reached its deadline ends
       // with its process, and the next turn starts a fresh one. So does one asked to close meanwhile (`releaseBotProcess`).
       if (live?.meta.bot && (!success || live.meta.closeAfterTurn)) this.closeLiveSession(input.threadId, live)
@@ -4932,7 +4967,7 @@ export class ClaudeSubscriptionProviderService {
         // that session, and the next turn resumes it. One that failed otherwise is not resumed from there.
         const stopped = !success && sessionId !== undefined && (input.signal?.aborted === true || usageLimited)
         const savedSessionId = (modelBegan || stopped ? sessionId : undefined) ?? metrics.snapshot()?.sessionId
-        if (savedSessionId && this.configured()) {
+        if (savedSessionId && !input.unwritten && this.configured()) {
           // The prompt of a turn that did not finish but reached the session is a turn of it: a later cut
           // leaves it out with the turns after it. A finished turn saved its own above.
           const reached = promptId !== undefined && (stopped || (liveRun !== undefined && liveRun.ids.size > 0))
@@ -5018,7 +5053,7 @@ export class ClaudeSubscriptionProviderService {
     for (const threadId of this.live.keys()) this.questions.dismissAllForThread(threadId)
     this.closeLive()
     const drain = [...this.windowsTrees].map((tree) => tree.stop())
-    const results = await Promise.allSettled([...this.reaping, ...drain, oneShotsStopped])
+    const results = await Promise.allSettled([...this.reaping.keys(), ...drain, oneShotsStopped])
     const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
     if (failures.length) throw new AggregateError(failures.map((failure) => failure.reason), 'Claude processes could not be stopped')
   }

@@ -1,3 +1,4 @@
+import type { GroupDraftFile, GroupMessageFile } from './groupFiles'
 import type { GroupMessageMark, GroupPermissionEvent, GroupPermissionMethod } from './groupPermissions'
 
 export type ChannelSummary = {
@@ -63,6 +64,9 @@ export type GroupPage = Channel & {
     mentions?: string[]
     /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
     clientMessageId?: string
+    files?: GroupMessageFile[]
+    /** The text only stands in for the files, for an app that knows none: it is not shown. */
+    fallback?: true
     mark?: GroupMessageMark
   }[]
 }
@@ -93,6 +97,14 @@ const groupTextEncoder = new TextEncoder()
 export const groupMessageTooLong = (text: string) =>
   text.length > maxGroupMessageBytes || groupTextEncoder.encode(text).length > maxGroupMessageBytes
 
+/**
+ * A message as it is read back, at any size: what this computer writes stays within `groupMessageTooLong`, but a newer
+ * writer can send more, and a page is never refused for one longer message in it.
+ */
+export function isReadGroupMessageText(value: unknown): value is string {
+  return typeof value === 'string' && /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
+}
+
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
 export function isGroupMessageText(value: unknown): value is string {
@@ -108,7 +120,20 @@ export function isGroupMessageText(value: unknown): value is string {
  * `createdAt` (Unix ms) makes a send recoverable (`groups.send.recoverable`): repeated unchanged, the client knows it
  * again even after it lost its own record. It is there from the first attempt on, or never.
  */
-export type GroupSend = Channel & { clientMessageId: string; text: string; mentions: string[]; createdAt?: number }
+export type GroupSend = Channel & {
+  clientMessageId: string
+  /** Blank only with `files`. */
+  text: string
+  mentions: string[]
+  createdAt?: number
+  /** Kept on this computer (`groups.files.stage`), so only a message that is kept too (`groups.unsent.save`) has any. */
+  files?: GroupDraftFile[]
+}
+/** The request the Group's client gets: its files are uploaded and named by their upload. */
+export type GroupSendRequest = Omit<GroupSend, 'files'> & { files?: string[] }
+/** Whether a message with this text can be sent: it needs words or a file. */
+export const isGroupMessageBody = (text: unknown, files: readonly unknown[] | undefined): text is string =>
+  isGroupMessageText(text) || (!!files?.length && typeof text === 'string' && !/\P{White_Space}/u.test(text) && !groupMessageTooLong(text))
 /** A send that is kept on this computer until it is confirmed. */
 export type KeptGroupSend = GroupSend & { createdAt: number }
 export type GroupReceipt = Channel & {
@@ -177,8 +202,9 @@ export type GroupCalls = {
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
   'groups.channels.info': [Channel, ChannelInfo]
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
-  'groups.send': [GroupSend, GroupReceipt]
+  'groups.send': [GroupSendRequest, GroupReceipt]
 } & GroupEditCalls &
+  GroupReactionCalls &
   GroupBotCalls &
   GroupServerCalls &
   GroupTrustCalls &
@@ -277,6 +303,25 @@ export const GROUP_EDIT_METHODS = [
   'groups.leave',
   'groups.delete'
 ] as const satisfies readonly (keyof GroupEditCalls)[]
+/** Who reacted to a message, by emoji: each person is under one emoji at most, and an emoji without anyone is left out. */
+export type GroupReactions = {
+  messageId: string
+  /** Grows with every change of this message's reactions, so an answer that comes late is known as the older one. */
+  version: string
+  reactions: { emoji: string; memberIds: string[] }[]
+}
+/**
+ * Reactions to a channel's messages. They need a client and a server that keep them (mousse-spaces #166): without both methods advertised, or where a Group's server refuses the read, no reaction is offered.
+ */
+export type GroupReactionCalls = {
+  /** Those of messages on screen. A message that is not named in the answer cannot be read any more. */
+  'groups.reactions': [Channel & { messageIds: string[] }, Channel & { messages: GroupReactions[] }]
+  /** Sets this person's one reaction, or takes it away (`null`). The same again changes nothing, from any device. */
+  'groups.react': [Channel & { messageId: string; emoji: string | null }, Channel & GroupReactions]
+}
+export const GROUP_REACTION_METHODS = ['groups.reactions', 'groups.react'] as const satisfies readonly (keyof GroupReactionCalls)[]
+/** The messages one `groups.reactions` may ask about. */
+export const GROUP_REACTION_IDS = 64
 /**
  * What is left of members' own bots in a Group: taking one or a waiting one out (mousse-spaces
  * #59 and #60, private server only). None can be added, and none answers.
@@ -393,6 +438,8 @@ export type GroupWatchEvent =
   // `begins`: where the watch of a channel starts. Its messages up to there are not new.
   | (Channel & { reason: 'message'; head: string; mentions?: string[]; messageId?: string; begins?: true })
   | (Channel & { reason: 'read'; maxRead: string })
+  // Someone's reaction changed: read again for that message, or for all on screen when changes may have been missed.
+  | (Channel & { reason: 'reaction'; messageId?: string; version?: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.

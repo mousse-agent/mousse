@@ -111,7 +111,10 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
     const b = await bed()
     b.recorder.respond(script([{ text: 'hello' }]))
     const first = harness(b.root, { cwd: b.scratch }, { bot: bot(b.root, b.scratch) })
-    expect((await b.engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('hello')
+    const running = b.engine.startTurn(first.input, first.sink, first.ctl, first.host)
+    expect(b.engine.threadQuiet('t1')).toBe(false)
+    expect((await running).text).toBe('hello')
+    expect(b.engine.threadQuiet('t1')).toBe(true)
     expect(b.spawned).toHaveLength(1)
     expect(b.reports).toEqual([{ pid: b.spawned[0], threadId: 't1' }])
     // Never kept warm: the process is gone as the turn returns.
@@ -143,14 +146,14 @@ describe.skipIf(process.platform === 'win32')('Pi bot turns (Pi RPC engine, real
   }, 120_000)
 })
 
-it("leaves nothing of a bot's turn in any file: Pi's session, its home or the turn's folders", async () => {
+it("leaves nothing of a Group turn in any file: Pi's session, its home or the turn's folders", async () => {
   const s = await setup(cleanups, { baseEnv: PLANTED, onBotProcess: () => undefined, credentialKind: () => 'api_key' })
   const root = realpathSync(s.project)
   const scratch = join(root, '..', 'bot-scratch')
   mkdirSync(scratch, { recursive: true })
   writeFileSync(join(root, 'note.txt'), 'a note')
   s.recorder.respond(script([{ text: 'canary-first', tool: { name: 'read', args: { path: join(root, 'note.txt') } } }, { text: 'canary-answer' }]))
-  const turn = harness(root, { cwd: scratch, prompt: 'canary-asked' }, { bot: bot(root, scratch) })
+  const turn = harness(root, { cwd: scratch, prompt: 'canary-asked', unwritten: true }, { bot: bot(root, scratch) })
   expect((await s.engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)).text).toContain('canary-answer')
   expect(s.recorder.requests).toHaveLength(2)
   const files = (dir: string): string[] => readdirSync(dir).flatMap((name) => { const path = join(dir, name); return statSync(path).isDirectory() ? files(path) : [path] })

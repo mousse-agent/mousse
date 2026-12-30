@@ -1,4 +1,5 @@
 import {
+  GROUP_SEND_PASSING,
   GROUP_WATCH,
   type GroupCachedInput,
   type GroupCachedReply,
@@ -13,8 +14,9 @@ import {
   type GroupWatchReply
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
-import { validPermissionInput, validPhoneProposal } from './validation'
-import { admissionOps, livePersonal, phoneOps, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import { validComputerProposal, validPermissionInput, validPhoneProposal } from './validation'
+import { admissionOps, livePersonal, phoneOps, type ComputerPeer, type PersonalOp, type PersonalProfile, type PhonePeer } from './runtime/livePersonal'
+import type { ComputerFlight } from './runtime/computerPersonal'
 import { draftOps, nativeDraft, type DraftOp } from './runtime/nativeDraft'
 import { createRoleHandlers } from './runtime/roles'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionEvent } from '../../shared/groupPermissions'
@@ -28,7 +30,9 @@ import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilit
 import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
-import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validInput, validReply, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
+import type { StagedFiles } from './files/stagedFiles'
+import { GROUP_FILE_OPS, type GroupFileCalls, type GroupFileOp } from '../../shared/groupFiles'
+import { chatMethods, methods, readChannelAudience, validAudienceInput, validCachedInput, validFileBytes, validInput, validReply, validUploadPart, validUploadStart, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
 
@@ -56,6 +60,8 @@ const errors = new Set([
   'blocked_address',
   'not_confirmed',
   'storage_unavailable',
+  // The message a file was asked of expired, or an upload did.
+  'gone',
   // Group management: a page or operation this client cannot use with this server.
   'update_required',
   // Version 2: command status, joins and invitations.
@@ -95,10 +101,20 @@ function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
 
+/** A reply that took this long says, in the log, how much of it was the wait for the pipe and how much the client. */
+const SLOW_REPLY_MS = 5_000
+
+function slowReply({ op, queued, written }: { op: string; queued: number; written?: number }) {
+  const now = Date.now()
+  if (now - queued < SLOW_REPLY_MS) return
+  // Method names only: nothing about the Group or its people.
+  console.warn('[groups] slow reply', { op, pipeWaitMs: (written ?? now) - queued, clientMs: written ? now - written : 0 })
+}
+
 /** The child's operations for Groups hosted by Mousse Plus. Never offered to a window. */
 export const MANAGED_OPS = ['groups.create', 'groups.create.status', 'groups.pass.supply'] as const
 // Only the local responder service uses the bot key. None of these calls is in the window's method list.
-type ResponderOp = 'groups.bots.register' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
+type ResponderOp = 'groups.bots.register' | 'groups.bots.look' | 'groups.bots.list' | 'groups.bots.mentions' | 'groups.bots.reply' | 'groups.bots.reply.status'
 const roleOps = ['groups.roles.list', 'groups.roles.save', 'groups.roles.remove'] as const
 const rightOps = ['groups.rights.read', 'groups.rights.save', 'groups.rights.agree', 'groups.receipts.list'] as const
 const permissionOps = [...roleOps, ...rightOps, 'groups.features', 'groups.commands.status'] as const
@@ -111,6 +127,7 @@ export type ManagedOp =
   | 'groups.issuers.set'
   | 'groups.hosted.sync'
   | 'groups.hosted.clear'
+  | GroupFileOp
 
 /**
  * `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. A join or a joined
@@ -245,10 +262,15 @@ type WatchAck = Omit<GroupWatchReply, 'groupId'> & {
   watchId?: string
   mentions: boolean
   readSync: boolean
+  reactions: boolean
 }
 
 type Pending = {
   id: number
+  op: string
+  /** When it was queued, and when it was written to the client: the wait for the pipe and the client's own time. */
+  queued: number
+  written?: number
   events: PassNeeded[]
   /** The pieces of a reply too large for one frame that have come so far. */
   parts?: string[]
@@ -262,7 +284,7 @@ type Pending = {
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
-  // GroupService bounds all outstanding calls (including handshake waiters).
+  // Every call waits here in order, however many there are; none is refused for their number.
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
   private timer?: NodeJS.Timeout
@@ -340,7 +362,8 @@ class Session {
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
-    guard?: GroupSendGuard
+    guard?: GroupSendGuard,
+    signal?: AbortSignal
   ): Promise<{ result: T; events: PassNeeded[] }> {
     let capabilities: GroupCapability[]
     try {
@@ -362,7 +385,7 @@ class Session {
       const { includeLook: _, ...plain } = input as GroupCalls['groups.info'][0]
       sent = plain
     }
-    const reply = await this.exchange(method, sent, valid, guard && (() => withdrawn(guard)))
+    const reply = await this.exchange(method, sent, valid, guard && (() => withdrawn(guard)), signal)
     if (this.stopped) throw failure()
     return reply
   }
@@ -385,6 +408,7 @@ class Session {
     // Opt into read-sync events only for clients that support Slice 5/9 discovery+read-sync (avoids unknown-field
     // rejection on older clients whose WatchRequest uses deny_unknown_fields).
     const readSync = (capabilities as string[]).includes('groups.hosted.sync')
+    const reactions = capabilities.includes('groups.reactions')
     const resumes = (capabilities as string[]).includes(WATCH_RESUME)
     const input = resumes ? all : { ...all, channelIds: all.channelIds.slice(0, OLD_CLIENT_CHANNELS) }
     const seen = from?.channels.filter((c) => input.channelIds.includes(c.channelId)) ?? []
@@ -393,6 +417,7 @@ class Session {
       ...input,
       ...(mentions ? { mentions: true } : {}),
       ...(readSync ? { readSync: true } : {}),
+      ...(reactions ? { reactions: true } : {}),
       ...(resumes
         ? {
             resume: true,
@@ -417,7 +442,8 @@ class Session {
             watchId: ack.watchId,
             resumes,
             mentions,
-            readSync
+            readSync,
+            reactions
           })
           resolve(events)
         }
@@ -443,29 +469,55 @@ class Session {
     op: GroupMethod | ManagedOp | PrivateOp | PublicationOp | CalendarOperation | DraftOp | 'groups.wake.take' | 'groups.audience' | 'hello' | typeof GROUP_WATCH | typeof GROUP_UNWATCH,
     input: unknown,
     valid: (value: unknown) => value is T,
-    hold?: Pending['hold']
+    hold?: Pending['hold'],
+    signal?: AbortSignal
   ): Promise<{ result: T; events: PassNeeded[] }> {
-    return new Promise((resolve, reject) =>
-      this.enqueue(op, input, {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) return reject(failure())
+      const abort = () => pending && this.withdraw(pending)
+      const done = () => signal?.removeEventListener('abort', abort)
+      const pending = this.enqueue(op, input, {
         accept(value, events) {
+          done()
           if (!valid(value)) throw failure()
           resolve({ result: value, events })
         },
-        reject,
-        hold
+        reject(error) {
+          done()
+          reject(error)
+        },
+        // Asked right before it is written: one taken back meanwhile is never written, even before its listener ran.
+        hold: () => (signal?.aborted ? failure() : hold?.())
       })
-    )
+      // Refused at once (too large, or the client stopped): nothing is left to take back.
+      if (pending && this.queue.includes(pending)) signal?.addEventListener('abort', abort, { once: true })
+    })
   }
 
-  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>) {
+  /**
+   * A request nobody waits for any more. One still waiting its turn only leaves the queue: the others go on. One the client
+   * already has ends this client, as its answer could not be told from the next one's.
+   */
+  private withdraw(pending: Pending) {
+    const at = this.queue.indexOf(pending)
+    if (at < 0) return
+    if (at === 0 && this.timer) return this.stop()
+    this.queue.splice(at, 1)
+    pending.reject(failure())
+    this.dispatch()
+  }
+
+  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>): Pending | undefined {
     if (this.stopped || this.next > 0xffffffff) {
       this.stop()
       settle.reject(failure())
       return
     }
     const id = this.next++
-    this.queue.push({ id, events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle })
+    const pending: Pending = { id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle }
+    this.queue.push(pending)
     this.dispatch()
+    return pending
   }
 
   private dispatch() {
@@ -494,6 +546,7 @@ class Session {
       })
       this.stop()
     }, timeoutMs)
+    request.written = Date.now()
     try {
       this.child.stdin.write(frame)
     } catch {
@@ -543,6 +596,7 @@ class Session {
     clearTimeout(this.timer)
     this.timer = undefined
     this.queue.shift()
+    slowReply(request)
     if (value.re === 1 && 'error' in value) this.stop()
     // Finish parsing this batch before another ID becomes eligible for a reply.
     else if (this.queue.length) queueMicrotask(() => this.dispatch())
@@ -637,6 +691,8 @@ type Watch = {
   mentions?: boolean
   // Set once the watch opted into `readSync: true`; read events on any other watch are dropped.
   readSync?: boolean
+  // Set once the watch opted into `reactions: true`; those events on any other watch are dropped.
+  reactions?: boolean
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -651,6 +707,8 @@ const LOST = new Set(['access_denied', 'reset_required'])
 const CAN_PASS = new Set(['unavailable', 'busy', 'storage_unavailable', 'access_denied', 'pass_required', 'pass_expired', 'pass_invalid', 'stale_generation'])
 /** Those that say something about the way to the Group's server, or the server itself. */
 const OF_SERVER = new Set(['unavailable', 'busy', 'storage_unavailable'])
+/** How long one request uploads before it answers how far it came. */
+const UPLOAD_MS = 5_000
 const REVIVE_FIRST_MS = 2_000
 const REVIVE_LONGEST_MS = 60_000
 const TERMINAL_DENIAL_CODES = new Set([
@@ -662,10 +720,9 @@ const TERMINAL_DENIAL_CODES = new Set([
   'not_linked',
   'not_plus'
 ])
-const IDLE_PASS_QUEUE_LIMIT = 16
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
-/** A client with this reads bots' looks in `groups.info`. Mousse itself never sets one. */
+/** A client with this reads bots' looks in `groups.info`, and sets one for the bot's owner. */
 const BOT_LOOKS = 'groups.bots.look'
 /** The client goes on with a watch from where the last one stopped, and covers every channel of a Group. */
 const WATCH_RESUME = 'groups.watch.resume'
@@ -680,6 +737,7 @@ export class GroupService {
   private personalProfile?: PersonalProfile
   private readonly calendarLogins = new WeakMap<CalendarSettingsScope, string>()
   private readonly trackedPhones = new WeakMap<AbortSignal, Set<string>>()
+  private readonly computerAdds = new Map<string, ComputerFlight>()
 
   setPersonalProfile(profile: PersonalProfile) {
     if (this.personalProfile !== profile) this.stopDrafts()
@@ -718,6 +776,46 @@ export class GroupService {
     const list = roles['groups.roles.list']
     if (!list) throw failure('not_available')
     return owner.phone(this.phoneReviews, peer, method, input, () => list({ groupId }, reader.lifetime))
+  }
+
+  async computerAvailable() {
+    if (!this.personalProfile || this.disposed) return false
+    const caps = await this.listed()
+    return privateCapabilities(caps) && [...admissionOps, ...phoneOps,
+      'groups.rights.read', 'groups.rights.save'].every(key => caps.includes(key))
+  }
+
+  async computerRequest(method: string, raw: unknown, peer: ComputerPeer) {
+    if (!validComputerProposal(method, raw) || peer.agent !== false ||
+        peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    const input = structuredClone(raw) as { spaceId: string }
+    const { spaceId } = input
+    // Resolve the cross-device spaceId from state B already holds — never call groups.list, open, join, or enroll.
+    const resolved = this.joinedGroupLookup?.(spaceId, this.discoveredIds) ?? { joining: false }
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (resolved.joining) {
+      throw new DomainRpcError('not_in_group', 'This computer is still joining this Group.', { joining: true })
+    }
+    const groupId = resolved.groupId
+    if (!groupId || this.discoveredIds.has(groupId)) throw failure('not_in_group')
+    let session
+    try {
+      session = await this.permissionSession(groupId, peer.lifetime)
+    } catch (error) {
+      if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+      const code = (error as { code?: string } | null)?.code
+      if (code === 'access_denied' || code === 'not_found' || code === 'forbidden') throw failure('not_in_group')
+      throw error
+    }
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!session?.still() || !session.rights) throw failure('not_in_group')
+    const reader = await this.privateSession(groupId, peer.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!reader || reader.lifetime.aborted) throw failure('not_in_group')
+    const owner = await this.liveOwner(groupId, session, reader.lifetime)
+    if (peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
+    if (!owner) throw failure('not_in_group')
+    return owner.computer(peer, spaceId, method, input, this.computerAdds)
   }
 
   async liveOwner(groupId: string, session: {
@@ -797,16 +895,17 @@ export class GroupService {
   private disposed = false
   /** A list was refused because the client had no time for it: the windows read theirs once it answers again. */
   private listRefused = false
-  /** A request found every slot taken: the windows ask again when one is free. */
-  private slotRefused = false
   /** The Groups a request failed for in a way that can pass; `''` when it was for none. Cleared by `mayWorkNow`. */
   private readonly failedFor = new Set<string>()
   /** The Groups whose live connection was made again for such a failure, until a request for them works. */
   private readonly remade = new Set<string>()
   private reviving?: NodeJS.Timeout
   private reviveWait = REVIVE_FIRST_MS
-  /** The requests in flight. One count per client process: those of an ended one hold no slot of the next. */
-  private slots = { active: 0 }
+  /**
+   * The requests in flight, however many: the client takes them all and answers them in order. One count per client
+   * process, so those of an ended one are not counted for the next.
+   */
+  private inFlight = { active: 0 }
 
   constructor(
     readonly profileId: string,
@@ -833,6 +932,18 @@ export class GroupService {
   /** Which Groups of a list page this service answers with. */
   setListFilter(filter: (groups: GroupSummary[]) => GroupSummary[]) {
     this.listFilter = filter
+  }
+
+  private joinedGroupLookup?: (spaceId: string, discoveredIds: ReadonlySet<string>) => { groupId?: string; joining: boolean }
+  /** Read-only reverse lookup from cross-device Space ID to this device's joined Group handle (no client call). */
+  setJoinedGroupLookup(lookup: (spaceId: string, discoveredIds: ReadonlySet<string>) => { groupId?: string; joining: boolean }) {
+    this.joinedGroupLookup = lookup
+  }
+
+  /** This device's own Group for a Space, never one it only heard of. No client call, and nothing is joined. */
+  joinedHere(spaceId: string): { groupId?: string; joining: boolean } {
+    const found = this.joinedGroupLookup?.(spaceId, this.discoveredIds) ?? { joining: false }
+    return found.groupId && this.discoveredIds.has(found.groupId) ? { joining: found.joining } : found
   }
 
   private gate?: () => Promise<void> | undefined
@@ -873,8 +984,8 @@ export class GroupService {
     this.readers.clear()
     this.discoveredIds.clear()
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
-    if (!this.slots.active && !this.watches.size) return this.changed()
-    this.slots = { active: 0 }
+    if (!this.inFlight.active && !this.watches.size) return this.changed()
+    this.inFlight = { active: 0 }
     await this.session?.close()
   }
 
@@ -946,12 +1057,6 @@ export class GroupService {
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
-    if (this.slots.active >= 8) {
-      console.warn('[groups] client busy', { op: method, active: this.slots.active })
-      this.failedFor.add('')
-      this.slotRefused = true
-      throw failure('busy')
-    }
     let session: Session
     try {
       session = this.connect()
@@ -959,12 +1064,9 @@ export class GroupService {
       this.failedOnce(undefined, input, error)
       throw error
     }
-    const slots = this.slots
-    slots.active++
-    const cancel = () => session.stop()
+    const inFlight = this.inFlight
+    inFlight.active++
     const since = this.messages?.epoch ?? 0
-
-    signal?.addEventListener('abort', cancel)
     const allowEnrolledHandle =
       (method === 'groups.info' || method === 'groups.open') &&
       'groupId' in input &&
@@ -973,7 +1075,8 @@ export class GroupService {
     const valid = (value: unknown): value is GroupCalls[M][1] =>
       validReply(method, input, value, allowEnrolledHandle)
     try {
-      const result = await this.passing(session, method, input, requireChat, valid, guard)
+      // A window that closes takes back what it asked: still waiting, it just leaves the queue (`Session.withdraw`).
+      const result = await this.passing(session, method, input, requireChat, valid, guard, signal)
       // The server has it, whoever still waits for this answer.
       this.settle(method, result)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
@@ -1005,12 +1108,7 @@ export class GroupService {
       if (!signal?.aborted) this.failedOnce(this.session === session ? session : undefined, input, error)
       throw error
     } finally {
-      signal?.removeEventListener('abort', cancel)
-      slots.active--
-      if (this.slotRefused) {
-        this.slotRefused = false
-        this.mayWorkNow()
-      }
+      inFlight.active--
     }
   }
 
@@ -1143,6 +1241,7 @@ export class GroupService {
   /** A window closed: it leaves every watch, and another window goes on with what it had not sent yet. */
   forget(connection: string) {
     if (this.unsent?.release(connection)) this.relist()
+    this.files?.release(connection)
     this.away.delete(connection)
     for (const [groupId, watch] of [...this.watches]) if (watch.windows.delete(connection)) this.release(groupId, watch)
   }
@@ -1343,6 +1442,8 @@ export class GroupService {
     const { event: pushed, watchId } = parsed
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
+    // Taken, and not acted on yet: until desktop sends past the old limits, what a Group takes changes nothing here.
+    if (pushed.reason === 'capabilities') return true
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
     if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
     // Messages expired unread: the window reads the channel, which says so.
@@ -1354,9 +1455,10 @@ export class GroupService {
     if (watchId && watch.watchId && watchId !== watch.watchId) return true
     if (event.reason === 'revision' || event.reason === 'ended') this.readers.invalidate(event.groupId)
     if (event.reason === 'ended' && event.error === 'access_denied') this.remember((messages) => messages.forget(event.groupId))
-    if ((event.reason === 'message' || event.reason === 'read') && !watch.channels.some((c) => c.channelId === event.channelId))
+    if ((event.reason === 'message' || event.reason === 'read' || event.reason === 'reaction') && !watch.channels.some((c) => c.channelId === event.channelId))
       return true
     if (event.reason === 'read' && !watch.readSync) return true
+    if (event.reason === 'reaction' && !watch.reactions) return true
     this.saw(watch, event)
     // Mentions reach a window only on a watch that opted in to them.
     if (event.reason === 'message' && !watch.mentions) {
@@ -1415,6 +1517,7 @@ export class GroupService {
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
     watch.readSync = ack.readSync
+    watch.reactions = ack.reactions
   }
 
   /** Whether a running watch lacks some of these channels and can take them. */
@@ -1484,7 +1587,6 @@ export class GroupService {
       entry = { chain: Promise.resolve(), pending: 0 }
       this.passQueues.set(session, entry)
     }
-    if (entry.pending >= IDLE_PASS_QUEUE_LIMIT) return
     entry.pending++
     const run = async () => {
       try {
@@ -1552,6 +1654,8 @@ export class GroupService {
             else if (BigInt(head) > BigInt(prev.head)) this.deliver(watch, { groupId, channelId, reason: 'message', head })
             if (maxRead !== undefined && prev?.maxRead !== undefined && BigInt(maxRead) > BigInt(prev.maxRead))
               this.deliver(watch, { groupId, channelId, reason: 'read', maxRead })
+            // Nothing says which reactions changed while no watch ran.
+            if (ack.reactions) this.deliver(watch, { groupId, channelId, reason: 'reaction' })
           }
           if (then) this.deliver(watch, then)
           else if (ack.revision && ack.revision !== was.revision)
@@ -1574,6 +1678,8 @@ export class GroupService {
   }
 
   private ended(session: Session) {
+    // A client that starts again knows no upload by its ID. They are begun again, from what the server still has.
+    if (this.session === session) this.uploads.clear()
     if (this.session === session) this.stopDrafts()
     if (this.session === session) this.delegationWakes.invalidate()
     if (this.session === session) this.readers.clear()
@@ -1615,7 +1721,8 @@ export class GroupService {
     input: unknown,
     requireChat: boolean,
     valid: (value: unknown) => value is T,
-    guard?: GroupSendGuard
+    guard?: GroupSendGuard,
+    signal?: AbortSignal
   ): Promise<T> {
     let renewed = false
     // Even a device with one private server may be adding a device that knows several.
@@ -1623,7 +1730,7 @@ export class GroupService {
     let sent = deviceList ? { ...(input as object), includeServer: true } : input
     for (;;) {
       try {
-        const { result, events } = await session.call(op, sent, requireChat, valid, guard)
+        const { result, events } = await session.call(op, sent, requireChat, valid, guard, signal)
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
@@ -1682,12 +1789,106 @@ export class GroupService {
     if (this.disposed || !unsent) throw failure()
     const input = unsent.request(id, window)
     if (!signal || this.listedIn.get(signal) !== this.era) throw failure()
+    const { files, ...message } = input
+    // Not uploaded in this run, or not all of them: the window has that done first (`uploadUnsent`).
+    const uploads = files && this.uploads.get(id)
+    if (files && !(uploads?.length === files.length && uploads.every((upload) => upload.done))) throw failure()
     try {
-      return await this.call('groups.send', input, signal, true, { still: () => unsent.still(id, window) })
+      return await this.call('groups.send', uploads ? { ...message, files: uploads.map((upload) => upload.uploadId) } : message, signal, true, { still: () => unsent.still(id, window) })
     } catch (error) {
-      unsent.answered(id, (error as { code?: string } | null)?.code)
+      const code = (error as { code?: string } | null)?.code
+      // The server has these uploads no more, or not whole: sent again, the message brings its files again.
+      if (files && (code === 'gone' || code === 'invalid_request')) this.uploads.delete(id)
+      unsent.answered(id, code)
       throw error
     }
+  }
+
+  /** The files of messages not sent yet, sealed on this computer. */
+  files?: StagedFiles
+  /** How far the files of each message kept here are uploaded. The server can have more, and says so. */
+  private readonly uploads = new Map<string, { uploadId: string; offset: number; done: boolean }[]>()
+  private readonly uploading = new Map<string, Promise<GroupFileCalls['groups.files.upload'][1]>>()
+
+  /**
+   * Whether the Group takes files: this client can, and it says that the Group's server does. Nothing is offered on a
+   * guess, as an older server would lose them.
+   */
+  async offersFiles(groupId: string, signal?: AbortSignal): Promise<boolean> {
+    if (this.disposed || signal?.aborted || !this.files) throw failure()
+    const caps: readonly string[] = await this.connect().listed()
+    if (!caps.includes('groups.features') || !caps.includes('groups.send.recoverable') || !GROUP_FILE_OPS.every((op) => caps.includes(op))) return false
+    const { methods: offered, groupId: of = groupId } = await this.managed('groups.features', { groupId })
+    return of === groupId && Array.isArray(offered) && GROUP_FILE_OPS.every((op) => offered.includes(op))
+  }
+
+  /**
+   * Uploads the files of a message this window has, for a few seconds: the window asks again until all are there, so no
+   * request lasts as long as a large file does, and other requests go between the pieces. Nothing of it can be read by
+   * anyone before the message is sent. Asked twice at once, it is done once.
+   */
+  uploadUnsent(id: string, window: string, signal?: AbortSignal): Promise<GroupFileCalls['groups.files.upload'][1]> {
+    const running = this.uploading.get(id)
+    if (running) return running
+    const work = this.uploadSome(id, window, signal).finally(() => this.uploading.delete(id))
+    this.uploading.set(id, work)
+    return work
+  }
+
+  private async uploadSome(id: string, window: string, signal?: AbortSignal): Promise<GroupFileCalls['groups.files.upload'][1]> {
+    const { unsent, files } = this
+    if (this.disposed || !unsent || !files) throw failure()
+    const input = unsent.request(id, window)
+    if (!signal || this.listedIn.get(signal) !== this.era) throw failure()
+    const wanted = input.files ?? []
+    const { groupId, channelId } = input
+    const uploads = this.uploads.get(id) ?? []
+    this.uploads.set(id, uploads)
+    const until = Date.now() + UPLOAD_MS
+    const guard: GroupSendGuard = { still: () => !signal.aborted && unsent.still(id, window) }
+    const progress = (done: boolean) => ({
+      sent: String(uploads.reduce((sum, upload) => sum + upload.offset, 0)),
+      size: String(wanted.reduce((sum, file) => sum + Number(file.size), 0)),
+      done
+    })
+    try {
+      for (const [n, file] of wanted.entries()) {
+        if (uploads[n]?.done) continue
+        const { name, type, size } = file
+        if (!uploads[n]) {
+          const sha256 = files.hashOf(file, input)
+          const start: unknown = await this.managed('groups.files.begin', { groupId, channelId, name, type, size, sha256 }, guard)
+          if (!validUploadStart(start, size)) throw failure()
+          uploads[n] = { uploadId: start.uploadId, offset: Number(start.offset), done: start.offset === size }
+        }
+        const upload = uploads[n]!
+        while (!upload.done) {
+          if (Date.now() >= until) return progress(false)
+          const { data } = await files.read(file, input, upload.offset)
+          const end = upload.offset + data.length
+          const part: unknown = await this.managed('groups.files.part', { uploadId: upload.uploadId, offset: String(upload.offset), data: data.toString('base64') }, guard)
+          if (!validUploadPart(part, upload.uploadId, end, size)) throw failure()
+          upload.offset = end
+          upload.done = end === Number(size)
+        }
+      }
+      return progress(true)
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code
+      // It is begun again, from what the server still has of it.
+      this.uploads.delete(id)
+      if (code === 'gone') throw failure()
+      // The message itself was not sent in this, so nothing says that it may have arrived.
+      if (!GROUP_SEND_PASSING.has(code)) unsent.answered(id, code)
+      throw error
+    }
+  }
+
+  /** Bytes of a file of a message. The server checks each time that this member still reads the channel. */
+  async readFile(input: GroupFileCalls['groups.files.read'][0], guard: GroupSendGuard): Promise<GroupFileCalls['groups.files.read'][1]> {
+    const read: unknown = await this.managed('groups.files.read', { ...input }, guard)
+    if (!validFileBytes(read, input.offset)) throw failure()
+    return read
   }
 
   /** A receipt, or a message the client matched to its send, ends the wait of the message kept here. Nothing else does. */
@@ -1695,6 +1896,7 @@ export class GroupService {
     if (method === 'groups.send') {
       const { groupId, channelId, clientMessageId } = result as GroupReceipt
       this.unsent?.confirmed(groupId, channelId, clientMessageId)
+      this.uploads.delete(clientMessageId)
     } else if (method === 'groups.open' || method === 'groups.history') {
       const { groupId, channelId, messages } = result as GroupPage
       for (const { clientMessageId } of messages) if (clientMessageId) this.unsent?.confirmed(groupId, channelId, clientMessageId)
@@ -2160,15 +2362,14 @@ export class GroupService {
       if (!live()) throw failure()
       for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, abort)
       if (!live()) throw failure()
-      const slots = this.slots
-      if (slots.active >= 8) throw failure('busy')
-      slots.active++
+      const inFlight = this.inFlight
+      inFlight.active++
       try {
         const result = await send({ still: live })
         if (!live()) throw failure()
         return result
       } finally {
-        slots.active--
+        inFlight.active--
       }
     }
     const dispatch: Dispatch = (op, input, abort) => run(abort, guard => {
@@ -2289,19 +2490,14 @@ export class GroupService {
 
   private async clientRequest(op: ManagedOp | 'groups.audience', input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
-    // Supplying a pass or updating issuer keys is triggered by an already-active call inside passing(),
-    // so gating it behind `this.slots.active >= 8` would starve the call waiting on it.
-    // The clear of an account that left must not wait for a free slot either.
+    // Supplying a pass or updating issuer keys is part of a call already counted, inside passing().
+    // The clear of an account that left does not wait for the gate.
     const clear = op === 'groups.hosted.clear'
     const internal = clear || op === 'groups.pass.supply' || op === 'groups.issuers.set'
     if (!clear) for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait)
-    if (!internal && this.slots.active >= 8) {
-      console.warn('[groups] client busy', { op, active: this.slots.active })
-      throw failure('busy')
-    }
     const session = this.connect()
-    const slots = this.slots
-    if (!internal) slots.active++
+    const inFlight = this.inFlight
+    if (!internal) inFlight.active++
     try {
       const valid = (value: unknown): value is Record<string, unknown> =>
         !!value && typeof value === 'object' && !Array.isArray(value)
@@ -2319,7 +2515,7 @@ export class GroupService {
       if (needsChat && session !== this.session) throw failure()
       return result
     } finally {
-      if (!internal) slots.active--
+      if (!internal) inFlight.active--
     }
   }
 
@@ -2327,6 +2523,7 @@ export class GroupService {
     this.disposed = true
     this.stopDrafts()
     this.phoneReviews.clear()
+    this.computerAdds.clear()
     this.delegationWakes.invalidate()
     this.readers.clear()
     clearTimeout(this.reviving)

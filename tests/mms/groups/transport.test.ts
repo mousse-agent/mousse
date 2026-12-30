@@ -6,7 +6,8 @@ import { mapServerAccountDeviceError } from '../../../src/mms/groups/accountDevi
 import { command } from '../../../src/mms/groups/pipe'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
-import type { GroupSend } from '../../../src/shared/groups'
+import { GROUP_REACTION_METHODS, type GroupSend } from '../../../src/shared/groups'
+import spaces from '../../fixtures/groups/spacesOperations.json'
 
 const frame = (value: unknown) => Buffer.from(jsonFrame(value))
 const hello = frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send'] } })
@@ -189,6 +190,19 @@ describe('profile child transport', () => {
     expect(child.kill).toHaveBeenCalledOnce()
     expect(child.requests).toHaveLength(1)
     await failed
+    await groups.close()
+  })
+
+  it('starts with every operation of the client with files and reactions', async () => {
+    const { child, groups } = setup()
+    const listed = groups.call('groups.list', {})
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: spaces.operations } }))
+    await Promise.resolve()
+    child.receive(frame({ re: 2, result: page }))
+    await expect(listed).resolves.toEqual(page)
+    expect(spaces.operations).toHaveLength(125)
+    expect(await groups.listed()).toEqual(spaces.operations)
+    expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_REACTION_METHODS]))
     await groups.close()
   })
 

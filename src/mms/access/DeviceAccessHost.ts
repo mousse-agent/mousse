@@ -152,11 +152,13 @@ export class DeviceAccessHost {
   }
 
   /** What a device may do: the most any of its pairings may, though a change is written to them all. */
-  private accessOf(nodes: readonly NodeId[]): Access & Pick<AccessRow, 'fresh'> {
+  private accessOf(nodes: readonly NodeId[]): Access & Pick<AccessRow, 'fresh' | 'ticked'> {
     const store = this.store()
     const chosen = nodes.filter((node) => store?.has(node)).map((node) => store!.of(node))
     const [most] = chosen.sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level))
-    return most ?? { level: 'off', projects: null, fresh: true }
+    if (!most) return { level: 'off', projects: null, fresh: true }
+    const ticked = most.level === 'read' ? undefined : nodes.map((node) => store!.ticked(node)).find((projects) => projects !== undefined)
+    return { ...most, ...(ticked ? { ticked } : {}) }
   }
 
   async list(caller?: NodeId): Promise<AccessView> {

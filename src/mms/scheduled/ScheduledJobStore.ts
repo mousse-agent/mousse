@@ -44,7 +44,7 @@ import { describePermissionMode, isStricter, narrowPermissionMode, normalizePerm
 import { isExpired } from './agentJobLimits'
 import { computeNextRun, nextOccurrenceAfter, occurrencesSince } from './computeNextRun'
 import { withFileLock } from './fileLock'
-import { isWorkflowPrompt, opensThreads } from '../../shared/jobMode'
+import { isWorkflowPrompt, opensThreadEachRun, opensThreads } from '../../shared/jobMode'
 import {
   ReceiptsUnreadableError,
   appendDelivery,
@@ -316,6 +316,7 @@ function extractRuntime(job: ScheduledJob): ScheduledJobRuntime {
     pausedReason: job.pausedReason,
     resumeAt: job.resumeAt,
     waitingBehind: job.waitingBehind,
+    ownThreadId: job.ownThreadId,
     botSkip: job.botSkip,
     runHistory: labelAgentRuns(job),
     runClaim: job.runClaim,
@@ -354,6 +355,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
     pausedReason: runtime?.pausedReason,
     resumeAt: runtime?.resumeAt,
     waitingBehind: runtime?.waitingBehind,
+    ownThreadId: runtime?.ownThreadId,
     botSkip: runtime?.botSkip,
     runHistory: runtime?.runHistory ?? [],
     runClaim: runtime?.runClaim,
@@ -533,10 +535,11 @@ export class ScheduledJobStore {
       nextRunAt,
       threadId: input.threadId,
       projectId: input.projectId,
-      createThread: input.createThread,
+      newThreadEachRun: input.newThreadEachRun,
       selection: input.selection,
       ...(input.agent && !isWorkflowPrompt(input.prompt) ? { agent: { definitionId: input.agent.definitionId } } : {}),
       ...(input.bot ? { bot: { botId: input.bot.botId, scheduleId: input.bot.scheduleId, createdBy: input.bot.createdBy, ...(input.bot.ownerAsked !== undefined ? { ownerAsked: input.bot.ownerAsked } : {}), ...(input.bot.ownerBegan ? { ownerBegan: true as const } : {}), ...(input.bot.say !== undefined ? { say: input.bot.say } : {}), ...(input.bot.model ? { model: input.bot.model } : {}), ...(input.bot.model && input.bot.pick ? { pick: input.bot.pick } : {}) } } : {}),
+      ...(input.channel ? { channel: { groupId: input.channel.groupId, account: input.channel.account, sealed: input.channel.sealed } } : {}),
       workspace: input.workspace,
       permissionMode: input.permissionMode,
       starter: readStarter(input.starter),
@@ -565,8 +568,9 @@ export class ScheduledJobStore {
     })
   }
 
-  /** A job that opens a thread for each run always holds their mode, the profile's default when none was picked; no other job holds one (`opensThreads`). */
+  /** A job that opens threads always holds their mode, the profile's default when none was picked; no other job holds one (`opensThreads`), or makes a thread each run. */
   private settleMode(job: ScheduledJob): void {
+    if (!opensThreadEachRun(job)) delete job.newThreadEachRun
     if (!opensThreads(job)) delete job.permissionMode
     else job.permissionMode = job.permissionMode === undefined ? this.defaultMode() : normalizePermissionMode(job.permissionMode)
   }
@@ -622,7 +626,7 @@ export class ScheduledJobStore {
    * write keeps none of these fields. A job without them is not touched, so this is safe to run on every start.
    *
    * - A device's limit: the job is paused with a note and no end, one that was paused already too.
-   * - A mode of its own beside its thread's (`permissionMode`, `permissionCeiling`): one that opens a thread for each run
+   * - A mode of its own beside its thread's (`permissionMode`, `permissionCeiling`): one that opens threads
    *   keeps the strictest of them as the mode of those threads. One in a thread that they held to a stricter mode than
    *   the thread's is paused with why.
    *
@@ -1115,7 +1119,9 @@ export class ScheduledJobStore {
         const resumedWaiting = job.lastStatus === 'waiting'
         const missed = resumedWaiting || job.waitingBehind ? undefined : missedWhileOffline(job, job.nextRunAt, now, options.downtime)
         job.state = 'running'
-        job.runClaim = { ...newRunClaim(job.nextRunAt), ...(resumedWaiting ? { resumedWaiting: true } : {}), ...(missed ? { missed } : {}) }
+        // The thread a waiting workflow goes on in.
+        const waitsIn = resumedWaiting && isWorkflowPrompt(job.prompt) ? job.runHistory?.at(-1)?.threadId : undefined
+        job.runClaim = { ...newRunClaim(job.nextRunAt), ...(resumedWaiting ? { resumedWaiting: true } : {}), ...(waitsIn ? { threadId: waitsIn } : {}), ...(missed ? { missed } : {}) }
         due.push({ ...job, runClaim: { ...job.runClaim } })
         dirty = true
       }
@@ -1313,9 +1319,15 @@ export class ScheduledJobStore {
     })
   }
 
-  /** The claim records the thread the occurrence chose, so a restart can find (or discard) it. */
-  markClaimThread(id: string, claimToken: string, threadId: string): boolean {
-    return this.updateClaim(id, claimToken, (claim) => { claim.threadId = threadId })
+  /**
+   * The claim records the thread the occurrence chose, so a restart can find (or discard) it. `keep`: the automation made
+   * it for all its runs, written in the same save, so no crash makes a second one.
+   */
+  markClaimThread(id: string, claimToken: string, threadId: string, keep = false): boolean {
+    return this.updateClaim(id, claimToken, (claim, job) => {
+      claim.threadId = threadId
+      if (keep) job.ownThreadId = threadId
+    })
   }
 
   /** The claim records the run its admission created, before anything starts. */
@@ -1367,14 +1379,14 @@ export class ScheduledJobStore {
    * ends without a run record (the bot's activations are its runs) and the schedule moves on; occurrences missed while
    * Mousse was closed collapse into this one, so a backlog never runs. A request URL's delivery never moves the timer and
    * its log row ends with the hand-over; an on-demand job waits for its next start; a one-time job has run its time (Run
-   * now starts it again).
+   * now starts it again). A Group channel's occurrence ends the same way: its message in the channel is the run.
    */
   finishBotClaim(id: string, claimToken: string, outcome: { skipped?: string; occurrenceAt?: string; checked?: boolean }, now: Date = new Date()): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const job = jobs.find((entry) => entry.id === id)
       const claim = job?.runClaim
-      if (!job?.bot || !claim || job.state !== 'running' || claim.token !== claimToken) return null
+      if (!(job?.bot || job?.channel) || !claim || job.state !== 'running' || claim.token !== claimToken) return null
       const delivery = webhookIdOfOccurrence(claim.occurrenceKey) !== undefined
       const occurrenceAt = outcome.occurrenceAt ?? (delivery ? now.toISOString() : claim.occurrenceKey)
       job.runClaim = undefined
@@ -1516,7 +1528,7 @@ export class ScheduledJobStore {
       const occurrenceKey = job.runClaim.occurrenceKey
 
       if (resultStatus === 'waiting') {
-        const record: ScheduledJobRunRecord = { runAt: now, status: 'waiting', output, silent, ...(job.runClaim.missed ? { missed: job.runClaim.missed } : {}) }
+        const record: ScheduledJobRunRecord = { runAt: now, status: 'waiting', output, silent, ...(details?.threadId ? { threadId: details.threadId } : {}), ...(job.runClaim.missed ? { missed: job.runClaim.missed } : {}) }
         job.lastRunAt = now
         job.lastStatus = 'waiting'
         job.lastError = undefined
@@ -1559,6 +1571,14 @@ export class ScheduledJobStore {
         return job
       }
       const claim = job.runClaim
+      // A Group channel's occurrence stays due: run again, it posts under the same ID.
+      if (job.channel) {
+        job.runClaim = undefined
+        job.state = 'scheduled'
+        job.updatedAt = now
+        this.saveJobs(jobs)
+        return job
+      }
       // An admitted occurrence is the engine's: its run ends on its own terms, not this claim's.
       if (this.holdAdmittedOccurrence(job, claim, now)) {
         this.saveJobs(jobs)
@@ -1615,6 +1635,17 @@ export class ScheduledJobStore {
       const claim = job.runClaim
       // Legacy running without claim, or dead owner → interrupt.
       if (claim && isOwnerLive(claim)) continue
+
+      // Its message carries an ID made from the occurrence, so the same occurrence is run again and never posts twice.
+      if (job.channel && claim) {
+        job.runClaim = undefined
+        job.state = 'scheduled'
+        job.nextRunAt = claim.occurrenceKey
+        job.updatedAt = nowIso
+        interrupted.push({ ...job })
+        dirty = true
+        continue
+      }
 
       // Bot handover commits its activation separately. Replay the same occurrence so findOccurrence
       // can recover it before admission or a new fetch; never turn that handover into an interrupted run.

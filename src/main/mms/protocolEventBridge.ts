@@ -274,6 +274,11 @@ export function bridgeProtocolEvent(
         const profileId = (event.data as { profileId?: unknown }).profileId
         broadcast('updates:rollout-changed', { profileId: typeof profileId === 'string' ? profileId : undefined })
       }
+      // Same-account computers, cached remote bot lists, or pending remote adds changed (no polling).
+      if (kind === 'groups-computers') {
+        const profileId = (event.data as { profileId?: unknown }).profileId
+        broadcast('groups:computersChanged', { profileId: typeof profileId === 'string' ? profileId : undefined })
+      }
       return true
     }
     case 'net.updated': {

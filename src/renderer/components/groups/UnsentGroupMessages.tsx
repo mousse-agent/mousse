@@ -42,7 +42,7 @@ export function UnsentGroupMessages({ chat }: { chat: ProfileChat }) {
                   <div>
                     <small>{groupName ? `${groupName} · #${channelName}` : 'A Group that is not listed'}</small>
                     <p className="group-message-text" dir="auto">
-                      {input.text}
+                      {input.text || input.files?.map((file) => file.name).join(', ')}
                     </p>
                   </div>
                   <CopyButton text={input.text} />

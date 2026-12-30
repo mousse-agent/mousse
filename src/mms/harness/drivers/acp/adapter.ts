@@ -46,6 +46,8 @@ export interface AcpTurnClient {
   interrupt?(sessionId: string | undefined): Promise<'interrupted' | 'not_active'>
   /** Stops background work or an active process for `threadId` (`ProviderAdapter.stopThread`). */
   stopThread?(threadId: string): 'stopped' | 'not_active' | Promise<'stopped' | 'not_active'>
+  /** `ProviderAdapter.threadQuiet`. Absent: it can't tell (OpenCode's shared server says nothing of what a turn left there). */
+  threadQuiet?(threadId: string): boolean
 }
 
 export interface AcpAdapterOptions {
@@ -144,6 +146,7 @@ export class AcpAdapter implements ProviderAdapter {
         mcp: host.bridge?.mcp ?? null,
         orchestrationInstructions: host.bridge?.sessionInstructions || undefined,
         ...(host.bot ? { bot: true as const, botAuthority: host.bot } : {}),
+        ...(input.unwritten ? { unwritten: true as const } : {}),
         ...(input.child && !host.bot ? { delegated: true as const } : {}),
         // A read-only subagent: every turn says so, so a change of the thread's access applies from its next turn.
         ...(input.child?.readOnly && !host.bot ? { readOnlyChild: true as const } : {}),
@@ -272,6 +275,10 @@ export class AcpAdapter implements ProviderAdapter {
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     const client = this.client()
     return client?.stopThread ? client.stopThread(threadId) : 'not_active'
+  }
+
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.client()?.threadQuiet?.(threadId)
   }
 
   /**

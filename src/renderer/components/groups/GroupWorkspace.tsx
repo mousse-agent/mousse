@@ -6,12 +6,15 @@ import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
 import { because, CANT_CHECK } from './readerWords'
-import { GroupBotSheet } from './GroupBotSheet'
+import { GroupBotSettings } from './GroupBotSettings'
+import { closeBotSettings, GroupBotSheet, useBotSettingsOpen } from './GroupBotSheet'
 import { GroupPhoneBot } from './GroupPhoneBot'
 import { ChannelEditor, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
+import { GroupRollup } from './GroupRollup'
+import { GroupSchedules } from './GroupSchedules'
 import { GroupSettings, GroupSwitch } from './GroupSettings'
 import { PrivatePanel } from './PrivateConversations'
 import { useGroupSection } from './groupSection'
@@ -80,8 +83,10 @@ function InfoPanel({ view }: { view: GroupView }) {
           disabled={disabled || group.role === 'member'}
         />
       </SettingsGroup>
+      <GroupRollup view={view} listed={setup.responders.listed} />
       {/* Before the people, who can be many: whether a bot just added is ready shows without scrolling. */}
       <GroupBots view={view} bots={bots} whole={false} responders={setup.responders} onEdit={setup.edit} titleAction={setup.menu} />
+      <GroupSchedules view={view} />
       {audience ? (
         <SettingsGroup title={'Who can read · ' + audience.readers.length}>
           {audience.readers.map((reader) => {
@@ -211,7 +216,7 @@ export function GroupWorkspace(places: GroupWorkspacePlaces) {
 function GroupWorkspaceContent({
   view,
   panel,
-  show,
+  show: showPanel,
   error,
   channelError,
   channelRetrying,
@@ -233,7 +238,13 @@ function GroupWorkspaceContent({
 }) {
   const { group, channel } = view
   const Icon = channel.isGeneral ? Hash : Lock
-  const settings = panel === 'group'
+  // A bot's Agent settings take the place of the panel they were opened from, which is there again when they close.
+  const botSettings = useBotSettingsOpen(group.groupId)
+  const settings = panel === 'group' && !botSettings
+  const show: typeof showPanel = (next) => {
+    closeBotSettings()
+    showPanel(next)
+  }
   const openSettings = () => {
     useGroupSection.setState({ section: 'general' })
     show('group')
@@ -249,11 +260,18 @@ function GroupWorkspaceContent({
   const at = usePrivate((s) => s.at)
   // One panel at a time: opening one closes the other.
   useEffect(() => {
-    if (panel) openPrivate(undefined)
+    if (panel || botSettings) openPrivate(undefined)
+  }, [panel, botSettings])
+  const opened = useRef(panel)
+  useEffect(() => {
+    if (opened.current !== panel) closeBotSettings()
+    opened.current = panel
   }, [panel])
   useEffect(() => {
-    if (at) show(null)
-  }, [at, show])
+    if (!at) return
+    closeBotSettings()
+    showPanel(null)
+  }, [at, showPanel])
   const message = (id: string) => chat?.store.getState().history.get(chat.key(view))?.messages.find((m) => m.messageId === id)
   const canInviteHere = !!invitations?.allowed(view)
   return (
@@ -346,9 +364,10 @@ function GroupWorkspaceContent({
           </div>
         )}
       </section>}
-      {(panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
-      {!settings && beside}
-      {!settings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
+      <GroupBotSettings view={view} />
+      {!botSettings && (panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
+      {!settings && !botSettings && beside}
+      {!settings && !botSettings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />

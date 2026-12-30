@@ -158,6 +158,7 @@ export class NetDatabase {
           checkSchema(this.database, true)
           this.checkpoint('database.update.beforeCommit')
         }
+        this.database.exec(DEVICE_TICKS)
         this.database.exec('COMMIT')
       } catch (error) {
         this.database.exec('ROLLBACK')
@@ -472,6 +473,9 @@ DROP TABLE net_node_person;
 DROP TABLE net_person;
 ALTER TABLE bridge_audit DROP COLUMN person;
 `
+
+/** The projects ticked for a device when it was last Read-only, kept while it is Off or Full. An addition an older build leaves alone. */
+const DEVICE_TICKS = 'CREATE TABLE IF NOT EXISTS net_device_ticks(node TEXT PRIMARY KEY, projects TEXT NOT NULL) STRICT'
 
 const STEP_5 = `
 ALTER TABLE net_device_access ADD COLUMN full_period TEXT;

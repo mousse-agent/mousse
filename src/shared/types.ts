@@ -49,6 +49,8 @@ export interface JobSchedule {
   runAt?: string
   minutes?: number
   expr?: string
+  /** The clock a cron expression is read on (an IANA name). Absent: this computer's. Set by the daemon only. */
+  timeZone?: string
 }
 
 export interface ScheduledJobRepeat {
@@ -131,6 +133,17 @@ export interface ScheduledJobBot {
    * runs run there or not at all. Absent on one saved by name only, which is matched by name as before.
    */
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
+}
+
+/**
+ * A schedule of one Group channel (`ChannelSchedules`): each run posts its owner's own message there, which asks a bot.
+ * What it says, and the channel, bot and member it is for, are in `sealed`, which only the OS vault opens.
+ */
+export interface ScheduledJobChannel {
+  groupId: string
+  /** Whose Groups it belongs to. Another account's sign-in never runs it. */
+  account: string
+  sealed: string
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
@@ -291,9 +304,13 @@ export interface ScheduledJob {
   pausedReason?: string
   /** A pause with an end: the scheduler resumes the job at this time. Absent: paused until resumed. */
   resumeAt?: string
+  /** The thread its runs go to, as chosen; absent: the automation makes its own (`opensThreads`). */
   threadId?: string
   projectId?: string
-  createThread?: boolean
+  /** Each run gets a new thread, instead of them all going to one the automation keeps. */
+  newThreadEachRun?: boolean
+  /** The thread it made and keeps (`opensThreads`); set by the daemon with the run that made it. */
+  ownThreadId?: string
   /** The lowest run level the person hears about (absent reads as Worth a look; `tellMeOf`). */
   tellMe?: TellMe
   /**
@@ -307,10 +324,12 @@ export interface ScheduledJob {
   agent?: ScheduledJobAgent
   /** A bot does the work, in its own run lane and under its own grant; set by the daemon only. */
   bot?: ScheduledJobBot
-  /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
+  /** It posts in a Group's channel; set by the daemon only. Such a job is never listed with the others (`ScheduledJobService.channels`). */
+  channel?: ScheduledJobChannel
+  /** A bot's or a channel's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
   workspace?: ScheduledJobWorkspace
-  /** The mode of the threads it opens, one for each run. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
+  /** The mode of the threads it opens. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
   permissionMode?: PermissionMode
   /** Daemon-only: who made it, or edited or resumed it last. Its runs are theirs. */
   starter: Starter
@@ -374,8 +393,6 @@ export interface AutomationDraftState {
   problems: string[]
   /** The bot's open question, answered inline under the card. */
   ask?: { question: string; options: string[]; at: string }
-  /** Turn on gives it one reusable thread for every run (Result: reuse). */
-  reuseThread?: true
   /**
    * A signed request starts it (an `http` trigger). Its URL and secret are set up by the person (`scheduled.webhook.enable`),
    * which a draft may have before Turn on; until then it shows as On request and cannot be turned on.
@@ -410,7 +427,7 @@ export interface CreateScheduledJobInput {
   schedule: JobSchedule
   threadId?: string
   projectId?: string
-  createThread?: boolean
+  newThreadEachRun?: boolean
   selection?: ModelOverride
   agent?: ScheduledJobAgent
   workspace?: ScheduledJobWorkspace
@@ -422,6 +439,8 @@ export interface CreateScheduledJobInput {
   expiresAt?: string
   /** Daemon-only: a bot's schedule (`bots.schedules.add`, `bot_schedule_add`). The protocol refuses it. */
   bot?: ScheduledJobBot
+  /** Daemon-only: a Group channel's schedule (`groups.schedules.save`). The protocol refuses it. */
+  channel?: ScheduledJobChannel
   repeat?: { times?: number }
   /** It wakes on this pull request's activity; the protocol sends the thread and events, the daemon adds the number. */
   threadEvent?: ScheduledThreadEventTrigger
@@ -440,7 +459,7 @@ export interface ScheduledJobPatch {
   schedule?: JobSchedule
   threadId?: string | null
   projectId?: string | null
-  createThread?: boolean
+  newThreadEachRun?: boolean
   selection?: ModelOverride | null
   /** `null` clears it: a model (the selection, else the default agent) does the work again. */
   agent?: ScheduledJobAgent | null
@@ -695,6 +714,8 @@ export interface PendingUserQuestions {
    * open until it is answered, dismissed or withdrawn; a new message does not close it.
    */
   wait?: false
+  /** When it was asked, on a request the agent waits on: the wait is no part of the time it worked. */
+  askedAt?: string
   /**
    * Set when the personal bot that started the thread answers this request (whoever started the turn): the
    * owner is not pinged for it and it is not in Needs me. The card still shows, and the owner may answer first.
@@ -1004,7 +1025,7 @@ export interface ChatMessage {
    * the user wrote or an agent's.
    */
   settleNotice?: import('./settleNotice').SettleNoticeItem[]
-  /** Set on a user message a scheduled job sent, so the thread can show "Scheduled: <name>" instead of passing it off as typed. */
+  /** Set on a user message a scheduled job sent, so the thread shows it as the automation's instead of passing it off as typed. */
   scheduled?: { jobId: string; jobName?: string }
   /**
    * Set on a user message that was said in voice chat, here or on another device. Dictated text is sent as typed and
@@ -1021,8 +1042,10 @@ export interface ChatMessage {
    * turn, not as a message from the user; the text (`Q:`/`A:`) stays for older apps.
    */
   questionAnswers?: AnsweredQuestion[]
+  /** With `questionAnswers`: when the agent asked, if it waited. From then to `timestamp` it did not work. */
+  askedAt?: string
   /**
-   * Set on a scheduled job's result appended to its thread when it ran on another thread (a
+   * Set by earlier versions on a scheduled job's result appended to its thread when it ran on another thread (a
    * workflow's): that thread and run, which the transcript links to.
    */
   scheduledRun?: { jobId: string; threadId: string; runId?: string }
@@ -1207,6 +1230,8 @@ export interface OrchestratorResponse {
   steerUnanswered?: boolean
   /** On a bot's turn that ended well: the id of the thread's message holding `message`, its final row. */
   messageId?: string
+  /** On a bot's turn that ended well: the reply row before its final one (what it wrote before its last steps). */
+  earlier?: { text: string; messageId: string }
   actions: OrchestratorAction[]
   /**
    * When true, the send was accepted onto the thread queue instead of starting a turn.
@@ -1364,6 +1389,11 @@ export interface QueuedMessage {
    * Undo, Redo, `/clear`), so a turn that starts does not end the hold. It runs only when the person sends it (Send now).
    */
   heldForChangedHistory?: true
+  /**
+   * A person's Stop left it to go on by itself, as work of its own (`BotThreads.waitsForItself`): the turn it starts does
+   * not end the hold that Stop put on the rest.
+   */
+  keepsStopHold?: true
   /** Sent with Send now: it starts also while a message kept for Retry holds the queue. A Stop ends it. */
   sentNow?: true
   /**
@@ -1962,7 +1992,7 @@ export interface Thread {
   accessCeiling?: import('./settings').AgentAccessLevel
   /** Set on a subagent created after workspace bindings were recorded, and on a scheduled per-run thread. */
   workspaceBinding?: SubagentWorkspaceBinding
-  /** Set on the per-run thread a scheduled job created; counts the job's open per-run threads. */
+  /** Set on a thread a scheduled job made: the one it keeps, or one for a single run. */
   scheduledJobId?: string
   /**
    * Explicit model selection for this thread; absent means use global settings. `instanceId` is
@@ -2010,6 +2040,11 @@ export interface Thread {
    * anyway. Cleared when the thread is archived, when a new turn starts in it, or when the person dismisses the notice.
    */
   archiveKept?: import('./archiveBlockers').ThreadArchiveKept
+  /**
+   * An automation's run opened it: it goes (back) to Archived once a run on it went well and asks nothing. Cleared by a
+   * message from anyone, a pin, and any archive or unarchive.
+   */
+  archiveAfterRun?: true
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**

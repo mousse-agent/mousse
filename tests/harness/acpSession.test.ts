@@ -94,7 +94,17 @@ function scriptedAgent(script: AgentScript) {
         cancel?.()
       })
   })
-  return { ...agentApp, calls, cancels }
+  const scripted = {
+    ...agentApp, calls, cancels,
+    /** Called with each process the agent starts, before anything is sent to it. */
+    onLaunch: undefined as ((child: { kill: (...args: never[]) => unknown }) => void) | undefined,
+    connect: ((request) => {
+      const connection = agentApp.connect(request)
+      scripted.onLaunch?.(connection.child as never)
+      return connection
+    }) as typeof agentApp.connect
+  }
+  return scripted
 }
 
 function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; commandSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
@@ -1146,6 +1156,30 @@ describe('ACP sessions', () => {
       expect(namedTasks).toHaveLength(2)
     })
 
+    it('a thread is quiet only once the process Mousse ended has exited; one that exited by itself proves nothing', async () => {
+      const agent = scriptedAgent({ prompt: async () => 'end_turn' })
+      const { sessions } = core(agent.connect)
+      const chat = (threadId: string) => sessions.chat({ threadId, cwd: process.cwd(), model: 'default', prompt: 'hi', bot: true, botAuthority: {} as never, onText: vi.fn() })
+      expect(sessions.threadQuiet('t')).toBe(true)
+      // The bot's turn ends its process, which takes a while to go.
+      let exit!: () => void
+      agent.onLaunch = (child) => {
+        const kill = child.kill.bind(child)
+        child.kill = () => { exit = () => void kill(); return true }
+      }
+      await chat('t')
+      expect(sessions.stopThread('t')).toBe('not_active')
+      expect(sessions.threadQuiet('t')).toBe(false)
+      expect(sessions.threadQuiet('u')).toBe(true)
+      exit()
+      expect(sessions.threadQuiet('t')).toBe(true)
+
+      agent.onLaunch = undefined
+      await sessions.chat({ threadId: 'u', cwd: process.cwd(), model: 'default', prompt: 'hi', onText: vi.fn() })
+      void agent.connections.at(-1)!.connection.child.kill()
+      expect(sessions.threadQuiet('u')).toBe(false)
+    })
+
     it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {
       const agent = scriptedAgent({
         prompt: async (_text, ctx) => {
@@ -1608,6 +1642,18 @@ describe('an idle thread’s agent process', () => {
     await turn(sessions, 'second', 'h1')
     expect(agent.connections).toHaveLength(2)
     expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/load native-1', 'session/prompt second'])
+  })
+
+  it("goes on from no earlier conversation in a chat Group's turn, though the agent saved one, and still notes its own", async () => {
+    const agent = loadingAgent()
+    const { sessions, saved } = core(agent.connect)
+    const inGroup = (prompt: string) => sessions.chat({ threadId: 't', cwd: process.cwd(), model: 'default', permissionMode: 'full', prompt, onText: vi.fn(), headEntryId: 'h1', unwritten: true, botAuthority: { check: () => ({ ok: true }) } as never })
+    await inGroup('first')
+    // As if it had been saved at the same place in the thread: only the turn's being a Group's keeps it from being reopened.
+    saved.set('t', { ...saved.get('t')!, headEntryId: 'h1' })
+    await inGroup('second')
+    expect(agent.calls).toEqual(['session/new', 'session/prompt first', 'session/new', 'session/prompt second'])
+    expect(saved.get('t')?.sessionId).toBe('native-1')
   })
 
   it('bounds idle processes per instance, evicting delegated children first while preserving saved sessions for resume', async () => {

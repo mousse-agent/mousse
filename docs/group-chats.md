@@ -48,15 +48,20 @@ loopback address still cannot issue a link.
 - Without the stream (an older Plus or helper, or no connection) Groups are listed when a window opens or comes back, and
   tried again in the same way when that fails. A device that made, joined, left or deleted a Group also tells the
   connected devices of its Mousse ID (`ListsState.groups`, `GroupsMark`), and they ask Plus. That word is random, names
-  no Group and gives no access.
+  no Group and gives no access. It is also said when a Group bot that the computer runs changed, so Agent settings open
+  on another computer read the bot again. Only one with Full there is told anything of it.
 
 ## Reading and sending
 
 - A channel opened for the first time shows the latest page of up to 12 messages.
   Opened again, also after a restart, it shows the messages this computer kept at
   once and reads only what came after them. The composer opens once the server
-  answered. A channel keeps up to 240 messages. Older history cannot be requested
-  through this interface.
+  answered.
+- Scrolling up near the first message shown reads the page of up to 12 messages before it
+  (`groups.history`, `groupEarlier.ts`), and so on up to the first message, or to what
+  retention removed. There is no limit to how many a window shows. Only the reader asks:
+  one page at a time, and a page that failed waits for Retry. A channel that is not on
+  screen keeps its newest 240 messages in the window.
 - A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
   every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
   connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
@@ -98,7 +103,7 @@ loopback address still cannot issue a link.
 - Send plain text with Enter or the send button. Shift+Enter adds a line break.
   Messages must fit in 16 KiB of UTF-8 and contain at least one character
   outside Unicode White_Space. Valid text is sent without trimming or normalization.
-  Admin-only channels hide the composer for members. Groups carry no files yet.
+  Admin-only channels hide the composer for members.
 - **Refresh Groups** and switching channels keep unsent drafts in memory for
   the same window, profile, Group, member and channel. Losing access or posting
   rights clears the affected draft. Restoring access does not bring it back.
@@ -196,36 +201,125 @@ actions you can use. For settings specific to one channel, open **Channel info**
 1. Open the channel on the desktop that will run the bot. Choose **Channel info**, then **+** beside
    **Bots** and **Create group bot**.
    In a private channel you need permission to manage it. Bots cannot post where only admins can post.
-2. Give it a name, choose a model and optionally add instructions. Leave out anything private.
-   Save and wait for **Ready**.
+2. Pick how it looks, then **Next**. Give it a name, optionally say what it should do and choose a model. Leave out
+   anything private. **Lives on** shows when another of your computers can run it: it then uses that computer's models.
+   Everyone in the Group sees its look. **Create bot**, then wait for **Ready**.
 
-   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **What it can
-   do** beside the bot, and chooses who can use **Answer questions**: everyone, or roles and people. Their
+   Nobody can ask it at first. The Group owner or an admin opens **Group settings > Bots**, then **Agent
+   settings** beside the bot, then **Can use**, and chooses who can use **Answer questions**: everyone, or roles and people. Their
    questions use your model and account. This is the same for every bot and every Group, also for bots that
    were added before. A Group on your own server needs that server updated first: until then the choice is not
    there, and its bots answer nobody. A computer that runs a bot needs the update too.
 3. Type `@` and pick the bot from the list. Type the question and send it. A typed or pasted name alone
    is ordinary text. If two bots have the same name, check the owner before choosing.
-4. To change its model or to pause replies, open **Channel info** on the same computer, profile and
-   account. **Group settings > Bots** also lists bots for other channels. Open the bot’s own channel to edit it.
+4. To change its model, instructions or look, or to pause replies, open **Channel info** on the same computer,
+   profile and account, then **Agent settings** beside the bot. A change to a paused bot turns it on again, and the
+   button says so. This also works from another of your computers with Full access to the one that runs the bot, while
+   that one is online. The page says which computer it is and offers that computer's models. **Group settings > Bots**
+   also lists bots for other channels. Open the bot’s own channel to edit it.
 
-Everyone in the channel can read the answer. The selected model runs on the bot owner’s account. It receives
-the bot’s instructions and the single message that addressed it, without tools, personal memory, files, private
-conversations or channel history. The picker lists channel bots. Who can ask it is part of the Group, and the
+Everyone in the channel can read the answer, which can be several messages. The selected model runs on the bot owner’s
+account. It receives the bot’s instructions and the single message that addressed it with its files, without tools,
+personal memory, other files, private conversations or channel history. Only a personal bot that its own owner asks has tools
+([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
-reaches into another channel, and is only for people: a bot that writes `@` and a name asks nobody.
+reaches into another channel.
+
+A bot can ask another bot in its channel. It is told which bots are there, each with a tag (`<@bot ID>`), and writing
+that tag in its answer asks that bot (`botAsks.ts`); people see `@` and the name. A name alone asks nobody. The other
+bot gets only that answer, and answers only if both the person whose message began it and the owner of the bot that
+asks may ask it, checked again before it posts. The Group's server starts each bot at most once for one person's
+message, so bots can pass a question on (A to B to C) but never in a circle. This needs a Groups client that offers
+`groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
-The bot can catch up on mentions made while Mousse was closed. Saving new settings or resuming starts
+The bot can catch up on mentions made while Mousse was closed. A personal bot can't: each start of Mousse is a new
+login of its owner, so it goes on from the latest message and drops an answer that was not finished. Saving new settings or resuming starts
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
+### Tools of a personal bot
+
+When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
+(`BotEngine.answerInGroup`) and can use tools. Nobody else's question gets there: other people get the same answer
+without tools as from any Group bot.
+
+| Who is in the Group | What the bot can use |
+|---|---|
+| Other people too | Web search and web pages |
+| Only its owner | Also the owner's MCP servers, connected extensions and skills, as far as they are on for the bot |
+
+- **Never there:** its memory and own instructions, the owner's files, private chats, threads, secrets, other bots, commands, the browser and the computer.
+  It can't ask for more there either: no permission card appears for it.
+- **A tool that asks first** works only while the owner is alone in the Group. Its card, with the exact call and where it
+  was asked, is in the owner's chat with the bot, and the Group is told only that it waits there. **Send** checks the
+  Group again, and once more right before the call leaves: if someone joined, or the bot or the owner's right to ask it
+  is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool answers is
+  told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
+- **Files of the question:** the turn gets them as any Group bot does: pictures its model takes, text files as quoted
+  text, and the names of the rest. They are read from the Group a piece at a time, each only while the bot may still
+  answer, and are never kept with the turn. Its tools can't open them, or any other file of the Group. If the question
+  has other files by the time a message is to be posted, that message and the rest are dropped.
+- **When someone joins,** or anything else in the Group changes, an answer under way stops and nothing of it is posted.
+  People who join later can read what was posted before.
+- **The turn** runs on a thread that keeps no words, in a session its runtime does not save (Antigravity keeps its own
+  copy). Nothing of it is in the private chat.
+- **When an answer is cut off** within the same login, the question is asked once more with the web alone, as the first try
+  may have acted already. After a restart of Mousse it is dropped.
+
+### Several messages in one answer
+
+A bot separates messages with a line `[NEXT MESSAGE]` (`replyMessages.ts`), at most 10. Each is a reply to the same
+question under an operation of its own, and the permission is checked before each. After a lost connection or, for a
+bot that is not personal, a restart only the missing ones are posted. When the permission ends in between, the rest is dropped.
+
+### Channel rollups
+
+**Channel info > Rollup** summarizes the channel's newest messages, up to 240 or 96 KiB of text, with a model you
+choose on this computer. The messages go to that model's provider on your account. Only you see the summary. It is not
+posted or kept, and it is gone when you close Channel info. Making one marks nothing as read.
+
+The **+** beside **Rollup** posts one at set times instead, as a [channel schedule](#channel-schedules): in the channel,
+as your message, for everyone who can read it. It starts with "Scheduled summary", the time it was due, how many messages it
+covers and which model wrote it, and mentions nobody: a quoted "@name" loses its "@". Each one goes on after the messages the last one
+covered. Nothing is posted when nobody wrote since.
+Summaries leave out every scheduled summary, whichever schedule or member posted it, so they never summarize each other.
+They know one by its whole format (`summaryFormat.ts`): the heading with its time, the text, and a last line that ends the
+summary for the same time. A message with only that heading, or one that quotes a summary, is read like any other. One that
+copies the complete format is left out. This only prevents loops: it proves nothing about who wrote a message, and gives
+or takes no right.
+
+Your right to read and post is checked when it
+starts and again when the summary is written. The words are saved, closed by the OS vault, before they are sent
+(`src/mms/groups/rollups/ScheduledRollups.ts`), so another try sends the same ones and never posts twice.
+Only the words of the latest one are kept, until the next one or until the schedule is deleted. If they are lost and the
+Group already has a summary for that time, the new one is dropped and its messages wait for the next.
+
+A rollup reads that one channel. Private conversations and private replies are not in a channel's history, so they are
+never part of it. Your place in the channel is checked before the messages are read, again before they go to the model
+and again before you get the summary (`src/mms/groups/rollups/ChannelRollups.ts`).
+
+### Channel schedules
+
+**Channel info > Schedules** has one of your own bots asked in that channel at set times: days, a time and a time zone.
+At each time Mousse posts your message there, marked "Scheduled message", and the bot answers it like any other question
+of yours. So a schedule gives nobody a new right. Only you see the list, and only a window on this computer can change it;
+agents' schedule tools, Automations and your other devices do not reach it. The words are kept closed by the OS vault.
+
+- It runs on the scheduler that runs automations, while Mousse is open on this computer. One missed while it was closed
+  still runs when that time is nearer than the next one; older ones are skipped.
+- Before each post Mousse reads again who is signed in, your place and the bot's in the channel, and whether the Group
+  lets the bot answer. When you or the bot lost the channel, the schedule pauses until you resume it. When only admins can
+  post, nobody may ask the bot yet, or someone else is signed in, that one time is skipped.
+- The message's ID comes from the schedule and the time it was due, so a restart or a lost answer never posts it twice.
+- A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
+- Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
+
 ### Earlier personal bots
 
-Personal bots can no longer be added to Groups. Creating a Group bot starts fresh. No earlier permission,
-pending reply or personal session carries over.
+No permission, pending reply or session from when personal bots first answered in Groups carries over.
 
 What a bot said in a Group before stays readable: its messages with its name, picture and owner, whom a message named,
 and its questions with their choices and what became of them (`src/shared/groupQuestions.ts`). A question can't be
@@ -305,7 +399,7 @@ The longest a message stays, on disk and on screen:
 
 | When | Limit |
 |---|---|
-| Mousse runs, the Group has a retention | That retention, counted from when this computer first read the message, and up to 10 minutes more |
+| Mousse runs, the Group has a retention | On disk: that retention, counted from when this computer first read the message, and up to 10 minutes more. On screen: also up to an hour more, see below |
 | Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
 | The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
 | Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
@@ -313,8 +407,17 @@ The longest a message stays, on disk and on screen:
 | There is no OS vault, or a file cannot be written | Never on disk. In memory and on screen under the limits above, and gone when the service stops |
 
 The server sends no message times, so only the next read says exactly what its
-retention removed. Messages read within an hour of each other count from the first of
-them. A channel's 30 days are written once a day, so they can end up to a day early.
+retention removed. Messages read within an hour of each other share one time. In a
+channel read in more than 256 separate hours, neighbouring times are joined, so one can
+stand for longer: about a 128th of the retention (6 hours of 30 days). The copy on this
+computer goes with the first message of such a time, a window shows them until the last
+one is over. A read that says what retention removed takes them off the screen sooner.
+
+A message whose time is over, or that the server removed, does not show again in a window
+that knew it, and is not kept again. That holds also when the server still has it, or has
+it back from a backup. A server restored to before such a message can give its number to a
+new one, and nothing tells the two apart: that new message does not show either until the
+window is loaded again. A channel's 30 days are written once a day, so they can end up to a day early.
 When something in the cache itself fails, all of it is deleted and nothing more is kept
 until Mousse restarts.
 

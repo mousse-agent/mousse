@@ -69,7 +69,8 @@ export function EditDetailsPane({ item, onDelete }: { item: AutomationItem; onDe
       setCatalog({
         providers: options.llmProviders,
         projects,
-        threads: threads.filter((thread) => !thread.lineage && !thread.archivedAt),
+        // An archived one an automation runs in is woken for each run, so it stays a choice.
+        threads: threads.filter((thread) => !thread.lineage && (!thread.archivedAt || list.some((job) => job.threadId === thread.id))),
         defaultPermissionMode: normalizePermissionMode(current.permissions?.defaultMode)
       })
     } catch (cause) {

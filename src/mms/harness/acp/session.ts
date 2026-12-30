@@ -679,6 +679,8 @@ export interface AcpChatInput {
    * history in its first prompt, as Codex starts a new thread.
    */
   bot?: true
+  /** Mousse keeps nothing said in the turn, and it goes on from no other (`TurnInput.unwritten`). Antigravity still saves its own copy. */
+  unwritten?: true
   /** The bot's authority (`AdapterHost.bot`): it answers the turn's permission and file requests (`botApprovals.ts`). */
   botAuthority?: Pick<BotAuthority, 'check' | 'sandbox'>
   /** True when the thread is a delegated child (`TurnInput.child`): shorter idle grace and evicted first under cap pressure. */
@@ -799,6 +801,8 @@ export interface AcpSessionsOptions {
 export class AcpSessions {
   private readonly sessions = new Map<string, AcpProcess>()
   private readonly processes = new Set<AcpProcess>()
+  /** Threads whose agent process exited by itself: what it had started may run on. */
+  private readonly unproven = new Set<string>()
   /** Processes running a turn right now. */
   private readonly turning = new Set<AcpProcess>()
   private idleSeq = 0
@@ -875,6 +879,11 @@ export class AcpSessions {
     this.options.questions.autoRejectPendingForThread(threadId)
     closeAcpConnection(active)
     return 'stopped'
+  }
+
+  /** `ProviderAdapter.threadQuiet`: no agent process of the thread, one still exiting included, and Mousse ended each. */
+  threadQuiet(threadId: string): boolean {
+    return !this.sessions.has(threadId) && !this.unproven.has(threadId) && ![...this.processes].some((process) => process.threadId === threadId)
   }
 
   private hasBackgroundWork(process: AcpProcess): boolean {
@@ -1444,6 +1453,7 @@ export class AcpSessions {
         markExited()
         if (!active) return
         this.processes.delete(active)
+        if (active.threadId && !active.killed) this.unproven.add(active.threadId)
         this.clearBackgroundState(active)
         this.failContinuation(active, new Error(`${label} exited`))
         if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
@@ -1755,7 +1765,9 @@ export class AcpSessions {
     const headNow = input.headEntryId ?? null
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
-    const stored = store.saved(input.threadId)
+    // A chat Group's turn reopens none, so nothing another turn there was told comes into it, also where the agent keeps
+    // its own copy (Antigravity). Its ID is noted as ever: deleting the thread finds that copy by it.
+    const stored = input.unwritten ? undefined : store.saved(input.threadId)
     let saved = stored && (stored.instanceId ?? this.options.defaultInstanceId) === instanceId ? stored : undefined
     let active = this.sessions.get(input.threadId)
     let claimedContinuation: AcpContinuation | undefined
@@ -2272,8 +2284,7 @@ export class AcpSessions {
               }
             } catch (error) {
               if (error instanceof SessionLoadTimeoutError) {
-                // The process is gone and the session forgotten: a fresh one gets the history.
-                this.processes.delete(current)
+                // The process was ended and the session forgotten: a fresh one gets the history.
                 this.turning.delete(current)
                 saved = undefined
                 this.options.notice?.(input.threadId, `${label} did not reopen this chat's session in time, so the chat history was handed to a new session.`)

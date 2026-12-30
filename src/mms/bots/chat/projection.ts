@@ -34,7 +34,7 @@ import { webImageAddress } from '../../../shared/replyImages'
 import { SHOWN_FILES_FOLDER } from '../../../shared/handedFiles'
 import { MAX_BOT_CHAT_ATTACHMENTS } from '../../../shared/bots/personal/methods'
 import { replyApplets } from './replyApplets'
-import { takeToolFiles } from './toolImages'
+import { filesForMessage } from './toolImages'
 import { takeReplyCards } from './replyCards'
 import { dropBotPictures, showKeptPictures, withKeptPictures } from './keptPictures'
 import { isOwnWords } from './messagePictures'
@@ -168,10 +168,12 @@ export interface PostInput {
   cards?: BotCard[]
   /**
    * A bot's message that asks its owner while its work waits (its question's bubble, a held action's card): it takes the
-   * pictures and files the activation kept for its next message since its last one (`takeToolFiles`: what it attached),
+   * pictures and files the activation kept for its next message since its last one (`takeWaiting`: what it attached),
    * as a dispatch's message does, so the owner sees them before they answer, not under the work's later report.
    */
   toolImages?: true
+  /** The same files the dispatch just checked before deciding whether the request can close. */
+  files?: ReturnType<typeof filesForMessage> & { final?: boolean }
   /** A service notice that stays in chat without its own notification. */
   quiet?: true
   /** A notice the chat shows once in a row: the same text as the chat's latest message is not posted again. */
@@ -365,6 +367,19 @@ export class BotChatProjection {
     }
   }
 
+  /**
+   * What waits for the activation's next message, taken by the one being written, in its transaction: it goes with one
+   * message, and with none when that one could not be saved.
+   */
+  private takeWaiting({ botId, activationId, kind, files }: PostInput) {
+    if (!activationId) return []
+    const { ready, missing } = files ?? filesForMessage(this.store.waitingFiles(botId, activationId))
+    if (!ready.length && !missing.length) return []
+    // An update or a card can deliver part of the work. Leave missing files for the report to check.
+    this.store.keepWaitingFiles(botId, activationId, kind === 'run_report' || files?.final ? [] : missing)
+    return ready
+  }
+
   private shown(input: PostInput, questions: readonly BotQuestionRow[] = []): { text: string; journal: string; attachments: NonNullable<BotMessageRow['attachments']>; cards: BotCard[] } {
     const files = input.attachments ?? []
     if (input.author !== 'bot' || input.kind === 'error' || input.hidden) return { text: input.text, journal: input.text, attachments: [...files], cards: [] }
@@ -372,7 +387,7 @@ export class BotChatProjection {
     const made = input.threadId && parts ? replyApplets(input.text, input.threadId, () => parts.published(input.threadId!)) : undefined
     // A message of a dispatch (its thread is named) shows what that activation's tools handed it: pictures, and cards. One
     // that asks its owner while the work waits takes its pictures too, so they show before the owner answers.
-    const own = input.threadId || input.toolImages ? takeToolFiles(input.activationId) : []
+    const own = input.threadId || input.toolImages ? this.takeWaiting(input) : []
     const images = own.map(({ name, path }) => ({ name, path }))
     const cards = [
       ...(input.cards ?? []), ...(input.threadId ? takeReplyCards(input.activationId) : []),
@@ -757,6 +772,7 @@ export class BotChatProjection {
       actionId: row.id, digest: row.args_digest, askedAt: row.created_at,
       title: typeof metadata.title === 'string' ? metadata.title : readableActionTitle(JSON.parse(row.target_json).tool),
       serverName: typeof metadata.serverName === 'string' ? metadata.serverName : 'Your service', args,
+      ...(typeof metadata.askedIn === 'string' ? { askedIn: metadata.askedIn } : {}),
       hasHiddenValues: !forgotten && metadata.hasHiddenValues === true, hiddenPaths,
       ...(forgotten ? { forgotten: true as const } : {}),
       status: row.status as BotActionCard['status'],

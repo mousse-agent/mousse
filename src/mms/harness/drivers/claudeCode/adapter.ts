@@ -29,7 +29,7 @@ import { sharedBotConnectProxy } from '../../../bots/sandbox/connectProxy'
 export type ClaudeSubscriptionClient = Pick<
   ClaudeSubscriptionProviderService,
   'chat' | 'standaloneWorkspace' | 'configured'
-> & Partial<Pick<ClaudeSubscriptionProviderService, 'failedTurnKept' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
+> & Partial<Pick<ClaudeSubscriptionProviderService, 'failedTurnKept' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'threadQuiet' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
   // A person's steer is pushed at once (SDK 0.3.353): `now` while the model writes, `next` while a tool runs, which
@@ -189,6 +189,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       cwd,
       model: input.model,
       prompt: input.prompt,
+      ...(input.unwritten ? { unwritten: true as const } : {}),
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
@@ -363,6 +364,10 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
 
   hasLiveProcess(threadId: string): boolean {
     return this.service()?.hasLiveProcess?.(threadId) ?? false
+  }
+
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.service()?.threadQuiet?.(threadId)
   }
 
   releaseBotProcess(threadId: string): boolean {
