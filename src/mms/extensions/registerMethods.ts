@@ -14,6 +14,7 @@ import type {
   ExtensionListResponse,
   ExtensionMediaResponse,
   ExtensionPreviewScreenshot,
+  ExtensionRevisions,
   ExtensionSettingContribution,
   ExtensionSettingsView,
   ExtensionsChangedEventData,
@@ -41,8 +42,8 @@ export interface ExtensionDomainServices {
   catalog: ExtensionCatalogService
   installer: ExtensionInstallerService
   secrets: ExtensionSecrets
-  /** Another value after every `extensions.changed`, and after the daemon started again. */
-  revision(): string
+  /** Other values after every `extensions.changed` (`catalog`: after one about the marketplace), and after the daemon started again. */
+  revisions(): ExtensionRevisions
   /** `accounts` settings: Sign in with Google, app passwords, the default account. */
   accounts?: ExtensionAccounts
   /** Refreshes integrations for these extensions and emits `extensions.changed`. */
@@ -344,7 +345,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     method: 'extensions.changes',
     refs: ROUTED_METHODS['extensions.changes'].refs,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
-    handle: async (services) => ({ revision: services.revision() })
+    handle: async (services) => services.revisions()
   })
   register({
     method: 'extensions.catalog',

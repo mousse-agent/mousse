@@ -89,12 +89,14 @@ describe('the Extensions page of another computer', () => {
     expect(list.extensions.map((row) => row.record.extensionId)).toEqual([EXT])
     expect((await t.dispatch('extensions.list', {})).extensions).toEqual([])
 
-    const { revision } = await call('changes')
-    expect((await call('changes')).revision).toBe(revision)
+    const before = await call('changes')
+    expect(await call('changes')).toEqual(before)
     await call('setEnabled', { extensionId: EXT, expectedGeneration: ownRecord().generation, enabled: false })
     expect(ownRecord().status).toBe('disabled')
     // A page that is open elsewhere sees it should read again.
-    expect((await call('changes')).revision).not.toBe(revision)
+    const after = await call('changes')
+    expect(after.revision).not.toBe(before.revision)
+    expect(after.catalog).toBe(before.catalog)
     await call('setEnabled', { extensionId: EXT, expectedGeneration: ownRecord().generation, enabled: true })
     expect(ownRecord().status).toBe('ready')
   }, 60_000)

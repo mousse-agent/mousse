@@ -13,6 +13,7 @@ import { useBotsStore } from '../../stores/botsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { RowMenu } from '../integrations/RowMenu'
 import { MoreDetails, Switch } from '../settings/SettingsRow'
+import { useShownBotId } from './extensionComputers'
 import { Puzzle } from './extensionIcons'
 
 export const TRUST_LABELS: Record<ExtensionTrustTier, string> = {
@@ -96,7 +97,7 @@ export function extensionStatusLine(summary: ExtensionSummary): StatusLine {
   return { text: record.manifest.description ?? `Made by ${summary.publisherName ?? record.manifest.publisher}` }
 }
 
-/** One thing an extension does on this computer, in plain words. */
+/** One thing an extension does on a computer, in plain words. */
 export interface AuthorityLine {
   key: string
   text: string
@@ -119,18 +120,18 @@ const commandLines = (commands: EffectiveAuthority['localCommands']): string[] =
 
 /**
  * An authority in plain words, programs first. The list is what the person approves; the install request carries the same
- * object. A program can reach any site, so the sites are the ones it names, never "only" those.
+ * object. `place`: which computer, in a sentence. A program can reach any site, so the sites are the ones it names, never "only" those.
  */
-export function describeAuthority(authority: EffectiveAuthority): AuthorityLine[] {
+export function describeAuthority(authority: EffectiveAuthority, place = 'this computer'): AuthorityLine[] {
   const { permissions, localCommands, remoteOrigins, secretSlots } = authority
   const lines: AuthorityLine[] = []
   if (localCommands.length > 0 || permissions.includes('mcp:local-process') || permissions.includes('system:native-binary')) {
-    lines.push({ key: 'local', text: 'Runs as a program on this computer', commands: commandLines(localCommands) })
+    lines.push({ key: 'local', text: `Runs as a program on ${place}`, commands: commandLines(localCommands) })
   }
   const hosts = new Set(remoteOrigins.map((origin) => origin.replace(/^https:\/\//, '')))
   for (const permission of permissions) if (permission.startsWith('network:')) hosts.add(permission.slice('network:'.length))
   if (hosts.size > 0) lines.push({ key: 'network', text: `Connects to ${[...hosts].sort().join(', ')}` })
-  if (secretSlots.length > 0) lines.push({ key: 'secrets', text: 'Keeps what you enter on this computer' })
+  if (secretSlots.length > 0) lines.push({ key: 'secrets', text: `Keeps what you enter on ${place}` })
   for (const permission of permissions) {
     const text = PERMISSION_TEXT[permission]
     if (text) lines.push({ key: permission, text })
@@ -139,9 +140,9 @@ export function describeAuthority(authority: EffectiveAuthority): AuthorityLine[
 }
 
 /** What an update adds or changes to what the person approved `before`. */
-export function describeAuthorityDiff({ added, changed }: EffectiveAuthorityDiff, before: EffectiveAuthority): AuthorityLine[] {
-  const lines = describeAuthority({ ...added, localCommands: [...added.localCommands, ...changed.localCommands] }).map((line) => {
-    if (line.key === 'local' && before.localCommands.length > 0) return { ...line, text: added.localCommands.length > 0 ? 'Runs another program on this computer' : 'Changes the program it runs on this computer' }
+export function describeAuthorityDiff({ added, changed }: EffectiveAuthorityDiff, before: EffectiveAuthority, place = 'this computer'): AuthorityLine[] {
+  const lines = describeAuthority({ ...added, localCommands: [...added.localCommands, ...changed.localCommands] }, place).map((line) => {
+    if (line.key === 'local' && before.localCommands.length > 0) return { ...line, text: added.localCommands.length > 0 ? `Runs another program on ${place}` : `Changes the program it runs on ${place}` }
     if (line.key === 'secrets' && before.secretSlots.length > 0) return { ...line, text: 'Asks you for another key or sign-in' }
     return line
   })
@@ -163,7 +164,8 @@ const FACES_SHOWN = 3
 /** The faces of the bots that can use an extension. */
 export function ExtensionBotFaces({ botIds }: { botIds: readonly string[] }) {
   const bots = useExtensionBots()
-  const shown = botIds.flatMap((id) => bots.find((bot) => bot.id === id) ?? [])
+  const botIdHere = useShownBotId()
+  const shown = botIds.flatMap((id) => bots.find((bot) => bot.id === botIdHere(id)) ?? [])
   if (shown.length === 0) return null
   const label = shown.map((bot) => bot.name).join(', ')
   return <span className="extension-bots" role="img" aria-label={`Bots that can use it: ${label}`} title={label}>
@@ -200,6 +202,8 @@ export interface ExtensionActions {
   update: (summary: ExtensionSummary) => void
   rollback: (summary: ExtensionSummary) => void
   uninstall: (summary: ExtensionSummary) => void
+  /** Offers it for the person's other computers; absent without any. */
+  installElsewhere?: (summary: ExtensionSummary) => void
 }
 
 /** Update, where there is one: an icon and its word in a list, the lit button on its own page (`page`). */
@@ -217,6 +221,7 @@ export function ExtensionUpdateButton({ summary, actions, page = false }: { summ
 export function ExtensionMenu({ summary, actions, page = false }: { summary: ExtensionSummary; actions: ExtensionActions; page?: boolean }) {
   const { record } = summary
   return <RowMenu label={`More actions for ${record.manifest.name}`} iconSize={17} disabled={actions.pending.has(record.extensionId)} items={[
+    ...(actions.installElsewhere && record.source.kind === 'registry' ? [{ label: 'Install on other computers…', action: 'install-elsewhere', onSelect: () => actions.installElsewhere!(summary) }] : []),
     ...(page && record.rollback ? [{ label: `Go back to ${record.rollback.version}`, action: 'rollback', onSelect: () => actions.rollback(summary) }] : []),
     { label: 'Uninstall', action: 'uninstall', danger: true, onSelect: () => actions.uninstall(summary) }
   ]} />
