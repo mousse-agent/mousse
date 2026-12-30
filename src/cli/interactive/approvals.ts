@@ -29,15 +29,24 @@ export interface AnswerResult {
 
 const REJECT_LIKE = /reject|deny|decline|cancel|dismiss|\bno\b/i
 
-/** The saved approval requests that wait for an answer, oldest first; plain questions are not listed. */
-export async function listPendingApprovals(client: ApprovalClient, threadId?: string): Promise<PendingApproval[]> {
-  const result = await client.request<{ pending: PendingApproval[] }>('orchestrator.pendingQuestions', threadId ? { threadId } : {})
-  return result.pending.filter((entry) => entry.approval !== undefined)
+/** Everything that waits for an answer, plain questions too. */
+async function listPending(client: ApprovalClient, threadId?: string): Promise<PendingApproval[]> {
+  return (await client.request<{ pending: PendingApproval[] }>('orchestrator.pendingQuestions', threadId ? { threadId } : {})).pending
 }
 
-/** The option that allows (once), by the decision it declares. */
+/** Whether a request is one to allow or refuse: an approval request, or a workflow's step that may not go on yet. */
+export function isApproval(entry: PendingApproval): boolean {
+  return entry.approval !== undefined || entry.questions[0]?.workflow === 'allow'
+}
+
+/** The approval requests that wait for an answer, oldest first; plain questions are not listed. */
+export async function listPendingApprovals(client: ApprovalClient, threadId?: string): Promise<PendingApproval[]> {
+  return (await listPending(client, threadId)).filter(isApproval)
+}
+
+/** The option that allows (once), by the decision it declares; a workflow's question has it first (`UserQuestion.workflow`). */
 export function allowOption(question: UserQuestion): UserQuestionOption | undefined {
-  return question.options.find((option) => option.decision === 'allow' && option.scope !== 'always')
+  return question.workflow === 'allow' ? question.options[0] : question.options.find((option) => option.decision === 'allow' && option.scope !== 'always')
 }
 
 /** The option that allows the same request again for the whole thread, when the request offers one. */
@@ -45,8 +54,9 @@ export function alwaysOption(question: UserQuestion): UserQuestionOption | undef
   return question.options.find((option) => option.decision === 'allow' && option.scope === 'always')
 }
 
-/** The option that rejects, by the decision it declares, else by what it is called. */
+/** The option that rejects, by the decision it declares, else by what it is called; a workflow's question has it second. */
 export function rejectOption(question: UserQuestion): UserQuestionOption | undefined {
+  if (question.workflow === 'allow') return question.options[1]
   return question.options.find((option) => option.decision === 'reject') ?? question.options.find((option) => !option.decision && (REJECT_LIKE.test(option.id) || REJECT_LIKE.test(option.label)))
 }
 
@@ -77,7 +87,7 @@ export async function answerApproval(
   optionId: string,
   options: { feedback?: string; threadId?: string } = {}
 ): Promise<AnswerResult> {
-  const pending = (await listPendingApprovals(client, options.threadId)).find((entry) => entry.requestId === requestId)
+  const pending = (await listPending(client, options.threadId)).find((entry) => entry.requestId === requestId)
   const questionId = pending?.questions[0]?.id ?? 'permission'
   if (pending && !pending.questions[0]?.options.some((option) => option.id === optionId))
     return { ok: false, reason: `unknown_option` }

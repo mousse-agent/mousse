@@ -37,7 +37,7 @@ import {
   type WorkflowAgentPin
 } from '../../shared/workflows/agentExecutionBindings'
 import { AgentResolver } from '../agentDefinitions/AgentResolver'
-import { askPersonForStepTool } from '../agentDefinitions/askPerson'
+import { askPersonForStepTool, changedFiles } from '../agentDefinitions/askPerson'
 import { getMousseHomeDir } from '../data/paths'
 import { noteWorktreeUsed } from '../worktree/WorktreeList'
 import type { DefinitionHostBindings } from '../agentDefinitions/definitionRuntime'
@@ -807,8 +807,9 @@ export class MmsWorkflowAgents {
   private async approve(threadId: string, request: AgentRuntimeToolApprovalRequest, signal: AbortSignal) {
     if (this.stopped || signal.aborted) return { status: 'cancelled' as const }
     const argumentsJson = canonicalJson(request.arguments)
-    if (Buffer.byteLength(argumentsJson, 'utf8') > APPROVAL_ARGUMENT_MAX_BYTES) return { status: 'denied' as const, reason: approvalTooLongReason(request) }
     if (sha256Hex(argumentsJson) !== request.argumentDigest) return { status: 'denied' as const }
+    // A change to a file is asked about by the file, whatever its size. Of any other call the person sees all that runs.
+    if (!changedFiles(request).length && Buffer.byteLength(argumentsJson, 'utf8') > APPROVAL_ARGUMENT_MAX_BYTES) return { status: 'denied' as const, reason: approvalTooLongReason(request) }
     const approved = await askPersonForStepTool(this.services.questions, threadId, request, signal)
     if (this.stopped || signal.aborted) return { status: 'cancelled' as const }
     return approved

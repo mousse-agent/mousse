@@ -140,7 +140,10 @@ export interface AgentRuntimeToolApprovalRequest {
   classification: AgentRuntimeToolClassification
   arguments: Record<string, unknown>
   argumentDigest: string
+  /** The folder a file or shell call runs in, then each file it names, as resolved. */
   workspacePaths: string[]
+  /** A connected tool by the names its server gives, which `toolName` only spells safely. */
+  mcpTool?: { serverName: string; toolName: string }
 }
 
 export interface AgentRuntimeToolApprovalDecision {

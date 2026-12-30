@@ -223,17 +223,37 @@ describe('runtime policy helpers', () => {
       // No mode: the definition's own approval settings decide (Try Run).
       [undefined, []]
     ]
-    for (const [permissionMode, asked] of rows) {
-      const outcome = (source: 'gui' | 'schedule') => {
-        const snapshot = resolvedDefinition()
-        snapshot.settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'skip' }
-        const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source, host: { workspaceRoots: [root], ...(permissionMode ? { permissionMode } : {}) } })
-        const prepared = calls.map(([toolName, args, isMcp]) => ({ toolName, ...prepareTrustedToolDispatch({ policy, grants: snapshot.grants, toolName, args, isMcp, projectPath: root }) }))
-        const named = (list: typeof prepared) => list.map(({ toolName }) => toolName)
-        return { refused: named(prepared.filter((call) => !call.allowed)), asked: named(prepared.filter((call) => call.allowed && call.needsApproval)) }
-      }
-      expect(outcome('gui'), `${permissionMode}`).toEqual({ refused: [], asked })
-      expect(outcome('schedule'), `${permissionMode}, scheduled`).toEqual({ refused: ['task_create', ...EDITS, ...OUTSIDE], asked: [] })
+    const outcome = (permissionMode: PermissionMode | undefined, source: 'gui' | 'schedule') => {
+      const snapshot = resolvedDefinition()
+      snapshot.settings.approval = { askUser: true, policy: 'inherit', unattendedBehavior: 'skip' }
+      const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source, host: { workspaceRoots: [root], ...(permissionMode ? { permissionMode } : {}) } })
+      const prepared = calls.map(([toolName, args, isMcp]) => ({ toolName, ...prepareTrustedToolDispatch({ policy, grants: snapshot.grants, toolName, args, isMcp, projectPath: root }) }))
+      const named = (list: typeof prepared) => list.map(({ toolName }) => toolName)
+      return { refused: named(prepared.filter((call) => !call.allowed)), asked: named(prepared.filter((call) => call.allowed && call.needsApproval)) }
     }
+    for (const [permissionMode, asked] of rows) expect(outcome(permissionMode, 'gui'), `${permissionMode}`).toEqual({ refused: [], asked })
+    expect(outcome('full', 'schedule')).toEqual({ refused: ['task_create', ...EDITS, ...OUTSIDE], asked: [] })
+  })
+
+  it('a workflow step asks in plain words: the file, the whole command, or the tool with every argument', async () => {
+    const { stepToolPrompt } = await import('../src/mms/agentDefinitions/askPerson')
+    const { authorizeDefinitionCall } = await import('../src/mms/agentDefinitions/definitionGate')
+    const { compileRuntimePolicy } = await import('../src/mms/agentDefinitions/runtimePolicy')
+    const asked = (request: object) => stepToolPrompt({ classification: 'other', workspacePaths: [], arguments: {}, ...request } as never)
+    const edit = { classification: 'write', canonicalToolName: 'edit', arguments: { path: 'x', edits: ['LONG'] } }
+    const inside = resolve('/work/shop'), outside = resolve('/other/plan.md')
+    expect(asked({ ...edit, workspacePaths: [inside, join(inside, 'docs', 'plan.md')] })).toBe(`Allow the agent to edit this file?\n${join('docs', 'plan.md')}`)
+    expect(asked({ ...edit, workspacePaths: [inside, outside] })).toBe(`Allow the agent to edit this file?\n${outside}`)
+    const command = `npm test\n${'echo more\n'.repeat(500)}echo end`
+    expect(asked({ classification: 'script', canonicalToolName: 'bash', arguments: { command } })).toBe(`Allow the agent to run this command?\n${command}`)
+    // A connected tool goes by the names its server gives.
+    const snapshot = resolvedDefinition(), root = createPolicyTempRoot()
+    const policy = compileRuntimePolicy({ resolved: snapshot, runId: 'run', threadId: 't', source: 'gui', host: { workspaceRoots: [root], permissionMode: 'ask' } })
+    const tool = { serverId: 's', serverName: 'GitHub', toolName: 'create_issue', providerName: 'mcp__GitHub__create_issue__1a2b3c4d' }
+    let prompt: string | undefined
+    await authorizeDefinitionCall({ policy, grants: { ...snapshot.grants, mcpTools: [{ serverId: 's', toolName: 'create_issue' }] } as never, mcpTools: [tool as never], approve: async (request) => { prompt = stepToolPrompt(request); return { status: 'denied' } } },
+      { toolName: tool.providerName, args: { title: 'Fix it', body: 'One\nrepo: other', labels: ['bug'] } })
+    expect(prompt).toBe('Allow the agent to use GitHub / create_issue?\ntitle: Fix it\nbody: One\n    repo: other\nlabels: ["bug"]')
+    expect(asked({ canonicalToolName: 'theme_set', arguments: { theme: 'dark' } })).toBe('Allow the agent to use the theme set tool?\ntheme: dark')
   })
 })
