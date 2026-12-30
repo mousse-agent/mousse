@@ -193,7 +193,7 @@ interface FrameFeatures {
 }
 
 /** Energy, pitch and cepstrum of 32 ms frames at 16 kHz. */
-class FrameAnalyzer {
+export class FrameAnalyzer {
   private readonly fft = new Fft(FFT_SIZE)
   private readonly window = new Float64Array(FRAME)
   private readonly windowCorrelation = new Float64Array(FRAME)
