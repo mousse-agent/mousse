@@ -191,11 +191,13 @@ async function main() {
     const grown = await execute<Array<{ shows: number; top: number }>>('qa.postedAsItGrows(167)')
     const measured = await execute<{ tops: number[]; measured: number }>('qa.measuredAsItGlides(169)')
     const sent = await execute<number[]>('qa.replyByFrame(170, true)')
+    await settle()
+    const boxed = await execute<number[]>('qa.drawnAsTheBoxGrows(171)')
 
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, boxed, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

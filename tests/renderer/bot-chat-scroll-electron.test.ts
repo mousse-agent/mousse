@@ -30,7 +30,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -139,7 +139,8 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     // The browser moved the chat down as the bubble was measured; the chat went on from where it was in the same frame. The
     // oldest row drawn left as the reply came, and the glide still started from where the chat was.
     expect(evidence.measured.measured, all).toBeGreaterThan(5)
-    for (const tops of [evidence.measured.tops, evidence.sent]) {
+    // So does the chat drawn again in the very frame the message box takes one more line.
+    for (const tops of [evidence.measured.tops, evidence.sent, evidence.boxed]) {
       const way = tops[0] - tops.at(-1)!
       expect(way, all).toBeGreaterThan(40)
       for (const [index, top] of tops.slice(1).entries()) {
