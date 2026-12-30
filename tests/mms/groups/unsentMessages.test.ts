@@ -26,7 +26,7 @@ vi.mock('node:fs', async (original) => {
 })
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
-import { UNSENT_LIMIT, UnsentMessages } from '../../../src/mms/groups/unsentMessages'
+import { UnsentMessages } from '../../../src/mms/groups/unsentMessages'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
@@ -199,12 +199,10 @@ it('takes the same save again when its answer was lost, and never another reques
   expect(kept().list(MINA, 'w').messages.map((m) => m.input)).toEqual([request(1)])
 })
 
-it('keeps a bounded number for an account', () => {
+it('keeps every message an account wrote, far above the old limit of 100', () => {
   const store = kept()
-  for (let n = 1; n <= UNSENT_LIMIT; n++) store.save(message(n), 'w')
-  expect(codeOf(() => store.save(message(UNSENT_LIMIT + 1), 'w'))).toBe('limit')
-  owner = SAM
-  expect(() => store.save(message(UNSENT_LIMIT + 1, SAM), 'w')).not.toThrow()
+  for (let n = 1; n <= 250; n++) store.save(message(n), 'w')
+  expect(kept().list(MINA, 'w2').messages).toHaveLength(250)
 })
 
 it('remembers what was given up, and its new place once it is sent again', () => {

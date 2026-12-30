@@ -97,6 +97,14 @@ const groupTextEncoder = new TextEncoder()
 export const groupMessageTooLong = (text: string) =>
   text.length > maxGroupMessageBytes || groupTextEncoder.encode(text).length > maxGroupMessageBytes
 
+/**
+ * A message as it is read back, at any size: what this computer writes stays within `groupMessageTooLong`, but a newer
+ * writer can send more, and a page is never refused for one longer message in it.
+ */
+export function isReadGroupMessageText(value: unknown): value is string {
+  return typeof value === 'string' && /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
+}
+
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
 export function isGroupMessageText(value: unknown): value is string {

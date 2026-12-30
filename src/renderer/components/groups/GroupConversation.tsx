@@ -13,7 +13,7 @@ import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
 import { pageHidden, type NotKept, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
-import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, clampBotTools, DayLine, ReplyButton, SendingIcon, useReclampOpenTools, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
@@ -474,7 +474,9 @@ const TRANSIENT_OPEN_ERRORS = new Set([
 ])
 
 function openErrorMessage(code?: string): string {
-  if (code === 'busy' || code === 'rate_limited') return 'The Group server is busy right now.'
+  // `busy` is also this computer's own Group client with too much to do; only `rate_limited` is the server's word.
+  if (code === 'busy') return GROUPS_BUSY
+  if (code === 'rate_limited') return 'The Group server is busy right now.'
   if (code === 'unavailable' || code === 'timeout') return "Could not reach this Group's server right now."
   if (code === 'offline' || code === 'disconnected') return 'You are offline. Reconnect to load messages.'
   if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')

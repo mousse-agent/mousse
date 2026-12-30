@@ -302,6 +302,12 @@ it('finishes an add whose answer was lost though the list of bots can’t be rea
   service.fail.set('groups.personal.list', { code: 'timeout' })
   await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
   await until(() => expect(dialog()!.textContent).toContain('Can’t show your bots right now.'))
+  // A read that can pass says it is tried again, and Retry asks for the list now.
+  expect(dialog()!.textContent).toContain('Retrying…')
+  const lists = () => service.calls.filter((c) => c.method === 'groups.personal.list').length
+  const asked = lists()
+  await press('Retry')
+  await until(() => expect(lists()).toBeGreaterThan(asked))
   expect(find('Try again')!.disabled).toBe(false)
   await press('Try again')
   await until(() => expect(dialog()).toBeNull())

@@ -1099,7 +1099,7 @@ export class GroupResponders {
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions, note, publish,
-            alone: onlyReader(access, hostId)
+            alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
         const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
@@ -1125,6 +1125,32 @@ export class GroupResponders {
       return { still, proof: proofOf(permit.grant), note: '', publish: permit.publish }
     }
     throw refusal('unavailable')
+  }
+
+  /**
+   * Whether the owner who asked this bot may still ask it, and still is the only reader, for a call that waited for their
+   * Send. The question itself is answered by then. Undefined when that is over; rejects when it can't be checked now.
+   */
+  async stillAlone({ groupId, groupBotId, memberId }: { groupId: string; groupBotId: string; memberId: string }): Promise<{ still(): boolean } | undefined> {
+    if (!this.started || !this.account || this.account !== this.owner()) throw refusal('unavailable')
+    const run = this.runs.get(groupBotId)
+    if (!run?.kept.personal || run.kept.groupId !== groupId || run.kept.memberId !== memberId || !this.alive(run)) return undefined
+    // Without the watch nothing would tell of a change after this.
+    if (!run.watching || run.restoreOwner) throw refusal('cannot_check')
+    const { seen } = run
+    try {
+      const access = await this.access(run)
+      if (!onlyReader(access, memberId) || !mayAsk(access, memberId)) return undefined
+      const authority = await this.authority(run)
+      if (!checked(authority)) return undefined
+      const proof = await this.deps.personal?.(run.kept.personal, memberId, run.over.signal)
+      const still = () => this.alive(run) && run.watching && run.seen === seen && authority.still()
+      if (!still()) throw refusal('cannot_check')
+      return proof ? { still } : undefined
+    } catch (error) {
+      if (error instanceof Lost || error instanceof Gone) return undefined
+      throw error
+    }
   }
 
   /** A question or an answer is passed over: why goes to the log, never a word of the Group or who it is about. */
@@ -1208,7 +1234,7 @@ export class GroupResponders {
           botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions: settings.instructions,
           ...(given ? { given } : {}),
           // A try that was cut off may have acted: the second one can only read the web.
-          alone: permit.alone === true && !asks, ...(asks ? { again: true as const } : {})
+          alone: permit.alone === true && !asks, ...(permit.place ? { place: permit.place } : {}), ...(asks ? { again: true as const } : {})
         }, signal)
       })(), signal)
     } catch (error) {

@@ -1067,6 +1067,8 @@ export class MmsProfileServices {
     this.backgroundJobs = backgroundJobs
     const opened = openPersonalBots({
       profileHome: homeDir,
+      // Read when the owner answers a card, long after both are there.
+      groupStillAlone: (asked) => this.groupResponders.stillAlone(asked),
       webPictures: () => this.webPictures,
       applets: () => this.applets,
       backgroundJobs,

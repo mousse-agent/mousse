@@ -1163,7 +1163,17 @@ function AddSheet({ view, onClose, offered }: { view: GroupView; onClose(): void
   }
   if (!offered) return null
   const where = place ? `#${place.name}` : 'that channel'
-  const local = failed ? <p role="alert">Can’t show your bots right now.</p> : <DelayedLoader size="small" label="Loading" />
+  // A read that can pass is asked again by itself, with growing pauses; Retry asks now.
+  const local = failed ? (
+    <p role="alert">
+      {isRefusal(failed) ? 'Can’t show your bots right now.' : 'Can’t show your bots right now. Retrying…'}{' '}
+      <button type="button" className="group-approval-quiet" onClick={reload}>
+        Retry
+      </button>
+    </p>
+  ) : (
+    <DelayedLoader size="small" label="Loading" />
+  )
   const anyRemote = remoteRows.length > 0
   const retrying = !!sent || !!remoteSent
   return (

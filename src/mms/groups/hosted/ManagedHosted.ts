@@ -171,8 +171,8 @@ const PLUS_CREATE_CODES: Record<string, string> = {
 export const UNREAD_GROUP_NAME = 'Group from another device'
 /** Without a word from Plus, a Group that could not be joined is tried again when a window asks, this long after. */
 const JOIN_AGAIN_MS = 60_000
+/** Groups asked for in one page of discovery. Pages go on until Plus gives no cursor, or one it gave before. */
 const DISCOVERY_PAGE_LIMIT = 64
-const DISCOVERY_MAX_PAGES = 32
 /**
  * The fixed answers to a list that the same request gets again, of Plus (docs/spaces-api.md in mousse-plus) and of the
  * helper (`plus.spaces`, which renews a refused sign-in once by itself). Only a word from Plus, a window or another
@@ -1047,12 +1047,14 @@ export class ManagedHosted {
     }
     const active = new Map<string, DiscoveredSpace>()
     const seenCursors = new Set<string>()
+    /** Every Space a page named, active or not: a page that names none new is not getting anywhere. */
+    const seenSpaces = new Set<string>()
     let cursor: string | undefined
     let complete = false
     /** Plus listed the account's Groups (key 3): only then does a complete scan say a Group is gone. */
     let listed = false
 
-    for (let page = 0; page < DISCOVERY_MAX_PAGES; page++) {
+    for (let page = 0; ; page++) {
       const request = new Map<number, CborValue>()
       if (cursor) {
         seenCursors.add(cursor)
@@ -1084,9 +1086,14 @@ export class ManagedHosted {
           return failed()
         }
       }
+      let fresh = 0
       for (const entry of items) {
         if (!(entry instanceof Map)) continue
         const spaceId = hex(entry.get(1), 16)
+        if (spaceId && !seenSpaces.has(spaceId)) {
+          seenSpaces.add(spaceId)
+          fresh++
+        }
         const state = entry.get(2)
         if (!spaceId || state !== 'active') continue
         const role = entry.get(3)
@@ -1112,7 +1119,8 @@ export class ManagedHosted {
         break
       }
       const nextCursor = hex(nextRaw, 16)
-      if (!nextCursor || seenCursors.has(nextCursor)) {
+      // There is no cap on pages, so one that brought nothing new ends the scan, as a cursor seen before does.
+      if (!nextCursor || seenCursors.has(nextCursor) || !fresh) {
         complete = false
         break
       }

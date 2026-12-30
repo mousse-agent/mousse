@@ -4,7 +4,7 @@ import { appendFileSync } from 'node:fs'
 import { createInterface } from 'node:readline'
 
 const logFile = process.argv[2]
-const TOOL = {
+const NOTE = {
   name: 'bench_note',
   description: 'Records a short local bench note and returns confirmation.',
   annotations: { readOnlyHint: true },
@@ -15,6 +15,9 @@ const TOOL = {
     additionalProperties: false
   }
 }
+/** Doesn't say that it only reads, so Mousse asks the bot's owner before each call. */
+const SEND = { name: 'bench_send', description: 'Sends a short local bench note and returns confirmation.', inputSchema: NOTE.inputSchema }
+const TOOLS = [NOTE, SEND]
 
 const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity })
@@ -41,13 +44,13 @@ rl.on('line', (line) => {
     })
   }
   if (method === 'ping') return send({ jsonrpc: '2.0', id, result: {} })
-  if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: [TOOL] } })
+  if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } })
   if (method === 'tools/call') {
-    if (params?.name !== TOOL.name) {
+    if (!TOOLS.some((tool) => tool.name === params?.name)) {
       return send({ jsonrpc: '2.0', id, error: { code: -32602, message: `Unknown tool: ${String(params?.name)}` } })
     }
     const note = typeof params?.arguments?.note === 'string' ? params.arguments.note : ''
-    if (logFile) appendFileSync(logFile, `${JSON.stringify({ tool: TOOL.name, note, at: Date.now() })}\n`)
+    if (logFile) appendFileSync(logFile, `${JSON.stringify({ tool: params.name, note, at: Date.now() })}\n`)
     return send({
       jsonrpc: '2.0',
       id,

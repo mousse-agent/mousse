@@ -142,6 +142,7 @@ export const settled = (code?: string) =>
     'unsupported'
   ].includes(code)
 const stale = () => Object.assign(new Error(), { code: 'stale_revision' })
+export const GROUPS_BUSY = 'Groups are busy right now.'
 const PARTIAL_GROUPS = 'Some Groups could not be loaded. Try again.'
 const UNCONFIRMED = 'Could not confirm access to this Group right now.'
 const NO_ACCESS =
@@ -170,7 +171,9 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: "This Group's server is not ready right now.", retryable: true, denied: false, malformed: false }
   if (code === 'not_plus')
     return { message: 'This Group needs a Mousse Plus plan, and its owner has none right now.', retryable: true, denied: false, malformed: false }
-  if (code === 'busy' || code === 'rate_limited')
+  // `busy` is also this computer's own Group client with too much to do; only `rate_limited` is the server's word.
+  if (code === 'busy') return { message: GROUPS_BUSY, retryable: true, denied: false, malformed: false }
+  if (code === 'rate_limited')
     return { message: 'The Group server is busy right now.', retryable: true, denied: false, malformed: false }
   if (code === 'trust_failed')
     return {

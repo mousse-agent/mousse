@@ -70,6 +70,9 @@ async function check(name, act, { stops = false } = {}) {
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
 const keyring = new GnomeKeyring({ home: place('keyring'), log: log('keyring') })
 const SPLIT_TRIGGER = 'BENCH_SPLIT_REPLY'
+const SEND_TRIGGER = 'BENCH_SEND'
+const SENT_NOTE = 'Rolls are ready at nine.'
+const WAITS = 'It waits for you in our own chat.'
 const OVENS = 'Oven three is free on Monday.'
 const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
 const model = new ModelStandin(option['split-reply'] ? {
@@ -77,6 +80,7 @@ const model = new ModelStandin(option['split-reply'] ? {
   toolArgs: { note: 'solo-group-note' },
   toolTrigger: SPLIT_TRIGGER,
   engineReply: 'one\n[NEXT MESSAGE]\ntwo',
+  more: [{ toolName: 'bench_send', toolArgs: { note: SENT_NOTE }, toolTrigger: SEND_TRIGGER, engineReply: WAITS }],
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 } : {
   oneShotReply: (text) => text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
@@ -490,6 +494,31 @@ async function runSplitReplyScenario() {
     await picture('split-reply')
     return files ? 'with a file' : 'without a file: the Groups client takes none yet'
   }, { stops: true })
+
+  await check("a tool that asks first waits on a card in the owner's own chat, runs once on Send, and tells the Group nothing", async () => {
+    const calls = () => readFileSync(toolLog, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.tool === 'bench_send')
+    const inGroup = async () => (await botSaid()).length
+    const before = await inGroup()
+    await desktop.request('groups.send', { groupId, channelId: generalId, clientMessageId: id(), text: `@${BOT} please send it ${SEND_TRIGGER}`, mentions: [botId] })
+    await until('the bot says in the Group that it waits', 60_000, async () => (await inGroup()) > before || undefined)
+    must((await botSaid()).at(-1).trim() === WAITS, `the bot said ${JSON.stringify((await botSaid()).at(-1))}`)
+    must(!calls().length, 'the tool ran before Send')
+    const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(BOT)}) && x.checkVisibility())`
+    await until('the bot is listed', 20_000, async () => (await desktop.js(`!!${row}`)) || undefined)
+    await desktop.js(`${row}.click()`)
+    const card = await until('the card is in the private chat', 20_000, async () => (await desktop.js(`[...document.querySelectorAll('.bot-action-card')].map((x) => x.innerText).find((x) => x.includes('You asked in') && x.includes(${JSON.stringify(SENT_NOTE)}))`)) || undefined)
+    must(card.includes(`${GROUP} · #general`), `the card does not name the Group: ${card}`)
+    await picture('group-card-open')
+    const seqs = async () => (await desktop.request('bots.chat.list', { botId: mousseBotId, limit: 50 })).messages.map((m) => m.seq ?? 0)
+    const last = Math.max(...await seqs())
+    await desktop.click('Send', 20_000, '.bot-action-card')
+    await until('the tool ran', 30_000, () => calls().length || undefined)
+    await until('its result is told in the private chat', 60_000, async () => (await seqs()).some((seq) => seq > last) || undefined)
+    await sleep(5000)
+    must(calls().length === 1 && calls()[0].note === SENT_NOTE, `expected one exact call, saw ${JSON.stringify(calls())}`)
+    must((await inGroup()) === before + 1, `the Group got ${(await inGroup()) - before} messages, expected 1`)
+    await picture('group-card-sent')
+  })
 }
 
 try {
