@@ -2429,7 +2429,8 @@ describe('an answer to many bots that was kept is sent again just as it was', ()
   it.each([['asked the first 32 and said nothing of the others', true, true], ['could ask no bot at all', false, true], ['asked the first 32, though the client passes no question on now', true, false]])('by an earlier version, which %s', async (_, asked32, now) => {
     await cutOff()
     const { pending: was, ...rest } = pending()
-    const { asked: _, ...old } = was!
+    const old = { ...was! }
+    delete old.asked
     store().save({ ...rest, pending: old })
     const opId = opIdOf(old.messageId)
     const mentions = asked32 ? others.slice(0, 32) : undefined
