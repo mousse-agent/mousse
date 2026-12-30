@@ -876,7 +876,8 @@ describe('Pi cuts in (stub Pi)', () => {
 
     it('a steer while a call waits for approval waits for the person\'s answer: nothing is cut or answered for them, and it goes in after the call', async () => {
       const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }, { text: 'removed' }], [{ text: 'answered' }]] })
+      // The request after the call waits for the steer, and its reply runs until the cut: Pi cannot finish before either.
+      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }, { waitSteer: 'startThenOk', forever: true }], [{ text: 'answered' }]] })
       const t = turn(cwd, { permissionMode: 'ask' })
       const ask = asker()
       t.host.bridge = ask.bridge
