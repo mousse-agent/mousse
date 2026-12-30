@@ -3,6 +3,7 @@ import type { LiveKind } from '../../shared/bridge/live'
 import { ROUTED_METHODS, ROUTED_TRANSPORT_METHODS, THREAD_VIEW_STREAM_METHOD, routedNetMethod } from '../../shared/bridge/routed'
 import type { TunnelKind } from '../../shared/net/tunnel'
 import { PHONE_GROUP_METHODS } from '../../shared/bridge/phoneGroups'
+import { COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS } from '../../shared/bridge/computerGroups'
 import { PHONE_SPEECH_METHODS } from '../../shared/speechRelay'
 import { VOICE_LEARNING_REMOTE_METHODS } from '../../shared/voiceLearning'
 import { BRIDGE_REMOTE_METHODS } from '../bridge/remote/capabilities'
@@ -64,8 +65,8 @@ export const REACHABLE: Readonly<Record<AccessNetwork, ReadonlySet<string>>> = {
     TUNNEL_NAMES['ssh.check'],
     ...Object.keys(BRIDGE_REMOTE_METHODS)
   ]),
-  // Only a phone paired with this computer itself is answered (`routed/phoneGroups.ts`).
-  engine: new Set([...BOTH, ...PHONE_GROUP_METHODS.map(routedNetMethod), ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
+  // Only a phone paired with this computer itself (`routed/phoneGroups.ts`) or a verified same-account computer (`routed/computerGroups.ts`) is answered.
+  engine: new Set([...BOTH, ...PHONE_GROUP_METHODS.map(routedNetMethod), ...COMPUTER_GROUP_METHODS.map(routedNetMethod), ...COMPUTER_RESPONDER_METHODS.map(routedNetMethod), ...EXCHANGE, ...Object.values(VIEW_NAMES), ...Object.values(TUNNEL_NAMES), THREAD_VIEW_STREAM_METHOD, BOT_BROWSER_WATCH])
 }
 
 /** Knowing each other and asking for access: passes for every device, Off too. */
@@ -81,10 +82,14 @@ export type ReadCall = (typeof READ_ROWS)[number]
 export const READS: ReadonlySet<string> = new Set([
   ...READ_CALLS,
   ...READ_ROWS.map(routedNetMethod),
+  // A verified same-account computer may list/add non-private bots at Use (`read`) too; explicit Off is refused here and in `ComputerGroupRoutes`.
+  ...COMPUTER_GROUP_METHODS.map(routedNetMethod),
   // The next page of an answer too long for one.
   'reply.page',
   routedNetMethod('page'),
   VIEW_NAMES.lists,
   VIEW_NAMES.thread
 ])
+/** Methods a verified same-account computer may call before any device access row has been chosen (explicit Off is still refused). */
+export const COMPUTER_GROUP_UNSET_ALLOWED: ReadonlySet<string> = new Set(COMPUTER_GROUP_METHODS.map(routedNetMethod))
 export const isReadCall = (method: string): method is ReadCall => (READ_ROWS as readonly string[]).includes(method)

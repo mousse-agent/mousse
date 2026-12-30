@@ -49,6 +49,8 @@ export interface JobSchedule {
   runAt?: string
   minutes?: number
   expr?: string
+  /** The clock a cron expression is read on (an IANA name). Absent: this computer's. Set by the daemon only. */
+  timeZone?: string
 }
 
 export interface ScheduledJobRepeat {
@@ -131,6 +133,17 @@ export interface ScheduledJobBot {
    * runs run there or not at all. Absent on one saved by name only, which is matched by name as before.
    */
   pick?: { instanceId: string; model: string; effort?: string; credential?: 'subscription' | 'api_key' | 'ambient'; account?: string }
+}
+
+/**
+ * A schedule of one Group channel (`ChannelSchedules`): each run posts its owner's own message there, which asks a bot.
+ * What it says, and the channel, bot and member it is for, are in `sealed`, which only the OS vault opens.
+ */
+export interface ScheduledJobChannel {
+  groupId: string
+  /** Whose Groups it belongs to. Another account's sign-in never runs it. */
+  account: string
+  sealed: string
 }
 
 /** The saved agent a job's runs use (`ScheduledJob.agent`): its latest published revision at each run. */
@@ -311,7 +324,9 @@ export interface ScheduledJob {
   agent?: ScheduledJobAgent
   /** A bot does the work, in its own run lane and under its own grant; set by the daemon only. */
   bot?: ScheduledJobBot
-  /** A bot's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
+  /** It posts in a Group's channel; set by the daemon only. Such a job is never listed with the others (`ScheduledJobService.channels`). */
+  channel?: ScheduledJobChannel
+  /** A bot's or a channel's occurrence that did not start, and why (the bot was paused, or its last run still waited). Cleared when one starts. */
   botSkip?: { at: string; reason: string }
   workspace?: ScheduledJobWorkspace
   /** The mode of the threads it opens. Absent on a job that runs in a thread (its mode is the thread's) or is a bot's (`opensThreads`). */
@@ -424,6 +439,8 @@ export interface CreateScheduledJobInput {
   expiresAt?: string
   /** Daemon-only: a bot's schedule (`bots.schedules.add`, `bot_schedule_add`). The protocol refuses it. */
   bot?: ScheduledJobBot
+  /** Daemon-only: a Group channel's schedule (`groups.schedules.save`). The protocol refuses it. */
+  channel?: ScheduledJobChannel
   repeat?: { times?: number }
   /** It wakes on this pull request's activity; the protocol sends the thread and events, the daemon adds the number. */
   threadEvent?: ScheduledThreadEventTrigger
@@ -697,6 +714,8 @@ export interface PendingUserQuestions {
    * open until it is answered, dismissed or withdrawn; a new message does not close it.
    */
   wait?: false
+  /** When it was asked, on a request the agent waits on: the wait is no part of the time it worked. */
+  askedAt?: string
   /**
    * Set when the personal bot that started the thread answers this request (whoever started the turn): the
    * owner is not pinged for it and it is not in Needs me. The card still shows, and the owner may answer first.
@@ -1023,6 +1042,8 @@ export interface ChatMessage {
    * turn, not as a message from the user; the text (`Q:`/`A:`) stays for older apps.
    */
   questionAnswers?: AnsweredQuestion[]
+  /** With `questionAnswers`: when the agent asked, if it waited. From then to `timestamp` it did not work. */
+  askedAt?: string
   /**
    * Set by earlier versions on a scheduled job's result appended to its thread when it ran on another thread (a
    * workflow's): that thread and run, which the transcript links to.

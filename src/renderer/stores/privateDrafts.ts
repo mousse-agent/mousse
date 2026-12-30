@@ -1,7 +1,8 @@
 import { create } from 'zustand'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from '../../shared/groupPrivateDrafts'
 import { groupMessageTooLong } from '../../shared/groups'
-import { channelBots, draftMentions, draftText, draftTo, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
+import { pastedSecretShape } from '../../shared/secretShapes'
+import { channelBots, draftMentions, draftReply, draftText, draftTo, sentText, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission } from './groupPermissions'
 import type { GroupView } from './groupsStore'
 import type { ProfileChat } from './profileGroups'
@@ -59,7 +60,8 @@ function bodyOf(key: string, draft: GroupDraft | undefined): PrivateDraftBody | 
   const { place } = whereOf(key)
   if (draft === undefined) return null
   const to = draftTo(draft)
-  const text = draftText(draft)
+  // Another device knows no pill of this one: it gets the words they stand for.
+  const text = draftText(draft).trim() ? sentText(draftText(draft), draftReply(draft)) : ''
   if ((place === undefined && !to) || !text.trim() || groupMessageTooLong(text)) return null
   return {
     locked: true,
@@ -101,6 +103,8 @@ async function save(key: string): Promise<void> {
       if (!op) {
         if (step.latest === undefined) return
         const body = bodyOf(key, step.latest)
+        // A key leaves this window only when the person sends it. It stays unsaved here, so nothing else takes its box.
+        if (body && pastedSecretShape(body.text)) return
         if (body ? sameOf(body) === step.kept?.same : !step.kept) {
           steps.set(key, { kept: step.kept })
           return

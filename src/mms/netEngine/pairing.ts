@@ -1588,19 +1588,20 @@ export class EnginePairing {
   /** The code the owner typed for a Send link join (`join.code`); a malformed one is no attempt. */
   async submitCode(invitation: string, code: string): Promise<void> {
     try {
-      await this.helper().request('join.code', { invitation, code })
+      // As the reply is read: "that code was wrong" can come right behind it, and is handled before an await goes on.
+      await this.helper().request('join.code', { invitation, code }, undefined, () => {
+        const running = this.linkJoins.get(invitation)
+        if (!running) return
+        running.needsCode = false
+        running.wrong = false
+        this.port.changed()
+      })
     } catch (error) {
       if (helperCode(error) === 'bad_code')
         throw new NetError('bad_request', 'Type the six digits.', {
           details: { reason: 'bad_code' }
         })
       throw error
-    }
-    const running = this.linkJoins.get(invitation)
-    if (running) {
-      running.needsCode = false
-      running.wrong = false
-      this.port.changed()
     }
   }
 

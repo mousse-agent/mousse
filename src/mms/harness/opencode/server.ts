@@ -240,7 +240,7 @@ export class OpencodeServer {
 }
 
 /** `promise`, or the signal's reason as soon as it aborts. */
-function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+export function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
     // Nobody waits for it any more, also when it fails.
     promise.catch(() => undefined)

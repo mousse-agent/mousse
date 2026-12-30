@@ -30,6 +30,7 @@ import {
   type ProtocolResponse
 } from './types'
 import { resolveLocalEndpoint } from './endpoint'
+import { ROLLUP_CREATE, ROLLUP_TIMEOUT_MS } from '../../shared/groupRollups'
 import { CLONE_TIMEOUT_MS } from '../../shared/sourceControl'
 import { engineLimits } from '../netEngine/limits'
 
@@ -98,6 +99,8 @@ export function requestTimeoutFor(method: string): number {
   if (method === 'bots.transfer') return engineLimits().maxCallDeadlineMs
   // Remote speech downloads, synthesis and transcription stream progress while running and enforce per-method deadlines.
   if (method === 'speech.remote.call') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  // Reads a channel's pages, then waits for a model.
+  if (method === ROLLUP_CREATE) return ROLLUP_TIMEOUT_MS
   return MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
 }
 

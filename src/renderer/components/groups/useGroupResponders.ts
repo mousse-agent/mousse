@@ -3,20 +3,20 @@ import type {
   Responder,
   ResponderCalls,
   ResponderChange,
+  ResponderComputerCalls,
   ResponderPlace,
   ResponderSettings
 } from '../../../shared/groupResponders'
 import { refusal, settled, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 
 type Listed = ResponderCalls['groups.responders.list'][1]
-const request = <M extends keyof ResponderCalls>(method: M, input: ResponderCalls[M][0]) =>
-  window.mousse.platformRequest.request(method as never, input as never) as Promise<ResponderCalls[M][1]>
+type Calls = Omit<ResponderCalls, 'groups.responders.pause'> & Pick<ResponderComputerCalls, 'groups.responders.pause'>
+const request = <M extends keyof Calls>(method: M, input: Calls[M][0]) =>
+  window.mousse.platformRequest.request(method as never, input as never) as Promise<Calls[M][1]>
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 export const INSTRUCTIONS_MAX = 2000
 const OTHER_ACCOUNT = 'You are signed in as someone else now'
-const CONNECTING_MS = 2000
-const CHECK_MS = 15_000
 
 /**
  * Whether a bot can be added where this person is: every member may add one to #general, and only who manages a private
@@ -29,14 +29,17 @@ export const canAddBot = ({ channel }: GroupView) =>
  * Saves whose answer never came. The next try sends the very same request, so one bot is never made twice. By account and
  * place, so what somebody wrote is never shown to who signs in next.
  */
-type Sent = ResponderChange & { node?: string }
+type Sent = ResponderChange & { node?: string; resume?: true }
 const unanswered = new Map<string, Sent>()
 const slot = (account: string, place: ResponderPlace, botId = '') =>
   JSON.stringify([account, place.groupId, place.channelId, place.memberId, botId])
 
 export type SaveOutcome = 'saved' | 'closed' | { error: string; unanswered: boolean }
-/** Where a new bot is made: for whom, and on which other computer (left out: this one). */
-export type SaveOn = { account: string; node?: string; name?: string }
+/** Where a new bot is made: for whom, and on which other computer (left out: this one). `resume`: it is known to be paused there. */
+export type SaveOn = { account: string; node?: string; name?: string; resume?: true }
+/** Where a bot that is there is changed: on the computer that runs it. */
+export const runsOn = (bot: Responder, account: string): SaveOn | undefined =>
+  bot.computer && { account, node: bot.computer.id, name: bot.computer.name, ...(bot.state === 'paused' ? { resume: true as const } : {}) }
 
 /** The service said what became of a save. Anything else (a timeout, a lost connection) leaves it unknown. */
 const answered = (code?: string) => settled(code) || code === 'update_required' || code === 'not_found'
@@ -63,7 +66,10 @@ function why(code?: string) {
   return refusal(code)
 }
 
-/** This account's bots that answer in the channel shown from this computer, read again while Channel or Group info is open. */
+/**
+ * This account's bots that answer in the channel shown from this computer. Read again when the service says that they
+ * changed, when the Group did, and after a reconnect, as a word may have been lost while there was none. Never by time.
+ */
 export function useGroupResponders(view: GroupView) {
   const { groupId, myMemberId: memberId, revision } = view.group
   const { channelId, memberIds } = view.channel
@@ -98,18 +104,33 @@ export function useGroupResponders(view: GroupView) {
       shown.current = null
     }
   }, [at])
-  useEffect(() => {
-    void load()
-  }, [load, revision, online])
 
   const here = read?.at === at ? read : undefined
   const listed = here?.listed
   useEffect(() => {
-    if (!listed?.bots.length) return
-    const connecting = listed.bots.some((bot) => bot.state === 'connecting')
-    const timer = setTimeout(() => void load(), connecting ? CONNECTING_MS : CHECK_MS)
-    return () => clearTimeout(timer)
-  }, [here, listed, load])
+    // Words that come during a read, also the first, are one more read after it: that one may have seen the bots as they were.
+    let reading = false
+    let again = false
+    let over = false
+    const read = async () => {
+      again = true
+      if (reading) return
+      reading = true
+      while (again && !over) {
+        again = false
+        await load()
+      }
+      reading = false
+    }
+    const off = (window.mousse as Partial<typeof window.mousse> | undefined)?.chats?.onGroupBotsChanged?.((change) => {
+      if (change.groupId === groupId) void read()
+    })
+    void read()
+    return () => {
+      over = true
+      off?.()
+    }
+  }, [load, groupId, revision, online])
 
   /** The request that waits for an answer, for a bot or (without one) for a new bot here. */
   const waiting = (botId?: string, account = listed?.account) =>
@@ -133,7 +154,7 @@ export function useGroupResponders(view: GroupView) {
       opId: crypto.randomUUID().replaceAll('-', ''),
       expectedRevision: revision,
       account,
-      ...(on?.node ? { node: on.node } : {})
+      ...(on?.node ? { node: on.node, ...(on.resume ? { resume: on.resume } : {}) } : {})
     }
     unanswered.set(key, change)
     let refused: string | undefined
@@ -145,6 +166,7 @@ export function useGroupResponders(view: GroupView) {
       refused = codeOf(error)
     }
     const notThere = !!change.node && NOT_THERE.has(refused ?? '')
+    const moved = !!change.node && refused === 'not_found' ? `${on?.name ?? 'That computer'} doesn’t run this bot any more.` : undefined
     const known = done || answered(refused) || (notThere && !before)
     if (known) unanswered.delete(key)
     if (shown.current !== at) return 'closed'
@@ -163,15 +185,15 @@ export function useGroupResponders(view: GroupView) {
     }
     if (!known) {
       const error = refused === 'unprotected' || refused === 'storage_unavailable'
-        ? 'This bot needs secure storage on this computer. Check that it’s available and unlocked, then try again.'
+        ? `This bot needs secure storage on ${change.node ? (on?.name ?? 'that computer') : 'this computer'}. Check that it’s available and unlocked, then try again.`
         : notThere
-          ? `${whyNotThere(refused, on?.name ?? 'That computer')} The request before may still have made the bot.`
+          ? `${whyNotThere(refused, on?.name ?? 'That computer')} The request before may still ${botId ? 'go through' : 'have made the bot'}.`
           : 'Can’t confirm yet. Try again to finish.'
       return { error, unanswered: true }
     }
     if (refused === 'stale_revision' || refused === 'revision_conflict')
       void useGroupsStore.getState().reread()
-    return { error: notThere ? `${whyNotThere(refused, on?.name ?? 'That computer')} No bot was made.` : why(refused), unanswered: false }
+    return { error: notThere ? `${whyNotThere(refused, on?.name ?? 'That computer')} ${botId ? 'Nothing was changed' : 'No bot was made'}.` : (moved ?? why(refused)), unanswered: false }
   }
 
   async function act(bot: Responder, work: () => Promise<string | undefined>) {
@@ -191,9 +213,10 @@ export function useGroupResponders(view: GroupView) {
       unanswered.delete(slot(listed.account, { groupId, channelId, memberId }, bot.botId))
       try {
         await request('groups.responders.pause', {
-          groupId, channelId, memberId, botId: bot.botId, account: listed.account
+          groupId, channelId, memberId, botId: bot.botId, account: listed.account, ...(bot.computer ? { node: bot.computer.id } : {})
         })
       } catch {
+        if (bot.computer) return `Can’t confirm that ${bot.name} is paused. Check how it is, or try again.`
         const now = await load()
         return now?.bots.find((b) => b.botId === bot.botId)?.state === 'paused' ? undefined : `Couldn’t pause ${bot.name}. Try again.`
       }
@@ -203,7 +226,7 @@ export function useGroupResponders(view: GroupView) {
   const resume = (bot: Responder) =>
     act(bot, async () => {
       const { state: _, computer: _computer, botId, ...settings } = bot
-      const done = await save(settings, botId)
+      const done = await save(settings, botId, listed && runsOn(bot, listed.account))
       return typeof done === 'object' ? `Couldn’t resume ${bot.name}. ${done.error}` : undefined
     })
 

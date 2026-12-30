@@ -117,7 +117,7 @@ const refs: Record<GroupPermissionMethod, MethodRefs> = {
   'groups.tools.signIn': { result: { text: ['name', 'account'] } },
   'groups.tools.cancel': 'none',
   'groups.tools.remove': 'none',
-  'groups.personal.list': { result: { bots: ['bots[].mousseBotId'], text: [
+  'groups.personal.list': { result: { bots: ['bots[].mousseBotId', 'joinedElsewhere[]'], text: [
     'bots[].name', 'bots[].about', ...rights.text.map((field) => 'template.' + field)
   ] } },
   'groups.personal.add': { params: { text: ['about'], bots: ['mousseBotId'] }, result: { bots: ['botId'] } },

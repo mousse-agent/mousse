@@ -6,6 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
+- When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
+- Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
+- Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
+- In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
+- When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
@@ -22,6 +30,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
+- In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
+- In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - Your own messages in a Group channel no longer count as unread for you.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
@@ -41,8 +51,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
-- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look.
-- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it.
+- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look. It can also run on another of your computers that gives this one Full access.
+- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it. This also works for one that runs on another of your computers.
+- Open Agent settings of a Group bot on another of your computers now show at once when it was paused or resumed there.
 - Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
@@ -823,6 +834,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
+- Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
+- In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
+- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
+- A Group now warns you when your message looks like it holds a key, and can take it out for you.
+- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
+- Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)

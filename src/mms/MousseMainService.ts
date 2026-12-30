@@ -2,7 +2,10 @@ import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
 import { registerResponders } from './groups/bots/registerResponders'
+import { registerRollups } from './groups/rollups/registerRollups'
+import { registerSchedules } from './groups/schedules/registerSchedules'
 import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { registerGroupComputerMethods } from './groups/registerComputerGroups'
 import { groupPermissionSource } from './groups/runtime/source'
 import { homedir } from 'os'
 import { join } from 'path'
@@ -327,11 +330,17 @@ export class MousseMainService extends MmsProfileServices {
       permissions
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
-    registerResponders(this.domains, async (profileId) => (await profile(profileId)).groupResponders, largeGroupReplies)
+    registerResponders(this.domains, async (profileId) => (await profile(profileId)).computerResponders, largeGroupReplies)
+    registerRollups(this.domains, async (profileId) => {
+      const { channelRollups, channelSchedules } = await profile(profileId)
+      return { rollups: channelRollups, schedules: channelSchedules }
+    })
+    registerSchedules(this.domains, async (profileId) => (await profile(profileId)).channelSchedules)
     registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
     }, largeGroupReplies)
+    registerGroupComputerMethods(this.domains, async (profileId) => (await profile(profileId)).computerGroups)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)
