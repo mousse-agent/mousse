@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { LiveWords } from '../dictation/liveWords'
-import { ArrowUp, Mic, MicOff, Square, X } from '../lib/icons'
+import { ArrowUp, Mic, MicOff, Square, User, X } from '../lib/icons'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { SpeechWave } from '../speech/SpeechWave'
 import type { VoiceSessionSnapshot, VoiceSessionState } from '../voice/VoiceSession'
@@ -9,7 +9,7 @@ import type { BotLook } from '../../shared/bots/personal/look'
 import { PillBead } from './PillBead'
 import { useToastHeight } from './PillToast'
 import type { PillSigns } from './pillStore'
-import { dismissPillVoiceNotice, endPillVoice, interruptPillVoice, mutePillVoice, sendPillVoiceNow, usePillVoiceStore, type PillVoiceNotice } from './pillVoice'
+import { dismissPillVoiceNotice, endPillVoice, interruptPillVoice, learnPillVoice, mutePillVoice, sendPillVoiceNow, usePillVoiceStore, type PillVoiceNotice } from './pillVoice'
 
 const STATE_TEXT: Record<VoiceSessionState, string> = {
   starting: 'Starting…',
@@ -18,6 +18,7 @@ const STATE_TEXT: Record<VoiceSessionState, string> = {
   thinking: 'Thinking…',
   speaking: 'Speaking',
   'needs-you': 'Needs you',
+  learning: 'Say a few words…',
   muted: 'Muted',
   ended: 'Ended'
 }
@@ -30,6 +31,7 @@ const FACE: Record<VoiceSessionState, BotFaceState> = {
   thinking: 'thinking',
   speaking: 'speaking',
   'needs-you': 'listening',
+  learning: 'listening',
   muted: 'paused',
   ended: 'idle'
 }
@@ -103,6 +105,19 @@ export function PillVoiceBar({ name, look, signs, diameter, height, mirrored, sn
       >
         {muted ? <MicOff size={16} strokeWidth={1.8} aria-hidden="true" /> : <Mic size={16} strokeWidth={1.8} aria-hidden="true" />}
       </button>
+      {snapshot.canLearnVoice && (
+        <button
+          type="button"
+          className="pill-button pill-voice-mute"
+          aria-label="Use my voice"
+          aria-pressed={state === 'learning'}
+          title={state === 'learning' ? 'Keep the voice from before' : 'Use my voice'}
+          disabled={state === 'starting' || muted}
+          onClick={() => learnPillVoice(state !== 'learning')}
+        >
+          <User size={16} strokeWidth={1.8} aria-hidden="true" />
+        </button>
+      )}
       <button type="button" className="pill-button" aria-label="End voice chat" title="End voice chat · Esc" onClick={endPillVoice}>
         <X size={16} strokeWidth={1.8} aria-hidden="true" />
       </button>

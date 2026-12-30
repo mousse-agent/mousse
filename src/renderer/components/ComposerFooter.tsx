@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowTurnForward, ArrowUp, AudioWave, Check, Layers, Loader2, Mic, MicOff, Paperclip, Square, X, Zap } from '../lib/icons'
+import { ArrowTurnForward, ArrowUp, AudioWave, Check, Layers, Loader2, Mic, MicOff, Paperclip, Square, User, X, Zap } from '../lib/icons'
 import type { AudioLevels } from '../speech/audioLevels'
 import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { SpeechWave } from '../speech/SpeechWave'
@@ -168,6 +168,8 @@ export interface ComposerVoiceBarProps {
   /** Loudness of the microphone, for the wave; null while muted. */
   levels: AudioLevels | null
   onMute: (muted: boolean) => void
+  /** Starts or gives up a sample of the person's voice; absent when voices are not told apart. */
+  onLearnVoice?: (on: boolean) => void
   /** Sends what was heard now, without waiting for the pause. */
   onSendNow: () => void
   onEnd: () => void
@@ -182,6 +184,7 @@ const VOICE_STATE_TEXT: Record<VoiceSessionState, string> = {
   thinking: 'Thinking…',
   speaking: 'Speaking',
   'needs-you': 'Needs you',
+  learning: 'Say a few words…',
   muted: 'Muted',
   ended: 'Ended'
 }
@@ -235,6 +238,20 @@ function ComposerVoiceBar({ bar, disabled }: { bar: ComposerVoiceBarProps; disab
         >
           {muted ? <MicOff size={16} strokeWidth={2} /> : <Mic size={16} strokeWidth={2} />}
         </button>
+        {bar.onLearnVoice && (
+          <button
+            type="button"
+            className={`composer-icon-btn${state === 'learning' ? ' active' : ''}`}
+            title={state === 'learning' ? 'Keep the voice from before' : 'Use my voice'}
+            aria-label="Use my voice"
+            aria-pressed={state === 'learning'}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => bar.onLearnVoice?.(state !== 'learning')}
+            disabled={disabled || state === 'starting' || muted}
+          >
+            <User size={16} strokeWidth={2} />
+          </button>
+        )}
         <button
           type="button"
           className="composer-icon-btn composer-voice-end"

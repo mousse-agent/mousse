@@ -153,6 +153,11 @@ export function mutePillVoice(muted: boolean): void {
   session?.setMuted(muted)
 }
 
+/** Starts or gives up a sample of the person's voice. */
+export function learnPillVoice(on: boolean): void {
+  session?.learnVoice(on)
+}
+
 /** Sends what was heard now, without waiting for the pause. */
 export function sendPillVoiceNow(): void {
   session?.sendNow()

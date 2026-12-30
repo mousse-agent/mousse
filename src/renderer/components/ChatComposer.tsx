@@ -2781,6 +2781,7 @@ export function ChatComposer({
             state: voiceChat.snapshot.state,
             levels: voiceChat.snapshot.levels,
             onMute: voiceChat.setMuted,
+            ...(voiceChat.snapshot.canLearnVoice ? { onLearnVoice: voiceChat.learnVoice } : {}),
             onSendNow: voiceChat.sendNow,
             onEnd: voiceChat.end,
             onInterrupt: voiceChat.interrupt
