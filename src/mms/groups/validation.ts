@@ -812,10 +812,15 @@ export const validWatchInput = exact({ ...group, channelIds: (v) => list(id)(v) 
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
+/**
+ * What a Group's server takes past the old limits, as a client that offers `groups.limits` reports it on a watch and
+ * when it changes (mousse-spaces#152). Exactly these two flags: anything else is a fault, like any other field.
+ */
+const groupLimits = exact({ unbounded: flag, longBody: flag })
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId') },
   // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
-  { ...watchTag, revision: count, private: (v) => v === true, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, notLive: exact({ channelIds: (v) => list(id)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
 export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive } {
@@ -862,18 +867,22 @@ const changes: Rule[] = [
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id), channelsRemoved: list(id) }),
   // Retention removed messages up to `floor` before they were pushed.
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag),
+  // What the Group's server takes changed on this watch's connection (mousse-spaces#152).
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag)
 ]
+/** The client's word that what a Group's server takes changed. Not for a window as it is. */
+export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: { unbounded: boolean; longBody: boolean } }
 export type GroupFloorEvent = { groupId: string; channelId: string; reason: 'reset'; cause: 'floor'; floor: string }
 /**
  * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol
  * fault); other events (a hosted pass step) are not for any window and are ignored.
  */
-export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent | GroupFloorEvent; watchId?: string } | 'ignore' | null {
+export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent; watchId?: string } | 'ignore' | null {
   if (value.ev !== 'groups.changed') return typeof value.ev === 'string' && !('re' in value) ? 'ignore' : null
   if (!changes.some((rule) => rule(value))) return null
   const { ev: _ev, watchId, ...event } = value
-  return { event: event as GroupWatchEvent | GroupFloorEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
+  return { event: event as GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
 // Each reply answers its request: the same action, Group and operation.
