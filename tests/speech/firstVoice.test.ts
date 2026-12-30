@@ -169,3 +169,23 @@ it('is not misled by a microphone that colors every voice', () => {
   expect(voices.isFirst(dull({ ...FIRST, seed: 6 }))).toBe(true)
   expect(voices.isFirst(dull(OTHER))).toBe(false)
 })
+
+it('says while they talk that it is somebody else only when that is clear, and never of the first person', () => {
+  const voices = new FirstVoice()
+  /** Whether it was ever called somebody else's, asked every tenth of a second. */
+  const everOther = (who: VoiceSpec, seconds: number) => {
+    const sound = speak(who, seconds, RATE)
+    let other = false
+    for (let at = 0; at < sound.length; at += RATE / 10) {
+      voices.hear(sound.subarray(at, at + RATE / 10))
+      other ||= voices.isOther(voices.sofar())
+    }
+    voices.end()
+    return other
+  }
+  expect(everOther(DISTINCT, 2)).toBe(false)
+  voices.took(said(voices, FIRST, 2))
+  for (const seed of [2, 3, 4, 5, 6, 7]) expect(everOther({ ...FIRST, seed }, 2), `first, sentence ${seed}`).toBe(false)
+  expect(everOther(DISTINCT, 2)).toBe(true)
+  expect(everOther(DISTINCT, 0.2)).toBe(false)
+})

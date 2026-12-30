@@ -42,6 +42,9 @@ const TURN_LIMIT = -1
 const STRETCH_LIMIT = 8
 const STRETCH_FRAMES = 35
 const STRETCH_HOP = 11
+/** While a turn is still being said: this much of it (in voiced frames), this far from the first voice, is somebody else for sure. */
+const OTHER_FRAMES = 25
+const OTHER_LIMIT = 8
 
 interface Frame {
   energyDb: number
@@ -123,6 +126,12 @@ export class FirstVoice {
     if (!known) return true
     if (!sound || sound.frames < MIN_FRAMES) return false
     return apart(known, sound) <= TURN_LIMIT && sound.stretches.every((stretch) => apart(known, stretch) <= STRETCH_LIMIT)
+  }
+
+  /** Whether what was heard so far is clearly not the first person. Not sure is no. */
+  isOther(sound: VoiceTurnSound): boolean {
+    const { known } = this
+    return Boolean(known && sound && sound.frames >= OTHER_FRAMES && apart(known, sound) > OTHER_LIMIT)
   }
 
   /** The words of a turn were taken. The first one says whose voice it is, until voice chat ends. */

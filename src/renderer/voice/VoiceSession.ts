@@ -300,8 +300,9 @@ export class VoiceSession {
         onSpeech: (event) => this.onSpeech(event),
         onWords: (heard) => {
           if (!this.turn.hearing || this.closed) return
-          // Somebody else's words are as good as none.
-          const words = this.voices && !this.voices.isFirst(this.voices.sofar()) ? null : heard
+          // Somebody else's words are as good as none. While nobody can say yet whose they are, the reply stays paused: said
+          // over the first person, it would spoil the rest of what they say.
+          const words = this.voices?.isOther(this.voices.sofar()) ? null : heard
           // Noise that passes for speech can go on for as long as a television does: with no words in it, it holds up no reply.
           this.turn.apply({ type: words && !isListeningSound(words.settled + words.open) ? 'some-words' : 'no-words' })
           this.syncHeld()

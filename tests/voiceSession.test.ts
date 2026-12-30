@@ -53,6 +53,7 @@ vi.mock('../src/renderer/speech/firstVoice', () => ({
     sofar() { return mocks.speaker }
     end() { return mocks.speaker }
     isFirst(who: string | null) { return !this.known || who === this.known }
+    isOther(who: string | null) { return Boolean(this.known && who && who !== this.known) }
     took(who: string | null) { this.known ??= who }
   }
 }))
@@ -952,6 +953,23 @@ describe('only the first person to speak is listened to', () => {
     mocks.speaker = 'first'
     say('What is on?')
     await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+  })
+
+  it('the reply stays paused while nobody can say yet who is talking, and the first person is sent whole', async () => {
+    running = await begun()
+    await playing()
+    mocks.engine = 'ready'
+    mocks.speaker = null
+    mocks.transcribeLocalSamples.mockResolvedValue('Wait, that is not what I meant')
+    for (let part = 0; part < 12; part++) {
+      frames(8, 0.9)
+      await turned()
+      expect(running.snapshot.state).toBe('hearing')
+    }
+    mocks.speaker = 'first'
+    frames(25, 0)
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?', 'Wait, that is not what I meant']))
+    expect(pauseAudio.mock.calls).toEqual([[true]])
   })
 
   it('a turn that sounded like the first person at first, but was not, leaves the reply to go on', async () => {
