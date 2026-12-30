@@ -1767,7 +1767,8 @@ export class NativeTabs {
       // Also when it was cancelled: a page moved away before it has drawn for the first time may never draw again.
       if (surface && !tab.drawn) await Promise.race([picture?.catch(() => undefined), delay(500)])
       over.abort()
-      if (surface && !page.isDestroyed()) page.setBackgroundThrottling(!tab.previewed)
+      // Also after a picture in the panel: a preview may have run out meanwhile.
+      if (!page.isDestroyed()) page.setBackgroundThrottling(!tab.previewed)
       page.off('destroyed', onDestroyed)
       page.off('did-start-navigation', navigating)
       if (surface && !surface.isDestroyed()) {

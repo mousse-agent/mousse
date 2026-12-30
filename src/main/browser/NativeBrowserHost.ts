@@ -607,8 +607,9 @@ export class NativeBrowserHost {
   }
 
   private notice(owner: TabScope | undefined, tone: 'neutral' | 'error', message: string): void {
-    // Only for the thread on screen: an agent's page in another thread is not this person's business now.
-    if (owner && this.surface?.placed?.threadId === owner.threadId) this.tell(owner, { kind: 'notice', threadId: owner.threadId, tone, message })
+    // Only for the thread on screen, in the panel or its preview: an agent's page in another thread is not this person's business now.
+    const seen = owner && (this.surface?.placed?.threadId === owner.threadId || this.registry?.list(owner).some((tab) => this.registry?.onScreen(tab.id)))
+    if (owner && seen) this.tell(owner, { kind: 'notice', threadId: owner.threadId, tone, message })
   }
 
   /** The person's right click on a page this window shows and may use. */
@@ -917,10 +918,12 @@ export class NativeBrowserHost {
    * none to take (`NativeTabs.preview`).
    */
   async preview(caller: NativeBrowserCaller, threadId: unknown, tabId: unknown, width: unknown): Promise<string | null> {
-    const id = this.ownTab(this.caller(caller), threadIdOf(threadId), tabIdOf(tabId))
+    const surface = this.caller(caller)
+    const id = this.ownTab(surface, threadIdOf(threadId), tabIdOf(tabId))
     if (typeof width !== 'number' || !Number.isInteger(width) || width < 1 || width > MAX_EDGE) refuse('Invalid preview size')
     const picture = await this.tabs.preview(id)
-    if (!picture) return null
+    // The window may have gone to another profile meanwhile, which has no business with this page.
+    if (!picture || this.caller(caller) !== surface) return null
     const small = picture.getSize().width > width ? picture.resize({ width }) : picture
     return `data:image/jpeg;base64,${small.toJPEG(FRAME_JPEG_QUALITIES[0]).toString('base64')}`
   }

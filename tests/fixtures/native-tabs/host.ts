@@ -193,13 +193,15 @@ app.whenReady().then(async () => {
   assert.equal(latest('one')!.selectedId, first)
   assert.deepEqual(mounted(), [page])
 
-  // A profile switch takes the page off the window; it stays live for its own profile.
+  // A profile switch takes the page off the window; it stays live for its own profile, which alone gets its pictures.
+  const late = host.preview(me, 'one', second, 320)
   profile = null
   host.profileChanging(main.webContents.id)
   assert.deepEqual(mounted(), [])
   profile = 'p2'
   assert.equal(host.state(me, 'one').profileId, 'p2')
   assert.deepEqual(host.state(me, 'one').tabs, [])
+  assert.equal(await late, null)
   assert.throws(() => host.select(me, 'one', first), /not in this thread/)
   assert.equal(page.isDestroyed(), false)
   profile = 'p1'
