@@ -154,6 +154,8 @@ export const BOT_METHODS = {
   'bots.chat.markRead': { local: chat(['botId', 'seq']), remote: chats(['botId', 'seq']), refs: BY_BOT },
   // Holds the bot's messages for a few seconds, and keeps nothing: a retry only holds them again.
   'bots.chat.typing': { local: chat(['botId']), remote: { capability: 'chat', mutating: false, required: ['botId'] }, refs: BY_BOT },
+  // Moves a message into the chat once: a retry finds it there.
+  'bots.chat.bringUp': { local: chat(['botId', 'messageId']), remote: { capability: 'chat', mutating: false, required: ['botId'], optional: ['messageId'] }, refs: BY_BOT },
   // Allow on a permission ask is a grant, and Not now answers the same card.
   'bots.asks.answer': { local: chat(['botId', 'askId', 'answer']), remote: chats(['botId', 'askId', 'answer']), refs: BY_BOT },
   'bots.permissions.set': {
