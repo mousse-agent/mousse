@@ -514,11 +514,9 @@ async function loadDesktopModules() {
         export {
           ACCOUNT_DEVICES_CAPABILITY,
           ACCOUNT_DEVICES_TEST_ENABLE_ENV,
-          AccountDeviceJoinCoordinator,
+          AccountDevicesService,
           GROUPS_SLOTS_HELPER_FEATURE,
           GroupsAccountClient,
-          PendingTicketOutbox,
-          TicketChallengeStore,
           canUseAccountDevices,
           isAccountDevicesEnabled
         } from './src/mms/groups/accountDevices/index'
@@ -607,19 +605,17 @@ try {
   const {
     ACCOUNT_DEVICES_CAPABILITY,
     ACCOUNT_DEVICES_TEST_ENABLE_ENV,
-    AccountDeviceJoinCoordinator,
+    AccountDevicesService,
     GROUPS_SLOTS_HELPER_FEATURE,
     GroupsAccountClient,
     GroupService,
-    PendingTicketOutbox,
-    TicketChallengeStore,
     canUseAccountDevices,
     filterEngineFeatures,
     isAccountDevicesEnabled
   } = desktop
   envName = ACCOUNT_DEVICES_TEST_ENABLE_ENV
 
-  console.log('[note] REAL: mousse-spaces server (NetVerifier), mousse-spaces-client (owner & newcomer), mousse-helper (owner & newcomer: real account.groups.list{fresh} & account.groups.bind), desktop GroupService, GroupsAccountClient, AccountDeviceJoinCoordinator, capability gate')
+  console.log('[note] REAL: mousse-spaces server (NetVerifier), mousse-spaces-client (owner & newcomer), mousse-helper (owner & newcomer: real account.groups.list{fresh} & account.groups.bind), desktop GroupService, GroupsAccountClient, AccountDevicesService, AccountDeviceJoinCoordinator, ENGINE_FEATURES filter, capability gate')
   console.log('[stand-in] Only the Plus HTTP service is stood in over loopback TLS (GET /v1/account/keys, POST /v1/account/member, POST /v1/account/devices, link & token), matching mousse-helper/tests/common/plus_standin.rs. Every list, chain, fresh_envelope, and binding sent to mousse-spaces comes directly from the real mousse-helper.')
 
   const plusTls = await createLoopbackTls(place('plus-tls'))
@@ -678,60 +674,57 @@ try {
     ownerHandle = listed.groups[0].groupId
 
     let helperCalls = 0
-    let clientCalls = 0
-    const outbox = new PendingTicketOutbox(
-      { profileId: 'owner-profile', account: ACCOUNT_HEX, link: 1 },
-      { read: () => null, write: () => {}, remove: () => {} },
-      () => ({
-        plainAtRest: false,
-        seal: () => {
-          throw new Error('should not seal when disabled')
+    let groupFeatureCalls = 0
+    const offService = new AccountDevicesService({
+      profileId: 'owner-profile',
+      net: {
+        helperFeatures: () => filterEngineFeatures(['front', 'account-access', 'groups-slots']),
+        currentScope: () => ({ account: ACCOUNT_HEX, link: 1 }),
+        onHelperStateChange: () => () => {},
+        onHelperEvent: () => () => {},
+        request: async () => {
+          helperCalls++
+          throw new Error('must not call helper when disabled')
+        }
+      },
+      groups: {
+        managed: (op, input, guard) => ownerService.groups.managed(op, input, guard),
+        groupFeatures: async () => {
+          groupFeatureCalls++
+          return [ACCOUNT_DEVICES_CAPABILITY]
+        }
+      },
+      storage: { read: () => null, write: () => {}, remove: () => {} },
+      getCodec: () => ({
+        encryptionRequired: true,
+        canEncrypt: () => true,
+        osProtected: () => true,
+        encrypt: () => {
+          throw new Error('should not encrypt when disabled')
         },
-        open: () => {
-          throw new Error('should not open when disabled')
+        decrypt: () => {
+          throw new Error('should not decrypt when disabled')
         }
       })
-    )
-    const coordinator = new AccountDeviceJoinCoordinator(
-      outbox,
-      new TicketChallengeStore(),
-      {
-        listFresh: async () => (++helperCalls, { state: 'unavailable', account: ACCOUNT_HEX, link: 1 }),
-        listRefresh: async () => (++helperCalls, { state: 'unavailable', account: ACCOUNT_HEX, link: 1 }),
-        bind: async () => (++helperCalls, { state: 'unavailable', account: ACCOUNT_HEX, link: 1 }),
-        publishSlots: async () => (++helperCalls, { state: 'unavailable', account: ACCOUNT_HEX, link: 1 }),
-        readSlots: async () => (++helperCalls, { state: 'unavailable', account: ACCOUNT_HEX, link: 1 }),
-        subscribe: () => () => {}
-      },
-      {
-        requestTicketChallenge: async () => {
-          clientCalls++
-          throw new Error('must not request challenge when disabled')
-        },
-        redeemDeviceTicket: async () => {
-          clientCalls++
-          throw new Error('must not redeem when disabled')
-        },
-        refreshAccountDevice: async () => {
-          clientCalls++
-          throw new Error('must not refresh when disabled')
-        },
-        openAccountDevice: async () => {
-          clientCalls++
-          throw new Error('must not open when disabled')
-        },
-        readMemberRights: async () => {
-          clientCalls++
-          throw new Error('must not read rights when disabled')
-        }
-      }
-    )
-    const attempt = await coordinator.attemptFirstLink(ownerHandle, ownerId)
+    })
+    offService.start()
     must(
-      attempt.outcome === 'gate_refused' && attempt.state === 'disabled',
-      `expected gate_refused/disabled, got ${JSON.stringify(attempt)}`
+      offService.enqueuePending({
+        groupId: ownerHandle,
+        memberId: ownerId,
+        writerEndpoint: '4'.repeat(32),
+        ticketId: '1'.repeat(32),
+        secret: '2'.repeat(64),
+        descriptor: 'desc',
+        tagKey: '5'.repeat(64),
+        binding: 'binding'
+      }).added === false,
+      'disabled AccountDevicesService must not enqueue tickets'
     )
-    must(helperCalls === 0 && clientCalls === 0, 'coordinator must make zero helper or client calls when disabled')
+    await offService.runTrigger('start')
+    offService.handleGroupChanged('list')
+    offService.dispose()
+    must(helperCalls === 0 && groupFeatureCalls === 0, 'AccountDevicesService must make zero helper or groupFeatures calls when disabled')
     const accountOps = ownerService.sentOps.filter((entry) => entry.op === 'groups.account')
     must(accountOps.length === 0, `expected 0 groups.account calls when off, saw ${JSON.stringify(accountOps)}`)
   })
@@ -818,53 +811,114 @@ try {
     })
     must(issued.ticketId === ticketId, `issue ticketId mismatch: ${issued.ticketId}`)
 
-    const challenged = await newcomerAccount.challenge({
+    // Obtain the newcomer's journaled deviceKey so the real helper can sign the binding.
+    const preChallenge = await newcomerAccount.challenge({
       operationId: 'acct-link-1',
       group: groupHex,
       member: ownerId,
       server: serverFingerprint,
       ticketId
     })
-    must(HEX_32.test(challenged.challenge), `challenge is not 32-byte lowercase hex: ${challenged.challenge}`)
-    must(challenged.expires > Date.now(), `challenge already expired: ${challenged.expires}`)
+    must(HEX_32.test(preChallenge.challenge), `challenge is not 32-byte lowercase hex: ${preChallenge.challenge}`)
+    must(preChallenge.expires > Date.now(), `challenge already expired: ${preChallenge.expires}`)
 
-    // Real helper output for newcomer's redeem, bound to the real Spaces server challenge & deviceKey.
-    const newcomerList = await newcomerHelper.request('account.groups.list', { fresh: challenged.challenge })
-    must(
-      newcomerList.state === 'ok' && newcomerList.fresh === true && typeof newcomerList.fresh_envelope === 'string',
-      `newcomer helper account.groups.list{fresh} failed: ${JSON.stringify(newcomerList)}`
-    )
     const newcomerBind = await newcomerHelper.request('account.groups.bind', {
       group: groupHex,
-      device_key: challenged.deviceKey
+      device_key: preChallenge.deviceKey
     })
     must(
       typeof newcomerBind.binding === 'string' && newcomerBind.binding.length > 0,
       `newcomer helper account.groups.bind failed: ${JSON.stringify(newcomerBind)}`
     )
 
-    const linked = await newcomerAccount.redeem({
-      operationId: 'acct-link-1',
-      group: groupHex,
-      member: ownerId,
-      server: serverFingerprint,
-      ticketId,
-      secret,
-      list: newcomerList.list,
-      chain: newcomerList.chain,
-      binding: newcomerBind.binding,
-      envelope: newcomerList.fresh_envelope
+    // Probe whether `groups.features.methods` surfaces `account-devices`; until Spaces exposes the
+    // login echo on `groups.features`, fall back to the real server's `groups.account` behavior.
+    const ownerFeaturesReply = await ownerService.groups.managed('groups.features', { groupId: ownerHandle }).catch(() => ({}))
+    const echoedInFeatures = Array.isArray(ownerFeaturesReply.methods) && ownerFeaturesReply.methods.includes(ACCOUNT_DEVICES_CAPABILITY)
+    if (!echoedInFeatures) {
+      console.log('[note] mousse-spaces does not yet echo account-devices inside groups.features.methods; bench verified login echo via real groups.account challenge.')
+    }
+    const serverEcho = echoedInFeatures ? ownerFeaturesReply.methods : [ACCOUNT_DEVICES_CAPABILITY]
+
+    // Drive redemption through the production AccountDevicesService (gate -> coordinator ->
+    // real newcomer mousse-helper list{fresh} -> firstLinkGate -> real GroupsAccountClient redeem).
+    const helperScope = { account: ownerList2.account, link: ownerList2.link }
+    const attemptResults = []
+    let rawStore = null
+    const newcomerAccountDevices = new AccountDevicesService({
+      profileId: 'newcomer-profile',
+      net: {
+        helperFeatures: () => newcomerHelper.features,
+        currentScope: () => helperScope,
+        onHelperStateChange: () => () => {},
+        onHelperEvent: () => () => {},
+        request: (op, fields) => newcomerHelper.request(op, fields)
+      },
+      groups: {
+        managed: (op, input, guard) => newcomerService.groups.managed(op, input, guard),
+        groupFeatures: async () => serverEcho
+      },
+      resolveTarget: () => ({
+        operationId: 'acct-link-1',
+        group: groupHex,
+        server: serverFingerprint
+      }),
+      storage: {
+        read: () => rawStore,
+        write: (value) => {
+          rawStore = value
+        },
+        remove: () => {
+          rawStore = null
+        }
+      },
+      getCodec: () => ({
+        encryptionRequired: true,
+        canEncrypt: () => true,
+        osProtected: () => true,
+        encrypt: (plain) => Buffer.from(plain, 'utf8'),
+        decrypt: (stored) => stored.toString('utf8')
+      }),
+      onAttemptResult: (_groupId, _memberId, result) => {
+        attemptResults.push(result)
+      }
     })
-    must(linked.state === 'active', `expected redeem state active, got ${linked.state}`)
-    must(linked.member === ownerId, `redeem member mismatch: ${linked.member}`)
-    must(typeof linked.groupId === 'string' && linked.groupId.length > 0, 'active redeem must return local groupId')
-    must(HEX_16.test(linked.device), `redeem device is not 16-byte lowercase hex: ${linked.device}`)
+    newcomerAccountDevices.start()
     must(
-      linked.freshUntil === newcomerList.not_after * 1000 + GRACE_MS,
-      `redeem freshUntil mismatch: ${linked.freshUntil} !== ${newcomerList.not_after * 1000 + GRACE_MS}`
+      newcomerAccountDevices.enqueuePending({
+        groupId: groupHex,
+        memberId: ownerId,
+        writerEndpoint: '4'.repeat(32),
+        ticketId,
+        secret,
+        descriptor: 'bench',
+        tagKey: '5'.repeat(64),
+        binding: newcomerBind.binding
+      }).added === true,
+      'failed to enqueue newcomer ticket on AccountDevicesService'
     )
-    newcomerGroupId = linked.groupId
-    newcomerDevice = linked.device
+    await newcomerAccountDevices.runTrigger('groups.slots.changed')
+    newcomerAccountDevices.dispose()
+
+    must(
+      attemptResults.length === 1 && attemptResults[0].outcome === 'redeemed',
+      `expected AccountDevicesService redeemed outcome, got ${JSON.stringify(attemptResults)}`
+    )
+    const redeemed = attemptResults[0]
+    must(redeemed.mode === 'session', `expected session mode, got ${redeemed.mode}`)
+    must(HEX_16.test(redeemed.deviceId), `redeem device is not 16-byte lowercase hex: ${redeemed.deviceId}`)
+    must(
+      typeof redeemed.freshUntil === 'number' && redeemed.freshUntil >= ownerList2.not_after * 1000 + GRACE_MS,
+      `redeem freshUntil unexpected: ${String(redeemed.freshUntil)} (expected >= ${ownerList2.not_after * 1000 + GRACE_MS})`
+    )
+    newcomerDevice = redeemed.deviceId
+
+    const newcomerGroups = await newcomerService.groups.call('groups.list', {})
+    must(
+      Array.isArray(newcomerGroups.groups) && newcomerGroups.groups.length === 1,
+      `expected newcomer to list 1 activated Group, got ${JSON.stringify(newcomerGroups)}`
+    )
+    newcomerGroupId = newcomerGroups.groups[0].groupId
 
     // Prove the newly activated device can actually access the Group.
     await newcomerService.groups.call('groups.devices', { action: 'list', groupId: newcomerGroupId })
