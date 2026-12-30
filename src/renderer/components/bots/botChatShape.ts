@@ -1,4 +1,4 @@
-import { compareLaunched, launchedActive, launchedRecent, launchedGoing, waitsOnOwner, type BotAskCard, type BotChatMessage, type BotChip, type BotLaunchedThread, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
+import { compareLaunched, launchedActive, launchedRecent, launchedGoing, type BotAskCard, type BotChatMessage, type BotChip, type BotLaunchedThread, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
 import { guardTextCharacters } from '../../../shared/bots/personal/modelSlots'
 import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
@@ -144,44 +144,29 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
   return runs
 }
 
-/** The seqs of the bot's messages that were unread when the owner came back to its chat: what came while they were away. */
-export interface BotAwaySpan { from: number; to: number }
-
-/** The "While you were away" view among the rows (`awayGroup`): its rows are `start` to `end` (exclusive); `id`, its first message's. */
-export interface BotAwayGroup { id: string; start: number; end: number }
+/** The most a quiet line says before it opens into its message. */
+const QUIET_LINE_CHARS = 240
 
 /**
- * Whether a row is an update the owner missed (`awayGroup`): what the bot's work or wake-ups posted in `away` (a report
- * or a notice), never a reply to the owner, unless it needs the owner (the needs-you slot has it), a schedule or a
- * reminder they set brought it (they asked for it), it is an error, or another bot or thread sent it (their own fold).
+ * The quiet line a message shows as (docs/plans/bot-asks-one-thing.md): what the bot said of its own accord (`aside`), in
+ * words alone. One short paragraph is the line; more than that shows its opening line (`line`), which opens into the
+ * message. Undefined for every other message: an answer to the owner, one that asks or carries something (a card, a
+ * file, a picture), what a schedule or a reminder they set brought, an error, and another bot's or thread's message.
  */
-const awayUpdate = (row: BotChatRow, away: BotAwaySpan): boolean => row.kind === 'message' && row.message.author === 'bot' &&
-  (row.message.kind === 'run_report' || row.message.kind === 'notice') && row.message.seq >= away.from && row.message.seq <= away.to &&
-  !waitsOnOwner(row.message) && !row.message.scheduled && !row.message.error && !row.message.systemLine && !exchangeSender(row)
-
-/**
- * What came while the owner was away, grouped into one "While you were away" view (docs/plans/bot-one-person.md, "The
- * bot notices you"): the bot's updates in `away` (`awayUpdate`) move together to where the first of them is, each drawn
- * as one line (`awayLine`) that opens into its message. Display only: the messages stay as they are. Fewer than two
- * are not grouped; then the rows are as given.
- */
-export function awayGroup(rows: BotChatRow[], away: BotAwaySpan | undefined): { rows: BotChatRow[]; group?: BotAwayGroup } {
-  if (!away) return { rows }
-  const updates = rows.filter((row) => awayUpdate(row, away))
-  if (updates.length < 2) return { rows }
-  const start = rows.indexOf(updates[0]!)
-  const grouped = new Set(updates)
-  return {
-    rows: [...rows.slice(0, start), ...updates, ...rows.slice(start).filter((row) => !grouped.has(row))],
-    group: { id: (updates[0] as Extract<BotChatRow, { kind: 'message' }>).message.id, start, end: start + updates.length }
-  }
+export function quietLine(row: BotChatRow): { line?: string } | undefined {
+  if (row.kind !== 'message' || !row.message.aside || row.message.author !== 'bot' || row.message.kind === 'error' || exchangeSender(row)) return undefined
+  const { message } = row
+  if (message.scheduled || message.systemLine || message.error || message.ask || message.action || message.browserAsk || message.question || message.reminder ||
+    message.cards?.length || message.applets?.length || message.attachments?.length) return undefined
+  const words = showChatOnly(message.text).trim()
+  if (!words || /!\[[^\]]*\]\(/.test(words)) return undefined
+  return words.length <= QUIET_LINE_CHARS && !words.includes('\n') ? {} : { line: openingLine(message) }
 }
 
-/** An update's line in "While you were away": its opening line, which a report writes to stand on its own. */
-export function awayLine(message: Pick<BotChatMessage, 'text' | 'plainFrom' | 'attachments'>): string {
+/** A message's opening line, in plain words. */
+export function openingLine(message: Pick<BotChatMessage, 'text' | 'plainFrom'>): string {
   const words = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
-  const first = words.split('\n').map((line) => replyPreviewText(line, 140)).find(Boolean)
-  return first ?? (message.attachments?.length ? (message.attachments.length === 1 ? 'Sent a file' : `Sent ${message.attachments.length} files`) : 'An update')
+  return words.split('\n').map((line) => replyPreviewText(line, QUIET_LINE_CHARS)).find(Boolean) ?? 'An update'
 }
 
 /** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */
@@ -490,3 +475,15 @@ export function carriedTaggable(bots: readonly BotSummary[], botId: string, node
     }))
 }
 
+/** One voice chat's questions of the bot's own accord: those that waited `before` it, and the last one `said` in it. */
+export interface AskedAloud { before: ReadonlySet<string>; said?: string }
+
+/**
+ * Which of the messages that wait on the owner a voice chat says next: nobody reads a list while they talk. One at a
+ * time, the next once the last one said is answered (one still waiting never came into the chat: it is tried again);
+ * what waited before the voice chat stays on the list.
+ */
+export function nextAloud({ before, said }: AskedAloud, open: readonly BotChatMessage[]): string | undefined {
+  if (open.some((message) => message.id === said && !message.waiting)) return undefined
+  return open.find((message) => message.waiting && !before.has(message.id))?.id
+}

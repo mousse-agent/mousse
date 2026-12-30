@@ -111,10 +111,11 @@ export function memoryKeys(): {
  * keys it writes. `loadEndpointHostKey` keeps none of those either.
  */
 export function sshKeyPair(): { private: string; public: string } {
-  for (;;) {
+  for (let attempt = 0; attempt < 16; attempt++) {
     const pair = library.utils.generateKeyPairSync('ed25519')
     if (!(library.utils.parseKey(pair.private) instanceof Error)) return pair
   }
+  throw new Error('ssh2 could read back none of the keys it made.')
 }
 
 /** Joins two streams with a hop to a later turn in each direction. */

@@ -63,6 +63,7 @@ function paramsFor(botId: string): Record<Named, Record<string, unknown>> {
     'bots.work.stop': { botId, workId: WORK },
     'bots.chat.markRead': { botId, seq: 1 },
     'bots.chat.typing': { botId },
+    'bots.chat.bringUp': { botId },
     'bots.chat.heard': { botId, parts: [{ missed: 'Never voiced.' }] },
     'bots.chat.voiceAnswer': { botId, askId: 'ask-1', values: { speed: 1, processingCues: true, endOfTurnMs: 800 } },
     'bots.asks.answer': { botId, askId: ASK, answer: 'allow' },

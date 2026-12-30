@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createGroupFiles } from '../../src/renderer/stores/groupFiles'
 import { withoutPhotoDetails } from '../../src/renderer/lib/photoDetails'
-import { filesWarnings, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
+import { filesProblem, filesWarnings, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
 import { canSendText } from '../../src/renderer/components/groups/groupMentions'
 import { GROUP_FILE_CHUNK, type GroupMessageFile } from '../../src/shared/groupFiles'
 
@@ -104,6 +104,39 @@ it('lets go of a file that was removed while it was added, and of every one when
   files.clear(() => true)
   expect(files.list(BOX)).toEqual([])
   expect(gone).toEqual(['f1', 'f2'])
+})
+
+it('explains when the account is unknown instead of showing a generic add failure', async () => {
+  const { files, fail } = setup()
+  files.set(BOX, place, undefined, [attached('1', 'a', 'notes.txt')])
+  await until(() => expect(states(files)).toEqual(['failed']))
+  expect(filesProblem(files.list(BOX))).toBe('Mousse couldn’t confirm your account yet to add notes.txt. Try again in a moment.')
+  files.set(BOX, place, undefined, [attached('1', 'a', 'notes.txt'), attached('2', 'b', 'other.txt')])
+  await until(() => expect(states(files)).toEqual(['failed', 'failed']))
+  expect(filesProblem(files.list(BOX))).toBe('Mousse couldn’t confirm your account yet to add 2 files. Try again in a moment.')
+  fail.set('groups.files.stage', 'unavailable')
+  files.set(BOX, place, 'me', [attached('3', 'c', 'third.txt')])
+  await until(() => expect(states(files)).toEqual(['failed']))
+  expect(filesProblem(files.list(BOX))).toBe('Mousse couldn’t add third.txt just now.')
+})
+
+it('revokes preview URLs when files are removed or cleared, and keeps them when handed to a sent message', async () => {
+  const { files } = setup()
+  const kept = { ...attached('1', 'a', 'a.png', 'image/png'), previewUrl: 'blob:keep' }
+  const dropped = { ...attached('2', 'b', 'b.png', 'image/png'), previewUrl: 'blob:drop' }
+  const cleared = { ...attached('3', 'c', 'c.png', 'image/png'), previewUrl: 'blob:clear' }
+  files.set(BOX, place, 'me', [kept, dropped])
+  await until(() => expect(states(files)).toEqual(['ready', 'ready']))
+  files.set(BOX, place, 'me', [kept])
+  expect(revoked).toEqual(['blob:drop'])
+  const sent = files.ready(BOX)!
+  files.taken(BOX, sent)
+  expect(revoked).toEqual(['blob:drop'])
+  expect(files.preview(sent[0]!.fileId)).toBe('blob:keep')
+  files.set(BOX, place, 'me', [cleared])
+  await until(() => expect(states(files)).toEqual(['ready']))
+  files.clear(() => true)
+  expect(revoked).toEqual(['blob:drop', 'blob:clear'])
 })
 
 const file: GroupMessageFile = { index: 0, name: 'a.png', type: 'image/png', size: '3', sha256: 'x' }

@@ -156,9 +156,19 @@ export interface BotChatMessage {
   reminder?: { expiresAt?: string; snoozedUntil?: string }
   /**
    * What a schedule or a reminder the owner set brought (its run, its report, its line): the owner asked for it, so the
-   * chat never groups it into "While you were away".
+   * chat never shows it as one quiet line (`aside`).
    */
   scheduled?: true
+  /**
+   * The bot said it of its own accord (a wake-up, a thread's notice, or work one of those started), not to its owner's
+   * message: with words alone, the chat shows it as one quiet line that opens.
+   */
+  aside?: true
+  /**
+   * It asks something of the bot's own accord and is not in the chat yet: only the list above the message box has it
+   * (`bots.chat.list`'s `open`), until it is brought up (`bots.chat.bringUp`) or its questions close.
+   */
+  waiting?: true
   seq: number
   id: string
   at: string
@@ -237,6 +247,8 @@ export interface BotChatMessage {
  * right after the owner's message, or once this passes with no more typing, so a closed laptop never holds a bot.
  */
 export const BOT_TYPING_HOLD_MS = 10_000
+/** With nothing said in the chat for this long, its owner coming to it is a new visit, and the bot may bring one thing up (`bots.chat.bringUp`). */
+export const BOT_VISIT_GAP_MS = 5 * 60_000
 /** How often a window or phone says, at most, that the owner is still typing to a bot (`bots.chat.typing`). */
 export const BOT_TYPING_SIGNAL_MS = 3_000
 
@@ -254,11 +266,12 @@ export function waitsOnOwner(message: Pick<BotChatMessage, 'author' | 'question'
 /**
  * The card the bot's chat itself stands at, which holds what the owner says until it is answered on screen: a question
  * the chat asked, or a permission ask or browser step its turn for one of the owner's `messages` stopped at. A question
- * of its work or of a thread, and a held action, wait beside the chat and hold nothing. `open`: every message that waits
- * on the owner (`waitsOnOwner`).
+ * of its work or of a thread, one it asked of its own accord (`aside`), and a held action, wait beside the chat and hold
+ * nothing. `open`: every message that waits on the owner (`waitsOnOwner`).
  */
 export function chatCard(open: readonly BotChatMessage[], messages: readonly BotChatMessage[]): BotChatMessage | undefined {
   return open.find((message) => {
+    if (message.aside) return false
     const questions = message.questions ?? (message.question ? [message.question] : [])
     if (questions.some((question) => question.status === 'open' && !question.work && !question.thread)) return true
     if (message.ask?.status !== 'open' && message.browserAsk?.status !== 'open') return false

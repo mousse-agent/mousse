@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
+- A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
+- Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
@@ -877,6 +880,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 - In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
 - In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
+- Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

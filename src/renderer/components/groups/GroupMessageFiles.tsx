@@ -46,6 +46,7 @@ export function filesProblem(held: readonly BoxFile[]): string | undefined {
   if (codes.has('unprotected')) return 'This computer has no keyring to keep files safe until they are sent.'
   if (codes.has('storage_unavailable')) return `There was no room on this computer for ${what}.`
   if (codes.has('unreadable')) return `Mousse couldn’t read ${what}. It may have been moved or deleted.`
+  if (codes.has('owner_unknown')) return `Mousse couldn’t confirm your account yet to add ${what}. Try again in a moment.`
   return `Mousse couldn’t add ${what} just now.`
 }
 
