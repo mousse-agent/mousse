@@ -77,7 +77,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   // Files too (#211), and `groups.names`, which nothing here asks for yet.
   const withFiles = '50f9cd00d6f5f1ae3dc94ed7841d0254a066e0eca0723e0f896302ea39f65e22'
   // `groups.bots.asks` too (#237): a bot can ask another one.
-  const withAsks = '32a1cde3dee3103875371d0336777c72c2300c7bff38ebde575c65e9bd51a815'
+  const withAsks = '9fff7fde96b38ef9e90f966c0cead5686fcfd7e1f831a226c31e6b554f33d79a'
   const countOf = (commit: string) =>
     commit === withAsks ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
   const workers = (commit: string) => [
