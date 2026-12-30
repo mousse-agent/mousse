@@ -88,6 +88,19 @@ const sameScope = (a: HelperScope | undefined, b: HelperScope | undefined): bool
 
 const ticketKey = (groupId: string, memberId: string): string => `${groupId}:${memberId}`
 
+const HELPER_SECOND_FIELDS = ['not_after', 'issued_at', 'list_issued_at', 'verified_online_at'] as const
+
+/** `mousse-helper` reports list timestamps in Unix seconds; desktop gate compares against `Date.now()` ms. */
+function normalizeHelperListReply<T>(reply: T): T {
+  if (!reply || typeof reply !== 'object' || (reply as { state?: unknown }).state !== 'ok') return reply
+  const out: Record<string, unknown> = { ...(reply as Record<string, unknown>) }
+  for (const key of HELPER_SECOND_FIELDS) {
+    const value = out[key]
+    if (typeof value === 'number' && Number.isFinite(value)) out[key] = value * 1000
+  }
+  return out as T
+}
+
 function createDefaultHelperPort(
   net: AccountDevicesNetSource,
   subscribeEvent: (listener: (event: HelperAccountDevicesEvent) => void) => () => void
@@ -100,8 +113,8 @@ function createDefaultHelperPort(
     return (await net.request(op, fields)) as unknown as T
   }
   return {
-    listFresh: ({ fresh }) => send<HelperFreshListReply>('account.groups.list', { fresh }),
-    listRefresh: () => send<HelperRefreshListReply>('account.groups.list', {}),
+    listFresh: async ({ fresh }) => normalizeHelperListReply(await send<HelperFreshListReply>('account.groups.list', { fresh })),
+    listRefresh: async () => normalizeHelperListReply(await send<HelperRefreshListReply>('account.groups.list', {})),
     bind: ({ group, device_key }) => send<HelperBindReply>('account.groups.bind', { group, device_key }),
     publishSlots: ({ entries, issued }) => send<HelperPublishSlotsReply>('groups.slots.publish', { entries, issued }),
     readSlots: () => send<HelperReadSlotsReply>('groups.slots.read', {}),
