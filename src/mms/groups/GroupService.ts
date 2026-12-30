@@ -76,9 +76,11 @@ const errors = new Set([
   'ticket_unknown',
   'current_list_needed',
   'fresh_proof_invalid',
+  'tag_key_mismatch',
   'handoff_needed',
   'suspended',
-  'revoked'
+  'revoked',
+  'unreachable'
 ])
 /** What comes with messages is a field of open and history, never a callable method. */
 const forwarded: readonly GroupCapability[] = [
@@ -105,6 +107,7 @@ export type ManagedOp =
   | (typeof permissionOps)[number]
   | ResponderOp
   | (typeof MANAGED_OPS)[number]
+  | 'groups.account'
   | 'groups.issuers.set'
   | 'groups.hosted.sync'
   | 'groups.hosted.clear'
