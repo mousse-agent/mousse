@@ -193,7 +193,7 @@ describe('a call on its way to a pairing that is gone', () => {
 })
 
 /** What this computer asks the other one first, over connections of which each may go before it answers. */
-function replaced(goes: readonly (boolean | 'refuses')[], after: ComputerStatusKind = 'online') {
+function replaced(goes: readonly (boolean | 'refuses')[], after: ComputerStatusKind = 'online', pairingEnded = false) {
   const asked: string[] = []
   const sessions = goes.map((gone, n) => {
     let state = 'open'
@@ -217,10 +217,11 @@ function replaced(goes: readonly (boolean | 'refuses')[], after: ComputerStatusK
     session: () => sessions[Math.min(current, sessions.length - 1)] as never,
     status: () => statusOf(kind),
     changed: () => new Promise<void>(() => {}),
+    ...(pairingEnded ? { gone: () => 'ended' as const } : {}),
     computer: () => ({ node, name: 'ANIMATRIX' }),
     signal: new AbortController().signal
   })
-  return { asked, call: () => routed.call(node, 'pullRequests.list', { projectId: 'p1' }) }
+  return { asked, call: (signal?: AbortSignal) => routed.call(node, 'pullRequests.list', { projectId: 'p1' }, signal ? { signal } : {}) }
 }
 
 describe('a connection that is replaced before anything of the call was sent', () => {
@@ -238,9 +239,23 @@ describe('a connection that is replaced before anything of the call was sent', (
   })
 
   it('says what the connection that stays answered, not that the computer is offline', async () => {
-    const error = await failure(replaced([true, 'refuses']).call())
-    expect(error).toBeDefined()
-    expect(error!.code).not.toBe('computer_offline')
+    expect(await failure(replaced([true, 'refuses']).call())).toMatchObject({ code: 'rate_limited' })
+  })
+
+  it('says that the pairing ended when that is why, and does not ask again', async () => {
+    const c = replaced([true, false], 'online', true)
+    expect(await failure(c.call())).toMatchObject({ code: 'computer_offline', message: expect.stringContaining('The pairing with ANIMATRIX ended') })
+    expect(c.asked).toEqual(['0:net.info'])
+  })
+
+  it('sends nothing once the caller gave up while the computers connect again', async () => {
+    const c = replaced([true, false], 'connecting')
+    const gaveUp = new AbortController()
+    const call = failure(c.call(gaveUp.signal))
+    await vi.waitFor(() => expect(c.asked).toHaveLength(1))
+    gaveUp.abort()
+    expect(await call).toMatchObject({ code: 'cancelled' })
+    expect(c.asked).toEqual(['0:net.info'])
   })
 
   it('tries once only', async () => {
