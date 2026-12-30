@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
