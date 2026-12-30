@@ -320,6 +320,21 @@ describe('phone speech jobs', () => {
       expect(sent.at(-1)).toEqual({ type: 'words', settled: 'heard', open: ' 3' })
     })
 
+    // A phone gets no message it never had; a computer's voice chat lets its reply go on by it.
+    it.each([
+      ['audio/pcm;rate=16000', [{ type: 'words', settled: '', open: '' }]],
+      ['audio/webm', []]
+    ])('says that a sound of %s held no words', async (mimeType, told) => {
+      const fake = fakeDeps({ states: { 'moonshine-base': { status: 'downloaded' } }, listen: async (_selection, _mimeType, onWords) => {
+        onWords(null)
+        return hears('')
+      } })
+      fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+      const { io: channel, sent } = io()
+      expect(await runPhoneSpeechJob(job('listen', 'dictation', { mimeType }), fake.deps, channel)).toEqual({ ok: true, text: '' })
+      expect(sent).toEqual(told)
+    })
+
     it('hears it with an online model too', async () => {
       const listen = vi.fn(async () => hears('online'))
       const fake = fakeDeps({ listen })
