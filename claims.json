@@ -38,6 +38,18 @@
       ],
       "claimedAt": "2026-12-29T18:25:32.833Z",
       "expiresAt": "2026-12-29T20:25:32.833Z"
+    },
+    {
+      "task": "voice-chat-microphone-comes-back",
+      "session": "pc-edd4ed-b10fcc",
+      "machine": "pc-edd4ed",
+      "branch": "voice-chat-microphone-comes-back",
+      "paths": [
+        "src/renderer/dictation/microphone.ts",
+        "src/renderer/voice/VoiceSession.ts"
+      ],
+      "claimedAt": "2026-12-30T16:14:03.767Z",
+      "expiresAt": "2026-12-30T18:14:03.767Z"
     }
   ]
 }
