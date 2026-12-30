@@ -314,15 +314,17 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   })
   expect(botWithMetaRow!.querySelector('.bot-steps')?.textContent).toContain('Read logs')
 
-  // Consecutive bot message without metadata: grouped (no start class/name), no Worked toggle, no avatar spacer gap missing.
+  // Consecutive bot message without metadata: in the run of the one above, which carries the face and the name; no Worked toggle.
   expect(botPlainRow!.classList.contains('is-group-start')).toBe(false)
   expect(botPlainRow!.querySelector('.bot-worked')).toBeNull()
   expect(botPlainRow!.querySelector('.bot-bubble-time')).toBeNull()
-  expect(botWithMetaRow!.querySelector('.group-avatar-spacer')).not.toBeNull()
-  expect(botPlainRow!.querySelector('.bot-face')).not.toBeNull()
+  expect(botWithMetaRow!.querySelector('.bot-face')).not.toBeNull()
+  expect(botWithMetaRow!.querySelector('.group-row-by')?.textContent).toMatch(/^HelperBot/)
+  expect(botPlainRow!.querySelector('.bot-face, .group-row-by')).toBeNull()
 
-  // Own message: right-aligned bot-you bubble with Copy + Reply, no Read aloud, no avatar, no Worked toggle.
-  expect(ownRow!.classList.contains('bot-you')).toBe(true)
+  // Own message: a row like the others, as "You", with Copy + Reply, no Read aloud, no Worked toggle.
+  expect(ownRow!.querySelector('strong')?.textContent).toBe('You')
+  expect(ownRow!.querySelector('.chat-avatar')?.textContent).toBe('M')
   expect(ownRow!.querySelector('button[aria-label="Copy"]')).not.toBeNull()
   expect(ownRow!.querySelector('button[aria-label="Reply"]')).not.toBeNull()
   expect(ownRow!.querySelector('button[aria-label="Read aloud"]')).toBeNull()

@@ -9,7 +9,7 @@ import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../sto
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
 import { pageHidden, type ProfileChat } from '../../stores/profileGroups'
 import { BotFace } from '../bots/face/BotFace'
-import { ChatAvatar } from '../chats/ChatsSidebar'
+import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
