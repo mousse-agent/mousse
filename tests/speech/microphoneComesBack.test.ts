@@ -126,12 +126,24 @@ it.each([
   expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: expect.stringMatching(/^(NotAllowed|Security)Error$/) }))
 })
 
-it('is not asked for again when nobody can say whether it still may be used', async () => {
-  ask = async () => { throw refused('SecurityError') }
+it.each([
+  ['the question is refused', () => { ask = async () => { throw refused('SecurityError') } }],
+  ['the question is not understood', () => { ask = async () => { throw new TypeError('microphone') } }],
+  ['there is nothing to ask', () => { vi.stubGlobal('navigator', { mediaDevices: navigator.mediaDevices }) }]
+])('is not opened again by itself when nobody can say whether it still may be used: %s', async (_how, set) => {
+  set()
   tracks[0]!.lose()
   await vi.advanceTimersByTimeAsync(30_000)
   expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce()
-  expect(onLost).toHaveBeenCalledOnce()
+  expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'NotAllowedError' }))
+})
+
+it('opens for a person who starts voice chat, whatever is known of its permission', async () => {
+  vi.stubGlobal('navigator', { mediaDevices: navigator.mediaDevices })
+  const started = await openMicrophone({ reduceNoise: false, isolateVoice: true, browserProcessing: true, onLost })
+  expect(tracks.at(-1)!.readyState).toBe('live')
+  expect(onLost).not.toHaveBeenCalled()
+  started.stop()
 })
 
 it('says so when the browser never says whether it still may be used', async () => {

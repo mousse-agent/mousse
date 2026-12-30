@@ -73,16 +73,16 @@ const MICROPHONE_OPEN_MS = 3_000
 const isRefused = (error: unknown): boolean => ['NotAllowedError', 'SecurityError'].includes((error as Partial<Error> | null)?.name ?? '')
 
 /**
- * Opens a microphone that went away, as `open` did, while it still may be used: a permission that was taken back is not
- * asked for again. One that is dead, or comes too late, is closed and counts as a failure. `wanted` turns false when voice
+ * Opens a microphone that went away, as `open` did, only when the browser says that it still may be used: nobody is asked
+ * for it here. One that is dead, or comes too late, is closed and counts as a failure. `wanted` turns false when voice
  * chat ends, and then no device is touched.
  */
 async function openAgain(open: () => Promise<MediaStream>, wanted: () => boolean): Promise<MediaStream> {
   let waited = true
   const opening = (async (): Promise<MediaStream | null> => {
-    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName })
+    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => undefined)
     if (!waited || !wanted()) return null
-    if (permission && permission.state !== 'granted') throw new DOMException('The microphone may no longer be used', 'NotAllowedError')
+    if (permission?.state !== 'granted') throw new DOMException('The microphone may no longer be used', 'NotAllowedError')
     return open()
   })()
   const stream = await Promise.race([opening, delay(MICROPHONE_OPEN_MS).then(() => null)])
