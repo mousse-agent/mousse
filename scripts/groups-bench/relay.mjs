@@ -29,6 +29,8 @@ export class Relay {
      * there when that answer was about another message.
      */
     this.sends = []
+    /** Every request about a file's bytes, in order: its `kind`, the `offset` it is for, and what the server had `stored` when it answered. */
+    this.files = []
     this.open = new Set()
   }
 
@@ -53,15 +55,40 @@ export class Relay {
     this.losing = undefined
   }
 
+  /**
+   * Answers and events wait from now on, until `letThrough`: a slow network. With `files`, only what answers a request
+   * about a file's bytes waits, so the device can still connect and ask.
+   */
+  hold({ files = false } = {}) {
+    this.waiting = []
+    this.onlyFiles = files
+  }
+  letThrough() {
+    const all = this.waiting ?? []
+    this.waiting = undefined
+    for (const pass of all) pass()
+  }
+
+  /** The device loses its connections and gets no new one, until `reach`. The server and everybody else go on. */
+  leave() {
+    this.away = true
+    this.waiting = undefined
+    for (const down of this.takes?.clients ?? []) down.terminate()
+  }
+  reach() {
+    this.away = false
+  }
+
   /** A device's connection is taken once the server has taken the relay's. While the server is away there is none. */
   take(request, socket, head) {
     socket.on('error', () => {})
+    if (this.away) return void socket.destroy()
     const up = new WebSocket(`wss://${this.server.host}:${this.server.port}${request.url}`, request.headers['sec-websocket-protocol']?.split(/, */) ?? [], { ca: this.ca, perMessageDeflate: false })
     this.open.add(up)
     up.once('close', () => this.open.delete(up))
     up.on('error', () => socket.destroy())
     socket.once('close', () => up.terminate())
-    up.once('open', () => this.takes.handleUpgrade(request, socket, head, (down) => this.join(down, up)))
+    up.once('open', () => (this.away ? socket.destroy() : this.takes.handleUpgrade(request, socket, head, (down) => this.join(down, up))))
   }
 
   join(down, up) {
@@ -70,6 +97,7 @@ export class Relay {
       up.terminate()
     }
     const asked = new Map()
+    const moving = new Map()
     down.on('error', cut).on('close', () => up.terminate())
     up.on('close', (code, reason) => (code >= 1000 && ![1005, 1006, 1015].includes(code) ? down.close(code, reason) : down.terminate()))
     const guarded = (act) => (data) => {
@@ -92,12 +120,20 @@ export class Relay {
         }
         asked.set(id, send)
       }
+      if (/^file\.(begin|part|read)$/.test(kind)) {
+        const file = { kind, offset: kind === 'file.begin' ? undefined : decodeCbor(body).get(kind === 'file.read' ? 4 : 2) }
+        this.files.push(file)
+        moving.set(id, file)
+      }
       up.send(data)
     }))
     up.on('message', guarded((data) => {
       const { kind, id, body } = frame(data)
       const send = asked.get(id)
       asked.delete(id)
+      const file = moving.get(id)
+      moving.delete(id)
+      if (file && file.kind !== 'file.read' && kind === 'ok') file.stored = decodeCbor(body).get(2)
       if (send && kind === 'ok') {
         const answer = decodeCbor(body)
         send.seq = answer.get(2)
@@ -108,7 +144,8 @@ export class Relay {
           return cut()
         }
       }
-      down.send(data)
+      if (this.waiting && (file || !this.onlyFiles)) this.waiting.push(() => down.send(data))
+      else down.send(data)
     }))
   }
 

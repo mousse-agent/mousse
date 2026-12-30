@@ -108,7 +108,7 @@ const SETTINGS: Sides<MousseSettings> = {
     position: 'closed',
     voice: {
       endOfTurnMs: from('Voice chat: pause before sending, in milliseconds', 500, 1500, true),
-      processingCues: onOff('Voice chat: say when a reply is slow')
+      processingCues: onOff('Voice chat: play a sound while you wait')
     },
     meeting: { sources: { tell: 'Meeting notes record' } }
   },

@@ -5,6 +5,7 @@ import { createBotJournal } from '../../../src/mms/bots/memory/capture'
 import { createBotContextProvider } from '../../../src/mms/bots/memory/contextPack'
 import type { BotChatDigestState, BotChatEpoch, BotChatEpochVerdict } from '../../../src/mms/bots/memory/contextBudget'
 import { botItems, saveBotItem } from '../../../src/mms/bots/memory/items'
+import { replyPromises } from '../../../src/shared/bots/personal/promises'
 import { BOT_CHANGELOG_LATEST } from '../../../src/mms/bots/changelog'
 import { disposeFixtures, memoryFixture, type MemoryFixture } from './memoryFixture'
 
@@ -114,6 +115,16 @@ describe("promises in the bot's own replies", () => {
     else expect(pack).toContain(line)
     await settle('a3')
     expect(fx.store.getState('ada', 'promise_checks')).toBeUndefined()
+  })
+
+  it.each([
+    ["Sure, I'll add the snack to your log now.", true],
+    ["I'll draft the agenda an hour from now.", false],
+    ["I'll draft the agenda tomorrow, but right now the calendar is empty.", false],
+    ["I'll add the snack to your log now and draft the agenda tomorrow.", false],
+    ["I'm adding the snack to your log, and I'll draft the agenda tomorrow.", false]
+  ])('%s is under way as a whole: %s', (reply, started) => {
+    expect(replyPromises(reply)).toEqual([{ text: reply, started }])
   })
 
   it('lists nothing for what a reply says of work under way, a reminder or itself', async () => {

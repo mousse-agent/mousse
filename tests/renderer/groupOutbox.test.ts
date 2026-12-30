@@ -71,6 +71,21 @@ it('sends again under the same ID after a lost answer, so the message exists onc
   expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11' })
 })
 
+it('gives up at once on more files than one message can name, and goes on with the next; a full disk is tried again', async () => {
+  const files = [{ fileId: 'f', name: 'a.txt', type: 'text/plain', size: '1' }]
+  deliver = async (sent) => {
+    if (sent.clientMessageId === 'id-1') throw refuse('limit')
+    throw refuse('storage_unavailable')
+  }
+  outbox.add('c', { ...input(1), files })
+  outbox.add('c', { ...input(2), files })
+  await pass(0)
+  expect(queue()).toMatchObject([{ state: 'failed', tooManyFiles: true }, { state: 'queued' }])
+  deliver = async (sent) => accept(sent)
+  await pass(1000)
+  expect(states()).toEqual(['failed', 'sent'])
+})
+
 it('says a message was not sent only after its quiet retries, and never claims delivery', async () => {
   deliver = async () => {
     throw refuse('unavailable')

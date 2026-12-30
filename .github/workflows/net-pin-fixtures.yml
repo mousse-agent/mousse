@@ -1,0 +1,446 @@
+name: Net pin fixtures
+
+# Regenerates the two fixtures stamped with native/net-helper/ENGINE_COMMIT at an exact mousse-net commit on a
+# GitHub-hosted runner:
+#   - tests/netEngine/fixtures/direct-address.json (scripts/net-direct-address-vectors.mjs)
+#   - tests/netEngine/fixtures/direct-roles.json (tests/netEngine/checks/directRoles.test.ts)
+#
+# Reuses scripts/xdev-e2e/entry.sh and the tailnet-range Docker network (100.126.1.0/24) from
+# scripts/xdev-e2e/compose.yml to run a disposable local mousse-relay container alongside an isolated test container
+# running debug builds of mousse-helper and mousse-relay compiled from the requested commit. Requires no credentials
+# or secrets and never prints enrollment links.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/net-pin-fixtures.yml'
+  workflow_dispatch:
+    inputs:
+      engine_commit:
+        description: Full 40-hex mousse-net commit id to generate fixtures for
+        type: string
+        required: true
+        default: '2ec267bb7a6f1545554257f49dc6074a9b626384'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: net-pin-fixtures-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+jobs:
+  fixtures:
+    name: Generate Net pin fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Validate mousse-net commit id
+        id: commit
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_COMMIT: ${{ inputs.engine_commit }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            commit="$INPUT_COMMIT"
+          else
+            # Proves the workflow against the target commit on this PR before workflow_dispatch is on master.
+            commit="2ec267bb7a6f1545554257f49dc6074a9b626384"
+          fi
+          if ! [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::engine_commit must be a full 40-character lowercase hex commit id."
+            exit 1
+          fi
+          echo "sha=$commit" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          cache: npm
+
+      - name: Check out mousse-net at the requested commit
+        env:
+          ENGINE_COMMIT: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          net_dir="$RUNNER_TEMP/mousse-net"
+          rm -rf "$net_dir"
+          mkdir -p "$net_dir"
+          git -C "$net_dir" init -q
+          if ! git -C "$net_dir" fetch -q --depth 1 https://github.com/mousse-agent/mousse-net.git "$ENGINE_COMMIT"; then
+            git -C "$net_dir" fetch -q https://github.com/mousse-agent/mousse-net.git '+refs/heads/*:refs/remotes/origin/*'
+          fi
+          git -C "$net_dir" checkout -q --detach "$ENGINE_COMMIT"
+          actual="$(git -C "$net_dir" rev-parse HEAD)"
+          if [ "$actual" != "$ENGINE_COMMIT" ]; then
+            echo "::error::Checked out mousse-net commit $actual, expected $ENGINE_COMMIT."
+            exit 1
+          fi
+
+      - name: Generate and check direct-address.json
+        env:
+          ENGINE_COMMIT: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/net-pin-fixtures"
+          rm -rf "$out"
+          mkdir -p "$out"
+          # Remove the checked-in fixture first so only output written by this run can pass.
+          rm -f tests/netEngine/fixtures/direct-address.json
+          node scripts/net-direct-address-vectors.mjs "$RUNNER_TEMP/mousse-net"
+          cp tests/netEngine/fixtures/direct-address.json "$out/direct-address.json"
+          node -e '
+            const fs = require("node:fs");
+            const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            if (data.engineCommit !== process.argv[2]) {
+              throw new Error(`direct-address.json engineCommit ${data.engineCommit} !== ${process.argv[2]}`);
+            }
+            if (!Array.isArray(data.cases) || data.cases.length === 0) {
+              throw new Error("direct-address.json has no cases");
+            }
+            console.log(`direct-address.json: ${data.cases.length} cases for ${data.engineCommit}`);
+          ' "$out/direct-address.json" "$ENGINE_COMMIT"
+
+      - name: Install Rust 1.96.0 and build dependencies
+        run: |
+          set -euo pipefail
+          retry() {
+            for attempt in 1 2 3 4; do
+              "$@" && return 0
+              [ "$attempt" = 4 ] && return 1
+              echo "::warning::$1 $2 failed (attempt $attempt of 4); retrying in $((attempt * 30))s"
+              sleep $((attempt * 30))
+            done
+          }
+          retry sudo apt-get update --error-on=any
+          retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config
+          if ! command -v rustup >/dev/null; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install 1.96.0 --profile minimal
+          rustup default 1.96.0
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            ${{ runner.temp }}/mousse-net/target
+          key: mousse-net-cargo-rust-1.96.0-${{ steps.commit.outputs.sha }}
+          restore-keys: |
+            mousse-net-cargo-rust-1.96.0-
+
+      - name: Build debug helper and relay while installing npm dependencies
+        env:
+          ENGINE_COMMIT: ${{ steps.commit.outputs.sha }}
+          CARGO_INCREMENTAL: '0'
+        run: |
+          set -euo pipefail
+          npm ci > "$RUNNER_TEMP/npm-ci.log" 2>&1 &
+          npm_pid=$!
+
+          # Unset MOUSSE_BUILD_ID so the helper reports the exact checked-out commit in --version.
+          unset MOUSSE_BUILD_ID
+          # directRoles.test.ts requires a debug helper because harness.ts pairs on loopback before settle().
+          # Run from inside the mousse-net checkout so build.rs reads that repo's git commit.
+          (cd "$RUNNER_TEMP/mousse-net" && cargo build --locked -p mousse-helper -p mousse-relay)
+
+          bin="$RUNNER_TEMP/net-bin"
+          rm -rf "$bin"
+          mkdir -p "$bin"
+          cp "$RUNNER_TEMP/mousse-net/target/debug/mousse-helper" "$bin/mousse-helper"
+          cp "$RUNNER_TEMP/mousse-net/target/debug/mousse-relay" "$bin/mousse-relay"
+          node --input-type=module -e '
+            import { execFileSync } from "node:child_process";
+            import { parseBuildId, parseHelperVersion } from "./scripts/net-helper-build.mjs";
+            const [bin, expected] = process.argv.slice(1);
+            const raw = execFileSync(bin, ["--version"], { encoding: "utf8" }).trim();
+            const parsed = parseHelperVersion(raw);
+            const build = parsed && parseBuildId(parsed.build);
+            if (!build || build.dirty || build.commit !== expected || parsed.control !== "none") {
+              throw new Error(`unexpected helper version: ${raw}`);
+            }
+            console.log(`helper: ${raw}`);
+          ' "$bin/mousse-helper" "$ENGINE_COMMIT"
+
+          wait "$npm_pid" || { cat "$RUNNER_TEMP/npm-ci.log"; echo "::error::npm ci failed"; exit 1; }
+
+      - name: Build minimal Ubuntu 24.04 runtime image for the isolated containers
+        run: |
+          set -euo pipefail
+          ctx="$RUNNER_TEMP/net-pin-runtime-image"
+          rm -rf "$ctx"
+          mkdir -p "$ctx"
+          cat > "$ctx/Dockerfile" <<'EOF'
+          FROM ubuntu:24.04
+          RUN for attempt in 1 2 3 4; do \
+                apt-get update --error-on=any && apt-get install -y --no-install-recommends libdbus-1-3 ca-certificates && break; \
+                [ "$attempt" = 4 ] && exit 1; \
+                sleep $((attempt * 30)); \
+              done \
+           && rm -rf /var/lib/apt/lists/*
+          EOF
+          docker build -q -t net-pin-fixtures-runtime:local "$ctx"
+
+      - name: Run directRoles.test.ts against disposable mousse-relay in isolated Docker network
+        env:
+          ENGINE_COMMIT: ${{ steps.commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          net_name="net-pin-fixtures-wan"
+          relay_name="net-pin-fixtures-relay"
+          test_home="$RUNNER_TEMP/mousse-test-home"
+          out="$RUNNER_TEMP/net-pin-fixtures"
+          node_root="$(dirname "$(dirname "$(command -v node)")")"
+
+          docker rm -f "$relay_name" >/dev/null 2>&1 || true
+          docker network rm "$net_name" >/dev/null 2>&1 || true
+          rm -rf "$test_home"
+          mkdir -p "$test_home"
+
+          # Same tailnet-range subnet as scripts/xdev-e2e/compose.yml (wan_pc): helpers only dial relays on tailnet
+          # or public addresses, never LAN ones.
+          docker network create --subnet 100.126.1.0/24 "$net_name" >/dev/null
+
+          # Reuse scripts/xdev-e2e/entry.sh to initialize and run the disposable relay without printing init output.
+          docker run -d \
+            --name "$relay_name" \
+            --hostname relay \
+            --network "$net_name" \
+            --network-alias relay \
+            --init \
+            -e XDEV_RELAY_PUBLIC=relay:7443 \
+            -v "$RUNNER_TEMP/net-bin/mousse-relay:/usr/local/bin/mousse-relay:ro" \
+            -v "$PWD/scripts/xdev-e2e/entry.sh:/entry.sh:ro" \
+            net-pin-fixtures-runtime:local \
+            /bin/sh /entry.sh relay >/dev/null
+
+          ready=0
+          for _ in $(seq 1 30); do
+            if docker exec "$relay_name" sh -c 'test -s /data/relay-init.txt && grep -qi ":1D13 " /proc/net/tcp /proc/net/tcp6 2>/dev/null && grep -qi ":1D13 " /proc/net/udp /proc/net/udp6 2>/dev/null'; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then
+            status="$(docker inspect --format '{{.State.Status}} exit={{.State.ExitCode}}' "$relay_name" 2>/dev/null || echo missing)"
+            echo "::error::disposable relay did not initialize in time ($status)."
+            exit 1
+          fi
+
+          # Record safe runner and relay metadata without printing links, keys, or IP addresses.
+          rm -rf "$out/meta"
+          mkdir -p "$out/meta"
+
+          # Verify relay protocol version and UDP observation via status --json without echoing raw JSON.
+          relay_status_json="$(docker exec "$relay_name" mousse-relay --state /data/relay status --json 2>/dev/null || true)"
+          if [ -z "$relay_status_json" ]; then
+            echo "::error::mousse-relay status --json returned no output."
+            exit 1
+          fi
+          RELAY_STATUS_JSON="$relay_status_json" node --input-type=module -e '
+            import { writeFileSync } from "node:fs";
+            const raw = JSON.parse(process.env.RELAY_STATUS_JSON || "{}");
+            const observe = typeof raw.observe === "string" ? raw.observe.trim() : "";
+            const onMatch = /^on (\d{1,5})$/.exec(observe);
+            let proto = "unknown";
+            let udpEnabled = "unknown";
+            if (onMatch) {
+              proto = "2";
+              udpEnabled = "yes";
+            } else if (observe === "off" || observe.startsWith("failed:")) {
+              proto = "1";
+              udpEnabled = "no";
+            }
+            console.log(`relay observe=${observe || "missing"} protocol_version=${proto} udp_enabled=${udpEnabled}`);
+            writeFileSync(
+              process.argv[1],
+              `relay_protocol_version=${proto}\nrelay_udp_enabled=${udpEnabled}\nrelay_observe=${observe || "missing"}\n`
+            );
+            if (proto !== "2" || udpEnabled !== "yes") {
+              throw new Error(`relay protocol v2 with UDP observation required (got observe=${observe || "missing"})`);
+            }
+          ' "$out/meta/relay.env"
+          unset relay_status_json
+
+          # Verify TCP and UDP reachability to relay:7443 from the isolated test network namespace, and record
+          # IPv6 availability (yes/no only, never any address).
+          docker run --rm \
+            --network "$net_name" \
+            --user "$(id -u):$(id -g)" \
+            -e "PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -v "$node_root:/opt/node:ro" \
+            net-pin-fixtures-runtime:local \
+            node --input-type=module -e '
+              import { readFileSync } from "node:fs";
+              import { connect } from "node:net";
+              import { createSocket } from "node:dgram";
+              await new Promise((resolve, reject) => {
+                const sock = connect({ host: "relay", port: 7443 });
+                const timer = setTimeout(() => { sock.destroy(); reject(new Error("TCP connect to relay:7443 timed out")); }, 5000);
+                sock.once("connect", () => { clearTimeout(timer); sock.destroy(); resolve(); });
+                sock.once("error", (err) => { clearTimeout(timer); reject(new Error(`TCP connect to relay:7443 failed: ${err.code || err.message}`)); });
+              });
+              await new Promise((resolve, reject) => {
+                const udp = createSocket("udp4");
+                udp.once("error", (err) => { udp.close(); reject(new Error(`UDP send to relay:7443 failed: ${err.code || err.message}`)); });
+                udp.send(Buffer.from([0]), 7443, "relay", (err) => {
+                  udp.close();
+                  if (err) reject(new Error(`UDP send to relay:7443 failed: ${err.code || err.message}`));
+                  else resolve();
+                });
+              });
+              let ipv6 = "no";
+              try {
+                const lines = readFileSync("/proc/net/if_inet6", "utf8").trim().split("\n").filter(Boolean);
+                // Any non-loopback interface entry (scope != host/0x10) indicates IPv6 is present on the container.
+                if (lines.some((line) => { const parts = line.trim().split(/\s+/); return parts[3] !== "10"; })) ipv6 = "yes";
+              } catch {}
+              console.log(`preflight tcp_udp_same_port=yes ipv6_available=${ipv6}`);
+            ' > "$out/meta/preflight.txt"
+          cat "$out/meta/preflight.txt"
+          ipv6_available="$(sed -n 's/.*ipv6_available=\(yes\|no\).*/\1/p' "$out/meta/preflight.txt" | tail -n 1)"
+          if [ "$ipv6_available" != "yes" ] && [ "$ipv6_available" != "no" ]; then
+            echo "::error::Failed to record IPv6 availability from preflight."
+            exit 1
+          fi
+          printf 'relay_tcp_udp_same_port=yes\nipv6_available=%s\n' "$ipv6_available" >> "$out/meta/relay.env"
+
+          # Enroll two fresh disposable test links right before the test, mask them immediately, and never echo them.
+          link1="$(docker exec "$relay_name" mousse-relay --state /data/relay enroll | tail -n 1 | tr -d '\r')"
+          link2="$(docker exec "$relay_name" mousse-relay --state /data/relay enroll | tail -n 1 | tr -d '\r')"
+          if ! [[ "$link1" =~ ^mousse-relay://[^[:space:],]+/#[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]] ||
+             ! [[ "$link2" =~ ^mousse-relay://[^[:space:],]+/#[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$ ]]; then
+            echo "::error::Failed to obtain two valid disposable relay enrollment links."
+            exit 1
+          fi
+          echo "::add-mask::$link1"
+          echo "::add-mask::$link2"
+          echo "::add-mask::${link1#*#}"
+          echo "::add-mask::${link2#*#}"
+          docker kill --signal HUP "$relay_name" >/dev/null
+
+          # Remove the checked-in fixture first so only output written by this run can pass.
+          rm -f tests/netEngine/fixtures/direct-roles.json
+
+          # Pass MOUSSE_RELAY_TEST_LINKS by variable name so links stay off docker's command line.
+          # Filter with -t so the ungated check against native/net-helper/ENGINE_COMMIT does not fail before the pin moves.
+          export MOUSSE_RELAY_TEST_LINKS="${link1},${link2}"
+          docker run --rm \
+            --init \
+            --network "$net_name" \
+            --user "$(id -u):$(id -g)" \
+            -w /work \
+            -e "PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+            -e "HOME=/tmp/mousse-test-home" \
+            -e "MOUSSE_NET_HELPER=/opt/net-bin/mousse-helper" \
+            -e "MOUSSE_NET_ENGINE_INSECURE_FILE_KEY=1" \
+            -e MOUSSE_RELAY_TEST_LINKS \
+            -v "$PWD:/work" \
+            -v "$node_root:/opt/node:ro" \
+            -v "$RUNNER_TEMP/net-bin:/opt/net-bin:ro" \
+            -v "$test_home:/tmp/mousse-test-home" \
+            net-pin-fixtures-runtime:local \
+            ./node_modules/.bin/vitest run tests/netEngine/checks/directRoles.test.ts -t "moves to a direct path by itself" --reporter=verbose
+
+          unset MOUSSE_RELAY_TEST_LINKS link1 link2
+
+          if [ ! -f tests/netEngine/fixtures/direct-roles.json ]; then
+            echo "::error::directRoles.test.ts did not write tests/netEngine/fixtures/direct-roles.json."
+            exit 1
+          fi
+          cp tests/netEngine/fixtures/direct-roles.json "$out/direct-roles.json"
+          node --input-type=module -e '
+            import { readFileSync } from "node:fs";
+            const [fixturePath, expected] = process.argv.slice(1);
+            const rolesSrc = readFileSync("src/mms/netEngine/roles.ts", "utf8");
+            const grantMatch = /export const GRANT_ROLE\s*=\s*[\x27"]([a-z_]+)[\x27"]/.exec(rolesSrc);
+            if (!grantMatch) throw new Error("Could not read GRANT_ROLE from src/mms/netEngine/roles.ts");
+            const grantRole = grantMatch[1];
+            const data = JSON.parse(readFileSync(fixturePath, "utf8"));
+            if (data.engineCommit !== expected) {
+              throw new Error(`direct-roles.json engineCommit ${data.engineCommit} !== ${expected}`);
+            }
+            if (!Array.isArray(data.direct) || data.direct.length !== 1 || data.direct[0] !== grantRole) {
+              throw new Error(`direct-roles.json direct=${JSON.stringify(data.direct)} !== [${JSON.stringify(grantRole)}]`);
+            }
+            console.log(`direct-roles.json: direct=${JSON.stringify(data.direct)} for ${data.engineCommit}`);
+          ' "$out/direct-roles.json" "$ENGINE_COMMIT"
+
+      - name: Tear down disposable relay container and Docker network
+        if: always()
+        run: |
+          docker rm -f net-pin-fixtures-relay >/dev/null 2>&1 || true
+          docker network rm net-pin-fixtures-wan >/dev/null 2>&1 || true
+
+      - name: Write provenance note and verify artifact contents
+        env:
+          ENGINE_COMMIT: ${{ steps.commit.outputs.sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/net-pin-fixtures"
+          runner_image="${ImageOS:-unknown}-${ImageVersion:-unknown}"
+          relay_meta="$(cat "$out/meta/relay.env")"
+          rm -rf "$out/meta"
+          addr_sha="$(sha256sum "$out/direct-address.json" | awk '{print $1}')"
+          roles_sha="$(sha256sum "$out/direct-roles.json" | awk '{print $1}')"
+          cat > "$out/provenance.txt" <<EOF
+          engine_commit=$ENGINE_COMMIT
+          run_id=$GITHUB_RUN_ID
+          run_url=$RUN_URL
+          workflow_ref=$GITHUB_REF
+          workflow_sha=$GITHUB_SHA
+          runner_image=$runner_image
+          container_image=ubuntu:24.04
+          network_topology=relay:net-pin-fixtures-wan,test:net-pin-fixtures-wan
+          $relay_meta
+          direct_address_sha256=$addr_sha
+          direct_roles_sha256=$roles_sha
+          EOF
+          # Refuse to upload unexpected files, leaked relay links, or IP literals in provenance/direct-roles.
+          listed="$(ls -A "$out" | sort | tr '\n' ' ')"
+          if [ "$listed" != "direct-address.json direct-roles.json provenance.txt " ]; then
+            echo "::error::Unexpected files in artifact directory: $listed"
+            exit 1
+          fi
+          if grep -Eq 'mousse-relay://' "$out"/*; then
+            echo "::error::Refusing to upload artifact containing a relay enrollment link."
+            exit 1
+          fi
+          if grep -Eq '([0-9]{1,3}\.){3}[0-9]{1,3}' "$out/provenance.txt" "$out/direct-roles.json"; then
+            echo "::error::Refusing to upload IPv4 literal in provenance.txt or direct-roles.json."
+            exit 1
+          fi
+          {
+            echo "### Net pin fixtures"
+            echo ""
+            echo "- engineCommit: \`$ENGINE_COMMIT\`"
+            echo "- run id: \`$GITHUB_RUN_ID\`"
+            echo "- runner image: \`$runner_image\`"
+            echo "- network topology: \`relay:net-pin-fixtures-wan,test:net-pin-fixtures-wan\`"
+            echo "- direct-address.json sha256: \`$addr_sha\`"
+            echo "- direct-roles.json sha256: \`$roles_sha\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: net-pin-fixtures-${{ steps.commit.outputs.sha }}
+          path: |
+            ${{ runner.temp }}/net-pin-fixtures/direct-address.json
+            ${{ runner.temp }}/net-pin-fixtures/direct-roles.json
+            ${{ runner.temp }}/net-pin-fixtures/provenance.txt
+          if-no-files-found: error
+          retention-days: 30

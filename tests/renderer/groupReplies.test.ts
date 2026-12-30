@@ -142,7 +142,9 @@ it('leaves a quote Reply in the channel’s own box', async () => {
   await type('Reply', 'to Sam')
   const row = [...host.querySelectorAll('[role="log"][aria-label="#design messages"] article')].find((r) => r.textContent!.includes(QUESTION))!
   await press(row.querySelector('.bot-reply-button')!)
-  expect(box('Message #design').value).toBe(`> Sam: ${QUESTION}\n\n`)
+  expect(box('Message #design').value).toBe('')
+  expect(box('Message #design').closest('.group-input-area')!.querySelector('.composer-reply-text')!.textContent).toBe(`Sam: ${QUESTION}`)
+  expect(panel()!.querySelector('.composer-reply')).toBeNull()
   expect(box('Reply').value).toBe('to Sam')
 })
 

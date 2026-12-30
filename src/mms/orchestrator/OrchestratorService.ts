@@ -9581,7 +9581,6 @@ export class OrchestratorService extends EventEmitter {
     let text: string | undefined
     let messageId: string | undefined
     let unanswered = false
-    let earlier: OrchestratorResponse['earlier']
     try {
       const externalSignal = AbortSignal.any([signal, prepared.authority.time.signal])
       const inline = prepared.inlineImages ? await prepared.inlineImages(externalSignal) : undefined
@@ -9604,12 +9603,11 @@ export class OrchestratorService extends EventEmitter {
       text = response.error ? response.partial : response.message
       if (!response.error && response.messageId) messageId = response.messageId
       unanswered = !response.error && Boolean(response.steerUnanswered)
-      if (!response.error) earlier = response.earlier
     } catch (error) {
       const settled = engine.getRun(payload.runId)
       if (!settled || (!TERMINAL_RUN_STATUSES.has(settled.status) && settled.status !== 'queued')) throw error
     } finally {
-      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}), ...(earlier ? { earlier } : {}) })
+      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}) })
     }
   }
 
@@ -12511,7 +12509,7 @@ export class OrchestratorService extends EventEmitter {
       return { answered: false as const, code, message: `"${target.title}" asked for an approval you cannot give. ${describeApprovalRefusal(code)}` }
     }
     // As in the GUI: the model gets the answers as the tool result; the transcript shows what was said.
-    this.recordQuestionResponseMessage(target.childThreadId, formatQuestionAnswersMessage(pending.questions, input.answers), describeQuestionAnswers(pending.questions, input.answers))
+    this.recordQuestionResponseMessage(target.childThreadId, formatQuestionAnswersMessage(pending.questions, input.answers), describeQuestionAnswers(pending.questions, input.answers), undefined, pending.askedAt)
     return { answered: true as const, subagent: target.title, childThreadId: target.childThreadId, requestId: input.requestId }
   }
 
@@ -17797,7 +17795,7 @@ export class OrchestratorService extends EventEmitter {
    * returns null when the thread is gone.
    */
   /** `questionAnswers`, for answers (not a dismissal), makes the transcript show them as a step of the agent's turn. */
-  recordQuestionResponseMessage(threadId: string, content: string, questionAnswers?: AnsweredQuestion[], images?: ChatImageAttachment[]): ChatMessage | null {
+  recordQuestionResponseMessage(threadId: string, content: string, questionAnswers?: AnsweredQuestion[], images?: ChatImageAttachment[], askedAt?: string): ChatMessage | null {
     const text = content.trim()
     if (!text || threadId === '__unbound__') return null
     if (this.threadStore && !this.threadStore.getThread(threadId)) return null
@@ -17809,7 +17807,7 @@ export class OrchestratorService extends EventEmitter {
         role: 'user',
         content: text,
         timestamp: new Date().toISOString(),
-        ...(questionAnswers?.length ? { questionAnswers } : {}),
+        ...(questionAnswers?.length ? { questionAnswers, ...(askedAt ? { askedAt } : {}) } : {}),
         // The images sent with the answers: shown under each answer, and a model a handoff gives the thread to sees them.
         ...(images?.length ? { images } : {}),
         // Presentation-only echo: preserve the tracked mode so the next real
@@ -19261,6 +19259,7 @@ export class OrchestratorService extends EventEmitter {
         images,
         appletInstructions: this.appletStore ? this.appletCatalogue() : undefined,
         headEntryId: turnStartHeadEntryId,
+        ...(opts?.bot?.unwritten ? { unwritten: true as const } : {}),
         priorHistory,
         ...(priorCheckpoint ? { priorCheckpoint } : {}),
         ...(preparedTransfers?.historyHandedOver ? { historyHandedOver: true } : {}),
@@ -19443,7 +19442,7 @@ export class OrchestratorService extends EventEmitter {
       const onPublishApplet = this.appletStore ? (value: unknown) => {
         if (stagedApplets.length >= APPLETS_PER_MESSAGE) throw new Error(`A response holds at most ${APPLETS_PER_MESSAGE} applets.`)
         stagedApplets.push(this.stageableApplet(session.threadId, session.messages, value, stagedApplets))
-        return { queued: true, title: stagedApplets[stagedApplets.length - 1].title }
+        return { title: stagedApplets[stagedApplets.length - 1].title, shows: 'right under this reply' }
       } : undefined
       // `preview_applet`: the same checks against what this response staged so far, staging nothing.
       const onPrepareApplet = this.appletStore ? (value: unknown) => {
@@ -19884,7 +19883,6 @@ export class OrchestratorService extends EventEmitter {
     // own: the row that ends the turn (the open one, else the last closed one) holds the rest.
     const shownReplies = this.transcript.closedReplies().map((reply) => stripActionBlocks(reply.content))
     const earlierReplies = this.activeAssistantMessageId ? shownReplies : shownReplies.slice(0, -1)
-    const earlierReply = this.activeAssistantMessageId ? this.transcript.closedReplies().at(-1) : this.transcript.closedReplies().at(-2)
     // The streamed row never held the applet fences, so it is matched on the reply text alone.
     const finalReplyText = unshownReplyText(replyOnlyText, earlierReplies)
     // The fences end that last row, judged on the row alone (an earlier row is a reply of its own; `appendStagedApplets`).
@@ -20045,8 +20043,7 @@ export class OrchestratorService extends EventEmitter {
       message: opts?.bot && steerUnanswered ? finalText : (opts?.bot ? finalText : displayText) || 'Done.',
       actions,
       ...(opts?.bot && steerUnanswered ? { steerUnanswered: true } : {}),
-      ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {}),
-      ...(opts?.bot && earlierReply ? { earlier: { text: stripActionBlocks(earlierReply.content), messageId: earlierReply.id } } : {})
+      ...(opts?.bot && finalMessageId ? { messageId: finalMessageId } : {})
     }
     // The answer is complete: windows show the turn finished now. Its checkpoint may wait minutes for the repository's
     // lease behind another thread's. The run stays `finalizing` until the checkpoint is recorded: the thread's next

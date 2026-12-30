@@ -2,7 +2,7 @@ import { commonStarter, devicesOf, lowestAccess, NO_ACCESS, REFUSAL_WORDS, start
 import { NetError, type NodeId } from '../../shared/net'
 import type { SqliteBridgeAudit } from '../net/store/audit'
 import type { AccessMoved, SqliteDeviceAccess } from '../net/store/deviceAccess'
-import { HANDSHAKE, READS, REACHABLE, type AccessNetwork } from './reachable'
+import { COMPUTER_GROUP_UNSET_ALLOWED, HANDSHAKE, READS, REACHABLE, type AccessNetwork } from './reachable'
 
 /** `not_offered`: only the other network carries it. */
 type Why = RefusalReason | 'not_offered' | 'unknown'
@@ -54,6 +54,8 @@ export class AccessGate {
   revokeDevice: (moved: AccessMoved) => Promise<void> = async () => {}
   /** Whether `node` is a phone. */
   isPhone: (node: NodeId) => boolean = () => false
+  /** Whether `node` is a verified same-account computer (`NetEngineService.accountComputerPairing`). */
+  isAccountComputer: (node: NodeId) => boolean = () => false
   /**
    * Whether `node` is being removed here: it may open and read nothing meanwhile, and is told to ask again, since it may
    * stay. It keeps its mode, and what it started here goes on until the removal goes ahead.
@@ -62,7 +64,7 @@ export class AccessGate {
 
   constructor(
     private readonly options: {
-      devices: Pick<SqliteDeviceAccess, 'of'>
+      devices: Pick<SqliteDeviceAccess, 'of'> & Partial<Pick<SqliteDeviceAccess, 'has'>>
       audit: Pick<SqliteBridgeAudit, 'refused'>
     }
   ) {}
@@ -88,11 +90,29 @@ export class AccessGate {
   /** The same question, of something already open, or asked by this computer itself: nothing is logged. */
   check(caller: AccessCaller, name: string, network: AccessNetwork): Access {
     const own = refusal(this.of({ node: caller.node }), name, network)
-    if (own) throw new AccessRefused(own)
+    if (own && !(own === 'off' && this.allowsUnsetAccountComputer(caller, name, network))) throw new AccessRefused(own)
     const access = this.of(caller)
     if (caller.startedFrom?.length && refusal(access, name, network)) throw new AccessRefused('started_from')
     if (!HANDSHAKE.has(name) && [caller.node, ...(caller.startedFrom ?? [])].some((node) => node && this.held(node))) throw new NetError('rate_limited')
     return access
+  }
+
+  /**
+   * For `groups.computer.personal.{list,add}` alone: a verified same-account computer with no access row chosen yet
+   * may pass. An explicit `off` row (`devices.has(node) === true`) is still refused, and every other method is unchanged.
+   */
+  private allowsUnsetAccountComputer(caller: AccessCaller, name: string, network: AccessNetwork): boolean {
+    try {
+      return (
+        network === 'engine' &&
+        !caller.startedFrom?.length &&
+        COMPUTER_GROUP_UNSET_ALLOWED.has(name) &&
+        this.options.devices.has?.(caller.node) === false &&
+        this.isAccountComputer(caller.node) === true
+      )
+    } catch {
+      return false
+    }
   }
 
   /** Whether work of `starter`, a bot's turn too, may begin here now. What this computer has a part in always may. */

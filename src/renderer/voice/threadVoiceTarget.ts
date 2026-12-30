@@ -9,7 +9,6 @@ import type { SpeechAttachments } from '../readAloud/speechText'
 import { useAppStore, type AppState } from '../stores/appStore'
 import { liveTextOver, subscribeLiveText } from '../stores/liveTextStore'
 import { observeVoiceTarget, type SentWords, type WordsRead } from './observeVoiceTarget'
-import { toolCueCategory } from './processingCues'
 import { keepUnsentWords } from './unsentWords'
 import type { VoiceReply, VoiceSendOptions, VoiceStall, VoiceTarget } from './voiceTarget'
 
@@ -229,10 +228,7 @@ export function createQuickChatVoiceTarget(send: VoiceTarget['send'], source: Vo
         if (tool) {
           // A subagent's tools say nothing of the reply, which may go on in the middle of a sentence.
           if (message.activity?.parentId) continue
-          rows.push({
-            threadId, turnId: turnOf(message, turn, lastTurnId), rowId: message.id, text: '', kind: 'tool',
-            toolCategory: toolCueCategory(message.toolCall?.toolName ?? kind)
-          })
+          rows.push({ threadId, turnId: turnOf(message, turn, lastTurnId), rowId: message.id, text: '', kind: 'tool' })
           continue
         }
         if (message.role !== 'assistant' || message.error || message.turnEnd) continue

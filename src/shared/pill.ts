@@ -71,7 +71,7 @@ export type PillSettings = {
   position?: Record<string, PillPosition>
   voice?: {
     endOfTurnMs?: number
-    /** Short spoken updates, such as "Let me check that for you.", while a reply is slow to start. */
+    /** A quiet sound while the person waits for a reply. */
     processingCues?: boolean
   }
   meeting?: {

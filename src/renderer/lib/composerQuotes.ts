@@ -126,6 +126,8 @@ export function deleteQuoteTokenAt(
 }
 
 let shared: QuoteRegistry | null = null
+/** Tokens whose words are never written to disk (`registerQuote`). */
+const unkept = new Set<string>()
 
 /** The app's one registry, read from local storage on first use. */
 export function quoteRegistry(): QuoteRegistry {
@@ -142,15 +144,24 @@ export function quoteRegistry(): QuoteRegistry {
   return shared
 }
 
-/** Registers `text` and returns its token. The newest quotes are kept; the oldest go past the limit. */
-export function registerQuote(text: string): string {
+/**
+ * Registers `text` and returns its token. The newest quotes are kept; the oldest go past the limit. `memoryOnly`: the
+ * words stay out of local storage, as a Group's messages are never on disk unencrypted. Its drafts end with the window too.
+ */
+export function registerQuote(text: string, memoryOnly = false): string {
   const registry = quoteRegistry()
   const token = quoteTokenFor(text, registry)
+  if (!memoryOnly) unkept.delete(token)
+  else if (!registry.has(token)) unkept.add(token)
   registry.delete(token)
   registry.set(token, text)
-  while (registry.size > MAX_KEPT) registry.delete(registry.keys().next().value as string)
+  while (registry.size > MAX_KEPT) {
+    const oldest = registry.keys().next().value as string
+    registry.delete(oldest)
+    unkept.delete(oldest)
+  }
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...registry]))
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...registry].filter(([held]) => !unkept.has(held))))
   } catch {
     // Storage full or unavailable: the quote still works until the app closes.
   }

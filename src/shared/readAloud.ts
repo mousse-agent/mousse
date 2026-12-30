@@ -565,10 +565,14 @@ export function providerTtsMaxChars(providerId: string, modelId: string): number
   return onlineVoiceAbility(providerId, modelId).speak?.maxChars ?? PROVIDER_TTS_MAX_CHARS
 }
 
-/** Inline angle-bracket vocal expression tags supported by Supertonic 3. */
-export const SUPERTONIC_EXPRESSION_TAGS = [
-  'laugh', 'breath', 'surprise', 'sigh', 'scream', 'throatclear', 'sad', 'angry', 'cough', 'yawn'
-] as const
+/** What a voice can act, and the emoji in a reply that ask for it. A voice that can't act skips them like any emoji. */
+export const VOCAL_ACTS = {
+  laugh: ['😂', '🤣', '😆'],
+  sigh: ['😮‍💨'],
+  excited: ['🎉', '🥳', '🤩'],
+  sad: ['😢', '😭', '😔']
+} as const
+export type VocalAct = keyof typeof VOCAL_ACTS
 
 /** Bracketed vocal directions documented for Groq's `canopylabs/orpheus-v1-english` only. */
 export const GROQ_ORPHEUS_ENGLISH_DIRECTIONS = [

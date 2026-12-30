@@ -112,6 +112,8 @@ export interface BotActionCard {
   digest: string
   title: string
   serverName: string
+  /** The chat Group and channel its owner asked in. What the call answers is told in this chat only. */
+  askedIn?: string
   args: unknown
   hasHiddenValues: boolean
   hiddenPaths: string[][]
@@ -350,9 +352,10 @@ export interface BotSummary {
   /**
    * The turn shown in the chat, which Stop stops (`bots.chat.stop`'s `activationId`). `fromBot`: a turn no person started
    * (a wake-up, a thread's notice or message, another bot's message), on the notices thread. `threadId` names that thread
-   * once another bot's message's turn starts, the only one whose reply streams.
+   * once another bot's message's turn starts, the only one whose reply streams. `answers`: the owner's message its reply
+   * answers as it stands now, which the message it becomes quotes (`replyTo`).
    */
-  chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string }
+  chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string; answers?: string }
   /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
   botMessageChat?: { activationId: string; threadId: string }
   /** Work that runs or waits beside the chat (docs/plans/bot-always-free.md), oldest first. */

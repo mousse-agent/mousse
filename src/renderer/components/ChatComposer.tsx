@@ -306,6 +306,8 @@ export interface ChatComposerProps {
    * instead of turning it into a text-file attachment (e.g. Spaces Groups, which send text only).
    */
   allowAttachments?: boolean
+  /** Text quoted into this composer stays out of local storage (`registerQuote`): a Group's messages are not kept there. */
+  quotesInMemory?: boolean
   /**
    * Overrides the default non-empty trimmed check used to enable Send and Enter-to-send (e.g. signed Group text rules
    * that count U+FEFF as content and enforce byte/surrogate limits without trimming).
@@ -515,6 +517,7 @@ export function ChatComposer({
   ariaLabel,
   placeholder,
   allowAttachments = true,
+  quotesInMemory = false,
   isTextValid,
   onSend,
   onSendNewestNow,
@@ -1882,7 +1885,7 @@ export function ChatComposer({
     const node = composerInputRef.current
     if (!node || disabled) return
     const current = node.value
-    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text)))
+    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory)))
   }
   // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
   const reviewRef = useRef(review)

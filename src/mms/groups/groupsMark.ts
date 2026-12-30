@@ -8,8 +8,9 @@ export const onThisAccount = (row: Pick<EnginePeerRow, 'source' | 'accountGrant'
 
 /**
  * Moves when this computer made, joined, left or deleted a Group, so the other devices of its Mousse ID ask Plus for
- * their Groups at once. It is random and says nothing of a Group. It gives no access either: Plus and the Group's node
- * decide that, as they do without it.
+ * their Groups at once, and when a Group bot that it runs changed, so a window there that shows the bot reads it again.
+ * It is random and says nothing of a Group or a bot. It gives no access either: Plus, the Group's node and this
+ * computer decide that, as they do without it.
  */
 export class GroupsMark {
   private value = randomBytes(12).toString('base64url')

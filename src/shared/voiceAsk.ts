@@ -1,7 +1,7 @@
 import type { VoiceConversation } from './microphone'
 import { isSpeechSpeed, type SpeechSpeed } from './settings'
 
-/** How voice chat speaks and listens on one device: read aloud speed, spoken fillers, and the pause that ends a turn. */
+/** How voice chat speaks and listens on one device: read aloud speed, the waiting sound, and the pause that ends a turn. */
 export interface VoiceValues {
   speed: SpeechSpeed
   processingCues: boolean

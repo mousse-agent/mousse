@@ -28,7 +28,7 @@ describe('Settings, Speech', () => {
     expect([...page.querySelectorAll('.settings-item-title')].map((title) => title.textContent)).toEqual([
       'Listening', 'Speaking',
       'Pause before sending', 'Leave out “um” and “uh”', 'Ignore other voices', 'Names to spell right',
-      'Say when a reply is slow', 'Share this computer’s models with your devices'
+      'Play a sound while you wait', 'Share this computer’s models with your devices'
     ])
     // Every row sits in a card, those under Advanced too.
     expect([...page.querySelectorAll('.settings-item-title')].filter((title) => !title.closest('.settings-group'))).toEqual([])
@@ -267,7 +267,7 @@ describe('Settings, Speech', () => {
     await act(async () => document.querySelector<HTMLElement>('[role=option]')!.click())
     expect(update).toHaveBeenLastCalledWith({ pill: { voice: { endOfTurnMs: 500 } } })
     update.mockRejectedValueOnce(new Error('full disk'))
-    await act(async () => row('Say when a reply is slow')!.querySelector<HTMLElement>('[role=switch]')!.click())
+    await act(async () => row('Play a sound while you wait')!.querySelector<HTMLElement>('[role=switch]')!.click())
     expect(update).toHaveBeenLastCalledWith({ pill: { voice: { processingCues: false } } })
     expect(page.querySelector('[role=alert]')!.textContent).toBe('Could not save the setting. Try again.')
   })

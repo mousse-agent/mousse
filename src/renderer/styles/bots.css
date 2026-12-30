@@ -446,6 +446,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-reply-button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); opacity: 0; transition: opacity .12s; }
 .chat-participant-message:hover .bot-reply-button, .bot-reply-button:focus-visible { opacity: 1; }
 .bot-reply-button { flex: none; }
+.bot-reply-button:disabled { visibility: hidden; }
 /* Copy and Read aloud, as under a thread's reply: shown on hover or keyboard focus. */
 .bot-you-actions { display: flex; align-items: center; gap: 2px; }
 /* The bot's: beside its bubble, with Reply (and the reaction bar), as a messenger's hover actions. */

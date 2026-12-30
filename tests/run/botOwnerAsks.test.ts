@@ -43,6 +43,13 @@ describe('personal bot owner asks', () => {
     }
   })
 
+  // A small model wrote the request itself in `ask`, was told "unavailable", and gave up on work it had promised.
+  it('work for words that are no saved ask is refused with what to do instead', () => {
+    const f = fixture = botFixture()
+    const start = { botId: 'example', ask: 'Compare three vacuums', from: 'chat', caller: 'home', kind: 'work' as const, destination: 'work', payload: {}, mayStart: true, workEnded: () => false }
+    expect(() => new OwnerAsks(f.store).reserve(start)).toThrow('For a new request, leave ask out')
+  })
+
   it('a continuation waits while another ask\'s send to the same thread is not confirmed, as a first launch does', () => {
     const f = fixture = botFixture()
     const botId = 'example'

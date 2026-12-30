@@ -7,7 +7,7 @@
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { atlas } from '../fixtures/groups/atlas'
 import { responders } from '../fixtures/groups/responders'
 import { act } from './testAct'
@@ -34,6 +34,7 @@ vi.mock('../../src/renderer/components/settings/SettingsModelPicker', async () =
 const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
 const { openBotSheet } = await import('../../src/renderer/components/groups/GroupBotSheet')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+const { useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { linkPermissions } = await import('../../src/renderer/stores/groupPermissions')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -140,6 +141,7 @@ afterEach(() => {
     openBotSheet(undefined)
     root.unmount()
   })
+  useBotsStore.setState({ remoteComputers: [] })
   linkPermissions(undefined)
   host.remove()
   useGroupsStore.getState().activate(null)
@@ -172,6 +174,122 @@ it('adds a bot to the channel that nobody can ask yet, and says who can change t
   await act(async () => useGroupsStore.getState().reread())
   await settle()
   expect(info()).toContain('Ready')
+})
+
+describe('without asking again by time', () => {
+  let tell: (groupId?: string) => Promise<void>
+  let lists: number
+  let hold: Promise<void> | undefined
+  beforeEach(() => {
+    const heard = new Set<(change: { groupId: string }) => void>()
+    lists = 0
+    hold = undefined
+    tell = async (groupId = 'atlas') => {
+      await act(async () => heard.forEach((cb) => cb({ groupId })))
+      await settle()
+    }
+    const { request } = service
+    ;(window as { mousse?: unknown }).mousse = {
+      chats: { onGroupBotsChanged: (cb: (change: { groupId: string }) => void) => (heard.add(cb), () => heard.delete(cb)) },
+      platformRequest: { request: async (method: string, input: never) => {
+        const answer = await request(method, input)
+        if (method === 'groups.responders.list') {
+          lists++
+          await hold
+        }
+        return answer
+      } }
+    }
+  })
+  const say = (state: 'ready' | 'connecting' | 'unavailable') => { service.state.bots.get('general')![0].state = state }
+
+  it('reads the bots once when told that one changed here, and never otherwise', async () => {
+    notes()
+    say('connecting')
+    // From before the window opens, so a timer that it starts counts too. It goes on by itself for what waits a moment.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await open()
+      const before = lists
+      await act(async () => vi.advanceTimersByTimeAsync(120_000))
+      expect(lists).toBe(before)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(info()).toContain('Connecting…')
+    say('ready')
+    const before = lists
+    await tell('another-group')
+    expect(lists).toBe(before)
+    await tell()
+    expect(lists).toBe(before + 1)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads once more after a read during which words came, however many', async () => {
+    notes()
+    say('connecting')
+    await open()
+    let go = () => {}
+    hold = new Promise((resolve) => (go = resolve))
+    const before = lists
+    await tell()
+    say('ready')
+    await tell()
+    await tell()
+    expect(lists).toBe(before + 1)
+    hold = undefined
+    await act(async () => go())
+    await settle()
+    expect(lists).toBe(before + 2)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads once more after the first read too, however many words came', async () => {
+    notes()
+    say('connecting')
+    let go = () => {}
+    hold = new Promise((resolve) => (go = resolve))
+    await open()
+    const first = lists
+    say('ready')
+    await tell()
+    await tell()
+    expect(lists).toBe(first)
+    hold = undefined
+    await act(async () => go())
+    await settle()
+    expect(lists).toBe(first + 1)
+    expect(info()).toContain('Ready')
+  })
+
+  it('reads them after a reconnect, when a word may have been missed', async () => {
+    notes()
+    await open()
+    say('unavailable')
+    await act(async () => useGroupsStore.setState({ online: false }))
+    await act(async () => useGroupsStore.setState({ online: true }))
+    await settle()
+    expect(info()).toContain('Can’t answer now')
+  })
+
+  it('shows what the account that is signed in now has, once told', async () => {
+    notes()
+    await open()
+    service.state.account = 'account-jo'
+    service.state.bots.clear()
+    await tell()
+    expect(info()).not.toContain('Ready')
+  })
+
+  it('hears nothing more once it is closed', async () => {
+    notes()
+    await open()
+    await act(async () => root.render(null))
+    const before = lists
+    await tell()
+    expect(lists).toBe(before)
+  })
 })
 
 it('finishes a save whose answer was lost with the same request, also after the dialog was closed', async () => {
@@ -476,6 +594,215 @@ it('keeps a change that was saved when another follows before the bots are read 
   expect(talk().value).toBe('openai/mini')
 })
 
+/** Notes runs on Studio, which has a model that this computer doesn't. */
+const onStudio = (state: 'ready' | 'paused' = 'ready') => {
+  service.state.computers = [{ node: 'studio', name: 'Studio' }]
+  service.state.providers.set('studio', [{ id: 'pi', instanceId: 'pi', label: 'Pi', models: [{ id: 'small', label: 'Small' }, { id: 'big', label: 'Big' }] }])
+  service.state.elsewhere.set('notes', {
+    botId: 'notes', name: 'Notes', instanceId: 'pi', model: 'small', instructions: 'Old', allowed: ['mina'], state, computer: { id: 'studio', name: 'Studio' }
+  })
+}
+const openNotes = async () => {
+  await open()
+  await act(async () => openBotSheet({ groupId: 'atlas', botId: 'notes' }))
+  await settle()
+}
+
+it('shows and changes a bot of another computer with that computer’s models, and only there', async () => {
+  onStudio()
+  await openNotes()
+  expect(agent()!.textContent).toContain('Studio')
+  expect([...talk().options].map((o) => o.value).filter(Boolean)).toEqual(['pi/small', 'pi/big'])
+  await pickTalk('pi/big')
+  await editInstructions('New')
+  await click('Save')
+  await click('Back')
+  await click('Pause')
+  expect(agent()!.textContent).toContain('Paused')
+  await click('Resume')
+  expect(talk().value).toBe('pi/big')
+  expect(service.state.saves).toHaveLength(3)
+  for (const save of service.state.saves) {
+    expect(save).toMatchObject({ botId: 'notes', node: 'studio', instanceId: 'pi', model: 'big' })
+    expect(save).not.toHaveProperty('computer')
+  }
+  expect(service.state.saves.at(-1)).toMatchObject({ instructions: 'New' })
+  expect(service.state.saves.map((save) => save.resume)).toEqual([undefined, undefined, true])
+  expect(service.state.bots.size).toBe(0)
+})
+
+it('leaves a bot paused that was paused on its own computer meanwhile, and then says so', async () => {
+  onStudio()
+  await openNotes()
+  service.state.elsewhere.get('notes')!.state = 'paused'
+  await pickTalk('pi/big')
+  expect(service.state.saves).toHaveLength(1)
+  expect(service.state.elsewhere.get('notes')).toMatchObject({ state: 'paused', model: 'small' })
+  expect(agent()!.textContent).toContain('Paused')
+  expect(talk().value).toBe('pi/small')
+})
+
+it('keeps a bot in sight and locked while its computer is offline, and shows nothing of it once access ended', async () => {
+  // As Mousse tells it: only computers with Full are listed, so one that takes it away leaves the list. The Group stays as it is.
+  const tell = async (...remoteComputers: { node: string; name: string; offline?: true }[]) => {
+    await act(async () => useBotsStore.setState({ remoteComputers }))
+    await settle()
+  }
+  onStudio()
+  await tell({ node: 'studio', name: 'Studio' })
+  await openNotes()
+  const { revision } = api.group
+  service.state.computers = [{ node: 'studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }]
+  await tell({ node: 'studio', name: 'Studio', offline: true })
+  expect([talk().value, talk().disabled, find('Pause')!.disabled]).toEqual(['pi/small', true, true])
+  expect(agent()!.textContent).toContain('offline')
+  service.state.computers = [{ node: 'studio', name: 'Studio', unavailable: 'Needs Full on Studio.' }]
+  await tell()
+  expect(agent()!.querySelector('select')).toBeNull()
+  expect(agent()!.textContent).toContain('Needs Full on Studio.')
+  service.state.computers = [{ node: 'studio', name: 'Studio' }]
+  await tell({ node: 'studio', name: 'Studio' })
+  expect([talk().value, talk().disabled]).toEqual(['pi/small', false])
+  expect(api.group.revision).toBe(revision)
+})
+
+describe('a bot of another computer whose settings stay open', () => {
+  let word: (change?: { groupId?: string; node?: string }) => Promise<void>
+  let finds: number
+  /** Each read of the bot waits here, with what that computer said when it was asked. */
+  let held: (() => void)[] | undefined
+  beforeEach(() => {
+    const heard = new Set<(change: { groupId?: string; node?: string }) => void>()
+    finds = 0
+    held = undefined
+    word = async (change = { node: 'studio' }) => {
+      await act(async () => heard.forEach((cb) => cb(change)))
+      await settle()
+    }
+    const { request } = service
+    ;(window as { mousse?: unknown }).mousse = {
+      chats: { onGroupBotsChanged: (cb: (change: { groupId?: string; node?: string }) => void) => (heard.add(cb), () => heard.delete(cb)) },
+      platformRequest: { request: async (method: string, input: never) => {
+        const answer = await request(method, input)
+        if (method === 'groups.responders.find') {
+          finds++
+          if (held) await new Promise<void>((resolve) => held!.push(resolve))
+        }
+        return answer
+      } }
+    }
+    onStudio()
+  })
+  const there = (state: 'ready' | 'paused') => { service.state.elsewhere.get('notes')!.state = state }
+  const says = () => agent()!.textContent
+
+  it('shows a pause and a resume made there once told, and asks for neither by time', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      await openNotes()
+      const before = finds
+      there('paused')
+      await act(async () => vi.advanceTimersByTimeAsync(120_000))
+      // A bot of this computer changed: nothing about that one.
+      await word({ groupId: 'atlas' })
+      expect(finds).toBe(before)
+      await word()
+      expect(finds).toBe(before + 1)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(says()).toContain('Paused')
+    there('ready')
+    await word()
+    expect(says()).not.toContain('Paused')
+    expect(find('Pause')!.disabled).toBe(false)
+  })
+
+  it('shows each answer while words keep coming, and reads once more after it', async () => {
+    await openNotes()
+    held = []
+    there('paused')
+    const before = finds
+    await word()
+    // Another computer says something again and again meanwhile.
+    for (let i = 0; i < 5; i++) await word({ node: 'laptop' })
+    expect(finds).toBe(before + 1)
+    there('ready')
+    const [first] = held.splice(0)
+    await act(async () => first())
+    await settle()
+    expect(says()).toContain('Paused')
+    expect(finds).toBe(before + 2)
+    const [last] = held.splice(0)
+    held = undefined
+    await act(async () => last())
+    await settle()
+    expect(says()).not.toContain('Paused')
+    expect(finds).toBe(before + 2)
+  })
+
+  it('takes no answer from before a change made here, whichever comes last', async () => {
+    await openNotes()
+    held = []
+    await word()
+    await click('Pause')
+    expect(held).toHaveLength(2)
+    const [older, newer] = held.splice(0)
+    held = undefined
+    await act(async () => newer())
+    await settle()
+    expect(says()).toContain('Paused')
+    await act(async () => older())
+    await settle()
+    expect(says()).toContain('Paused')
+  })
+
+  it('takes the controls away with the access, and shows a pause made meanwhile once it is back', async () => {
+    await openNotes()
+    service.state.computers = [{ node: 'studio', name: 'Studio', unavailable: 'Needs Full on Studio.' }]
+    there('paused')
+    await word()
+    expect(agent()!.querySelector('select')).toBeNull()
+    expect(says()).toContain('Needs Full on Studio.')
+    expect(says()).not.toContain('Paused')
+    service.state.computers = [{ node: 'studio', name: 'Studio' }]
+    await word()
+    expect(says()).toContain('Paused')
+  })
+
+  it('shows a pause made while that computer was out of reach once it is heard again', async () => {
+    await openNotes()
+    service.state.computers = [{ node: 'studio', name: 'Studio', offline: true, unavailable: 'Studio is offline.' }]
+    await word()
+    expect(find('Pause')!.disabled).toBe(true)
+    there('paused')
+    service.state.computers = [{ node: 'studio', name: 'Studio' }]
+    await word()
+    expect(says()).toContain('Paused')
+  })
+
+  it('hears nothing more once it is closed', async () => {
+    await openNotes()
+    await act(async () => openBotSheet(undefined))
+    const before = finds
+    await word()
+    expect(finds).toBe(before)
+  })
+})
+
+it('finishes a lost change on the computer it was sent to', async () => {
+  onStudio()
+  await openNotes()
+  service.state.loseAnswer = true
+  await pickTalk('pi/big')
+  expect(talk().disabled).toBe(true)
+  await click('Try again')
+  expect(service.state.saves).toHaveLength(2)
+  expect(service.state.saves[1]).toEqual(service.state.saves[0])
+  expect(service.state.saves[1]).toMatchObject({ node: 'studio' })
+  expect([talk().value, talk().disabled]).toEqual(['pi/big', false])
+})
+
 it('turns a paused bot on only when told that a change does', async () => {
   notes('paused')
   await open()
@@ -616,4 +943,27 @@ it('shows Set up for a bot not set up on this computer and saves with its existi
   })
   expect(api.group.bots.filter((b) => b.name === 'Notes')).toHaveLength(1)
   expect(info()).not.toContain('Not set up on this computer')
+})
+
+it('shows a rollup only in the channel it was asked for, also when it arrives late', async () => {
+  let answer!: (made: { text: string; through: string; messages: number }) => void
+  const asked: string[] = []
+  service.state.rollup = (input) => {
+    asked.push(input.channelId)
+    return new Promise((resolve) => (answer = resolve))
+  }
+  const made = { text: 'Design ships on Friday', through: '3', messages: 3 }
+  await open('design')
+  await pick('GPT mini', 'Rollup model')
+  await click('Summarize')
+  await act(async () => useGroupsStore.getState().open('atlas', 'general', 'channel'))
+  await settle()
+  await act(async () => answer(made))
+  await settle()
+  expect(info()).not.toContain(made.text)
+  await click('Summarize')
+  await act(async () => answer({ ...made, text: 'General is quiet' }))
+  await settle()
+  expect(info()).toContain('General is quiet')
+  expect(asked).toEqual(['design', 'general'])
 })

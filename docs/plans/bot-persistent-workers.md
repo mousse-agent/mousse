@@ -249,4 +249,4 @@ Real services in throwaway homes, against master `8752b138e1`, with the same mod
 - **Lookups.** One web search returned 16,000 to 51,000 characters. Results are now cut to 10,000, shared between the pages found, unless the bot asks for more.
 - **Finished answers go out.** A reply the owner overtook with another message used to be held and replaced, so ten finished jobs waited for the last one. A reply that hands over a file is now posted at once.
 
-Not checked: GPT and other providers' models live, days passing in real time (tests move the clock instead), and the five held-back cases per behavior and model that the quality checks above ask for. The phone shows the line before the work once it is posted, a few seconds after the desktop shows it, because it has no live text for bot chats.
+Not checked: GPT and other providers' models live, days passing in real time (tests move the clock instead), and the five held-back cases per behavior and model that the quality checks above ask for. The phone speaks that line as it is written; its chat shows it once it is posted.

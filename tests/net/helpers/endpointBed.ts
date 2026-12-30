@@ -215,7 +215,8 @@ export async function endpointBed(options: { host?: ProcessHost } = {}): Promise
       await host.killScope(endpoint.scopeOf(NODE_A))
       await host.killScope(endpoint.scopeOf(NODE_B))
       ;(host as Partial<WindowsProcessHost>).release?.()
-      await rm(root, { recursive: true, force: true })
+      // Windows holds the folder of a program that was just ended a moment longer.
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   }
 }

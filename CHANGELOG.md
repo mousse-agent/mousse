@@ -6,7 +6,14 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
+- Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
+- When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
+- Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
+- Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
+- In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
+- When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
@@ -19,16 +26,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
+- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
 - On your phone, pictures in a bot's chat keep their shape when you open the chat again. Before, they could turn into boxes of one size with grey bars.
+- In a Group's Channel info, Rollup now summarizes the channel's recent messages for you. Only you see it, or have it posted in the channel at set times. Private conversations are never part of it.
+- In a Group's Channel info, Schedules now lets you have your bot asked in that channel at set times. It posts as you, and pauses if you or the bot lose access.
 - In a Group's Channel info, a plus beside Bots now opens a short menu: Create group bot or Add my bot.
 - Your own messages in a Group channel no longer count as unread for you.
 - The thread you used last now has a faint shade in the thread list, so you can find it again.
 - You can now pick which of your devices see each bot, in Settings, Devices or in the bot's settings. The device needs Full access first.
 - Changing what a device may do in Settings, Devices now takes effect as you pick it, with an Undo. It asks first only when that would stop running work.
 - A bot's settings have a new, simpler look: everything on one short list, each opening its own page.
+- Bot chats now move smoothly. Before, the chat jumped up and down when you sent a message or the bot answered.
+- What your bot says before it starts on something now stays in the chat. Before, its next words replaced it while you read.
 
 - An automation now keeps one thread for all its runs, so each run knows the ones before. Pick "A new thread each run" in its details if you want the old way.
 - You can ask for an automation in the chat you are in, or in a fork of it.
@@ -42,8 +54,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Sending a message in a bot chat no longer flickers its bubble width or splits the typing dots into two bubbles.
 
 - Saving who can use a Group bot now closes right away and finishes in the background. Before, it could keep saying the Group just changed after an earlier save.
-- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look.
-- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it.
+- Creating a Group bot now works like creating your own: pick how it looks, then what it does. It opens right away, and everyone in the Group sees its look. It can also run on another of your computers that gives this one Full access.
+- A Group bot now has its own Agent settings beside the chat, like your own bots: its model, instructions, look and who can use it. This also works for one that runs on another of your computers.
+- Open Agent settings of a Group bot on another of your computers now show at once when it was paused or resumed there.
 - Choosing who can use a bot in a Group no longer says "Not saved yet" when it was saved.
 - Group bots whose setup is missing on this computer now show "Not set up on this computer" with a Set up button in Bots.
 - Group bots now need a yes before they answer anyone, also those you already have. The Group owner or an admin opens Group settings, then Bots, and chooses who can use "Answer questions".
@@ -66,6 +79,17 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - On Windows, saving a secret works again after Mousse restarts. Before, it could fail with "Nothing was stored" and earlier secrets seemed to be gone; they come back by themselves.
 - Agents and bots now link every pull request they mention, so you can open it from the reply.
 - Your bot tells you what it is about to do right away when you give it a longer job, and that line stays in the chat.
+- When your bot says it will do something, it does it right away. Before, it could say "I'll make that now" and then do nothing.
+- Your bot takes a short request, such as "Applet", from what you were just talking about, instead of asking what you mean.
+- Ask your bot to check something tomorrow and it sets that up. Before, it could say it can't.
+- A Submit button in an applet your bot makes now puts your answers in your message, ready to send. Before, some did nothing.
+- Your bot stays quick in a long chat: once the chat gets long, it goes on from a summary and the newest messages.
+- In voice chat, your bot answers first and then does its saving, logging and file edits. Before, you waited in silence for those.
+- Your bot says so when it disagrees, and changes its mind for a good reason, not because you press.
+- In voice chat on your phone, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
+- While you wait for a reply, voice chat now sounds three soft falling notes instead of saying "One moment" and other phrases.
+- The voice can now laugh, sigh, or sound excited or sad where it fits. Pick ElevenLabs v4 Turbo, new in the list of voices, to hear it.
+- The Supertonic voice no longer reads words like "yawn" or "scream" aloud when a reply has them as tags.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
 - Your bot reads less of each page when it looks things up, and switches to another search when one stops working, so research is quicker and uses less.
@@ -104,6 +128,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group you make on another device now appears automatically even if the first attempt to load your Groups fails.
 - Voice Learning, in Labs: once a day a model you choose reads your voice chats and learns the words they get wrong. It is off until you turn it on, sends no audio, and your phone can change it too.
 - A computer that another one added over SSH no longer tries to call it back every second, only to be refused.
+- Spoken replies now say times, dates, scores and units the way people do. Before, "9:30 and 10:15" came out as "nine thirtyand ten fifteen", and "Hmm" was read out loud.
 - When a reply is corrected while it is written, voice chat now says the corrected words. Before, it could say the old ones.
 - You now choose a thread's permission mode before its first message, and it stays: a new default no longer changes your old threads. To go on in another mode, open the mode under the message box and fork the thread into it.
 - An agent can no longer give work to a thread that may do more than its own. It is told why, and your own messages always go through.
@@ -150,7 +175,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the first setup, Clone now opens on top of the page, and what you type no longer ends up in the message box behind it.
 - Mousse can now install Claude Code for you. Before, it only said "Not found".
 - Starting voice chat on your phone now gets the speech models on your computer ready right away. Before, the computer refused, so the first answer was slow.
-- Asking in voice chat to speak faster, change the pause, turn the fillers off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
+- Asking in voice chat to speak faster, change the pause, turn the waiting sound off or end voice chat now works on the device you talk on, also when the bot or agent runs on another computer. If that device can't do it, you are told so.
 - Interrupting a spoken reply on your phone now also stops the voice on your computer, so the next answer starts sooner.
 - Switches are now small keys that stay down and light up when on, and a tick box is a line that folds into a tick.
 - Starting voice chat again within five minutes no longer waits for the voice to load.
@@ -505,7 +530,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can mute a thread to silence its notifications and badge count, or hide it for a set time, until it replies, or forever, and bring it back from the Hidden filter or search.
 - Short or quiet dictation clips are recognized more reliably with Moonshine speech models instead of coming back empty or cut off.
 - In voice chat you can always talk over a reply to stop it, and the Interrupt by voice setting is gone.
-- Voice chat's "One moment" style updates now start at once and no longer hold up the reply.
 - Read Aloud and voice replies sound calmer: natural pauses at commas, dashes, colons and sentence ends, and no clipped word endings.
 - Kokoro read aloud sounds more natural: English words are pronounced the way the voice was trained, and short replies no longer sound rushed.
 - Short spoken words like "yes" or "stop" are recognized more often with Parakeet speech models.
@@ -824,6 +848,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With Thread details open, the conversation no longer jumps to the right as the side panel opens. It stays put until the panel reaches it.
 - A picture among a reply's words now stands on its own line, whole and with no words beside it. Badges and icons stay in their line.
 - A picture an agent shows in a thread now has its own shape as soon as you open the thread, with no grey bars around it.
+- Double-click a message, or the empty space beside it, to reply to it. This works in bot chats and Groups.
+- Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
+- In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
+- In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
+- A Group now warns you when your message looks like it holds a key, and can take it out for you.
+- Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
+- Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
+- When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

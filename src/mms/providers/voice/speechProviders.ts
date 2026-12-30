@@ -34,7 +34,8 @@ const services: Record<SpeechProviderId, SpeechService> = {
     models: [
       listen('scribe_v2', 'Scribe v2'),
       speak('eleven_multilingual_v2', 'Multilingual v2', elevenVoices),
-      speak('eleven_flash_v2_5', 'Flash v2.5', elevenVoices)
+      speak('eleven_flash_v2_5', 'Flash v2.5', elevenVoices),
+      speak('eleven_v4_turbo', 'v4 Turbo', elevenVoices)
     ]
   },
   'speech-groq': {

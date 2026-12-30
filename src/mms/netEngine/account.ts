@@ -119,6 +119,8 @@ interface AccountComputer {
   platform: string
   /** The name it gave itself, when it set one. */
   label?: string
+  /** Blocked on this computer, when the helper reports it. */
+  blocked?: true
 }
 
 /** The other computers in an `account.devices` reply (kind `computer`, with their `label` from a §16 helper). */
@@ -133,7 +135,8 @@ function computersOf(reply: Json): AccountComputer[] {
         endpoint: member.endpoint,
         identity: text(member.identity),
         platform: text(member.platform),
-        ...(label ? { label } : {})
+        ...(label ? { label } : {}),
+        ...(member.blocked === true ? { blocked: true as const } : {})
       }
     ]
   })
@@ -220,6 +223,25 @@ export class EngineAccount {
   private sharedRefused = false
   /** `account.status`'s `sharedAllow` (`supported`, `unsupported`, `unknown`), when it says. */
   private sharedAllow?: string
+  private readonly listeners = new Set<() => void>()
+
+  /** Listeners told when account state or the account device list changes. */
+  onChange(listener: () => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private notify(): void {
+    for (const listener of [...this.listeners]) {
+      try {
+        listener()
+      } catch {
+        // One listener's failure does not keep the others from hearing.
+      }
+    }
+  }
 
   /** The daemon's side: levels, roles and rows. */
   connect(port: AccountPort): void {
@@ -252,6 +274,7 @@ export class EngineAccount {
     this.restoreOwed = true
     this.failedReads = 0
     clearTimeout(this.retryTimer)
+    this.notify()
     void this.reread()
   }
 
@@ -619,6 +642,11 @@ export class EngineAccount {
     return this.computers.some((item) => item.identity === identity) || this.phones.some((item) => item.id === identity)
   }
 
+  /** Whether the last active `account.devices` read lists this computer identity (and not blocked). */
+  listsComputer(identity: string): boolean {
+    return this.state === 'active' && this.computers.some((item) => item.identity === identity && !item.blocked)
+  }
+
   private async readOnce(helper: EngineHelper): Promise<void> {
     const status = await helper.request('account.status')
     if (this.helper !== helper) return
@@ -705,6 +733,7 @@ export class EngineAccount {
       }
     })
     this.changed()
+    this.notify()
   }
 
 }

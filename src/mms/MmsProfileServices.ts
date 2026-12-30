@@ -184,12 +184,20 @@ import { profileDrafts } from './groups/runtime/approvalDraftWorker'
 import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
+import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
-import { responderModels } from './groups/bots/responderModel'
+import { responderAnswerState, responderModels } from './groups/bots/responderModel'
+import { ChannelRollups } from './groups/rollups/ChannelRollups'
+import { rollupReply } from './groups/rollups/rollupModel'
+import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
+import { createSecretCodec } from './providers/secretCodec'
+import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
+import { StagedFiles } from './groups/files/stagedFiles'
 import { UnsentMessages } from './groups/unsentMessages'
+import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
@@ -474,7 +482,14 @@ export class MmsProfileServices {
   readonly deviceNicknames: DeviceNicknames
   private updateRolloutsInstance?: UpdateRollouts
   readonly groups: GroupService
+  readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
+  readonly channelRollups: ChannelRollups
+  readonly channelSchedules: ChannelSchedules
+  /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
+  readonly computerResponders: ComputerResponders
+  /** What another of the person's computers may ask for here. */
+  readonly servedResponders: ServedResponders
   /** What an earlier version kept of its Group bots' replies (`savedReplies.ts`). */
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
@@ -1053,12 +1068,14 @@ export class MmsProfileServices {
     this.backgroundJobs = backgroundJobs
     const opened = openPersonalBots({
       profileHome: homeDir,
+      // Read when the owner answers a card, long after both are there.
+      groupStillAlone: (asked) => this.groupResponders.stillAlone(asked),
       webPictures: () => this.webPictures,
       applets: () => this.applets,
       backgroundJobs,
       threads: {
         // Every thread the bot engine makes is the bot's: no thread list or search shows it.
-        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true }),
+        ensureExecutionThread: (key, name, projectId, ownership) => this.threads.ensureExecutionThread(key, name, projectId, ownership, { botOwned: true, ...(ownership?.unwritten ? { unwritten: true } : {}) }),
         // A subagent's thread whose delegation was refused: removed while nothing has used it.
         discardUnusedThread: (threadId, ownedBy) => this.threads.discardUnusedThread(threadId, ownedBy ? { ownedBy } : undefined),
         // A bot moved back here: a thread of its own, archived when it moved away, comes back from Archived.
@@ -2005,7 +2022,10 @@ export class MmsProfileServices {
     )
     const spacesTransport = engineSpacesTransport(this.netEngine)
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
-      if (reason === 'list' && this.started && !this.requests.stopping) this.groupResponders.wake()
+      if (reason === 'list' && this.started && !this.requests.stopping) {
+        this.groupResponders.wake()
+        this.scheduled.channels.ready()
+      }
       this.events.emit({
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
@@ -2022,6 +2042,7 @@ export class MmsProfileServices {
       return undefined
     }
     if (this.personalBots) this.groups.setPersonalProfile({
+      botAnswers: id => responderAnswerState(harness, personalRoute(id)),
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
@@ -2048,7 +2069,11 @@ export class MmsProfileServices {
     })
     const groupMessages = new GroupMessageCache(new MessageVault(join(this.homeDir, 'groups', 'message-cache')))
     this.groups.setMessageCache(groupMessages)
-    this.groups.unsent = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
+    const unsentGroupMessages = new UnsentMessages(join(this.homeDir, 'groups', 'unsent'), this.profileId, () => this.managedHosted?.groupsOwner())
+    const stagedGroupFiles = new StagedFiles(join(this.homeDir, 'groups', 'unsent-files'), this.profileId, () => this.managedHosted?.groupsOwner(), () => unsentGroupMessages.files())
+    unsentGroupMessages.onFilesDone = (fileIds) => stagedGroupFiles.remove(fileIds)
+    this.groups.unsent = unsentGroupMessages
+    this.groups.files = stagedGroupFiles
     // What an earlier version wrote must not stay readable.
     this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))
     try {
@@ -2080,6 +2105,31 @@ export class MmsProfileServices {
       () => this.groupsMark.moved()
     )
     const managedHosted = this.managedHosted
+    const rollupModels = responderModels(harness)
+    const groupsOwnerNow = () => {
+      if (this.requests.stopping) return undefined
+      const owner = managedHosted.groupsOwner()
+      const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
+      return current === owner ? owner : undefined
+    }
+    this.channelRollups = new ChannelRollups({
+      groups: this.groups,
+      owner: groupsOwnerNow,
+      models: { list: () => rollupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
+    })
+    this.channelSchedules = new ChannelSchedules({
+      groups: this.groups,
+      jobs: this.scheduled.channels,
+      owner: groupsOwnerNow,
+      rights: (groupId) => this.groups.responderRights(groupId),
+      rollups: new ScheduledRollups({
+        rollups: this.channelRollups,
+        label: ({ instanceId, model }) => rollupModels.list().find((m) => m.instanceId === instanceId && m.model === model)?.label,
+        root: join(this.homeDir, 'groups', 'rollups'),
+        codec: createSecretCodec
+      })
+    })
+    this.scheduled.setChannelRunner(this.channelSchedules)
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
@@ -2088,7 +2138,22 @@ export class MmsProfileServices {
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
+      turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup(question, signal) : undefined,
+      turnPictures: ({ instanceId, model }, images) => images.every((image) => harness.catalog.promptImages(instanceId, model, image.mimeType)),
+      asks: async () => {
+        const listed = await this.groups.listed()
+        // Nothing listed means the client did not start. Reading on as if it passed nothing on would skip what bots asked.
+        if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        return listed.includes('groups.bots.asks')
+      },
       suggested: () => botModels.suggested(),
+      changed: (groupId) => {
+        this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+        })
+        this.groupsMark.moved()
+      },
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return
@@ -2108,13 +2173,26 @@ export class MmsProfileServices {
         if (session.still()) return proof
         return undefined
       },
-      owner: () => {
-        if (this.requests.stopping) return undefined
-        const owner = managedHosted.groupsOwner()
-        const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
-        return current === owner ? owner : undefined
+      owner: groupsOwnerNow
+    })
+    this.servedResponders = new ServedResponders({
+      responders: this.groupResponders,
+      joined: (spaceId) => this.groups.joinedHere(spaceId),
+      // Only of a signed-in person: another computer is theirs by their Mousse ID.
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined)
+    })
+    this.computerResponders = new ComputerResponders({
+      local: this.groupResponders,
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
+      computers: () => this.botRouter?.otherComputers?.() ?? [],
+      paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
+      spaceOf: (groupId) => managedHosted.spaceOf(groupId),
+      call: (node, method, params, options) => {
+        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
+        return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
       }
     })
+    const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
       if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
     })
@@ -2122,12 +2200,15 @@ export class MmsProfileServices {
       this.groupResponders.stop()
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account).then(() => {
-        if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen)
+        if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen) {
           this.groupResponders.start()
+          this.scheduled.channels.ready()
+        }
       }).catch(() => console.warn('[groups] bot replies paused after an account change'))
     })
     const offGroups = this.netEngine.plus.onGroups((heard) => managedHosted.heardFromPlus(heard))
     this.platform.onDispose(() => {
+      offModels()
       offPermissions()
       offLinkChange()
       offGroups()
@@ -2140,6 +2221,37 @@ export class MmsProfileServices {
       () => this.ownerAddress.name() ?? 'Owner',
       managedHosted
     )
+    // Asking-side coordinator for adding personal bots from other computers on the same Mousse ID.
+    this.computerGroups = new ComputerPersonalClient({
+      profileId: this.profileId,
+      account: () => (spacesTransport.linked() ? spacesTransport.account() : undefined),
+      accountKnown: () => {
+        const view = this.netEngine.plus.view()
+        const state = view.account?.state
+        return state === 'active' || state === 'signed_out' || (view.plus !== undefined && !spacesTransport.linked())
+      },
+      computerPeer: (node) => this.netEngine.accountComputerPairing(node),
+      computers: () => this.peers.computers(),
+      online: (node) => this.peers.online(node),
+      listVersion: (node, signal) =>
+        this.bridgeService ? this.bridgeService.computerGroupVersion(node, signal) : Promise.resolve(undefined),
+      call: (node, method, params, options) => {
+        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
+        return this.bridgeService.callComputerGroup(node, method, params, options)
+      },
+      store: filePendingComputerAddStore(join(this.homeDir, 'groups', 'pending-computer-adds.json')),
+      onPeers: (listener) => this.peers.onChange(listener),
+      onStatus: (listener) => this.peers.onStatus(listener),
+      onAccount: (listener) => this.netEngine.onAccountChange(listener),
+      onLink: (listener) => this.netEngine.plus.onLinkChange((_gen, linked) => listener(linked, linked ? spacesTransport.account() : undefined)),
+      emitChanged: () =>
+        void this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'groups-computers', profileId: this.profileId } }
+        })
+    })
+    this.computerGroups.start()
+    this.platform.onDispose(() => this.computerGroups.close())
     this.threadDeletes = new ThreadDeleter({
       store: this.threads.lifecycleStore,
       getThread: (threadId) => this.threads.getThread(threadId),
@@ -3448,6 +3560,7 @@ export class MmsProfileServices {
     // the relay.
     this.speechRelay.shutdown()
     this.groupResponders?.stop()
+    this.channelSchedules?.stop()
     this.voiceLearning.stop()
     this.browserHostInstance?.shutdown()
     this.mcpManager.beginShutdown()
@@ -4153,6 +4266,7 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     this.started = true
     this.groupResponders.start()
+    this.scheduled.channels.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
@@ -4390,16 +4504,24 @@ export class MmsProfileServices {
     }
   }
 
-  /** Another computer says its Groups changed. Only one on the same Mousse ID is heard: Plus then says what there is. */
+  /**
+   * Another computer says that its Groups, or the bots it runs in one, changed. Only one on the same Mousse ID is heard:
+   * Plus then says what Groups there are, and a window that shows such a bot reads it again, if it may.
+   */
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
     this.managedHosted?.heard()
+    this.events.emit({
+      channel: 'protocol:event',
+      data: { type: 'ui.notify', data: { kind: 'groups.bots', node, profileId: this.profileId } }
+    })
     return true
   }
 
   /** This profile deleted or left that Group. */
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
+    this.channelSchedules.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
