@@ -199,11 +199,14 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     let gliding = 0
     /** The first row that shows, and its top below the transcript's, as the chat was last left. */
     let first: { row: Element; top: number } | undefined
+    /** How tall the chat showed then. */
+    let tall = 0
     const topOf = (element: HTMLElement, row: Element) => row.getBoundingClientRect().top - element.getBoundingClientRect().top
     const mark = (element: HTMLElement) => {
       let row = element.lastElementChild
       while (row?.previousElementSibling && topOf(element, row) > 0) row = row.previousElementSibling
       first = row ? { row, top: topOf(element, row) } : undefined
+      tall = element.clientHeight
     }
     /**
      * A glide starts, and goes on, from what the reader sees: the oldest row leaves as a new one comes (`botChatWindow`),
@@ -246,6 +249,11 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       cancelAnimationFrame(gliding)
       gliding = 0
     }
+    /** Another chat is drawn in this one's place: it is at its end at once. */
+    const reopen = () => {
+      glideOff()
+      tall = 0
+    }
     const restore = (element: HTMLElement) => {
       let anchor = s.anchor
       if (anchor && !anchor.element.isConnected && anchor.key) {
@@ -273,6 +281,8 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     const settle = (later = false) => {
       const element = lane()
       if (!element || s.moving === 'end') return
+      // The composer below grew or gave back a line, seen here first when the chat is drawn before its size is told.
+      if (tall && element.clientHeight !== tall) glide()
       if (s.mode === 'follow' && !s.moving) { if (gliding) hold(element); else followTo(element) }
       // A landing's smooth scroll is left to run: its own scroll events move the anchor with it.
       else if (s.mode === 'anchored' && !(s.moving === 'landing' && s.smooth)) restore(element)
@@ -432,7 +442,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
     let findLanding: BotScrollLanding | undefined
     return {
-      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff,
+      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff, reopen,
       onScroll(): { following: boolean; down: boolean } {
         const element = lane()
         if (!element) return { following: s.mode === 'follow' && !s.moving, down: true }
@@ -505,7 +515,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       // Another bot's chat in the same view: it opens at its end.
       controller.endLandingNow(false)
       controller.smoothOff()
-      controller.glideOff()
+      controller.reopen()
       Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, unseen: false })
       s.seen = { botId, lastSeq: undefined, sent }
     } else if (sent > s.seen.sent) {
@@ -562,11 +572,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     element.addEventListener('pointerdown', pointer)
     element.addEventListener('keydown', key)
     element.addEventListener('scrollend', ended)
-    const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver((entries) => {
-      // The composer below grew or gave back a line.
-      if (entries.some((entry) => entry.target === element)) controller.glide()
-      controller.settle(true)
-    })
+    const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => controller.settle(true))
     let rows: MutationObserver | undefined
     if (sizes) {
       sizes.observe(element)
