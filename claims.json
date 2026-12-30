@@ -39,7 +39,7 @@
         "src/renderer/components/NativeBrowserPip.tsx,src/main/browser/NativeBrowserHost.ts,src/main/browser/NativeTabs.ts,src/shared/nativeBrowser.ts"
       ],
       "claimedAt": "2026-12-30T06:09:15.963Z",
-      "expiresAt": "2026-12-30T08:18:34.168Z"
+      "expiresAt": "2026-12-30T08:34:05.743Z"
     },
     {
       "task": "groups-channel-rollups",
