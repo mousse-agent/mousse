@@ -855,6 +855,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A Group now warns you when your message looks like it holds a key, and can take it out for you.
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
+- When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

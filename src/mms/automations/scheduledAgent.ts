@@ -4,6 +4,7 @@ import type { ScheduledRunAgent } from '../../shared/types'
 import { canonicalJson, sha256Hex } from '../../shared/agents/hashes'
 import type { AgentDefinitionRegistry } from '../agentDefinitions/AgentDefinitionRegistry'
 import type { AgentResolver } from '../agentDefinitions/AgentResolver'
+import { askPersonForTool } from '../agentDefinitions/askPerson'
 import { approvalTooLongReason, assertRuntimeSettingsSupported } from '../agentDefinitions/runtimePolicy'
 import type { MmsProfileServices } from '../MmsProfileServices'
 import type { ScheduledAgentRunner } from '../orchestrator/OrchestratorService'
@@ -74,9 +75,7 @@ async function approveOnThread(
   if (Buffer.byteLength(json, 'utf8') > APPROVAL_ARGUMENT_MAX_BYTES) return { status: 'denied' as const, reason: approvalTooLongReason(request) }
   if (sha256Hex(json) !== request.argumentDigest) return { status: 'denied' as const }
   try {
-    const answers = await services.questions.requestAnswers([{ id: 'approval', prompt: `Allow ${request.canonicalToolName}?\nDigest: ${request.argumentDigest}\nArguments: ${json}`,
-      options: [{ id: 'approve', label: 'Allow this action' }, { id: 'reject', label: 'Reject' }] }], threadId, { signal })
-    const approved = !signal.aborted && answers.approval === 'approve'
+    const approved = await askPersonForTool(services.questions, request, signal) && !signal.aborted
     return { status: approved ? 'approved' as const : 'denied' as const, digest: request.argumentDigest }
   } catch {
     return { status: 'cancelled' as const }
