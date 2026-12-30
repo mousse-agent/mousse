@@ -12,7 +12,42 @@
 
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import type { GroupSendGuard, GroupService } from '../GroupService'
-import type { AccountDevicesClientPort, ProvisionalRedeemReply, ProvisionalRefreshReply } from './ports'
+import {
+  ACCOUNT_DEVICES_CAPABILITY,
+  type AccountDevicesClientPort,
+  type ProvisionalRedeemReply,
+  type ProvisionalRefreshReply
+} from './ports'
+
+/**
+ * Flipped to `true` in the pin-bump commit once `native/spaces-client/SPACES_COMMIT` includes
+ * `mousse-spaces#261` (`groups.features { groupId, accountDevices: true }`). Never send the opt-in
+ * field to older clients, which refuse it.
+ */
+export const GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN = false
+
+const hasValidFeatureMethods = (reply: Record<string, unknown>): boolean =>
+  Array.isArray(reply.methods) && reply.methods.every((item) => typeof item === 'string')
+
+/**
+ * Reads whether a Group's server echoed `account-devices` via `groups.features` (`mousse-spaces#261`).
+ * - When `optIn` is `false`, sends `{ groupId }` with no `accountDevices` field, keeps today's
+ *   `methods` reply validation, and returns `[]` (gate off).
+ * - When `optIn` is `true`, sends `{ groupId, accountDevices: true }` and requires
+ *   `reply.accountDevices` to be a boolean (missing or non-boolean fails closed to `[]`).
+ */
+export async function readGroupAccountDevicesFeatures(
+  groups: GroupsAccountRunner,
+  groupId: string,
+  optIn: boolean = GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN
+): Promise<readonly string[]> {
+  const input: Record<string, unknown> = optIn ? { groupId, accountDevices: true } : { groupId }
+  const reply = await groups.managed('groups.features', input)
+  if (!hasValidFeatureMethods(reply)) throw invalidReply()
+  if (!optIn) return []
+  if (typeof reply.accountDevices !== 'boolean') return []
+  return reply.accountDevices ? [ACCOUNT_DEVICES_CAPABILITY] : []
+}
 
 export type SignoutPlan =
   | { readonly kind: 'none' }

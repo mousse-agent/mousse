@@ -200,7 +200,12 @@ import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/co
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
-import { AccountDevicesService, createFileOutboxStorage, isValidAccountPrefix } from './groups/accountDevices'
+import {
+  AccountDevicesService,
+  createFileOutboxStorage,
+  isValidAccountPrefix,
+  readGroupAccountDevicesFeatures
+} from './groups/accountDevices'
 import { fileBridgeStore, forgetSavedReplies } from './groups/bots/savedReplies'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -2124,12 +2129,7 @@ export class MmsProfileServices {
       },
       groups: {
         managed: (op, input, guard) => this.groups.managed(op, input, guard),
-        groupFeatures: async (groupId) => {
-          const reply = await this.groups.managed('groups.features', { groupId })
-          return Array.isArray(reply.methods)
-            ? reply.methods.filter((item): item is string => typeof item === 'string')
-            : []
-        }
+        groupFeatures: (groupId) => readGroupAccountDevicesFeatures(this.groups, groupId)
       },
       storage: createFileOutboxStorage(join(this.homeDir, 'groups', 'account-devices-outbox.json')),
       getCodec: createSecretCodec

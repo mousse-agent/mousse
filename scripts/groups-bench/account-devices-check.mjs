@@ -518,7 +518,8 @@ async function loadDesktopModules() {
           GROUPS_SLOTS_HELPER_FEATURE,
           GroupsAccountClient,
           canUseAccountDevices,
-          isAccountDevicesEnabled
+          isAccountDevicesEnabled,
+          readGroupAccountDevicesFeatures
         } from './src/mms/groups/accountDevices/index'
       `,
       resolveDir: root,
@@ -611,7 +612,8 @@ try {
     GroupService,
     canUseAccountDevices,
     filterEngineFeatures,
-    isAccountDevicesEnabled
+    isAccountDevicesEnabled,
+    readGroupAccountDevicesFeatures
   } = desktop
   envName = ACCOUNT_DEVICES_TEST_ENABLE_ENV
 
@@ -831,11 +833,9 @@ try {
       `newcomer helper account.groups.bind failed: ${JSON.stringify(newcomerBind)}`
     )
 
-    // Strictly read `groups.features.methods` with no fallback: bypassing the gate masks missing server echo.
-    const ownerFeaturesReply = await ownerService.groups.managed('groups.features', { groupId: ownerHandle }).catch(() => ({}))
-    const serverEcho = Array.isArray(ownerFeaturesReply.methods)
-      ? ownerFeaturesReply.methods.filter((item) => typeof item === 'string')
-      : []
+    // Strictly read the `groups.features` `accountDevices` opt-in boolean (mousse-spaces#261) with no
+    // fallback: bypassing the gate masks missing server echo.
+    const serverEcho = await readGroupAccountDevicesFeatures(ownerService.groups, ownerHandle).catch(() => [])
     must(
       serverEcho.includes(ACCOUNT_DEVICES_CAPABILITY),
       'gated off: server echo not exposed'
@@ -858,11 +858,8 @@ try {
       groups: {
         managed: (op, input, guard) => newcomerService.groups.managed(op, input, guard),
         groupFeatures: async (groupId) => {
-          const reply = await ownerService.groups.managed('groups.features', { groupId: ownerHandle }).catch(() => ({}))
           void groupId
-          return Array.isArray(reply.methods)
-            ? reply.methods.filter((item) => typeof item === 'string')
-            : []
+          return readGroupAccountDevicesFeatures(ownerService.groups, ownerHandle).catch(() => [])
         }
       },
       resolveTarget: () => ({
