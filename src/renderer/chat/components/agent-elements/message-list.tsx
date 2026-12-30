@@ -1215,6 +1215,12 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
   return row;
 }
 
+/** A model switch that sits just ahead of its own prompt: saved threads can hold one stamped a moment too early. */
+function isSwitchOf(message: UIMessage, prompt: UIMessage | undefined): boolean {
+  if (prompt?.role !== "user" || isSteeredMessage(prompt) || isResultNotice(prompt) || !isModelSwitch(message)) return false;
+  return messageTurnId(message) !== undefined && messageTurnId(message) === messageTurnId(prompt);
+}
+
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
@@ -1232,7 +1238,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   // turn it falls inside.
   const endMarkers: Array<{ marker: UIMessage; end: TurnEnd; inside: Turn | null }> = [];
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
       if (steered.length && !isHeldSteer(steered[steered.length - 1]!) && isHeldSteer(msg)) flushSteered();
       steered.push(msg);
@@ -1255,8 +1261,10 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
         continue;
       }
       if (current) turns.push(current);
-      current = { userMsg: msg, assistantMsgs: [] };
+      const before = messages[index - 1];
+      current = { userMsg: msg, assistantMsgs: before && isSwitchOf(before, msg) ? [before] : [] };
     } else if (msg.role === "assistant") {
+      if (isSwitchOf(msg, messages[index + 1])) continue;
       if (!current) current = { assistantMsgs: [] };
       current.assistantMsgs.push(msg);
     }
