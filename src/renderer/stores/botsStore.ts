@@ -1315,7 +1315,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
     },
 
-    setDraft(botId, text) { set((state) => ({ drafts: { ...state.drafts, [botId]: text } })) },
+    setDraft(botId, text) {
+      // The places of a failed send are those of the draft given back, as it is: words typed again are nobody's quote.
+      const failed = failedSends.get(botId)
+      if (failed?.quotes && text !== get().drafts[botId]) failedSends.set(botId, { ...failed, quotes: undefined })
+      set((state) => ({ drafts: { ...state.drafts, [botId]: text } }))
+    },
     setAttachments(botId, attachments) { set((state) => ({ attachments: { ...state.attachments, [botId]: attachments } })) },
     addReference(botId, reference) {
       set((state) => {

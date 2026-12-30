@@ -198,6 +198,11 @@ describe('sending again with the same request id', () => {
     expect(sends.map(({ quotes }) => quotes)).toEqual([[{ quote: 0, ...place(4) }], [{ quote: 0, ...place(4) }], [{ quote: 0, ...place(90) }]])
     expect(sends[1]!.key).toBe(sends[0]!.key)
     expect(sends[2]!.key).not.toBe(sends[0]!.key)
+    // Deleted once more, and the same words typed by hand: from nowhere.
+    useBotsStore.getState().setDraft('loki', '')
+    useBotsStore.getState().setDraft('loki', '> retry the build\n\nwhy?')
+    await useBotsStore.getState().send('loki')
+    expect(sends[3]!.quotes).toBeUndefined()
   })
 
   it('never starts a message with files again while an attempt is still going up; only after one failed', async () => {

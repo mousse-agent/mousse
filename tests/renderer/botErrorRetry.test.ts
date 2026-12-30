@@ -40,6 +40,9 @@ describe('Retry on a failed bot turn', () => {
     // The limit falls inside the second quote's words.
     const room = MAX_BOT_CHAT_TEXT - `${first.text}\n\n`.length
     expect(quotesOf(`${'x'.repeat(room - 2 - '> retry'.length)}\n\n`)).toEqual([{ quote: 0, ...place }])
+    // Another computer sent the message without its end, where its quote was.
+    const cut = row(2, 'owner', { text: 'or this?\n\n… (the rest is on the computer)', activationId: 'a1', quotes: [{ quote: 0, ...place }] })
+    expect(botRetryOf([cut, failed(3, 'a1')], failed(3, 'a1'))).not.toHaveProperty('quotes')
   })
 
   it('offers none once the owner wrote after it, for a line with its own way out, or for work with no message of the owner', () => {
