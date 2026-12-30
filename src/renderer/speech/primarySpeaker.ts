@@ -395,7 +395,8 @@ const quantile = (values: number[], q: number): number => {
 /**
  * Passes the primary speaker's voice and turns other voices down, sample by sample at the microphone's rate. The
  * output is the input delayed by `GATE_DELAY_SECONDS`, with each stretch of another person's speech at
- * `OTHER_VOICE_GAIN`. One gate serves one stream for its whole life: its first speaker stays the primary one.
+ * `OTHER_VOICE_GAIN`. A gate's first speaker stays its primary one; another one is chosen by putting a new gate in its
+ * place (`primarySpeakerWorklet.ts`).
  */
 export class PrimarySpeakerGate {
   private readonly analyzer = new FrameAnalyzer()

@@ -1333,7 +1333,7 @@ function TypingDots({ status, still: hold = false }: { status: string; still?: b
  */
 /** The face's pose while voice chat runs; null keeps the bot's own state (starting, muted). */
 function voiceFaceState(state: VoiceSessionState | null): BotFaceState | null {
-  if (state === 'listening' || state === 'hearing' || state === 'needs-you') return 'listening'
+  if (state === 'listening' || state === 'hearing' || state === 'needs-you' || state === 'learning') return 'listening'
   if (state === 'thinking' || state === 'speaking') return state
   return null
 }

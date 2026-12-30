@@ -48,6 +48,7 @@ export interface VoiceChat {
   start: () => void
   end: () => void
   setMuted: (muted: boolean) => void
+  learnVoice: (on: boolean) => void
   sendNow: () => void
   interrupt: () => void
   dismissError: () => void
@@ -146,6 +147,7 @@ export function useVoiceChat(source: VoiceChatSource | undefined): VoiceChat {
     start,
     end,
     setMuted: useCallback((muted: boolean) => sessionRef.current?.setMuted(muted), []),
+    learnVoice: useCallback((on: boolean) => sessionRef.current?.learnVoice(on), []),
     sendNow: useCallback(() => sessionRef.current?.sendNow(), []),
     interrupt: useCallback(() => sessionRef.current?.interrupt(), []),
     dismissError: useCallback(() => setError(null), [])
