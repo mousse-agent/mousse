@@ -634,7 +634,7 @@ export function GroupChatComposer({
       {selected.size > 0 && (!closed || tooMany) && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
-          title={tooMany ? `Mention up to ${GROUP_SEND_MENTIONS} bots.` : 'Mentioning ' + bots
+          title={tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots (${selected.size} picked).` : 'Mentioning ' + bots
             .filter((bot) => selected.has(bot.id))
             .map((bot) => bot.description ? `@${bot.name} (${bot.description})` : `@${bot.name}`).join(', ')}
           actions={[{ label: 'Keep as text', disabled, onClick: () => chat.edit(view, draft, { start: 0, end: draft.length }) }]}
