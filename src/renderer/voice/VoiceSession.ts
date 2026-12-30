@@ -152,6 +152,8 @@ export class VoiceSession {
   private early: StreamingSpeaker | undefined
   private lineTimer: ReturnType<typeof setTimeout> | undefined
   private heldTimer: ReturnType<typeof setTimeout> | undefined
+  /** When the last utterance ended. */
+  private saidAt = 0
   /** The replies given to the voice whose hearing is not settled: heard to the end, or the agent told (`settleHeard`). */
   private spoken: Reply[] = []
   /** The agent is told that the reply it writes now is not read aloud, whatever it still adds. */
@@ -410,7 +412,6 @@ export class VoiceSession {
     this.notices = []
     this.notice?.abort()
     clearTimeout(this.lineTimer)
-    clearTimeout(this.heldTimer)
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining.keys()) speaker.abort()
     this.draining.clear()
@@ -489,7 +490,20 @@ export class VoiceSession {
     }
     this.syncWait()
     this.syncNotices()
+    this.syncLate()
     this.onChange(this.snapshot)
+  }
+
+  /** A reply that waits for speech to text, also one that began after the words did, waits until `HELD_UNDECIDED_MS` after them. */
+  private syncLate(): void {
+    clearTimeout(this.heldTimer)
+    if (this.closed || !this.turn.held || this.turn.hearing) return
+    this.heldTimer = setTimeout(() => {
+      if (!this.turn.apply({ type: 'late' })) return
+      this.syncHeld()
+      this.syncInput()
+      this.publish()
+    }, Math.max(0, this.saidAt + HELD_UNDECIDED_MS - Date.now()))
   }
 
   /** Whether a reply or a notice is coming out of the speakers. */
@@ -765,13 +779,7 @@ export class VoiceSession {
     const overReply = this.overReply || this.turn.held
     this.overReply = false
     this.turn.apply({ type: 'pause', id })
-    clearTimeout(this.heldTimer)
-    this.heldTimer = setTimeout(() => {
-      if (!this.turn.apply({ type: 'late' })) return
-      this.syncHeld()
-      this.syncInput()
-      this.publish()
-    }, HELD_UNDECIDED_MS)
+    this.saidAt = Date.now()
     this.words = null
     // Cut the audio now (on Send now, once the microphone has let out what it holds). Admit messages in speech order
     // even if a provider responds out of order.

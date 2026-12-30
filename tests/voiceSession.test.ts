@@ -813,6 +813,23 @@ describe('what is said over a reply', () => {
       expect(pauseAudio.mock.calls).toEqual([[true], [false]])
     })
 
+    it.each([
+      ['before the ten seconds are over', 6_000],
+      ['after them', 11_000]
+    ])('does not hold a reply for good whose first sound comes %s', async (_when, wait) => {
+      const session = await start()
+      chat.setStatus({ awaiting: true })
+      chat.reply('Here is the answer, and it goes on for a while.')
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(wait)
+      audio.onPlaying?.()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(session.snapshot.state).toBe('speaking')
+      expect(pauseAudio.mock.lastCall).toEqual([false])
+    })
+
     it('keeps it paused while the person speaks again', async () => {
       const session = await start()
       await playing()
