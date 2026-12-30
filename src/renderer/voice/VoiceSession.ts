@@ -52,6 +52,11 @@ const END_LATE_REPLY_GRACE_MS = 400
 /** Words wait at most this long for the note of what was not heard: a computer that does not answer never holds them. */
 const NOTE_HEARD_WAIT_MS = 1_500
 /**
+ * A reply waits at most this long for speech to text to say what was heard over it. A busy service can take minutes. Words
+ * that come later still stop the reply and are sent.
+ */
+const HELD_UNDECIDED_MS = 10_000
+/**
  * A line that ends a sentence and that nobody has added to for this long is whole, and its last sentence is said. Nothing
  * else tells: a tool, the next line or the turn's end can come minutes later, while the agent thinks or waits for a command.
  * A message written to its end needs no wait (`finishRow`).
@@ -146,6 +151,9 @@ export class VoiceSession {
   /** The voice that was ready to be heard while words were on their way: it waits for them. */
   private early: StreamingSpeaker | undefined
   private lineTimer: ReturnType<typeof setTimeout> | undefined
+  private heldTimer: ReturnType<typeof setTimeout> | undefined
+  /** When the last utterance ended. */
+  private saidAt = 0
   /** The replies given to the voice whose hearing is not settled: heard to the end, or the agent told (`settleHeard`). */
   private spoken: Reply[] = []
   /** The agent is told that the reply it writes now is not read aloud, whatever it still adds. */
@@ -487,7 +495,20 @@ export class VoiceSession {
     }
     this.syncWait()
     this.syncNotices()
+    this.syncLate()
     this.onChange(this.snapshot)
+  }
+
+  /** A reply that waits for speech to text, also one that began after the words did, waits until `HELD_UNDECIDED_MS` after them. */
+  private syncLate(): void {
+    clearTimeout(this.heldTimer)
+    if (this.closed || !this.turn.held || this.turn.hearing) return
+    this.heldTimer = setTimeout(() => {
+      if (!this.turn.apply({ type: 'late' })) return
+      this.syncHeld()
+      this.syncInput()
+      this.publish()
+    }, Math.max(0, this.saidAt + HELD_UNDECIDED_MS - Date.now()))
   }
 
   /** Whether a reply or a notice is coming out of the speakers. */
@@ -763,6 +784,7 @@ export class VoiceSession {
     const answers = (state === 'hearing' && !waiting && !card && !undecided && !overReply) || (state === 'listening' && how !== 'cut')
     this.overReply = false
     this.turn.apply({ type: 'pause', id })
+    this.saidAt = Date.now()
     this.words = null
     // Cut the audio now (on Send now, once the microphone has let out what it holds). Admit messages in speech order
     // even if a provider responds out of order.
