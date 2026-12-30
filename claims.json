@@ -93,6 +93,20 @@
       "expiresAt": "2026-12-30T08:39:13.978Z"
     },
     {
+      "task": "quote-sources-for-agents",
+      "session": "pc-0db3bc-50d2ef",
+      "machine": "pc-0db3bc",
+      "branch": "quote-sources-for-agents",
+      "paths": [
+        "src/shared/quoteSources.ts",
+        "src/renderer/lib/composerQuotes.ts",
+        "src/mms/bots/chat/BotChatService.ts",
+        "src/mms/bots/memory/BotMemoryStore.ts"
+      ],
+      "claimedAt": "2026-12-30T07:40:22.005Z",
+      "expiresAt": "2026-12-30T09:40:22.005Z"
+    },
+    {
       "task": "workflow-steps-ask",
       "session": "pc-0db3bc-50fc24",
       "machine": "pc-0db3bc",
