@@ -399,7 +399,7 @@ class RealHelper {
     await new Promise((resolveInit, rejectInit) => {
       const child = spawn(
         helperBinary,
-        ['--insecure-file-key', '--state', this.stateDir, 'init', '--app', '--profile', this.name],
+        ['--insecure-file-key', '--state', this.stateDir, 'init', '--app', '--profile', hex(randomBytes(16))],
         { cwd: this.stateDir, env, stdio: ['pipe', 'pipe', 'pipe'] }
       )
       let out = ''
@@ -843,7 +843,12 @@ try {
 
     // Drive redemption through the production AccountDevicesService (gate -> coordinator ->
     // real newcomer mousse-helper list{fresh} -> firstLinkGate -> real GroupsAccountClient redeem).
-    const helperScope = { account: ownerList2.account, link: ownerList2.link }
+    const newcomerMeta = await newcomerHelper.request('account.groups.list', {})
+    must(
+      typeof newcomerMeta.account === 'string' && HEX_16.test(newcomerMeta.account) && typeof newcomerMeta.link === 'number',
+      `newcomer helper returned unexpected scope: ${JSON.stringify(newcomerMeta)}`
+    )
+    const helperScope = { account: newcomerMeta.account, link: newcomerMeta.link }
     const attemptResults = []
     let rawStore = null
     const newcomerAccountDevices = new AccountDevicesService({
