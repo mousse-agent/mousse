@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
-import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile } from '../../../src/mms/groups/pipe'
+import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
 import { GROUP_FILE_OPS } from '../../../src/shared/groupFiles'
 import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
@@ -283,44 +283,57 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
     }
   }, 30000)
 
-  it.skipIf(!installed || staged() !== withUncapped)(
-    'accepts the real client hello reply with abilities declared, parses watch uncapped, and keeps the pipe open',
-    async () => {
-      const abilitiesHome = mkdtempSync(join(tmpdir(), 'spaces-abilities-'))
-      provision(abilitiesHome)
-      expect(groupClientSupportsUncapped()).toBe(true)
-      const groups = new GroupService('abilities', abilitiesHome, vi.fn(), undefined, undefined, undefined, true, true)
-      try {
-        // Strict hello(value, true) accepts the real reply: exact {version, capabilities, abilities}, sorted and unique.
-        const listed = await groups.listed()
-        expect(listed).toHaveLength(countOf(withUncapped))
-        const session = (groups as unknown as {
-          session?: { over: boolean; declaredAbilities: ReadonlySet<string> }
-        }).session
-        expect(session).toBeDefined()
-        expect(session!.over).toBe(false)
-        expect([...session!.declaredAbilities]).toEqual([...GROUP_DEVICE_ABILITIES])
+  it('accepts the real client hello reply with abilities declared, parses watch uncapped, and keeps the pipe open', async () => {
+    const stampPath = join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT')
+    let commit: string
+    try {
+      commit = readFileSync(stampPath, 'utf8').trim()
+    } catch (error) {
+      throw new Error(`Staged mousse-spaces-client is installed but ${stampPath} is missing or unreadable: ${(error as Error).message}`)
+    }
+    const preAbilities = [rolesOnly, localOnly, beforeDrafts, filesAndReactions, offersLimits, limitsOptIn, withFiles]
+    if (preAbilities.includes(commit)) {
+      console.info(`[groups] skipping abilities contract check: staged commit ${commit.slice(0, 8)} predates hello.abilities and groups.watch.uncapped`)
+      return
+    }
+    expect(
+      UNCAPPED_COMMITS.has(commit),
+      `SPACES_COMMIT ${commit} is missing from UNCAPPED_COMMITS in src/mms/groups/pipe.ts: add the new pin to UNCAPPED_COMMITS after checking it keeps hello.abilities and groups.watch.uncapped`
+    ).toBe(true)
 
-        // WatchRequest uses deny_unknown_fields and parses before connect(). Nothing listens at 127.0.0.1:9,
-        // so a full uncapped watch ack is not reachable here, but a non-invalid_request refusal proves uncapped: true parsed.
-        const groupId = randomBytes(16).toString('hex')
-        const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
-          () => 'watched',
-          (error: { code?: string }) => error.code
-        )
-        expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+    const abilitiesHome = mkdtempSync(join(tmpdir(), 'spaces-abilities-'))
+    provision(abilitiesHome)
+    expect(groupClientSupportsUncapped()).toBe(true)
+    const groups = new GroupService('abilities', abilitiesHome, vi.fn(), undefined, undefined, undefined, true, true)
+    try {
+      // Strict hello(value, true) accepts the real reply: exact {version, capabilities, abilities}, sorted and unique.
+      const listed = await groups.listed()
+      expect(listed).toHaveLength(countOf(commit))
+      const session = (groups as unknown as {
+        session?: { over: boolean; declaredAbilities: ReadonlySet<string> }
+      }).session
+      expect(session).toBeDefined()
+      expect(session!.over).toBe(false)
+      expect([...session!.declaredAbilities]).toEqual([...GROUP_DEVICE_ABILITIES])
 
-        // Still the exact same live client: pipe stayed open without restart.
-        await expect(groups.capabilities()).resolves.toContain('groups.watch')
-        expect((groups as unknown as { session?: unknown }).session).toBe(session)
-        expect(session!.over).toBe(false)
-      } finally {
-        await groups.close()
-        rmSync(abilitiesHome, { recursive: true, force: true })
-      }
-    },
-    30000
-  )
+      // WatchRequest uses deny_unknown_fields and parses before connect(). Nothing listens at 127.0.0.1:9,
+      // so a full uncapped watch ack is not reachable here, but a non-invalid_request refusal proves uncapped: true parsed.
+      const groupId = randomBytes(16).toString('hex')
+      const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
+        () => 'watched',
+        (error: { code?: string }) => error.code
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+
+      // Still the exact same live client: pipe stayed open without restart.
+      await expect(groups.capabilities()).resolves.toContain('groups.watch')
+      expect((groups as unknown as { session?: unknown }).session).toBe(session)
+      expect(session!.over).toBe(false)
+    } finally {
+      await groups.close()
+      rmSync(abilitiesHome, { recursive: true, force: true })
+    }
+  }, 30000)
 })
 
 // A build of the previous pin (version 1 only), when one is at hand: MOUSSE_SPACES_V1_CLIENT names the executable.
