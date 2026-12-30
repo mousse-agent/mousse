@@ -93,14 +93,13 @@ export class ModelStandin {
     toolArgs = { note: 'saved-by-bench' },
     toolTrigger,
     oneShotReply = (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`,
-    engineReply = 'Bench engine reply.'
+    engineReply = 'Bench engine reply.',
+    // More calls like the first: `{ toolName, toolArgs, toolTrigger, engineReply }`.
+    more = []
   } = {}) {
     this.model = model
-    this.toolName = toolName
-    this.toolArgs = toolArgs
-    this.toolTrigger = toolTrigger
+    this.calls = [{ toolName, toolArgs, toolTrigger, engineReply }, ...more]
     this.oneShotReply = oneShotReply
-    this.engineReply = engineReply
     this.failBudget = 0
     this.failStatus = 503
     this.resetStats()
@@ -167,14 +166,15 @@ export class ModelStandin {
     if (isEngine) this.stats.engine += 1
     else this.stats.oneShot += 1
 
-    const matchedTool = isEngine ? findTool(tools, this.toolName) : undefined
-    const wantsTool = Boolean(matchedTool && this.toolTrigger && text.includes(this.toolTrigger) && !hasToolResult)
+    const call = isEngine ? this.calls.find(({ toolTrigger }) => toolTrigger && text.includes(toolTrigger)) : undefined
+    const matchedTool = call && findTool(tools, call.toolName)
+    const wantsTool = Boolean(matchedTool && !hasToolResult)
     if (wantsTool) {
       this.stats.toolCallsRequested += 1
-      return replyWithToolCall(res, this.model, `call_bench_${this.stats.toolCallsRequested}`, matchedTool, this.toolArgs, stream)
+      return replyWithToolCall(res, this.model, `call_bench_${this.stats.toolCallsRequested}`, matchedTool, call.toolArgs, stream)
     }
-    if (isEngine && this.toolTrigger && text.includes(this.toolTrigger) && hasToolResult) {
-      const answer = typeof this.engineReply === 'function' ? this.engineReply(text, messages) : this.engineReply
+    if (call && hasToolResult) {
+      const answer = typeof call.engineReply === 'function' ? call.engineReply(text, messages) : call.engineReply
       return replyWithText(res, this.model, answer, stream)
     }
     const answer = typeof this.oneShotReply === 'function' ? this.oneShotReply(text, messages) : this.oneShotReply

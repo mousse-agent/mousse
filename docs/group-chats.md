@@ -251,8 +251,13 @@ without tools as from any Group bot.
 | Other people too | Web search and web pages |
 | Only its owner | Also the owner's MCP servers, connected extensions and skills, as far as they are on for the bot |
 
-- **Never there:** its memory and own instructions, the owner's files, private chats, threads, secrets, other bots, commands, the browser and the computer. What it
-  would have to ask first is refused. No card appears for it, neither there nor in the private chat.
+- **Never there:** its memory and own instructions, the owner's files, private chats, threads, secrets, other bots, commands, the browser and the computer.
+  It can't ask for more there either: no permission card appears for it.
+- **A tool that asks first** works only while the owner is alone in the Group. Its card, with the exact call and where it
+  was asked, is in the owner's chat with the bot, and the Group is told only that it waits there. **Send** checks the
+  Group again, and once more right before the call leaves: if someone joined, or the bot or the owner's right to ask it
+  is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool answers is
+  told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
 - **Files of the question:** the turn gets them as any Group bot does: pictures its model takes, text files as quoted
   text, and the names of the rest. They are read from the Group a piece at a time, each only while the bot may still
   answer, and are never kept with the turn. Its tools can't open them, or any other file of the Group. If the question

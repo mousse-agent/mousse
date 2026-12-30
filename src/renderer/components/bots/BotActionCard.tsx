@@ -173,6 +173,7 @@ export function BotActionCard({ card, botId, botName, messageId, readOnly = fals
   </section>
   return <section className="bot-action-card bot-ask-replies" aria-label="Action to review">
     {title}
+    {card.askedIn && !card.forgotten && <p role="note" aria-label="Where you asked">You asked in {actionText(card.askedIn)}. The answer comes here, not to the Group.</p>}
     {identity && <><blockquote className="bot-action-identification" aria-label="Request identification">{identity}</blockquote><AlphabetWarning text={identity} /></>}
     {actionStatus(card) && <p role="status" className="bot-action-outcome" data-find-text data-message-id={messageId} data-part-index="1">{card.at ? <>{outcomeLabel(card)} · <time dateTime={card.at}>{botGroupTime(card.at)}</time></> : actionStatus(card)}</p>}
     {card.status === 'expired' && !card.forgotten && card.askedAt && <p aria-label="Asked time">Asked <time dateTime={card.askedAt}>{botGroupTime(card.askedAt)}</time></p>}
