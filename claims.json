@@ -80,19 +80,6 @@
       "expiresAt": "2026-12-30T09:06:25.812Z"
     },
     {
-      "task": "mousse/fix-sidebar-archived-project-removal",
-      "session": "pc-0db3bc-b18bce",
-      "machine": "pc-0db3bc",
-      "branch": "mousse/fix-sidebar-archived-project-removal",
-      "paths": [
-        "src/renderer/components/ThreadsSidebar.tsx",
-        "src/renderer/components/sidebar/ThreadFilterBar.tsx",
-        "src/renderer/lib/threadFilter.ts"
-      ],
-      "claimedAt": "2026-12-30T06:39:13.978Z",
-      "expiresAt": "2026-12-30T09:44:43.722Z"
-    },
-    {
       "task": "quote-sources-for-agents",
       "session": "pc-0db3bc-50d2ef",
       "machine": "pc-0db3bc",
