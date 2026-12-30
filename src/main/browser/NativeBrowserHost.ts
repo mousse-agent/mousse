@@ -14,7 +14,6 @@ import {
   type BrowserThreadFacts,
   type NativeBrowserEvent,
   type NativeBrowserHistoryAction,
-  type NativeBrowserMountKind,
   type NativeBrowserState,
   type NativeBrowserTab,
   type NativeTabControl,
@@ -78,8 +77,6 @@ const PAGE_CHANGED = 'The page changed. Try again.'
 
 interface PlacedSurface {
   threadId: string
-  kind: NativeBrowserMountKind
-  tabId?: string
   bounds: Rectangle
 }
 
@@ -113,7 +110,6 @@ function boundedRead<T>(work: Promise<T>, signal: AbortSignal, ms: number, fallb
     )
   })
 }
-const MOUNT_KINDS: ReadonlySet<string> = new Set<NativeBrowserMountKind>(['panel', 'pip'])
 const MAX_EDGE = 16384
 const FRAME_JPEG_QUALITIES = [80, 60, 40] as const
 
@@ -172,18 +168,6 @@ function boundsOf(value: unknown, zoom: number): Rectangle {
     return Math.round(n * zoom)
   }
   return { x: edge('x', 0), y: edge('y', 0), width: edge('width', 1), height: edge('height', 1) }
-}
-
-function mountKindOf(value: unknown): NativeBrowserMountKind {
-  if (value === undefined) return 'panel'
-  if (typeof value !== 'string' || !MOUNT_KINDS.has(value)) refuse('Invalid browser surface')
-  return value as NativeBrowserMountKind
-}
-
-function isClearRequest(value: unknown): value is { clear: NativeBrowserMountKind } {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-  const raw = value as Record<string, unknown>
-  return 'clear' in raw && typeof raw.clear === 'string' && MOUNT_KINDS.has(raw.clear)
 }
 
 /**
@@ -392,7 +376,7 @@ export class NativeBrowserHost {
     return {
       ...tab, ...(pendingUrl ? { pendingUrl } : {}), threadId, documentVersion: registry.documentVersion(tab.id),
       openedBy: this.openedBy.get(tab.id) ?? 'person', pageCount: registry.pageCount(tab.id),
-      ...(registry.mountOf(tab.id)?.kind !== 'hidden' ? { onScreen: true as const } : {})
+      ...(registry.onScreen(tab.id) ? { onScreen: true as const } : {})
     }
   }
 
@@ -571,18 +555,12 @@ export class NativeBrowserHost {
       this.registry?.release(surface.window)
       return
     }
-    let want: string | null = null
-    if (placed.tabId !== undefined) {
-      const owner = this.registry?.ownerOf(placed.tabId)
-      if (owner && inScope(owner, this.scope(surface, placed.threadId))) want = placed.tabId
-    } else {
-      want = this.selectedTab(surface, placed.threadId)
-    }
+    const want = this.selectedTab(surface, placed.threadId)
     if (!want) {
       this.registry?.release(surface.window)
       return
     }
-    this.tabs.mount(want, { kind: placed.kind, window: surface.window, bounds: placed.bounds })
+    this.tabs.mount(want, { kind: 'panel', window: surface.window, bounds: placed.bounds })
   }
 
   private snapshot(surface: Surface, threadId: string): NativeBrowserState {
@@ -749,12 +727,7 @@ export class NativeBrowserHost {
     this.openedBy.set(id, this.browsedBy(openerId))
     if (!background && owner && surface?.profileId === owner.profileId && surface.selected.get(owner.threadId) === openerId) {
       surface.selected.set(owner.threadId, id)
-      if (surface.placed?.tabId === id) {
-        surface.placed = undefined
-        this.show(surface)
-      } else if (surface.placed?.threadId === owner.threadId) {
-        this.show(surface)
-      }
+      if (surface.placed?.threadId === owner.threadId) this.show(surface)
     }
     this.push(owner)
   }
@@ -818,12 +791,7 @@ export class NativeBrowserHost {
         if (next) surface.selected.set(owner.threadId, next)
         else surface.selected.delete(owner.threadId)
       }
-      if (surface.placed?.tabId === id) {
-        surface.placed = undefined
-        this.show(surface)
-      } else if (surface.placed?.threadId === owner.threadId) {
-        this.show(surface)
-      }
+      if (surface.placed?.threadId === owner.threadId) this.show(surface)
     }
     this.push(owner)
     // Nobody else knows a page closed its own tab (a sign-in window that is done): MMS looks at the tabs again.
@@ -945,34 +913,31 @@ export class NativeBrowserHost {
   }
 
   /**
-   * Shows a live tab over `bounds` (`kind: 'panel'` or `'pip'`), hides everything (`null`), or hides only the matching
-   * mount kind (`{ clear }`) so a closing PiP never races with a newly placed panel (and vice versa).
+   * A small picture of a tab of the thread, at most `width` pixels wide, as an image `data:` address; null while there is
+   * none to take (`NativeTabs.preview`).
    */
+  async preview(caller: NativeBrowserCaller, threadId: unknown, tabId: unknown, width: unknown): Promise<string | null> {
+    const id = this.ownTab(this.caller(caller), threadIdOf(threadId), tabIdOf(tabId))
+    if (typeof width !== 'number' || !Number.isInteger(width) || width < 1 || width > MAX_EDGE) refuse('Invalid preview size')
+    const picture = await this.tabs.preview(id)
+    if (!picture) return null
+    const small = picture.getSize().width > width ? picture.resize({ width }) : picture
+    return `data:image/jpeg;base64,${small.toJPEG(FRAME_JPEG_QUALITIES[0]).toString('base64')}`
+  }
+
+  /** Shows the thread's selected tab over `bounds` of the window, or nothing (`null`). */
   place(caller: NativeBrowserCaller, placement: unknown): void {
-    if (placement === null || isClearRequest(placement)) {
+    if (placement === null) {
       // Hiding needs no profile: it works while the window's connection is down or switching.
       const window = this.window(caller)
       if (this.surface?.window !== window) return
-      if (placement !== null && this.surface.placed?.kind !== placement.clear) return
       this.surface.placed = undefined
       this.show(this.surface)
       return
     }
     const surface = this.caller(caller)
-    const raw = placement as { threadId?: unknown; bounds?: unknown; kind?: unknown; tabId?: unknown } | undefined
-    const threadId = threadIdOf(raw?.threadId)
-    const kind = mountKindOf(raw?.kind)
-    let tabId: string | undefined
-    if (raw?.tabId !== undefined) {
-      if (kind !== 'pip') refuse('Only picture-in-picture placement may select a tab')
-      tabId = this.ownTab(surface, threadId, tabIdOf(raw.tabId))
-    }
-    surface.placed = {
-      threadId,
-      kind,
-      ...(tabId ? { tabId } : {}),
-      bounds: boundsOf(raw?.bounds, surface.window.webContents.getZoomFactor())
-    }
+    const raw = placement as { threadId?: unknown; bounds?: unknown } | undefined
+    surface.placed = { threadId: threadIdOf(raw?.threadId), bounds: boundsOf(raw?.bounds, surface.window.webContents.getZoomFactor()) }
     this.show(surface)
   }
 
@@ -1052,5 +1017,6 @@ export function registerNativeBrowserIpc(register: Register, host: NativeBrowser
   register('browser:history', (event, threadId, tabId, action) => host.history(event, threadId, tabId, action))
   register('browser:control', (event, threadId, tabId, op, epoch) => host.control(event, threadId, tabId, op, epoch))
   register('browser:pick', (event, threadId, tabId, on) => host.pick(event, threadId, tabId, on))
+  register('browser:preview', (event, threadId, tabId, width) => host.preview(event, threadId, tabId, width))
   register('browser:place', (event, placement) => host.place(event, placement))
 }

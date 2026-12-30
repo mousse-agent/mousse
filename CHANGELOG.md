@@ -856,6 +856,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
+- The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
