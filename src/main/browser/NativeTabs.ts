@@ -21,7 +21,7 @@ import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './dow
 import { focusKey } from './focusKey'
 import { CANCEL_PICK, PICK_ELEMENT, PICK_WORLD, elementAt, type PickedRect } from './elementPicker'
 import { pageIcon } from './pageIcon'
-import { BaseWindow, BrowserWindow, WebContentsView, screen, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { BaseWindow, BrowserWindow, WebContentsView, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -506,35 +506,6 @@ function shownArea(tab: Tab): Rectangle {
     width: Math.min(width, Math.max(1, Math.round(tab.pageSize.width * scale))),
     height: Math.min(height, Math.max(1, Math.round(tab.pageSize.height * scale)))
   }
-}
-
-/** How many times its size a view's picture is asked for: more than one screen's scale can be of another's. */
-const PAST_THE_PAGE = 8
-
-/**
- * A picture of `area` of what a view shows, in the units of the view's bounds; all of it by default.
- *
- * Asked for at the view's own size, a picture can miss the page's right and bottom and show the rest enlarged: on Linux,
- * Chromium goes on cutting a page at the scale of the window it was made in after it moves to one of another scale, and on
- * Wayland a window never shown has scale 1. Beyond the page there is nothing to cut, so asking for far more always gives
- * all of it, and the size it comes out at says where in it `area` is. That size can be larger than any screen draws the
- * page: it is then brought back to that.
- */
-async function pictureOf(view: WebContentsView, area?: Rectangle): Promise<NativeImage> {
-  const { width, height } = view.getBounds()
-  const whole = await view.webContents.capturePage(
-    { x: 0, y: 0, width: width * PAST_THE_PAGE, height: height * PAST_THE_PAGE }, { stayHidden: true, stayAwake: true })
-  if (whole.isEmpty()) return whole
-  const size = whole.getSize()
-  const { x, y, width: across, height: down } = area ?? { x: 0, y: 0, width, height }
-  const left = Math.max(0, Math.round(x / width * size.width))
-  const top = Math.max(0, Math.round(y / height * size.height))
-  const right = Math.min(size.width, Math.round((x + across) / width * size.width))
-  const bottom = Math.min(size.height, Math.round((y + down) / height * size.height))
-  const all = right - left === size.width && bottom - top === size.height
-  const part = all ? whole : whole.crop({ x: left, y: top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) })
-  const drawn = Math.ceil(across * Math.max(...screen.getAllDisplays().map((display) => display.scaleFactor)))
-  return part.getSize().width > drawn ? part.resize({ width: drawn }) : part
 }
 
 function viewportPoint(tab: Tab, x: number, y: number): { x: number; y: number } {
@@ -1316,12 +1287,13 @@ export class NativeTabs {
 
   /** A picture (PNG) of what the tab shows now, or of `rect` of its page in CSS pixels. Undefined when it draws nothing. */
   async picture(id: string, rect?: Rectangle): Promise<Buffer | undefined> {
-    const { view } = this.tab(id)
-    const zoom = view.webContents.getZoomFactor()
-    const image = await pictureOf(view, rect && {
+    const page = this.tab(id).view.webContents
+    const zoom = page.getZoomFactor()
+    const area = rect && {
       x: Math.floor(rect.x * zoom), y: Math.floor(rect.y * zoom),
       width: Math.max(1, Math.ceil(rect.width * zoom)), height: Math.max(1, Math.ceil(rect.height * zoom))
-    })
+    }
+    const image = await page.capturePage(area)
     return image.isEmpty() ? undefined : image.toPNG()
   }
 
@@ -1813,7 +1785,7 @@ export class NativeTabs {
   private async drawnPicture(tab: Tab, over: AbortSignal): Promise<NativeImage> {
     for (;;) {
       try {
-        const frame = await pictureOf(tab.view, shownArea(tab))
+        const frame = await tab.view.webContents.capturePage(shownArea(tab), { stayHidden: true, stayAwake: true })
         if (!frame.isEmpty()) {
           tab.drawn = true
           return frame

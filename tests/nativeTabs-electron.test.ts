@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import electron from 'electron'
 import { build } from 'esbuild'
 import { expect, it, vi } from 'vitest'
+import { STALE_PAGE_SCALE_FEATURE } from '../src/shared/chromiumSwitches'
 import { OFF_THE_DESKTOP } from './support/offTheDesktop'
+
+/** What the app itself starts with (`src/main/index.ts`). */
+const AS_THE_APP = `--disable-features=${STALE_PAGE_SCALE_FEATURE}`
 
 /** Bundles a fixture and runs it in real Electron once per phase. */
 async function runFixture(entry: string, phases: string[], timeout = 15000, extra: string[] = []): Promise<void> {
@@ -16,7 +20,7 @@ async function runFixture(entry: string, phases: string[], timeout = 15000, extr
     const env: NodeJS.ProcessEnv = { ...process.env, TEST_BROWSER_HOME: directory }
     delete env.ELECTRON_RUN_AS_NODE
     for (const phase of phases) {
-      const run = spawnSync(electron as unknown as string, [outfile, phase, ...OFF_THE_DESKTOP, ...extra], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
+      const run = spawnSync(electron as unknown as string, [outfile, phase, ...OFF_THE_DESKTOP, AS_THE_APP, ...extra], { env, timeout, killSignal: 'SIGKILL', encoding: 'utf8' })
       // What it wrote, also when it was killed at the time limit.
       if (run.status !== 0) throw new Error(`${entry} ${phase}: ${run.error?.message ?? `exit ${run.status ?? run.signal}`}\n${run.stderr}`)
     }
@@ -312,7 +316,7 @@ const desktopInput = process.platform === 'linux' && ['Xvfb', 'xvfb-run', 'xauth
 function launchInXvfb(binary: string, outfile: string, env: NodeJS.ProcessEnv) {
   delete env.DISPLAY
   delete env.WAYLAND_DISPLAY
-  return spawn('xvfb-run', ['-a', binary, '--ozone-platform=x11', outfile], { env, timeout: 30000, killSignal: 'SIGTERM' })
+  return spawn('xvfb-run', ['-a', binary, '--ozone-platform=x11', AS_THE_APP, outfile], { env, timeout: 30000, killSignal: 'SIGTERM' })
 }
 
 it.skipIf(!desktopInput)('leaves the keyboard in the message box while an agent opens pages beside it', async () => {

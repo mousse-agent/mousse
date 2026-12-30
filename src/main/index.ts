@@ -83,7 +83,7 @@ import { openExternalSafely } from './safeExternalUrl'
 import { attachDevGuiConsoleCapture, isDevGuiMainEnabled } from './devgui/devGuiMain'
 import { startDevGuiPoller } from './devgui/devGuiPoller'
 import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, linuxTransparencyOptions, restoreWaylandDisplay, startCliWithoutDisplay } from './linuxRendering'
-import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE } from '../shared/chromiumSwitches'
+import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE, STALE_PAGE_SCALE_FEATURE } from '../shared/chromiumSwitches'
 import { watchKeepAwake } from './keepAwake'
 import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './serviceTray'
 import { PillWindow } from './pill/PillWindow'
@@ -175,6 +175,8 @@ function startGuiApp(): void {
   configureLinuxGpuEnvironment(app, process.platform, process.env)
   // Keeps compiled WebGL programs (the bot face shader) on disk between launches; see the constant.
   addToSwitchList(app.commandLine, 'enable-features', KEEP_GPU_PROGRAMS_FEATURE)
+  // Pictures of a browser tab, and so an agent's clicks, match the page at any screen scale; see the constant.
+  addToSwitchList(app.commandLine, 'disable-features', STALE_PAGE_SCALE_FEATURE)
   // Allows streamed byte-range video playback over `mousse-media://` without buffering files whole in RAM, and the
   // extension panel schemes (`mousse-ext://` package files, `mousse-ext-media://` leased media), served only in panel
   // slot partitions.
