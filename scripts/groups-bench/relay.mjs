@@ -55,9 +55,13 @@ export class Relay {
     this.losing = undefined
   }
 
-  /** Answers and events wait from now on, until `letThrough`: a slow network. */
-  hold() {
+  /**
+   * Answers and events wait from now on, until `letThrough`: a slow network. With `files`, only what answers a request
+   * about a file's bytes waits, so the device can still connect and ask.
+   */
+  hold({ files = false } = {}) {
     this.waiting = []
+    this.onlyFiles = files
   }
   letThrough() {
     const all = this.waiting ?? []
@@ -140,7 +144,7 @@ export class Relay {
           return cut()
         }
       }
-      if (this.waiting) this.waiting.push(() => down.send(data))
+      if (this.waiting && (file || !this.onlyFiles)) this.waiting.push(() => down.send(data))
       else down.send(data)
     }))
   }
