@@ -112,6 +112,8 @@ describe('provider switch through the orchestrator (SPEC §16.1)', () => {
 
     const marker = d.orch.getMessages(thread.id).find((message) => message.kind === 'context_handoff')
     expect(marker?.contextHandoff).toMatchObject({ strategy: 'full_summary', selectedItems: 2, omittedItems: 0 })
+    // Its prompt's own time, so sorting by time never puts it in the turn before.
+    expect(marker?.timestamp).toBe(d.orch.getMessages(thread.id).find((message) => message.content === 'Second question')?.timestamp)
     expect(d.orch.getThreadModelOverride(thread.id)).toMatchObject({ llmProvider: 'openai' })
 
     // Back on pi (picked while Claude's turn ran): sends a bounded recent-conversation slice to pi.
