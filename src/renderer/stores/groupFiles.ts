@@ -71,7 +71,7 @@ export function createGroupFiles(
       const { attached } = find(box, id)!
       let fileId: string | undefined
       try {
-        if (owner === undefined) throw failed('unavailable')
+        if (owner === undefined) throw failed('owner_unknown')
         const { file: source, left } = await withoutPhotoDetails(attached.file)
         // A long paste is a file, so the message box itself never sees the key in it.
         const warning: FileWarning | undefined = attached.pastedText && pastedSecretShape(await source.text()) ? 'key' : left ? 'place' : undefined
