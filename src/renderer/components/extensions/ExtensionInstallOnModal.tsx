@@ -1,8 +1,8 @@
 import { useEffect, useReducer, useState } from 'react'
-import { platformLabel } from '../../../shared/netEngine/asks'
 import type { EffectiveAuthority, ExtensionTrustTier } from '../../../shared/extensions/types'
 import { AlertTriangle, Laptop, Loader2, Monitor } from '../../lib/icons'
 import { extensionErrorText, extensionsOf } from '../../stores/extensionsStore'
+import { platformWord } from '../netEngine/page/versions'
 import { Modal } from '../ui/Modal'
 import { Checkbox } from '../ui/Tick'
 import { installedOn, placeOf, useShownComputer, type ExtensionComputer } from './extensionComputers'
@@ -30,7 +30,7 @@ function fitOf(offer: ExtensionOffer, computer: ExtensionComputer): Fit {
   const listing = catalogListings.find((row) => row.registryId === offer.registryId && row.entry.id === offer.extensionId)
   if (!listing) return { why: registries.some((registry) => registry.id === offer.registryId) ? 'Not in its marketplace yet' : 'Source not added there' }
   if (listing.revoked) return { why: 'Withdrawn by its source' }
-  if (!listing.resolved) return { why: computer.platform ? `Not for ${platformLabel(computer.platform)}` : 'Not available for it' }
+  if (!listing.resolved) return { why: computer.platform ? `Not for ${platformWord(computer.platform)}` : 'Not available for it' }
   if (staleRegistryIds.includes(offer.registryId)) return { why: 'Its marketplace is out of date' }
   return { version: listing.resolved.version, authority: listing.resolved.effectiveAuthority }
 }

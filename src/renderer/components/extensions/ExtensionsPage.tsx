@@ -289,6 +289,32 @@ function ComputerExtensions({ place, onPlace, onShow, chipsScroll }: {
   }
 
   const shownError = error ?? storeError ?? readError ?? catalogError
+  const lists = <>
+    {shownError && <p className="settings-status-bad extensions-error" role="alert">{shownError}</p>}
+    {syncErrorText && <p className="settings-status-bad extensions-error" role="alert" title={syncErrors.map((row) => row.message).join('\n')}>
+      {syncErrorText} <button type="button" className="settings-btn" data-action="retry-sync" disabled={syncing} onClick={() => void syncCatalog()}>Retry</button>
+    </p>}
+
+    {tab === 'installed' ? <InstalledList
+      loaded={loaded}
+      summaries={shownInstalled}
+      filtered={query.trim() !== ''}
+      actions={actions}
+      onUpdateAll={updatingAll ? undefined : (summaries) => void updateAll(summaries)}
+      onBrowse={() => onPlace({ tab: 'marketplace' })}
+    /> : <>
+      {categories.length > 0 && <div className="extensions-categories" role="group" aria-label="Category">
+        {[null, ...categories].map((name) => <button key={name ?? 'all'} type="button" className={`extensions-category${category === name ? ' on' : ''}`}
+          aria-pressed={category === name} onClick={() => onPlace({ category: name })}>{name ?? 'All'}</button>)}
+      </div>}
+      {staleRegistryIds.length > 0 && !syncing && <p className="settings-status-warn extensions-error">The marketplace is out of date: installing waits until it refreshes.</p>}
+      {(catalogLoading || syncing) && listings.length === 0 ? <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
+        : shownListings.length === 0 ? <p className="settings-muted extensions-empty">{query || category ? 'Nothing matches.' : 'Nothing listed yet.'}</p>
+          : <div className="extension-rows">{shownListings.map((listing) => <ListingRow key={`${listing.registryId}:${listing.entry.id}`} listing={listing}
+            installed={installedById.get(listing.entry.id)} actions={actions} stale={staleRegistryIds.includes(listing.registryId)} onInstall={install}
+            onOpen={() => { setError(null); onPlace({ pageTab: 'overview', listing: { registryId: listing.registryId, extensionId: listing.entry.id } }) }} />)}</div>}
+    </>}
+  </>
   return <ExtensionsPane dialogs={<>
     {dialogs}
     {registriesOpen && <ExtensionRegistriesModal onClose={() => setRegistriesOpen(false)} />}
@@ -305,32 +331,7 @@ function ComputerExtensions({ place, onPlace, onShow, chipsScroll }: {
       </header>
       <ComputerChips onShow={onShow} scroll={chipsScroll} />
       <SettingsSearch value={query} onChange={(next) => onPlace({ query: next })} ariaLabel={tab === 'installed' ? 'Search installed extensions' : 'Search the marketplace'} className="extensions-search" />
-      {blocked ? <p className="settings-muted extensions-empty" role="status">{blocked}</p> : <>
-      {shownError && <p className="settings-status-bad extensions-error" role="alert">{shownError}</p>}
-      {syncErrorText && <p className="settings-status-bad extensions-error" role="alert" title={syncErrors.map((row) => row.message).join('\n')}>
-        {syncErrorText} <button type="button" className="settings-btn" data-action="retry-sync" disabled={syncing} onClick={() => void syncCatalog()}>Retry</button>
-      </p>}
-
-      {tab === 'installed' ? <InstalledList
-        loaded={loaded}
-        summaries={shownInstalled}
-        filtered={query.trim() !== ''}
-        actions={actions}
-        onUpdateAll={updatingAll ? undefined : (summaries) => void updateAll(summaries)}
-        onBrowse={() => onPlace({ tab: 'marketplace' })}
-      /> : <>
-        {categories.length > 0 && <div className="extensions-categories" role="group" aria-label="Category">
-          {[null, ...categories].map((name) => <button key={name ?? 'all'} type="button" className={`extensions-category${category === name ? ' on' : ''}`}
-            aria-pressed={category === name} onClick={() => onPlace({ category: name })}>{name ?? 'All'}</button>)}
-        </div>}
-        {staleRegistryIds.length > 0 && !syncing && <p className="settings-status-warn extensions-error">The marketplace is out of date: installing waits until it refreshes.</p>}
-        {(catalogLoading || syncing) && listings.length === 0 ? <div className="extensions-loader"><DelayedLoader label="Loading extensions" /></div>
-          : shownListings.length === 0 ? <p className="settings-muted extensions-empty">{query || category ? 'Nothing matches.' : 'Nothing listed yet.'}</p>
-            : <div className="extension-rows">{shownListings.map((listing) => <ListingRow key={`${listing.registryId}:${listing.entry.id}`} listing={listing}
-              installed={installedById.get(listing.entry.id)} actions={actions} stale={staleRegistryIds.includes(listing.registryId)} onInstall={install}
-              onOpen={() => { setError(null); onPlace({ pageTab: 'overview', listing: { registryId: listing.registryId, extensionId: listing.entry.id } }) }} />)}</div>}
-      </>}
-      </>}
+      {blocked ? <p className="settings-muted extensions-empty" role="status">{blocked}</p> : lists}
     </div>
   </ExtensionsPane>
 }
