@@ -425,6 +425,8 @@ export type MappedErrorState =
   | 'suspended'
   | 'revoked'
   | 'denied'
+  | 'unreachable'
+  | 'unavailable'
   | 'unknown_error'
 
 export interface AccountDeviceErrorDisposition {
@@ -498,6 +500,20 @@ const ERROR_MAP: Readonly<Record<Exclude<MappedErrorState, 'unknown_error'>, Acc
     state: 'denied',
     retryable: false,
     keepPending: false,
+    requestNewChallengeOnNextTrigger: false,
+    clearOutbox: false
+  },
+  unreachable: {
+    state: 'unreachable',
+    retryable: true,
+    keepPending: true,
+    requestNewChallengeOnNextTrigger: false,
+    clearOutbox: false
+  },
+  unavailable: {
+    state: 'unavailable',
+    retryable: true,
+    keepPending: true,
     requestNewChallengeOnNextTrigger: false,
     clearOutbox: false
   }

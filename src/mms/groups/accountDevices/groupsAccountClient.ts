@@ -110,7 +110,7 @@ export interface RemoveAccountInput {
 export interface RemoveAccountReply {
   readonly groupId: string
   readonly group: string
-  /** Note: `spaces-account.rs` at `cd89ca01` omits `revoked` (doc table lists `device | null`). */
+  /** Revoked device id (32 lowercase hex chars), or `null` when none was revoked (`mousse-spaces#236`). */
   readonly revoked: string | null
 }
 
@@ -141,6 +141,8 @@ export interface SignoutRevokeReply {
 export type GroupsAccountRunner = Pick<GroupService, 'managed'>
 
 const invalidReply = () => new DomainRpcError('unavailable', 'Group request could not be completed')
+
+const HEX_16_BYTES = /^[0-9a-f]{32}$/
 
 const isString = (value: unknown): value is string => typeof value === 'string' && value.length > 0
 const isNullableNumber = (value: unknown): value is number | null =>
@@ -280,17 +282,22 @@ export class GroupsAccountClient {
       groupId: input.groupId,
       tag: input.tag
     }, guard)
+    const keys = Object.keys(reply)
     if (
+      keys.length !== 3 ||
+      !Object.hasOwn(reply, 'groupId') ||
+      !Object.hasOwn(reply, 'group') ||
+      !Object.hasOwn(reply, 'revoked') ||
       !isString(reply.groupId) ||
       !isString(reply.group) ||
-      (reply.revoked !== undefined && reply.revoked !== null && !isString(reply.revoked))
+      !(reply.revoked === null || (typeof reply.revoked === 'string' && HEX_16_BYTES.test(reply.revoked)))
     ) {
       throw invalidReply()
     }
     return {
       groupId: reply.groupId,
       group: reply.group,
-      revoked: typeof reply.revoked === 'string' ? reply.revoked : null
+      revoked: reply.revoked
     }
   }
 

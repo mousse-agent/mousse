@@ -198,10 +198,10 @@ describe('GroupsAccountClient over GroupService groups.account', () => {
       freshUntil: FRESH_UNTIL
     })
 
-    // 6. remove (handler omits `revoked` at cd89ca01; also accept explicit device id)
+    // 6. remove (strict: exactly groupId, group, revoked as 32 lowercase hex or null)
     const removeCall = client.remove({ groupId: HANDLE, tag: TAG })
     const removeSent = await replyNext('groups.account', {
-      result: { groupId: HANDLE, group: GROUP }
+      result: { groupId: HANDLE, group: GROUP, revoked: null }
     })
     expect(removeSent.input).toEqual({ action: 'remove', groupId: HANDLE, tag: TAG })
     expect(await removeCall).toEqual({ groupId: HANDLE, group: GROUP, revoked: null })
@@ -211,6 +211,17 @@ describe('GroupsAccountClient over GroupService groups.account', () => {
       result: { groupId: HANDLE, group: GROUP, revoked: DEVICE }
     })
     expect(await removeWithDevice).toEqual({ groupId: HANDLE, group: GROUP, revoked: DEVICE })
+
+    for (const badRemove of [
+      { groupId: HANDLE, group: GROUP },
+      { groupId: HANDLE, group: GROUP, revoked: null, extra: true },
+      { groupId: HANDLE, group: GROUP, revoked: 'not-hex' },
+      { groupId: HANDLE, group: GROUP, revoked: DEVICE.toUpperCase() }
+    ]) {
+      const rejected = client.remove({ groupId: HANDLE, tag: TAG })
+      await replyNext('groups.account', { result: badRemove })
+      await expect(rejected).rejects.toMatchObject({ code: 'unavailable' })
+    }
 
     // 7. signout.check
     const checkCall = client.signoutCheck({

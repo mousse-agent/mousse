@@ -364,12 +364,15 @@ describe('error mapping and F3 refresh freshness', () => {
       ['access_denied', 'access_denied', false, false],
       ['suspended', 'suspended', false, false],
       ['revoked', 'revoked', false, false],
-      ['denied', 'denied', false, false]
+      ['denied', 'denied', false, false],
+      ['unreachable', 'unreachable', true, false],
+      ['unavailable', 'unavailable', true, false]
     ]
     for (const [code, state, keepPending, newChallenge] of table) {
       expect(mapServerAccountDeviceError(code)).toMatchObject({
         state,
         keepPending,
+        ...(code === 'unreachable' || code === 'unavailable' ? { retryable: true } : {}),
         requestNewChallengeOnNextTrigger: newChallenge,
         clearOutbox: false
       })
