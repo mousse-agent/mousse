@@ -212,7 +212,7 @@ async function showAll(messageId) {
   const presses = []
   // The channel can be drawn once more right after it opened.
   await until('files show', 10_000, async () => (await shownFiles(messageId)) || undefined)
-  for (let shown = await shownFiles(messageId); await desktop.js(`!!${button}`); ) {
+  for (let shown = await shownFiles(messageId); await desktop.js(`!!${button}?.checkVisibility()`); ) {
     // Until the frame after it is drawn: what React does, and the layout.
     presses.push(await desktop.js(`new Promise((done) => { const start = performance.now(); ${button}.click(); requestAnimationFrame(() => setTimeout(() => done(Math.round(performance.now() - start)))) })`))
     shown = await until('more files show', 10_000, async () => ((now) => (now > shown ? now : undefined))(await shownFiles(messageId)))
