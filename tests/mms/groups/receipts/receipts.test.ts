@@ -154,6 +154,25 @@ it('keeps drafts and rejected proposals with the bot owner and distinguishes app
   expect((await list(query)).receipts.map(r => r.result)).toEqual(['refused', 'read', 'sent_with_ok'])
 })
 
+it('shows receipts with more than 3 bots and 256 readers while dropping malformed entries', async () => {
+  const fourBots = [botId, hex(10), hex(11), hex(12)]
+  const threeHundredBots = [botId, ...Array.from({ length: 299 }, (_, i) => hex(100 + i))]
+  const threeHundredReaders = ['ana', 'sam', 'pat', ...Array.from({ length: 297 }, (_, i) => 'reader-' + i)]
+  const rows = [
+    entry(6),
+    entry(5, { receipt: { ...entry(5).receipt, botIds: fourBots } }),
+    entry(4, { readers: threeHundredReaders, receipt: { ...entry(4).receipt, botIds: threeHundredBots } }),
+    entry(3, { receipt: { ...entry(3).receipt, botIds: [...fourBots, botId] } }),
+    entry(2, { receipt: { ...entry(2).receipt, botIds: [...fourBots, 'not-an-id'] } }),
+    entry(1, { receipt: { ...entry(1).receipt, botIds: [hex(10), hex(11), hex(12), hex(13)] } })
+  ]
+  const { list } = setup('sam', rows)
+  const result = await list(query)
+  expect(result.receipts.map(r => r.at)).toEqual([now - 94, now - 95, now - 96])
+  expect(result.receipts.map(r => r.botIds.length)).toEqual([1, 4, 300])
+  expect(result.receipts[2].botIds).toEqual(threeHundredBots)
+})
+
 it('omits expired and future entries, malformed fields and unrelated signed records', async () => {
   const rows = Array.from({ length: 10 }, (_, i) => entry(10 - i))
   rows[0].at = now + 1
