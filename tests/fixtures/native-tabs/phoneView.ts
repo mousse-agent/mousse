@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
-import { app, BrowserWindow, type NativeImage } from 'electron'
+import { app, BrowserWindow, screen, type NativeImage } from 'electron'
 import { NativeTabs, type NativeTabMount } from '../../../src/main/browser/NativeTabs'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
@@ -29,7 +29,8 @@ app.whenReady().then(async () => {
   await page.loadURL('data:text/html,' + encodeURIComponent(`<body style="margin:0;background:white">
     <div id="mark" style="position:fixed;left:80vw;top:85vh;width:10vw;height:10vh;background:rgb(255,0,0)"></div>
     <script>onmousedown = (e) => { window.hit = { on: e.target.id, x: e.clientX / innerWidth, y: e.clientY / innerHeight } }</script>`))
-  const window = new BrowserWindow({ show: false, width: 700, height: 500 })
+  const { x, y } = screen.getAllDisplays().at(-1)!.bounds
+  const window = new BrowserWindow({ show: false, x, y, width: 700, height: 500 })
   const mounts: Record<string, NativeTabMount> = {
     'not shown': { kind: 'hidden' },
     'in the panel': { kind: 'panel', window, bounds: { x: 20, y: 30, width: 432, height: 468 } },
