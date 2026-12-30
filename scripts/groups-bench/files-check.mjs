@@ -206,14 +206,15 @@ const opens = (channel, messageId) => desktop.js(`new Promise((done, fail) => {
   look()
 })`)
 const shownFiles = (messageId) => desktop.js(`document.querySelectorAll('article[data-message-id="${messageId}"] .group-file').length`)
-/** The app draws a long list in portions. This presses its button until every file shows, and says how often. */
+/** The app draws a long list in portions. This presses its button until every file shows, and says how long each press kept the window. */
 async function showAll(messageId) {
   const button = `document.querySelector('article[data-message-id="${messageId}"] .group-files > button.settings-btn')`
-  let presses = 0
+  const presses = []
   // The channel can be drawn once more right after it opened.
   await until('files show', 10_000, async () => (await shownFiles(messageId)) || undefined)
-  for (let shown = await shownFiles(messageId); await desktop.js(`!!${button}`); presses++) {
-    await desktop.js(`${button}.click()`)
+  for (let shown = await shownFiles(messageId); await desktop.js(`!!${button}`); ) {
+    // Until the frame after it is drawn: what React does, and the layout.
+    presses.push(await desktop.js(`new Promise((done) => { const start = performance.now(); ${button}.click(); requestAnimationFrame(() => setTimeout(() => done(Math.round(performance.now() - start)))) })`))
     shown = await until('more files show', 10_000, async () => ((now) => (now > shown ? now : undefined))(await shownFiles(messageId)))
   }
   return presses
@@ -322,7 +323,7 @@ try {
       const first = await until('files show', 10_000, async () => (await shownFiles(big)) || undefined)
       let presses
       const whole = await slowest(async () => (presses = await showAll(big)))
-      note(`${first} files show at first, and all ${await shownFiles(big)} after ${presses} presses, with ${whole} ms as the longest answer`)
+      note(`${first} files show at first, and all ${await shownFiles(big)} after ${presses.length} presses (${presses.join(', ')} ms), with ${whole} ms as the longest answer`)
       must((await shownFiles(big)) === MOST, `${await shownFiles(big)} files show, not ${MOST}`)
       must(whole < PROMPT_MS, `the app took ${whole} ms to answer while it showed the whole list`)
       must(leaves < PROMPT_MS, `a small channel took ${leaves} ms to open from the long list`)
