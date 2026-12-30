@@ -190,6 +190,21 @@ describe('what comes while a call to the bot is on its way', () => {
     await act(async () => { await useBotsStore.getState().loadOlder('pip') })
     expect(chat().messages.map((one) => one.seq)).toEqual(all.map((one) => one.seq))
   })
+
+  it('an old question let go while its page is read is in the chat, as it is now', async () => {
+    const all = [...Array.from({ length: 70 }, (_, index) => (index === 2 ? waits(3, 'Ship it?', 'Yes') : message(index + 1)))]
+    vi.mocked(fake.client.bringUp).mockResolvedValue(undefined)
+    await openChat(all)
+    const release = hold('messages')
+    let read!: Promise<unknown>
+    await act(async () => { read = useBotsStore.getState().loadOlder('pip'); await settle() })
+    await act(async () => { fake.emit.message('pip', answered(asked(3, 'Ship it?'))) })
+    await release()
+    await read
+    expect(open()).toEqual([])
+    expect(chat().messages.map((one) => one.seq)).toEqual(all.map((one) => one.seq))
+    expect(chat().messages[2]!.question?.status).toBe('answered')
+  })
 })
 
 it('what the bot says of its own accord is one quiet line; one that says more opens its message', async () => {
