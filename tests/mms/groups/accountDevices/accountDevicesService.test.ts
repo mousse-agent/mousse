@@ -279,7 +279,7 @@ describe('AccountDevicesService', () => {
     expect(h.requestTicketChallenge).toHaveBeenCalledTimes(1)
     expect(h.listFresh).toHaveBeenCalledTimes(1)
     expect(h.redeemDeviceTicket).toHaveBeenCalledTimes(1)
-    expect(h.service.listPending()).toHaveLength(0)
+    expect(h.service.listPending()).toMatchObject([{ groupId: GROUP, memberId: MEMBER, status: 'redeemed' }])
     h.service.dispose()
   })
 

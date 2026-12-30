@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../../src/mms/groups/GroupService'
+import { chatMethods } from '../../../../src/mms/groups/validation'
 import {
   GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN,
   GroupsAccountClient,
@@ -378,7 +379,7 @@ describe('GroupsAccountClient over GroupService groups.account', () => {
 describe('readGroupAccountDevicesFeatures (mousse-spaces#261 opt-in)', () => {
   it('keeps the opt-in off by default and sends no field to older clients while accepting old replies', async () => {
     expect(GROUPS_FEATURES_ACCOUNT_DEVICES_OPT_IN).toBe(false)
-    const { groups, handshake, replyNext } = startService(['groups.list', 'groups.features'])
+    const { groups, handshake, replyNext } = startService([...chatMethods, 'groups.features'])
     await handshake()
 
     const call = readGroupAccountDevicesFeatures(groups, HANDLE)
@@ -397,7 +398,7 @@ describe('readGroupAccountDevicesFeatures (mousse-spaces#261 opt-in)', () => {
   })
 
   it('sends accountDevices: true when opted in and follows the strict boolean reply', async () => {
-    const { groups, handshake, replyNext } = startService(['groups.list', 'groups.features'])
+    const { groups, handshake, replyNext } = startService([...chatMethods, 'groups.features'])
     await handshake()
 
     // true -> server echoed account-devices
