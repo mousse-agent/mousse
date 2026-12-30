@@ -200,7 +200,9 @@ async function loadDesktopModules() {
     platform: 'node',
     format: 'esm',
     target: 'node22',
-    packages: 'external'
+    banner: {
+      js: "import { createRequire as __mousseCreateRequire } from 'node:module'; const require = __mousseCreateRequire(import.meta.url);"
+    }
   })
   return import(pathToFileURL(outfile).href)
 }
