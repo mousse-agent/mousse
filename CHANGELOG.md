@@ -6,6 +6,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
+- When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
+- Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
