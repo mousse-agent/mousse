@@ -1058,8 +1058,8 @@ export class GroupService {
     }
   }
 
-  /** What a message to this Group may go past now: what its live watch, on this client, says. The client checks again. */
-  private limitsFor(groupId: string): GroupLimits | undefined {
+  /** What a message to this Group may go past now: what its live watch, on this client, says. The client checks again. Also read by bot replies (`botAsks`). */
+  limitsFor(groupId: string): GroupLimits | undefined {
     const watch = this.watches.get(groupId)
     return watch?.limits && watch.session === this.session && !watch.session.over ? watch.limits : undefined
   }
