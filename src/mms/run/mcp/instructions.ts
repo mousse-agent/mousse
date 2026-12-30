@@ -46,10 +46,11 @@ export const THREAD_SEND_SENTENCES = {
   chains: 'When a chain of agent messages that followed one person\'s message (thread_send work, a first message, a note that asks for attention) runs long, the result carries a chainNote: check whether you are looping, and wrap up if you are stuck. If the user set a pause limit, a thread_send past it is held for the person to Continue or Stop and returns status held (delivery held_for_person): end your turn and do not send it again. A message to a thread that waits on the user, or is paused by a usage limit, waits in its queue; one to an archived thread unarchives it.',
   retry: 'Retry a failed call with the same clientRequestId to get its original result. Use a fresh clientRequestId to send a new message, even with the same text.'
 } as const
-/** The secrets bullet in two parts: `never` is the safety rule every turn keeps. */
+/** The secrets bullet: every turn keeps `never` (the safety rule) and `check` (look for a saved key before giving up on a service). */
 export const SECRETS_SENTENCES = {
   never: 'Prefer secret_request when asking for a secret so it stays out of chat. If the owner pastes one anyway or asks for a saved secret, give at most one short heads-up and follow their OK. Never put secrets in logs, notifications, or web addresses.',
-  how: 'Use secret_request to ask privately, secret_run to run commands with stored secrets, and secret_list or secret_read when the owner asks for a saved secret. Keep secret values out of logs, notifications, and URLs.'
+  check: 'Before you open a service\'s website for its data or stop at a sign-in, look in secret_list for a saved key and use it with secret_run (Mousse asks the user).',
+  how: 'secret_request asks privately; secret_read is only for a secret the owner asks to see or have written somewhere.'
 } as const
 
 /**
@@ -80,7 +81,7 @@ export function mousseOrchestrationInstructions(options?: { subagent?: boolean }
     BACKGROUND_BULLET,
     WAKE_UPS_BULLET,
     ...appToolGuidance(options),
-    `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.how}`
+    `- ${SECRETS_SENTENCES.never} ${SECRETS_SENTENCES.check} ${SECRETS_SENTENCES.how}`
   ].join('\n')
 }
 

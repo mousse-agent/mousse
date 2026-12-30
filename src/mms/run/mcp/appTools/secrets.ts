@@ -79,7 +79,7 @@ const REQUEST_DEFINITION: Tool = {
 const RUN_DEFINITION: Tool = {
   name: 'secret_run',
   description: [
-    'Run one shell command in the thread\'s project folder (or, with no project, the folder you work in) with secrets the user gave this thread (through secret_request, or shared with /secform), or one of their saved secrets: for one this thread was not given yet, the user gets a card to allow it, then the command runs. Use one only when their request needs it.',
+    'Run one shell command in the thread\'s project folder (or, with no project, the folder you work in) with secrets the user gave this thread (through secret_request, or shared with /secform), or a saved one their request needs: Mousse asks them the first time.',
     'Each secret is the environment variable of its name (as: "env", the default), or a private file whose path is in NAME_FILE',
     '(as: "file"); the file is deleted when the command ends. Refer to the variable in the command (e.g. "$HF_TOKEN"), never the value.',
     'The output comes back with every secret masked, and Authorization headers hidden.',
@@ -111,7 +111,7 @@ const COMMAND_DEFINITION: Tool = {
 
 const LIST_DEFINITION: Tool = {
   name: 'secret_list',
-  description: 'List the saved secrets the user keeps in Mousse (API keys, tokens, passwords): each one\'s name, label and expiry, never its value. Use it when the user asks for one of their saved secrets. To use one in a command, pass its name to secret_run; to show or write its value, secret_read it.',
+  description: 'List the saved secrets the user keeps in Mousse (API keys, tokens, passwords): each one\'s name, label and expiry, never its value. Check it when you need access to a service. Use one with secret_run; secret_read gives its value.',
   parameters: Type.Object({})
 }
 
