@@ -1,7 +1,7 @@
 /** What the window shows of a typed pairing code, by the order in which the helper's answers are read (#4364). */
 import { expect, it } from 'vitest'
-import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
-import { EnginePairing } from '../../src/mms/netEngine/pairing'
+import { EngineHelper } from '../../../src/mms/netEngine/helper/connections'
+import { EnginePairing } from '../../../src/mms/netEngine/pairing'
 
 type Join = { invitation: string; needsCode: boolean; wrong?: boolean }
 type Asked = { reply(): void; refuse(): void }
