@@ -210,6 +210,8 @@ export interface ToolCallContext {
   /** Set by the registry's central check for `readsOthers` and `managesOthers` tools. */
   scope?: ToolScope
   transport: 'mcp' | 'in_process'
+  /** The question the person was asked about this call and allowed, word for word: the call has their OK for that and no more. */
+  allowed?: string
   /** In-process calls only: the caller's timeline. */
   timeline?: ToolTimeline
   /** A trusted definition's call is about to leave Mousse (`effects.dispatched`). */
@@ -324,9 +326,10 @@ export interface MousseTool {
   approvalPrompt?: string | ((args: Record<string, unknown>, caller: McpCaller) => string)
   /**
    * The permission mode a call runs in without asking: `edit` (default: any mode that allows edits) or `full` (only Full
-   * access; every other mode asks).
+   * access; every other mode asks). `always`: none, this call asks the person in every mode (`secret_run` with a saved
+   * secret its thread was not given).
    */
-  runsWithoutAsking?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
+  runsWithoutAsking?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full' | 'always'
   /**
    * Every call asks the person first, in every permission mode, Full access included, and only a person may answer it
    * (`secret_read`): text an agent read can steer it, and a call the person did not ask for must show as a card they
