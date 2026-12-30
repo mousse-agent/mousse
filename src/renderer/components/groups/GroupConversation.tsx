@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
@@ -544,7 +544,9 @@ export function GroupChatComposer({
   // Chosen for one box and one set of readers: sending a key privately says nothing about sending one to the channel.
   const box = chat.key(view)
   const keyHint = useMemo<ComposerKeyHint>(() => ({ chat: `group:${closed ? 'private:' : ''}${box}`, text: 'Looks like a key. Whoever reads this message can use it.' }), [closed, box])
-  const tooMany = selected.size > MAX_MENTIONS
+  // More than the old limit only where this Group's live watch takes them. Private messages keep it.
+  const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
+  const tooMany = !groupMentionsFit(selected.size, limits)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
@@ -866,10 +868,9 @@ export function GroupTranscript({
   const places = useMemo(
     () =>
       placeMessages(
-        visible.map(({ message, outgoing: unconfirmed }) => ({
+        visible.map(({ message }) => ({
           author: groupSenderKey(message),
-          at: sentAt(message),
-          sending: !!unconfirmed
+          at: sentAt(message)
         }))
       ),
     [visible]

@@ -444,6 +444,11 @@
     "digest": "7250765e1f6d52d3",
     "security": "04f7c680ffd36337"
   },
+  "links.preview": {
+    "version": 1,
+    "digest": "07ef964b941ad1c0",
+    "security": "4f2aa5f92e3a87e6"
+  },
   "operations.abort": {
     "version": 1,
     "digest": "7d475c79cab80f79",

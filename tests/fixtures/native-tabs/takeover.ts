@@ -57,7 +57,7 @@ app.whenReady().then(async () => {
     }
   }
   const ops: Record<string, (input: Record<string, any>) => Promise<unknown> | unknown> = {
-    place: ({ threadId, kind, tabId, bounds }) => host.place(me, { threadId, kind: kind ?? 'panel', bounds: bounds ?? BOUNDS, ...(tabId ? { tabId } : {}) }),
+    place: ({ threadId, bounds }) => host.place(me, { threadId, bounds: bounds ?? BOUNDS }),
     view: ({ threadId, tabId }) => view(threadId, tabId),
     delayedControl: ({ threadId, tabId, epoch }) => {
       host.background.control!(profile, { tabId, epoch, holder: 'agent' })

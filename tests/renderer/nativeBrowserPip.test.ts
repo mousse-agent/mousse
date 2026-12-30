@@ -2,7 +2,7 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { NativeBrowserApi, NativeBrowserPlaceRequest, NativeBrowserState, NativeBrowserTab } from '../../src/shared/nativeBrowser'
+import type { NativeBrowserApi, NativeBrowserPlacement, NativeBrowserState, NativeBrowserTab } from '../../src/shared/nativeBrowser'
 import type { BotPanelBinding } from '../../src/renderer/stores/panelTargetStore'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -30,7 +30,10 @@ const initialApp = useAppStore.getState()
 
 let root: Root
 let host: HTMLElement
-let places: NativeBrowserPlaceRequest[]
+let places: Array<NativeBrowserPlacement | null>
+/** The tabs pictures were asked of (`thread:tab`), and what the next one is. */
+let previews: string[]
+let nextPicture: string | null
 let closed: string[]
 let selected: string[]
 let controlled: string[]
@@ -43,6 +46,8 @@ const settle = () => act(async () => { await new Promise((resolve) => setTimeout
 
 beforeEach(() => {
   places = []
+  previews = []
+  nextPicture = 'data:image/jpeg;base64,AAAA'
   closed = []
   selected = []
   controlled = []
@@ -74,6 +79,10 @@ beforeEach(() => {
       byThread[threadId] = next
       return next
     },
+    preview: async (threadId, tabId) => {
+      previews.push(`${threadId}:${tabId}`)
+      return nextPicture
+    },
     place: async (placement) => { places.push(placement) },
     onState: () => () => {}
   }
@@ -82,7 +91,7 @@ beforeEach(() => {
   origGetBoundingClientRect = HTMLElement.prototype.getBoundingClientRect
   origGetClientRects = HTMLElement.prototype.getClientRects
   HTMLElement.prototype.getBoundingClientRect = function () {
-    if (this.classList.contains('native-browser-pip-viewport')) return rect(400, 48, 320, 200)
+    if (this.classList.contains('native-browser-viewport')) return rect(400, 48, 320, 200)
     if (this.dataset.testOverlay === 'cover') return rect(390, 40, 340, 220)
     if (this.dataset.testOverlay === 'apart') return rect(0, 0, 100, 100)
     return rect(0, 0, 0, 0)
@@ -154,8 +163,10 @@ describe('resolveNativePipTab', () => {
   })
 })
 
+const picture = () => host.querySelector('.native-browser-pip-page img')?.getAttribute('src')
+
 describe('NativeBrowserPip', () => {
-  it('stays hidden while open or closing without clearing a panel mount, then mounts PiP once collapsed', async () => {
+  it('shows pictures of the page once the panel is collapsed, and never puts the page itself in the window', async () => {
     renderPip({ panelOpen: true, panelClosing: false })
     await settle()
     expect(host.querySelector('.native-browser-pip')).toBeNull()
@@ -169,17 +180,51 @@ describe('NativeBrowserPip', () => {
     renderPip({ panelOpen: false, panelClosing: false })
     await settle()
     expect(host.querySelector('.native-browser-pip-title')?.textContent).toBe('Tab A')
-    expect(places.at(-1)).toEqual({
-      threadId: 't1',
-      kind: 'pip',
-      bounds: { x: 400, y: 48, width: 320, height: 200 }
-    })
+    expect(picture()).toBe('data:image/jpeg;base64,AAAA')
+    expect(previews).toEqual(['t1:a'])
 
-    // Reopening hides PiP with `{ clear: 'pip' }` so it cannot race with a panel placement.
     renderPip({ panelOpen: true, panelClosing: false })
     await settle()
     expect(host.querySelector('.native-browser-pip')).toBeNull()
-    expect(places.at(-1)).toEqual({ clear: 'pip' })
+    expect(places).toEqual([])
+  })
+
+  it('follows the page as it changes, asks less often while it stands still, and stops once dismissed', async () => {
+    vi.useFakeTimers()
+    try {
+      const pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
+      renderPip()
+      await pass(0)
+      nextPicture = 'data:image/jpeg;base64,BBBB'
+      await pass(300)
+      expect(picture()).toBe('data:image/jpeg;base64,BBBB')
+      // An agent is at work in the tab just then: the last picture stays.
+      nextPicture = null
+      await pass(300)
+      expect(picture()).toBe('data:image/jpeg;base64,BBBB')
+      nextPicture = 'data:image/jpeg;base64,BBBB'
+      await pass(30_000)
+      previews = []
+      await pass(30_000)
+      expect(previews).toHaveLength(10)
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss preview"]')!.click())
+      previews = []
+      await pass(30_000)
+      expect(previews).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('never shows one tab under the name of another', async () => {
+    renderPip()
+    await settle()
+    expect(picture()).toBe('data:image/jpeg;base64,AAAA')
+    nextPicture = null
+    act(() => useNativeBrowserStore.setState({ byThread: { t1: { ...byThread.t1!, selectedId: 'b' } } }))
+    await settle()
+    expect(host.querySelector('.native-browser-pip-title')?.textContent).toBe('Tab B')
+    expect(picture()).toBeUndefined()
   })
 
   it('follows the agent target without changing panel selection, and selects it only on explicit reopen', async () => {
@@ -187,17 +232,12 @@ describe('NativeBrowserPip', () => {
     renderPip()
     await settle()
     expect(host.querySelector('.native-browser-pip-title')?.textContent).toBe('Tab B')
-    expect(places.at(-1)).toEqual({
-      threadId: 't1',
-      kind: 'pip',
-      tabId: 'b',
-      bounds: { x: 400, y: 48, width: 320, height: 200 }
-    })
+    expect(previews.at(-1)).toBe('t1:b')
     expect(selected).toEqual([])
     expect(useNativeBrowserStore.getState().byThread.t1?.selectedId).toBe('a')
 
-    // Explicit click on "Open in panel" moves that previewed page into the panel.
-    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Open in panel"]')!.click())
+    // A click on the picture opens that page in the panel, as its button does.
+    await act(async () => host.querySelector<HTMLButtonElement>('.native-browser-pip-page')!.click())
     await settle()
     expect(selected).toEqual(['t1:b'])
     expect(useAppStore.getState().mainView).toBe('browser')
@@ -232,7 +272,7 @@ describe('NativeBrowserPip', () => {
     try {
       renderPip({ botTarget: { profileId: 'p1', botId: 'bot-a', homeThreadId: 'home', remote: false, open: false, fullScreen: false } })
       await settle()
-      expect(places.at(-1)).toMatchObject({ threadId: 'run', tabId: 'worker', kind: 'pip' })
+      expect(previews.at(-1)).toBe('run:worker')
       expect(selected).toEqual([])
       await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Open in panel"]')!.click())
       expect(open).toHaveBeenCalledWith('run')
@@ -252,7 +292,6 @@ describe('NativeBrowserPip', () => {
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Dismiss preview"]')!.click())
     await settle()
     expect(host.querySelector('.native-browser-pip')).toBeNull()
-    expect(places.at(-1)).toEqual({ clear: 'pip' })
     expect(closed).toEqual([])
 
     // Changing agent target while still dismissed does not bring PiP back.
@@ -279,39 +318,14 @@ describe('NativeBrowserPip', () => {
     expect(host.querySelector('.native-browser-pip')).not.toBeNull()
   })
 
-  it('steps aside when a dialog or menu overlaps the PiP viewport and hides when blocked or unavailable', async () => {
-    renderPip()
-    await settle()
-    expect(places.at(-1)).toMatchObject({ kind: 'pip', threadId: 't1' })
-
-    const apart = document.createElement('div')
-    apart.setAttribute('role', 'menu')
-    apart.dataset.testOverlay = 'apart'
-    await act(async () => { document.body.append(apart) })
-    await settle()
-    expect(places.at(-1)).toMatchObject({ kind: 'pip', threadId: 't1' })
-
-    const dialog = document.createElement('div')
-    dialog.setAttribute('role', 'dialog')
-    dialog.dataset.testOverlay = 'cover'
-    await act(async () => { document.body.append(dialog) })
-    await settle()
-    expect(places.at(-1)).toEqual({ clear: 'pip' })
-    // Frame stays mounted so removing the dialog restores placement cleanly without a loop.
-    expect(host.querySelector('.native-browser-pip')).not.toBeNull()
-
-    await act(async () => { dialog.remove(); apart.remove() })
-    await settle()
-    expect(places.at(-1)).toMatchObject({ kind: 'pip', threadId: 't1' })
-
+  it('hides while the window shows something else over it, or the thread has no browser here', async () => {
     renderPip({ blocked: true })
     await settle()
     expect(host.querySelector('.native-browser-pip')).toBeNull()
-    expect(places.at(-1)).toEqual({ clear: 'pip' })
-
     renderPip({ blocked: false, threadAvailable: false })
     await settle()
     expect(host.querySelector('.native-browser-pip')).toBeNull()
+    expect(previews).toEqual([])
   })
 
   it('hides for remote bots, shows for local bots, reopens via bot opener, and shares panelTargetStore dismissal', async () => {
@@ -328,7 +342,7 @@ describe('NativeBrowserPip', () => {
       renderPip({ botTarget: localBot })
       await settle()
       expect(host.querySelector('.native-browser-pip-title')?.textContent).toBe('Bot page')
-      expect(places.at(-1)).toMatchObject({ threadId: 'home', kind: 'pip' })
+      expect(previews).toEqual(['home:bot-tab'])
 
       await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Open in panel"]')!.click())
       expect(openBot).toHaveBeenCalledTimes(1)
@@ -347,6 +361,33 @@ describe('NativeBrowserPip', () => {
     } finally {
       unregister()
     }
+  })
+})
+
+describe('NativeBrowserPanel', () => {
+  it('takes the page off the window while a dialog or menu lies over it', async () => {
+    const placed = { threadId: 't1', bounds: { x: 400, y: 48, width: 320, height: 200 } }
+    act(() => root.render(createElement(NativeBrowserPanel, { threadId: 't1', showing: true })))
+    await settle()
+    expect(places.at(-1)).toEqual(placed)
+
+    const apart = document.createElement('div')
+    apart.setAttribute('role', 'menu')
+    apart.dataset.testOverlay = 'apart'
+    await act(async () => { document.body.append(apart) })
+    await settle()
+    expect(places.at(-1)).toEqual(placed)
+
+    const dialog = document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    dialog.dataset.testOverlay = 'cover'
+    await act(async () => { document.body.append(dialog) })
+    await settle()
+    expect(places.at(-1)).toBeNull()
+
+    await act(async () => { dialog.remove(); apart.remove() })
+    await settle()
+    expect(places.at(-1)).toEqual(placed)
   })
 })
 

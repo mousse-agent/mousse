@@ -213,7 +213,7 @@ describe('what a device is asked', () => {
   it.each([
     ['a speed between the steps', { speed: 1.1 }], ['a speed past the last step', { speed: 3.25 }], ['a speed as text', { speed: '2' }],
     ['a pause under 500', { endOfTurnMs: 499 }], ['a pause over 1500', { endOfTurnMs: 1501 }], ['a pause that is not whole', { endOfTurnMs: 800.5 }],
-    ['fillers that are not on or off', { processingCues: 1 }], ['a setting that is not one of these', { volume: 1 }], ['a list', []]
+    ['a waiting sound that is not on or off', { processingCues: 1 }], ['a setting that is not one of these', { volume: 1 }], ['a list', []]
   ])('the device does not take %s', (_what, set) => {
     expect(voiceAskOf({ threadId: 'chat', askId: 'a', set })).toBeNull()
   })

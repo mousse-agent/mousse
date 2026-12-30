@@ -36,6 +36,7 @@ import {
   type WorkflowAgentPin
 } from '../../shared/workflows/agentExecutionBindings'
 import { AgentResolver } from '../agentDefinitions/AgentResolver'
+import { askPersonForTool } from '../agentDefinitions/askPerson'
 import { getMousseHomeDir } from '../data/paths'
 import { noteWorktreeUsed } from '../worktree/WorktreeList'
 import type { DefinitionHostBindings } from '../agentDefinitions/definitionRuntime'
@@ -801,12 +802,8 @@ export class MmsWorkflowAgents {
       return { status: 'denied' as const }
     }
     try {
-      const answers = await this.services.questions.requestAnswers([{
-        id: 'approval',
-        prompt: `Allow ${request.canonicalToolName}?\nDigest: ${request.argumentDigest}\nArguments: ${argumentsJson}`,
-        options: [{ id: 'approve', label: 'Allow this action' }, { id: 'reject', label: 'Reject' }]
-      }], request.threadId, { signal })
-      return { status: !this.stopped && !signal.aborted && answers.approval === 'approve' ? 'approved' as const : 'denied' as const, digest: request.argumentDigest }
+      const approved = await askPersonForTool(this.services.questions, request, signal)
+      return { status: approved && !this.stopped && !signal.aborted ? 'approved' as const : 'denied' as const, digest: request.argumentDigest }
     } catch {
       return { status: 'cancelled' as const }
     }

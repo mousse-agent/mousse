@@ -1146,6 +1146,7 @@ const api = {
     history: (threadId, tabId, action) => invoke('browser:history', threadId, tabId, action),
     control: (threadId, tabId, op, epoch) => invoke('browser:control', threadId, tabId, op, epoch),
     pick: (threadId, tabId, on) => invoke('browser:pick', threadId, tabId, on),
+    preview: (threadId, tabId, width) => invoke('browser:preview', threadId, tabId, width),
     place: (placement) => invoke('browser:place', placement),
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: NativeBrowserState) => listener(state)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validPrivateOpenReply, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
-import { HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
+import { groupMentionsFit, HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -83,11 +83,12 @@ describe('Groups v1 validation', () => {
     expect(validInput('groups.send', send)).toBe(true)
     const bots = Array.from({ length: 32 }, (_, n) => n.toString(16).padStart(32, '0'))
     expect(validInput('groups.send', { ...send, mentions: bots })).toBe(true)
+    // How many a Group takes is checked as it is sent (`groupMentionsFit`), not by the shape of the call.
+    expect(validInput('groups.send', { ...send, mentions: [...bots, botA] })).toBe(true)
     for (const patch of [
       { mentions: undefined },
       { mentions: ['@Helper'] },
       { mentions: [botA, botA] },
-      { mentions: [...bots, botA] },
       { mentions: new Array(1) },
       { mentions: Object.defineProperty([], 0, { enumerable: true, get: () => botA }) },
       { mentions: Object.assign([botA], { extra: true }) },
@@ -370,9 +371,16 @@ describe('what is read back, at any size', () => {
     const long = { ...message, text: 'x'.repeat(40_000), botId: botA, mentions: ids(40, 'f') }
     expect(validReply('groups.open', channel, { ...channel, head: message.sequence, messages: [long] })).toBe(true)
     expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
-    // What this computer writes stays within what every reader takes until all of them read more.
+    // What this computer writes stays within what every reader takes: long bodies are a later stage.
     expect(validInput('groups.send', { ...send, text: long.text })).toBe(false)
-    expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(false)
+    // Mentions past 32 only where the Group takes them (`GroupService.call` checks), and not until that stage ships.
+    expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(true)
+    expect(groupMentionsFit(32)).toBe(true)
+    expect(groupMentionsFit(33)).toBe(false)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: true })).toBe(false)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: false }, true)).toBe(true)
+    expect(groupMentionsFit(40, { unbounded: false, longBody: true }, true)).toBe(false)
+    expect(groupMentionsFit(40, undefined, true)).toBe(false)
   })
 
   it('takes a Group with more than 256 channels, and a watch of all of them', () => {

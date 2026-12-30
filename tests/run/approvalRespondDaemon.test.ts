@@ -10,6 +10,10 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AgentRuntimeHostBindings } from '../../src/shared/agents/execution'
+import { defaultAgentSettings } from '../../src/shared/agents/defaults'
+import { canonicalJson, sha256Hex } from '../../src/shared/agents/hashes'
+import { createScheduledAgentRunner } from '../../src/mms/automations/scheduledAgent'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { TURN_TOKEN_KEY } from '../../src/mms/run/mcp/appTools'
@@ -217,6 +221,46 @@ describe('approval_respond end to end (SPEC §15.1)', () => {
       expect(w.rows(w.other.id, 'Approved by an agent')).toEqual([])
       // The user still answers each of them.
       for (const entry of [...asked, outside]) expect(w.d.questions.settle(entry.requestId, { permission: 'allow' }, USER)).toEqual({ ok: true, decision: 'allow' })
+    })
+
+    it('a tool a scheduled saved agent asks about is refused to every agent, in Ask and in Full access, and the person still answers it', async () => {
+      const seen: Record<string, Rpc> = {}
+      const ids: { requestId?: string } = {}
+      const w = world(async (input, mcp) => {
+        if (input.threadId === w.other.id) return 'noop'
+        seen[input.threadId] = await call(mcp!, 'request_answer', { threadId: w.other.id, requestId: ids.requestId!, answers: { approval: 'approve' }, clientRequestId: `k-${input.threadId}` })
+        return 'done'
+      })
+      const asker = w.thread('Asks first', 'ask')
+      await w.attach()
+      const settings = defaultAgentSettings({ name: 'Builder', slug: 'builder' })
+      const args = { command: 'make deploy' }
+      const run = createScheduledAgentRunner({
+        services: {
+          profileId: 'p',
+          questions: w.d.questions,
+          orchestrator: {
+            runAgentDefinition: async ({ host, threadId }: { host: AgentRuntimeHostBindings; threadId: string }) => ({
+              status: 'completed',
+              text: (await host.approveToolRequest!({
+                runId: 'r', profileId: 'p', threadId, definitionId: 'd', definitionRevision: 'r1', toolName: 'bash', canonicalToolName: 'bash',
+                classification: 'script', arguments: args, argumentDigest: sha256Hex(canonicalJson(args)), workspacePaths: []
+              })).status
+            })
+          }
+        } as never,
+        registry: { get: () => ({ flags: { enabled: true, archived: false }, published: { revision: 'r1' }, settings, runtimeKind: 'mousse' }) } as never,
+        resolverFor: async () => ({ resolve: () => ({ revision: 'r1', settings }) }) as never
+      })({ definitionId: 'd', threadId: w.other.id, workspaceRoot: home!, prompt: 'deploy', runId: 'r', starter: 'here', signal: new AbortController().signal } as never)
+      await vi.waitFor(() => expect(w.d.questions.listPendingForThread(w.other.id)).toHaveLength(1))
+      ids.requestId = w.d.questions.listPendingForThread(w.other.id)[0]!.requestId
+      await w.go(asker.id)
+      await w.go(w.agent.id)
+
+      for (const caller of [asker, w.agent])
+        expect(outcome(seen[caller.id]!).body, caller.name).toMatchObject({ ok: false, reason: 'person_only', requestId: ids.requestId })
+      expect(w.d.questions.settle(ids.requestId, { approval: 'approve' }, USER)).toMatchObject({ ok: true })
+      expect(await run).toMatchObject({ status: 'completed', text: 'approved' })
     })
   })
 

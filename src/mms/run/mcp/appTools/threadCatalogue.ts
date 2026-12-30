@@ -149,7 +149,7 @@ export const THREAD_CATALOGUE: readonly CatalogueGroup[] = [
   },
   {
     id: 'voice',
-    line: 'voice chat settings (speaking speed, filler cues) and ending voice chat, only in voice chat and when the person asks',
+    line: 'voice chat settings (speaking speed, waiting sound) and ending voice chat, only in voice chat and when the person asks',
     tools: ['voice_settings_read', 'voice_settings_set', 'voice_chat_end'],
     guidance: bullet(VOICE_SETTINGS_BULLET)
   },

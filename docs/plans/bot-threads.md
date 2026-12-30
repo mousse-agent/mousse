@@ -70,14 +70,15 @@ The bot is asked for one to three short lines, in replies and in reports, and th
 
 ### Keeping the chat short
 
-When the provider's cache has expired and the chat is over about 100,000 tokens (a starting value), the chat folds before the next turn: a summary, the newest messages word for word, and the list of requests. The old text would have to be read again in full at that moment anyway. Folding already exists for a full window (`chatEpochEnd`), so this is one more reason to do it, not a new mechanism.
+A chat folds before the next turn once it holds about 100,000 tokens, or at the model window's own limit when that is lower (`BOT_CHAT_FOLD_TOKENS`, `chatEpochEnd`): a summary, the newest messages word for word, and the list of requests. The summary is written in the background from 80% of the way, so the turn that folds doesn't wait for it.
 
 ### Voice
 
 - **It speaks the answer to what was just said.** Work that finishes meanwhile lands in the chat silently, unless the owner asked to be told aloud.
 - **One word can correct the bot** ("Tuesday"). Today only a stop word or two words interrupt a reply.
 - **"Stop" and "status", said alone,** are answered by Mousse with no model. Approvals are never taken this way.
-- **The line spoken while waiting comes from Mousse** and says what is really happening. The prompt no longer asks the model for filler.
+- **It speaks first, then does the rest.** The bot says its answer, or a few words when it has to look something up, before it saves, logs or edits files. It says it is doing those, never that they are done. With nothing new to add it ends with `[SILENT]`, and what it said stays as the reply.
+- **Its words are spoken as it writes them,** on the desktop and on the phone.
 
 ### Fewer rules
 

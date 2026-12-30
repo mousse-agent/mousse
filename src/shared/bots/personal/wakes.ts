@@ -249,12 +249,6 @@ export function readSilentReply(text: string): { text: string; marked: boolean; 
   return { text: rest, marked: true, silent: brief }
 }
 
-/** Whether a reply is the marker and nothing else. */
-export function isOnlySilent(text: string | undefined): boolean {
-  const read = readSilentReply(text ?? '')
-  return read.marked && !read.text
-}
-
 /**
  * A reply as it is written, for the chat to show live: without the marker, and without its first characters at the end
  * (`[SIL`). A marked reply that will be silent (`readSilentReply`) shows nothing.

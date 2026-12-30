@@ -20,7 +20,8 @@ export function opensThreadEachRun(job: Pick<ScheduledJob, 'threadId' | 'workspa
 
 /**
  * Why an agent in `mode` may not make, change or start `job`, or undefined when it may: its runs may do more than the
- * agent.
+ * agent. Its saved agent is not looked at: a scheduled one changes nothing without asking a person, whatever its settings
+ * (`prepareTrustedToolDispatch`, `askPersonForTool`).
  */
 export function jobRefusal(mode: PermissionMode, job: ScheduledJobPlace, threadMode: (threadId?: string) => PermissionMode): string | undefined {
   // A job in a worktree without its thread finds that as it runs, in whatever mode it has.

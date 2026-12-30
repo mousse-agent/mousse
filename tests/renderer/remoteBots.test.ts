@@ -661,6 +661,54 @@ describe('its reply as it is written', () => {
     expect(live()?.textContent).not.toContain('Looking now.')
   })
 
+  it('what it said before a step stays as a message of its own, and what it writes next comes under it', async () => {
+    const owner = message(1, { id: 'o1', author: 'owner', text: 'Sort it.' })
+    const articles = () => [...transcript().querySelectorAll<HTMLElement>('article')].filter((node) => !node.querySelector('.bot-typing'))
+    const times = () => articles().map((node) => node.querySelector('.bot-bubble-time') !== null)
+    const texts = () => articles().map((node) => (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim())
+    const replyTo = { id: 'o1', author: 'owner' as const, text: 'Sort it.' }
+    await open(remote({ state: 'working', chat: { activationId: 'act1', answers: 'o1' } }), [owner])
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
+    await frame()
+    const line = live()!.closest('article')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Looking now.', activationId: 'act1', replyTo })))
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 's1', role: 'assistant', kind: 'tool_call', added: true }))
+    await frame()
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r2', role: 'assistant', text: 'Two are overdue: [list.md](list.md) ', added: false }))
+    await frame()
+    expect(texts()).toEqual(['Sort it.', 'Looking now.', 'Two are overdue: list.md'])
+    expect(articles()[1]).toBe(line)
+    // Its time comes with the turn's last message: shown now, the next message would take it away again.
+    expect(times()).toEqual([true, false, false])
+    const reply = articles()[2]
+    fake.bots = [local, remote({ state: 'idle' })]
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'Two are overdue: list.md', activationId: 'act1', replyTo })))
+    await act(async () => fake.emit.remote())
+    await settle()
+    expect(texts()).toEqual(['Sort it.', 'Looking now.', 'Two are overdue: list.md'])
+    expect(articles().slice(1)).toEqual([line, reply])
+    expect(times().at(-1)).toBe(true)
+    // The message they answer is right above the first of them.
+    expect(transcript().querySelector('.bot-reply-quote')).toBeNull()
+  })
+
+  it('quotes an earlier message it answers from its first word on, as the posted reply does', async () => {
+    await open(remote({ state: 'working', chat: { activationId: 'act1', answers: 'o1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort it.' }), message(2, { id: 'o2', author: 'owner', text: 'And the spam?' })])
+    const quote = () => transcript().querySelector('.bot-reply-quote')
+    expect(quote()).toBeNull()
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'All sorted. ', added: false }))
+    await frame()
+    const written = live()!.closest('article')
+    expect(written!.contains(quote())).toBe(true)
+    const words = quote()!.textContent
+    expect(words).toContain('Sort it.')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'All sorted.', activationId: 'act1', replyTo: { id: 'o1', author: 'owner', text: 'Sort it.' } })))
+    await frame()
+    expect(live()).toBeNull()
+    expect(quote()!.closest('article')).toBe(written)
+    expect(quote()!.textContent).toBe(words)
+  })
+
   it('its words stay above what the owner sends after them, and only the dots go on at the end', async () => {
     /** The chat's words and the typing bubble, top to bottom. */
     const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))

@@ -328,7 +328,8 @@ it('lets a forked thread read_applet and revise an inherited applet with publish
     revisionId: origRef.revisionId,
     text: '<main>Costs</main>'
   })
-  expect(publishResult).toMatchObject({ queued: true, title: 'Forked Calculator' })
+  // Said as it is for the owner: under the reply, never "queued", which a bot passed on as "I can't see it yet".
+  expect(publishResult).toEqual({ title: 'Forked Calculator', shows: 'right under this reply' })
   const forkHead = main.applets.head(fork.threadId, origRef.appletId)
   expect(forkHead?.revisionId).not.toBe(origRef.revisionId)
   expect(main.applets.load(fork.threadId, origRef.appletId, forkHead!.revisionId).source.html).toBe(
