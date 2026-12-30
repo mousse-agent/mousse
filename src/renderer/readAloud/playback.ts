@@ -274,8 +274,9 @@ export class AudioQueuePlayer {
   private raf = 0
   private lastCue: SpeechHighlightCue | null = null
 
-  constructor(private readonly options: SpeakOptions) {
+  constructor(private readonly options: SpeakOptions, onLost: (error: Error) => void) {
     this.context = new AudioContext()
+    keepSounding(this.context, { paused: () => options.pause.paused, onLost })
     void (options.pause.paused ? this.context.suspend() : this.context.resume()).catch(() => undefined)
     const meter = createLevelMeter(this.context)
     meter.analyser.connect(this.context.destination)
@@ -401,6 +402,38 @@ export class AudioQueuePlayer {
   }
 }
 
+/** Waits before each try to get the speakers back. Audio that sounded again since the last failure starts them over. */
+const SPEAKERS_BACK_MS = [0, 500, 2_000]
+/** Audio that has to play after a failure before the next one counts as a new one. */
+const SOUNDED_AGAIN_SECONDS = 1
+
+/**
+ * Keeps `context` sounding when its output fails: a device or stream that goes away. Chromium then suspends the context
+ * and tells only by an `error` event, so whatever plays would be silent and never end. Resumed, it opens the output again
+ * and goes on where it stopped. `onLost` is told once when that keeps failing.
+ */
+export function keepSounding(context: AudioContext, { paused = () => false, onLost }: { paused?: () => boolean; onLost: (error: Error) => void }): void {
+  let failures = 0
+  let failedAt = -Infinity
+  const target = context as AudioContext & { onerror?: (() => void) | null }
+  target.onerror = () => {
+    if (context.state === 'closed') return
+    if (context.currentTime - failedAt >= SOUNDED_AGAIN_SECONDS) failures = 0
+    failedAt = context.currentTime
+    const wait = SPEAKERS_BACK_MS[failures++]
+    if (wait === undefined) {
+      target.onerror = null
+      onLost(new Error('The sound could not be played on this computer'))
+      return
+    }
+    console.warn(`[read aloud] the audio output failed; trying again (${failures}/${SPEAKERS_BACK_MS.length})`)
+    setTimeout(() => {
+      // A paused one opens it again when it goes on.
+      if (context.state !== 'closed' && !paused()) void context.resume().catch(() => undefined)
+    }, wait)
+  }
+}
+
 type QueueClip = (play: (output: StreamOutput) => Promise<void>) => Promise<void>
 
 /** Shared clip output for provider audio elements; aborts cleanly and tears down the context. */
@@ -428,6 +461,7 @@ export async function playClipStream(
     if (signal.aborted) return
     if (!output) {
       const context = new AudioContext()
+      keepSounding(context, { onLost: playbackFailed })
       void context.resume().catch(() => undefined)
       const meter = createLevelMeter(context)
       meter.analyser.connect(context.destination)

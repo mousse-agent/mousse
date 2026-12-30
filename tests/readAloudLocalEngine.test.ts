@@ -188,6 +188,9 @@ interface FakeSource {
 
 class FakeAudioContext {
   static sources: FakeSource[] = []
+  static current: FakeAudioContext
+  onerror: (() => void) | null = null
+  constructor() { FakeAudioContext.current = this }
   readonly currentTime = 0
   readonly sampleRate = SAMPLE_RATE
   readonly destination = {}
@@ -340,8 +343,8 @@ describe('how long a voice stays loaded', () => {
   })
 
   /** A voice chat's reply that stays open, on a voice that cannot stop a segment it computes. */
-  const reply = (controller: AbortController) =>
-    engine.speakWithLocalStream('supertonic-3', (async function* () {
+  const reply = (controller: AbortController, voice: LocalTtsModelId = 'supertonic-3') =>
+    engine.speakWithLocalStream(voice, (async function* () {
       yield { text: SHORT }
       await new Promise(() => undefined)
     })(), { signal: controller.signal, onPlaying: vi.fn(), voice: undefined, speed: () => 1, pause: new PauseGate(), onLevels: () => undefined })
@@ -368,6 +371,22 @@ describe('how long a voice stays loaded', () => {
     expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 0))
     await vi.advanceTimersByTimeAsync(1)
     expect(live.map((entry) => entry.terminated)).toEqual(live.map(() => 1))
+  })
+
+  it('is not spent on a reply whose speakers are gone: the reply says so, and the loaded voice stays for the next', async () => {
+    const end = engine.holdLocalEngine('kokoro-82m')
+    await answerAll()
+    const spoken = reply(new AbortController(), 'kokoro-82m')
+    const failed = expect(spoken).rejects.toThrow('could not be played')
+    await answerAll()
+    const speakers = FakeAudioContext.current
+    for (let failure = 0; failure < 4; failure++) {
+      speakers.onerror?.()
+      await vi.advanceTimersByTimeAsync(5_000)
+    }
+    await failed
+    expect(engines.map((entry) => entry.terminated)).toEqual([0])
+    end()
   })
 
   it('leaves the voice alone that was loaded after this one was dropped', async () => {
