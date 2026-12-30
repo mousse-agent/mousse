@@ -136,7 +136,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...GROUP_SERVER_METHODS,
           ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
-          ...(commit === filesAndReactions ? GROUP_REACTION_METHODS : []),
+          ...(commit === filesAndReactions || commit === limitsOptIn ? GROUP_REACTION_METHODS : []),
           'groups.watch',
           'groups.messages.meta',
           'groups.messages.sent',
@@ -174,6 +174,9 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...ownerOps,
           ...internal,
           ...(commit === filesAndReactions ? GROUP_FILE_OPS : []),
+          // What a Group's server takes (`limits` on a watch that asks), and the account op, inert: MMS forwards neither.
+          ...(commit === offersLimits || commit === limitsOptIn ? ['groups.limits'] : []),
+          ...(commit === limitsOptIn ? ['groups.account'] : []),
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',
