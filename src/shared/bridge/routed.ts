@@ -1087,6 +1087,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'usage.history': read('computer', ['range', 'timeZone', 'provider'], KEYS, { via: 'backend', required: ['range'] }),
   // The Usage page's current limits of another computer, by account, as `usage.limits` answers a phone.
   'usage.limits': read('computer', [], KEYS, { via: 'backend' }),
+  // What a link in a message shows, for a phone: this computer asks the site (`LinkPreviews`).
+  'links.preview': read('computer', ['url'], KEYS, { via: 'backend', required: ['url'] }),
   // The Usage page's Limit trends of another computer: the 5-hour and weekly readings it kept, as its own page draws them.
   'providers.limitTrends': read('computer', ['range'], KEYS, { required: ['range'] }),
   'projects.list': read('computer', [], { keys: 'routed', result: { projects: ['projects[].id'] } }),

@@ -100,6 +100,14 @@ it('shows a sent link as its preview, which opens the link as sent', async () =>
   expect(host.textContent).toContain('Green Hands · 1:01')
 })
 
+it('asks nothing about the first message of a thread not listed yet, as a private thread’s new side chat is', async () => {
+  await show({ id: 'another' }, text('https://youtu.be/PrivateSid1'))
+  expect(asked()).toEqual([])
+  act(() => useAppStore.setState({ threads: [{ id: 'thread-1' }] as Thread[] }))
+  await wait(0)
+  expect(asked()).toEqual([{ url: 'https://www.youtube.com/watch?v=PrivateSid1' }])
+})
+
 it.each([
   ['a private thread', { localOnly: true as const }],
   ['a subagent below a private thread', { lineage: { rootThreadId: 'root' } as Thread['lineage'] }]

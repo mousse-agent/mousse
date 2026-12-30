@@ -206,10 +206,11 @@ export const UserMessage = memo(function UserMessage({
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
   const byAutomation = Boolean((message.metadata as { automation?: boolean } | undefined)?.automation);
-  // No site is asked about the words of a private thread, nor about what an agent or an automation wrote.
+  // No site is asked about the words of a private thread, nor about what an agent or an automation wrote. A side chat is
+  // drawn before it is listed here: until its row says otherwise, a thread counts as private.
   const isPrivate = useAppStore((state) => {
     const thread = threadId ? state.threads.find((t) => t.id === threadId) : undefined;
-    return thread ? isLocalOnlyThread(thread, state.threads) : false;
+    return !thread || isLocalOnlyThread(thread, state.threads);
   });
   const { card, words } = useLinkCard(text, Boolean(transcriptThreadId) && !agent && !byAutomation && !isPrivate);
   // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.

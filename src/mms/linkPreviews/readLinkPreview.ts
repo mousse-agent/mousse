@@ -62,11 +62,15 @@ export function wordsOfTags(site: LinkPreviewSite, tags: Record<string, string>)
     return said ? { title: said[2]!.trim() || said[1]!, author: said[1]! } : { title }
   }
   // "1.6M views · 32K reactions | The caption | The page", the last part "Facebook" when the page is not named.
-  const parts = title.split(' | ').filter((part, at) => !(at === 0 && /^[\d.,]+[KMB]? (?:views|reactions|likes)\b/i.test(part)))
+  // The counts come in the language of the place that asks.
+  const parts = title.split(' | ').filter((part, at) => !(at === 0 && /^(?:[\d.,]+[KMB]? (?:views|reactions|likes)\b|\p{Nd}.* · \p{Nd})/iu.test(part)))
   const last = parts.length > 1 ? parts.pop()!.trim() : undefined
   const author = last && !/^facebook$/i.test(last) ? last : undefined
   return { title: tags.description?.trim() || parts.join(' | ').trim(), ...(author ? { author } : {}) }
 }
+
+/** Whether a page's own address is a part of the site (`/watch/`), not a post: Facebook's answer for a video that is gone. */
+const isSitePart = (url = ''): boolean => /^https:\/\/[^/?]+(?:\/[^/?]*)?\/?$/.test(url)
 
 /** `PT1H2M3S` in seconds. */
 export function secondsOfLength(value: string): number | undefined {
@@ -111,6 +115,7 @@ export async function readLinkPreview(address: string, signal: AbortSignal, sour
   const tagged = async (): Promise<Read> => {
     const { text } = await headOf(address)
     const tags = pageTags(text)
+    if (isSitePart(tags.url)) return { video: false, pictures: [] }
     return { ...wordsOfTags(site, tags), video: link.tall || /^video/.test(tags.type ?? ''), pictures: tags.image ? [tags.image] : [] }
   }
 

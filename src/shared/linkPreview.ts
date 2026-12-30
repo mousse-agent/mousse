@@ -165,8 +165,10 @@ export function textBesidePreview(text: string, { start, end }: PreviewLink): st
   const after = text.slice(end)
   if (!after.trim()) return before.trimEnd()
   if (!before.trim()) return after.trimStart()
-  const ownLine = /\n[ \t]*$/.test(before) && /^[ \t]*\n/.test(after)
-  return ownLine ? `${before.trimEnd()}\n${after.replace(/^[ \t]*\n/, '')}` : text
+  if (!/\n[ \t]*$/.test(before) || !/^[ \t]*\n/.test(after)) return text
+  // An empty line on either side stays: without it, the words after a quote would join the quote.
+  const gap = /\n[ \t]*\n[ \t]*$/.test(before) || /^[ \t]*\n[ \t]*\n/.test(after) ? '\n\n' : '\n'
+  return before.trimEnd() + gap + after.replace(/^\s*\n/, '')
 }
 
 /** A video's length as people write it: 0:09, 3:33, 1:02:03. */

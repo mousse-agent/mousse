@@ -247,7 +247,7 @@ const DECLARED = {
   'providers.limitTrends': AS_ROUTED,
   'providers.watchUsage': KEYS,
   'usage.history': AS_ROUTED,
-  'links.preview': KEYS,
+  'links.preview': AS_ROUTED,
   'providers.getUsageFor': KEYS,
   'providers.useLimitReset': KEYS,
   'providers.setUsageProxyKey': 'none',

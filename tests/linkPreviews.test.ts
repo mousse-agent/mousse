@@ -97,9 +97,15 @@ describe('readLinkPreview', () => {
     expect(await read('https://www.facebook.com/reel/1234567890123/')).toMatchObject({ site: 'facebook', title: 'We are going', author: 'The Page', video: true, image: { mime: 'image/webp', width: 640, height: 360 } })
   })
 
+  it('leaves the counts out of a title in any language', async () => {
+    web({ 'www.facebook.com/reel/1234567890123/': { body: tags({ title: '10L பார்வைகள் · 18K உணர்ச்சிகள் | We are going | The Page', url: 'https://www.facebook.com/reel/1234567890123/' }) } })
+    expect(await read('https://www.facebook.com/reel/1234567890123/')).toMatchObject({ title: 'We are going', author: 'The Page' })
+  })
+
   it.each([
     ['a post that is gone', { 'www.facebook.com/reel/1234567890123/': { status: 404 } }],
     ['a page that asks to log in', { 'www.facebook.com/reel/1234567890123/': { body: tags({ title: 'Log into Facebook' }) } }],
+    ['a video that is gone, whose page is the site’s own', { 'www.facebook.com/reel/1234567890123/': { body: tags({ title: 'Discover popular videos | Facebook', description: 'Video is the place to enjoy videos', type: 'article', url: 'https://www.facebook.com/watch/' }) } }],
     ['a page that only names the site', { 'www.facebook.com/reel/1234567890123/': { body: tags({ title: 'Facebook' }) } }]
   ])('shows no preview for %s', async (_label, answers) => {
     web(answers as Record<string, Answer>)
