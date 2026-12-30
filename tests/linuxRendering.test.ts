@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { linuxDisplayBackend, configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
+import { linuxDisplayBackend, configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxRaster, configureLinuxVsync, configureLinuxWindowing, GPU_LAUNCHER_WITHOUT_WAYLAND, HIDDEN_WAYLAND_DISPLAY, noDisplayCliArgs, restoreWaylandDisplay, startCliWithoutDisplay } from '../src/main/linuxRendering'
 
 describe('Linux display backend', () => {
   const session = { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', XDG_SESSION_TYPE: 'wayland' }
@@ -128,6 +128,19 @@ describe('Xwayland graphics compatibility', () => {
     expect(configureLinuxGraphics(app, 'linux', { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0' }, ['--ozone-platform=x11'])).toBe(false)
     for (const platform of ['win32', 'darwin'] as const) expect(configureLinuxGraphics(app, platform, env, [])).toBe(false)
     expect(app.disableHardwareAcceleration).not.toHaveBeenCalled()
+  })
+})
+
+describe('page drawing', () => {
+  it('moves to the CPU on Linux alone, unless GPU drawing was asked for', () => {
+    const run = (platform: NodeJS.Platform, given: string[] = []) => {
+      const appendSwitch = vi.fn()
+      configureLinuxRaster({ commandLine: { hasSwitch: (name: string) => given.includes(name), appendSwitch } }, platform)
+      return appendSwitch.mock.calls
+    }
+    expect(run('linux')).toEqual([['disable-gpu-rasterization']])
+    expect(run('linux', ['enable-gpu-rasterization'])).toEqual([])
+    for (const platform of ['darwin', 'win32'] as const) expect(run(platform)).toEqual([])
   })
 })
 

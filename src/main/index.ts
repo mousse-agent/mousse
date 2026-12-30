@@ -82,7 +82,7 @@ import { clearGuestShortcuts } from './menu/guestShortcutForward'
 import { openExternalSafely } from './safeExternalUrl'
 import { attachDevGuiConsoleCapture, isDevGuiMainEnabled } from './devgui/devGuiMain'
 import { startDevGuiPoller } from './devgui/devGuiPoller'
-import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxVsync, configureLinuxWindowing, linuxTransparencyOptions, restoreWaylandDisplay, startCliWithoutDisplay } from './linuxRendering'
+import { configureLinuxGpuEnvironment, configureLinuxGraphics, configureLinuxRaster, configureLinuxVsync, configureLinuxWindowing, linuxTransparencyOptions, restoreWaylandDisplay, startCliWithoutDisplay } from './linuxRendering'
 import { addToSwitchList, KEEP_GPU_PROGRAMS_FEATURE } from '../shared/chromiumSwitches'
 import { watchKeepAwake } from './keepAwake'
 import { createServiceTray, updateServiceTrayMenu, usesServiceTray } from './serviceTray'
@@ -171,6 +171,7 @@ function startGuiApp(): void {
   if (configureLinuxWindowing(app, process.platform, process.env)) return
   restoreWaylandDisplay(process.env)
   configureLinuxGraphics(app, process.platform, process.env)
+  configureLinuxRaster(app, process.platform)
   configureLinuxVsync(app, process.platform, process.env)
   configureLinuxGpuEnvironment(app, process.platform, process.env)
   // Keeps compiled WebGL programs (the bot face shader) on disk between launches; see the constant.

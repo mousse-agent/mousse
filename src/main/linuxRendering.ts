@@ -155,6 +155,18 @@ export function configureLinuxGraphics(
   return true
 }
 
+/**
+ * Draws page content on the CPU, off the one GPU thread every page shares. An applet with heavy SVG held that thread for
+ * up to 390 ms as it scrolled into view, and the whole window stood still. Windows are still put together on the GPU, and
+ * WebGL, canvases and video still use it. Chromium has no such switch for one page. `--enable-gpu-rasterization` keeps
+ * the GPU drawing.
+ */
+export function configureLinuxRaster(app: { commandLine: Pick<Electron.CommandLine, 'hasSwitch' | 'appendSwitch'> }, platform: NodeJS.Platform): boolean {
+  if (platform !== 'linux' || app.commandLine.hasSwitch('enable-gpu-rasterization')) return false
+  app.commandLine.appendSwitch('disable-gpu-rasterization')
+  return true
+}
+
 /** True for an X11 Chromium in a Wayland session; configureLinuxWindowing has chosen the platform by now. */
 function runsOnXwayland(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
   if (platform !== 'linux' || !env.DISPLAY || !env.WAYLAND_DISPLAY) return false
