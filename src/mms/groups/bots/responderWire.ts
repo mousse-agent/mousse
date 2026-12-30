@@ -2,6 +2,7 @@ import type { GroupMessageFile } from '../../../shared/groupFiles'
 import type { ResponderChange, ResponderPlace } from '../../../shared/groupResponders'
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { validMessageFiles } from '../validation'
+import type { Asked } from './botAsks'
 
 /** What the responder asks of the Groups client with a bot's key, and takes back. Any other shape is refused. */
 
@@ -82,7 +83,9 @@ export type Kept = Omit<ResponderChange, 'botId' | 'look'> & {
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
-  pending?: { cursor: string; messageId: string; memberId: string; botId?: string; askerId?: string; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string }
+  pending?: { cursor: string; messageId: string; memberId: string; botId?: string; askerId?: string; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string
+    /** By message of `reply`: which of the many bots it tags are asked, once that was chosen (`Asked`). */
+    asked?: Record<string, Asked> }
 }
 /** The bot that asked and the person it asked for: both, or neither for a person's own mention. */
 const chain = (value: unknown) => {
@@ -94,6 +97,7 @@ const pending: Rule = (v) =>
     botId: id,
     askerId: id,
     reply: (r) => typeof r === 'string',
+    asked: (a) => !!a && typeof a === 'object' && !Array.isArray(a) && Object.entries(a).every(([n, which]) => /^[0-9]$/.test(n) && (which === 'all' || which === 'first')),
     proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) }, { filesDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })
   }) && chain(v)
 export const validKept = (value: unknown): value is Kept =>

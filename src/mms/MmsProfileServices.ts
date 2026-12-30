@@ -184,6 +184,7 @@ import { profileDrafts } from './groups/runtime/approvalDraftWorker'
 import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
+import { GROUP_SEND_MENTIONS, groupMentionsFit } from '../shared/groups'
 import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderAnswerState, responderModels } from './groups/bots/responderModel'
@@ -2146,6 +2147,7 @@ export class MmsProfileServices {
         if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
         return listed.includes('groups.bots.asks')
       },
+      mostAsked: (groupId) => (groupMentionsFit(GROUP_SEND_MENTIONS + 1, this.groups.limitsFor(groupId)) ? undefined : GROUP_SEND_MENTIONS),
       suggested: () => botModels.suggested(),
       changed: (groupId) => {
         this.events.emit({
