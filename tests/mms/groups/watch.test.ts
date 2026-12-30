@@ -5,6 +5,7 @@ import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, type GroupSend } from '../../..
 import { GroupService, type GroupWatchEvent } from '../../../src/mms/groups/GroupService'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { registerGroupMethods, registerGroupWatch } from '../../../src/mms/groups/registerMethods'
+import { validPermissionInput } from '../../../src/mms/groups/validation'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
@@ -34,10 +35,10 @@ class Child extends EventEmitter {
 const ids = Array.from({ length: 12 }, (_, i) => i.toString(16).repeat(32))
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-async function started(capabilities: string[] = pinned) {
+async function started(capabilities: string[] = pinned, extraMentions?: boolean) {
   const child = new Child()
   const invalidate = vi.fn()
-  const groups = new GroupService('p', 'home', invalidate, () => child)
+  const groups = new GroupService('p', 'home', invalidate, () => child, undefined, undefined, extraMentions)
   const caps = groups.capabilities()
   child.receive({ re: 1, result: { version: 2, capabilities } })
   return { child, groups, invalidate, caps: await caps }
@@ -1506,12 +1507,20 @@ describe('messages past the old limits, only past those the client and the Group
     }
   })
 
-  it('tells the window what its Group takes, and sends no more than 32 mentions until that stage ships', async () => {
+  it('tells the window what its Group takes, and sends past 32 mentions only when the stage is on', async () => {
+    const { child: offChild, groups: off } = await started(offers, false)
+    expect(await watchedWith(offChild, off, groupId, both)).toMatchObject(both)
+    await refused(off, sendTo(groupId))
+    await refused(off, sendTo(groupId, { text: 'Hi', mentions: many }))
+    void off.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many.slice(0, 32) })).catch(() => undefined)
+    await tick()
+    expect(written(offChild)).toBe(1)
+    await off.close()
+
     const { child, groups } = await started(offers)
     expect(await watchedWith(child, groups, groupId, both)).toMatchObject(both)
     await refused(groups, sendTo(groupId))
-    await refused(groups, sendTo(groupId, { text: 'Hi', mentions: many }))
-    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many.slice(0, 32) })).catch(() => undefined)
+    void groups.call('groups.send', sendTo(groupId, { text: 'Hi', mentions: many })).catch(() => undefined)
     await tick()
     expect(written(child)).toBe(1)
     await groups.close()
@@ -1577,6 +1586,221 @@ describe('messages past the old limits, only past those the client and the Group
     expect(events).toContainEqual({ groupId, reason: 'limits' })
     await refused(groups, sendTo(groupId))
     expect(written(child)).toBe(0)
+    await groups.close()
+  })
+})
+
+// Mirrors mousse-spaces crates/mousse-spaces-client/tests/stdio.rs (forty_mentions_send_once_and_every_reader_gets_one_merged_list)
+// and crates/mousse-spaces/tests/standalone_roundtrip/unbounded.rs at the desktop layer.
+describe('40-mention sends with extra mentions enabled', () => {
+  const offers = [...pinned, 'groups.limits', 'groups.watch.mentions']
+  const unbounded = { limits: { unbounded: true, longBody: false } }
+  const many = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
+  const sendForty = (id: string, over: Partial<GroupSend> = {}): GroupSend =>
+    ({ groupId: id, channelId, clientMessageId: 'e'.repeat(32), text: 'All hands', mentions: many, ...over })
+  const sends = (child: Child) => child.requests.filter((r) => r.op === 'groups.send')
+  const refused = (groups: GroupService, send: GroupSend) =>
+    expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'invalid_params' })
+  async function watchedWith(child: Child, groups: GroupService, id: string, ack: object, events: GroupWatchEvent[] = []) {
+    const reply = groups.watch({ groupId: id, channelIds: [channelId] }, 'w1', (e) => events.push(e))
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId: id, channels: [{ channelId, head: '4' }], ...ack } })
+    return reply
+  }
+
+  // mousse-spaces 9fff7fde can say `longBody: true`: it alone lets nothing past the old limits, and a message of only files
+  // still goes whatever its Group says.
+  it.each([
+    ['takes long messages only', { limits: { unbounded: false, longBody: true } }],
+    ['takes both', { limits: { unbounded: true, longBody: true } }],
+    ['says nothing', {}]
+  ])('when the Group %s, sends no text over 16K, more than 32 mentions only where it takes them, and a message of only files', async (name, ack) => {
+    const { child, groups } = await started(offers, true)
+    await watchedWith(child, groups, groupId, ack)
+    await refused(groups, sendForty(groupId, { text: 'x'.repeat(20_000), mentions: [] }))
+    if (name !== 'takes both') await refused(groups, sendForty(groupId))
+    expect(sends(child)).toHaveLength(0)
+    // As MMS sends a kept message: its files are upload IDs (`GroupSendRequest`).
+    const filesOnly = { ...sendForty(groupId, { text: '', mentions: [] }), files: ['a'.repeat(32)] }
+    void groups.call('groups.send', filesOnly as never).catch(() => undefined)
+    await tick()
+    expect(sends(child)).toHaveLength(1)
+    expect(sends(child)[0]!.input).toMatchObject({ text: '', mentions: [], files: ['a'.repeat(32)] })
+    await groups.close()
+  })
+
+  it('writes all 40 mentions once in order without duplicates, and reads all 40 back over live and history', async () => {
+    const { child, groups } = await started(offers, true)
+    const events: GroupWatchEvent[] = []
+    await watchedWith(child, groups, groupId, unbounded, events)
+
+    // Duplicate IDs are refused before anything is written.
+    await refused(groups, sendForty(groupId, { mentions: [...many.slice(0, 39), many[0]!] }))
+    expect(sends(child)).toHaveLength(0)
+
+    const payload = sendForty(groupId)
+    const pending = groups.call('groups.send', payload)
+    await tick()
+    const written = sends(child)
+    expect(written).toHaveLength(1)
+    const sent = written[0]!.input as GroupSend
+    expect(sent.clientMessageId).toBe(payload.clientMessageId)
+    expect(sent.mentions).toEqual(many)
+    expect(new Set(sent.mentions).size).toBe(40)
+    child.receive({ re: written[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    await expect(pending).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' })
+
+    // Live and history carry all 40 mentions intact.
+    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '1', messageId: 'd'.repeat(32), mentions: many })
+    expect(events).toContainEqual({ groupId, channelId, reason: 'message', head: '1', messageId: 'd'.repeat(32), mentions: many })
+    const opened = groups.call('groups.open', { groupId, channelId, includeMeta: true })
+    await tick()
+    child.receive({
+      re: child.requests.at(-1)!.id,
+      result: { groupId, channelId, head: '1', messages: [{ messageId: 'd'.repeat(32), memberId: 'b'.repeat(32), text: 'All hands', sequence: '1', mentions: many }] }
+    })
+    await expect(opened).resolves.toMatchObject({ messages: [{ mentions: many }] })
+    await groups.close()
+  })
+
+  it('retries a failed reply with the same clientMessageId and all 40 mentions', async () => {
+    const { child, groups } = await started(offers, true)
+    await watchedWith(child, groups, groupId, unbounded)
+
+    const payload = sendForty(groupId)
+    const first = groups.call('groups.send', payload)
+    await tick()
+    const firstReq = sends(child)[0]!
+    child.receive({ re: firstReq.id, error: 'unavailable' })
+    await expect(first).rejects.toMatchObject({ code: 'unavailable' })
+
+    const retry = groups.call('groups.send', payload)
+    await tick()
+    const both = sends(child)
+    expect(both).toHaveLength(2)
+    expect(both[0]!.input).toEqual(payload)
+    expect(both[1]!.input).toEqual(payload)
+    child.receive({ re: both[1]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    await expect(retry).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' })
+    await groups.close()
+  })
+
+  it('refuses a queued 40-mention send before writing when capabilities downgrade to unbounded: false', async () => {
+    const { child, groups } = await started(offers, true)
+    await watchedWith(child, groups, groupId, unbounded)
+
+    const blocker = groups.call('groups.list', {})
+    await tick()
+    const blockerReq = child.requests.at(-1)!
+    expect(blockerReq.op).toBe('groups.list')
+
+    const waiting = groups.call('groups.send', sendForty(groupId))
+    const check = expect(waiting).rejects.toMatchObject({ code: 'invalid_params' })
+    await tick()
+    expect(sends(child)).toHaveLength(0)
+
+    child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: false, longBody: false } })
+    child.receive({ re: blockerReq.id, result: { groups: [] } })
+    await blocker
+    await check
+    expect(sends(child)).toHaveLength(0)
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('refuses a queued 40-mention send before writing when the watch ends', async () => {
+    const { child, groups } = await started(offers, true)
+    await watchedWith(child, groups, groupId, unbounded)
+
+    const blocker = groups.call('groups.list', {})
+    await tick()
+    const blockerReq = child.requests.at(-1)!
+    expect(blockerReq.op).toBe('groups.list')
+
+    const waiting = groups.call('groups.send', sendForty(groupId))
+    const check = expect(waiting).rejects.toMatchObject({ code: 'invalid_params' })
+    await tick()
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'access_denied' })
+    child.receive({ re: blockerReq.id, result: { groups: [] } })
+    await blocker
+    await check
+    expect(sends(child)).toHaveLength(0)
+    await groups.close()
+  })
+
+  it('refuses a 40-mention send while a pass_expired watch is renewing, and sends it after a new watch says unbounded: true', async () => {
+    const { child, groups } = await started(offers, true)
+    groups.setPassBroker(async () => {})
+    await watchedWith(child, groups, groupId, unbounded)
+
+    child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'pass_expired' })
+    await tick()
+    await tick()
+    const reopen = child.requests.at(-1)!
+    expect(reopen.op).toBe('groups.watch')
+    expect(groups.limitsFor(groupId)).toBeUndefined()
+    await refused(groups, sendForty(groupId))
+    expect(sends(child)).toHaveLength(0)
+
+    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }], ...unbounded } })
+    await tick()
+    const payload = sendForty(groupId)
+    const sending = groups.call('groups.send', payload)
+    await tick()
+    expect(sends(child)).toHaveLength(1)
+    expect(sends(child)[0]!.input).toEqual(payload)
+    child.receive({ re: sends(child)[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    await expect(sending).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, sequence: '1' })
+    await groups.close()
+  })
+
+  it('refuses a 40-mention send after a client restart until a new watch says unbounded: true again', async () => {
+    const children: Child[] = []
+    const groups = new GroupService('p', 'home', vi.fn(), () => {
+      const child = new Child()
+      children.push(child)
+      return child
+    }, undefined, undefined, true)
+    const hello = async () => {
+      await tick()
+      children.at(-1)!.receive({ re: 1, result: { version: 2, capabilities: offers } })
+      await tick()
+    }
+    const first = groups.capabilities()
+    await hello()
+    await first
+    await watchedWith(children[0]!, groups, groupId, unbounded)
+
+    children[0]!.emit('close')
+    await tick()
+    await refused(groups, sendForty(groupId))
+    expect(children).toHaveLength(1)
+    expect(sends(children[0]!)).toHaveLength(0)
+
+    const second = groups.capabilities()
+    await hello()
+    await second
+    await watchedWith(children[1]!, groups, groupId, unbounded)
+    const payload = sendForty(groupId)
+    const sending = groups.call('groups.send', payload)
+    await tick()
+    expect(sends(children[1]!)).toHaveLength(1)
+    expect(sends(children[1]!)[0]!.input).toEqual(payload)
+    children[1]!.receive({ re: sends(children[1]!)[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    await expect(sending).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, sequence: '1' })
+    await groups.close()
+  })
+
+  it('still refuses more than 32 mentions for another Group and for a private conversation', async () => {
+    const { child, groups } = await started(offers, true)
+    await watchedWith(child, groups, groupId, unbounded)
+    await refused(groups, sendForty(other))
+    expect(sends(child)).toHaveLength(0)
+
+    const privateBase = { groupId, conversationId: channelId, clientMessageId: 'e'.repeat(32), text: 'Hi', audienceVersion: 1 }
+    expect(validPermissionInput('groups.private.send', { ...privateBase, mentions: many.slice(0, 32) })).toBe(true)
+    expect(validPermissionInput('groups.private.send', { ...privateBase, mentions: many.slice(0, 33) })).toBe(false)
+    expect(validPermissionInput('groups.private.send', { ...privateBase, mentions: many })).toBe(false)
     await groups.close()
   })
 })
