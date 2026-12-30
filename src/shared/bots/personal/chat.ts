@@ -112,6 +112,8 @@ export interface BotActionCard {
   digest: string
   title: string
   serverName: string
+  /** The chat Group and channel its owner asked in. What the call answers is told in this chat only. */
+  askedIn?: string
   args: unknown
   hasHiddenValues: boolean
   hiddenPaths: string[][]

@@ -1,6 +1,6 @@
 // The system keyring of the desktop app in a run: the real KDE secret service with an empty wallet of its own, on a
 // session bus of its own. The app finds this one alone, never the person's session or keyring.
-import { existsSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Missing, own, plainEnv, run, until } from './lib.mjs'
 
@@ -65,5 +65,26 @@ export class Keyring {
   async stop() {
     await this.service?.stop(3000)
     await this.bus?.stop(3000)
+  }
+}
+
+/** GNOME's keyring on the run's own bus: the KDE one above is not packaged for the hosted runner. */
+export class GnomeKeyring extends Keyring {
+  /** Again after `stop` it opens the same keyring, with what was kept in it. */
+  async start() {
+    const { home, address, log } = this
+    mkdirSync(home, { recursive: true, mode: 0o700 })
+    rmSync(join(home, 'bus'), { force: true })
+    writeFileSync(join(home, 'bus.conf'), `<busconfig><type>session</type><listen>${address}</listen><auth>EXTERNAL</auth>
+      <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`)
+    this.bus = own('/usr/bin/dbus-daemon', [`--config-file=${join(home, 'bus.conf')}`, '--nofork'], { env: plainEnv(), log })
+    const env = { ...plainEnv(), HOME: home, XDG_RUNTIME_DIR: home, DBUS_SESSION_BUS_ADDRESS: address }
+    await until('the bus of the run starts', 10_000, () => existsSync(join(home, 'bus')) || undefined)
+    this.service = own('/usr/bin/gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets'], { env, log, stdio: ['pipe', 'pipe', 'pipe'] })
+    this.service.child.stdin.end('made-up-password')
+    await until('the keyring of the run opens', 20_000, async () => {
+      const answer = await run('/usr/bin/dbus-send', ['--session', '--print-reply', '--dest=org.freedesktop.secrets', '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service.ReadAlias', 'string:default'], { env, timeout: 5000 }).catch(() => '')
+      return answer.includes('/org/freedesktop/secrets/collection/') || undefined
+    })
   }
 }

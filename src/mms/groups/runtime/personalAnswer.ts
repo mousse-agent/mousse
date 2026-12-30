@@ -67,7 +67,7 @@ export function validRunner(value: unknown): value is Runner {
   const a = value.admission
   return fields(a, ['owner', 'name', 'about', 'skills', 'grants']) && id(a.owner) &&
     words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) && [...a.name].length <= 64 &&
-    words(a.about) && a.about.length <= 2000 && distinct(a.skills, skill => {
+    words(a.about) && distinct(a.skills, skill => {
       if (fields(skill, ['id', 'text'], ['on']) && (!('on' in skill) || skill.on === false) &&
           token(skill.id) && words(skill.text) && skill.text.trim()) return skill.id
     }) && distinct(a.grants, grantKey)

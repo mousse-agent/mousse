@@ -147,6 +147,70 @@ function nextCronRun(expr: string, base: Date): Date | null {
   return null
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000
+const zoneClocks = new Map<string, Intl.DateTimeFormat>()
+
+function zoneClock(timeZone: string): Intl.DateTimeFormat {
+  let clock = zoneClocks.get(timeZone)
+  if (!clock) {
+    clock = new Intl.DateTimeFormat('en-US', {
+      timeZone, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23'
+    })
+    zoneClocks.set(timeZone, clock)
+  }
+  return clock
+}
+
+/** Whether this computer knows the time zone by that name. */
+export function isTimeZone(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_+/-]{1,64}$/.test(value)) return false
+  try {
+    zoneClock(value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** What the zone's clock shows at an instant, as if it were UTC. */
+function wallTime(at: number, timeZone: string): number {
+  const parts = new Map(zoneClock(timeZone).formatToParts(at).map(({ type, value }) => [type, Number(value)]))
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.get(type) ?? 0
+  return Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second'))
+}
+
+/** When the zone's clock shows `wall`: the first time when it shows it twice, undefined when the clock skips it. */
+function instantOf(wall: number, timeZone: string): number | undefined {
+  // The offset is one of those a day before and a day after, whichever way the clock moves between them.
+  const found = [-DAY_MS, DAY_MS]
+    .map((shift) => wall - (wallTime(wall + shift, timeZone) - (wall + shift)))
+    .filter((at) => wallTime(at, timeZone) === wall)
+  return found.length ? Math.min(...found) : undefined
+}
+
+/**
+ * `nextCronRun` on another zone's clock, with the same rules: a time the clock skips does not run that day, and one it
+ * shows twice runs the first time. Days are walked on the calendar, so a search over years stays short.
+ */
+function nextCronRunIn(expr: string, base: Date, timeZone: string): Date | null {
+  const fields = parseCron(expr)
+  if (!fields || !isTimeZone(timeZone)) return null
+  const [minutes, hours] = fields.map((values) => [...values].sort((a, b) => a - b)) as [number[], number[]]
+  const from = wallTime(base.getTime(), timeZone)
+  const firstDay = Math.floor(from / DAY_MS) * DAY_MS
+  for (let day = 0; day <= CRON_SEARCH_YEARS * 366; day += 1) {
+    const date = new Date(firstDay + day * DAY_MS)
+    if (!fields[2]!.has(date.getUTCDate()) || !fields[3]!.has(date.getUTCMonth() + 1) || !fields[4]!.has(date.getUTCDay())) continue
+    for (const hour of hours) {
+      for (const minute of minutes) {
+        const at = instantOf(date.getTime() + (hour * 60 + minute) * 60_000, timeZone)
+        if (at !== undefined && at > base.getTime()) return new Date(at)
+      }
+    }
+  }
+  return null
+}
+
 export function computeNextRun(
   schedule: JobSchedule,
   lastRunAt?: string | null,
@@ -170,7 +234,7 @@ export function computeNextRun(
 
   if (schedule.kind === 'cron' && schedule.expr) {
     const base = lastRunAt ? parseIso(lastRunAt) : now
-    const next = nextCronRun(schedule.expr, base)
+    const next = schedule.timeZone === undefined ? nextCronRun(schedule.expr, base) : nextCronRunIn(schedule.expr, base, schedule.timeZone)
     return next ? next.toISOString() : null
   }
 
@@ -185,6 +249,20 @@ export function nextOccurrenceAfter(schedule: JobSchedule, occurrenceAt: string,
   const next = computeNextRun(schedule, occurrenceAt, now)
   if (next && Date.parse(next) > now.getTime()) return next
   return computeNextRun(schedule, null, now)
+}
+
+/**
+ * The newest occurrence due by `now`, from one due at `from`, and whether it is too late to run: the next one is then
+ * nearer than the time it was due.
+ */
+export function latestDue(schedule: JobSchedule, from: string, now: Date): { at: string; expired: boolean } {
+  let at = from
+  let next = computeNextRun(schedule, at, now)
+  while (next && Date.parse(next) <= now.getTime() && Date.parse(next) > Date.parse(at)) {
+    at = next
+    next = computeNextRun(schedule, at, now)
+  }
+  return { at, expired: next !== null && now.getTime() - Date.parse(at) >= Date.parse(next) - now.getTime() }
 }
 
 /** Missed counts at this limit are a lower bound, not an exact number. */

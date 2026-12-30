@@ -2,6 +2,7 @@ import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { availableMethods, permissionEvents, registerPermissions, type GroupPermissionSource } from './registerPermissions'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
+import { GROUP_FILE_METHODS, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
 import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
@@ -9,7 +10,7 @@ import type { GroupSendGuard, GroupService } from './GroupService'
 import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validFileInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -34,6 +35,8 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join': 'none',
   'groups.join.status': 'none',
   'groups.join.cancel': 'none',
+  'groups.reactions': 'none',
+  'groups.react': 'none',
   'groups.bots.remove': 'none',
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
@@ -59,8 +62,17 @@ const unsentRefs: Record<GroupUnsentMethod, MethodRefs> = {
   'groups.unsent.remove': 'none'
 }
 
+const fileRefs: Record<GroupFileMethod, MethodRefs> = {
+  'groups.files.offered': 'none',
+  'groups.files.stage': { params: { text: ['name'] } },
+  'groups.files.write': 'none',
+  'groups.files.unstage': 'none',
+  'groups.files.upload': 'none',
+  'groups.files.read': 'none'
+}
+
 /** The answers that grow with a Group. */
-const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending'])
+const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending', 'groups.reactions', 'groups.react'])
 
 // These are local chat commands. Only the profile process negotiates Groups
 // operations. Registering this subset does not advertise a full Groups UI.
@@ -97,7 +109,8 @@ export function registerGroupMethods(
       capability: CHAT_CAPABILITY,
       requiredCapabilities: [CHAT_CAPABILITY],
       validate(params) {
-        if (!validInput(method, params))
+        // Files are uploaded from a message that is kept (`groups.unsent.send`): a window names no upload.
+        if (!validInput(method, params) || (method === 'groups.send' && 'files' in (params as object)))
           throw new DomainRpcError('invalid_params', 'Invalid Group request')
         return structuredClone(params)
       },
@@ -346,7 +359,14 @@ export function registerGroupWatch(
     }
   })
   const unsent: { [M in GroupUnsentMethod]: (groups: GroupService, input: GroupUnsentCalls[M][0], window: string, lifetime?: AbortSignal) => GroupUnsentCalls[M][1] | Promise<GroupUnsentCalls[M][1]> } = {
-    'groups.unsent.save': ({ unsent }, input, window) => unsent!.save(input, window),
+    'groups.unsent.save': ({ unsent, files }, input, window) => {
+      const { files: named, groupId, channelId } = input.input
+      if (named) {
+        if (!files) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        files.check(named, { owner: input.owner, groupId, channelId })
+      }
+      return unsent!.save(input, window)
+    },
     'groups.unsent.list': ({ unsent }, { owner }, window) => unsent!.list(owner, window),
     'groups.unsent.send': (groups, { clientMessageId }, window, lifetime) => groups.sendUnsent(clientMessageId, window, lifetime),
     'groups.unsent.mark': ({ unsent }, { clientMessageId, state, maybe }, window) => unsent!.mark(clientMessageId, state, maybe, window),
@@ -375,6 +395,40 @@ export function registerGroupWatch(
       }
     })
   for (const method of GROUP_UNSENT_METHODS) register(method)
+  type FileHandler<M extends GroupFileMethod> = (groups: GroupService, input: GroupFileCalls[M][0], window: string, lifetime?: AbortSignal) => GroupFileCalls[M][1] | Promise<GroupFileCalls[M][1]>
+  const files: { [M in GroupFileMethod]: FileHandler<M> } = {
+    'groups.files.offered': async (groups, { groupId }, _window, lifetime) => ({ offered: await groups.offersFiles(groupId, lifetime) }),
+    'groups.files.stage': ({ files }, input, window) => files!.stage(input, window),
+    'groups.files.write': ({ files }, input, window) => files!.write(input, window),
+    'groups.files.unstage': ({ files }, { fileId }, window) => {
+      files!.unstage(fileId, window)
+      return {}
+    },
+    'groups.files.upload': (groups, { clientMessageId }, window, lifetime) => groups.uploadUnsent(clientMessageId, window, lifetime),
+    'groups.files.read': (groups, input, _window, lifetime) => groups.readFile(input, { still: () => !lifetime?.aborted })
+  }
+  const registerFile = <M extends GroupFileMethod>(method: M) =>
+    domains.register<GroupFileCalls[M][0]>({
+      method,
+      refs: fileRefs[method],
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validFileInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { connection, groups } = await local(context, binding?.profileId)
+        if (!groups.files) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        // What is in its message boxes goes when it closes.
+        track(groups, connection.id, connection.lifetime)
+        const reply = await files[method](groups, params, connection.id, connection.lifetime)
+        if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+        return reply
+      }
+    })
+  for (const method of GROUP_FILE_METHODS) registerFile(method)
   domains.register<{ away: boolean }>({
     method: 'groups.away',
     refs: 'none',

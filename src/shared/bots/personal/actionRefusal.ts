@@ -2,7 +2,7 @@
 export const BOT_ACTION_REFUSAL_CODES = [
   'bot_action_work_ended', 'bot_action_owner_paused', 'bot_action_permission_changed', 'bot_action_disabled', 'bot_action_owner_removed', 'bot_action_binding_changed',
   'bot_action_schedule_changed', 'bot_action_expired', 'bot_action_withdrawn', 'bot_action_changed', 'bot_action_settled',
-  'bot_action_gone', 'bot_action_paused', 'bot_action_unreachable', 'bot_action_too_large'
+  'bot_action_gone', 'bot_action_paused', 'bot_action_unreachable', 'bot_action_too_large', 'bot_action_group_changed'
 ] as const
 export type BotActionRefusalCode = (typeof BOT_ACTION_REFUSAL_CODES)[number]
 export const isBotActionRefusalCode = (code: unknown): code is BotActionRefusalCode =>
@@ -26,6 +26,7 @@ export function botActionRefusalText(code: BotActionRefusalCode, names: BotActio
     case 'bot_action_gone': return "This can't be sent any more."
     case 'bot_action_paused': return `Resume ${names.botName || 'this bot'} to send this.`
     case 'bot_action_unreachable': return `${names.serverName || 'The service'} couldn't be reached. Nothing was sent. Try again when it is available.`
+    case 'bot_action_group_changed': return "The Group changed since this was asked there, so nothing was sent. Ask the bot here if you still want it."
     case 'bot_action_too_large': return 'Open it on the computer to send.'
   }
 }

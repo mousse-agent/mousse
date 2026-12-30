@@ -153,7 +153,8 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
   const listeners = new Set<(state: string) => void>()
   let reopened: (() => void) | undefined
   let pushed: ((event: GroupWatchEvent) => void) | undefined
-  let changed: ((change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void) | undefined
+  // As in the preload: the store and an open Channel info each listen.
+  const changed = new Set<(change: { profileId: string; reason: 'send' | 'list' | 'disconnect' }) => void>()
   const accounts = new Set<(change: object) => void>()
   let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
   const open = vi.fn(async (input: { groupId: string; channelId: string; after?: string }) => ({
@@ -256,11 +257,9 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
           forgotten = undefined
         }
       },
-      onGroupsChanged: (fn: typeof changed) => {
-        changed = fn
-        return () => {
-          changed = undefined
-        }
+      onGroupsChanged: (fn: Parameters<typeof changed.add>[0]) => {
+        changed.add(fn)
+        return () => changed.delete(fn)
       }
     },
     netEngine: {
@@ -301,10 +300,10 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       }),
     forget: (what: GroupForgotten) => act(async () => forgotten?.({ ...what, profileId: useGroupsStore.getState().profile! })),
     accountChanged: () => act(async () => accounts.forEach((fn) => fn({}))),
-    relist: () => act(async () => changed?.({ profileId: useGroupsStore.getState().profile!, reason: 'list' })),
+    relist: () => act(async () => changed.forEach((fn) => fn({ profileId: useGroupsStore.getState().profile!, reason: 'list' }))),
     disconnect: (profileId: string) =>
       act(async () => {
-        changed?.({ profileId, reason: 'disconnect' })
+        changed.forEach((fn) => fn({ profileId, reason: 'disconnect' }))
       }),
     connection: (state: string) =>
       act(async () => {
@@ -1531,10 +1530,10 @@ describe('what the server could not answer, or came while the connection was los
     busy('groups.channels.info', 'atlas', 2)
     await client.push({ groupId: 'atlas', reason: 'revision', revision: api.group.revision })
     await pass(20)
-    expect(host.textContent).toContain('The Group server is busy right now.')
+    expect(host.textContent).toContain('Groups are busy right now.')
     expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
     await pass(3_100)
-    expect(host.textContent).not.toContain('The Group server is busy right now.')
+    expect(host.textContent).not.toContain('Groups are busy right now.')
     expect(useGroupsStore.getState().view?.group.name).toBe('Atlas two')
     expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
     await quietDay(since)
@@ -2048,6 +2047,8 @@ it('shows a message at once, with only a clock on it until its delivery is confi
     [...host.querySelectorAll('.bot-you')].map((row) => {
       const copy = row.cloneNode(true) as HTMLElement
       copy.querySelector('.bot-bubble-sending')?.remove()
+      // It can be replied to only once the server has it, and keeps its place until then.
+      copy.querySelector('[data-reply-action]')!.removeAttribute('disabled')
       return copy.innerHTML
     })
   expect(clocks()).toEqual([true, true, true])
@@ -6044,6 +6045,21 @@ it.each([[36, true], [90, false]])('while a channel is open, %i missed messages 
   expect(find('Show latest')).toBeUndefined()
 })
 
+it('joins as many missed messages when pages are short, as those with many files are', async () => {
+  let head = 3
+  const { open, push } = profileClient(['groups.history'], [], {
+    watch: true, kept: async () => kept(rows(1, 3)),
+    history: async ({ before }: { before: string }) => pageOf(rows(Math.max(1, Number(before) - 2), Number(before) - 1), { head: String(head) })
+  })
+  open.mockImplementation(serves(() => head))
+  await openDesign()
+  await settle()
+  head = 39
+  await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '39' })
+  await settle()
+  expect(shown()).toEqual(range(1, 39))
+})
+
 it.each<[string, Parameters<typeof serves>, number[]]>([
   ['what retention removed since', [() => 3, 2], [3]],
   ['what a restored server no longer has', [() => 2], [1, 2]]
@@ -6538,6 +6554,74 @@ it('keeps a new choice made while the same words are being saved as plain text',
   await click('Send message')
   await settle()
   expect(send.mock.calls.map(([m]) => [m.text, m.mentions])).toEqual([['@Notes ', []], ['@Notes ', ['notes']]])
+})
+
+const replyingTo = () => host.querySelector('.composer-reply-text')?.textContent
+const replyTo = (index: number) => act(async () => [...host.querySelectorAll<HTMLButtonElement>('button[aria-label="Reply"]')][index]!.click())
+
+// A reply is part of its draft. Lost silently it would send an answer to nothing, and left behind it would quote the wrong message.
+it('sends what it replies to with the words, and keeps both while the message could not be kept', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  await typeMessage('Half a thought')
+  await replyTo(0)
+  const first = replyingTo()!
+  expect(first).toBeTruthy()
+  expect(box()).toBe('Half a thought')
+  await typeMessage('')
+  expect(replyingTo()).toBe(first)
+  // A reply without words of its own says nothing.
+  expect(button('Send message').disabled).toBe(true)
+  mms.state.refuse = 'storage_unavailable'
+  await composeMessage('Yes')
+  await settle()
+  expect([box(), replyingTo()]).toEqual(['Yes', first])
+  mms.state.refuse = undefined
+  await click('Send message')
+  await settle()
+  expect(send.mock.calls.map(([m]) => m.text)).toEqual([`> ${first}\n\nYes`])
+  expect(mms.saves[1]!.clientMessageId).toBe(mms.saves[0]!.clientMessageId)
+  expect([box(), replyingTo()]).toEqual(['', undefined])
+  expect([...host.querySelectorAll('.sent-quote-text')].map((quote) => quote.textContent)).toEqual([first])
+})
+
+it('leaves a reply picked while the last one is being saved for the next message', async () => {
+  const mms = keeper()
+  const { send } = design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  const saved = held<void>()
+  mms.state.before = (method) => (method === 'groups.unsent.save' ? saved.promise : Promise.resolve())
+  await replyTo(0)
+  const first = replyingTo()!
+  await composeMessage('Yes')
+  await replyTo(1)
+  const second = replyingTo()!
+  expect(second).not.toBe(first)
+  await saved.release()
+  await settle()
+  expect(send.mock.calls.map(([m]) => m.text)).toEqual([`> ${first}\n\nYes`])
+  expect([box(), replyingTo()]).toEqual(['', second])
+})
+
+it('keeps a reply in its own channel, until it is cancelled', async () => {
+  const mms = keeper()
+  design({ keeper: mms, hosted: hostedBy(() => 'mina') })
+  await openDesign()
+  await settle()
+  await replyTo(0)
+  const first = replyingTo()!
+  await click('Open #general')
+  await settle()
+  expect(replyingTo()).toBeUndefined()
+  await click('Open #design')
+  await settle()
+  expect(replyingTo()).toBe(first)
+  await typeMessage('Stays')
+  await click('Cancel reply')
+  expect([box(), replyingTo()]).toEqual(['Stays', undefined])
 })
 
 it('empties the box only once the message is kept, keeps what is typed meanwhile, and takes a second press for none', async () => {
@@ -7423,8 +7507,10 @@ it('adds and removes Groups of another device without touching the open Group, i
   expect(after.view).toBe(before.view)
   expect(after.panel).toBe('channel')
   expect(document.body.querySelector('textarea')?.value).toBe('Not sent yet')
-  // Only the list was read: the open Group's live updates were never dropped.
-  expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(new Set(['groups.list']))
+  // Only the lists were read, with the schedules Channel info shows: the open Group's live updates were never dropped.
+  expect(new Set(client.request.mock.calls.slice(calls).map(([method]) => method as string))).toEqual(
+    new Set(['groups.list', 'groups.schedules.list', 'groups.rollups.schedules'])
+  )
 })
 
 it('shows the names of Groups of another device by itself, while the person writes in another Group', async () => {
@@ -8787,12 +8873,16 @@ it('takes the text box away when only admins may post after a change', async () 
   api.group.myMemberId = 'jo'
   api.group.role = 'member'
   const { push } = await writing()
+  await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click())
+  expect(host.querySelector('.composer-reply')).not.toBeNull()
   await api['groups.channels.posting']({ groupId: 'atlas', channelId: 'design', opId: 'elsewhere', expectedRevision: api.group.revision, adminsOnly: true })
   await push(revised())
   await settle()
   expect(host.textContent).toContain('Only admins can post')
   expect(document.body.querySelector('textarea')).toBeNull()
   expect(host.textContent).toContain('Notes for design')
+  // The reply went with the words: neither waits for the right to come back.
+  expect(useGroupsStore.getState().chat!.store.getState().drafts.size).toBe(0)
 })
 
 /** A server on which making or revoking an invitation is a new revision of the Group, told to every window at once. */
@@ -9315,4 +9405,21 @@ it('shows a name and retention that changed elsewhere before either is edited ag
   await click('Rename Group')
   expect(rename).toHaveBeenCalledWith(expect.objectContaining({ name: 'Ours' }))
   expect(section()).toBe('general')
+})
+
+it('keeps a hosted Group\'s Space on the open Group, also after its details are read again', async () => {
+  profileClient(undefined, [], { watch: true })
+  const list = api['groups.list'].bind(api)
+  const space = 'f'.repeat(32)
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => ({
+    groups: (await list(input)).groups.map((g) => (g.groupId === 'atlas' ? { ...g, hosted: true as const, spaceId: space } : g))
+  }))
+  await openDesign()
+  await settle()
+  // `groups.info` carries neither: the sheets that ask other computers read them from the open Group.
+  expect(useGroupsStore.getState().view?.group).toMatchObject({ groupId: 'atlas', hosted: true, spaceId: space })
+  await act(async () => void (await useGroupsStore.getState().refresh()))
+  await settle()
+  expect(useGroupsStore.getState().view?.group).toMatchObject({ groupId: 'atlas', hosted: true, spaceId: space })
+  expect(useGroupsStore.getState().groups.find((g) => g.groupId === 'atlas')).toMatchObject({ spaceId: space })
 })
