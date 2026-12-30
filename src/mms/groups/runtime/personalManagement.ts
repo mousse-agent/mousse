@@ -51,7 +51,7 @@ function check(ok: unknown, code = 'cannot_check'): asserts ok {
 const id = (value: string) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
 export function personalManagement(profileId: string, groupId: string, port: PersonalManagementPort,
-  ordinary: GroupPermissionHandlers, renewal?: PersonalRenewal): GroupPermissionHandlers {
+  ordinary: GroupPermissionHandlers, renewal?: PersonalRenewal, uncapped?: () => boolean): GroupPermissionHandlers {
   const { memberId, stay, lifetime } = port
   const methods = new Set(port.methods)
   const handlers = { ...ordinary }
@@ -70,7 +70,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       return result
     } catch (error) {
       const code = bound() && !signal.aborted && error instanceof DomainRpcError &&
-        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain'].includes(error.code)
+        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain', 'limit'].includes(error.code)
         ? error.code : 'cannot_check'
       throw new DomainRpcError(code, 'Bot permissions could not be confirmed.')
     }
@@ -99,7 +99,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       return port.save(input, signal)
     }
   }
-  const personal = createPersonalRightsHandlers(original)
+  const personal = createPersonalRightsHandlers(original, uncapped)
 
   // Keep the write on the original binding. Only a confirmed native receipt
   // unlocks a new reader, never a second write or a retry on an unverified bot.
@@ -150,7 +150,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         }
         throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
       }
-    })['groups.rights.save']!
+    }, uncapped)['groups.rights.save']!
     const result = await save(edit, request)
     check(deliver())
     return { result, deliver }
@@ -160,7 +160,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     return (input: GroupPermissionCalls[M][0], caller?: AbortSignal) => {
       let deliver = bound
       return run(caller, async signal => {
-        check(validPermissionInput(method, input) && input.groupId === groupId, 'invalid_params')
+        check(validPermissionInput(method, input, method === 'groups.rights.save' ? { botText: uncapped?.() === true } : undefined) && input.groupId === groupId, 'invalid_params')
         const copy = structuredClone(input)
         const { botId } = copy
         const kind = await classify(botId, signal)
@@ -169,7 +169,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         const selected = kind === 'personal' ? personal : ordinary
         if (kind === 'personal') check(methods.has(method) && port.methods.includes(method), 'not_available')
         if (kind === 'personal' && renewal && method === 'groups.rights.save') {
-          check(validPermissionInput('groups.rights.save', copy))
+          check(validPermissionInput('groups.rights.save', copy, { botText: uncapped?.() === true }))
           const confirmed = await confirmSave(copy, signal, caller, renewal)
           deliver = confirmed.deliver
           return confirmed.result
@@ -190,7 +190,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
   async function save(input: GroupPermissionCalls['groups.rights.save'][0], caller?: AbortSignal) {
     const copy = structuredClone(input)
     const kind = await run(caller, signal => {
-      check(validPermissionInput('groups.rights.save', copy) && copy.groupId === groupId, 'invalid_params')
+      check(validPermissionInput('groups.rights.save', copy, { botText: uncapped?.() === true }) && copy.groupId === groupId, 'invalid_params')
       return classify(copy.botId, signal)
     })
     if (kind === 'personal') return saveRights(copy, caller)
@@ -316,7 +316,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       return { botId: result.botId, ...readPlacement(result) }
     } catch (error) {
       const code = live() && error instanceof DomainRpcError &&
-        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain'].includes(error.code)
+        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain', 'limit'].includes(error.code)
         ? error.code : 'cannot_check'
       const normalized = new DomainRpcError(code, 'Bot permissions could not be confirmed.')
       // If the retried write ended the renewed session, only confirm via read-only lookup.
@@ -327,7 +327,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
   }
   const add = (input: GroupPermissionCalls['groups.personal.add'][0], caller: AbortSignal | undefined, onUnsent: () => void) =>
     run(caller, async signal => {
-      check(validPermissionInput('groups.personal.add', input) && input.groupId === groupId, 'invalid_params')
+      check(validPermissionInput('groups.personal.add', input, { botText: uncapped?.() === true }) && input.groupId === groupId, 'invalid_params')
       const result = await bots('groups.personal.add', signal).add(input).catch(error => {
         if (isUnsentAdd(error)) onUnsent()
         throw error
@@ -350,7 +350,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         if (!renewal || !watch || !ownerKey || caller?.aborted ||
             !(error instanceof DomainRpcError) || error.code !== 'cannot_check')
           return unconfirmed('initial_withdrawn', error)
-        check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked))
+        check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked, { botText: uncapped?.() === true }))
         return retryUnsentAdd(asked, caller, renewal)
       }
       // Only the end of the session itself leaves this open. Whatever was refused while it lasted is refused.
@@ -360,7 +360,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
           return unconfirmed(renewal?.still() ? 'initial_live' : 'initial_ended', error)
         throw error
       }
-      check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked))
+      check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked, { botText: uncapped?.() === true }))
       return confirmAdd(asked, caller, renewal)
     }
   }

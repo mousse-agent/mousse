@@ -7,6 +7,7 @@ type Job = {
   source: ReturnType<typeof approvalDraftSource>
   // The native queue must check the guard again when the write reaches its head.
   supply(answer: Answer, guard: () => boolean): Promise<void>
+  uncapped?: () => boolean
 }
 
 type SourceArgs = Parameters<typeof approvalDraftSource>
@@ -18,8 +19,8 @@ export function profileDrafts(profileId: string, memory: SourceArgs[1],
   ...providers: Parameters<typeof approvalDraftWorker>) {
   return () => {
     const run = approvalDraftWorker(...providers)
-    return (id: string, { signal, verify, supply }: NativeJob) =>
-      run(id, { signal, supply, source: approvalDraftSource(profileId, memory, verify) })
+    return (id: string, { signal, verify, supply, uncapped }: NativeJob) =>
+      run(id, { signal, supply, uncapped, source: approvalDraftSource(profileId, memory, verify) })
   }
 }
 
@@ -31,7 +32,7 @@ export function approvalDraftWorker(
 ) {
   const pending = new Map<string, Promise<void>>()
 
-  async function run({ signal, source, supply }: Job) {
+  async function run({ signal, source, supply, uncapped }: Job) {
     if (signal.aborted) return
     let answer = emptyAnswer('failed')
     let guard = () => !signal.aborted
@@ -49,9 +50,10 @@ export function approvalDraftWorker(
         return valid
       }
       if (selection && notes.length && still()) {
-        const result = await model({ selection, question, notes, still }, lifetime)
+        const allowLong = uncapped?.() === true
+        const result = await model({ selection, question, notes, still, ...(allowLong ? { uncapped: true } : {}) }, lifetime)
         if (!still()) return
-        answer = result === 'not_found' ? emptyAnswer('not_found') : await prepareAnswer(result.text, [])
+        answer = result === 'not_found' ? emptyAnswer('not_found') : await prepareAnswer(result.text, [], allowLong && uncapped?.() === true)
       } else if (!notes.length) answer = emptyAnswer('not_found')
       await selected.recheck()
       if (!still()) return

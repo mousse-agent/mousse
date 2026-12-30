@@ -92,7 +92,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
     const groups = await service(id, signal)
     if (!groupId) {
       const owner = await groups.approvalSession(signal)
-      return { ...groups.phoneReviews?.handlers, ...(owner && !owner.lifetime.aborted ? approvalHandlers(owner) : {}) }
+      return { ...groups.phoneReviews?.handlers, ...(owner && !owner.lifetime.aborted ? approvalHandlers(owner, () => groups.anyApprovalsUncapped()) : {}) }
     }
     const makeReadRenewal = (
       watch: object,
@@ -225,7 +225,7 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
           if (!renewed) return
           return { watch: next.watch, ownerKey: renewed.ownerKey, port: renewed.port, still: next.still }
         }
-      } : undefined)
+      } : undefined, () => groups.uncappedFor(groupId)?.botText === true)
       for (const key of personalMethods) if (!session.personal.includes(key)) delete scoped[key]
       for (const key of ['groups.rights.read', 'groups.rights.save'] as const)
         if (!session.methods.includes(key)) delete scoped[key]

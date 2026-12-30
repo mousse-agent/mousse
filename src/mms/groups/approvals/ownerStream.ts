@@ -73,6 +73,8 @@ export interface ApprovalPorts {
   /** Atomic, idempotent by id. Verify the signed owner revision, content, expiry, policy
    * and exact current context together before accepting any bytes. No upload on refusal. */
   publish(delivery: Delivery): Promise<Receipt | 'stale'>
+  /** Whether every enrolled device of this owner reads approval cards past 4,000 chars and 10 files in `groupId`. */
+  uncapped?(groupId: string): boolean
 }
 
 export function fail(code: 'cannot_check' | 'approval_void' | 'stale_revision' | 'expired' | 'id_conflict' = 'cannot_check'): never {

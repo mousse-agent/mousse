@@ -149,7 +149,7 @@ function pending(value: unknown) {
 
 /** Profile-scoped, already verified by GroupService. No read-before-write:
  * an exact opId retry must still work after the card disappears from the list. */
-export function approvalHandlers(session: Session): GroupPermissionHandlers {
+export function approvalHandlers(session: Session, uncapped?: () => boolean): GroupPermissionHandlers {
   const handlers: GroupPermissionHandlers = {}
   const { lifetime } = session
   if (lifetime.aborted || !Array.isArray(session.methods)) return handlers
@@ -160,7 +160,8 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
       const current = () => !active.aborted && session.lifetime === lifetime &&
         Array.isArray(session.methods) && session.methods.includes(method)
       try {
-        requireValid(current() && validPermissionInput(method, input))
+        const flags = method === 'groups.approvals.revise' ? { approvals: uncapped?.() === true } : undefined
+        requireValid(current() && validPermissionInput(method, input, flags))
         if ('approvalId' in input) requireValid(id(input.approvalId))
         if (method === 'groups.approvals.revise') {
           const edit = input as GroupPermissionCalls['groups.approvals.revise'][0]
@@ -176,7 +177,7 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
         return reply
       } catch (error) {
         const code = current() && error instanceof DomainRpcError &&
-          ['approval_void', 'expired', 'id_conflict', 'stale_revision', 'not_available', 'readers_changed'].includes(error.code)
+          ['approval_void', 'expired', 'id_conflict', 'stale_revision', 'not_available', 'readers_changed', 'limit'].includes(error.code)
           ? error.code : 'cannot_check'
         throw new DomainRpcError(code, 'Group approval unavailable.')
       }
