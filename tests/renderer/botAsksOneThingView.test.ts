@@ -54,6 +54,8 @@ it('a voice chat says what is asked during it one at a time, the next once the l
   const { waiting: _waiting, ...said } = first!
   expect(nextAloud({ before, said: 'm2' }, [old!, second!, { ...said, seq: 9 }])).toBeUndefined()
   expect(nextAloud({ before, said: 'm2' }, [old!, second!])).toBe('m3')
+  // The computer could not be reached for it: it is said once it can, not skipped with all after it.
+  expect(nextAloud({ before, said: 'm2' }, [old!, first!, second!])).toBe('m2')
 })
 
 const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')

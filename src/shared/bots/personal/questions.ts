@@ -378,7 +378,7 @@ export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choic
 }
 
 /** `question_ask`'s answer once the question is kept: it ends the reply, in the same message. */
-export const QUESTION_ASKED_TEXT = "It goes to the owner at the end of your reply, in the same message, with its buttons. Don't repeat it in your reply; end your turn."
+export const QUESTION_ASKED_TEXT = "It goes to the owner with your reply, with its buttons. Don't repeat it in your reply; end your turn."
 
 /** `question_ask`'s answer in work: the question is in the chat now, and the work waits for the answer. */
 export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner gets it, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'

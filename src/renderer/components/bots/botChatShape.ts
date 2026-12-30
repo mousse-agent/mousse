@@ -480,9 +480,10 @@ export interface AskedAloud { before: ReadonlySet<string>; said?: string }
 
 /**
  * Which of the messages that wait on the owner a voice chat says next: nobody reads a list while they talk. One at a
- * time, the next once the last one said is answered; what waited before the voice chat stays on the list.
+ * time, the next once the last one said is answered (one still waiting never came into the chat: it is tried again);
+ * what waited before the voice chat stays on the list.
  */
 export function nextAloud({ before, said }: AskedAloud, open: readonly BotChatMessage[]): string | undefined {
-  if (open.some((message) => message.id === said)) return undefined
+  if (open.some((message) => message.id === said && !message.waiting)) return undefined
   return open.find((message) => message.waiting && !before.has(message.id))?.id
 }
