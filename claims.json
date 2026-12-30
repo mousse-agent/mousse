@@ -52,15 +52,6 @@
       ],
       "claimedAt": "2026-12-29T18:25:32.833Z",
       "expiresAt": "2026-12-29T20:25:32.833Z"
-    },
-    {
-      "task": "voice-chat-microphone-comes-back",
-      "session": "pc-edd4ed-48c941",
-      "machine": "pc-edd4ed",
-      "branch": "voice-chat-microphone-comes-back",
-      "paths": [],
-      "claimedAt": "2026-12-30T17:14:39.544Z",
-      "expiresAt": "2026-12-30T19:14:39.544Z"
     }
   ]
 }
