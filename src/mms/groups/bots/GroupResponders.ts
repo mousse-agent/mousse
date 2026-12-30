@@ -1376,6 +1376,12 @@ export class GroupResponders {
           choose('first')
           continue
         }
+        // An earlier version did not keep whether its client passed on what one bot asks another. It keeps this answer in
+        // another form, so nothing of this one went out: it asked nobody.
+        if (code === 'id_conflict' && run.kept.pending!.asked?.[n] === 'old') {
+          choose('none')
+          continue
+        }
         if (!REFUSED.has(code)) throw error
         run.failed = true
         this.tell()

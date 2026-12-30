@@ -2426,17 +2426,19 @@ describe('an answer to many bots that was kept is sent again just as it was', ()
   const pending = () => store().load('acc1').find((one) => one.botId === botId)!
   const opIdOf = (messageId: string) => createHash('sha256').update(JSON.stringify([botId, messageId])).digest('hex')
 
-  it('by an earlier version, which asked the first 32 and said nothing of the others', async () => {
+  it.each([['asked the first 32 and said nothing of the others', true, true], ['could ask no bot at all', false, true], ['asked the first 32, though the client passes no question on now', true, false]])('by an earlier version, which %s', async (_, asked32, now) => {
     await cutOff()
     const { pending: was, ...rest } = pending()
     const { asked: _, ...old } = was!
     store().save({ ...rest, pending: old })
     const opId = opIdOf(old.messageId)
-    group.kept.set(opId, { text: WORDS, mentions: others.slice(0, 32) })
+    const mentions = asked32 ? others.slice(0, 32) : undefined
+    group.kept.set(opId, { text: WORDS, ...(mentions ? { mentions } : {}) })
     group.before = () => undefined
+    group.asks = now
     open()
     await settled()
-    expect([...group.posted]).toEqual([[opId, { channelId: HELP, text: WORDS, mentions: others.slice(0, 32) }]])
+    expect([...group.posted]).toEqual([[opId, { channelId: HELP, text: WORDS, mentions }]])
   })
 
   it.each([['passed no such question on then, and does now', false], ['passes no such question on any more', true]])('when the Groups client %s', async (_, then) => {

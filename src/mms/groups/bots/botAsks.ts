@@ -49,7 +49,7 @@ export function written(reply: string, place: Place, botId: string, asks: boolea
   const others = new Set(askable(place, botId).map((bot) => bot.botId))
   const tagged = new Set<string>()
   // Once chosen it stays, whatever the client passes on by now.
-  const passesOn = asked === 'all' || asked === 'first' || (asked !== 'none' && asks)
+  const passesOn = asked ? asked !== 'none' : asks
   const text = reply.replace(TOKEN, (_, id: string) => {
     if (passesOn && others.has(id)) tagged.add(id)
     return `@${place.info.bots.find((bot) => bot.botId === id)?.name ?? 'bot'}`
