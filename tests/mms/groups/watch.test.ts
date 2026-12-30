@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, type GroupSend } from '../../../src/shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, type GroupSend } from '../../../src/shared/groups'
 import { GroupService, type GroupWatchEvent } from '../../../src/mms/groups/GroupService'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { registerGroupMethods, registerGroupWatch } from '../../../src/mms/groups/registerMethods'
@@ -1801,6 +1801,133 @@ describe('40-mention sends with extra mentions enabled', () => {
     expect(validPermissionInput('groups.private.send', { ...privateBase, mentions: many.slice(0, 32) })).toBe(true)
     expect(validPermissionInput('groups.private.send', { ...privateBase, mentions: many.slice(0, 33) })).toBe(false)
     expect(validPermissionInput('groups.private.send', { ...privateBase, mentions: many })).toBe(false)
+    await groups.close()
+  })
+})
+
+describe('owner device abilities and uncapped watch gates (mousse-spaces#243, #251)', () => {
+  const fullAbilities = [...GROUP_DEVICE_ABILITIES]
+  const bothUncapped = { uncapped: { approvals: true, botText: true } }
+
+  async function startedWithAbilities(abilities: readonly string[] = fullAbilities, supportsUncapped = true) {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child, undefined, undefined, true, supportsUncapped)
+    const caps = groups.capabilities()
+    child.receive({ re: 1, result: { version: 2, capabilities: pinned, ...(supportsUncapped ? { abilities } : {}) } })
+    return { child, groups, caps: await caps }
+  }
+
+  async function watchedWithUncapped(child: Child, groups: GroupService, ack: object, events: GroupWatchEvent[] = []) {
+    const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => events.push(e))
+    await tick()
+    const req = child.requests.at(-1)!
+    child.receive({ re: req.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    return { req, reply: await reply }
+  }
+
+  it('sends hello.abilities and watch.uncapped only to a supporting client', async () => {
+    const old = await startedWithAbilities(fullAbilities, false)
+    expect(old.child.requests[0]!.input).toEqual({ version: 2 })
+    expect(Object.hasOwn(old.child.requests[0]!.input as object, 'abilities')).toBe(false)
+    const { req: oldWatch } = await watchedWithUncapped(old.child, old.groups, {})
+    expect(Object.hasOwn(oldWatch.input as object, 'uncapped')).toBe(false)
+    expect(old.groups.uncappedFor(groupId)).toBeUndefined()
+    await old.groups.close()
+
+    const modern = await startedWithAbilities()
+    expect(modern.child.requests[0]!.input).toEqual({ version: 2, abilities: fullAbilities })
+    const { req: newWatch, reply } = await watchedWithUncapped(modern.child, modern.groups, bothUncapped)
+    expect((newWatch.input as { uncapped?: boolean }).uncapped).toBe(true)
+    expect(reply.uncapped).toEqual({ approvals: true, botText: true })
+    expect(modern.groups.uncappedFor(groupId)).toEqual({ approvals: true, botText: true })
+    await modern.groups.close()
+  })
+
+  it.each([
+    ['missing abilities when declared', true, { version: 2, capabilities: pinned }],
+    ['unknown ability name', true, { version: 2, capabilities: pinned, abilities: ['approvals-uncapped', 'later-v9'] }],
+    ['unsorted abilities', true, { version: 2, capabilities: pinned, abilities: ['bot-text-uncapped', 'approvals-uncapped'] }],
+    ['duplicate ability', true, { version: 2, capabilities: pinned, abilities: ['approvals-uncapped', 'approvals-uncapped'] }],
+    ['extra hello key', true, { version: 2, capabilities: pinned, abilities: fullAbilities, extra: true }],
+    ['abilities returned when not declared', false, { version: 2, capabilities: pinned, abilities: fullAbilities }]
+  ])('refuses malformed hello reply: %s', async (_name, supportsUncapped, result) => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child, undefined, undefined, true, supportsUncapped)
+    const caps = groups.capabilities()
+    child.receive({ re: 1, result })
+    await expect(caps).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it.each([
+    ['string instead of boolean', { uncapped: { approvals: 'yes', botText: false } }],
+    ['missing botText flag', { uncapped: { approvals: true } }],
+    ['unknown flag', { uncapped: { approvals: true, botText: true, receipts: true } }],
+    ['boolean instead of object', { uncapped: true }]
+  ])('refuses a watch reply whose uncapped has %s and stops the client', async (_name, ack) => {
+    const { child, groups } = await startedWithAbilities()
+    const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    await expect(reply).rejects.toMatchObject({ code: 'unavailable' })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('tracks uncapped changes, downgrades to undefined, and rejects malformed uncapped events', async () => {
+    const { child, groups } = await startedWithAbilities()
+    const events: GroupWatchEvent[] = []
+    await watchedWithUncapped(child, groups, { uncapped: { approvals: false, botText: false } }, events)
+    expect(groups.uncappedFor(groupId)).toBeUndefined()
+
+    child.receive({ ev: 'groups.changed', groupId, reason: 'uncapped', uncapped: { approvals: true, botText: false } })
+    expect(groups.uncappedFor(groupId)).toEqual({ approvals: true, botText: false })
+    expect(events.at(-1)).toEqual({ groupId, reason: 'uncapped', uncapped: { approvals: true, botText: false } })
+
+    child.receive({ ev: 'groups.changed', groupId, reason: 'uncapped', uncapped: { approvals: false, botText: false } })
+    expect(groups.uncappedFor(groupId)).toBeUndefined()
+    expect(events.at(-1)).toEqual({ groupId, reason: 'uncapped' })
+    expect(child.kill).not.toHaveBeenCalled()
+
+    child.receive({ ev: 'groups.changed', groupId, reason: 'uncapped', uncapped: { approvals: true } })
+    expect(child.kill).toHaveBeenCalled()
+    await groups.close()
+  })
+
+  it('treats uncapped as unknown while a watch renews and after a client restart', async () => {
+    const children: Child[] = []
+    const groups = new GroupService('p', 'home', vi.fn(), () => {
+      const child = new Child()
+      children.push(child)
+      return child
+    }, undefined, undefined, true, true)
+    groups.setPassBroker(async () => {})
+    const hello = async () => {
+      await tick()
+      children.at(-1)!.receive({ re: 1, result: { version: 2, capabilities: pinned, abilities: fullAbilities } })
+      await tick()
+    }
+    const first = groups.capabilities()
+    await hello()
+    await first
+    await watchedWithUncapped(children[0]!, groups, bothUncapped)
+    expect(groups.uncappedFor(groupId)).toEqual({ approvals: true, botText: true })
+
+    children[0]!.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'pass_expired' })
+    await tick()
+    await tick()
+    const reopen = children[0]!.requests.at(-1)!
+    expect(reopen.op).toBe('groups.watch')
+    expect(groups.uncappedFor(groupId)).toBeUndefined()
+
+    children[0]!.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }], ...bothUncapped } })
+    await tick()
+    expect(groups.uncappedFor(groupId)).toEqual({ approvals: true, botText: true })
+
+    children[0]!.emit('close')
+    await tick()
+    expect(groups.uncappedFor(groupId)).toBeUndefined()
     await groups.close()
   })
 })

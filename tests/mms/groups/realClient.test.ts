@@ -6,9 +6,9 @@ import { join } from 'node:path'
 import { afterAll, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
-import { groupClientInstalled, provisionHostedProfile } from '../../../src/mms/groups/pipe'
+import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
 import { GROUP_FILE_OPS } from '../../../src/shared/groupFiles'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
 // Source-only runs may omit the native build. The live job must exercise the
 // same staged executable the desktop app will resolve, even under Vitest.
@@ -80,8 +80,12 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   const withAsks = '9fff7fde96b38ef9e90f966c0cead5686fcfd7e1f831a226c31e6b554f33d79a'
   // Adds `groups.features { accountDevices: true }` (#261); same 129 ops.
   const withAccountDevicesFeatures = '2036607df721101a3472a652d2f1f8c46e78cb351c321ec885abdb798000946d'
+  // Adds `receipts-uncapped` and private abilities declarations/epoch checks (#259, #260, #262, #264, #265); same 129 ops.
+  const withUncapped = '79ce4b9e327c2e864bfe4e2e929c558e09002b462005347d2155e32a1b8d18fd'
+  // Adds `groups.abilities` and `groups.uncapped` markers (#275) and one-connection hello memory (#277); 131 ops.
+  const withAbilitiesMarkers = '1f599b99703f48eded984ceeb17975651a580a140b92984ffe9df3b5311856bb'
   const countOf = (commit: string) =>
-    commit === withAsks || commit === withAccountDevicesFeatures ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
+    commit === withAbilitiesMarkers ? 131 : commit === withAsks || commit === withAccountDevicesFeatures || commit === withUncapped ? 129 : commit === withFiles ? 128 : commit === beforeDrafts ? 117 : commit === filesAndReactions ? 125 : commit === offersLimits ? 121 : commit === limitsOptIn ? 124 : 120
   const workers = (commit: string) => [
     ...(commit === beforeDrafts ? [] : ['groups.approvals.draft.context', 'groups.approvals.draft.supply', 'groups.approvals.draft.fail']),
     'groups.owner.publication.lookup', 'groups.owner.publication.commit',
@@ -142,7 +146,7 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...GROUP_SERVER_METHODS,
           ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
-          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? GROUP_REACTION_METHODS : []),
+          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? GROUP_REACTION_METHODS : []),
           'groups.watch',
           'groups.messages.meta',
           'groups.messages.sent',
@@ -179,12 +183,13 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...privateOps,
           ...ownerOps,
           ...internal,
-          ...([filesAndReactions, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? GROUP_FILE_OPS : []),
+          ...([filesAndReactions, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? GROUP_FILE_OPS : []),
           // What a Group's server takes (`limits` on a watch that asks), and the account op, inert: MMS forwards neither.
-          ...([offersLimits, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.limits'] : []),
-          ...([limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.account'] : []),
-          ...([withFiles, withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.names'] : []),
-          ...([withAsks, withAccountDevicesFeatures].includes(commit) ? ['groups.bots.asks'] : []),
+          ...([offersLimits, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.limits'] : []),
+          ...([limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.account'] : []),
+          ...([withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.names'] : []),
+          ...([withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.bots.asks'] : []),
+          ...(commit === withAbilitiesMarkers ? ['groups.abilities', 'groups.uncapped'] : []),
           'groups.roles',
           'groups.roles.list',
           'groups.roles.save',
@@ -278,6 +283,61 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
     } finally {
       await groups.close()
       rmSync(watchHome, { recursive: true, force: true })
+    }
+  }, 30000)
+
+  it('accepts the real client hello reply with abilities declared, parses watch uncapped, and keeps the pipe open', async () => {
+    const stampPath = join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT')
+    let commit: string
+    try {
+      commit = readFileSync(stampPath, 'utf8').trim()
+    } catch (error) {
+      throw new Error(`Staged mousse-spaces-client is installed but ${stampPath} is missing or unreadable: ${(error as Error).message}`)
+    }
+    const preAbilities = [rolesOnly, localOnly, beforeDrafts, filesAndReactions, offersLimits, limitsOptIn, withFiles]
+    if (preAbilities.includes(commit)) {
+      console.info(`[groups] skipping abilities contract check: staged commit ${commit.slice(0, 8)} predates hello.abilities and groups.watch.uncapped`)
+      return
+    }
+    expect(
+      UNCAPPED_COMMITS.has(commit),
+      `SPACES_COMMIT ${commit} is missing from UNCAPPED_COMMITS in src/mms/groups/pipe.ts: add the new pin to UNCAPPED_COMMITS after checking it keeps hello.abilities and groups.watch.uncapped`
+    ).toBe(true)
+
+    const abilitiesHome = mkdtempSync(join(tmpdir(), 'spaces-abilities-'))
+    provision(abilitiesHome)
+    expect(groupClientSupportsUncapped()).toBe(true)
+    const groups = new GroupService('abilities', abilitiesHome, vi.fn(), undefined, undefined, undefined, true, true)
+    try {
+      // Strict hello(value, true) accepts the real reply: exact {version, capabilities, abilities}, sorted and unique.
+      const listed = await groups.listed()
+      expect(listed).toHaveLength(countOf(commit))
+      if (commit === withAbilitiesMarkers) {
+        expect(listed).toEqual(expect.arrayContaining(['groups.abilities', 'groups.uncapped']))
+      }
+      const session = (groups as unknown as {
+        session?: { over: boolean; declaredAbilities: ReadonlySet<string> }
+      }).session
+      expect(session).toBeDefined()
+      expect(session!.over).toBe(false)
+      expect([...session!.declaredAbilities]).toEqual([...GROUP_DEVICE_ABILITIES])
+
+      // WatchRequest uses deny_unknown_fields and parses before connect(). Nothing listens at 127.0.0.1:9,
+      // so a full uncapped watch ack is not reachable here, but a non-invalid_request refusal proves uncapped: true parsed.
+      const groupId = randomBytes(16).toString('hex')
+      const refused = await groups.watch({ groupId, channelIds: [randomBytes(16).toString('hex')] }, 'w', vi.fn()).then(
+        () => 'watched',
+        (error: { code?: string }) => error.code
+      )
+      expect(['access_denied', 'unavailable', 'trust_failed', 'limit']).toContain(refused)
+
+      // Still the exact same live client: pipe stayed open without restart.
+      await expect(groups.capabilities()).resolves.toContain('groups.watch')
+      expect((groups as unknown as { session?: unknown }).session).toBe(session)
+      expect(session!.over).toBe(false)
+    } finally {
+      await groups.close()
+      rmSync(abilitiesHome, { recursive: true, force: true })
     }
   }, 30000)
 })

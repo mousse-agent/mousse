@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { mapServerAccountDeviceError } from '../../../src/mms/groups/accountDevices'
-import { command } from '../../../src/mms/groups/pipe'
+import { command, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { GROUP_REACTION_METHODS, type GroupSend } from '../../../src/shared/groups'
@@ -200,10 +201,18 @@ describe('profile child transport', () => {
     await Promise.resolve()
     child.receive(frame({ re: 2, result: page }))
     await expect(listed).resolves.toEqual(page)
-    expect(spaces.operations).toHaveLength(129)
+    expect(spaces.operations).toHaveLength(131)
     expect(await groups.listed()).toEqual(spaces.operations)
     expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_REACTION_METHODS]))
     await groups.close()
+  })
+
+  it('lists the pinned SPACES_COMMIT in UNCAPPED_COMMITS so bumps cannot silently turn abilities off', () => {
+    const pin = readFileSync('native/spaces-client/SPACES_COMMIT', 'utf8').trim()
+    expect(
+      UNCAPPED_COMMITS.has(pin),
+      `SPACES_COMMIT ${pin} is missing from UNCAPPED_COMMITS in src/mms/groups/pipe.ts: add the new pin to UNCAPPED_COMMITS after checking it keeps hello.abilities and groups.watch.uncapped`
+    ).toBe(true)
   })
 
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
