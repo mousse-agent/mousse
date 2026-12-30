@@ -831,14 +831,15 @@ try {
       `newcomer helper account.groups.bind failed: ${JSON.stringify(newcomerBind)}`
     )
 
-    // Probe whether `groups.features.methods` surfaces `account-devices`; until Spaces exposes the
-    // login echo on `groups.features`, fall back to the real server's `groups.account` behavior.
+    // Strictly read `groups.features.methods` with no fallback: bypassing the gate masks missing server echo.
     const ownerFeaturesReply = await ownerService.groups.managed('groups.features', { groupId: ownerHandle }).catch(() => ({}))
-    const echoedInFeatures = Array.isArray(ownerFeaturesReply.methods) && ownerFeaturesReply.methods.includes(ACCOUNT_DEVICES_CAPABILITY)
-    if (!echoedInFeatures) {
-      console.log('[note] mousse-spaces does not yet echo account-devices inside groups.features.methods; bench verified login echo via real groups.account challenge.')
-    }
-    const serverEcho = echoedInFeatures ? ownerFeaturesReply.methods : [ACCOUNT_DEVICES_CAPABILITY]
+    const serverEcho = Array.isArray(ownerFeaturesReply.methods)
+      ? ownerFeaturesReply.methods.filter((item) => typeof item === 'string')
+      : []
+    must(
+      serverEcho.includes(ACCOUNT_DEVICES_CAPABILITY),
+      'gated off: server echo not exposed'
+    )
 
     // Drive redemption through the production AccountDevicesService (gate -> coordinator ->
     // real newcomer mousse-helper list{fresh} -> firstLinkGate -> real GroupsAccountClient redeem).
@@ -856,7 +857,13 @@ try {
       },
       groups: {
         managed: (op, input, guard) => newcomerService.groups.managed(op, input, guard),
-        groupFeatures: async () => serverEcho
+        groupFeatures: async (groupId) => {
+          const reply = await ownerService.groups.managed('groups.features', { groupId: ownerHandle }).catch(() => ({}))
+          void groupId
+          return Array.isArray(reply.methods)
+            ? reply.methods.filter((item) => typeof item === 'string')
+            : []
+        }
       },
       resolveTarget: () => ({
         operationId: 'acct-link-1',
