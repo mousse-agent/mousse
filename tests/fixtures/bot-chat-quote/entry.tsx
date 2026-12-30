@@ -20,11 +20,13 @@ const prose = (seed: number, length: number) => { let text = ''; for (let index 
 /**
  * 160 messages; the chat loads the newest 50 first. "retry the build" is in m40 (not loaded at first), twice in m140,
  * with an emoji and bold words before the second, and again in m156, the nearest to the end. m120 is folded, and its
- * last words are past the fold.
+ * last words are past the fold. m90 is in the second page, with rows above it that are not drawn until the reader gets
+ * there.
  */
 const SPECIAL: Record<number, string> = {
   2: 'Our first plan was the **copper kettle** one.',
   40: 'You can retry the build from here.',
+  90: 'I left the paper boat on your desk.',
   120: `${Array.from({ length: 12 }, (_, index) => prose(index, 260)).join('\n\n')}\n\nThe very last line is the silver lantern.`,
   140: 'First 🚀 **do not** retry the build yet. Once the `disk` is clean, you can retry the build and it passes.',
   156: 'Say so and I will retry the build tonight.'

@@ -45,6 +45,8 @@ async function main() {
     await until('qa.ready()', 'the chat drew its newest message')
     await execute('qa.frames(4)')
     window.webContents.debugger.attach('1.3')
+    // Whatever this computer is set to: the scroll there and the blink run.
+    await window.webContents.debugger.sendCommand('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] })
     const click = async (selector: string) => {
       await until(`qa.point(${JSON.stringify(selector)}) !== null`, `${selector} is shown`)
       const { x, y } = await execute<{ x: number; y: number }>(`qa.point(${JSON.stringify(selector)})`)
@@ -81,30 +83,38 @@ async function main() {
     const first = await jump('[data-message-id="m161"] .bot-you-bubble button.sent-quote-pill:nth-last-of-type(2)')
     const other = await jump('[data-message-id="m161"] .bot-you-bubble button.sent-quote-pill:last-of-type')
 
-    // A quote nothing knows the place of: its words are only in a message two pages above those loaded.
-    await execute('qa.legacy("> copper kettle\\n\\nthat one")')
+    // A quote nothing knows the place of: its words are in a message of the page above those loaded. The rows above
+    // that one join the chat too, and leave it where it is.
+    await execute('qa.legacy("> paper boat\\n\\nwhich desk?")')
     await until('qa.pills() === 4', 'the older quote shows')
-    const unloaded = await jump(pillOf('m162'))
+    const older = await jump(pillOf('m162'))
+    await until('Boolean(document.querySelector(\'[data-message-id="m61"]\'))', 'the rows above it were drawn')
+    await execute('qa.frames(4)')
+    const settled = await view()
+    // One whose words are in the chat's second message.
+    await execute('qa.legacy("> copper kettle\\n\\nthat one")')
+    await until('qa.pills() === 5', 'the oldest quote shows')
+    const oldest = await jump(pillOf('m163'))
     // The words are past a long message's fold, which opens.
     await execute('qa.legacy("> silver lantern\\n\\nwhat is it?")')
-    await until('qa.pills() === 5', 'the quote of folded words shows')
-    const folded = await jump(pillOf('m163'))
+    await until('qa.pills() === 6', 'the quote of folded words shows')
+    const folded = await jump(pillOf('m164'))
     // Already on screen: nothing moves.
     await execute('qa.legacy("> what is it?\\n\\na lamp")')
-    await until('qa.pills() === 6', 'the quote of the message above shows')
+    await until('qa.pills() === 7', 'the quote of the message above shows')
     await until('qa.view().words === null', 'nothing is lit any more')
     await execute('qa.toEnd()')
     const resting = await view()
-    await click(pillOf('m164'))
+    await click(pillOf('m165'))
     await until('qa.view().words !== null || qa.view().lit.length > 0', 'the message above lit')
     const visible = await view()
     // Words no message holds: the chat stays where it is, and says so.
     await execute('qa.legacy("> purple submarine\\n\\nwhere?")')
-    await until('qa.pills() === 7', 'the quote of no message shows')
+    await until('qa.pills() === 8', 'the quote of no message shows')
     await until('qa.view().words === null && qa.view().lit.length === 0', 'nothing is lit any more')
     await execute('qa.toEnd()')
     const before = await view()
-    await click(pillOf('m165'))
+    await click(pillOf('m166'))
     await execute('qa.frames(40)')
     const missing = await view()
     // With motion off the landing is at once and the words are lit, still, until they go out.
@@ -112,7 +122,7 @@ async function main() {
     const still = await jump(pillOf('m161'))
     const pageErrors = await execute<string[]>('qa.errors()')
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ draft, sent, second, again, first, other, unloaded, folded, resting, visible, before, missing, still, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ draft, sent, second, again, first, other, older, settled, oldest, folded, resting, visible, before, missing, still, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

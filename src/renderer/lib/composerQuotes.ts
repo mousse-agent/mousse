@@ -178,8 +178,9 @@ export function quoteRegistry(): QuoteRegistry {
 }
 
 /**
- * Registers `text`, selected at `source` when that is known, and returns its token. The newest quotes are kept; the oldest go past the limit. `memoryOnly`: the
- * words stay out of local storage, as a Group's messages are never on disk unencrypted. Its drafts end with the window too.
+ * Registers `text`, selected at `source` when that is known, and returns its token. The newest quotes are kept; the
+ * oldest go past the limit. `memoryOnly`: the words stay out of local storage, as a Group's messages are never on disk
+ * unencrypted. Its drafts end with the window too.
  */
 export function registerQuote(text: string, memoryOnly = false, source?: QuoteSource): string {
   const registry = quoteRegistry()

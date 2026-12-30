@@ -1707,7 +1707,18 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // latest says New message.
   const newest = messages.at(-1)
   const scroll = useBotTranscriptScroll(transcript, { botId: bot.id, lastSeq, newestReply: newest?.author === 'bot' ? newest.id : undefined, sent: pending.length })
-  const { away, unseen, toEnd } = scroll
+  const { away, unseen, landing, toEnd } = scroll
+  // At the top of the rows drawn: the next loaded rows above join them, else the next page is asked for, and joins
+  // them once it arrived (the controller keeps the reader's row where it is as they are drawn above it).
+  const drawAbove = useCallback(() => {
+    if (!transcript.current || transcript.current.scrollTop >= 60) return
+    const rows = shownRef.current
+    const first = startOf(rows, fromRef.current)
+    if (first > 0) setFrom(rowKey(rows[Math.max(0, first - BOT_CHAT_WINDOW_STEP)]!))
+    else if (store().chats[bot.id]?.hasMore) void store().loadOlder(bot.id).then((outcome) => { if (outcome === 'loaded' && botIdRef.current === bot.id) setFrom(OLDEST) })
+  }, [bot.id, store])
+  // Once a landing is over: it may have stopped at the top of the rows drawn.
+  useEffect(() => (landing ? drawAbove : undefined), [landing, drawAbove])
   // A pinned line hides while its full message is on screen, so it never shows twice.
   const pinned = useMemo(() => pinnedOf(messages, bot), [messages, bot])
   // The needs-you slot of this chat, and every bot message with something in it, however old (`BotChatCache.open`, not
@@ -1954,23 +1965,14 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
       <div className="bot-transcript-area">
-      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={(event) => {
-        const element = event.currentTarget
+      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={() => {
         const { following, down } = scroll.onScroll()
         measure()
         // Back at the end, only the newest rows are drawn again; away from it, the rows drawn hold still. A scroll up
         // that starts at the end (to a quote or a find match above) keeps the rows it is heading for.
         if (following && down) setFrom(undefined)
         else if (from === undefined && firstShown !== undefined) setFrom(firstShown)
-        // At the top of the rows drawn: the next loaded rows above join them, else the next page is asked for, and
-        // joins them once it arrived (the controller keeps the reader's row where it is as they are drawn above it).
-        if (element.scrollTop < 60) {
-          if (start > 0) setFrom(rowKey(shown[Math.max(0, start - BOT_CHAT_WINDOW_STEP)]!))
-          else if (chat?.hasMore) {
-            const asked = bot.id
-            void store().loadOlder(asked).then((outcome) => { if (outcome === 'loaded' && botIdRef.current === asked) setFrom(OLDEST) })
-          }
-        }
+        if (!landing) drawAbove()
       }}>
         {!chat && load === 'loading' && <div className="bot-load-state" role="status"><Loader2 size={14} className="chat-spin" aria-hidden />Loading messages…</div>}
         {!chat && load === 'failed' && <div className="bot-load-state is-failed" role="status">
