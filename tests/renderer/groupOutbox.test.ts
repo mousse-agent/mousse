@@ -495,3 +495,67 @@ it('has it kept that a message was given up, again and again until it is, and wa
   expect(mark).toHaveBeenCalledTimes(4)
   expect(send).not.toHaveBeenCalled()
 })
+
+it('retries a 40-mention send with the same ID and mentions after a lost reply so it commits once', async () => {
+  const forty = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
+  const message: GroupSend = { ...input(1, 'All hands'), mentions: forty }
+  deliver = async (sent) => {
+    accept(sent)
+    throw refuse('offline')
+  }
+  outbox.add('c', message)
+  await pass(0)
+  expect(states()).toEqual(['queued'])
+  deliver = async (sent) => accept(sent)
+  await pass(1000)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls.map(([sent]) => [sent.clientMessageId, sent.mentions])).toEqual([
+    ['id-1', forty],
+    ['id-1', forty]
+  ])
+  expect(accepted.size).toBe(1)
+  expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11' })
+})
+
+it('keeps a 40-mention message and its mentions on invalid_params refusal, and retries the same message after recovery', async () => {
+  const forty = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
+  const message: GroupSend = { ...input(1, 'All hands'), mentions: forty }
+  deliver = async () => {
+    throw refuse('invalid_params')
+  }
+  outbox.add('c', message)
+  await pass(0)
+  expect(accepted.size).toBe(0)
+  expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
+  expect(queue()[0]!.maybe).toBeFalsy()
+  expect(failedIn).toHaveBeenCalledWith('c', false)
+
+  // Still downgraded: Retry refuses again without losing text or mentions.
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(accepted.size).toBe(0)
+  expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
+
+  // After recovery, Retry sends the exact same clientMessageId and 40 mentions once and clears the reason.
+  deliver = async (sent) => accept(sent)
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(send.mock.calls.map(([sent]) => [sent.clientMessageId, sent.mentions])).toEqual([
+    ['id-1', forty],
+    ['id-1', forty],
+    ['id-1', forty]
+  ])
+  expect(accepted.size).toBe(1)
+  expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11', input: message })
+  expect(queue()[0]!.tooManyMentions).toBeUndefined()
+
+  // An invalid_params refusal at or under 32 mentions is not labelled as tooManyMentions.
+  deliver = async () => {
+    throw refuse('invalid_params')
+  }
+  outbox.add('c', { ...input(2, 'Fine'), mentions: forty.slice(0, 32) })
+  await pass(0)
+  expect(queue()[1]).toMatchObject({ state: 'failed' })
+  expect(queue()[1]!.tooManyMentions).toBeUndefined()
+})

@@ -13,7 +13,8 @@ import {
   type GroupWatchInput,
   type GroupWatchReply,
   type GroupLimits,
-  groupMentionsFit
+  groupMentionsFit,
+  SEND_EXTRA_MENTIONS
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { validComputerProposal, validPermissionInput, validPhoneProposal } from './validation'
@@ -357,7 +358,8 @@ class Session {
     requireChat: boolean,
     valid: (value: unknown) => value is T,
     guard?: GroupSendGuard,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    beforeWrite?: () => DomainRpcError | undefined
   ): Promise<{ result: T; events: PassNeeded[] }> {
     let capabilities: GroupCapability[]
     try {
@@ -379,7 +381,10 @@ class Session {
       const { includeLook: _, ...plain } = input as GroupCalls['groups.info'][0]
       sent = plain
     }
-    const reply = await this.exchange(method, sent, valid, guard && (() => withdrawn(guard)), signal)
+    const hold = guard || beforeWrite
+      ? () => (guard ? withdrawn(guard) : undefined) ?? beforeWrite?.()
+      : undefined
+    const reply = await this.exchange(method, sent, valid, hold, signal)
     if (this.stopped) throw failure()
     return reply
   }
@@ -924,7 +929,8 @@ export class GroupService {
     private readonly invalidate: (reason: 'send' | 'open' | 'list' | 'disconnect') => void,
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
     private readonly installed: () => boolean = groupClientInstalled,
-    private readonly provisioned: (home: string) => boolean = groupProfileProvisioned
+    private readonly provisioned: (home: string) => boolean = groupProfileProvisioned,
+    private readonly extraMentions: boolean = SEND_EXTRA_MENTIONS
   ) {
     this.delegationWakes = new DelegationWakes(profileId)
   }
@@ -1068,10 +1074,17 @@ export class GroupService {
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
-    if (method === 'groups.send') {
-      const { groupId, mentions } = input as GroupCalls['groups.send'][0]
-      if (!groupMentionsFit(mentions.length, this.limitsFor(groupId))) throw failure('invalid_params')
-    }
+    const sendCheck =
+      method === 'groups.send'
+        ? () => {
+            const { groupId, mentions } = input as GroupCalls['groups.send'][0]
+            return groupMentionsFit(mentions.length, this.limitsFor(groupId), this.extraMentions)
+              ? undefined
+              : failure('invalid_params')
+          }
+        : undefined
+    const refused = sendCheck?.()
+    if (refused) throw refused
     let session: Session
     try {
       session = this.connect()
@@ -1091,7 +1104,7 @@ export class GroupService {
       validReply(method, input, value, allowEnrolledHandle)
     try {
       // A window that closes takes back what it asked: still waiting, it just leaves the queue (`Session.withdraw`).
-      const result = await this.passing(session, method, input, requireChat, valid, guard, signal)
+      const result = await this.passing(session, method, input, requireChat, valid, guard, signal, sendCheck)
       // The server has it, whoever still waits for this answer.
       this.settle(method, result)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
@@ -1130,7 +1143,7 @@ export class GroupService {
   /** What a message to this Group may go past now: what its live watch, on this client, says. The client checks again. Also read by bot replies (`botAsks`). */
   limitsFor(groupId: string): GroupLimits | undefined {
     const watch = this.watches.get(groupId)
-    return watch?.limits && watch.session === this.session && !watch.session.over ? watch.limits : undefined
+    return watch?.limits && watch.session === this.session && !watch.session.over && !watch.renewing ? watch.limits : undefined
   }
 
   /**
@@ -1756,7 +1769,8 @@ export class GroupService {
     requireChat: boolean,
     valid: (value: unknown) => value is T,
     guard?: GroupSendGuard,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    beforeWrite?: () => DomainRpcError | undefined
   ): Promise<T> {
     let renewed = false
     // Even a device with one private server may be adding a device that knows several.
@@ -1764,7 +1778,7 @@ export class GroupService {
     let sent = deviceList ? { ...(input as object), includeServer: true } : input
     for (;;) {
       try {
-        const { result, events } = await session.call(op, sent, requireChat, valid, guard, signal)
+        const { result, events } = await session.call(op, sent, requireChat, valid, guard, signal, beforeWrite)
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
