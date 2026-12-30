@@ -310,9 +310,11 @@ export class RoutedClient {
     session: BridgeClient,
     method: string,
     row: RoutedRow,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<{ outdated: boolean; key?: string }> {
-    const versions = await this.versions(node, session)
+    // `signal` ends only this caller's wait: the question goes on for whoever else asked it over this session.
+    const versions = signal ? (await this.infoWithSignal(node, session, signal))?.routed : await this.versions(node, session)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
@@ -501,7 +503,7 @@ export class RoutedClient {
     const computer = this.deps.computer(node)
     let session = await this.sessionFor(node, computer, options.signal)
     const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const supports = () => this.unsupportedKey(node, session, method, row, params)
+    const supports = () => this.unsupportedKey(node, session, method, row, params, options.signal)
     let verdict = await this.guard(node, session, computer, () =>
       supports().catch((error: unknown) => {
         const lost = (isLinkLoss(error) || session.state() !== 'open') && !isUnresponsive(error)
