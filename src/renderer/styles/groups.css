@@ -683,7 +683,7 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   }
 }
 /* The files of a message, above its words: pictures in place, any other file as one line. */
-.group-files { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.group-files, .group-files-portion { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; }
 .group-files:has(+ .group-message-text:not(:empty)) { margin-bottom: 6px; }
 .group-picture { display: block; max-width: 100%; padding: 0; border-radius: 8px; overflow: hidden; }
 .group-picture:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
