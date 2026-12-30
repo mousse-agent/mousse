@@ -79,7 +79,17 @@ const errors = new Set([
   'pass_expired',
   'stale_generation',
   // A watch that asked to go on from more than the server holds.
-  'reset_required'
+  'reset_required',
+  // Self-hosted account-wide membership (mousse-spaces#156; access_denied is already listed above).
+  'issuer_suspended',
+  'ticket_unknown',
+  'current_list_needed',
+  'fresh_proof_invalid',
+  'tag_key_mismatch',
+  'handoff_needed',
+  'suspended',
+  'revoked',
+  'unreachable'
 ])
 /** What comes with messages is a field of open and history, never a callable method. */
 const forwarded: readonly GroupCapability[] = [
@@ -116,6 +126,7 @@ export type ManagedOp =
   | (typeof permissionOps)[number]
   | ResponderOp
   | (typeof MANAGED_OPS)[number]
+  | 'groups.account'
   | 'groups.issuers.set'
   | 'groups.hosted.sync'
   | 'groups.hosted.clear'

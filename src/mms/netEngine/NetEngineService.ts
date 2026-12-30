@@ -27,6 +27,7 @@ import {
   grantWays as readGrantWays,
   isNetEngineWay,
   type DeviceWay,
+  type EngineFeature,
   type GrantWay,
   type NetEngineDevice,
   type NetEngineEnded,
@@ -373,6 +374,8 @@ export class NetEngineService implements EngineDirectoryPort {
    * The relay lists to read again (`relays`, `peers`, `grants`), gathered over `relayReadDebounceMs` so a burst of
    * events reads each list once. `relayReading` is the read running; what arrives meanwhile waits for the next.
    */
+  private readonly helperStateListeners = new Set<() => void>()
+  private readonly helperEventListeners = new Set<(event: Record<string, unknown>) => void>()
   private readonly relayWanted = new Set<RelayList>()
   private relayTimer?: ReturnType<typeof setTimeout>
   private relayReading?: Promise<void>
@@ -486,6 +489,43 @@ export class NetEngineService implements EngineDirectoryPort {
       if (this.helper === helper) this.toldName = name
     } catch {
       // The name it heard last stands.
+    }
+  }
+
+  /** What the currently attached helper announced in its `hello`, filtered through `ENGINE_FEATURES`. */
+  helperFeatures(): EngineFeature[] {
+    return this.helper?.features() ?? []
+  }
+
+  /** Subscribes to helper `hello` attach and channel close notifications. */
+  onHelperStateChange(listener: () => void): () => void {
+    this.helperStateListeners.add(listener)
+    return () => {
+      this.helperStateListeners.delete(listener)
+    }
+  }
+
+  /** Subscribes to events emitted by the currently attached helper. */
+  onHelperEvent(listener: (event: Record<string, unknown>) => void): () => void {
+    this.helperEventListeners.add(listener)
+    return () => {
+      this.helperEventListeners.delete(listener)
+    }
+  }
+
+  /** Sends one request to the currently attached helper, failing if no helper is attached. */
+  helperRequest(op: string, fields: Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (!this.helper) return Promise.reject(new NetError('peer_offline'))
+    return this.helper.request(op, fields)
+  }
+
+  private notifyHelperState(): void {
+    for (const listener of [...this.helperStateListeners]) {
+      try {
+        listener()
+      } catch {
+        // One listener cannot block helper lifecycle updates.
+      }
     }
   }
 
@@ -3552,6 +3592,16 @@ export class NetEngineService implements EngineDirectoryPort {
     })
     helper.onEvent((event) => {
       if (this.helper !== helper) return
+      for (const listener of [...this.helperEventListeners]) {
+        try {
+          listener(event)
+        } catch {
+          // One listener cannot block helper event delivery.
+        }
+      }
+    })
+    helper.onEvent((event) => {
+      if (this.helper !== helper) return
       this.direct.heard(event)
       if (event.ev === 'conn.down' && typeof event.conn === 'number') this.direct.closed(event.conn)
       // A relayed host's new reason shows on its row.
@@ -3567,6 +3617,7 @@ export class NetEngineService implements EngineDirectoryPort {
       this.grantWays.reset()
       this.lanAccess.reset()
       started.pairing.helperGone()
+      this.notifyHelperState()
       void this.cloudflare.useOrigin(undefined)
     })
     const told = this.selfName()
@@ -3586,6 +3637,7 @@ export class NetEngineService implements EngineDirectoryPort {
     await this.dropOwnerRoles(helper)
     if (this.helper !== helper) throw new NetError('peer_offline')
     this.plus.attach(helper)
+    this.notifyHelperState()
     this.toldName = told
     this.changed()
     // The helper's tombstones own removal: a route it removed is dropped from what this profile stores for the pairing,

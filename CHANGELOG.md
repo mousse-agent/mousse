@@ -875,6 +875,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
 - In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
 - In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
+- Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
 - In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
