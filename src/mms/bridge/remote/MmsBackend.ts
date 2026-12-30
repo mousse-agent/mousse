@@ -283,6 +283,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       }
     }
     if (method === 'projects.match') return mmsJson(await this.matchProject(params))
+    if (method === 'links.preview') return mmsJson({ preview: await this.services.linkPreviews.get(params.url as string) })
     if (method === 'usage.limits') return mmsJson(await profileUsageLimits(this.services))
     const composer = await this.composer(method, params, caller)
     if (composer !== undefined) return mmsJson(composer)
