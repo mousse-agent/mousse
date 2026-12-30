@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
@@ -28,7 +28,7 @@ import type { ComposerKeyHint } from '../PastedKeyHint'
 import { WithSentQuotes } from '../QuotePill'
 import { ThreadChip } from '../ThreadChip'
 import { showToast } from '../ui/Toast'
-import { canSendText, draftMentions, draftReply, draftText, MAX_MENTIONS, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
+import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
@@ -157,10 +157,17 @@ function MentionChips({
 }
 
 /** Under a message that could not be delivered. Until then only the clock in its bubble says it is on its way. */
-function NotSentLine({ maybe, tooManyFiles, onRetry, onRemove }: { maybe?: boolean; tooManyFiles?: boolean; onRetry(): void; onRemove(): void }) {
+function NotSentLine({ maybe, tooManyFiles, tooManyMentions, onRetry, onRemove }: { maybe?: boolean; tooManyFiles?: boolean; tooManyMentions?: boolean; onRetry(): void; onRemove(): void }) {
+  const label = tooManyFiles
+    ? 'Not sent: too many files in one message'
+    : tooManyMentions
+      ? `${maybe ? 'May not have been sent' : 'Not sent'}: mention up to ${GROUP_SEND_MENTIONS} bots`
+      : maybe
+        ? 'May not have been sent'
+        : 'Not sent'
   return (
     <p className="bot-not-sent" role="alert">
-      {tooManyFiles ? 'Not sent: too many files in one message' : maybe ? 'May not have been sent' : 'Not sent'} ·{' '}
+      {label} ·{' '}
       {!tooManyFiles && (
         <>
           <button type="button" title="Retrying never sends it twice" onClick={onRetry}>
@@ -322,6 +329,7 @@ function GroupMessageRow({
           <NotSentLine
             maybe={outgoing.maybe}
             tooManyFiles={outgoing.tooManyFiles}
+            tooManyMentions={outgoing.tooManyMentions}
             onRetry={() => chat.outbox.retry(chatKey, outgoing.input.clientMessageId)}
             onRemove={() => removeUnsent(chat, chatKey, outgoing.input.clientMessageId)}
           />
@@ -547,6 +555,7 @@ export function GroupChatComposer({
   const keyHint = useMemo<ComposerKeyHint>(() => ({ chat: `group:${closed ? 'private:' : ''}${box}`, text: 'Looks like a key. Whoever reads this message can use it.' }), [closed, box])
   // More than the old limit only where this Group's live watch takes them. Private messages keep it.
   const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
+  const mentionLimit = groupMentionLimit(limits)
   const tooMany = !groupMentionsFit(selected.size, limits)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -627,7 +636,7 @@ export function GroupChatComposer({
       {selected.size > 0 && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
-          title={tooMany ? `Mention up to ${MAX_MENTIONS} bots.` : 'Mentioning ' + bots
+          title={tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots (${selected.size} picked).` : 'Mentioning ' + bots
             .filter((bot) => selected.has(bot.id))
             .map((bot) => bot.description ? `@${bot.name} (${bot.description})` : `@${bot.name}`).join(', ')}
           actions={[{ label: 'Keep as text', disabled, onClick: () => chat.edit(view, draft, { start: 0, end: draft.length }) }]}
@@ -681,7 +690,7 @@ export function GroupChatComposer({
         onAttachedFilesChange={files?.set}
         attachmentStatus={attachmentStatus}
         // A file makes Send ready by itself: what else is wrong with the message has to hold it here.
-        sendBlocked={filesHold ?? (held?.length && !valid ? 'Shorten your message to send it' : null)}
+        sendBlocked={filesHold ?? (tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots` : held?.length && !valid ? 'Shorten your message to send it' : null)}
         messageLimit={16 * 1024}
         quotesInMemory
         reply={reply && onReply && {
