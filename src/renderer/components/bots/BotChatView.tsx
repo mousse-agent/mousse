@@ -92,13 +92,17 @@ import { slotModels, submitBotChat } from './runBotCommand'
 import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
+import { sentQuoteSource, type QuoteSource } from '../../lib/composerQuotes'
+import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessage } from '../../chat/components/agent-elements/quote-jump'
+import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
+import { openAround } from '../../chat/components/agent-elements/find/reveal'
 import { replyOnDoubleClick } from './replyGesture'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
 import { BotImageFiles, botFileImageUrl, botWebPictureId, useFailedFileImages } from './BotImages'
 import { botChatImages } from './imageSources'
 import type { RevealNavigation } from '../../chat/components/agent-elements/find/reveal'
-import { useBotChatFind } from './useBotChatFind'
+import { botQuoteTurns, useBotChatFind } from './useBotChatFind'
 import { type Spring, stepSpring } from './spring'
 import { LANDING_MARGIN, botTranscriptScroll, botTranscriptScrollOf, useBotTranscriptScroll } from './useBotTranscriptScroll'
 import { liveFileLinks } from '../../../shared/bots/personal/fileLinks'
@@ -245,15 +249,16 @@ export function botMessageScroller(botId: string): (id: string, landing: Landing
   }
 }
 
+const sayGone = () => { showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' }) }
+
 /**
  * Draws a message for a landing of its own (`beginBotNavigation`, which stops any other in the chat) and returns its
  * row and transcript; undefined when it is not shown. Only a message the whole chat was read without says it is gone.
  */
-async function landOn(botId: string, id: string): Promise<{ element: HTMLElement; lane: HTMLElement; landing: Landing } | undefined> {
-  const landing = beginBotNavigation(botId)
+async function landOn(botId: string, id: string, landing: Landing = beginBotNavigation(botId)): Promise<{ element: HTMLElement; lane: HTMLElement; landing: Landing } | undefined> {
   const drawn = await drawMessage(botId, id, landing)
   if (!landing.isCurrent()) return undefined
-  if (drawn.status === 'gone') showToast({ key: 'bot-message-gone', message: 'That message is no longer available.' })
+  if (drawn.status === 'gone') sayGone()
   const lane = drawn.status === 'shown' ? drawn.element.closest<HTMLElement>('.chat-transcript') : null
   return drawn.status === 'shown' && lane ? { element: drawn.element, lane, landing } : undefined
 }
@@ -268,6 +273,62 @@ async function showMessage(botId: string, id: string): Promise<void> {
   try {
     const landed = await landOn(botId, id)
     if (landed) await jumpToMessage(landed.lane, landed.element, landed.landing.isCurrent)
+  } finally {
+    held?.end()
+  }
+}
+
+/** A quote of selected words in a message of the owner's: the words, the message, and where they were selected when known. */
+interface SelectedQuote { text: string; before: string; source?: QuoteSource }
+
+/**
+ * The message a quote's words came from, found by them as in a thread (`findQuotedMessage`): nearest before the message
+ * that quotes them, reading older pages until one has them. `gone` when the whole chat was read without them.
+ */
+async function findQuote(botId: string, quote: SelectedQuote, landing: Landing): Promise<QuotedMessage | 'gone' | undefined> {
+  const chat = () => useBotsStore.getState().chats[botId]
+  let partial: QuotedMessage | undefined
+  for (let searched = Infinity; ;) {
+    const held = chat()?.messages ?? EMPTY
+    const found = findQuotedMessage(botQuoteTurns(held.filter((message) => message.seq < searched)), quote)
+    if (found && !found.partial) return found
+    partial ??= found ?? undefined
+    searched = held[0]?.seq ?? searched
+    const outcome = await useBotsStore.getState().loadOlder(botId)
+    if (!landing.isCurrent()) return undefined
+    if (outcome !== 'loaded') return partial ?? (outcome === 'exhausted' ? 'gone' : undefined)
+  }
+}
+
+/**
+ * Takes the reader to the words a quote of selected text was made of, as a thread's quote does: scrolled to, a fold
+ * around them opened, and those words blink; a quote of a whole message, or words no longer found in it, lights the
+ * message (`showMessage`).
+ */
+async function showQuote(botId: string, quote: SelectedQuote): Promise<void> {
+  const held = botTranscriptScrollOf(botId)?.beginLanding()
+  try {
+    const landing = beginBotNavigation(botId)
+    const { source } = quote
+    const found = source ? { messageId: source.messageId, whole: false } : await findQuote(botId, quote, landing)
+    if (!found) return
+    if (found === 'gone') return sayGone()
+    const landed = await landOn(botId, found.messageId, landing)
+    if (!landed) return
+    const { element, lane } = landed
+    const ranges = () => {
+      if (found.whole) return []
+      if (!source) return quoteRanges(element, found.messageId, quote.text)
+      const range = quoteSourceRange(element, source, quote.text)
+      return range ? [range] : []
+    }
+    // A long message drawn just now folds in this frame, and opens in the next.
+    await nextFrame()
+    const words = quoteSpan(ranges())
+    if (!words) return await jumpToMessage(lane, element, landing.isCurrent)
+    openAround(words, lane)
+    await nextFrame()
+    await jumpToMessage(lane, element, landing.isCurrent, { span: () => quoteSpan(ranges()), light: () => showQuoted(element, ranges()) })
   } finally {
     held?.end()
   }
@@ -411,6 +472,8 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
   // Its time on its last line where that line has room, as in a bot's bubble (bubbleTime.ts).
   const bubble = useRef<HTMLDivElement>(null)
   useBubbleTime(bubble)
+  // A message on its way has its request id in its id.
+  const request = message.clientRequestId ?? message.id.replace(/^pending:/, '')
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
@@ -425,7 +488,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
           <BotMessageFold id={message.id} measureKey={message.text} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-              <WithSentQuotes text={message.text} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
+              <WithSentQuotes text={message.text} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: sentQuoteSource(request, index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />
             </div>
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}

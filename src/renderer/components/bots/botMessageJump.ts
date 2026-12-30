@@ -35,7 +35,7 @@ export function hopStart(top: number, target: number, screen: number): number | 
 }
 
 /** The scroll position that centres `element` in `lane`; a message taller than the lane shows its top. */
-function centredTop(lane: HTMLElement, element: HTMLElement): number {
+function centredTop(lane: HTMLElement, element: HTMLElement | Range): number {
   const box = lane.getBoundingClientRect()
   const rect = element.getBoundingClientRect()
   const offset = rect.height > box.height ? rect.top - box.top - 16 : rect.top + rect.height / 2 - (box.top + box.height / 2)
@@ -103,19 +103,26 @@ function scrollLane(lane: HTMLElement, scroll: BotTranscriptScrollHandle | undef
   else lane.scrollTop = top
 }
 
+/** Words in a message to land on instead of the message: where they are now, and what lights them. */
+export interface JumpWords {
+  span(): Range | null
+  light(): void
+}
+
 /**
- * Takes the reader to `element` of the transcript `lane` and lights it once the scroll has stopped. A newer jump,
- * `isCurrent` turning false (a newer landing elsewhere in the chat, or the chat left), or the reader's own scroll stops
- * it before it lights.
+ * Takes the reader to `element` of the transcript `lane`, or to `words` in it, and lights it once the scroll has
+ * stopped. A newer jump, `isCurrent` turning false (a newer landing elsewhere in the chat, or the chat left), or the
+ * reader's own scroll stops it before it lights.
  */
-export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isCurrent: () => boolean = () => true): Promise<void> {
+export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isCurrent: () => boolean = () => true, words?: JumpWords): Promise<void> {
   const jump = ++jumpCount
   jumps.set(lane, jump)
   const scroll = botTranscriptScroll(lane)
   const landing = scroll?.beginLanding()
   const stale = () => jumps.get(lane) !== jump || !isCurrent() || (landing ? !landing.isCurrent() : false)
+  const place = () => centredTop(lane, words?.span() ?? element)
   try {
-    let target = centredTop(lane, element)
+    let target = place()
     if (Math.abs(target - lane.scrollTop) >= 1) {
       if (motionOff() || typeof lane.scrollTo !== 'function') {
         scrollLane(lane, scroll, target, 'instant')
@@ -126,7 +133,7 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isC
           await nextFrame()
           if (stale() || !element.isConnected) return
           // Rows drawn or measured after the hop can move the message.
-          target = centredTop(lane, element)
+          target = place()
         }
         const settled = scrollSettled(lane)
         scrolling.set(lane, jump)
@@ -145,7 +152,9 @@ export async function jumpToMessage(lane: HTMLElement, element: HTMLElement, isC
       scrollLane(lane, scroll, here, 'instant')
     }
     if (stale() || !element.isConnected) return
-    light(lane, element)
+    if (!words) return light(lane, element)
+    putOut(lane)
+    words.light()
   } finally {
     landing?.end()
   }

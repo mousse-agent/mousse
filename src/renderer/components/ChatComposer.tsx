@@ -88,7 +88,8 @@ import {
   quoteRegistry,
   quoteTokenAround,
   registerQuote,
-  type ComposerQuoteDetail
+  type ComposerQuoteDetail,
+  type QuoteSource
 } from '../lib/composerQuotes'
 import {
   chipThreadLinks,
@@ -1866,12 +1867,12 @@ export function ChatComposer({
   }, [])
 
   // Reply on text selected in the conversation: its pill goes in at the caret (or over the selected text).
-  const quoteRef = useRef<(text: string) => void>(() => undefined)
-  quoteRef.current = (text: string) => {
+  const quoteRef = useRef<(text: string, source?: QuoteSource) => void>(() => undefined)
+  quoteRef.current = (text, source) => {
     const node = composerInputRef.current
     if (!node || disabled) return
     const current = node.value
-    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory)))
+    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source)))
   }
   // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
   const reviewRef = useRef(review)
@@ -1947,7 +1948,7 @@ export function ChatComposer({
   useEffect(() => {
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail
-      if (detail?.target === composerInputRef.current) quoteRef.current(detail.text)
+      if (detail?.target === composerInputRef.current) quoteRef.current(detail.text, detail.source)
     }
     window.addEventListener(COMPOSER_QUOTE_EVENT, onQuote)
     return () => window.removeEventListener(COMPOSER_QUOTE_EVENT, onQuote)
