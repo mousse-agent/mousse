@@ -80,7 +80,10 @@ const LONG_METHODS = new Set([
   'actions.redo',
   'actions.revertCode',
   'workspace.restore',
-  'workspace.discardPendingChanges'
+  'workspace.discardPendingChanges',
+  // They download a package there.
+  'extensions.install',
+  'extensions.update'
 ])
 
 export interface RoutedClientDeps {

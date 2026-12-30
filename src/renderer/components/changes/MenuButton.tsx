@@ -33,6 +33,8 @@ interface MenuButtonProps {
   disabled?: boolean
   /** As wide as its rows and close to the button, like the title bar's New menu. */
   compact?: boolean
+  /** One of the rows that can be on is: picking another closes the menu. */
+  single?: boolean
   /** A pick gives focus back to the button first, so a dialog it opens returns there when closed. */
   returnFocus?: boolean
 }
@@ -41,7 +43,7 @@ interface MenuButtonProps {
  * A button that opens the app's one dropdown style: a themed raised menu with compact rows, a neutral hover
  * and a check mark for an option that is on. Escape, Tab or a click outside close it.
  */
-export function MenuButton({ label, items, children, className = 'changes-icon-btn', placement = 'below-end', title, disabled, compact, returnFocus }: MenuButtonProps) {
+export function MenuButton({ label, items, children, className = 'changes-icon-btn', placement = 'below-end', title, disabled, compact, single, returnFocus }: MenuButtonProps) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -100,7 +102,7 @@ export function MenuButton({ label, items, children, className = 'changes-icon-b
                 title={item.title}
                 onClick={() => {
                   if (item.locked) return
-                  if (item.checked === undefined) {
+                  if (item.checked === undefined || single) {
                     setOpen(false)
                     if (returnFocus) triggerRef.current?.focus({ preventScroll: true })
                   }
