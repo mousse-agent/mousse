@@ -1,0 +1,71 @@
+{
+  "description": "Groups slots across an account's computers (mousse-spaces docs/groups-account-devices.md \u00a76) and Plus's fresh-check proof. All derivations are HKDF-SHA256 with an empty salt; ids and keys are 32 bytes except the ticket id (first 16 bytes). Group and member are raw 16-byte ids, concatenated with no lengths. g and i are 8-byte big-endian.",
+  "recipient": {
+    "pairSecret": "1111111111111111111111111111111111111111111111111111111111111111",
+    "slotId": "099cf7cf22e9a99de3c42b784436f83e9bbf1205a9256b0da76f2b3412689c6d",
+    "slotKey": "7ba36c462e5337c90169966b449c5ce5002c82d82fd0cbaf3c6bbeb9c7e94594"
+  },
+  "book": {
+    "bookKey": "2222222222222222222222222222222222222222222222222222222222222222",
+    "chunkKey": "11d02eebc0b217fcc43b091f7a3d96a7a0fc40e26d3b6b5806d5b22098b92241",
+    "chunks": [
+      {
+        "generation": 0,
+        "index": 0,
+        "id": "0d19f8c5141ab9d3a252e205e3134a6233ca42a20e8bba00f58f0c406e88cf3e"
+      },
+      {
+        "generation": 1,
+        "index": 0,
+        "id": "22a584d1a117fb10f9359a638207a97e7ad420fb5445df930def0e9cc5355e34"
+      },
+      {
+        "generation": 7,
+        "index": 3,
+        "id": "aa81eb3f8a66883fc1780083722ec55fe77cdfffb11fba9d83e578e3c8c950fa"
+      }
+    ]
+  },
+  "tickets": [
+    {
+      "seed": "0000000000000000000000000000000000000000000000000000000000000000",
+      "group": "00000000000000000000000000000000",
+      "member": "00000000000000000000000000000000",
+      "id": "357b882c2328e2522feecd7e0914da48",
+      "secret": "57e104952e336a9e2b145fbd29e65af699ff58a862f62337bd679fc4adff13c3"
+    },
+    {
+      "seed": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "group": "47474747474747474747474747474747",
+      "member": "4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d",
+      "id": "7c8e1ed7ca08253477e05e81f1494eea",
+      "secret": "a8f320b0aaff0b1818f4ffcf2e54b88d006fd8f22f88a0ad68b54dfc444d1ce1"
+    },
+    {
+      "seed": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "group": "000102030405060708090a0b0c0d0e0f",
+      "member": "101112131415161718191a1b1c1d1e1f",
+      "id": "156e347269b4c07386031d24655d6108",
+      "secret": "c6e01e06c5364018ce711b35dfadce3f106b4ff81d52326f45290c289a166216"
+    }
+  ],
+  "plusFresh": {
+    "account": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+    "answer": "a201588ea2015847a801766d6f757373652d706c75732d646576696365732d763102482bad0fd610d99eae0350a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a104010507061a6b49d264071a6b4b23e4088002584054c3c2e971422d3991fba59533f8165e43c42de7a25009ad02cc7124709401a6675e1c274e796e3ac2a449ed9f49c5e6b3e85348ccdf30b5706b653ddf7cf9f40258c6a201587fa601746d6f757373652d706c75732d66726573682d763102482bad0fd610d99eae035820c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c50458209e54edf7f62bb28b5a1151cb46917748ad9e95fbfd24a18826c32f306ab2d6af051a6b49d26406500e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e025840ef67e9983ba1271bfe7c9cbcd4a75ecb17412d1b9f06119eb1b14fe90da15b9101438c3c0074596bfc10735fc0582eb405131955fdda3ae2820b3d0f22212c32",
+    "challenge": "c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5",
+    "description": "Fresh device list check (plus-server docs/account-trust-api.md, POST /v1/account/devices key 4). The record is signed by the account signing key whose secret is signingSecretKey (test-only), raw P-256 / SHA-256, deterministic RFC 6979. listDigest is SHA-256 of listEnvelope's exact bytes; answer is the devices answer {1: listEnvelope, 2: envelope}. The list has epoch 1, sequence 7, no members.",
+    "domain": "mousse-plus-fresh-v1",
+    "endpoint": "0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+    "envelope": "a201587fa601746d6f757373652d706c75732d66726573682d763102482bad0fd610d99eae035820c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c50458209e54edf7f62bb28b5a1151cb46917748ad9e95fbfd24a18826c32f306ab2d6af051a6b49d26406500e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e025840ef67e9983ba1271bfe7c9cbcd4a75ecb17412d1b9f06119eb1b14fe90da15b9101438c3c0074596bfc10735fc0582eb405131955fdda3ae2820b3d0f22212c32",
+    "issuedAt": 1800000100,
+    "keyId": "2bad0fd610d99eae",
+    "listDigest": "9e54edf7f62bb28b5a1151cb46917748ad9e95fbfd24a18826c32f306ab2d6af",
+    "listEnvelope": "a2015847a801766d6f757373652d706c75732d646576696365732d763102482bad0fd610d99eae0350a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a104010507061a6b49d264071a6b4b23e4088002584054c3c2e971422d3991fba59533f8165e43c42de7a25009ad02cc7124709401a6675e1c274e796e3ac2a449ed9f49c5e6b3e85348ccdf30b5706b653ddf7cf9f4",
+    "listRecord": "a801766d6f757373652d706c75732d646576696365732d763102482bad0fd610d99eae0350a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a104010507061a6b49d264071a6b4b23e40880",
+    "record": "a601746d6f757373652d706c75732d66726573682d763102482bad0fd610d99eae035820c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c50458209e54edf7f62bb28b5a1151cb46917748ad9e95fbfd24a18826c32f306ab2d6af051a6b49d26406500e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e",
+    "request": "a1045820c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5c5",
+    "signingPublicKey": "040217e617f0b6443928278f96999e69a23a4f2c152bdf6d6cdf66e5b80282d4ed194a7debcb97712d2dda3ca85aa8765a56f45fc758599652f2897c65306e5794",
+    "signingSecretKey": "1111111111111111111111111111111111111111111111111111111111111111",
+    "source": "mousse-plus plus-server/tests/vectors/mousse-plus-fresh-v1.json at 561cde5"
+  }
+}

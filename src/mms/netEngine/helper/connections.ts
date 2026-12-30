@@ -17,7 +17,7 @@ import {
   type EngineStream
 } from '../session/transport'
 import { helperCode, type AppChannel, type HandleSink, type StreamClass } from './appChannel'
-import { ENGINE_FEATURES, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
+import { filterEngineFeatures, type EngineFeature, type NetEngineDevice, type NetEngineRelayKind } from '../../../shared/netEngine/local'
 
 /**
  * The class a stream travels in (§3.2): bulk for blobs, staged writes, the large reads, a bot's browser pictures (which
@@ -818,11 +818,7 @@ export class EngineHelper {
 
   /** What the helper's `hello` listed of how it runs. */
   features(): EngineFeature[] {
-    const features = this.info.features
-    if (!Array.isArray(features)) return []
-    return features.filter((item): item is EngineFeature =>
-      (ENGINE_FEATURES as readonly unknown[]).includes(item)
-    )
+    return filterEngineFeatures(this.info.features)
   }
 
   /**
