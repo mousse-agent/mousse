@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - With the info card closed, rest the pointer at the right edge of the window to see it.
+- Adding your bot to a Group now takes a few seconds less.
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
