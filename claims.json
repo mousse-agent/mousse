@@ -42,6 +42,18 @@
       "expiresAt": "2026-12-30T08:45:33.637Z"
     },
     {
+      "task": "groups-bot-reply-asks-any",
+      "session": "pc-edd4ed-cfeb39",
+      "machine": "pc-edd4ed",
+      "branch": "groups-bot-reply-asks-any",
+      "paths": [
+        "src/mms/groups/bots",
+        "tests/mms/groups/groupResponders.test.ts"
+      ],
+      "claimedAt": "2026-12-30T08:35:03.415Z",
+      "expiresAt": "2026-12-30T10:35:03.415Z"
+    },
+    {
       "task": "groups-channel-rollups",
       "session": "pc-edd4ed-255b6f",
       "machine": "pc-edd4ed",
