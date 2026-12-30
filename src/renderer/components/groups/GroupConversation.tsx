@@ -4,7 +4,7 @@ import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
 import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
-import { GROUP_SEND_MENTIONS, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
@@ -553,6 +553,7 @@ export function GroupChatComposer({
   const keyHint = useMemo<ComposerKeyHint>(() => ({ chat: `group:${closed ? 'private:' : ''}${box}`, text: 'Looks like a key. Whoever reads this message can use it.' }), [closed, box])
   // More than the old limit only where this Group's live watch takes them. Private messages keep it.
   const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
+  const mentionLimit = groupMentionLimit(limits)
   const tooMany = !groupMentionsFit(selected.size, limits)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
@@ -685,7 +686,7 @@ export function GroupChatComposer({
         onAttachedFilesChange={files?.set}
         attachmentStatus={attachmentStatus}
         // A file makes Send ready by itself: what else is wrong with the message has to hold it here.
-        sendBlocked={filesHold ?? (held?.length && !valid ? 'Shorten your message to send it' : null)}
+        sendBlocked={filesHold ?? (tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots` : held?.length && !valid ? 'Shorten your message to send it' : null)}
         messageLimit={16 * 1024}
         quotesInMemory
         reply={reply && onReply && {
