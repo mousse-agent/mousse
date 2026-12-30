@@ -136,7 +136,7 @@ let heardAudio: SpokenSentence[]
 let audio: StreamingReadOptions
 /** Every notice said aloud, in order. */
 let notices: Array<{ line: string; finish: () => void }>
-let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number }; drain: ReturnType<typeof vi.fn>; setEnabled: (enabled: boolean) => void }
+let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number }; drain: ReturnType<typeof vi.fn>; setEnabled: (enabled: boolean) => void; learnVoice: ReturnType<typeof vi.fn> }
 const closePcm = vi.fn()
 /** Audio the worklet captured but has not delivered yet. */
 const captureBuffer: Float32Array[] = []
@@ -172,7 +172,8 @@ beforeEach(() => {
     levels: { value: 0 },
     drain: vi.fn(async () => {}),
     // The real microphone also turns off the device that feeds its processing (tests/speech/microphoneIsolation.test.ts).
-    setEnabled: (enabled) => { track.enabled = enabled }
+    setEnabled: (enabled) => { track.enabled = enabled },
+    learnVoice: vi.fn()
   }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
   mocks.ttsSelection = true
@@ -714,6 +715,94 @@ describe('what is said over a reply', () => {
 
     say('Stop.')
     await vi.waitFor(() => expect(sentWords()).toEqual(['Stop.']))
+  })
+})
+
+describe('a sample of the person\'s voice', () => {
+  /** Resolves as the microphone does: only once the person has stopped talking. */
+  let over: (learned: boolean) => void
+  let givenUp: AbortSignal
+  beforeEach(() => {
+    mic.learnVoice.mockImplementation((signal: AbortSignal) => {
+      givenUp = signal
+      return new Promise<boolean>((resolve) => { over = resolve })
+    })
+  })
+
+  it('is never transcribed or sent, and what is said after it is', async () => {
+    const session = await start()
+    session.learnVoice(true)
+    expect(session.snapshot.state).toBe('learning')
+    expect(track.enabled).toBe(true)
+    frames(40, 0.9)
+    frames(25, 0)
+    session.sendNow()
+    over(true)
+    await turned()
+    expect(session.snapshot).toMatchObject({ state: 'listening', error: undefined })
+    expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+  })
+
+  it('sends what was being said before it, holds a reply that plays or starts meanwhile, and lets it go on after', async () => {
+    const session = await start()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('The last thing')
+    frames(12, 0.9)
+    session.learnVoice(true)
+    await vi.waitFor(() => expect(sentWords()).toEqual(['The last thing']))
+    await playing()
+    expect(session.snapshot.state).toBe('learning')
+    expect(pauseAudio.mock.calls).toEqual([[true]])
+    session.interrupt()
+    over(true)
+    await turned()
+    expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+    expect(abortAudio).not.toHaveBeenCalled()
+    expect(session.snapshot.state).toBe('speaking')
+  })
+
+  it.each([
+    { how: 'the button again', act: (session: VoiceSession) => session.learnVoice(false), during: 'learning', after: 'listening' },
+    { how: 'Mute', act: (session: VoiceSession) => session.setMuted(true), during: 'muted', after: 'muted' }
+  ])('is given up by $how, and nothing is heard until the person has stopped talking', async ({ act, during, after }) => {
+    const session = await start()
+    session.learnVoice(true)
+    act(session)
+    expect(givenUp.aborted).toBe(true)
+    expect(session.snapshot.state).toBe(during)
+    frames(40, 0.9)
+    frames(25, 0)
+    over(false)
+    await turned()
+    expect(session.snapshot).toMatchObject({ state: after, error: undefined })
+    expect(mocks.transcribeLocalSamples).not.toHaveBeenCalled()
+  })
+
+  it('is given up when no voice is heard for a while, and says so', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const session = await start()
+      session.learnVoice(true)
+      vi.advanceTimersByTime(20_000)
+      expect(givenUp.aborted).toBe(true)
+      over(false)
+      await turned()
+      expect(session.snapshot).toMatchObject({ state: 'listening', error: expect.stringContaining('Nothing changed') })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends with voice chat, also one its agent closes', async () => {
+    const session = await start()
+    session.learnVoice(true)
+    session.requestEnd()
+    expect(givenUp.aborted).toBe(true)
+    session.end()
+    over(true)
+    await turned()
+    expect(session.snapshot.state).toBe('ended')
   })
 })
 

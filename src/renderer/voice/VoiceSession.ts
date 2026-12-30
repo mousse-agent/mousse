@@ -25,14 +25,19 @@ import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './v
 import { VoiceTurn } from './voiceTurn'
 import { playWaitingSound } from './waitingSound'
 
-/** What is shown of the session (`VoiceTurn` is where it stands). `needs-you`: a question or an approval waits on screen. */
-export type VoiceSessionState = 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'needs-you' | 'muted' | 'ended'
+/**
+ * What is shown of the session (`VoiceTurn` is where it stands). `needs-you`: a question or an approval waits on screen.
+ * `learning`: the person gives a sample of their voice (`learnVoice`).
+ */
+export type VoiceSessionState = 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'needs-you' | 'learning' | 'muted' | 'ended'
 
 export interface VoiceSessionSnapshot {
   state: VoiceSessionState
   /** All the words of the turn being said, null for none. */
   words: LiveWords | null
   levels: AudioLevels | null
+  /** The voices heard are told apart, so the person can say which one is theirs. */
+  canLearnVoice?: boolean
   error?: string
 }
 
@@ -57,6 +62,9 @@ const NOTE_HEARD_WAIT_MS = 1_500
  * A message written to its end needs no wait (`finishRow`).
  */
 const LINE_WHOLE_MS = 1_000
+
+/** A sample of a voice needs a second or two of speech; after this long without it, it is given up. */
+const LEARN_VOICE_MS = 15_000
 
 /** Said aloud, once each time, when an answer cannot come by itself. */
 const CARD_NOTICE = "There's a question waiting on your screen."
@@ -179,6 +187,8 @@ export class VoiceSession {
   /** Playback was already under way at the last input sync. */
   private playbackBegun = false
   private muted = false
+  /** The person gives a sample of their voice: until it is over, nothing is heard as a message and no reply plays. */
+  private learning: AbortController | undefined
   /** Send now is waiting for the microphone to let out the end of the turn; the turn must not be discarded meanwhile. */
   private cutting = 0
   private started = false
@@ -208,12 +218,13 @@ export class VoiceSession {
     const state = this.closed ? 'ended'
       : !this.input ? 'starting'
       : this.muted ? 'muted'
+      : this.learning ? 'learning'
       : this.turn.hearing ? 'hearing'
       : turn === 'needs-you' ? 'needs-you'
       : this.playing ? 'speaking'
       : turn !== 'listening' || this.draining.size || this.endAfterReply ? 'thinking'
       : 'listening'
-    return { state, words: this.words, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }
+    return { state, words: this.words, levels: this.muted ? null : this.microphone?.levels ?? null, canLearnVoice: Boolean(this.microphone?.learnVoice), error: this.error }
   }
 
   /** Opens the existing picker if a model is needed. The caller can start a new session after selection. */
@@ -349,10 +360,45 @@ export class VoiceSession {
   /** Mute works in any state. What was already said is finished and sent first. */
   setMuted(muted: boolean): void {
     if (this.closed || this.muted === muted) return
-    if (muted) this.finishSaying()
+    if (muted) {
+      this.finishSaying()
+      this.learning?.abort()
+    }
     this.muted = muted
     this.syncInput()
     this.publish()
+  }
+
+  /**
+   * The person says a few words so that voice chat listens to them and not to whoever spoke first, or stops doing so
+   * (`on` false, Mute, End, or no speech for a while), which keeps the voice from before. The sample is never transcribed
+   * or sent, a reply waits for its end, and nothing of it is kept after this voice chat.
+   */
+  learnVoice(on: boolean): void {
+    if (!on) this.learning?.abort()
+    const { microphone } = this
+    if (!on || this.closed || this.muted || this.learning || this.endAfterReply || !this.input || !microphone?.learnVoice) return
+    this.finishSaying()
+    if (this.noticeAudible) this.cutNotice()
+    const learning = this.learning = new AbortController()
+    this.error = undefined
+    let late = false
+    const timer = setTimeout(() => {
+      late = true
+      learning.abort()
+    }, LEARN_VOICE_MS)
+    this.syncHeld()
+    this.syncInput()
+    this.publish()
+    void microphone.learnVoice(learning.signal).then((learned) => {
+      clearTimeout(timer)
+      this.learning = undefined
+      if (this.closed) return
+      if (!learned && late) this.error = 'Your voice was not heard. Nothing changed.'
+      this.syncHeld()
+      this.syncInput()
+      this.publish()
+    })
   }
 
   /**
@@ -360,7 +406,7 @@ export class VoiceSession {
    * With no speech in progress, or only a sound during playback, it acts as tap to interrupt.
    */
   sendNow(): void {
-    if (this.closed) return
+    if (this.closed || this.learning) return
     if (this.turn.held) this.dropReply()
     if (this.turn.hearing || (!this.playing && this.input?.capturing())) this.sendTurn('now')
     else this.interrupt()
@@ -368,7 +414,7 @@ export class VoiceSession {
 
   /** Stops this reply's audio. The target's run continues and keeps its transcript. */
   interrupt(): void {
-    if (this.closed) return
+    if (this.closed || this.learning) return
     if (this.noticeAudible) this.cutNotice()
     else this.dropReply()
     this.syncInput()
@@ -383,6 +429,7 @@ export class VoiceSession {
   requestEnd(): void {
     if (this.closed || this.endAfterReply) return
     this.finishSaying()
+    this.learning?.abort()
     this.endAfterReply = true
     this.notices = []
     this.syncInput()
@@ -395,6 +442,7 @@ export class VoiceSession {
   end(): void {
     if (this.closed) return
     this.finishSaying()
+    this.learning?.abort()
     this.closed = true
     this.clearEndGrace()
     this.notices = []
@@ -483,19 +531,19 @@ export class VoiceSession {
 
   /** Whether a reply or a notice is coming out of the speakers. */
   private get playing(): boolean {
-    return Boolean(this.audible && !this.turn.held) || this.noticeAudible
+    return Boolean(this.audible && !this.turn.held && !this.learning) || this.noticeAudible
   }
 
   /** Pauses or resumes the reply as the turn says: it is held from the first sound over it until that is decided. */
   private syncHeld(): void {
     for (const speaker of this.draining.keys()) {
-      const held = this.turn.held || speaker === this.early
+      const held = this.turn.held || speaker === this.early || Boolean(this.learning)
       if (this.paused.has(speaker) === held) continue
       if (held) this.paused.add(speaker)
       else this.paused.delete(speaker)
       speaker.setPaused(held)
     }
-    const reply = this.audible && !this.turn.held ? this.draining.get(this.audible) : undefined
+    const reply = this.audible && !this.turn.held && !this.learning ? this.draining.get(this.audible) : undefined
     if (reply) reply.sounded = true
   }
 
@@ -640,7 +688,7 @@ export class VoiceSession {
   private syncNotices(): void {
     const [line] = this.notices
     if (!line || this.notice || this.closed || !this.input) return
-    if (this.turn.hearing || this.turn.undecided || this.draining.size) return
+    if (this.turn.hearing || this.turn.undecided || this.learning || this.draining.size) return
     // Read aloud plays one thing at a time: a message the user chose to hear wins.
     if (useReadAloudStore.getState().activeKey) return
     const conversation = this.target.conversation()
@@ -674,7 +722,7 @@ export class VoiceSession {
    */
   private syncWait(): void {
     const { card, stalled } = this.status
-    const waits = this.voice.processingCues && !this.closed && !this.endAfterReply && !this.turn.hearing && !card && !stalled &&
+    const waits = this.voice.processingCues && !this.closed && !this.learning && !this.endAfterReply && !this.turn.hearing && !card && !stalled &&
       !this.notice && useReadAloudStore.getState().status !== 'playing' && (this.turn.undecided || (this.turn.waiting && this.unanswered))
     if (waits) this.stopWaitingSound ??= playWaitingSound(this.waitContext ??= new AudioContext())
     else {
@@ -695,7 +743,7 @@ export class VoiceSession {
     // The microphone stays on over playback: speech pauses a reply until its words decide (`hear`).
     const enabled = !this.muted && !this.endAfterReply
     this.microphone?.setEnabled(enabled)
-    this.input?.setEnabled(enabled)
+    this.input?.setEnabled(enabled && !this.learning)
   }
 
   private onSpeech(event: SpeechEvent): void {
