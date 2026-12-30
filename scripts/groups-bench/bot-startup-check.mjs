@@ -227,7 +227,7 @@ async function runDefaultScenario() {
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key'), sam: await server.keygen('sam.key') }
     const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
     await server.cli(server.data, 'mina.key', group, 'apply', await server.cli('op'), '2', 'member', 'Sam', keys.sam)
-    for (const [who, to] of [['mina', minaGroups], ['jo', place('jo')], ['sam', place('sam')]]) {
+    for (const [who, to] of [['mina', minaGroups], ['mina', place('mina-2')], ['jo', place('jo')], ['sam', place('sam')]]) {
       server.provision(to, { profileId: id(), groups: [group], keys: { [group]: who + '.key' } })
     }
     await server.start()
@@ -441,9 +441,14 @@ async function runDefaultScenario() {
     await as(GROUP, 'jo', async ({ ask }) => {
       for (const name of names) crowd.push((await ask('groups.bots.register', { opId: id(), expectedRevision: (await ask('groups.info')).revision, name })).botId)
     })
-    const { revision, members } = await desktop.request('groups.info', { groupId })
-    const { botIds } = await desktop.request('groups.channels.info', { groupId, channelId: designId })
-    await desktop.request('groups.channels.update', { groupId, channelId: designId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map((m) => m.memberId), botIds: [...botIds, ...crowd] })
+    // The app only takes bots out of a channel. Mina, who made it, puts them in with a client of her own.
+    await as(GROUP, 'mina-2', async ({ ask }) => {
+      const { revision, members } = await ask('groups.info')
+      const { botIds } = await ask('groups.channels.info', { channelId: designId })
+      await ask('groups.channels.update', { channelId: designId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map((m) => m.memberId), botIds: [...botIds, ...crowd] })
+    })
+    const there = (await desktop.request('groups.channels.info', { groupId, channelId: designId })).botIds
+    must([botId, ...crowd].every((one) => there.includes(one)), `the channel has ${there.length} bots`)
     const page = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages)
     const last = (await page()).at(-1).sequence
     const answers = (messages) => messages.filter((m) => BigInt(m.sequence) > BigInt(last) && m.botId).map((m) => [m.botId, m.text, [...(m.mentions ?? [])].sort()])
