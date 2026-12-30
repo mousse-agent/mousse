@@ -1,42 +1,64 @@
-/** What the window shows of a typed pairing code, when the helper's answers come right behind each other (#4364). */
+/** What the window shows of a typed pairing code, by the order in which the helper's answers are read (#4364). */
 import { expect, it } from 'vitest'
+import { EngineHelper } from '../../src/mms/netEngine/helper/connections'
 import { EnginePairing } from '../../src/mms/netEngine/pairing'
 
 type Join = { invitation: string; needsCode: boolean; wrong?: boolean }
+type Asked = { reply(): void; refuse(): void }
 
-/** `submitCode` alone, over a join that waits for its code and a helper whose reply is `request`. */
-function typed(request: (join: Join) => Promise<unknown>) {
-  const join: Join = { invitation: 'one', needsCode: true, wrong: false }
-  const shown: Join[] = []
+/** `submitCode` alone, over a join that waits for its code. Each answer is read as `AppChannel` reads it. */
+function waiting(wrong = false) {
+  const join: Join = { invitation: 'one', needsCode: true, wrong }
+  const asked: Asked[] = []
   const pairing = {
     linkJoins: new Map([['one', join]]),
-    port: { changed: () => shown.push({ ...join }) },
-    helper: () => ({ request: () => request(join) })
+    port: { changed: () => undefined },
+    helper: () => ({
+      request: (_name: string, _fields: unknown, _deadline: unknown, onReply?: (reply: object) => void) =>
+        new Promise((resolve, reject) => asked.push({ reply: () => { onReply?.({}); resolve({}) }, refuse: () => reject(new Error('refused')) }))
+    })
   }
-  return { join, shown, done: EnginePairing.prototype.submitCode.call(pairing as never, 'one', '123456') }
+  const type = () => {
+    const done: Promise<void> = EnginePairing.prototype.submitCode.call(pairing as never, 'one', '123456')
+    done.catch(() => undefined)
+    return done
+  }
+  /** `join.attempt_failed`, as the pairing takes it. */
+  const failed = () => Object.assign(join, { needsCode: true, wrong: true })
+  return { join, asked, type, failed }
 }
 
-it('keeps "that code was wrong" when it comes in the same read as the reply', async () => {
-  const { join, shown, done } = typed((waiting) => {
-    const reply = Promise.resolve({})
-    // As the helper's channel does: the reply only settles its request, and the event is handled at once.
-    Object.assign(waiting, { needsCode: true, wrong: true })
-    return reply
-  })
+it('keeps "that code was wrong" when it is read right behind the reply', async () => {
+  const { join, asked, type, failed } = waiting()
+  const done = type()
+  asked[0]!.reply()
+  failed()
   await done
   expect(join).toMatchObject({ needsCode: true, wrong: true })
-  expect(shown.at(-1)).toMatchObject({ needsCode: true, wrong: true })
 })
 
-it('takes the boxes away while a code that was taken is checked', async () => {
-  const { join, done } = typed(async () => ({}))
+it('takes the boxes away only once the code was taken', async () => {
+  const { join, asked, type } = waiting(true)
+  const done = type()
+  expect(join).toMatchObject({ needsCode: true, wrong: true })
+  asked[0]!.reply()
+  expect(join).toMatchObject({ needsCode: false, wrong: false })
   await done
+})
+
+it('lets a refused code change nothing, also not what a second one did meanwhile', async () => {
+  const { join, asked, type } = waiting(true)
+  const [first, second] = [type(), type()]
+  asked[0]!.refuse()
+  asked[1]!.reply()
+  await expect(first).rejects.toThrow('refused')
+  await second
   expect(join).toMatchObject({ needsCode: false, wrong: false })
 })
 
-it('gives the boxes back when the code was not taken', async () => {
-  const { join, shown, done } = typed(async () => { throw new Error('the helper went away') })
-  await expect(done).rejects.toThrow('the helper went away')
-  expect(join).toMatchObject({ needsCode: true, wrong: false })
-  expect(shown.at(-1)).toMatchObject({ needsCode: true })
+it("passes on what is to happen as a reply is read, to the helper's channel", () => {
+  const passed: unknown[] = []
+  const onReply = () => undefined
+  EngineHelper.prototype.request.call({ channel: { request: (...args: unknown[]) => void passed.push(args) } } as never, 'join.code', { code: '1' }, undefined, onReply)
+  expect(passed).toEqual([['join.code', { code: '1' }, undefined, onReply]])
 })
