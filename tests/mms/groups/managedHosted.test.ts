@@ -2496,6 +2496,44 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('words of other devices, however many, end no pause and ask nothing after a refusal', async () => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      managed.heardFromPlus({ live: false })
+      w.fails = w.lost
+      w.listed = [w.a, w.b]
+      managed.heard()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      for (const seconds of [1, 2, 4]) {
+        const before = w.asked
+        for (let i = 0; i < 9; i++) {
+          managed.heard()
+          await vi.advanceTimersByTimeAsync(seconds * 100)
+        }
+        expect(w.asked).toBe(before)
+        await vi.advanceTimersByTimeAsync(seconds * 100)
+        expect(w.asked).toBe(before + 1)
+      }
+      // What they said is in the next list that works, and then one is heard again.
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect([w.asked, await run.names()]).toEqual([5, [w.a, w.b]])
+      w.fails = w.refusal(401, 'unauthorized')
+      managed.heard()
+      await run.settled()
+      expect(w.asked).toBe(6)
+      managed.heard()
+      managed.heard()
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([6, 0])
+    } finally {
+      await run.stop()
+    }
+  })
+
   it('a window that comes to the front after a refusal has the list tried until it works, also when its own try is lost', async () => {
     const run = failingList()
     const { w } = run

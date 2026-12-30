@@ -884,11 +884,13 @@ export class ManagedHosted {
   }
 
   /**
-   * Another device of this Mousse ID made, joined, left or deleted a Group. Plus says so too, to each device by itself;
-   * without its stream this is the only word of it, and Plus is asked once.
+   * Another device of this Mousse ID made, joined, left or deleted a Group, or one of its Group bots changed: it does not
+   * say which. Plus says the first too, to each device by itself; without its stream this is the only word of it, and
+   * Plus is asked once. After a list that failed this ends no pause, and nothing asks after a refusal: a bot there can
+   * change again and again, and the next list has every Group anyway.
    */
   heard(): void {
-    if (this.live) return
+    if (this.live || this.retry || this.refused) return
     this.requestSync()
   }
 
