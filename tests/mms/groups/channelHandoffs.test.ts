@@ -761,7 +761,8 @@ describe('the task that stands for the work', () => {
     const q = await goingOn()
     manages = async () => refuse('no_seat')
     const goesOn = handoffs.continues({ groupId: GROUP, messageId: q.messageId, text: q.text, botId: CEO.botId })!
-    const turn = { begun: { by: 'continued' as const, still: goesOn.still } }
+    // As `GroupResponders` gives it: its answer is held to the readers who were checked.
+    const turn = { begun: { by: 'continued' as const, still: goesOn.still }, carries: () => true }
     const made = await targets!.create(CEO.botId, { opId: 'aim', groupId: GROUP, kind: 'target', botId: SITE.botId, title: 'Ten pages' }, turn)
     if (!('itemId' in made)) throw new Error('not made')
     const edit = async (more: { title?: string; due?: string; state?: 'dropped' }, expectedRevision: number) =>
