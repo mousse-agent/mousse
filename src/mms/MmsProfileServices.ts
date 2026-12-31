@@ -196,6 +196,8 @@ import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { ReportingElsewhere } from './groups/reporting/ReportingElsewhere'
 import { ReportingLines } from './groups/reporting/ReportingLines'
+import { ReportingOnServer } from './groups/reporting/ReportingOnServer'
+import { ReportingStore } from './groups/reporting/reportingStore'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -503,6 +505,7 @@ export class MmsProfileServices {
   /** Who reports to whom among this person's bots in each Group. */
   readonly reportingLines: ReportingLines
   private readonly reportingElsewhere: ReportingElsewhere
+  private readonly reportingOnServer: ReportingOnServer
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -2048,6 +2051,7 @@ export class MmsProfileServices {
       if (reason === 'list' && this.started && !this.requests.stopping) {
         this.groupResponders.wake()
         void this.reportingElsewhere.refresh()
+        this.reportingWithServer()
         this.scheduled.channels.ready()
       }
       this.accountDevices?.handleGroupChanged(reason)
@@ -2073,6 +2077,7 @@ export class MmsProfileServices {
       admitted: async (binding) => {
         await this.groupResponders.admitted(binding)
         void this.reportingElsewhere.refresh()
+        void this.reportingOnServer.refresh(binding.groupId)
       },
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
@@ -2186,9 +2191,19 @@ export class MmsProfileServices {
       })
     })
     this.scheduled.setChannelRunner(this.channelSchedules)
+    const reportingRoot = join(this.homeDir, 'groups', 'reporting')
+    this.reportingOnServer = new ReportingOnServer({
+      groups: this.groups,
+      store: new ReportingStore(reportingRoot, this.profileId, createSecretCodec),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      wanted: (groupId) => this.reportingLines.wanted(groupId),
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+    })
     this.reportingLines = new ReportingLines({
       groups: this.groups,
-      root: join(this.homeDir, 'groups', 'reporting'),
+      root: reportingRoot,
+      server: this.reportingOnServer,
       profileId: this.profileId,
       owner: groupsOwnerNow,
       codec: createSecretCodec,
@@ -2196,7 +2211,10 @@ export class MmsProfileServices {
       changed: (groupId, here) => {
         this.groupResponders.permissionsChanged(groupId)
         // The owner's other computers read them again.
-        if (here) this.groupsMark.moved()
+        if (here) {
+          this.groupsMark.moved()
+          this.reportingOnServer.approved(groupId)
+        }
       }
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
@@ -2287,6 +2305,7 @@ export class MmsProfileServices {
     const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
       if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
+      if (what === 'rights') void this.reportingOnServer.refresh(groupId)
     })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       this.groupResponders.stop()
@@ -4614,11 +4633,17 @@ export class MmsProfileServices {
     return true
   }
 
+  /** The Groups can be reached: what their servers have to hold bots to is told or read, for each Group a bot runs in. */
+  private reportingWithServer(): void {
+    for (const groupId of new Set(this.groupResponders.here().map((bot) => bot.groupId))) void this.reportingOnServer.refresh(groupId)
+  }
+
   /** This profile deleted or left that Group. */
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
     this.channelSchedules.left(groupId)
     this.reportingLines.left(groupId)
+    this.reportingOnServer.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
