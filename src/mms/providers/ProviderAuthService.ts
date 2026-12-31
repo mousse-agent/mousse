@@ -25,7 +25,7 @@ import type {
 import { usageText } from './usageText'
 import type { ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../../shared/dictation'
 import type { ProviderSpeechRequest, ProviderSpeechResult } from '../../shared/readAloud'
-import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceModel } from '../../shared/voiceModels'
+import { onlineVoiceAbility, UNSAID_VOICE_ABILITY, voiceOf, type VoiceAbility, type VoiceModel } from '../../shared/voiceModels'
 import { getMousseHomeDir } from '../data/paths'
 import { isCloudSignIn, signedInCloudOnly } from '../harness/drivers/pi/environmentKeys'
 import { EXCLUDED_PI_PROVIDER_IDS } from '../harness/drivers/pi/supportedProviders'
@@ -43,7 +43,9 @@ import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleMod
 import { publicModelLists, type PublicModelLists } from './publicModelLists'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
 import { AppError } from '../../shared/errors'
-import { isSpeechProvider, SPEECH_PROVIDERS } from '../../shared/speechProviders'
+import { isSpeechProvider, SPEECH_PROVIDERS, speechUse, type SpeechConnection, type SpeechConnections, type SpeechProviderId } from '../../shared/speechProviders'
+import { readElevenVoices } from './voice/elevenVoices'
+import { hasModelList, SpeechModelLists } from './voice/speechModelLists'
 import { routerBaseUrl, speechConnection, speechPlug } from './voice/speechProviders'
 import { openAiVoicePlug } from './voice/openAiVoicePlug'
 import { OpenRouterVoices } from './voice/openRouterVoices'
@@ -140,6 +142,7 @@ export class ProviderAuthService {
   readonly local: LocalConnections
   private readonly modelsStore: FileModelsStore
   private readonly openRouterVoices: OpenRouterVoices
+  private readonly speechModels: SpeechModelLists
   private readonly catalogOverlay: PublicModelLists['catalog']
   /** An API key in Mousse's environment stands in for a missing one. */
   readonly environmentKeys: boolean
@@ -152,6 +155,8 @@ export class ProviderAuthService {
   private refreshInFlight: Promise<void> | null = null
   private refreshQueued: Promise<void> | null = null
   private refreshController: AbortController | null = null
+  private elevenVoices?: VoiceAbility
+  private elevenRefresh?: Promise<void>
   private readonly voicesStop = new AbortController()
   private stopped = false
 
@@ -172,6 +177,7 @@ export class ProviderAuthService {
       }
     }
     this.speechKeys = new FileCredentialStore(join(home, 'speech-keys.json'), undefined, changed)
+    this.speechModels = new SpeechModelLists(join(home, 'speech-models.json'), (id) => this.speechKey(id))
     this.credentials = new FileCredentialStore(authPath, undefined, changed)
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
     this.openRouterVoices = lists.voices
@@ -289,13 +295,57 @@ export class ProviderAuthService {
     return this.refreshInFlight
   }
 
-  /** OpenRouter leaves its voice models out of its ordinary list; they are read only while it is signed in. */
+  private refreshElevenVoices(): Promise<void> | undefined {
+    if (this.stopped || !this.speechKeys.has('speech-elevenlabs')) return
+    if (this.elevenRefresh) return this.elevenRefresh
+    const connection = this.voiceConnection('speech-elevenlabs', '', 'voices', fetch)
+    const reading = readElevenVoices(connection, this.voicesStop.signal).then((voices) => {
+      // A replaced or removed key invalidates even an already running read.
+      if (!voices || this.stopped || this.elevenRefresh !== reading) return
+      this.elevenVoices = voices
+      this.localChanged()
+    }).catch(() => undefined).finally(() => {
+      if (this.elevenRefresh === reading) this.elevenRefresh = undefined
+    })
+    this.elevenRefresh = reading
+    return reading
+  }
+
   async refreshVoices(): Promise<void> {
     await this.init()
+    await Promise.all([this.refreshElevenVoices(), this.refreshRouterVoices(), ...this.speechKeys.listProviderIds().filter(hasModelList).map((id) => this.refreshSpeechList(id))])
+  }
+
+  private async refreshSpeechList(id: SpeechProviderId, now = false): Promise<void> {
+    if (this.stopped || !this.speechKey(id)) return
+    await this.speechModels.refresh(id, this.voiceConnection(id, '', 'its models', fetch), this.voicesStop.signal, now)
+    this.localChanged()
+  }
+
+  /** Reads a provider's speech models and voices again now, however new the ones kept are. `voiceModels` says how it went. */
+  async refreshSpeechModels(id: string): Promise<void> {
+    await this.init()
+    if (id === 'openrouter' || id === 'speech-openrouter') return this.refreshRouterVoices(true)
+    if (!hasModelList(id)) throw new AppError({ code: 'invalid_params', message: 'This provider has no list of speech models to read.', errorInfo: { category: 'invalid', retryable: false } })
+    await Promise.all([this.refreshSpeechList(id, true), id === 'speech-elevenlabs' ? this.refreshElevenVoices() : undefined])
+  }
+
+  /** How the last read of a provider's own list of speech models went; undefined for a provider without one. */
+  private listState(id: string): VoiceModel['list'] {
+    if (id === 'openrouter' || id === 'speech-openrouter') return this.openRouterVoices.failed ? 'failed' : 'ok'
+    return hasModelList(id) ? this.speechModels.state(id) : undefined
+  }
+
+  private speechKey(id: SpeechProviderId): string | undefined {
+    const saved = this.speechKeys.get(id)
+    return saved?.type === 'api_key' ? saved.key : undefined
+  }
+
+  private async refreshRouterVoices(force = false): Promise<void> {
     const direct = this.speechKeys.has('speech-openrouter')
     const baseUrl = direct ? routerBaseUrl : this.openAiBaseUrl('openrouter')
     if (!this.stopped && baseUrl && (direct || this.getStoredApiKey('openrouter'))) {
-      await this.openRouterVoices.refresh(baseUrl, this.voicesStop.signal, () => this.localChanged())
+      await this.openRouterVoices.refresh(baseUrl, this.voicesStop.signal, () => this.localChanged(), force)
       // Another profile may have been the one reading them.
       this.localChanged()
     }
@@ -310,7 +360,8 @@ export class ProviderAuthService {
 
   /** Differs whenever the voice models do. The providers' snapshots don't have those, so the notice to the windows carries this. */
   voiceSignature(): string {
-    const voices = [this.speechKeys.listProviderIds(), this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
+    const speech = this.speechKeys.listProviderIds().filter(isSpeechProvider)
+    const voices = [speech.map((id) => [id, this.listState(id), hasModelList(id) && this.speechModels.models(id)]), this.elevenVoices, this.openRouterVoices.failed, this.openRouterVoices.models(), this.local.ids().map((id) => [this.local.get(id)?.voices, this.local.get(id)?.models.map((model) => model.voice)])]
     return createHash('sha256').update(JSON.stringify(voices)).digest('hex').slice(0, 16)
   }
 
@@ -733,7 +784,7 @@ export class ProviderAuthService {
         if (Boolean(current) !== replace) {
           throw new AppError({
             code: 'speech_key_conflict',
-            message: current ? 'Already connected. Select the provider to replace its key.' : 'This provider was disconnected. Connect it again.',
+            message: current ? 'Already connected. Replace its key in Settings, Speech.' : 'This provider was disconnected. Connect it again.',
             errorInfo: { category: 'conflict', retryable: false }
           })
         }
@@ -747,13 +798,19 @@ export class ProviderAuthService {
         errorInfo: { category: 'unavailable', retryable: true }
       }, cause)
     }
+    if (id === 'speech-elevenlabs') {
+      this.elevenRefresh = undefined
+      this.elevenVoices = undefined
+    }
+    this.speechModels.forget(id)
     this.localChanged()
-    if (key && id === 'speech-openrouter') void this.refreshVoices().catch(() => undefined)
+    if (key && this.listState(id)) void this.refreshVoices().catch(() => undefined)
   }
 
   /** The plug that runs a provider's voice models. */
   private voicePlug(providerId: string): VoicePlug {
-    if (isSpeechProvider(providerId)) return speechPlug(providerId, this.openRouterVoices)
+    if (isSpeechProvider(providerId))
+      return speechPlug(providerId, this.openRouterVoices, hasModelList(providerId) ? this.speechModels.models(providerId) : undefined, providerId === 'speech-elevenlabs' ? this.elevenVoices : undefined)
     if (providerId.startsWith('local-')) return openAiVoicePlug((modelId) => this.local.voiceAbility(providerId, modelId))
     if (providerId === 'openrouter') return openAiVoicePlug((modelId) => this.openRouterVoices.can(modelId), () => this.openRouterVoices.models())
     return openAiVoicePlug((modelId) => onlineVoiceAbility(providerId, modelId))
@@ -767,7 +824,30 @@ export class ProviderAuthService {
       const duplicate = direct.some((id) => SPEECH_PROVIDERS[id] === provider.label)
       return this.voicePlug(provider.id).list(duplicate ? { ...provider, label: `${provider.label} (chat)` } : provider)
     })
-    return [...speech, ...existing]
+    return [...speech, ...existing].map((model) => {
+      const list = this.listState(model.providerId)
+      return list ? { ...model, list } : model
+    })
+  }
+
+  /** The providers that can listen or speak here: those with a speech key, then the ones of `providers` that also can. */
+  speechConnections(providers: readonly LlmProviderOption[]): SpeechConnections {
+    const own = this.speechKeys.listProviderIds().filter(isSpeechProvider)
+    const shared = new Map<string, { label: string; listen: boolean; speak: boolean }>()
+    for (const { providerId, providerLabel, can, unsaid } of this.voiceModels(providers)) {
+      // A server that doesn't say what its models do is no speech provider yet.
+      if (isSpeechProvider(providerId) || unsaid) continue
+      const before = shared.get(providerId)
+      shared.set(providerId, { label: providerLabel, listen: Boolean(before?.listen || can.listen), speak: Boolean(before?.speak || can.speak) })
+    }
+    const connections: SpeechConnection[] = [
+      ...own.map((id) => ({ id, label: SPEECH_PROVIDERS[id], use: speechUse(id), own: true as const })),
+      ...[...shared].map(([id, { label, listen, speak }]) => ({ id, label, use: listen && speak ? ('both' as const) : listen ? ('listen' as const) : ('speak' as const) }))
+    ].map((connection) => {
+      const list = this.listState(connection.id)
+      return list ? { ...connection, list } : connection
+    })
+    return { connections, version: this.voiceSignature() }
   }
 
   /** Where a provider's OpenAI-style endpoints are; OpenRouter also lists models at an address of another kind. */
@@ -785,9 +865,9 @@ export class ProviderAuthService {
       if (this.usageKey(providerId) === paidWith) recordCall(this.usageHome, this.spendId(providerId), paidWith, cost)
     }) : send
     if (isSpeechProvider(providerId)) {
-      const saved = this.speechKeys.get(providerId)
-      if (saved?.type !== 'api_key' || !saved.key) throw new Error(`Reconnect ${label} in the speech model picker.`)
-      return speechConnection(providerId, saved.key, fetchImpl)
+      const key = this.speechKey(providerId)
+      if (!key) throw new Error(`Reconnect ${label} in Settings, Speech.`)
+      return speechConnection(providerId, key, fetchImpl)
     }
     if (providerId.startsWith('local-')) {
       // A server the person runs may have no key.
@@ -808,7 +888,7 @@ export class ProviderAuthService {
     const plug = this.voicePlug(providerId)
     const { speak } = plug.can(modelId)
     if (!speak) throw new Error(`${this.getProviderDisplayName(providerId)} has no supported text-to-speech voice for ${modelId}`)
-    return plug.speak(this.voiceConnection(providerId, modelId, 'text-to-speech', fetchImpl), { modelId, text, voice: voiceOf(speak, request.voice) })
+    return plug.speak(this.voiceConnection(providerId, modelId, 'text-to-speech', fetchImpl), { modelId, text, voice: voiceOf(speak, request.voice, providerId) })
   }
 
   /** Transcribes a recording with a provider's voice model. */
