@@ -1,0 +1,26 @@
+name: Install dependencies
+description: Node and node_modules, from the copy master's last push saved for this lockfile when there is one
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: '24.20.0'
+        package-manager-cache: false
+    # Exact key only: node_modules of another lockfile is never used.
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules
+        key: node_modules-${{ runner.os }}-${{ runner.arch }}-node-24.20.0-${{ hashFiles('package-lock.json', 'scripts/ensure-deps.mjs', 'scripts/ensure-electron.mjs', 'scripts/ensure-native-executables.mjs') }}
+    # Runs `npm ci` when nothing was restored, or when the restored copy does not match package.json.
+    - shell: bash
+      run: node scripts/ensure-deps.mjs
+    # Only master saves. A pull request can read master's copy, and one of its own (600 MB) would push others out
+    # of the repository's 10 GB.
+    - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: node_modules
+        key: ${{ steps.cache.outputs.cache-primary-key }}
