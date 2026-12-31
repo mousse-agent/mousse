@@ -41,7 +41,7 @@
         "tests/mms/groups/realClient.test.ts"
       ],
       "claimedAt": "2026-12-31T04:41:24.708Z",
-      "expiresAt": "2026-12-31T08:41:24.708Z"
+      "expiresAt": "2026-12-31T07:43:54.905Z"
     },
     {
       "task": "groups-messages-next",
