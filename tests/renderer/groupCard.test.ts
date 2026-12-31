@@ -228,6 +228,8 @@ it('goes to the private conversation that is there with that person alone, and w
     talk('with a bot', ['priya', 'leo'], ['ledger'])
     talk('with Kim too', ['priya', 'leo', 'kim'], [])
     talk('under a message', ['priya', 'leo'], [], 'm1')
+    // Ana owns the Group and reads all of them: she is never "chosen", also not in the one with her alone.
+    talk('just Ana', ['priya'], [])
     talk('just Leo', ['priya', 'leo'], [])
   })
   await press(picture(LEO))
@@ -238,6 +240,11 @@ it('goes to the private conversation that is there with that person alone, and w
   await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')?.textContent).toContain('Said in just Leo'))
   // The channel's own box stays open to everyone.
   expect(host.querySelector('textarea[aria-label="Message #design"]')).toBeTruthy()
+  await press(named('Channel info'))
+  await until(() => expect(named('Ana', host.querySelector('aside')!)).toBeTruthy())
+  await press(named('Ana', host.querySelector('aside')!))
+  await press(named('Message', card()!))
+  await until(() => expect(host.querySelector('aside[aria-label="Private conversation"]')?.textContent).toContain('Said in just Ana'))
 })
 
 it('keeps Message while the Group is asked again what works in it', async () => {

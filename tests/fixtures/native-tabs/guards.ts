@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { app, BrowserWindow, session } from 'electron'
 import { NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
 import { NativeTabs, browserPartition } from '../../../src/main/browser/NativeTabs'
+import { reducedChromeUserAgent } from '../../../src/main/browser/browserIdentity'
 import { browserPartitionDirectory, drainBrowserPartitionPurges, eraseBrowserPartition } from '../../../src/main/browser/partitionPurge'
 import { AGENT_TABS_MAX } from '../../../src/shared/browserHostTransport'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
@@ -25,7 +26,13 @@ const HUGE = 60 * 1024 * 1024
 const context = (requestId: string) => ({ profileId: PROFILE, requestId, signal: new AbortController().signal })
 
 app.whenReady().then(async () => {
+  const seenHeaders: Array<{ url: string; userAgent?: string; secChUa?: string }> = []
   const site = createServer((request, response) => {
+    seenHeaders.push({
+      url: request.url ?? '',
+      userAgent: typeof request.headers['user-agent'] === 'string' ? request.headers['user-agent'] : undefined,
+      secChUa: typeof request.headers['sec-ch-ua'] === 'string' ? request.headers['sec-ch-ua'] : undefined
+    })
     if (request.url === '/report.txt') {
       response.setHeader('Content-Type', 'application/octet-stream')
       response.setHeader('Content-Disposition', 'attachment; filename="report.txt"')
@@ -88,6 +95,17 @@ app.whenReady().then(async () => {
   const loaded = once(page, 'did-finish-load')
   void tabs.navigate(first.id, url)
   await loaded
+  // Native tab sessions send plain Chrome UA + Chromium client hints matching navigator.userAgentData,
+  // while leaving app.userAgentFallback with Electron's own identity.
+  const expectedChromeUa = reducedChromeUserAgent(process.versions.chrome, process.platform)
+  assert.ok(app.userAgentFallback.includes('Electron/'), 'app.userAgentFallback keeps Electron identity')
+  const firstRequest = seenHeaders.find((entry) => entry.url === '/')
+  assert.equal(firstRequest?.userAgent, expectedChromeUa)
+  assert.equal(await page.executeJavaScript('navigator.userAgent'), expectedChromeUa)
+  const expectedSecChUa = await page.executeJavaScript(
+    `navigator.userAgentData.brands.map((entry) => '"' + entry.brand + '";v="' + entry.version + '"').join(', ')`
+  )
+  assert.equal(firstRequest?.secChUa, expectedSecChUa)
   const refused = new Promise<void>((resolve) => guarded.once('will-download', () => resolve()))
   await page.executeJavaScript(`document.getElementById('get').click()`)
   await refused

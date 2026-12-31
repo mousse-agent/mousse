@@ -23,6 +23,8 @@ export interface ContentsLike {
   role: Exclude<AppProcessRole, 'main' | 'gpu' | 'network' | 'storage' | 'audio' | 'video-capture' | 'node-utility' | 'utility' | 'other'>
   /** The window's web contents that shows it, for an in-app browser tab. */
   hostId?: number
+  /** Not a page but a frame inside one, in a process of its own. */
+  frame?: true
 }
 
 /** What a window's preload sent about its renderer, in KB and counts. */
@@ -215,7 +217,7 @@ export function appHints(input: {
     canvases += report.canvases ?? 0
     if (report.imagesKb !== undefined) imagesKb = (imagesKb ?? 0) + report.imagesKb
   }
-  const count = (role: ContentsLike['role']) => input.contents.filter((entry) => entry.role === role).length
+  const count = (role: ContentsLike['role']) => input.contents.filter((entry) => entry.role === role && !entry.frame).length
   return {
     windows: input.windows.map((w) => ({ w: Math.round(w.w), h: Math.round(w.h), scale: Math.round(w.scale * 100) / 100, visible: w.visible })),
     surfaceMb: Math.round((surface / (1024 * 1024)) * 10) / 10,

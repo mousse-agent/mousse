@@ -17,11 +17,13 @@ import { randomUUID } from 'node:crypto'
 import { browserPartition } from '../../shared/browserPartition'
 import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
+import { applyBrowserIdentity } from './browserIdentity'
 import { focusKey } from './focusKey'
 import { CANCEL_PICK, PICK_ELEMENT, PICK_WORLD, elementAt, type PickedRect } from './elementPicker'
 import { pageIcon } from './pageIcon'
-import { BaseWindow, BrowserWindow, WebContentsView, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { BaseWindow, BrowserWindow, WebContentsView, session as electronSession, type ContextMenuParams, type DownloadItem, type NativeImage, type NavigationEntry, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -78,6 +80,16 @@ type Tab = {
   readyForEmulation: boolean
   /** Requested http(s) URL while a main-frame navigation is pending. */
   pendingUrl?: string
+  /** When the tab was last shown, watched, read, acted in or held (`unloadIdle`). */
+  usedAt: number
+  /** What someone did in this page, so it may hold something of theirs (`holdsWork`). */
+  touched?: 'pressed' | 'typed'
+  /** Downloads of its page still on their way. */
+  downloading: number
+  /** Its page was unloaded to save memory: what brings it back (`awake`). `view` is then the closed one. */
+  unloaded?: { entries: NavigationEntry[]; index: number }
+  /** An unloaded page is on its way back: it is the page the tab had, not a new one. */
+  restoring?: boolean
 }
 
 /** What the registry tells its host. Each callback names a tab that is still listed, except `closed`. */
@@ -99,6 +111,8 @@ export interface NativeTabEvents {
   contextMenu?(id: string, params: ContextMenuParams): void
   /** The tab's address, title, loading or history changed. */
   changed?(id: string): void
+  /** Whether nobody holds the tab for something still going on in it (an agent at work, an open ask). */
+  mayUnload?(id: string): boolean
   /** A download of the tab ended, saved or not. */
   downloaded?(id: string, record: BrowserHostDownloadRecord): void
   /** The tab ended: closed here, or its page closed itself (`itself`). `nextId`: its neighbour in the thread's order. */
@@ -107,6 +121,12 @@ export interface NativeTabEvents {
 
 /** The most tabs one profile holds, of every kind: the service lists them all in one answer, which holds no more. */
 export const TABS_PER_PROFILE = BROWSER_HOST_MAX_TABS
+
+/** How long nobody needs a hidden tab before its page is unloaded, and how often that is looked at. */
+export const UNLOAD_AFTER_MS = 10 * 60_000
+const UNLOAD_LOOK_MS = 60_000
+/** How long a page may take to say whether it holds something of a person's; one that does not answer stays. */
+const HOLDS_WORK_MS = 2000
 
 /**
  * `focusOnNavigation` off: Electron otherwise gives a view the keyboard at every page it loads (a shield's blank page
@@ -301,6 +321,38 @@ const LEAVE_MS = 2000
 const ERR_ABORTED = -3
 /** Keys that change nothing in a page: they scroll it, or only go with another key. */
 const READING_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'Meta', ' ', 'PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'])
+/**
+ * Whether this document holds something that a reload could lose: words stand in a field, a file is chosen, or it objects
+ * to being left (`beforeunload`, which editors and uploads use). `typed`: someone typed in the page, so any words count;
+ * else only those the page did not come with. (Some pages, React's among them, make typed words the field's own default.)
+ * A search field does not count: its words stay long after the search. Open shadow roots are looked into.
+ */
+const holdsWorkScript = (typed: boolean): string => `((typed) => {
+  const wordless = ['hidden', 'search', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color'];
+  const held = (el) => {
+    if (el.tagName === 'INPUT' && el.type === 'file') return el.files.length > 0;
+    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !wordless.includes(el.type)))
+      return el.value !== '' && (typed || el.value !== el.defaultValue) && !el.closest('search, [role="search"], [role="searchbox"]');
+    return typed && el.isContentEditable && el.textContent.trim() !== '';
+  };
+  const holds = (root) => {
+    for (const el of root.querySelectorAll('*')) if (held(el) || (el.shadowRoot && holds(el.shadowRoot))) return true;
+    return false;
+  };
+  if (holds(document)) return true;
+  // Asked last, only of a page about to go: some act on it as if they were left already.
+  const leaving = document.createEvent('BeforeUnloadEvent');
+  leaving.initEvent('beforeunload', false, true);
+  window.dispatchEvent(leaving);
+  return leaving.defaultPrevented || !!leaving.returnValue;
+})(${typed})`
+
+/** Whether a history entry is the answer to a submitted form: loading it again asks for another page. */
+function answersForm(entry: NavigationEntry | undefined): boolean {
+  const state = Buffer.from(entry?.pageState ?? '', 'base64')
+  return ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].some((type) => state.includes(Buffer.from(type, 'utf16le')))
+}
+
 /** Focus changes counted within one document; the document version counts above them, so generations only rise. */
 const FOCUS_PER_DOCUMENT = 2 ** 20
 /**
@@ -548,6 +600,7 @@ const downloadListeners = new WeakMap<WebContents, (item: DownloadItem) => void>
 function guardSession(session: Session): void {
   if (guardedSessions.has(session)) return
   guardedSessions.add(session)
+  applyBrowserIdentity(session)
   session.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)))
   session.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission))
   session.setDevicePermissionHandler(() => false)
@@ -598,15 +651,21 @@ export class NativeTabs {
   /** Saved passwords Mousse typed in any tab, by the site they were typed on; no agent sees them there (`readText`). */
   private readonly savedTyped = new Map<string, Set<string>>()
 
-  constructor(private readonly events: NativeTabEvents = {}) {}
+  private readonly unloading = setInterval(() => void this.unloadIdle(), UNLOAD_LOOK_MS)
+
+  constructor(private readonly events: NativeTabEvents = {}) {
+    this.unloading.unref()
+  }
 
   open(owner: BrowserOwner, options?: { downloadDir?: string }): string {
     if (this.countIn(owner.profileId) >= TABS_PER_PROFILE) throw new BrowserHostTransportError('busy', 'Too many browser tabs are open')
-    const view = new WebContentsView({
-      webPreferences: { ...guestPreferences, partition: partition(owner) }
-    })
-    guardSession(view.webContents.session)
-    return this.register(view, copyOwner(owner), undefined, options?.downloadDir)
+    return this.register(this.blankView(owner), copyOwner(owner), undefined, options?.downloadDir)
+  }
+
+  private blankView(owner: BrowserOwner): WebContentsView {
+    const session = electronSession.fromPartition(partition(owner))
+    guardSession(session)
+    return new WebContentsView({ webPreferences: { ...guestPreferences, session } })
   }
 
   /**
@@ -614,7 +673,7 @@ export class NativeTabs {
    * Undefined when the caps refuse it.
    */
   openLink(openerId: string, url: string): string | undefined {
-    const opener = this.tab(openerId)
+    const opener = this.awake(openerId)
     if (!isWebUrl(url)) return undefined
     if (!this.pageMayOpen(openerId, opener.owner)) return undefined
     const view = new WebContentsView({ webPreferences: { ...guestPreferences, session: opener.view.webContents.session } })
@@ -664,6 +723,7 @@ export class NativeTabs {
     const savePath = pickDownloadPath(dir, name)
     // Calling setSavePath synchronously suppresses Electron's Save dialog.
     item.setSavePath(savePath)
+    tab.downloading += 1
     // One that could be resumed (a dropped connection) is never "done" by itself: nothing here resumes it, so it failed.
     let interrupted = false
     item.on('updated', (_event, state) => {
@@ -672,6 +732,7 @@ export class NativeTabs {
       item.cancel()
     })
     item.once('done', (_event, state) => {
+      tab.downloading -= 1
       if (!this.tabs.get(id)) {
         if (state !== 'completed') { try { rmSync(savePath, { force: true }) } catch { /* best-effort */ } }
         return
@@ -692,7 +753,29 @@ export class NativeTabs {
   private register(view: WebContentsView, owner: BrowserOwner, opened?: { openerId: string; tied: boolean }, downloadDir?: string): string {
     const openerId = opened?.openerId
     const id = randomUUID()
+    this.follow(id, view, owner)
+    this.tabs.set(id, {
+      view,
+      mount: { kind: 'hidden' },
+      owner,
+      documentVersion: 1,
+      pageVersion: 1,
+      pageCount: 1,
+      locked: false,
+      readyForEmulation: false,
+      usedAt: Date.now(),
+      downloading: 0,
+      ...(opened?.tied ? { tied: true as const } : {}),
+      ...(openerId ? { openerId } : {}),
+      ...(downloadDir ? { downloadDir } : {})
+    })
+    return id
+  }
+
+  /** Puts a new page of tab `id` on the hidden host and hears what happens in it. */
+  private follow(id: string, view: WebContentsView, owner: BrowserOwner): void {
     const page = view.webContents
+    markWebContentsRole(page, 'browser', () => view.getBounds(), () => this.tabs.get(id)?.mount.kind === 'panel')
     const changed = () => {
       if (this.tabs.has(id)) this.events.changed?.(id)
     }
@@ -730,7 +813,11 @@ export class NativeTabs {
       if (tab) {
         tab.pendingUrl = undefined
         tab.pageVersion += 1
-        tab.pageCount += 1
+        if (!tab.restoring) {
+          tab.pageCount += 1
+          tab.touched = undefined
+        }
+        tab.restoring = false
         if (tab.icon && tab.icon.origin !== originOf(page.getURL())) tab.icon = undefined
       }
       bumpDocument()
@@ -746,7 +833,11 @@ export class NativeTabs {
       })
     })
     page.on('context-menu', (_event, params) => {
-      if (this.tabs.has(id)) this.events.contextMenu?.(id, params)
+      const tab = this.tabs.get(id)
+      if (!tab) return
+      // Its menu can paste there.
+      if (params.isEditable) tab.touched = 'typed'
+      this.events.contextMenu?.(id, params)
     })
     page.on('did-fail-load', (_event, code, _desc, _url, isMainFrame) => {
       if (!isMainFrame) return
@@ -754,7 +845,8 @@ export class NativeTabs {
       if (tab) {
         tab.pendingUrl = undefined
         // An error page took the page's place; a load that was only given up left it.
-        if (code !== ERR_ABORTED) tab.pageCount += 1
+        if (code !== ERR_ABORTED && !tab.restoring) tab.pageCount += 1
+        tab.restoring = false
       }
       changed()
     })
@@ -787,14 +879,16 @@ export class NativeTabs {
         if (tab.locked && tab.shield && !tab.shield.view.webContents.isDestroyed()) tab.shield.view.webContents.focus()
       })
     })
-    const used = () => {
+    const used = (how: 'pressed' | 'typed') => {
       const tab = this.tabs.get(id)
       // Mousse's own input arrives here too, while it is on its way.
-      if (tab && !tab.locked && tab.mount.kind !== 'hidden' && !this.inputs.has(tab)) this.events.used?.(id)
+      if (!tab || tab.locked || tab.mount.kind === 'hidden' || this.inputs.has(tab)) return
+      if (tab.touched !== 'typed') tab.touched = how
+      this.events.used?.(id)
     }
-    page.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseDown') used() })
+    page.on('before-mouse-event', (_event, mouse) => { if (mouse.type === 'mouseDown') used('pressed') })
     page.on('before-input-event', (event, input) => {
-      if (input.type === 'keyDown' && !READING_KEYS.has(input.key)) used()
+      if (input.type === 'keyDown' && !READING_KEYS.has(input.key)) used('typed')
       const tab = this.tabs.get(id)
       if (!tab?.locked || !page.isFocused()) return
       event.preventDefault()
@@ -825,23 +919,12 @@ export class NativeTabs {
         }
       }
     })
-    page.once('destroyed', () => this.forget(id, true))
+    page.once('destroyed', () => {
+      const tab = this.tabs.get(id)
+      if (tab?.view === view && !tab.unloaded) this.forget(id, true)
+    })
     this.host.contentView.addChildView(view)
     view.setBounds({ ...this.host.getContentBounds(), x: 0, y: 0 })
-    this.tabs.set(id, {
-      view,
-      mount: { kind: 'hidden' },
-      owner,
-      documentVersion: 1,
-      pageVersion: 1,
-      pageCount: 1,
-      locked: false,
-      readyForEmulation: false,
-      ...(opened?.tied ? { tied: true as const } : {}),
-      ...(openerId ? { openerId } : {}),
-      ...(downloadDir ? { downloadDir } : {})
-    })
-    return id
   }
 
   private forget(id: string, itself = false): void {
@@ -853,7 +936,7 @@ export class NativeTabs {
     clearTimeout(tab.previewed)
     // A closed page leaves no dead view on the panel it was shown in.
     const parent = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
-    if (!parent.isDestroyed()) parent.contentView.removeChildView(tab.view)
+    if (!tab.unloaded && !parent.isDestroyed()) parent.contentView.removeChildView(tab.view)
     tab.locked = false
     this.syncShield(tab)
     for (const [childId, child] of this.tabs) {
@@ -869,8 +952,90 @@ export class NativeTabs {
     return tab
   }
 
+  /** The tab for someone who needs its page now: one that was unloaded starts to load again, where it was. */
+  private awake(id: string): Tab {
+    const tab = this.tab(id)
+    tab.usedAt = Date.now()
+    const was = tab.unloaded
+    if (!was) return tab
+    tab.unloaded = undefined
+    tab.restoring = true
+    tab.view = this.blankView(tab.owner)
+    this.follow(id, tab.view, tab.owner)
+    // Its address and title are there at once. A page that cannot load shows that itself, as in any tab.
+    tab.view.webContents.navigationHistory.restore(was).catch(() => undefined)
+    return tab
+  }
+
+  /** Whether the tab's page was unloaded and nobody needed it since. */
+  unloaded(id: string): boolean {
+    return this.tabs.get(id)?.unloaded !== undefined
+  }
+
+  /** Someone took the tab or let go of it: it was needed until now. */
+  usedNow(id: string): void {
+    const tab = this.tabs.get(id)
+    if (tab) tab.usedAt = Date.now()
+  }
+
+  /**
+   * Unloads the pages nobody needed for `UNLOAD_AFTER_MS`, to free their memory. The tab stays, with its address, title,
+   * icon and history; `awake` loads the page again, scrolled where it was. A page stays loaded while it is shown, held,
+   * watched, playing or downloading, while it and a page it opened can reach each other (`linked`, as a sign-in and the
+   * page it is for), and when loading it again could lose something (`holdsWork`) or bring another page (`answersForm`).
+   */
+  async unloadIdle(now = Date.now()): Promise<void> {
+    await Promise.all([...this.tabs].map(async ([id, tab]) => {
+      if (!this.idle(id, tab, now)) return
+      const version = tab.documentVersion
+      if (tab.touched && await this.holdsWork(tab.view.webContents, tab.touched === 'typed')) {
+        tab.usedAt = now
+        return
+      }
+      if (tab.documentVersion === version && this.idle(id, tab, now)) this.unload(id, tab)
+    }))
+  }
+
+  private idle(id: string, tab: Tab, now: number): boolean {
+    if (this.tabs.get(id) !== tab || tab.unloaded || now - tab.usedAt < UNLOAD_AFTER_MS) return false
+    if (this.onScreen(id) || tab.pageSize || tab.pressed || tab.downloading || this.captures.has(tab) || this.inputs.has(tab) || this.hiddenSurfaces.has(tab)) return false
+    const linked = (child: Tab) => !child.unloaded && (child.tied || !!child.view.webContents.opener)
+    if (linked(tab) || [...this.tabs.values()].some((other) => other.openerId === id && linked(other))) return false
+    const page = tab.view.webContents
+    return !page.isDestroyed() && !page.isLoading() && !page.isCurrentlyAudible() && !page.isDevToolsOpened() && this.events.mayUnload?.(id) !== false
+  }
+
+  /** Whether the page or a frame in it holds something of whoever used it. One that does not say in time may. */
+  private async holdsWork(page: WebContents, typed: boolean): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<boolean[]>((resolve) => { timer = setTimeout(resolve, HOLDS_WORK_MS, [true]) })
+    const frames = Promise.all(page.mainFrame.framesInSubtree.map((frame) =>
+      // A frame that went away or may run no scripts (sandboxed, as many ads are) refuses: nothing of a person's is there.
+      (frame.executeJavaScript(holdsWorkScript(typed)) as Promise<boolean>).catch(() => frame === page.mainFrame)))
+    return Promise.race([frames, late]).then((held) => held.some(Boolean), () => true).finally(() => clearTimeout(timer))
+  }
+
+  private unload(id: string, tab: Tab): void {
+    const { view } = tab
+    const history = view.webContents.navigationHistory
+    const entries = history.getAllEntries()
+    const index = history.getActiveIndex()
+    // A blank tab has no page to unload.
+    if (!entries.length || answersForm(entries[index])) return
+    tab.unloaded = { entries, index }
+    // What was seen of the page is of a document that is gone.
+    tab.documentVersion += 1
+    tab.pageVersion += 1
+    tab.readyForEmulation = false
+    tab.drawn = false
+    tab.touched = undefined
+    this.host.contentView.removeChildView(view)
+    view.webContents.close({ waitForBeforeUnload: false })
+    this.events.changed?.(id)
+  }
+
   contents(id: string) {
-    return this.tab(id).view.webContents
+    return this.awake(id).view.webContents
   }
 
   /** Monotonic per-tab document version; advances on main-frame navigation so stale input can be rejected. */
@@ -908,7 +1073,7 @@ export class NativeTabs {
 
   /** Lays `id` out at a holding phone's CSS size and scale, or restores the desktop layout when `page` is null. */
   setPageSize(id: string, page: BrowserHostPageSize | null): void {
-    const tab = this.tab(id)
+    const tab = page ? this.awake(id) : this.tab(id)
     const next = page ? { width: page.width, height: page.height, scale: page.scale } : undefined
     const before = tab.pageSize
     if (before === next || (before && next && before.width === next.width && before.height === next.height && before.scale === next.scale)) return
@@ -950,7 +1115,7 @@ export class NativeTabs {
    */
   async readText(id: string, signal?: AbortSignal): Promise<{ text: string; truncated: boolean } | undefined> {
     if (signal?.aborted) return undefined
-    const tab = this.tab(id)
+    const tab = this.awake(id)
     const version = tab.documentVersion
     const page = tab.view.webContents
     if (page.isDestroyed()) return undefined
@@ -982,9 +1147,10 @@ export class NativeTabs {
 
   /**
    * Bounded wait while a tab is still loading so observations capture usable content when a page
-   * finishes quickly, without blocking indefinitely on slow or stalled navigations.
+   * finishes quickly, without blocking indefinitely on slow or stalled navigations. An unloaded page starts to load.
    */
   async waitForContent(id: string, signal?: AbortSignal, timeoutMs = CONTENT_WAIT_MS): Promise<void> {
+    this.awake(id)
     const deadline = Date.now() + Math.max(0, timeoutMs)
     while (!signal?.aborted && Date.now() < deadline) {
       const tab = this.tabs.get(id)
@@ -1012,7 +1178,7 @@ export class NativeTabs {
    * and each new document. Undefined when the page could not be read in time.
    */
   async focus(id: string): Promise<BrowserHostFocus | undefined> {
-    const tab = this.tab(id)
+    const tab = this.awake(id)
     const version = tab.documentVersion
     const page = tab.view.webContents
     if (page.isDestroyed()) return undefined
@@ -1219,16 +1385,16 @@ export class NativeTabs {
   }
 
   info(id: string): NativeBrowserTab {
-    const { view, openerId, tied } = this.tab(id)
+    const { view, openerId, tied, unloaded } = this.tab(id)
     const page = view.webContents
-    const url = page.getURL()
+    const { url, title } = unloaded ? unloaded.entries[unloaded.index]! : { url: page.getURL(), title: page.getTitle() }
     return {
       id,
       url: url === 'about:blank' ? '' : url,
-      title: page.getTitle().slice(0, BROWSER_HOST_MAX_TITLE_LENGTH),
-      loading: page.isLoading(),
-      canGoBack: page.navigationHistory.canGoBack(),
-      canGoForward: page.navigationHistory.canGoForward(),
+      title: title.slice(0, BROWSER_HOST_MAX_TITLE_LENGTH),
+      loading: !unloaded && page.isLoading(),
+      canGoBack: unloaded ? unloaded.index > 0 : page.navigationHistory.canGoBack(),
+      canGoForward: unloaded ? unloaded.index < unloaded.entries.length - 1 : page.navigationHistory.canGoForward(),
       ...(openerId ? { openerId } : {}),
       ...(tied ? { tied } : {})
     }
@@ -1244,7 +1410,7 @@ export class NativeTabs {
    * ended without one: Escape, `cancelPick`, another page, or a tab that is not theirs to use or no longer on screen.
    */
   async pick(id: string): Promise<PickedRect | undefined> {
-    const tab = this.tab(id)
+    const tab = this.awake(id)
     const page = tab.view.webContents
     if (tab.locked || tab.mount.kind === 'hidden') return undefined
     page.focus()
@@ -1272,7 +1438,7 @@ export class NativeTabs {
 
   /** The element at a point of the tab's view, or undefined when the page could not say in time. */
   async elementAt(id: string, x: number, y: number): Promise<PickedRect | undefined> {
-    const page = this.tab(id).view.webContents
+    const page = this.awake(id).view.webContents
     const zoom = page.getZoomFactor()
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<undefined>((resolve) => { timer = setTimeout(resolve, FOCUS_READ_MS, undefined) })
@@ -1287,7 +1453,7 @@ export class NativeTabs {
 
   /** A picture (PNG) of what the tab shows now, or of `rect` of its page in CSS pixels. Undefined when it draws nothing. */
   async picture(id: string, rect?: Rectangle): Promise<Buffer | undefined> {
-    const page = this.tab(id).view.webContents
+    const page = this.awake(id).view.webContents
     const zoom = page.getZoomFactor()
     const area = rect && {
       x: Math.floor(rect.x * zoom), y: Math.floor(rect.y * zoom),
@@ -1304,7 +1470,8 @@ export class NativeTabs {
   navigate(id: string, url: string): Promise<boolean> {
     if (!isWebUrl(url)) throw new Error('Only web addresses open in the browser')
     // A failed or replaced load shows on the page and in `changed`; it is not the caller's error.
-    const tab = this.tab(id)
+    const tab = this.awake(id)
+    tab.restoring = false
     tab.pendingUrl = url
     const page = tab.view.webContents
     return this.leaves(page, () => {
@@ -1322,7 +1489,9 @@ export class NativeTabs {
 
   /** Back, forward or reload; false when the page asked to stay (`leaves`). With nowhere to go, nothing asked. */
   go(id: string, action: NativeBrowserHistoryAction): Promise<boolean> {
-    const page = this.tab(id).view.webContents
+    const tab = this.awake(id)
+    tab.restoring = false
+    const page = tab.view.webContents
     const history = page.navigationHistory
     if (action === 'back' ? !history.canGoBack() : action === 'forward' && !history.canGoForward()) return Promise.resolve(true)
     return this.leaves(page, () => (action === 'reload' ? page.reload() : action === 'back' ? history.goBack() : history.goForward()))
@@ -1349,7 +1518,10 @@ export class NativeTabs {
   }
 
   mount(id: string, next: TabMount): void {
-    const tab = this.tab(id)
+    const tab = next.kind === 'hidden' ? this.tab(id) : this.awake(id)
+    // Off screen from now on, or already without a page.
+    if (tab.unloaded) return
+    tab.usedAt = Date.now()
     const destination = next.kind === 'hidden' ? this.host : next.window
     if (destination.isDestroyed()) throw new Error('Browser surface closed')
     if (next.kind !== 'hidden') {
@@ -1455,7 +1627,7 @@ export class NativeTabs {
    * load anew then. Undefined while the tab is in the panel, or whenever anything else needs it.
    */
   async preview(id: string): Promise<NativeImage | undefined> {
-    const tab = this.tab(id)
+    const tab = this.awake(id)
     if (tab.mount.kind !== 'hidden') return undefined
     const page = tab.view.webContents
     if (tab.previewed) clearTimeout(tab.previewed)
@@ -1477,12 +1649,12 @@ export class NativeTabs {
 
   async capture(id: string, caller?: AbortSignal, preview = false): Promise<NativeImage> {
     caller?.throwIfAborted()
-    const last = this.givenUp(this.tab(id))
+    const last = this.givenUp(this.awake(id))
     if (last) {
       await last
       caller?.throwIfAborted()
     }
-    const tab = this.tab(id)
+    const tab = this.awake(id)
     if (this.captures.has(tab) || this.hiddenSurfaces.has(tab)) {
       throw new BrowserHostTransportError('busy', 'Capture in progress')
     }
@@ -1518,7 +1690,10 @@ export class NativeTabs {
 
     const controller = new AbortController()
     this.inputs.set(tab, controller)
-    const page = tab.view.webContents
+    // The version seen is of the page loaded now: an unloaded one had moved on (`unload`).
+    const page = this.awake(id).view.webContents
+    if (input.kind === 'text') tab.touched = 'typed'
+    else if (input.kind !== 'wheel') tab.touched ??= 'pressed'
     const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
     const cancel = () => controller.abort()
     const navigating = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) cancel() }
@@ -1828,7 +2003,7 @@ export class NativeTabs {
     this.captures.get(tab)?.stop.abort()
     this.inputs.get(tab)?.abort()
     this.forget(id)
-    tab.view.webContents.close({ waitForBeforeUnload: false })
+    if (!tab.unloaded) tab.view.webContents.close({ waitForBeforeUnload: false })
   }
 
   /** Closes every tab whose owner `matches`; answers how many closed. */
@@ -1848,6 +2023,7 @@ export class NativeTabs {
   }
 
   dispose(): void {
+    clearInterval(this.unloading)
     for (const id of this.tabs.keys()) this.close(id)
     this.host.destroy()
   }

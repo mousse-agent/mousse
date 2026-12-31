@@ -372,9 +372,10 @@ export class BrowserHostTransport {
   describeControl(id: string, control: TabControl): BrowserHostTabControl {
     const state = control.current
     if (state.kind === 'human') {
+      const person = { tabId: id, epoch: state.epoch, holder: 'person' as const, ...(state.interrupted !== null ? { interrupted: true as const } : {}) }
       for (const [lease, controller] of this.leases)
-        if (controller.signal === state.connection) return { tabId: id, epoch: state.epoch, holder: 'person', lease }
-      return { tabId: id, epoch: state.epoch, holder: 'person' }
+        if (controller.signal === state.connection) return { ...person, lease }
+      return person
     }
     if (state.kind === 'asked') return { tabId: id, epoch: state.epoch, holder: 'asked', asks: state.reason }
     return { tabId: id, epoch: state.epoch, holder: state.kind }
