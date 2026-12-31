@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Channels in Groups open with their messages first, without waiting for who can read them. After your computer was offline you stay at the message you were reading, however many came meanwhile.
+- In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
 - In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
 - Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
@@ -30,6 +31,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.
 - Settings opens without waiting for model providers. In Skills & MCP, you can check each server when you need it.
 - Storage shows disk usage as a treemap. Open Manage folders to search worktrees by status.
+- Storage cleanup now frees space by itself. Unused worktrees are saved and removed, and dependencies and builds are trimmed over 10 GB, a limit you can change.
 - Mousse's background service now frees the memory of threads you haven't used for a while. Before, some of it stayed in use until a restart.
 - New speech models appear automatically from Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel, and for speaking from ElevenLabs. Press Refresh to check now.
 - ElevenLabs now offers Scribe v3 alongside Scribe v2. We add listening models by hand because ElevenLabs doesn’t say which models transcribe in its list.

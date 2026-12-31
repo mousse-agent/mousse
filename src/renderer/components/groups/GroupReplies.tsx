@@ -146,6 +146,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
           chatKey={id}
           channel={{ groupId, channelId, name: channel.name, myMemberId }}
           history={history}
+          people={group}
           busy={!messages}
           own={own}
           parent={{

@@ -1,10 +1,14 @@
 import { createHash } from 'node:crypto'
-import { closeSync, lstatSync, openSync, readlinkSync, readSync, rmdirSync, unlinkSync, type BigIntStats, type Stats } from 'node:fs'
-import { access, lstat, open, readdir, readlink } from 'node:fs/promises'
+import { constants, type BigIntStats, type Stats } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
+import { plainFs, plainFsPromises } from '../data/plainFs'
 import { assertLifecyclePathAsync } from './ResourceLifecycleStore'
 import { lifecycleGitAsync } from './lifecycleGit'
 import { findListedWorktreeAsync } from './worktreeRegistry'
+import { worktreeRegistrationOf } from '../worktree/worktreeLayout'
+
+const { access, lstat, open, readdir, readlink, rm, rmdir } = plainFsPromises
+const { closeSync, lstatSync, openSync, readlinkSync, readSync, rmdirSync, unlinkSync } = plainFs
 
 /**
  * A verified delete: a folder Mousse removes is removed only as far as it is still exactly what a proof recorded.
@@ -22,8 +26,6 @@ import { findListedWorktreeAsync } from './worktreeRegistry'
  */
 
 const hash = (value: string | Buffer): string => createHash('sha256').update(value).digest('hex')
-/** `existsSync`, without blocking. */
-const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
 
 /**
  * One entry of a folder, as a proof records it: a file's or link's SHA-256 (`digest`), its size and its mode. Paths are
@@ -202,6 +204,14 @@ export function assertFrozenEntryUnchanged(proof: FrozenEntryProof): void {
   if (current !== proof.entry.digest) throw new Error('Frozen content changed before mutation')
 }
 
+/**
+ * Whether Mousse may delete what is in the folder at `path`: not in a read-only one, or another user's, as a container
+ * leaves them, unless it is empty. Asked before a folder is taken apart, which would stop there halfway. Windows says so at the rename.
+ */
+export async function mayDeleteInAsync(path: string): Promise<boolean> {
+  return process.platform === 'win32' || access(path, constants.W_OK | constants.X_OK).then(() => true, () => readdir(path).then((names) => !names.length, () => false))
+}
+
 /** A folder changed between the check that allowed its deletion and the moment the deletion would start. Nothing was deleted. */
 export class FolderChanged extends Error {
   constructor() { super('Files in it changed right before it would have been deleted') }
@@ -273,7 +283,7 @@ async function fileHashesAsync(path: string, size: number, objectFormat?: 'sha1'
 }
 
 /** The id Git gives `bytes` as a blob. */
-function blobIdOf(bytes: Buffer, objectFormat: 'sha1' | 'sha256'): string {
+export function blobIdOf(bytes: Buffer, objectFormat: 'sha1' | 'sha256'): string {
   return createHash(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
 }
 
@@ -310,7 +320,8 @@ export async function walkOwnedContentAsync(root: string, skipRootGit = false, o
     const hashes = await fileHashesAsync(path, Number(before.size), options.objectFormat)
     const after = await lstat(path, { bigint: true })
     if (statSignature(after) !== statSignature(before) || Number(before.size) !== entry.bytes) throw new Error('Owned content changed while it was read')
-    Object.assign(entry, hashes, { signature: statSignature(before), coarse: coarseTimes(before) })
+    // Removing one of a file's hard links changes what `lstat` says of the others, so each is read again right before it goes.
+    Object.assign(entry, hashes, { signature: statSignature(before), coarse: coarseTimes(before) || before.nlink > 1n })
   }
   const schedule = async (entry: ContentEntry, path: string): Promise<void> => {
     while (reading.size >= READ_AHEAD) await Promise.race(reading)
@@ -362,15 +373,7 @@ export async function walkOwnedContentAsync(root: string, skipRootGit = false, o
   return entries
 }
 
-/**
- * Why Git has the worktree registered at `path` locked (an empty reason for a lock without one), or undefined. Read from
- * Git's registration (`worktreeRegistry`), the one the worktree's `.git` file names when it is there, not by listing every
- * worktree of the repository.
- */
-export async function worktreeLockAsync(commonDir: string, path: string): Promise<string | undefined> {
-  return (await findListedWorktreeAsync(commonDir, path, samePath, { main: false }))?.locked
-}
-/** Whether Git lists a worktree at `path`, read from Git's registrations as {@link worktreeLockAsync} does. */
+/** Whether Git lists a worktree at `path`, read from Git's registrations (`worktreeRegistry`), not by listing every worktree. */
 export async function worktreeRegisteredAsync(commonDir: string, path: string): Promise<boolean> {
   return Boolean(await findListedWorktreeAsync(commonDir, path, samePath))
 }
@@ -664,23 +667,29 @@ async function keepLateWritesAsync(input: VerifiedDelete): Promise<{ kept: strin
 }
 
 /**
- * The folder at `path` is gone: Git's registration of the worktree there goes. One at that path again would be someone's
- * new files, and is kept, with the registration. A worktree Git has locked is never unregistered (that needs `--force`,
- * which is never used); the lock is named instead. `held` is checked right before Git starts. `unregistered` records it
- * once Git no longer lists the worktree.
+ * The worktree's folder is deleted: Git's registration of it at `path` goes. Something else at the path since (a folder
+ * an editor or a build made again, a file, a link) is left as it is. A worktree that Git registers there is kept with
+ * its registration, and so is one Git has locked (that needs `--force`, which is never used); the lock is named. The
+ * caller holds the repository.
  */
-export async function unregisterDeletedAsync(input: { commonDir: string; path: string; held: HeldCheck; unregistered: () => Promise<void>; place?: DeletePlace }): Promise<{ removed: true } | { kept: string }> {
+export async function unregisterDeletedAsync(input: { commonDir: string; path: string; place?: DeletePlace }): Promise<{ removed: true } | { kept: string }> {
   const { commonDir, path } = input
   const place = input.place ?? 'trash'
-  if (await exists(path)) return { kept: `Files were written at ${path} after the worktree there was deleted; they are kept, and so is Git's registration of the worktree` }
-  if (await worktreeRegisteredAsync(commonDir, path)) {
-    const locked = await worktreeLockAsync(commonDir, path)
-    if (locked !== undefined) return { kept: lockedText(locked, path, place) }
-    const assertHeld = await input.held()
-    try { await lifecycleGitAsync(commonDir, ['worktree', 'remove', path], undefined, undefined, undefined, () => { try { assertHeld() } catch { throw new LeaseLost() } }) }
-    catch (error) { if (error instanceof LeaseLost) return { kept: `Mousse lost hold of the repository before Git could unregister ${deletedFrom(place)}; a later run does it` }; throw error }
+  const there = await lstat(path).catch(() => undefined)
+  if (there?.isDirectory()) {
+    const registration = await worktreeRegistrationOf(path)
+    if (!('problem' in registration) && samePath(registration.commonDir, commonDir)) return { kept: `There is a worktree at ${path} again; it is kept, and so is Git's registration of it` }
+  }
+  const listed = await findListedWorktreeAsync(commonDir, path, samePath, { main: false })
+  if (!listed) return { removed: true }
+  if (listed.locked !== undefined) return { kept: lockedText(listed.locked, path, place) }
+  if (!there) await lifecycleGitAsync(commonDir, ['worktree', 'remove', path])
+  else {
+    // Git refuses to remove a registration while something else is at its path, and a prune would also drop those of
+    // worktrees that are only out of reach. So its own folder in the repository goes, which is all Git removes.
+    await rm(listed.adminDir!, { recursive: true })
+    await rmdir(dirname(listed.adminDir!)).catch(() => undefined)
   }
   if (await worktreeRegisteredAsync(commonDir, path)) throw new Error(`Git still registers ${deletedFrom(place)}`)
-  await input.unregistered()
   return { removed: true }
 }

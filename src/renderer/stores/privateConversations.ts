@@ -4,7 +4,7 @@ import type { GroupReceipt } from '../../shared/groups'
 import type { GroupAudience, GroupPermissionCalls, PrivateConversation, PrivateWith } from '../../shared/groupPermissions'
 import { afterSave, draftReply, draftText, joinDrafts, selectedIds, sentText, channelBots, type GroupDraft, type GroupEdit, type GroupReply } from '../components/groups/groupMentions'
 import type { Outgoing } from './groupOutbox'
-import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged } from './groupPermissions'
+import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, sameAccess, showConversation } from './groupPermissions'
 import type { GroupView } from './groupsStore'
 import type { ProfileChat, ReadingPlace } from './profileGroups'
 
@@ -45,6 +45,8 @@ function put(key: string, messages: readonly OnItsWay[]) {
 }
 const change = (key: string, id: string, next: Partial<OnItsWay>) =>
   put(key, list(key).map((m) => (m.input.clientMessageId === id ? { ...m, ...next } : m)))
+/** The row of a message stays the same one when the service's copy takes its place. */
+const wrote = (messageId: string, input: Outgoing['input']) => outgoing.setState((s) => ({ written: new Map(s.written).set(messageId, input) }))
 const drop = (key: string, id: string) => put(key, list(key).filter((m) => m.input.clientMessageId !== id))
 
 /** The last message of each box whose fate is not known. Written again unchanged it is that same message, not a second. */
@@ -95,7 +97,7 @@ async function deliver(key: string, message: OnItsWay) {
       const { messageId, sequence } = await message.send()
       if (tried.get(key)?.message.clientMessageId === id) tried.delete(key)
       if (!still()) return
-      outgoing.setState((s) => ({ written: new Map(s.written).set(messageId, message.input) }))
+      wrote(messageId, message.input)
       change(key, id, { state: 'sent', messageId, sequence, maybe: false })
       return permissionsChanged({ groupId: message.input.groupId, what: 'private' })
     } catch (error) {
@@ -215,9 +217,20 @@ export async function startPrivate(
   const before = starting.get(id)
   const input = before?.same === same ? before.input : { ...what, clientMessageId: messageId(), audienceVersion: audience.version }
   starting.set(id, { same, input })
+  const still = sameAccess(groupId)
   try {
-    const { conversation } = await permissionCall('groups.private.start', input)
+    const { conversation, receipt } = await permissionCall('groups.private.start', input)
     starting.delete(id)
+    // It opens with the words that were just sent, before the list and the conversation were read.
+    if (still()) {
+      const { clientMessageId, text, mentions } = input
+      const { messageId, sequence, committed } = receipt
+      const at = chat.privateKey(view, conversation.conversationId)
+      const written = { groupId, channelId, clientMessageId, text, mentions }
+      wrote(messageId, written)
+      put(at, [{ input: written, state: 'sent', messageId, sequence, committed, since: Date.now(), order: Date.now(), audience, draft, send: async () => receipt, back() {} }, ...list(at)])
+      showConversation(conversation)
+    }
     // What was written meanwhile stays, still behind the lock.
     const now = chat.store.getState().drafts.get(id)
     if (now) chat.setDraft(id, now === draft ? '' : afterSave(now, draft))

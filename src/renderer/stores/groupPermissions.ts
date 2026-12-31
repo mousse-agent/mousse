@@ -11,6 +11,7 @@ import {
   type GroupRoles,
   type PendingAgreement,
   type PhoneBotReview,
+  type PrivateConversation,
   type RightHolder
 } from '../../shared/groupPermissions'
 import { settled, useGroupsStore } from './groupsStore'
@@ -104,6 +105,12 @@ const unanswered = new Map<string, { opId: string; same: string }>()
 /** Grows, by Group, when what this person may see there may have ended. */
 const ends = new Map<string, number>()
 const ended = (groupId: string) => ends.set(groupId, (ends.get(groupId) ?? 0) + 1)
+/** Asked again later: whether the account, the connection and the access to this Group are still those of now. */
+export function sameAccess(groupId?: string): () => boolean {
+  const now = () => era + ':' + (groupId === undefined ? '' : (ends.get(groupId) ?? 0))
+  const since = now()
+  return () => since === now()
+}
 /** Answers to a change that came after that, or after another account or connection. They are never shown. */
 const late = new WeakSet<object>()
 let count = 0
@@ -473,15 +480,14 @@ export async function changePermissions<M extends GroupPermissionMethod>(
   const before = unanswered.get(slot)
   const opId = before?.same === same ? before.opId : crypto.randomUUID().replaceAll('-', '')
   const { groupId } = input as { groupId?: string }
-  const now = () => era + ':' + (groupId === undefined ? '' : (ends.get(groupId) ?? 0))
-  const since = now()
+  const still = sameAccess(groupId)
   /** Still the last one about this, and of this account. */
   const mine = () => unanswered.get(slot)?.opId === opId
   unanswered.set(slot, { opId, same })
   try {
     const done = await permissionCall(method, { ...input, opId } as never)
     if (mine()) unanswered.delete(slot)
-    if (since !== now()) late.add(done)
+    if (!still()) late.add(done)
     return { done }
   } catch (error) {
     const code = codeOf(error)
@@ -573,6 +579,17 @@ export function showCard(card: ApprovalCard, replaces?: string) {
   if (!now) return
   const others = now.cards.filter((c) => c.approvalId !== card.approvalId && c.approvalId !== replaces)
   showPermission('groups.approvals.list', ALL, { ...now, cards: [...others, card] })
+}
+/** One that was just started, in the list that is held: it is there before the list was read again. */
+export function showConversation(conversation: PrivateConversation) {
+  const key = keyOf('groups.private.list', { groupId: conversation.groupId })
+  const entry = get().entries.get(key)
+  const now = entry?.value as Output<'groups.private.list'> | undefined
+  if (!entry || !now) return
+  const others = now.conversations.filter((c) => c.conversationId !== conversation.conversationId)
+  asks.set(key, ++count)
+  // Whether the names in it still hold is not known any better than before.
+  set((s) => ({ entries: new Map(s.entries).set(key, { ...entry, value: { ...now, conversations: [...others, conversation] } }) }))
 }
 
 // ——— Optimistic bot-rights saves ———
