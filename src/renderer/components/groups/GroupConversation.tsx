@@ -846,16 +846,20 @@ export function GroupTranscript({
   // Placed as in a bot chat, once it is known which rows show. A person and a bot are never one sender. The message
   // replied to stands alone, and so does a reply among the channel's own messages.
   const inReplies = !!parent
-  const places = useMemo(
-    () =>
-      placeMessages(
-        visible.map(({ message }) => ({
-          author: groupSenderKey(message) + ((inReplies ? message === top : message.parentId) || message.removed ? message.messageId : ''),
-          at: sentAt(message)
-        }))
-      ),
-    [visible, inReplies, top]
-  )
+  // In the channel itself a chosen answer or replies under a message end its run too: what comes next says who wrote
+  // it, or it would read as part of them.
+  const inChannel = !inReplies && !!answers
+  const branches = useMemo(() => visible.map(({ message }) => replies?.(message)), [visible, replies])
+  const places = useMemo(() => {
+    let run = 0
+    return placeMessages(
+      visible.map(({ message }, index) => {
+        const author = `${run}/${groupSenderKey(message)}${(inReplies ? message === top : message.parentId) || message.removed ? message.messageId : ''}`
+        if (inChannel && (branches[index] || (message.answer && message.answer.state !== 'none'))) run++
+        return { author, at: sentAt(message) }
+      })
+    )
+  }, [visible, branches, inChannel, inReplies, top])
   const newest = visible.at(-1)
   // A reply that stands in the channel too was written in another box.
   const sending = newest?.outgoing?.state === 'queued' && (inReplies || !newest.message.parentId) ? newest.key : undefined
@@ -1016,7 +1020,7 @@ export function GroupTranscript({
               {place.day && !(inReplies && !index && place.day === TODAY) && <DayLine day={place.day} />}
               {message.messageId === newFrom?.at && <NewLine count={newFrom.count} />}
               {message.removed ? (
-                <RemovedRow rowKey={rowKey} message={message} me={channel.myMemberId} onWriteAgain={changes?.writeAgain(message.messageId)} branches={replies?.(message)} />
+                <RemovedRow rowKey={rowKey} message={message} me={channel.myMemberId} onWriteAgain={changes?.writeAgain(message.messageId)} branches={branches[index]} />
               ) : <GroupMessageRow
                 rowKey={rowKey}
                 outgoing={unconfirmed}
@@ -1034,7 +1038,7 @@ export function GroupTranscript({
                 bring={bring}
                 about={about?.(message)}
                 under={under?.(message)}
-                branches={replies?.(message)}
+                branches={branches[index]}
                 reactions={reactions}
                 changes={changes}
                 answers={answers}
