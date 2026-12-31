@@ -2235,6 +2235,7 @@ export class MmsProfileServices {
           homes: (groupId, channelId) => this.groupResponders.homes(groupId, channelId),
           list: (botId, query) => this.groupTargets.list(botId, query)
         }),
+        missing: (groupId, channelIds) => this.channelHandoffs.missingIn(groupId, channelIds),
         root: join(this.homeDir, 'groups', 'rollups'),
         codec: createSecretCodec
       })
