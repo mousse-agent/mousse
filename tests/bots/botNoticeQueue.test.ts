@@ -581,7 +581,7 @@ describe('a wake-up or a thread\'s message whose turn fails', () => {
     await flush()
     const texts = running().map((turn) => prompt(turn.id))
     expect(texts.filter((text) => text.includes(words) && text.includes('Your turn that was given this failed.'))).toHaveLength(1)
-    expect(texts.filter((text) => text.startsWith('Are you there?'))).toHaveLength(1)
+    expect(texts.filter((text) => text.endsWith('\n\nAre you there?'))).toHaveLength(1)
     expect(texts).toHaveLength(2)
   })
 })

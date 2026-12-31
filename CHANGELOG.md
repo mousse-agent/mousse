@@ -60,6 +60,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Voice chat in the pill has a new look: soft bars move with the voice under a small light that drifts over the pill, warm for you and cool for your bot.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
 - A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
+- What you write to a bot at its usage limit is no longer lost. It answers all of it once the limit ends.
+- Retry in a bot's chat now answers what got no answer, once. The new answer takes the place of the one that stopped.
+- Stop in a bot's chat now stops everything you asked there, also messages that wait. Retry answers them after all.
 - Updates from a bot's other work now wait until it has answered you, instead of landing before the answer.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - Type your own answer right under a bot's question. One reply to its message now answers all its questions.

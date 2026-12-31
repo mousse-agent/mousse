@@ -316,6 +316,19 @@ export interface BotIssuedFor {
   goesOn?: true
 }
 
+/**
+ * Why a chat turn tries again what another one ended without answering: that turn's end reason, whether it had begun (what
+ * it wrote is in the chat, and what it did is done), whether the owner pressed Retry (what it was cut off in left the chat,
+ * so this answer is written whole), and the chat's line of the usage limit that holds it, which a turn that meets the
+ * limit again keeps up to date instead of adding another.
+ */
+export interface BotTurnAgain {
+  reason: string
+  began?: true
+  whole?: true
+  limitLine?: string
+}
+
 /** `starter`: the devices it came from. `nextStarter`: those its next turn comes from, once an answer from another device waits for that turn. */
 export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } & (
   /**
@@ -327,10 +340,11 @@ export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } &
    * held as that chain is (`BotEngine.webhookRooted`, which lists the ways). `ownerBot`: Mousse identified the sender as one of
    * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
    * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
-   * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come. `noticeAgain`: a
-   * notice given again, as the turn that read it failed: the turn it was first given to, and which time this is.
+   * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
+   * `again`: it answers what an ended turn left unanswered (`BotTurnAgain`). `noticeAgain`: a notice given again, as the
+   * turn that read it failed: the turn it was first given to, and which time this is.
    */
-  | { kind: 'manual'; input: string; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; noticeAgain?: { of: string; tries: number } }
+  | { kind: 'manual'; input: string; again?: BotTurnAgain; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; noticeAgain?: { of: string; tries: number } }
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the

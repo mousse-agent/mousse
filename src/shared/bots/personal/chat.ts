@@ -371,6 +371,12 @@ export interface BotSummary {
    * answers as it stands now, which the message it becomes quotes (`replyTo`).
    */
   chat?: { activationId: string; offline?: true; fromBot?: true; threadId?: string; answers?: string }
+  /**
+   * The owner's last messages got no answer (the turn failed, or they stopped it), and Retry (`bots.chat.retry`) has the
+   * bot answer them. `messageId`: the message Retry stands on, the line that says what went wrong or the words a Stop cut
+   * off; absent when a stopped turn had said nothing. A usage limit offers none: the bot answers by itself once it ends.
+   */
+  retry?: { messageId?: string }
   /** A bot-message turn running beside the owner's reply. Its text stays ready until the chat can show it. */
   botMessageChat?: { activationId: string; threadId: string }
   /** Work that runs or waits beside the chat (docs/plans/bot-always-free.md), oldest first. */

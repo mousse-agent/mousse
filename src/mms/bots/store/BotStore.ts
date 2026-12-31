@@ -9,7 +9,7 @@ import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/pers
 import type { ActivationLimits } from './scopes'
 import type { BotThreadRole, BotWaitingFile } from '../../../shared/bots/personal/authority'
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
-import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
+import { CUT_WORDS_MARK, type BotChatApplet, type BotChip, type BotError, type BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
 import { readStarter, type Starter } from '../../../shared/access'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
@@ -1433,6 +1433,13 @@ const LISTED_MESSAGE = `(waiting = 1 AND EXISTS (SELECT 1 FROM bot_questions ask
  */
 const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND NOT ${LISTED_MESSAGE} AND ${NOT_OF_GROUP}`
 
+/** The chat rows with nothing in them (`BotStore.emptyStoppedShort`): the chat has them, and draws none. */
+const EMPTIED_MESSAGE = "(author = 'bot' AND kind = 'text' AND text = '' AND chips_json = '[]' AND cards_json IS NULL AND attachments_json IS NULL AND ask_id IS NULL)"
+
+/** Whether a chat row has nothing in it (`EMPTIED_MESSAGE`). */
+export const isEmptied = (row: BotMessageRow): boolean =>
+  row.author === 'bot' && row.kind === 'text' && !row.text && !row.chips.length && !row.cards && !row.attachments && !row.askId
+
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
   return kind === 'notice' && id.startsWith(WAKE_LINE_PREFIX)
@@ -2183,13 +2190,16 @@ export class BotStore {
 
   /**
    * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
-   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`).
+   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`). Nor a notice a
+   * usage limit stopped, which comes again by itself (`noticeAgain`), nor a turn of the owner's that is not done: what
+   * else came has not been passed by it (`BotEngine.chatToRetry`).
    */
   newestOwnChatTurn(botId: string): BotActivationRow | undefined {
     const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
       AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
-      AND NOT ((idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*')
-        AND ((status = 'failed' AND end_reason = 'usage_limit') OR (status = 'queued' AND (json_extract(trigger_json, '$.noticeAgain') IS NOT NULL OR idempotency_key GLOB 'job:*:again[0-9]*'))))
+      AND NOT (status = 'failed' AND end_reason = 'usage_limit' AND (idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*'))
+      AND NOT (status != 'done' AND (idempotency_key GLOB 'chat:*' OR idempotency_key GLOB 'answer:*'))
+      AND NOT (status = 'queued' AND (json_extract(trigger_json, '$.noticeAgain') IS NOT NULL OR idempotency_key GLOB 'job:*:again[0-9]*'))
       ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
@@ -2212,15 +2222,73 @@ export class BotStore {
     return new Map(rows.filter((row) => typeof row.schedule_id === 'string').map((row) => [row.schedule_id as string, { endedAt: row.ended_at as string, status: row.status as 'done' | 'failed' | 'cancelled' }]))
   }
 
+  /** The owner's newest message in the bot's chat that none of the chat turns `except` holds; an answer their work took is not one. */
+  newestOwnerMessage(botId: string, except: readonly string[] = []): BotMessageRow | undefined {
+    const row = this.get(`SELECT m.* FROM bot_messages m WHERE m.bot_id = ? AND m.author = 'owner' AND m.activation_id IS NOT NULL
+      AND m.activation_id NOT IN (${except.map(() => '?').join(', ')})
+      AND NOT EXISTS (SELECT 1 FROM bot_activations a WHERE a.id = m.activation_id AND a.lane = 'run') ORDER BY m.seq DESC LIMIT 1`, botId, ...except)
+    return row ? this.messageOf(row) : undefined
+  }
+
+  /** The owner's messages chat turn `activationId` holds, oldest first. */
+  ownerMessages(botId: string, activationId: string): BotMessageRow[] {
+    return this.all("SELECT * FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' ORDER BY seq", botId, activationId).map((row) => this.messageOf(row))
+  }
+
   /**
-   * The owner's words of an ended chat turn move to the turn that answers them again (Resume after a usage limit): its
-   * chat pack leaves them out of the recent chat, as they are its request.
+   * The place (`seq`) of the newest owner's message chat turn `activationId` gave its reply to before it went on for one
+   * that had joined it unread: that one and those before it are answered, whatever became of the turn. 0: none.
    */
-  moveOwnerRows(botId: string, from: string, to: string): void {
-    this.run("UPDATE bot_messages SET activation_id = ? WHERE bot_id = ? AND activation_id = ? AND author = 'owner'", to, botId, from)
+  answeredUpTo(activationId: string): number {
+    const reply = `bm_${activationId}_d`
+    return Number(this.get(`SELECT MAX(o.seq) AS seq FROM bot_messages r JOIN bot_messages o ON o.id = r.reply_to AND o.author = 'owner'
+      WHERE r.activation_id = ? AND substr(r.id, 1, ?) = ? AND r.ask_id IS NULL AND EXISTS (
+        SELECT 1 FROM bot_work_notes n JOIN bot_messages later ON later.id = n.from_message AND later.author = 'owner'
+        WHERE n.activation_id = r.activation_id AND later.seq > o.seq)`, activationId, reply.length, reply)?.seq ?? 0)
+  }
+
+  /** Whether the owner's chat holds a message they sent by `at`: a cleared one holds none. */
+  ownerWroteBy(botId: string, at: string | null | undefined): boolean {
+    return Boolean(at && this.get("SELECT 1 FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND at <= ? LIMIT 1", botId, at))
+  }
+
+  /** Whether the chat has a message that turn `activationId` wrote. */
+  botWrote(activationId: string): boolean {
+    return this.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' LIMIT 1", activationId) !== undefined
+  }
+
+  /** The newest message of chat turn `activationId` that says it stopped short: its error line, or words it was cut off in. */
+  stoppedShort(botId: string, activationId: string): BotMessageRow | undefined {
+    const cut = `bm_${activationId}${CUT_WORDS_MARK}`
+    const row = this.get("SELECT * FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'bot' AND (kind = 'error' OR (substr(id, 1, ?) = ? AND text != '')) ORDER BY seq DESC LIMIT 1", botId, activationId, cut.length, cut)
+    return row ? this.messageOf(row) : undefined
+  }
+
+  /**
+   * What chat turn `activationId` stopped short on (`stoppedShort`) makes room for the answer that takes its place: its
+   * words go, a file it had handed over stays. Each row stays, with nothing in it when it had no file, which no chat
+   * draws, so every copy of the chat lets go of the words too. Their ids.
+   */
+  emptyStoppedShort(botId: string, activationId: string): string[] {
+    const ids: string[] = []
+    for (let row = this.stoppedShort(botId, activationId); row; row = this.stoppedShort(botId, activationId)) {
+      this.run("UPDATE bot_messages SET kind = 'text', text = '', error_json = NULL, owner_reaction = NULL, owner_reaction_at = NULL WHERE id = ?", row.id)
+      ids.push(row.id)
+    }
+    return ids
+  }
+
+  /**
+   * The owner's messages `ids` move to chat turn `to`, which answers them (inside the caller's transaction): its chat
+   * pack leaves them out of the recent chat, as they are its request.
+   */
+  moveOwnerMessages(botId: string, to: string, ids: readonly string[]): void {
     // The journal is the memory store's table, absent where bots run without memory.
-    if (this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'"))
-      this.run("UPDATE bot_journal SET activation_id = ? WHERE bot_id = ? AND activation_id = ? AND kind = 'owner_msg'", to, botId, from)
+    const journal = this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'") !== undefined
+    for (const id of ids) {
+      this.run("UPDATE bot_messages SET activation_id = ? WHERE id = ? AND bot_id = ? AND author = 'owner'", to, id, botId)
+      if (journal) this.run('UPDATE bot_journal SET activation_id = ? WHERE bot_id = ? AND source_key = ?', to, botId, `bm:${id}`)
+    }
   }
 
   setActivationSelection(id: string, selection: ProviderSelection | null): void {
@@ -3414,6 +3482,11 @@ export class BotStore {
     return this.run('UPDATE bot_messages SET cards_json = ? WHERE id = ?', cards.length ? JSON.stringify(cards) : null, messageId) > 0
   }
 
+  /** Replaces what an error line says (a usage limit met again: its new time), which is turn `activationId`'s from now on. */
+  setMessageError(messageId: string, error: BotError, activationId: string): void {
+    this.run('UPDATE bot_messages SET error_json = ?, activation_id = ? WHERE id = ?', JSON.stringify(error), activationId, messageId)
+  }
+
   /** Sets the owner's reaction on a message (one per message: a new one replaces it), or removes it (`null`). */
   setOwnerReaction(messageId: string, emoji: string | null, at: string): boolean {
     return this.run('UPDATE bot_messages SET owner_reaction = ?, owner_reaction_at = ? WHERE id = ?', emoji, emoji === null ? null : at, messageId) > 0
@@ -3582,7 +3655,7 @@ export class BotStore {
   }
 
   lastMessage(botId: string): BotMessageRow | undefined {
-    const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
+    const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} AND NOT ${EMPTIED_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
     return row ? this.messageOf(row) : undefined
   }
 
@@ -3594,7 +3667,7 @@ export class BotStore {
 
   /** The bot's messages after the owner's read marker, with those only its list has (`LISTED_MESSAGE`). */
   unread(botId: string, readSeq: number): number {
-    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND (${SHOWN_MESSAGE} OR (${LISTED_MESSAGE} AND held IS NULL))`, botId, readSeq)?.n ?? 0)
+    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND NOT ${EMPTIED_MESSAGE} AND (${SHOWN_MESSAGE} OR (${LISTED_MESSAGE} AND held IS NULL))`, botId, readSeq)?.n ?? 0)
   }
 
   /** The 30-day purge: every row of a bot's asks, activations (with their dispatches, counts and spend), grants and context generations. */
@@ -3715,6 +3788,11 @@ export class BotStore {
    */
   markDefaultSent(questionId: string, activationId: string, line: string): void {
     this.run("UPDATE bot_questions SET answer_json = json_set(answer_json, '$.sent', json_object('activationId', ?, 'line', ?)) WHERE id = ? AND status = 'defaulted'", activationId, line, questionId)
+  }
+
+  /** The questions the owner's message `messageId` answered, in the order they were asked. */
+  questionsAnsweredBy(botId: string, messageId: string): BotQuestionRow[] {
+    return this.all('SELECT * FROM bot_questions WHERE bot_id = ? AND answer_message = ? ORDER BY created_at, rowid', botId, messageId).map(questionOf)
   }
 
   /** Every message about a question: its bubble, and the owner's message that answered it. */
@@ -4252,11 +4330,6 @@ export class BotStore {
   pendingWorkNotes(activationId: string): Array<{ id: number; text: string; at: string; fromMessage: string | null }> {
     return this.all('SELECT id, text, at, from_message FROM bot_work_notes WHERE activation_id = ? AND applied_at IS NULL ORDER BY id', activationId)
       .map((row) => ({ id: num(row.id)!, text: row.text as string, at: row.at as string, fromMessage: str(row.from_message) }))
-  }
-
-  /** The owner's messages `ids` of chat activation `from` belong to activation `to` now (inside the caller's transaction). */
-  moveOwnerMessages(from: string, to: string, ids: readonly string[]): void {
-    for (const id of ids) this.run("UPDATE bot_messages SET activation_id = ? WHERE id = ? AND activation_id = ? AND author = 'owner'", to, id, from)
   }
 
   /** Marks these notes consumed, inside the caller's transaction. */
