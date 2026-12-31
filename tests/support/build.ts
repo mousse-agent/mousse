@@ -235,11 +235,11 @@ export async function productBuild(): Promise<ProductBuild> {
 }
 
 /**
- * The app's production `electron-vite build` output (`main/`, `preload/`, `renderer/`) for the current source tree,
- * built once into the shared cache. Like `productBuild`, nothing reads or writes the checkout's `out` directory, so
- * a checkout that was never built, or was built from older sources, cannot decide the result.
+ * The main process and preload (`main/`, `preload/`) of the app's production `electron-vite build` for the current
+ * source tree, built once into the shared cache. Like `productBuild`, nothing reads or writes the checkout's `out`
+ * directory, so a checkout that was never built, or was built from older sources, cannot decide the result.
  */
-export async function appBuild(): Promise<string> {
+export async function mainBuild(): Promise<string> {
   const root = cacheRoot()
   const key = sha256(JSON.stringify({
     ...runtimeContext(),
@@ -256,7 +256,7 @@ export async function appBuild(): Promise<string> {
       rmSync(temporary, { recursive: true, force: true })
       try {
         // A child process: Vite reads NODE_ENV, which the test runner sets to `test`, to choose a production build.
-        const env: NodeJS.ProcessEnv = { ...process.env }
+        const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_BUILD_PART: 'main' }
         delete env.NODE_ENV
         delete env.ELECTRON_RUN_AS_NODE
         const result = await new Promise<{ code: number | null; output: string }>((done, fail) => {

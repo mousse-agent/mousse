@@ -68,8 +68,7 @@
   gap: 4px;
 }
 
-/* One steered message: its actions sit below the bubble, right-aligned, matching normal prompts. The bubble keeps
-   a prompt's 80% cap of the whole row. */
+/* One steered message: its actions sit below the bubble, right-aligned, matching normal prompts. */
 .steer-group-item {
   display: flex;
   flex-direction: column;
@@ -79,11 +78,6 @@
 .steer-group-item:not(.joined-message) > :first-child {
   flex: 0 0 auto;
   min-width: 0;
-  max-width: 80%;
-}
-
-.steer-group-item > :first-child .chat-user-bubble {
-  max-width: 100%;
 }
 
 .steer-group-item:not(.joined-message) > .chat-message-toolbar {
@@ -104,13 +98,9 @@
   grid-column: 1 / -1;
 }
 
-.joined-message > :has(> .chat-user-bubble) {
+.joined-message > .chat-user-message {
   grid-area: 1 / 2;
   min-width: 0;
-  max-width: 100%;
-}
-
-.joined-message > :has(> .chat-user-bubble) > .chat-user-bubble {
   max-width: 100%;
 }
 

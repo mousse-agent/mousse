@@ -5,7 +5,8 @@ import { PhoneReviews } from '../../../src/mms/groups/runtime/phoneReviews'
 import type { PersonalCatalogue } from '../../../src/mms/groups/abilities/personal'
 
 const groupId = '1'.repeat(32), memberId = '2'.repeat(32), chief = '3'.repeat(32)
-const target = { groupId, memberId }
+/** All that the phone names the Group by. `groupId` is this computer's own, and stays here. */
+const target = { memberId }
 
 function fixture() {
   const node = newId('node') as NodeId
@@ -19,7 +20,7 @@ function fixture() {
   }
   const connection = {
     caller: { node, starter: node, user: 'user', fullControl: true }, agent: false, lifetime: live.signal,
-    evidence: () => ({ ...target, node, user: 'user', kind: 'phone', device: 'device', computer: 'laptop',
+    evidence: () => ({ groupId, memberId, node, user: 'user', kind: 'phone', device: 'device', computer: 'laptop',
       profileId: 'p', login: 'l', stay: memberId, signer: 's', pairing: 'pair', period: '5'.repeat(32) }),
     phone: 'My phone', catalogue: vi.fn(async () => snapshot),
     directory: async () => ({ groupId, version: 2, canEdit: false, roles: [] }),
@@ -35,7 +36,8 @@ function fixture() {
   async function choice() {
     const result = await run('list', target)
     if (!('snapshotId' in result)) throw Error('missing choices')
-    expect(JSON.stringify(result)).not.toContain(skill.text)
+    for (const own of [skill.text, groupId]) expect(JSON.stringify(result)).not.toContain(own)
+    expect(result.memberId).toBe(memberId)
     expect(result.pending).toEqual([])
     return { ...target, snapshotId: result.snapshotId, channelId: '6'.repeat(32), mousseBotId: 'mine',
       opId: 'one', skills: ['help'], about: 'Public', abilities: [] }
@@ -50,7 +52,9 @@ it('queues only, keeps skill text on the computer and reads status without reloa
   expect(connection.catalogue).toHaveBeenCalledTimes(2)
   expect(connection.confirm).not.toHaveBeenCalled()
   const { requests } = await reviews.handlers['groups.phone.review.list']({})
-  expect(requests).toMatchObject([{ phone: 'My phone', skills: [skill], botName: 'Pip' }])
+  expect(requests).toMatchObject([{ phone: 'My phone', skills: [skill], botName: 'Pip', groupId, input: { groupId } }])
+  // What was kept of a request before this one had the same ID, so it is still found.
+  for (const [, kept] of connection.call.mock.calls) expect(kept).toMatchObject({ groupId })
   const { reviewId, digest } = requests[0]!
   await reviews.handlers['groups.phone.review.confirm']({ groupId, reviewId, digest })
   expect(connection.confirm).toHaveBeenCalledTimes(1)
@@ -58,7 +62,7 @@ it('queues only, keeps skill text on the computer and reads status without reloa
 
 it('withholds another membership and refuses changed skills before reserving', async () => {
   const { connection, run, choice, skill } = fixture()
-  await expect(run('status', { groupId, memberId: chief, opId: 'one' })).rejects.toMatchObject({ code: 'not_available' })
+  await expect(run('status', { memberId: chief, opId: 'one' })).rejects.toMatchObject({ code: 'not_available' })
   expect(connection.call).not.toHaveBeenCalled()
   const add = await choice()
   skill.version = '2'

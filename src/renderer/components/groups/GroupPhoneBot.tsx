@@ -198,7 +198,8 @@ function ReviewSheet({ view, review, reading, reload, onClose }: {
   const expires = review?.expires
   useEffect(() => {
     if (expires === undefined || !waiting || busy) return
-    const timer = setTimeout(() => (setLate(true), reload()), Math.max(expires - Date.now(), 0))
+    // A little after its time: asked a moment before it, the service still says that this waits, and nothing asks again.
+    const timer = setTimeout(() => (setLate(true), reload()), Math.max(expires - Date.now(), 0) + 250)
     return () => clearTimeout(timer)
   }, [expires, waiting, busy, reload])
 

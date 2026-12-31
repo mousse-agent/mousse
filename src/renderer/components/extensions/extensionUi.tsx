@@ -243,7 +243,7 @@ export function ExtensionRowControls({ summary, actions }: { summary: ExtensionS
 
 export function ExtensionSwitch({ summary, actions }: { summary: ExtensionSummary; actions: ExtensionActions }) {
   const { record } = summary
-  return <Switch checked={record.status !== 'disabled' && record.status !== 'revoked'} label={record.manifest.name} disabled={actions.pending.has(record.extensionId) || record.status === 'revoked'}
+  return <Switch checked={record.status !== 'disabled' && record.status !== 'revoked' && record.status !== 'failed'} label={record.manifest.name} disabled={actions.pending.has(record.extensionId) || record.status === 'revoked'}
     onChange={(next) => actions.toggle(summary, next)} />
 }
 
