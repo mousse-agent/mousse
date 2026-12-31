@@ -1022,7 +1022,7 @@ describe('a request that failed', () => {
   beforeEach(() => void vi.useFakeTimers())
   afterEach(() => void vi.useRealTimers())
 
-  it.each(['busy', 'storage_unavailable', 'unavailable'])('makes the live connection again once after %s, says so when it works, and asks nothing for a day', async (code) => {
+  it.each(['busy', 'unavailable'])('makes the live connection again once after %s, says so when it works, and asks nothing for a day', async (code) => {
     const t = setup({ 'groups.info': () => ({ error: code }), 'groups.watch': watchOk, 'groups.unwatch': () => ({ result: { groupId, unwatched: true } }) })
     const live = t.groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
     await t.run()
@@ -1043,7 +1043,7 @@ describe('a request that failed', () => {
     await t.groups.close()
   })
 
-  it.each(['access_denied', 'pass_required'])('says nothing by itself after %s, and once when Plus answered', async (code) => {
+  it.each(['access_denied', 'pass_required', 'storage_unavailable'])('says nothing by itself after %s, and once when Plus answered', async (code) => {
     const t = setup({ 'groups.info': () => ({ error: code }), 'groups.watch': watchOk })
     const live = t.groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
     await t.run()

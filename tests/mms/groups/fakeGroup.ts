@@ -28,7 +28,7 @@ type Row = {
   kept: { dropped?: true; removed?: true; passed?: string; answer?: string }
 }
 
-/** With the rules of mousse-spaces 31dbe06a. */
+/** With the rules of mousse-spaces b670f9a2. */
 export class FakeGroup {
   revision = 5
   rightsSet = true
