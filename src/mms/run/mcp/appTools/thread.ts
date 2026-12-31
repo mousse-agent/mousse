@@ -3712,10 +3712,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
           if (bot) {
             const reader = bots?.()?.host
             const turn = reader?.activationOf(ctx.caller.threadId)
-            if (turn) reader?.resultRead?.(turn.botId, turn.activationId, { runId: now.runId })
+            const goesOn = turn !== undefined && reader?.resultRead?.(turn.botId, turn.activationId, { runId: now.runId }) === true
             const title = oneLine(titleOf(threadId) ?? threadId)
             const cut = resultText !== undefined && resultText.length > BOT_RESULT_CHARS
-            return botData(`What thread «${title}» answered`, { status: 'finished', threadId, title, run: reported, ...(resultText !== undefined ? { resultText: cut ? `${resultText.slice(0, BOT_RESULT_CHARS)}…` : resultText, ...(cut ? { cut: true } : {}) } : {}) })
+            return botData(`What thread «${title}» answered`, { status: 'finished', threadId, title, run: reported, ...(resultText !== undefined ? { resultText: cut ? `${resultText.slice(0, BOT_RESULT_CHARS)}…` : resultText, ...(cut ? { cut: true } : {}) } : {}), ...(goesOn ? { goesOn: true, note: 'This run ended, but your work there goes on by itself (subagents or what they told it): it is not finished.' } : {}) })
           }
           // Cut like every other thread's result a tool returns; the delegation notice reads the stored text, not this.
           const cut = resultText === undefined ? undefined : cutResultText(resultText)
