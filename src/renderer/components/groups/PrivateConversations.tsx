@@ -11,7 +11,7 @@ import { pageHidden, type ProfileChat } from '../../stores/profileGroups'
 import { ComposerNotice } from '../ComposerNotice'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './GroupAudience'
-import { readerWords } from './readerWords'
+import { because, readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
 import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
 import { GroupMessageText } from './GroupMessageText'
@@ -344,6 +344,39 @@ export function useAskPrivately(chat: ProfileChat | null, view: GroupView): Aski
   return offered ? ask : undefined
 }
 
+/**
+ * Goes to the private conversation with one person: the one there is with nobody else, or the channel's box with its lock
+ * closed for them. Nothing where neither can be.
+ */
+export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memberId: string): (() => void) | undefined {
+  const { group, channel } = view
+  const { groupId, myMemberId } = group
+  const { channelId } = channel
+  const offers = useOffered(groupId)
+  const listed = offers('groups.private.list')
+  const { conversations, failed } = usePrivateList(groupId, channelId, listed)
+  if (!chat || memberId === myMemberId) return undefined
+  const there = conversations?.find(({ under, audience: { readers, bots } }) => {
+    // Who reads along because of an office was not chosen, and is there with anybody.
+    const chosen = readers.filter((r) => !because(r, bots)).map((r) => r.memberId)
+    return under === undefined && !bots.length && chosen.length === 2 && chosen.includes(myMemberId) && chosen.includes(memberId)
+  })
+  if (there) return () => openPrivate({ groupId, channelId, conversationId: there.conversationId })
+  const canPost = !channel.adminsOnly || group.role !== 'member'
+  if (!canPost || !offers('groups.private.start') || !offers('groups.private.preview')) return undefined
+  // Not before it is known that there is none: this would begin a second one.
+  if (listed && !conversations && !failed) return undefined
+  return () => {
+    const draft = chat.store.getState().drafts.get(chat.key(view))
+    // Words that were begun privately go on, with this person too: the line above the box names every reader.
+    const before = draft !== undefined && draftText(draft).trim() ? draftTo(draft) : undefined
+    openPrivate(undefined)
+    chat.lock(view, { memberIds: [...new Set([...(before?.memberIds ?? []), memberId])], botIds: before?.botIds ?? [] })
+    // The box may only just be back, from behind the settings.
+    requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.group-workspace > .group-conversation .group-input-area textarea')?.focus())
+  }
+}
+
 /** Set on the page while a full dialog is over it (`coverMotion`). */
 const DIALOG = 'data-motion-foreground-active'
 /**
@@ -594,7 +627,7 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
           </button>
         )}
       </div>
-      {readers && audience && <ReaderRows audience={audience} me={myMemberId} />}
+      {readers && audience && <ReaderRows audience={audience} group={group} />}
       {people && <AddReaders view={view} conversation={conversation} audience={audience} onDone={() => setPeople(false)} />}
       <About view={view} message={about} />
       {more && (

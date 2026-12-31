@@ -25,6 +25,7 @@ import type { ComposerKeyHint } from '../PastedKeyHint'
 import { showToast } from '../ui/Toast'
 import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
 import { GroupBotFace, PersonFace } from './GroupFace'
+import { Who } from './GroupWho'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
@@ -231,12 +232,16 @@ function GroupMessageRow({
       data-row={rowKey}
     >
       <div className="group-row-side">
-        {!starts ? time : message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
+        {!starts ? time : (
+          <Who id={message.botId ?? message.memberId} group={group} face>
+            {message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
+          </Who>
+        )}
       </div>
       <div className="group-row-body">
         {starts && (
           <div className="group-row-by">
-            <strong>{isOwn ? 'You' : sender}</strong>
+            <strong><Who id={message.botId ?? message.memberId} group={group}>{isOwn ? 'You' : sender}</Who></strong>
             {isBot && <span className="group-row-bot">Bot</span>}
             {time}
           </div>

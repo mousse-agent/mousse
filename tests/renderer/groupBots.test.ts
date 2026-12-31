@@ -185,7 +185,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
   // First message: human sender with ChatAvatar, two mention entries, each with the bot's face.
   expect(articles[0]!.querySelector('strong')?.textContent).toBe('Jo')
   expect(articles[0]!.querySelector('.chat-avatar')?.textContent).toBe('J')
-  const mentionChip = articles[0]!.querySelector('.bot-tag.is-group')
+  const mentionChip = articles[0]!.querySelector('.bot-tag')
   expect(mentionChip?.querySelector('.bot-tag-name')?.textContent).toBe('Helper')
   expect(mentionChip?.querySelector('.bot-face')?.getAttribute('data-colour')).toBe('teal')
   expect([...articles[0]!.querySelectorAll('.bot-tag')].map((chip) => [chip.querySelector('.bot-tag-name')!.textContent, !!chip.querySelector('.bot-face')])).toEqual([['Helper', true], ['Plain', true]])
