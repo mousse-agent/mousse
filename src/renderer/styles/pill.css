@@ -471,6 +471,7 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
  */
 .pill-page .pill-voice {
   align-items: center;
+  isolation: isolate;
 }
 
 .pill-page .pill-voice-live {
@@ -486,7 +487,7 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   padding: 0 10px 0 8px;
 }
 
-/* The microphone's wave in the text colour; the read-aloud wave in the accent while the reply is spoken. */
+/* The wave's bars take this colour: quiet at rest, the text colour for your voice, the accent for the bot's. */
 .pill-page .pill-voice-wave {
   flex: none;
   width: 56px;
@@ -497,9 +498,22 @@ html.pill-page[data-theme='high-contrast'] .pill-root {
   color: var(--text-primary);
 }
 
-.pill-page .pill-voice-speaking-wave {
-  justify-content: center;
+.pill-page .pill-voice[data-voice-state='speaking'] .pill-voice-wave {
   color: var(--accent);
+}
+
+/* The bars and their light, drawn on the pill's surface behind the face, the words and the buttons
+   (PillVoiceWave.tsx sets its left edge and width). Only its left end can meet the pill's round corner. */
+.pill-page .pill-voice-light {
+  position: absolute;
+  top: 0;
+  z-index: -1;
+  height: 100%;
+  pointer-events: none;
+}
+
+.pill-page .pill-voice:not([data-mirrored='true']) .pill-voice-light {
+  border-radius: calc(var(--pill-composer-min) / 2) 0 0 calc(var(--pill-composer-min) / 2);
 }
 
 .pill-page .pill-voice-words {

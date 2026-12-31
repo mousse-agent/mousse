@@ -29,6 +29,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
+- Voice chat in the pill has a new look: soft bars move with the voice under a small light that drifts over the pill, warm for you and cool for your bot.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
 - A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
 - Updates from a bot's other work now wait until it has answered you, instead of landing before the answer.

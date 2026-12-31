@@ -168,8 +168,8 @@ Sizes, radii, type, colours, shadows and motion were copied from `origin/master`
 | Composer field: 14.5/22 px, padding 11, 44 px up to 176 px | Bot composer input | `styles/bots.css:815–818` | Left padding 10 px instead of 18, because the face sits there. |
 | Send, Stop, mic, Mute, End | `composer-action-btn`, `composer-stop-btn`, `composer-dictate-btn`: 30 px circles; Send lit with the accent | `components/ComposerFooter.tsx`; `styles/polish.css:720–785, 1030` | – |
 | Recorder: red dot, time, wave, Cancel, Done, "Transcribing…" | Composer recorder | `components/ComposerFooter.tsx`; `styles/app.css:1548–1597`; `speech/SpeechHistoryWave.tsx` | – |
-| Your voice | Dictation wave | `speech/SpeechWave.tsx`, `speech/SpeechHistoryWave.tsx` | – |
-| The bot's voice | Read-aloud wave, accent | `readAloud/ThreadSpeechIndicator.tsx` | Shown in the capsule instead of the thread. |
+| Your voice | Soft bars under a drifting light | `pill/PillVoiceWave.tsx`, `pill/voiceLight.ts` | New in the pill. |
+| The bot's voice | The same bars, accent | `pill/PillVoiceWave.tsx`, `pill/voiceLight.ts` | Shown in the capsule instead of the thread. |
 | Reply toast | Toast: surface, tones, time and × corner, Copy, 168 px text cap, swipe | `components/ui/Toast.tsx`; `styles/toast.css` | 360 px wide (the app's toast is 272). One at a time, no stack. Your question is the first line; the reply is 14 px. Open in Mousse is added to the tools row. |
 | Working, Thinking | Bot typing row with its shimmer | `styles/bots.css:232–239`; `BotChatView.tsx:795` | Inside a toast instead of the chat. |
 | Question and approval | Bot ask buttons and ask look | `styles/bots.css:191–192, 246` (`BotAskReplies.tsx`, `BotQuestionReplies.tsx`, `BotActionCard.tsx`) | Inside an attention-tone toast. It stays until answered. |
@@ -204,7 +204,7 @@ Sizes, radii, type, colours, shadows and motion were copied from `origin/master`
 - Buttons are the composer's 30 px circles, not 28 px. The recorder's Cancel is a plain composer icon button.
 - The Quick chat composer is the bot composer: 44 px, radius 23, 14.5 px text.
 - Thinking is the bot typing row with its shimmer, not a separate shimmer line.
-- Speaking is the read-aloud wave in the accent. Hearing you is the dictation wave in the text colour.
+- Voice chat has one wave for both: soft bars under a light that drifts over the pill (`pill/voiceLight.ts`). Hearing you, the bars take the text colour and the light is warm. Speaking, they take the accent and the light is cool. Dictation keeps the composer's recording wave.
 - Done is the recorder's filled circle with a check.
 - More is the threads context menu, with the app's key caps.
 - Replies are the app's toast, not a custom preview card.
@@ -261,7 +261,7 @@ Why A:
 
 - **The panel and cards grow out of the pill toward the free side.** Quick chat, the start card and errors open upward, or downward near the top edge. Near the right edge the capsule grows left, so the pet never moves under the pointer. Dragged past an edge, the pill tucks half away and a badge still shows.
 - **Status at rest is the pet's pose plus one small dot.** The dot is accent for "reply ready", amber for "waiting for you" and red while recording. The pill stays 40 px. Nothing slides in uninvited, except a 6-second preview when a reply lands.
-- **Waves reuse the app's own.** Your voice uses the composer's recording wave. The agent's voice uses the read-aloud wave in the accent colour. Thinking uses the app's shimmer. In reduced motion these follow the app's own reduced versions.
+- **One wave for voice chat.** Your voice and the agent's move the same soft bars, under a small light that drifts over the pill. In reduced motion the light stands still and only the bars follow the voice. Dictation uses the composer's recording wave.
 
 **Quick chat, voice and dictation**
 
