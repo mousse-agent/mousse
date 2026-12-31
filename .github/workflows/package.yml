@@ -84,10 +84,10 @@ jobs:
           persist-credentials: false
           # The changelog files each line under the release that first had it, from the history and tags.
           fetch-depth: 0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      # A nightly uses the packages master installed for the same package-lock.json; a release installs its own.
+      - uses: ./.github/actions/install
         with:
-          node-version: '24.20.0'
-          cache: npm
+          reuse: ${{ contains(inputs.version, '-nightly.') }}
       # The network helper keeps its keys in the OS keyring over D-Bus, so its build links libdbus
       # (found with pkg-config); xvfb runs the packaged CLI's version check. The voice engine links
       # GCC 14's C++ runtime in (scripts/build-voice-engine.mjs): ONNX Runtime's prebuilt library needs
@@ -110,7 +110,6 @@ jobs:
           retry sudo apt-get update --error-on=any
           retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
-      - run: npm ci
       # Nightlies get their own icon so they are easy to tell apart from stable.
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
@@ -236,12 +235,11 @@ jobs:
           persist-credentials: false
           # The changelog files each line under the release that first had it, from the history and tags.
           fetch-depth: 0
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      # A nightly uses the packages master installed for the same package-lock.json; a release installs its own.
+      - uses: ./.github/actions/install
         with:
-          node-version: '24.20.0'
-          cache: npm
+          reuse: ${{ contains(inputs.version, '-nightly.') }}
       - run: npm version "$env:VERSION" --no-git-tag-version --allow-same-version
-      - run: npm ci
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
         run: Copy-Item resources/nightly/icon.png, resources/nightly/icon.ico resources/
@@ -438,6 +436,7 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
+      # Always its own install: electron-builder comes from it, and gets the signing secrets below.
       - run: npm ci
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')

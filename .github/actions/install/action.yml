@@ -1,5 +1,10 @@
 name: Install dependencies
-description: Node and node_modules, from the copy master's last push saved for this lockfile when there is one
+description: Node and node_modules, from the copy master saved for this lockfile when there is one
+
+inputs:
+  reuse:
+    description: "'false' installs every package again instead of using master's copy"
+    default: 'true'
 
 runs:
   using: composite
@@ -8,18 +13,23 @@ runs:
       with:
         node-version: '24.20.0'
         package-manager-cache: false
+    # Some packages are compiled during the install, so a copy is only for the runner image it was made on.
+    - id: image
+      shell: bash
+      run: echo "name=${ImageOS:-$RUNNER_OS}" >> "$GITHUB_OUTPUT"
     # Exact key only: node_modules of another lockfile is never used.
     - id: cache
+      if: inputs.reuse == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: node_modules
-        key: node_modules-${{ runner.os }}-${{ runner.arch }}-node-24.20.0-${{ hashFiles('package-lock.json', 'scripts/ensure-deps.mjs', 'scripts/ensure-electron.mjs', 'scripts/ensure-native-executables.mjs') }}
+        key: node_modules-${{ steps.image.outputs.name }}-${{ runner.arch }}-node-24.20.0-${{ hashFiles('package-lock.json', 'scripts/ensure-deps.mjs', 'scripts/ensure-electron.mjs', 'scripts/ensure-native-executables.mjs') }}
     # Runs `npm ci` when nothing was restored, or when the restored copy does not match package.json.
     - shell: bash
       run: node scripts/ensure-deps.mjs
     # Only master saves. A pull request can read master's copy, and one of its own (600 MB) would push others out
     # of the repository's 10 GB.
-    - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+    - if: inputs.reuse == 'true' && github.ref == 'refs/heads/master' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: node_modules
