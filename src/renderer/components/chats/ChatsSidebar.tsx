@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react'
-import { BellOff, ChevronRight, EyeOff, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
+import { AlertTriangle, BellOff, ChevronRight, EyeOff, Pin, Plus, RefreshCw, Search, X } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMarks } from '../../../shared/bots/personal/marks'
 import { botComputers, botFilterOn, effectiveBotFilter, hiddenBotCount, shownBots } from '../../lib/botList'
@@ -165,6 +165,18 @@ function BotPinButton({ bot, pinned }: { bot: BotSummary; pinned: boolean }) {
   </span>
 }
 
+/** Reads the Groups again. After a read that failed it is a warning that says why, and pressing it tries again. */
+function RefreshGroups({ failed }: { failed: string | null }) {
+  const [asked, setAsked] = useState(false)
+  const refresh = () => {
+    setAsked(true)
+    void useGroupsStore.getState().refresh().finally(() => setAsked(false))
+  }
+  return <button type="button" className={failed && !asked ? 'groups-refresh-failed' : undefined} aria-label="Refresh Groups" title={failed ?? 'Refresh Groups'} aria-busy={asked || undefined} onClick={refresh}>
+    {failed && !asked ? <AlertTriangle size={15} /> : <RefreshCw size={15} className={asked ? 'icon-spin' : undefined} />}
+  </button>
+}
+
 function GroupsSection({ active, searchQuery, searching }: { active: boolean; searchQuery: string; searching: boolean }) {
   const groupSession = useGroupsStore((s) => s.connected)
   const creation = useGroupsStore((s) => s.creation)
@@ -189,6 +201,7 @@ function GroupsSection({ active, searchQuery, searching }: { active: boolean; se
   const addGroup = () => useChatsStore.setState({ newChatOpen: true })
   const groupCount = useGroupsStore((s) => s.groups.length)
   const groupsRefreshing = useGroupsStore((s) => s.refreshing)
+  const listError = useGroupsStore((s) => s.listError)
   const groupsError = useGroupsStore((s) => s.listError ?? (s.target ? null : s.error))
   const [groupsOpen, toggleGroups] = useSectionOpen('groups')
   const [searchOpen, setSearchOpen] = useState(true)
@@ -199,7 +212,7 @@ function GroupsSection({ active, searchQuery, searching }: { active: boolean; se
     else toggleGroups()
   }
   return (
-    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{canAddGroup && <button aria-label="Create or Join" title="Create or Join" aria-busy={turningOn || undefined} onClick={addGroup}><Plus size={15} /></button>}</span></SectionHeading>
+    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{(profileChat || listError) && <RefreshGroups failed={listError} />}{canAddGroup && <button aria-label="Create or Join" title="Create or Join" aria-busy={turningOn || undefined} onClick={addGroup}><Plus size={15} /></button>}</span></SectionHeading>
       <Collapse open={showGroupsSection} itemCount={groupCount + pendingGroups + (networkingOffered && networkingError ? 1 : 0)}>
         {networkingOffered && networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
         {groupSession && <GroupsTree active={active} searchQuery={searchQuery} />}

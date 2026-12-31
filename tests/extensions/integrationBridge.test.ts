@@ -11,6 +11,7 @@ import {
   createExtensionFetch,
   expandExtensionValue,
   resolveExtensionServerEnv,
+  resolveExtensionStdioCommand,
   type ExtensionMcpServerConfig,
   type ExtensionValueContext
 } from '../../src/mms/integrations/mcp/extensionTransport'
@@ -87,6 +88,37 @@ describe('extension integration bridge', () => {
     await h.installer.setEnabled({ extensionId: EXT_ID, expectedGeneration: generation, enabled: false })
     expect(bridge.resolveLaunch(engine)).toBeUndefined()
     expect(await bridge.listMcpServers({})).toEqual([])
+  })
+
+  it('launches JS extension commands through Mousse runtime without system Node and keeps native binaries direct', () => {
+    const extRoot = h.store.blobDir(sha)
+    const mjs = join(extRoot, 'bin', 'server.mjs')
+    const cjs = join(extRoot, 'bin', 'server.cjs')
+    const js = join(extRoot, 'bin', 'server.js')
+    const native = join(extRoot, 'bin', 'server')
+
+    expect(resolveExtensionStdioCommand(mjs, ['--mode', 'fast'], { FOO: '1' }, extRoot, { execPath: '/app/mousse', electron: true })).toEqual({
+      command: '/app/mousse',
+      args: [mjs, '--mode', 'fast'],
+      env: { FOO: '1', ELECTRON_RUN_AS_NODE: '1' }
+    })
+    expect(resolveExtensionStdioCommand(cjs, [], { FOO: '1' }, extRoot, { execPath: '/usr/bin/node', electron: false })).toEqual({
+      command: '/usr/bin/node',
+      args: [cjs],
+      env: { FOO: '1' }
+    })
+    expect(resolveExtensionStdioCommand(js, [], {}, extRoot, { execPath: '/app/mousse', electron: true })).toEqual({
+      command: '/app/mousse',
+      args: [js],
+      env: { ELECTRON_RUN_AS_NODE: '1' }
+    })
+    expect(resolveExtensionStdioCommand(native, ['--serve'], { FOO: '1' }, extRoot, { execPath: '/app/mousse', electron: true })).toEqual({
+      command: native,
+      args: ['--serve'],
+      env: { FOO: '1' }
+    })
+    expect(() => resolveExtensionStdioCommand(join(extRoot, '..', 'escape.mjs'), [], {}, extRoot, { execPath: '/app/mousse', electron: true }))
+      .toThrow(/inside its package/)
   })
 
   it('expands only ${extensionRoot} and declared secrets; the daemon environment never leaks', async () => {

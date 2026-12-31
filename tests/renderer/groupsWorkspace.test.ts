@@ -5962,6 +5962,23 @@ it('does not show "No groups" while refreshing or when the Groups refresh failed
   expect(host.textContent).not.toContain('No groups')
 })
 
+it('turns the refresh button into a warning when listed Groups could not be read again, and pressing it tries again', async () => {
+  profileClient()
+  await mount('profile')
+  const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Refresh Groups"]')!
+  expect(button().title).toBe('Refresh Groups')
+  vi.spyOn(api, 'groups.list').mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'unavailable' }))
+  await click('Refresh Groups')
+  expect(host.textContent).toContain('Atlas')
+  expect(button().title).toBe('Could not refresh Groups. Try again.')
+  expect(button().classList).toContain('groups-refresh-failed')
+  expect(host.querySelector('.groups-tree .chat-empty-hint')).toBeNull()
+  expect(find('Retry')).toBeUndefined()
+  await click('Refresh Groups')
+  expect(button().title).toBe('Refresh Groups')
+  expect(button().classList).not.toContain('groups-refresh-failed')
+})
+
 it('shows a removed bot as Inactive, never Offline', async () => {
   api.group.bots.push({ botId: 'revoked', name: 'OldBot', ownerMemberId: 'jo', online: false, inactive: true })
   profileClient()

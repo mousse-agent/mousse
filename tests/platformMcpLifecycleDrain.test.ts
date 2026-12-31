@@ -13,8 +13,13 @@ import { getManagedMcpOAuthDir } from '../src/mms/integrations/nativePaths'
 import { assertOwnedPath } from '../src/mms/profiles/pathSafety'
 import {
   isOwnedIdentityAlive,
+  MAX_OWNED_MCP_TREE_WALK,
+  McpProcessTreeError,
+  parseDarwinProcessTable,
+  parseDarwinStartKey,
   readOwnedStartKey,
   supportsOwnedMcpTree,
+  walkDarwinProcessTree,
   type OwnedProcessIdentity
 } from '../src/mms/integrations/mcp/ownedProcessTree'
 import { OwnedStdioClientTransport } from '../src/mms/integrations/mcp/ownedStdioTransport'
@@ -518,11 +523,45 @@ describe('owned stdio framing settlement', () => {
 })
 
 describe('real stdio child and grandchild drain', () => {
-  it('documents unsupported platforms as fail-closed rather than a false drain', () => {
+  it('supports Windows, Linux and macOS and fails closed on unknown platforms', () => {
     expect(supportsOwnedMcpTree('win32')).toBe(true)
     expect(supportsOwnedMcpTree('linux')).toBe(true)
-    expect(supportsOwnedMcpTree('darwin')).toBe(false)
+    expect(supportsOwnedMcpTree('darwin')).toBe(true)
     expect(supportsOwnedMcpTree('aix')).toBe(false)
+  })
+
+  it('parses macOS ps output and walks descendants safely without zombies, self-PID or runaway trees', () => {
+    // Inputs: normal start key, single-digit day padding, zombie states (Z/Z+), empty output.
+    expect(parseDarwinStartKey('S    Thu Jan  1 09:05:01 2026\n')).toBe('Thu Jan 1 09:05:01 2026')
+    expect(parseDarwinStartKey('Ss+  Thu Dec 31 19:40:05 2026\n')).toBe('Thu Dec 31 19:40:05 2026')
+    expect(parseDarwinStartKey('Z+   Thu Dec 31 19:40:05 2026\n')).toBeUndefined()
+    expect(parseDarwinStartKey('')).toBeUndefined()
+
+    const rootPid = 41000
+    const childPid = 41001
+    const grandchildPid = 41002
+    const zombiePid = 41003
+    const siblingPid = 41004
+    const table = parseDarwinProcessTable([
+      `  ${rootPid}      1 Ss   Thu Jan  1 09:05:01 2026`,
+      `  ${childPid}  ${rootPid} S    Thu Jan  1 09:05:02 2026`,
+      `  ${grandchildPid}  ${childPid} S+   Thu Jan  1 09:05:03 2026`,
+      `  ${zombiePid}  ${rootPid} Z    Thu Jan  1 09:05:04 2026`,
+      `  ${process.pid}  ${rootPid} R    Thu Jan  1 09:05:05 2026`,
+      `  ${siblingPid}      1 S    Thu Jan  1 09:05:06 2026`
+    ].join('\n'))
+
+    expect(walkDarwinProcessTree(rootPid, table)).toEqual([
+      { pid: childPid, startKey: 'Thu Jan 1 09:05:02 2026' },
+      { pid: grandchildPid, startKey: 'Thu Jan 1 09:05:03 2026' }
+    ])
+
+    const oversized = Array.from({ length: MAX_OWNED_MCP_TREE_WALK + 1 }, (_, i) => ({
+      pid: 50_000 + i,
+      ppid: rootPid,
+      startKey: 'Thu Jan 1 09:05:02 2026'
+    }))
+    expect(() => walkDarwinProcessTree(rootPid, oversized)).toThrow(McpProcessTreeError)
   })
 
   it.runIf(supportsOwnedMcpTree())('kills the exact spawned stdio tree and stops heartbeat writes', { timeout: 20_000 }, async () => {
@@ -579,4 +618,45 @@ describe('real stdio child and grandchild drain', () => {
     await expect(manager.listTools('inst-echo')).rejects.toThrow(/shutting down/)
     expect(readFileSync(startLog, 'utf8')).toBe(spawnedBefore)
   })
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
+    'snapshots descendants before ending stdin so an EOF-exiting server cannot orphan its grandchild on async ps',
+    { timeout: 15_000 },
+    async () => {
+      const root = ownedRoot()
+      const pidsPath = ownedFile(root, 'eof-pids.json')
+      const serverScript = ownedFile(root, 'eof-server.mjs')
+      writeFileSync(
+        serverScript,
+        `import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })
+writeFileSync(${JSON.stringify(pidsPath)}, JSON.stringify({ parent: process.pid, grandchild: child.pid }))
+process.stdin.resume()
+process.stdin.on('end', () => process.exit(0))
+`
+      )
+      const transport = new OwnedStdioClientTransport({ command: process.execPath, args: [serverScript] })
+      await transport.start()
+      await waitUntil('eof pid snapshot', () => existsSync(pidsPath))
+      const pids = JSON.parse(readFileSync(pidsPath, 'utf8')) as { parent: number; grandchild: number }
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+      try {
+        // Exercise the async `/bin/ps` darwin path directly so any stdin.end()-before-snapshot race is caught on Linux too.
+        if (process.platform === 'linux') {
+          Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+        }
+        const grandchildKey = await readOwnedStartKey(pids.grandchild)
+        expect(grandchildKey).toBeTruthy()
+        const grandchild: OwnedProcessIdentity = { pid: pids.grandchild, startKey: grandchildKey! }
+        expect(await isOwnedIdentityAlive(grandchild)).toBe(true)
+
+        await transport.close()
+        expect(await isOwnedIdentityAlive(grandchild)).toBe(false)
+      } finally {
+        if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform)
+        try { process.kill(pids.grandchild, 'SIGKILL') } catch { /* already gone */ }
+      }
+    }
+  )
 })

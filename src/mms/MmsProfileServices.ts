@@ -4093,6 +4093,9 @@ export class MmsProfileServices {
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
     this.mcpManager.setExtensionLaunchResolver(bridge)
+    this.mcpManager.setExtensionFailureHandler(async ({ extensionId, generation, code, message }) => {
+      await installer?.markFailed(extensionId, generation, { code, message })
+    })
     // Loading what is already installed changes nothing a client shows: refresh discovery quietly, no event.
     const ready = installer.startup().then(
       async () => {
@@ -4110,6 +4113,7 @@ export class MmsProfileServices {
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
+      this.mcpManager.setExtensionFailureHandler(undefined)
       this.mcpManager.setExtensionPanelEventHandler(undefined)
       this.mcpManager.setExtensionSessionResolver(undefined)
       this.mcpManager.setExtensionCallerResolver(undefined)
