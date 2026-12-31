@@ -57,6 +57,18 @@ describe('GitHubCodeHost.getIssueByIdentity', () => {
     })
   })
 
+  it('asks for the images without waiting for the issue itself', async () => {
+    let answer!: () => void
+    const allAsked = new Promise<void>((resolve) => { answer = resolve })
+    let images = 0
+    const run: ExecutableRunner = async (_gh, args) => {
+      if (args.includes('Accept: application/vnd.github.full+json') && ++images === 2) answer()
+      if (args[0] === 'issue') await allAsked
+      return { stdout: args[0] === 'issue' ? JSON.stringify(issue) : '[]', stderr: '' }
+    }
+    expect(await new GitHubCodeHost(run).getIssueByIdentity(identity)).toMatchObject({ title: 'Uploads stop' })
+  })
+
   // GitHub numbers issues and pull requests together, and gh answers `issue view` for either.
   it('says that a number is a pull request', async () => {
     expect(await read(() => JSON.stringify({ ...issue, url: 'https://github.com/acme/app/pull/7', state: 'MERGED', stateReason: '' }))).toBeNull()
