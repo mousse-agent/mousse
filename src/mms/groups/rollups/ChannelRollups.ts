@@ -1,6 +1,7 @@
 import type { ResponderModel, ResponderPlace } from '../../../shared/groupResponders'
 import type { Rollup, RollupRequest } from '../../../shared/groupRollups'
-import { isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupPage } from '../../../shared/groups'
+import type { GroupMessage } from '../../../shared/groupMessages'
+import { isGroupMessageText, type ChannelInfo, type GroupInfo } from '../../../shared/groups'
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
 import type { RollupLine } from './rollupModel'
@@ -22,15 +23,13 @@ export type RollupSince = { after?: string; still?: () => boolean }
 
 type Access = { info: GroupInfo; channel: ChannelInfo }
 
-/** A cursor past the head reads the newest messages, and unlike `groups.open` marks nothing as read. */
-const NEWEST = String(0x7fffffffffffffffn)
 const MAX_MESSAGES = 240
 const MAX_BYTES = 96 * 1024
 const ROSTER_TRIES = 3
 /** Messages the Groups client writes itself to hand a Group over. */
 export const CONTROL = /^\[mousse:transfer:(offer|accept):v1\] /
 /** What nobody said: a summary of summaries would go on for ever where several schedules post in one channel. */
-const leftOut = ({ botId, text }: GroupPage['messages'][number]) => CONTROL.test(text) || (!botId && isScheduledSummary(text))
+const leftOut = ({ botId, text, removed }: GroupMessage) => !!removed || CONTROL.test(text) || (!botId && isScheduledSummary(text))
 
 /**
  * Summaries of one channel. They are made from that channel's history alone, which holds no private conversation or
@@ -94,13 +93,14 @@ export class ChannelRollups {
   /** The newest messages after `after`, oldest first, as many as fit. Those left out count only towards how many are read. */
   private async read(groupId: string, channelId: string, after: string, live: () => void) {
     let since = BigInt(after)
-    const messages: GroupPage['messages'] = []
+    const messages: GroupMessage[] = []
     let through: string | undefined
-    let before = NEWEST
+    let before: string | undefined
     let bytes = 0
     let seen = 0
     for (;;) {
-      const page = await this.deps.groups.call('groups.history', { groupId, channelId, before, includeMeta: true })
+      // Unlike `groups.open` this marks nothing as read.
+      const page = await this.deps.groups.call('groups.history', { groupId, channelId, ...(before === undefined ? {} : { before }) })
       live()
       through ??= page.head
       // A server restored from a backup: what was covered before says nothing about it, so this starts over.
@@ -113,14 +113,13 @@ export class ChannelRollups {
         if (bytes > MAX_BYTES) return { messages, through, partial: true }
         messages.unshift(message)
       }
-      const oldest = page.messages[0]?.sequence
-      if (!oldest || BigInt(oldest) <= BigInt(page.floor ?? '0') + 1n) return { messages, through }
-      before = oldest
+      if (!page.older) return { messages, through }
+      before = page.from
     }
   }
 }
 
-function linesOf(messages: GroupPage['messages'], info: GroupInfo): RollupLine[] {
+function linesOf(messages: GroupMessage[], info: GroupInfo): RollupLine[] {
   const people = new Map(info.members.map((m) => [m.memberId, m.name]))
   const bots = new Map(info.bots.map((b) => [b.botId, b.name]))
   return messages.map(({ botId, memberId, text }) =>

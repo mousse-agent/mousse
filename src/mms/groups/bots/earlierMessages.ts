@@ -1,4 +1,5 @@
-import type { GroupCalls, GroupInfo, GroupPage } from '../../../shared/groups'
+import type { GroupHistoryInput, GroupMessage, GroupMessagePage } from '../../../shared/groupMessages'
+import type { GroupInfo } from '../../../shared/groups'
 import { CONTROL } from '../rollups/ChannelRollups'
 
 /** How much of a channel one question carries: its newest messages before the question. What is left out is said. */
@@ -6,12 +7,11 @@ const MAX_MESSAGES = 40
 const MAX_BYTES = 32 * 1024
 const MAX_TEXT = 4000
 
-type Message = GroupPage['messages'][number]
 type Place = { groupId: string; channelId: string; before: string }
-type Read = (input: GroupCalls['groups.history'][0]) => Promise<GroupPage>
+type Read = (input: GroupHistoryInput) => Promise<GroupMessagePage>
 
 /** A message as the model gets it: as JSON, so its words can't pass for another person's or for the question. */
-function lineOf({ botId, memberId, text, files, fallback }: Message, info: Pick<GroupInfo, 'members' | 'bots'>, self: string): string {
+function lineOf({ botId, memberId, text, files, fallback }: GroupMessage, info: Pick<GroupInfo, 'members' | 'bots'>, self: string): string {
   const from = botId
     ? info.bots.find((bot) => bot.botId === botId)?.name ?? 'Former bot'
     : info.members.find((member) => member.memberId === memberId)?.name ?? 'Former member'
@@ -35,17 +35,16 @@ export async function earlierMessages(
   info: Pick<GroupInfo, 'members' | 'bots'>,
   self: string,
   read: Read,
-  only?: (message: Message) => boolean
+  only?: (message: GroupMessage) => boolean
 ): Promise<string | undefined> {
   const lines: string[] = []
   let bytes = 0
   let seen = 0
   let older = false
   let left = false
-  for (let next = before; !older && BigInt(next) > 1n; ) {
-    const { messages, floor } = await read({ groupId, channelId, before: next, includeMeta: true })
-    if (!messages.length) break
-    for (const message of [...messages].reverse()) {
+  for (let next: string | undefined = before; next && !older; ) {
+    const page: GroupMessagePage = await read({ groupId, channelId, before: next })
+    for (const message of [...page.messages].reverse()) {
       const line = lineOf(message, info, self)
       if (seen === MAX_MESSAGES || bytes + Buffer.byteLength(line) > MAX_BYTES) {
         older = true
@@ -53,7 +52,7 @@ export async function earlierMessages(
       }
       // Each counts, also one that is left out, so the number of reads has an end.
       seen++
-      if (CONTROL.test(message.text)) continue
+      if (message.removed || CONTROL.test(message.text)) continue
       if (only && !only(message)) {
         left = true
         continue
@@ -61,8 +60,7 @@ export async function earlierMessages(
       bytes += Buffer.byteLength(line)
       lines.unshift(line)
     }
-    next = messages[0]!.sequence
-    if (BigInt(next) <= BigInt(floor ?? '0') + 1n) break
+    next = page.older && page.from
   }
   if (!lines.length && !older && !left) return undefined
   return [

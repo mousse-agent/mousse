@@ -50,7 +50,7 @@ function world(spaces = [A, B]) {
   const summary = (s: string) => ({
     groupId: own(s), name: NAMES[s], revision: '1', myMemberId: '7'.repeat(32), role: 'member',
     membersCanAddChannels: true, membersCanInvite: true,
-    channels: [{ channelId: '6'.repeat(32), name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: '6'.repeat(32), name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   })
   const pass = (s: string) => ({ ev: 'pass.needed', purpose: 'open', groupId: own(s), spaceId: s, devicePublicKey: DEVICE })
   async function answer({ op, input }: Req): Promise<{ events?: unknown[]; result?: unknown; error?: string }> {

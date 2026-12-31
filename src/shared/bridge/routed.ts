@@ -10,6 +10,7 @@
  * sends only the keys the owner's version knows, and `tests/net/bridge/routed/table.test.ts` fails
  * when the keys of a version change.
  */
+import { GROUP_MESSAGE_METHODS } from '../groupMessages'
 import { GROUP_PERMISSION_METHODS } from '../groupPermissions'
 import type { NodeCapability } from '../net/capabilities'
 import type { BotLook } from '../bots/personal/look'
@@ -1785,9 +1786,9 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Bots are their own Net feature with their own routing.'
   },
   {
-    methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send'],
+    methods: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.send', ...GROUP_MESSAGE_METHODS],
     reason:
-      'Group channels are read and sent through the profile’s own Groups client on the computer itself; only a local window may call them.'
+      'Group channels are read, written and changed through the profile’s own Groups client on the computer itself; only a local window may call them.'
   },
   {
     methods: ['groups.hosted.state', 'groups.hosted.prepare', 'groups.hosted.create', 'groups.hosted.status', 'groups.hosted.cancel', 'groups.hosted.sync'],
@@ -1796,7 +1797,6 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     methods: [
-      'groups.history',
       'groups.invite',
       'groups.pending.list',
       'groups.pending.decide',
@@ -1810,15 +1810,11 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'groups.join.cancel'
     ],
     reason:
-      'Group history, invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
+      'Group invites, join requests, channel and permission edits, and joins go through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
     methods: ['groups.capabilities', ...GROUP_PERMISSION_METHODS],
     reason: 'A local window asks what the profile’s own Groups client on its computer offers; only a local connection may call it.'
-  },
-  {
-    methods: ['groups.reactions', 'groups.react'],
-    reason: 'Reactions in a Group are read and set through the profile’s own Groups client on the computer itself, as that person; only a local connection may call them.'
   },
   {
     methods: ['groups.cached'],

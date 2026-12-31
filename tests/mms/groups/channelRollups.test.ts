@@ -12,11 +12,12 @@ import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 import type { RollupLine } from '../../../src/mms/groups/rollups/rollupModel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const id = (c: string) => c.repeat(32)
 const [group, channel, mina, jo, bot] = ['a', 'b', '1', '2', 'e'].map(id)
 const request: RollupRequest = { groupId: group, channelId: channel, memberId: mina, account: 'local', instanceId: 'pi', model: 'chat' }
-type Row = { messageId: string; memberId: string; text: string; botId?: string }
+type Row = { messageId: string; memberId: string; text: string; botId?: string; removed?: { by: string; at: number } }
 const said = (count: number, text = (n: number) => 'm' + n): Row[] =>
   Array.from({ length: count }, (_, i) => ({ messageId: String(i + 1).padStart(32, '0'), memberId: jo, text: text(i + 1) }))
 
@@ -34,12 +35,10 @@ function world(rows: Row[], floor = 0) {
     expect(input.channelId).toBe(channel)
     if (method === 'groups.channels.info') return { groupId: group, channelId: channel, revision: at.channelRevision, memberIds: at.members }
     if (method !== 'groups.history') throw new Error('Not read by a rollup: ' + method)
-    const end = Math.min(at.rows.length, Number(BigInt(input.before!) - 1n))
+    const end = input.before === undefined ? at.rows.length : Number(input.before) - 1
     const start = Math.max(at.floor, end - 12)
-    return {
-      groupId: group, channelId: channel, head: String(at.rows.length), ...(at.floor ? { floor: String(at.floor) } : {}),
-      messages: at.rows.slice(start, end).map((row, i) => ({ ...row, sequence: String(start + i + 1) }))
-    }
+    const messages = at.rows.slice(start, end).map((row, i) => wireMessage({ ...row, sequence: String(start + i + 1) }))
+    return wirePage({ groupId: group, channelId: channel }, messages, { head: String(at.rows.length), ...(at.floor ? { floor: String(at.floor) } : {}), ...(start > at.floor ? { older: true } : {}) }, input)
   }
   const rollups = new ChannelRollups({
     groups: { call } as never,
@@ -63,11 +62,12 @@ describe('What a rollup reads', () => {
     rows[1] = { ...rows[1], botId: bot }
     rows[2] = { ...rows[2], memberId: id('9') }
     rows[3] = { ...rows[3], text: '[mousse:transfer:offer:v1] {}' }
+    rows[4] = { ...rows[4], text: '', removed: { by: jo, at: 1 } }
     const { at, make } = world(rows)
-    expect(await make()).toEqual({ text: 'Summary', through: '30', messages: 29 })
+    expect(await make()).toEqual({ text: 'Summary', through: '30', messages: 28 })
     expect(at.sent).toHaveLength(1)
     expect(at.sent[0].slice(0, 4)).toEqual([
-      { from: 'Jo', text: 'm1' }, { from: 'Notes', bot: true, text: 'm2' }, { from: 'Former member', text: 'm3' }, { from: 'Jo', text: 'm5' }
+      { from: 'Jo', text: 'm1' }, { from: 'Notes', bot: true, text: 'm2' }, { from: 'Former member', text: 'm3' }, { from: 'Jo', text: 'm6' }
     ])
     expect(at.sent[0].at(-1)).toEqual({ from: 'Jo', text: 'm30' })
     expect(at.asked).not.toContain('groups.open')

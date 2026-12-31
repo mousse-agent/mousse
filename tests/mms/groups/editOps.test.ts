@@ -141,7 +141,7 @@ describe('Groups hello negotiation', () => {
       await reply('groups.info', {
         groupId, name: 'Atlas', myMemberId: memberId, revision: '7', role: 'member', retentionDays: 0,
         membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role: 'member' }],
-        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], bots: []
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }], bots: []
       })
       await reply('groups.features', { methods: revoked ? [] : [list] })
       if (revoked) await expect(read).rejects.toMatchObject({ code: 'cannot_check' })
@@ -173,7 +173,7 @@ describe('Groups hello negotiation', () => {
       ...all, 'groups.watch', 'groups.watch.resume', 'groups.unwatch',
       'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', read
     ] })
-    await reply('groups.watch', { groupId, channels: [{ channelId, head: '1' }], revision: '7', watchId: '1' })
+    await reply('groups.watch', { groupId, channels: [{ channelId, place: 'p', head: '1' }], revision: '7', watchId: '1' })
     await watch
     // The member runs the bot. Its old editor reply must still be withheld.
     for (const change of ['demotion', 'rights', 'roles', 'replacement', 'current', 'revision', 'behind', 'ended']) {
@@ -185,7 +185,7 @@ describe('Groups hello negotiation', () => {
         const wider = groups.watch({ groupId, channelIds: [channelId, inviteId] }, 'window', vi.fn())
         await reply('groups.unwatch', { groupId, unwatched: true })
         await reply('groups.watch', { groupId, revision: '7', watchId: '1',
-          channels: [channelId, inviteId].map(channelId => ({ channelId, head: '1' })) })
+          channels: [channelId, inviteId].map(channelId => ({ channelId, place: 'p', head: '1' })) })
         await wider
         await expect(handlers[read]!({ groupId, botId })).rejects.toMatchObject({ code: 'cannot_check' })
         continue
@@ -197,7 +197,7 @@ describe('Groups hello negotiation', () => {
       await reply('groups.info', {
         groupId, name: 'Atlas', myMemberId: memberId, revision: String(version), role, retentionDays: 0,
         membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role }],
-        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }],
         bots: [{ botId, name: 'Scout', ownerMemberId: memberId, online: true }]
       })
       await reply('groups.features', features)
@@ -455,14 +455,6 @@ describe('Groups version 2 validation', () => {
     expect(validReply('groups.join.cancel', { operationId: 'j' }, { operationId: 'j', state: 'retry' })).toBe(true)
     expect(validReply('groups.join.status', { operationId: 'j' }, { operationId: 'k', state: 'retry' })).toBe(false)
     expect(validReply('groups.join', join, { operationId: 'j', state: 'retry' })).toBe(false)
-    const message = (sequence: string) => ({ messageId: sequence.padStart(32, '0'), sequence, memberId, text: 'hi' })
-    const older = { groupId, channelId, before: '4' }
-    expect(validReply('groups.history', older, { groupId, channelId, head: '9', messages: [message('2'), message('3')] })).toBe(true)
-    expect(validReply('groups.history', older, { groupId, channelId, head: '9', messages: [message('1'), message('2')] })).toBe(false)
-    // A cursor past the head starts at the head.
-    const past = { groupId, channelId, before: '50' }
-    expect(validReply('groups.history', past, { groupId, channelId, head: '3', messages: [message('2'), message('3')] })).toBe(true)
-    expect(validReply('groups.history', past, { groupId, channelId, head: '3', messages: [message('1'), message('2')] })).toBe(false)
     expect(validReply('groups.join.preview', { locator: 'L' }, { kind: 'standalone', host: 'spaces.example', fingerprint: 'ab', expires: 1 })).toBe(true)
     expect(validReply('groups.join.preview', { locator: 'L' }, { kind: 'managed', host: 'x', fingerprint: 'ab', expires: 1 })).toBe(false)
     const offerIn = { ...edit, successorMemberId: memberId }
@@ -586,32 +578,6 @@ describe('Group management over version 2', () => {
   })
 })
 
-describe('the retention floor', () => {
-  const page = (floor: string | undefined, sequences: string[]) => ({
-    groupId,
-    channelId,
-    head: '9',
-    messages: sequences.map((sequence) => ({ messageId: sequence.padStart(32, '0'), sequence, memberId, text: 'hi' })),
-    ...(floor === undefined ? {} : { floor })
-  })
-  it('accepts a floor up to the head, and only messages after it', () => {
-    const open = { groupId, channelId }
-    expect(validReply('groups.open', open, page('6', ['7', '8', '9']))).toBe(true)
-    expect(validReply('groups.open', open, page('9', []))).toBe(true)
-    expect(validReply('groups.open', open, page(undefined, ['8', '9']))).toBe(true)
-    expect(validReply('groups.open', open, page('10', []))).toBe(false)
-    expect(validReply('groups.open', open, page('7', ['7', '8', '9']))).toBe(false)
-    expect(validReply('groups.open', open, page('x', ['9']))).toBe(false)
-    // A cursor below the floor starts at the floor.
-    expect(validReply('groups.open', { ...open, after: '3' }, page('6', ['7', '8', '9']))).toBe(true)
-    expect(validReply('groups.open', { ...open, after: '3' }, page('9', []))).toBe(true)
-    expect(validReply('groups.open', { ...open, after: '3' }, page(undefined, ['7', '8', '9']))).toBe(false)
-    const older = { groupId, channelId, before: '9' }
-    expect(validReply('groups.history', older, page('5', ['6', '7', '8']))).toBe(true)
-    expect(validReply('groups.history', older, page('6', ['6', '7', '8']))).toBe(false)
-  })
-})
-
 describe('Groups version 2 dispatch', () => {
   it('only gives local windows the readers returned for this channel, and never widens the question', async () => {
     const child = new Child()
@@ -638,7 +604,7 @@ describe('Groups version 2 dispatch', () => {
     child.receive({ re: 2, result: {
       groupId, name: 'Atlas', myMemberId: memberId, revision: '7', role: 'member', retentionDays: 0,
       membersCanAddChannels: false, membersCanInvite: false, members: [{ memberId, name: 'Sam', role: 'member' }],
-      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }], bots: []
+      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }], bots: []
     } })
     await expect(features).resolves.toEqual({ methods: ['groups.audience'] })
     const first = ask()
