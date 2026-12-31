@@ -29,20 +29,15 @@ export function scratchDir(prefix = 'mousse-pi-rpc-'): Scratch {
   return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }) }
 }
 
-const builds = new Map<string, Promise<string>>()
+let extensionBuild: Promise<Uint8Array> | undefined
 
-/** Mousse's extension built from source with its test seams on, once per directory. */
-export function testExtension(dir: string): Promise<string> {
+/** Mousse's extension with its test seams on, in `dir`: built from source once per test file, and copied from there. */
+export async function testExtension(dir: string): Promise<string> {
+  extensionBuild ??= build({ ...getPiExtensionBuildOptions(repoRoot, { test: true }), write: false, logLevel: 'silent' }).then((result) => result.outputFiles[0]!.contents)
   const outfile = join(dir, PI_EXTENSION_FILE)
-  let pending = builds.get(outfile)
-  if (!pending) {
-    pending = build({ ...getPiExtensionBuildOptions(repoRoot, { test: true }), outfile, logLevel: 'silent' }).then(() => {
-      writeFileSync(join(dir, 'package.json'), PI_EXTENSION_PACKAGE)
-      return outfile
-    })
-    builds.set(outfile, pending)
-  }
-  return pending
+  writeFileSync(outfile, await extensionBuild)
+  writeFileSync(join(dir, 'package.json'), PI_EXTENSION_PACKAGE)
+  return outfile
 }
 
 /** A clean base environment with an empty user home, so nothing of the developer's reaches the child. */
