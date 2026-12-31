@@ -312,6 +312,29 @@ describe('the part of a setup', () => {
     expect(lines.version(GROUP)).toBe(3)
   })
 
+  it('changes lines only from exactly what the card showed, and shows all that a bot gains or loses', async () => {
+    const lines = start()
+    const section = createReportingSection({ reportingLines: lines })
+    const run = (change: unknown, opId: string) => section.steps(section.read(change, plan), names)[0]!.run(at({ opId }))
+    await run(part, hex(50))
+    const more = { before: part.seats, seats: [{ ...part.seats[0], powers: ['tools', 'delegate'] }, part.seats[1]] }
+    const shown = section.lines(section.read(more, plan), names)
+    expect(shown.map(({ grants }) => !!grants)).toEqual([true, true])
+    expect(shown.every(({ text }) => text.startsWith('Changes:'))).toBe(true)
+    const less = { before: part.seats, seats: [part.seats[0]] }
+    const ends = section.lines(section.read(less, plan), names)
+    expect(ends.map(({ grants }) => !!grants)).toEqual([false, false])
+    expect(ends[1]!.text).toMatch(/^Ends: .*dept/)
+    await run(more, hex(51))
+    expect((await lines.permit({ groupId: GROUP, by: DESIGN, power: 'tools' })).decision).toEqual({ do: 'go' })
+    // Its answer was lost. Meanwhile another card, drawn from the lines before it, was agreed to.
+    await run(more, hex(51))
+    await expect(run(less, hex(52))).rejects.toMatchObject({ code: 'stale_revision' })
+    expect(lines.version(GROUP)).toBe(2)
+    await run({ before: more.seats, seats: less.seats }, hex(53))
+    expect(lines.of(GROUP)).toMatchObject({ version: 3, held: [DESIGN] })
+  })
+
   it.each([
     [{ seats: [{ bot: 'other', kind: 'ceo', powers: [] }] }],
     [{ seats: [{ bot: 'ceo', kind: 'ceo', powers: ['everything'] }] }],
