@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingCopy, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
+import { decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingCopy, type ReportingLimits, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
 import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
+import type { ReportingOnServer } from './ReportingOnServer'
 import { cleanCopy, cleanSeats, ID, ReportingStore, type KeptCopies, type KeptLines } from './reportingStore'
 
 export interface ReportingLinesDeps {
@@ -17,6 +18,8 @@ export interface ReportingLinesDeps {
   codec: () => SecretCodec
   /** The bots this computer runs in that Group, also offline. */
   here: (groupId: string) => string[]
+  /** What the Group's server holds the bots to (`ReportingOnServer`). Throws while that can't be read. */
+  server?: Pick<ReportingOnServer, 'limits' | 'state' | 'reset'>
   /** The lines of that Group are others now: what bots do under the old ones ends. `here`: they were changed on this computer. */
   changed?: (groupId: string, here: boolean) => void
 }
@@ -69,9 +72,19 @@ export class ReportingLines implements ReportingAuthority {
     const account = this.mine()
     const kept = this.kept(account, groupId)
     const copies = this.copied(account, groupId)
-    if (!kept && !copies) return undefined
-    const version = createHash('sha256').update(JSON.stringify([kept?.version ?? 0, copies?.copies ?? {}])).digest('hex')
-    return reportingBounds(kept && linesOf(kept), Object.values(copies?.copies ?? {}), version)
+    const limits = this.deps.server?.limits(groupId) ?? {}
+    if (!kept && !copies && !Object.keys(limits).length) return undefined
+    const version = createHash('sha256').update(JSON.stringify([kept?.version ?? 0, copies?.copies ?? {}, limits])).digest('hex')
+    return reportingBounds(kept && linesOf(kept), Object.values(copies?.copies ?? {}), version, limits)
+  }
+
+  /** What the server is to hold the bots to that were given a place, or lost one, on this computer. */
+  wanted(groupId: string): { version: number; limits: ReportingLimits } {
+    const kept = this.kept(this.mine(), groupId)
+    if (!kept) return { version: 0, limits: {} }
+    const { mayAsk } = reportingBounds(linesOf(kept))
+    const bots = [...kept.seats.map(({ botId }) => botId), ...(kept.held ?? [])]
+    return { version: kept.version, limits: Object.fromEntries(bots.map((botId) => [botId, [...(mayAsk(botId) ?? [])].sort()])) }
   }
 
   /** What another of the owner's computers is told: only what was set here, never what it learned itself. */
@@ -140,9 +153,11 @@ export class ReportingLines implements ReportingAuthority {
       const lines = this.of(groupId)
       const held = this.kept(account, groupId)?.held ?? []
       const copies = Object.values(this.copied(account, groupId)?.copies ?? {})
+      const server = this.deps.server?.state(groupId)
       return {
         account, ...(lines ? { lines } : {}), ...(held.length ? { held: [...held] } : {}),
-        ...(copies.some((copy) => copy.seats.length || copy.held.length) ? { elsewhere: true } : {})
+        ...(copies.some((copy) => copy.seats.length || copy.held.length) ? { elsewhere: true } : {}),
+        ...(server && (lines || held.length) ? { server } : {})
       }
     } catch {
       return { account, unreadable: true }
@@ -161,6 +176,7 @@ export class ReportingLines implements ReportingAuthority {
     try {
       kept = this.kept(account, groupId)
       this.copied(account, groupId)
+      this.deps.server?.limits(groupId)
     } catch (error) {
       if (version !== undefined) throw error
       const next = (kept?.version ?? 0) + 1
@@ -172,6 +188,7 @@ export class ReportingLines implements ReportingAuthority {
         this.writeCopies({ ...whose, copies: {} })
         this.deps.changed?.(groupId, true)
       }
+      this.deps.server?.reset(groupId)
       return {}
     }
     if (!kept?.seats.length) return {}

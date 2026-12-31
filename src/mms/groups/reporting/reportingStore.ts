@@ -2,18 +2,30 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { REPORTING_POWERS, validSeats, type ReportingCopy, type ReportingLines, type ReportingSeat } from '../../../shared/groupReporting'
+import { REPORTING_POWERS, validSeats, type ReportingCopy, type ReportingLimits, type ReportingLines, type ReportingSeat } from '../../../shared/groupReporting'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 
 type Whose = { v: 1; profile: string; account: string; groupId: string }
-type What = 'lines' | 'copies'
+type What = 'lines' | 'copies' | 'server'
 /** The latest change with the operation that made it, so that a repeat of it is known. */
 export type KeptLines = ReportingLines & Whose & { opId: string; request: string }
 /** What the owner's other computers said, by the computer's proven ID. */
 export type KeptCopies = Whose & { copies: Record<string, ReportingCopy> }
+/** What the Group's server last said it holds the owner's bots to (`ReportingOnServer`). */
+export type KeptOnServer = Whose & {
+  version: string
+  limits: ReportingLimits
+  /** The version of the lines kept here that the server confirmed. */
+  done?: number
+  /**
+   * A change made here that the server did not confirm yet. `from`: the limits the owner had before them, the only ones it
+   * may widen. `sent`: the request that may have arrived.
+   */
+  pending?: { from: ReportingLimits; sent?: { opId: string; expectedVersion: string; bots: { botId: string; mayAsk: string[] }[] } }
+}
 
 export const ID = /^[a-f0-9]{32}$/
 const KINDS = new Set<unknown>(['ceo', 'department', 'project'])
@@ -37,6 +49,9 @@ export function cleanSeats(value: unknown): ReportingSeat[] | undefined {
   return validSeats(seats) ? seats : undefined
 }
 
+const cleanLimits = (value: unknown): value is ReportingLimits =>
+  !!value && typeof value === 'object' && !Array.isArray(value) && Object.entries(value).every(([botId, may]) => ID.test(botId) && cleanIds(may))
+
 /** What another computer said, or undefined when it is anything else. */
 export function cleanCopy(value: unknown): ReportingCopy | undefined {
   const { seats, held } = (value ?? {}) as Partial<ReportingCopy>
@@ -47,7 +62,7 @@ export function cleanCopy(value: unknown): ReportingCopy | undefined {
 const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
 
 /**
- * One file for the lines and one for the copies of each account, in a folder for each Group. Only the OS vault opens or writes it, so nothing that can merely
+ * One file for the lines, one for the copies and one for what the server said, for each account, in a folder for each Group. Only the OS vault opens or writes it, so nothing that can merely
  * write to the disk adds a line. One that does not open is never read as "no lines".
  */
 export class ReportingStore {
@@ -75,6 +90,16 @@ export class ReportingStore {
 
   saveCopies(kept: KeptCopies): void {
     this.seal(kept, 'copies')
+  }
+
+  loadServer(account: string, groupId: string): KeptOnServer | undefined {
+    const kept = this.open(account, groupId, 'server') as KeptOnServer | undefined
+    if (!kept || (typeof kept.version === 'string' && cleanLimits(kept.limits) && (!kept.pending || cleanLimits(kept.pending.from)))) return kept
+    throw refusal('storage_unavailable')
+  }
+
+  saveServer(kept: KeptOnServer): void {
+    this.seal(kept, 'server')
   }
 
   /** Undefined only when there is no file. */

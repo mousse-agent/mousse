@@ -50,6 +50,8 @@ export type ReportingLines = {
 }
 /** What another of the owner's computers keeps of a Group. It can only hold a bot back here: it never gives one a power. */
 export type ReportingCopy = { seats: ReportingSeat[]; held: string[] }
+/** By bot, the only other bots it may start by a mention, as the Group's server holds it to. No entry: no limit. */
+export type ReportingLimits = Record<string, string[]>
 /** What holds each bot to its lines when it asks another one. */
 export type ReportingBounds = {
   /** Another one after each change. An answer rests on it. */
@@ -87,7 +89,7 @@ export type ReportingPermit = {
 /** For a local window alone. It can see the lines and take them away. Nothing here can add to them. */
 export type GroupReportingCalls = {
   /** Without `account` it is not known now whose Groups these are. `unreadable`: some are kept, and can't be opened. */
-  'groups.reporting.read': [{ groupId: string }, { account?: string; lines?: ReportingLines; held?: string[]; /** Lines set on another of their computers hold bots here too. */ elsewhere?: true; unreadable?: true }]
+  'groups.reporting.read': [{ groupId: string }, { account?: string; lines?: ReportingLines; held?: string[]; /** Lines set on another of their computers hold bots here too. */ elsewhere?: true; /** Whether the Group's server holds older versions of Mousse to them: not yet, or it is too old for that. */ server?: 'waiting' | 'older'; unreadable?: true }]
   /** `version` is the one that was shown; left out for lines that can't be opened. Done already is done. */
   'groups.reporting.remove': [{ groupId: string; account: string; version?: number }, Record<string, never>]
 }
@@ -159,24 +161,29 @@ export function decideReporting(lines: Seats, { by, power, to }: ReportingAsk, a
 
 /**
  * What the owner approved on this computer decides for the bots it names. For any other bot the copies do, all of them
- * together: one with a place there can still go to its manager, and to nobody else.
+ * together: one with a place there can still go to its manager, and to nobody else. The server's limits narrow all of it.
  */
-export function reportingBounds(lines: ReportingLines | undefined, copies: readonly ReportingCopy[] = [], version = String(lines?.version ?? 0)): ReportingBounds {
+export function reportingBounds(lines: ReportingLines | undefined, copies: readonly ReportingCopy[] = [], version = String(lines?.version ?? 0), limits: ReportingLimits = {}): ReportingBounds {
   return {
     version,
     ...(lines ? { lines } : {}),
     mayAsk(botId) {
-      if (lines && seatOf(lines, botId)) return mayAskInLine(lines, botId)
-      if (lines?.held?.includes(botId)) return new Set()
-      let may: ReadonlySet<string> | undefined
-      for (const copy of copies) {
-        const seat = seatOf(copy, botId)
-        if (!seat && !copy.held.includes(botId)) continue
-        const here = seat?.reportsTo && !copy.held.includes(botId) ? [seat.reportsTo] : []
-        may = new Set(may ? here.filter((id) => may!.has(id)) : here)
-      }
-      return may
+      const here = known(botId)
+      const limit = Object.hasOwn(limits, botId) ? limits[botId] : undefined
+      return limit ? new Set(here ? limit.filter((id) => here.has(id)) : limit) : here
     }
+  }
+  function known(botId: string): ReadonlySet<string> | undefined {
+    if (lines && seatOf(lines, botId)) return mayAskInLine(lines, botId)
+    if (lines?.held?.includes(botId)) return new Set()
+    let may: ReadonlySet<string> | undefined
+    for (const copy of copies) {
+      const seat = seatOf(copy, botId)
+      if (!seat && !copy.held.includes(botId)) continue
+      const here = seat?.reportsTo && !copy.held.includes(botId) ? [seat.reportsTo] : []
+      may = new Set(may ? here.filter((id) => may!.has(id)) : here)
+    }
+    return may
   }
 }
 
