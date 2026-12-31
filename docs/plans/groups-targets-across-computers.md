@@ -3,7 +3,7 @@
 **Status:** a design for the owner to decide. Nothing in sections 3 and 4 is built, and no Rust starts before the owner's yes.
 Section 2 is written on a branch that is held (`groups-shared-tasks-identity`) and was never run. Read against mousse-spaces
 `059d0229`, the pinned Groups client. The authors of bot mention limits and of guarded messages agreed an earlier form of the
-server side (section 6), before the holder's number became a mark (section 4).
+server side (section 6). The first has agreed the mark that came in place of the holder's number too (section 4).
 
 **Targets and tasks** are a new part of Groups, not on master yet: a person's bots share a company target, the department
 targets under it and their project tasks, across the channels of one Group. The person approves the first ones on a setup
@@ -44,7 +44,7 @@ timer.
 
 - They set up in the same few seconds, and both hear "none".
 - One keeps targets and loses its last bot in the Group while it is off. It then does not matter to the check, and another
-  computer sets up. When the first one gets a bot there again, its file is still on its disk and counts for it.
+  computer sets up. A removed bot can't come back, but when the first one gets a new bot there, its file is still on its disk and counts for it.
 - The first computer runs a version without this check.
 
 No bot gets another computer's targets in any of these: each computer serves only its own bots, and a third one is refused
@@ -62,12 +62,13 @@ checks that binding against the owner's own devices, so the server's word alone 
 1. The asking computer says what it wants to do: the bot, the method, a digest of the whole request and its operation ID.
 2. The keeping computer answers with a challenge: 32 random bytes and a time, 60 seconds ahead on its own clock. It keeps
    the challenge in memory with everything from step 1 and the pairing it came over.
-3. The asking computer's Groups client makes one fixed record and signs it twice: with the bot's key, and with the key of its
-   own device in the Group.
-4. The call goes out with the record. The keeping computer **first takes the challenge out of its memory**, whatever comes
+3. The asking computer's Groups client makes two fixed records with the same fields: one signed with the bot's key, one with
+   the key of its own device in the Group. Each has a label of its own as its first field.
+4. The call goes out with both. The keeping computer **first takes the challenge out of its memory**, whatever comes
    next, so a second use finds none. Then it checks each field against what it kept, and reads the bot's key and its running
-   device anew. Three things have to be the same device: the one that the server's checked binding names, the one in the
-   record, and the one whose key made the second signature. The computer that asks has to be the one named in the record.
+   device anew, from the binding as it stands now. Three things have to be the same device: the one that the server's checked
+   binding names, the one in the records, and the one whose key signed the second. The computer that asks has to be the one
+   that the records name.
 5. The checks that hold for every bot follow: its place, the views, the reporting lines, the revision. Right before a write
    the pairing, Full access and the bot's place are looked at once more.
 
@@ -75,7 +76,7 @@ checks that binding against the owner's own devices, so the server's word alone 
 
 | Field | Why |
 |---|---|
-| Purpose and version, with a signing purpose of its own | It can't be used as a message or a command of the Group, nor those as a proof |
+| A label for just this kind of record, with its version | It can't be used as a message, a command or a binding of the Group, nor those as a proof. The label is signed. The signing code's `Purpose` is not, so it protects nothing here, and no new one is needed |
 | The Group | Not for another Group |
 | The bot, and the key of the device that runs it | Not for another bot. The second signature keeps out a computer that ran the bot before and still has its key |
 | The keeping device's key | Not at another holder |
@@ -84,7 +85,7 @@ checks that binding against the owner's own devices, so the server's word alone 
 | The challenge and when it ends | Once, and soon |
 
 The signature is the one that Groups use everywhere: ECDSA P-256 with SHA-256 over the canonical record. No new
-cryptography. The client signs only this record, from fields that it checks, and never bytes it is handed. Today's client call
+cryptography. The client signs only these records, from fields that it checks, and never bytes it is handed. Today's client call
 (`bot_keys`) checks the running device and then gives out only the bot and its key, so it has to give out the device too.
 
 **A read** has no operation ID of its own, so it gets a random one. **A try after a lost answer** takes a new challenge and
@@ -112,7 +113,9 @@ more round trip between the computers, and one read of the bot's key.
 ## 4. One holder, chosen by the Group's server
 
 For each owner in a Group, the server keeps one row: **the device that holds the targets, and a mark**. The mark is 16 random
-bytes, new for each period in which a device holds them, also when the same device comes back. The server learns no target,
+bytes from a secure random source, new for each period in which a device holds them, also when the same device comes back.
+The computer that sends a command makes the next mark, so after a crash it can tell its own claim by it. The server refuses a
+mark of another length, or one equal to the current one. The server learns no target,
 task, title or bot of it.
 
 Each change is one command, signed by one of that owner's devices and done in one transaction. It names **the mark it was
@@ -222,13 +225,12 @@ nobody uses, and changes nothing for the new holder.
 Two other changes to mousse-spaces wait for the same review: limits on which bots a bot may start (`bot-mention-limits`), and
 messages that go out only at the revision that was checked (`reply-audience-revision`,
 [mousse-spaces #309](https://github.com/mousse-agent/mousse-spaces/pull/309)): a bot's reply, and the owner's own posts such as
-scheduled summaries. Both authors agreed this shape while the holder still had a number that grows; the mark in its place is
-new, and the first author is asked again:
+scheduled summaries. Agreed with both authors, the mark with the first:
 
 | | Mention limits | Holder | Bot's proof |
 |---|---|---|---|
 | **Who may** | A device of the bot's owner. No bot, no admin | A device of the owner. No bot, no admin | The device that runs the bot, with its own key and the bot's |
-| **Against an old view** | `expectedVersion`, for each Group and owner | The mark it was made for, apart from that version, so a new limit never stops a claim | The challenge |
+| **Against an old view** | `expectedVersion`, for each Group and owner | The mark it was made for. It only has to be the same one, while limits need an order. Kept apart, so a new limit never stops a claim | The challenge |
 | **Repeats** | `opId`: the first answer, or `id_conflict` | The same. The row and its mark say more than a late answer | New challenge, same operation |
 | **Group revision** | Does not grow | Does not grow | Not touched |
 | **Offered** | By a feature the server says it has, and in the client's list | The same | With `bot.keys`, only in Groups without a keeper |
@@ -271,12 +273,13 @@ Each test of a refusal starts from a case that works, and changes one thing. So 
 | Only soon | Used after 59 seconds: taken. After 61: refused. Both also with the asking clock wrong by an hour | Desktop |
 | Not passed on | The bot's own computer makes a good record, and a third computer of the same person sends it: refused | Real |
 | The running device | Another device of the same owner that has the bot's key, but doesn't run it: refused. The one that runs it: taken | Client, server |
-| Not another thing | A record sent as a Group command or message, and each of those as a record: refused | Client, server |
+| Not another thing | Each record sent as a Group command, message or binding, as the other record, and each of those as a record: refused | Client, server |
 | Ends with the bot | The bot is removed or its device revoked before the last look: nothing is written. After it: that one change stays, and the next call is refused | Desktop, real |
 | Ends with Full | Full access is taken away between challenge and call, and before the last look: refused. Given again: a new challenge works, the old one doesn't | Desktop, real |
 | One change | The answer is lost and the same operation comes with a new challenge: one change and its answer. With another change in between: no second change, and the bot is told to read again | Desktop, real |
 | Restart | The holder restarts between challenge and call: refused, then the next try works | Desktop |
 | One holder | Many claims at one moment from two devices: one wins, each other one is told, over many rounds | Server |
+| A bad mark | One that is too short, too long or equal to the current one: refused, and the row stays | Server |
 | An old command | A release, a claim and a take-over, each held back and delivered after two later take-overs, the last by the same device: each does nothing | Server |
 | Lost answer to a claim | The same operation again: the same row and mark. With another request: refused. The answer comes only after a take-over: the row counts | Server, desktop |
 | Only the owner | A bot's key, an admin, another member and a revoked device try each command: refused, and none can read the row | Server |
