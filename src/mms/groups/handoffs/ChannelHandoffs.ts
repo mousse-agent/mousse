@@ -23,7 +23,7 @@ export type HandoffPermit = { decision: { do: 'go' } | { do: 'escalate'; to: str
 
 /** The shared tasks (`GroupTargetsPort`), as far as work between channels uses them. */
 export interface HandoffTasks {
-  create(by: string, item: { opId: string; groupId: string; kind: 'task'; botId: string; title: string }): Promise<{ itemId: string } | { ask: string }>
+  create(by: string, item: { opId: string; groupId: string; kind: 'task'; botId: string; title: string }, turn?: { begun?: { by: 'owner' | 'continued'; still(): boolean } }): Promise<{ itemId: string } | { ask: string }>
   read(by: string, at: { groupId: string; itemId: string }): Promise<{ state: string; revision: number }>
   change(by: string, edit: { opId: string; groupId: string; itemId: string; expectedRevision: number; state: 'working' | 'done' | 'blocked'; note?: string }): Promise<unknown>
 }
@@ -421,7 +421,7 @@ export class ChannelHandoffs {
           const route = now.routes.find((one) => same(one.from, question) && same(one.to, item.to))
           origin(now, {
             id: item.id, kind: 'work', account: now.account, groupId: now.groupId, from: [{ botId: question.botId, channelId: question.channelId }],
-            to: item.to, path, began, routes: route && item.creator === undefined ? [route.id] : [], ...(item.creator === undefined ? {} : { creator: item.creator })
+            to: item.to, path, began, routes: route && item.creator === undefined ? [route.id] : [], ...(item.creator === undefined ? {} : { creator: item.creator, begun: say?.chain?.round ? 'continued' as const : 'owner' as const })
           })
         }
       })
@@ -731,15 +731,28 @@ export class ChannelHandoffs {
     }
   }
 
+  /**
+   * For work that the bot that made the Group gave with its owner's say: what began it, as noted then. It counts only while
+   * the bot still has that say, under the same version.
+   */
+  private async markOfWork({ groupId, from: [giver], creator, begun: by }: Origin): Promise<{ begun?: { by: 'owner' | 'continued'; still(): boolean } } | undefined> {
+    if (creator === undefined || by === undefined) return undefined
+    const proof = await this.deps.creator?.(groupId, giver!.botId)
+    return proof?.version === creator ? { begun: { by, still: () => proof.still() } } : undefined
+  }
+
   /** Always the bot that gave the work, under what it may do now, and the work's own ID: a repeat finds the task there is. */
-  private async syncTask(groupId: string, link: TaskLink, { from: [giver], to }: Origin, tasks: HandoffTasks, still: () => boolean): Promise<void> {
+  private async syncTask(groupId: string, link: TaskLink, work: Origin, tasks: HandoffTasks, still: () => boolean): Promise<void> {
     const update = (change: (one: TaskLink, kept: KeptHandoffs) => void) => this.edit(groupId, (kept) => {
       const one = kept.tasks.find(({ id }) => id === link.id)
       if (one) change(one, kept)
     })
+    const { from: [giver], to } = work
     let { itemId } = link
     if (!itemId) {
-      const made = await tasks.create(giver!.botId, { opId: link.id, groupId, kind: 'task', botId: to.botId, title: link.title })
+      const turn = await this.markOfWork(work)
+      if (!still()) return
+      const made = await tasks.create(giver!.botId, { opId: link.id, groupId, kind: 'task', botId: to.botId, title: link.title }, turn)
       if (!('itemId' in made)) throw refusal('access_denied')
       itemId = made.itemId
       update((one) => void (one.itemId = itemId))
