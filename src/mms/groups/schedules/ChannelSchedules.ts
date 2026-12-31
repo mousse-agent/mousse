@@ -44,7 +44,8 @@ type Asks = { botId: string; text: string; rollup?: undefined }
 type Posts = { rollup: ResponderModel & { from?: string[] }; botId?: undefined; text?: undefined }
 type Asked = SchedulePlace & { botId?: string; rollup?: { from?: string[] } }
 /** The names a message uses, as the Group has them now. */
-type Names = RollupNames & { bot: string }
+/** `revision`: the Group's, at which all of it was checked. */
+type Names = RollupNames & { bot: string; revision: string }
 
 const refusal = (code: string) => new DomainRpcError(code, 'Group request could not be completed')
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
@@ -62,6 +63,8 @@ const LOST = 'You can no longer post in this channel.'
 const LOST_SOURCE = 'You can no longer read a channel it sums up.'
 /** Why a run ended is kept outside the vault, so it never names a channel. */
 const NOT_FOR_ALL = 'Not everyone who reads this channel can read every channel it sums up.'
+const NOT_GUARDED = 'Summaries of other channels need an update of Mousse.'
+const GROUP_NOT_GUARDED = 'This Group’s server can’t take summaries of other channels yet.'
 const LOOP = 'These channels would sum each other up without end.'
 /** How often one occurrence is tried again after its Group could not be reached. */
 const TRIES = 5
@@ -254,24 +257,36 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const { channelId, botId } = kept
     try {
       const place = { ...kept, groupId }
+      const capabilities = await this.deps.groups.capabilities()
+      const from = kept.rollup?.from
+      // What was read elsewhere may reach only those who were checked. Without that promise nothing is read at all.
+      if (from && !capabilities.includes('groups.send.guarded')) throw new Refused('skipped', NOT_GUARDED)
       const names = await this.checked(place, live)
       const words = await this.words(jobId, at, place, account, names, live)
       if ('nothing' in words) return this.done(jobId, { kind: 'nothing' })
-      const recoverable = (await this.deps.groups.capabilities()).includes('groups.send.recoverable')
+      const recoverable = capabilities.includes('groups.send.recoverable')
       // After an account change the Groups are sent to only by who listed them since.
       const { signal } = new AbortController()
       await this.deps.groups.call('groups.list', {}, signal, true, { still: live })
-      const ready = 'text' in words ? words : await this.deps.rollups!.ready(jobId, at, { groupId, channelId, from: kept.rollup!.from! }, names)
-      if ('nothing' in ready) return this.done(jobId, { kind: 'nothing' })
-      const { text } = ready
-      if (!isGroupMessageText(text)) return this.done(jobId, { kind: 'ended', reason: 'Its message is too long now.' })
-      // Writing a rollup takes a while: whether it may be posted is read again now that it is there, right before it goes out.
-      if (kept.rollup) await this.checked(place, live)
-      await this.deps.groups.call('groups.send', {
-        groupId, channelId, clientMessageId: digest('channel-schedule', jobId, at).slice(0, 32), text, mentions: botId ? [botId] : [],
-        ...(recoverable ? { createdAt: Date.parse(at) } : {})
-      }, signal, true, { still: live })
-      return this.posted(jobId, at, kept)
+      for (let left = READS; ; left--) {
+        const ready = 'text' in words ? words : await this.deps.rollups!.ready(jobId, at, { groupId, channelId, from: from! }, names)
+        if ('nothing' in ready) return this.done(jobId, { kind: 'nothing' })
+        const { text } = ready
+        if (!isGroupMessageText(text)) return this.done(jobId, { kind: 'ended', reason: 'Its message is too long now.' })
+        // Writing a rollup takes a while: whether it may be posted is read again now that it is there, right before it goes out.
+        const now = kept.rollup ? await this.checked(place, live) : names
+        try {
+          await this.deps.groups.call('groups.send', {
+            groupId, channelId, clientMessageId: digest('channel-schedule', jobId, at).slice(0, 32), text, mentions: botId ? [botId] : [],
+            ...(recoverable ? { createdAt: Date.parse(at) } : {}),
+            ...(from ? { expectedRevision: now.revision } : {})
+          }, signal, true, { still: live })
+          return this.posted(jobId, at, kept)
+        } catch (error) {
+          // The Group changed after it was checked, and took nothing. All of it is checked again, for the same message.
+          if (!from || codeOf(error) !== 'stale_revision' || left <= 1) throw error
+        }
+      }
     } catch (error) {
       if (error instanceof Refused) return this.done(jobId, { kind: error.kind, reason: error.message })
       const code = codeOf(error)
@@ -290,7 +305,8 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       if (code === 'model_unavailable') return this.done(jobId, { kind: 'skipped', reason: NO_MODEL })
       if (code === 'model_failed') return this.done(jobId, { kind: 'skipped', reason: 'Its model did not answer.' })
       if (code === 'unprotected' || code === 'storage_unavailable') return this.done(jobId, { kind: 'skipped', reason: 'Secure storage on this computer was not available.' })
-      if (GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'stale_generation') return this.later(jobId, at)
+      if (code === 'unsupported' && kept.rollup?.from) return this.done(jobId, { kind: 'skipped', reason: GROUP_NOT_GUARDED })
+      if (GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'stale_revision' || code === 'stale_generation') return this.later(jobId, at)
       console.warn('[groups] a scheduled message was refused', { code })
       return this.done(jobId, { kind: 'skipped', reason: 'The Group did not take the message.' })
     }
@@ -341,7 +357,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       if (info.myMemberId !== memberId || !channel.memberIds.includes(memberId)) throw new Refused('ended', LOST)
       const names = {
         channel: channel.name, owner: info.members.find((one) => one.memberId === memberId)?.name ?? 'its sender',
-        sources: {}, quiet: (text: string) => withoutMentions(text, info)
+        sources: {}, quiet: (text: string) => withoutMentions(text, info), revision: info.revision
       }
       if (botId === undefined) {
         if (channel.adminsOnly && info.role === 'member') throw new Refused('skipped', 'Only admins can post in this channel.')
