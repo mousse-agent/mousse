@@ -107,6 +107,20 @@ function failure(code = 'unavailable') {
   return new DomainRpcError(code, 'Group request could not be completed')
 }
 
+/** What shows a channel and answers the person in it. For the one on screen these go ahead of all else (`Session.advance`). */
+const OF_CHANNEL: ReadonlySet<string> = new Set<GroupMethod | 'groups.audience'>([
+  'groups.info', 'groups.channels.info', 'groups.open', 'groups.history', 'groups.reactions', 'groups.audience', 'groups.send', 'groups.react'
+])
+/** What others may go ahead of. Anything else is a change, also one this list does not know: nothing of its Group passes it. */
+const PASSABLE: ReadonlySet<string> = new Set([
+  'groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.history', 'groups.reactions', 'groups.audience',
+  'groups.features', 'groups.watch', 'groups.approvals.list', 'groups.private.list', 'groups.private.channels', 'groups.owner.session',
+  'groups.pending.list', 'groups.bots.list', 'groups.bots.pending', 'groups.personal.list', 'groups.requests.list',
+  'groups.roles.list', 'groups.rights.read', 'groups.receipts.list', 'groups.files.read'
+])
+/** So many go ahead in a row while others wait. Then the one that waits longest has its turn. */
+const AHEAD = 8
+
 /** A reply that took this long says, in the log, how much of it was the wait for the pipe and how much the client. */
 const SLOW_REPLY_MS = 5_000
 
@@ -285,6 +299,9 @@ type WatchAck = Omit<GroupWatchReply, 'groupId'> & {
 type Pending = {
   id: number
   op: string
+  /** The Group and channel it is about, if it names them. */
+  groupId?: string
+  channelId?: string
   /** When it was queued, and when it was written to the client: the wait for the pipe and the client's own time. */
   queued: number
   written?: number
@@ -306,13 +323,16 @@ type Offer = { pending?: Pending; askers: Asker[] }
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
-  // Every call waits here in order, however many there are; none is refused for their number.
+  // Every call waits here, however many there are; none is refused for their number. They go in order, but for those of
+  // the channel on screen (`advance`).
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
   /** The `groups.features` asked last, by its input (`offer`). */
   private readonly offers = new Map<string, Offer>()
   private timer?: NodeJS.Timeout
   private next = 1
+  /** How many went ahead of the one that waits longest since it last was the turn of such a one. */
+  private ahead = 0
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
   offersInvites = false
@@ -337,6 +357,8 @@ class Session {
       linkGeneration(): number
       passNeeded(event: PassNeeded): void
       stopped(): void
+      /** Whether a window has that channel on screen, or without a channel, one of that Group. */
+      onScreen(groupId: string, channelId?: string): boolean
     },
     private readonly offersUncapped = false
   ) {
@@ -638,16 +660,40 @@ class Session {
       return
     }
     const id = this.next++
-    const pending: Pending = { id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle }
+    const { groupId, channelId } = (input ?? {}) as Record<string, unknown>
+    const about = { ...(typeof groupId === 'string' ? { groupId } : {}), ...(typeof channelId === 'string' ? { channelId } : {}) }
+    const pending: Pending = { id, op, ...about, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle }
     this.queue.splice(next ? (this.timer ? 1 : 0) : this.queue.length, 0, pending)
     this.dispatch()
     return pending
+  }
+
+  /**
+   * Chooses what the client gets next: the first request of a channel on screen, else the one that waits longest. None
+   * goes ahead of a waiting change of its own Group, and a change without a Group may be of any.
+   */
+  private advance() {
+    const changing = new Set<string>()
+    for (const [at, { op, groupId, channelId }] of this.queue.entries()) {
+      if (groupId && !changing.has(groupId) && OF_CHANNEL.has(op) && this.events.onScreen(groupId, channelId)) {
+        // Nobody waits longer, or one has waited long enough.
+        if (!at || this.ahead === AHEAD) break
+        this.ahead++
+        this.queue.unshift(...this.queue.splice(at, 1))
+        return
+      }
+      if (PASSABLE.has(op)) continue
+      if (!groupId) break
+      changing.add(groupId)
+    }
+    this.ahead = 0
   }
 
   private dispatch() {
     // Asked right before each write: a request held back is never sent.
     let frame: Uint8Array | undefined
     while (!this.stopped && !this.timer && this.queue[0]) {
+      this.advance()
       let held = this.queue[0].hold?.()
       if (!held) {
         try {
@@ -1021,6 +1067,8 @@ export class GroupService {
   private readonly discoveredIds = new Set<string>()
   /** The windows (`connection`) that nobody can see now. */
   private readonly away = new Set<string>()
+  /** The channel each window (by its lifetime) opened last. */
+  private readonly onScreen = new Map<AbortSignal, { groupId: string; channelId: string }>()
   private ignoredEvents = false
   private disposed = false
   /** A list was refused because the client had no time for it: the windows read theirs once it answers again. */
@@ -1165,7 +1213,9 @@ export class GroupService {
           push: (event) => this.pushed(session, event),
           linkGeneration: () => this.linkGeneration?.() ?? 0,
           passNeeded: (event) => this.handlePassNeeded(session, event),
-          stopped: () => this.ended(session)
+          stopped: () => this.ended(session),
+          onScreen: (groupId, channelId) =>
+            [...this.onScreen.values()].some((open) => open.groupId === groupId && (channelId === undefined || open.channelId === channelId))
         },
         this.supportsUncapped
       )
@@ -1188,6 +1238,11 @@ export class GroupService {
     if (this.disposed || signal?.aborted) throw failure()
     if (!validInput(method, params)) throw failure('invalid_params')
     const input = structuredClone(params)
+    if (method === 'groups.channels.info' && 'shown' in input) {
+      const { groupId, channelId } = input as GroupCalls['groups.channels.info'][0]
+      delete input.shown
+      if (signal) this.shows(signal, { groupId, channelId })
+    }
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
     const sendCheck =
@@ -1395,6 +1450,12 @@ export class GroupService {
   setAway(connection: string, away: boolean) {
     if (away) this.away.add(connection)
     else this.away.delete(connection)
+  }
+
+  /** A window opens this channel, in place of the one before. */
+  private shows(window: AbortSignal, channel: { groupId: string; channelId: string }) {
+    if (!this.onScreen.has(window)) window.addEventListener('abort', () => this.onScreen.delete(window), { once: true })
+    this.onScreen.set(window, channel)
   }
 
   /** Whether that window can be seen, as far as it said. Asked right before a request of it is written. */

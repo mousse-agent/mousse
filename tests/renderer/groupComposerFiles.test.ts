@@ -113,6 +113,7 @@ function setup() {
     notKept: new Map(),
     live: 'on' as const,
     revision: 0,
+    read: undefined as typeof view | undefined,
     owner: 'me' as string | undefined
   }))
   const chat = {
@@ -168,9 +169,16 @@ function setup() {
     hold,
     sent,
     setClosed: (nextClosed: boolean) => act(() => controls.setClosed(nextClosed)),
-    render: () => act(async () => root.render(createElement(Harness))),
+    /** Opened, with its messages there: whether the Group takes files is asked then. */
+    async open() {
+      await act(async () => root.render(createElement(Harness)))
+      await act(async () => store.setState({ read: view }))
+    },
     async mount() {
       await act(async () => root.render(createElement(Harness)))
+      // Whether the Group takes files is asked once the channel's messages are there.
+      expect(files.store.getState().offered.has(groupId)).toBe(false)
+      await act(async () => store.setState({ read: view }))
       await until(() => expect(files.store.getState().offered.get(groupId)).toBe(true))
     }
   }
@@ -230,7 +238,7 @@ const picture = () => new File(['png'], 'shot.png', { type: 'image/png' })
 it('says why a pasted picture is not taken, keeps the words, and takes one once the server does', async () => {
   const s = setup()
   s.server.offered = false
-  await s.render()
+  await s.open()
   await until(() => expect(s.files.store.getState().offered.get(groupId)).toBe(false))
   await type('Look at this')
   await paste([picture()])
@@ -254,7 +262,7 @@ it('says why a pasted picture is not taken, keeps the words, and takes one once 
 it('asks again after a failed check, on the next word of the service', async () => {
   const s = setup()
   s.fail.set('groups.files.offered', 'unavailable')
-  await s.render()
+  await s.open()
   expect(button('Attach files')).toBeUndefined()
   await act(async () => useGroupsStore.setState((now) => ({ words: now.words + 1 })))
   await until(() => expect(button('Attach files')).toBeDefined())

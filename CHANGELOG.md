@@ -24,6 +24,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
 - The search box in Chats no longer shows a lighter square behind its text.
+- The search boxes for fonts, branches, review models, speech models and Groups no longer show that lighter square either.
 - Under a bot's reply you now see just the time it worked, like "47s". Click it and the steps open below it, one after the other on a small timeline.
 - Pasting or dropping a picture in a Group that can't take files yet now tells you why, instead of doing nothing. The Attach button also comes back by itself after a failed check.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
@@ -909,6 +910,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
+- The channel you open in a Group now loads before everything else, so its messages show sooner. While Mousse finds out who can read it, the header says "Checking…".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

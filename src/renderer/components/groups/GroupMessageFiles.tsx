@@ -29,10 +29,15 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
   const { groupId, revision } = view.group
   const { channelId } = view.channel
   const live = useStore(store, (s) => s.live)
-  // Asked when the channel opens, and again when the Group or its connection changed: its server may be another version.
-  useEffect(() => void files.ask(groupId), [files, groupId, revision, live])
+  const read = useStore(store, (s) => s.read?.group.groupId === groupId && s.read.channel.channelId === channelId)
+  // Asked once the channel's messages are there, and again when the Group or its connection changed: its server may be
+  // another version.
+  useEffect(() => {
+    if (read) void files.ask(groupId)
+  }, [files, groupId, revision, live, read])
   // While that is not known, it is asked again when something says that it may be answered now.
   useEffect(() => {
+    if (!read) return
     const again = () => {
       if (!files.store.getState().offered.has(groupId)) void files.ask(groupId, true)
     }
@@ -46,7 +51,7 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
       stop()
       stopWords()
     }
-  }, [files, store, groupId])
+  }, [files, store, groupId, read])
   const offered = useStore(files.store, (s) => s.offered.get(groupId) === true)
   const held = useStore(files.store, (s) => s.boxes.get(box) ?? NONE)
   return useMemo(() => {
