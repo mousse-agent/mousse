@@ -335,9 +335,51 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+it.each(['delegated', 'unknown', 'none'] as const)('lets words under the owner’s name start another bot only when they are the owner’s own: %s', async (kind) => {
+  const seat = { botId: hex(77), channelId: GENERAL }
+  handoffs = {
+    note: () => '', take: (_question, reply) => reply, done: () => undefined,
+    originOf: () => (kind === 'delegated' ? { kind, origin: seat, to: seat, record: {} as never } : { kind })
+  }
+  const responders = open()
+  group.asks = true
+  const { botId } = await responders.save(change())
+  const { botId: other } = await responders.save(change({ opId: 'op-2', name: 'Other' }))
+  think = async () => `Ask <@${other}>`
+  group.mention(botId, ME, 'Go')
+  await settled()
+  const [sent] = group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input)
+  expect(sent!.mentions).toEqual(kind === 'none' ? [other] : undefined)
+  expect(requests[0]!.settings.instructions.includes(other)).toBe(kind === 'none')
+})
+
+it('asks a personal bot in private, takes only a plain yes or no, and none once it is stopped', async () => {
+  const botId = hex(100)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  let proof: { pin: string; instructions: string } | undefined = { pin: 'p', instructions: 'Lead the launch' }
+  const responders = open(checked, async () => proof)
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  })
+  await settled()
+  const say = async (words: string) => {
+    think = async () => words
+    return responders.decide(GROUP, botId, 'May it?', new AbortController().signal)
+  }
+  expect([await say('YES'), await say(' no. '), await say('Yes, but ask first'), await say('OWNER')]).toEqual(['yes', 'no', undefined, undefined])
+  expect(requests[0]!.settings.instructions).toBe('Lead the launch')
+  expect(group.texts()).toEqual([])
+  proof = undefined
+  expect(await say('YES')).toBeUndefined()
+  responders.stop()
+  expect(await say('YES')).toBeUndefined()
+})
+
 it('takes work for another channel out of the answer, and tells what became of each question', async () => {
   const done = vi.fn()
-  handoffs = { note: () => 'You can give work', take: (_question, reply) => reply.replace('WORK', '(Work for Design.)'), done }
+  handoffs = { note: () => 'You can give work', take: (_question, reply) => reply.replace('WORK', '(Work for Design.)'), done, originOf: () => ({ kind: 'none' }) }
   const responders = open()
   const { botId } = await responders.save(change())
   think = async () => 'On it. WORK'
@@ -346,8 +388,8 @@ it('takes work for another channel out of the answer, and tells what became of e
   expect(requests[0]!.settings.instructions).toContain('You can give work')
   expect(group.texts()).toEqual(['On it. (Work for Design.)'])
   expect(done).toHaveBeenLastCalledWith({ groupId: GROUP, botId, messageId: hex(1001) }, ['On it. (Work for Design.)'], true)
-  expect(responders.listensAt(GROUP, { botId, channelId: HELP })).toBe(true)
-  expect(responders.listensAt(GROUP, { botId, channelId: GENERAL })).toBe(false)
+  expect(responders.listensAt(GROUP, { botId, channelId: HELP })).toBe('yes')
+  expect(responders.listensAt(GROUP, { botId, channelId: GENERAL })).toBe('no')
   // Who may not ask gets no answer, and the work this question may be is not awaited for ever.
   group.granted.delete(ANN)
   group.mention(botId, ANN, 'Go')
