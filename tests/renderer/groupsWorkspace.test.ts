@@ -201,6 +201,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.hosted.state' && options.hosted) return options.hosted()
     if (live === 'groups.hosted.sync' && options.hosted) return { synced: true, active: 0, pruned: 0 }
     if (live === 'groups.bots.notes') return { bots: [] }
+    if (live === 'groups.reporting.read') return {}
     // A service from before Group bots; tests/renderer/groupResponders.test.ts has one that runs them.
     if (live.startsWith('groups.responders.')) throw Object.assign(new Error('Domain method is unavailable'), { code: 'method_not_available' })
     if (live.startsWith('groups.unsent.') && options.unsent) return options.unsent(live, input as never)

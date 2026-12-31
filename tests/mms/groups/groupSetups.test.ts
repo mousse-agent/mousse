@@ -393,7 +393,7 @@ describe('who can answer', () => {
   })
 
   const context = (connection: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => ({
-    connection: { id: 'w', capabilities: [CHAT_CAPABILITY], clientType: 'gui', binding: { profileId: 'p1', epoch: 1 }, ...connection }, ...more
+    connection: { id: 'w', capabilities: new Set([CHAT_CAPABILITY]), clientType: 'gui', binding: { profileId: 'p1', epoch: 1 }, ...connection }, ...more
   }) as unknown as HandlerContext
 
   it.each([

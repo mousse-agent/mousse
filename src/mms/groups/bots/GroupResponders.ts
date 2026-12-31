@@ -11,6 +11,8 @@ import type { GroupRights } from '../permissions/rights'
 import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
 import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
 import { fitted, messagesOf } from './replyMessages'
+import type { ReportingBounds } from '../../../shared/groupReporting'
+import { reportingNote } from '../reporting/reportingNote'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
@@ -50,6 +52,8 @@ export interface GroupRespondersDeps {
   asks?: () => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
   mostAsked?: (groupId: string) => number | undefined
+  /** Who reports to whom among this person's bots there (`ReportingLines.bounds`). Throws while that can't be read. */
+  reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
@@ -270,6 +274,11 @@ export class GroupResponders {
   /** A personal bot changed in Mousse, perhaps how it looks. */
   lookChanged(mousseBotId: string): void {
     for (const run of this.runs.values()) if (run.kept.personal?.mousseBotId === mousseBotId) this.wear(run)
+  }
+
+  /** The bots this computer runs for whoever is signed in, and their Groups. */
+  here(): { groupId: string; botId: string }[] {
+    return [...this.runs.values()].map(({ kept: { groupId, botId } }) => ({ groupId, botId }))
   }
 
   /** Stops every answer at once. What is kept stays for this account. */
@@ -1127,14 +1136,25 @@ export class GroupResponders {
         const { personal } = run.kept
         const asks = await this.asks()
         if (!still()) continue
+        // A bot that reporting lines were set for asks others only along them. A change of them is another grant.
+        const bounds = this.deps.reporting?.(groupId)
+        const inLine = bounds?.mayAsk(botId)
+        // It is looked at here too: the bot that asks can run on a computer that knows nothing of the lines.
+        const asked = from ? bounds?.mayAsk(from) : undefined
+        if (asked && !asked.has(botId)) return this.passed('the asking bot has no line to this one')
+        const ruled = bounds && (inLine || asked) ? ['reporting', bounds.version] : []
+        const at = inLine ? { ...access, inLine } : access
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
-          const { text, mentions, left } = written(reply, access, botId, asks, asked)
+          const { text, mentions, left } = written(reply, at, botId, asks, asked)
           if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
           return this.deps.groups.managed('groups.bots.reply', {
             groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {})
           }, { still: current })
         }
-        const note = asks ? askNote(access, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
+        const note = [
+          bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
+          asks ? askNote(at, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
+        ].filter(Boolean).join('\n')
         if (personal) {
           const selected = this.deps.route?.(personal.mousseBotId)
           if (!selected || !this.offered(selected)) throw new NoModel()
@@ -1151,8 +1171,8 @@ export class GroupResponders {
           if (!still()) continue
           if (from && !caller) return this.passed('no proof for the asking bot')
           if (!route()) throw new NoModel()
-          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '' }
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []))
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reporting: ruled.join(' ') }
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...ruled)
           if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
           if (run.doubt?.messageId === messageId) {
             // A yes that came with an edit made after the question is none for it.
@@ -1174,8 +1194,8 @@ export class GroupResponders {
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
         if (!rights.set) return this.passed('no rights set')
-        const facts = { revision: access.info.revision }
-        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []))
+        const facts = { revision: access.info.revision, reporting: ruled.join(' ') }
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []), ...ruled)
         if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {

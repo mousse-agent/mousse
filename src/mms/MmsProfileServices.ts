@@ -194,6 +194,7 @@ import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
+import { ReportingLines } from './groups/reporting/ReportingLines'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -501,6 +502,8 @@ export class MmsProfileServices {
   readonly groupResponders: GroupResponders
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
+  /** Who reports to whom among this person's bots in each Group. */
+  readonly reportingLines: ReportingLines
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -2183,10 +2186,20 @@ export class MmsProfileServices {
       })
     })
     this.scheduled.setChannelRunner(this.channelSchedules)
+    this.reportingLines = new ReportingLines({
+      groups: this.groups,
+      root: join(this.homeDir, 'groups', 'reporting'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      codec: createSecretCodec,
+      here: (groupId) => this.groupResponders.here().flatMap((bot) => (bot.groupId === groupId ? [bot.botId] : [])),
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+    })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
       rights: groupId => this.groups.responderRights(groupId),
+      reporting: (groupId) => this.reportingLines.bounds(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
@@ -4617,6 +4630,7 @@ export class MmsProfileServices {
     this.groupResponders.left(groupId)
     this.channelSchedules.left(groupId)
     this.groupSetups?.left(groupId)
+    this.reportingLines.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
