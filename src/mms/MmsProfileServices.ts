@@ -2263,7 +2263,7 @@ export class MmsProfileServices {
       tools: this.channelTools,
       // Its owner's targets there. They decide each call themselves, and need no grant.
       ownTools: (groupId) => (this.groupTargets.has(groupId) ? GROUP_TARGET_TOOLS : []),
-      guarded: async () => (await this.groups.listed()).includes('groups.send.guarded'),
+      guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
       reporting: (groupId) => this.reportingLines.bounds(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
