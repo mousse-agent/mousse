@@ -30,20 +30,6 @@
       "expiresAt": "2026-12-31T06:53:01.456Z"
     },
     {
-      "task": "groups-client-together",
-      "session": "pc-0db3bc-c543ba",
-      "machine": "pc-0db3bc",
-      "branch": "groups-client-together",
-      "paths": [
-        "native/spaces-client",
-        "src/mms/groups/pipe.ts",
-        "tests/fixtures/groups/spacesOperations.json",
-        "tests/mms/groups/realClient.test.ts"
-      ],
-      "claimedAt": "2026-12-31T05:45:12.542Z",
-      "expiresAt": "2026-12-31T09:45:12.542Z"
-    },
-    {
       "task": "groups-messages-next",
       "session": "pc-0db3bc-ebff76",
       "machine": "pc-0db3bc",
