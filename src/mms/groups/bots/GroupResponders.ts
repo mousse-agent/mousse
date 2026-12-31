@@ -167,7 +167,7 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     const stop = () => reject(refusal('withdrawn'))
     if (signal.aborted) stop()
     signal.addEventListener('abort', stop, { once: true })
-    work.then(resolve, reject)
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
   })
 }
 
