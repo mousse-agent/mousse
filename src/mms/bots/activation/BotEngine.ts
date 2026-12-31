@@ -12392,13 +12392,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * How `job` itself stands on its thread, which stands as `seen`: by the last run proven to be its own, so a thread that
    * has gone on to other work neither hides that run's end nor lends it another's. Undefined when nothing says which run
    * is the job's (its send is not confirmed): it stays as it is until something does. A job with no saved ask that an
-   * older build tied to no run goes by the last run that is nobody else's.
+   * older build tied to no run goes by the last run that is nobody else's. A follow-up opened while only the thread's
+   * subagents worked has no run either: until one comes it goes by the thread as a whole, never by a run that ended before it.
    */
-  private jobSeen(job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk' | 'threadId'>, seen: JobThreadView, work: ThreadWork | undefined): JobThreadView | undefined {
+  private jobSeen(job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk' | 'threadId'> & Partial<Pick<BotJob, 'activationId' | 'createdAt'>>, seen: JobThreadView, work: ThreadWork | undefined): JobThreadView | undefined {
     if (!work || seen.status === 'gone') return seen
     const untied = !job.ownerAsk && !this.store.jobBindings(job).length
-    const last = [...work.runs].reverse().find((run) => (untied ? work.owners(run.runId)?.length === 0 : work.owns(run.runId, job)))
-    if (!last) return undefined
+    const followUp = untied && job.activationId === ''
+    const last = [...work.runs].reverse().find((run) => (untied ? work.owners(run.runId)?.length === 0 && !(followUp && run.completedAt && job.createdAt && run.completedAt < job.createdAt) : work.owns(run.runId, job)))
+    if (!last) return followUp ? seen : undefined
     const others = this.othersWork(work, job)
     if (last.status === 'queued') return others ? { status: 'queued', ...(seen.title ? { title: seen.title } : {}) } : seen
     if (!TERMINAL_RUN_STATUSES.has(last.status)) return seen
@@ -14230,18 +14232,43 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * One job's thread stands as `seen`: back to working quietly (a person answered), or a notice turn in the bot's chat
-   * when it waits for a person or its turn ended (`deliverJobNotice`), with its result line.
+   * when it waits for a person or its turn ended (`deliverJobNotice`), with its result line. A turn that ended while its
+   * subagents still work gives the bot its reply too, once, and the job goes on.
    */
   private stepJob(job: BotJob, seen: JobThreadView): void {
     const step = jobStep(job, jobStateOf(seen.status))
-    if (!step) return
+    if (!step) {
+      if (seen.status === 'subagents') this.tellReply(job, seen)
+      return
+    }
     const line = BOT_JOB_ENDED.has(step.state) ? endedLine(seen) : undefined
+    // A follow-up that ends on a reply another job's notice told has nothing new to say.
+    const old = job.activationId === '' && !job.ownerAsk && line !== undefined && seen.runId !== undefined
+      && !this.store.noticeIssuedFor(job.id, seen.runId) && this.store.replyTold(job.botId, job.threadId, seen.runId)
+    if (old) {
+      if (this.store.moveJob(job.id, job.state, step.state, { line })) this.changed({ botId: job.botId })
+      return
+    }
     if (!step.notice) {
-      if (this.store.moveJob(job.id, job.state, step.state)) this.changed({ botId: job.botId })
+      if (!this.store.moveJob(job.id, job.state, step.state)) return
+      this.changed({ botId: job.botId })
+      if (seen.status === 'subagents') this.tellReply({ ...job, state: step.state }, seen)
       return
     }
     void this.deliverJobNotice(job, step.state, line, seen).catch((error: unknown) => {
       console.warn('a bot job\'s notice could not be delivered', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
+    })
+  }
+
+  /**
+   * Gives the bot the reply job `job`'s thread ended its turn on while its subagents still work, once per run. A bot that
+   * can't take it now is given it on a later look, unless a newer reply took its place: nothing shows in the chat for it.
+   */
+  private tellReply(job: BotJob, seen: JobThreadView): void {
+    const { runId, result } = seen
+    if (!runId || !result?.trim() || this.store.replyTold(job.botId, job.threadId, runId)) return
+    void this.deliverJobNotice(job, 'running', endedLine(seen), seen).catch((error: unknown) => {
+      console.warn('a bot job\'s reply could not be delivered', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
     })
   }
 
@@ -14259,8 +14286,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
-    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
+    const told = BOT_JOB_ENDED.has(state) && seen.runId !== undefined && this.store.replyRead(job.id, seen.runId)
+    const input = jobNoticeInput(next, state === 'running' || BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(told ? { told } : {}), ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = registry.pausedReason === 'usage_limit'
+    if (paused && state === 'running') return
     const activationId = newActivationId()
     // What the notice is issued for, fixed now (`BotIssuedFor`): its ask's attempt, the run that ended, and whether a
     // restart cut that run off. Its turn acts on that and nothing its ask or thread takes on since.
@@ -14269,11 +14298,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const issued: BotIssuedFor | undefined = job.ownerAsk || seen.runId
       ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}) }
       : undefined
+    const queue = () => this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, { starter: this.threadStarter(seen.runId, job), ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
     let refused: BotEngineError | undefined
     const started = this.store.db.transaction(() => {
+      if (state === 'running') {
+        if (this.store.replyTold(job.botId, job.threadId, seen.runId!)) return undefined
+        refused = queue()
+        if (refused || !this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
+        this.takeReadNotice(this.store.activation(activationId))
+        return true
+      }
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts before other notices that wait.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, { starter: this.threadStarter(seen.runId, job), ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
+      if (!paused) refused = queue()
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) {
         this.takeReadNotice(this.store.activation(activationId))

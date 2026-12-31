@@ -2737,6 +2737,27 @@ export class BotStore {
   }
 
   /**
+   * Whether the bot was given a notice of run `runId` of `threadId` for any of its jobs there: its reply is told once,
+   * whichever job it was told for. Read on every change of a thread that waits on subagents, so by the key's index.
+   */
+  replyTold(botId: string, threadId: string, runId: string): boolean {
+    return Boolean(this.get(
+      `SELECT 1 FROM bot_jobs job JOIN bot_activations turn ON turn.idempotency_key >= 'job:' || job.id || ':' AND turn.idempotency_key < 'job:' || job.id || ';'
+       WHERE job.bot_id = ? AND job.thread_id = ? AND json_extract(turn.trigger_json, '$.issued.run') = ? LIMIT 1`,
+      botId, threadId, runId
+    ))
+  }
+
+  /** Whether a turn that ended well took in job `id`'s notice of run `runId`: a turn that failed or was stopped may not have read it. */
+  replyRead(id: string, runId: string): boolean {
+    return Boolean(this.get(
+      `SELECT 1 FROM bot_activations WHERE idempotency_key >= ? AND idempotency_key < ? AND json_extract(trigger_json, '$.issued.run') = ?
+         AND (status = 'done' OR (status = 'cancelled' AND end_reason = 'merged')) LIMIT 1`,
+      `job:${id}:`, `job:${id};`, runId
+    ))
+  }
+
+  /**
    * Removes a follow-up row the thread observer opened on its own (no turn, no ask, no notice sent yet) when it turns
    * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.
    */

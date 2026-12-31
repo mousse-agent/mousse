@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NOTICES_CAME_STEER } from '../../src/mms/bots/activation/BotEngine'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
 import { notice } from '../../src/shared/mousseContext'
-import { botFixture, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -184,5 +184,75 @@ describe("a thread the owner's turn started ends while that turn still runs", ()
     await flush()
     expect(row(turn.id).status).toBe('running')
     expect(row(noticeOf(jobId).id).status).toBe('running')
+  })
+})
+
+describe('a thread that replies while its subagents still work', () => {
+  const replies = async (runId: string, result: string, status: JobThreadView['status'] = 'subagents') => {
+    threads.set('t1', { status, title: 'Page A', result, runId })
+    f.bots.threadRunEnded('t1')
+    await flush()
+  }
+  const noticesOf = (jobId: string) => f.store.listActivations(botId).filter((activation) => activation.idempotencyKey.startsWith(`job:${jobId}:`)).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const read = async (id: string, status: 'completed' | 'failed' = 'completed') => {
+    const { payload } = await start(f, id)
+    await finish(f, payload, status, { text: '[SILENT]' })
+    f.clock.now += 1_000
+  }
+
+  it('gives the bot each reply once and the end last, also after a restart', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Which color do you want?')
+    await read(noticesOf(jobId!)[0]!.id)
+    // Its subagents change state many times meanwhile, and Mousse restarts: the same reply is not told again.
+    await replies('r1', 'Which color do you want?')
+    await f.restart()
+    f.host.jobThread = (threadId) => threads.get(threadId)
+    await f.bots.reconcileOnStartup()
+    await replies('r1', 'Which color do you want?')
+    expect(noticesOf(jobId!)).toHaveLength(1)
+    const first = noticesOf(jobId!)[0]!
+    const text = (first.trigger as { input: string }).input
+    expect(text).toContain('Which color do you want?')
+    expect(text).toContain('it is not finished')
+    expect(f.store.job(jobId!)).toMatchObject({ state: 'running', line: 'Which color do you want?' })
+
+    await replies('r2', 'Page A is fixed.', 'done')
+    expect(noticesOf(jobId!)).toHaveLength(2)
+    expect((noticesOf(jobId!)[1]!.trigger as { input: string }).input).toContain('Page A is fixed.')
+    expect(f.store.job(jobId!)!.state).toBe('done')
+  })
+
+  it.each([
+    ['read', 'completed', false],
+    ['lost with a failed turn', 'failed', true]
+  ] as const)('ends on a reply the bot was given and %s: the end repeats it only when it was lost', async (_name, outcome, repeats) => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.')
+    await read(noticesOf(jobId!)[0]!.id, outcome)
+    await replies('r1', 'Page A is fixed.', 'done')
+    const end = noticesOf(jobId!)[1]!
+    expect((end.trigger as { input: string }).input.includes('Page A is fixed.')).toBe(repeats)
+  })
+
+  it('a subagent that works again after the job ended does not tell the old reply anew', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.', 'done')
+    threads.set('t1', { status: 'subagents', title: 'Page A', result: 'Page A is fixed.', runId: 'r1' })
+    const chat = f.store.activation(row(noticesOf(jobId!)[0]!.id).id)!.threadId!
+    f.bots.launchedThreadChanged(chat, 't1')
+    await flush()
+    expect(f.store.listActivations(botId).filter((activation) => activation.idempotencyKey.startsWith('job:'))).toHaveLength(1)
+  })
+
+  it('a bot at a usage limit is given the newest reply once it can work again, with no line in the chat', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    f.store.db.transaction(() => f.store.setPaused(botId, 'usage_limit', new Date(f.clock.now + 60_000).toISOString()))
+    await replies('r1', 'First.')
+    expect(noticesOf(jobId!)).toEqual([])
+    expect(chatOf(f, botId).filter((message) => message.kind === 'run_report')).toEqual([])
+    f.store.db.transaction(() => f.store.setPaused(botId, null))
+    await replies('r2', 'Second.')
+    expect(noticesOf(jobId!).map((notice) => (notice.trigger as { input: string }).input.includes('Second.'))).toEqual([true])
   })
 })
