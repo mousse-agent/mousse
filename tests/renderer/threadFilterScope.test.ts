@@ -73,11 +73,16 @@ describe('which threads the projects keep', () => {
       { id: 'hidden-forever', name: 'Quiet forever', createdAt: '', updatedAt: '', order: 0, hide: { mode: 'forever' } },
       { id: 'hidden-reply', name: 'Wait reply', createdAt: '', updatedAt: '', order: 0, hide: { mode: 'until_reply' } },
       { id: 'hidden-expired', name: 'Woke up', createdAt: '', updatedAt: '', order: 0, hide: { mode: 'until', until: '2020-01-01T00:00:00.000Z' } },
-      { id: 'bot-hidden', name: 'Bot job', createdAt: '', updatedAt: '', order: 0, hidden: true, startedByBot: { botId: 'b1', name: 'Alpha' } }
+      { id: 'bot-hidden', name: 'Bot job', createdAt: '', updatedAt: '', order: 0, hidden: true, startedByBot: { botId: 'b1', name: 'Alpha' } },
+      { ...thread('user-hidden-job'), startedByBot: { botId: 'b1', name: 'Alpha' }, hide: { mode: 'forever' } }
     ]
     const ids = (f: ThreadFilter) => sample.filter((entry) => threadInFilter(entry, f, context)).map((entry) => entry.id)
     expect(ids(base)).toEqual(['normal', 'hidden-expired'])
-    expect(ids({ ...base, hidden: true })).toEqual(['hidden-forever', 'hidden-reply', 'bot-hidden'])
+    expect(ids({ ...base, hidden: true })).toEqual(['hidden-forever', 'hidden-reply'])
+    expect(ids({ ...base, hidden: true, show: 'bots' })).toEqual([])
+    expect(ids({ ...base, hidden: true, query: 'bot' })).toEqual([])
+    expect(ids({ ...base, show: 'bots' })).toEqual(['bot-hidden', 'user-hidden-job'])
+    expect(ids({ ...base, botIds: ['b1'] })).toEqual(['bot-hidden', 'user-hidden-job'])
     expect(ids({ ...base, query: 'quiet' })).toEqual(['hidden-forever'])
     expect(ids({ ...base, query: 'bot' })).toEqual(['bot-hidden'])
     expect(filterNarrows({ ...base, hidden: true })).toBe(true)

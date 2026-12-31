@@ -1,6 +1,6 @@
 import type { Thread } from '../../shared/types'
 import { qualifyId } from '../../shared/threadRef'
-import { isThreadHiddenAny, isThreadUserHidden } from '../../shared/threadHide'
+import { isThreadUserHidden } from '../../shared/threadHide'
 import { foldText } from '../commands/paletteRank'
 
 /**
@@ -14,6 +14,7 @@ import { foldText } from '../commands/paletteRank'
  * - `projectIds`: only the threads of those project groups (`groupProjects`); `null` keeps all, threads in no project too,
  *   and an empty list keeps none.
  * - `computerIds`: only the threads running on those computers (`LOCAL_COMPUTER_ID` for this computer, or node ids); empty keeps all.
+ * - `hidden`: only threads the user hid and no bot started. Bot-started threads stay in Bot threads.
  * - `archived`: the list holds archived threads instead of the others.
  * - `query`: each word must be in the thread's title, its project's name, the name of the bot that started it or that it
  *   is answered as, or its computer's name; or what
@@ -90,9 +91,10 @@ export function threadInFilter(thread: Thread, filter: ThreadFilter, context: Th
   const answeredBotId = answeredBotIdHere(thread, context.self)
   const words = queryWords(filter.query)
   if (filter.hidden) {
-    if (!isThreadHiddenAny(thread)) return false
+    if (bot || !isThreadUserHidden(thread)) return false
   } else if (!words.length && !thread.archivedAt && isThreadUserHidden(thread)) {
-    return false
+    const listingBotThreads = bot && (filter.show === 'bots' || filter.botIds.length > 0)
+    if (!listingBotThreads) return false
   }
   if (filter.botIds.length > 0) {
     if (!(botId && filter.botIds.includes(botId)) && !(answeredBotId && filter.botIds.includes(answeredBotId))) return false
