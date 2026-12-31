@@ -17,7 +17,7 @@ import { Server } from './server.mjs'
 import { session } from './session.mjs'
 
 const DELAYS = [35, 200]
-const LONGEST = 8 * 60_000
+const LONGEST = 12 * 60_000
 /** How long somebody waits for one thing before it counts as not coming. */
 const PATIENCE = 150_000
 /** Nothing was asked for this long: what an action led to is over. Longer than the app takes between two requests. */
@@ -57,6 +57,8 @@ async function bench(delays) {
     const inside = `${apart(ms)} && exec unshare -U --map-user=${process.getuid()} --map-group=${process.getgid()} "$@"`
     const child = own('/usr/bin/unshare', ['-Urn', '/bin/sh', '-c', inside, 'sh', process.execPath, import.meta.filename, JSON.stringify(options)], { env: { ...ENV, TMPDIR: tmpdir() }, log })
     running.push(child)
+    // A run that is cut off does not wait for it.
+    ending.signal.addEventListener('abort', () => void child.stop().catch(() => {}))
     await child.ended
     if (!existsSync(result)) throw new Failed(`the measuring at ${ms} ms ended without a word`)
     const { problem, ...found } = JSON.parse(readFileSync(result, 'utf8'))
@@ -169,7 +171,7 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     })
   }
   async function opens(name, channel, from) {
-    await desktop.openChannel(GROUP, channel)
+    await desktop.openChannel(GROUP, channel, PATIENCE)
     const press = await pressed(from, 'Open #' + channel)
     const here = (so) => (one) => one.channel === '#' + channel && so(one)
     const header = await shows(press, here(() => true))
@@ -209,7 +211,7 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     let from = Date.now()
     await opens('A second channel', 'general', from)
 
-    await desktop.openChannel(GROUP, 'design')
+    await desktop.openChannel(GROUP, 'design', PATIENCE)
     await quiet()
     from = Date.now()
     const mine = 'The blue one is easier to read from the street.'

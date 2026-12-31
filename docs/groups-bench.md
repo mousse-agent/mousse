@@ -263,7 +263,7 @@ Everything is on loopback. The server's files are in the temporary folder, which
 
 For each of the four it prints the times from the press, and which requests the app made until it asked for nothing more. `readers` is the line above the messages that says who can read them. `report.json` also has every request with its time (`requests`) and every line the header showed (`header`). A request's `ms` is the time between the app and its Groups client, so it starts when the client gets the request, not while it waits its turn in the app.
 
-It measures and does not judge: it fails only when something does not come at all. Compare runs on the same computer, one after the other, and several of each.
+At 35 ms it takes a little over a minute. Both distances take as long as the app does at 200 ms, and on 31 December 2026 that was five and a half minutes. It measures and does not judge: it fails only when something does not come at all. Compare runs on the same computer, one after the other, and several of each.
 
 - The two distances run side by side, each in a network of its own (`unshare`) whose loopback has the delay (`tc netem`). Nothing outside is slowed down, and no administrator is needed.
 - A small program stands in the place of the app's Groups client, passes everything on to the real one and notes names, times and sizes (`scripts/groups-bench/request-log.mjs`), never what is in them.

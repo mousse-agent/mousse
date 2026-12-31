@@ -272,12 +272,12 @@ export class Desktop {
     await this.click('Back')
   }
 
-  async openChannel(group, channel) {
+  async openChannel(group, channel, ms = 20_000) {
     await until(`${group} is listed on the desktop`, 30_000, async () => ((await this.has('Expand ' + group)) || (await this.has('Collapse ' + group))) || undefined)
     if (await this.has('Expand ' + group)) await this.click('Expand ' + group)
     // Every Group has a #general, so its own part of the list says which one is meant.
     await this.click('Open #' + channel, 20_000, `.groups-tree section[aria-label=${JSON.stringify(group)}]`)
-    await until('the channel opens on the desktop', 20_000, async () => (await this.shows(group, channel)) && ((await this.transcript()) ?? undefined))
+    await until('the channel opens on the desktop', ms, async () => (await this.shows(group, channel)) && ((await this.transcript()) ?? undefined))
   }
 
   /** Whether the chat that is open names this Group and channel above its messages. */
