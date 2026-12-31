@@ -13,7 +13,7 @@ import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
-import { GnomeKeyring } from './keyring.mjs'
+import { keyringHere } from './keyring.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { ModelStandin } from './model-standin.mjs'
 import { Server } from './server.mjs'
@@ -68,7 +68,7 @@ async function check(name, act, { stops = false } = {}) {
 }
 
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
-const keyring = new GnomeKeyring({ home: place('keyring'), log: log('keyring') })
+const keyring = keyringHere({ home: place('keyring'), log: log('keyring') })
 const SPLIT_TRIGGER = 'BENCH_SPLIT_REPLY'
 const SEND_TRIGGER = 'BENCH_SEND'
 const SENT_NOTE = 'Rolls are ready at nine.'

@@ -211,6 +211,9 @@ try {
   })
 
   await check('a page that can not be loaded says so and keeps what shows, and Retry loads it', async () => {
+    // The channel caught up and shows all of it. One that is not on screen keeps its newest messages only.
+    await desktop.openChannel(GROUP, 'notes')
+    await desktop.openChannel(GROUP, 'orders')
     const before = await looks('older messages are offered', 20_000, ({ line, failed }) => !!line && !failed)
     await server.stop()
     age(group, AGED)
