@@ -40,7 +40,9 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
     const ask = ++asks.current
     try {
       const now = await request('groups.channelTools.list', { groupId, channelId, memberId, botId: bot.botId })
-      if (ask === asks.current) setListed(now)
+      if (ask !== asks.current) return
+      setListed(now)
+      setError(undefined)
     } catch (failure) {
       if (ask === asks.current) setError(why((failure as { code?: unknown } | null)?.code))
     }
