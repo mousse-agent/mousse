@@ -295,6 +295,14 @@ describe('the bot that made the Group', () => {
     expect(await page()).toMatchObject({ revision: 2, state: 'dropped' })
   })
 
+  it('has the same say with a result as with its owner\'s own message: title, day, drop and a new target', async () => {
+    const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => true } }
+    const { itemId } = await page()
+    await expect(targets.change(CEO, { opId: 'a', groupId: GROUP, itemId, expectedRevision: 1, title: 'Prices', due: '2027-03-31' }, goesOn)).resolves.toMatchObject({ item: { title: 'Prices', due: '2027-03-31' } })
+    await expect(targets.change(CEO, { opId: 'b', groupId: GROUP, itemId, expectedRevision: 2, state: 'dropped' }, goesOn)).resolves.toMatchObject({ item: { state: 'dropped' } })
+    expect(await give(goesOn)).toEqual({ itemId: expect.any(String) })
+  })
+
   // The Group is read for the bot's say, for its place and, last, for the bot that the item is for.
   it.each([1, 2, 3].flatMap((read) => ['change', 'create'].flatMap((what) => ['its owner ends it', 'the turn stops being the owner\'s'].map((why) => ({ read, what, why })))))(
     'keeps no $what when $why during read $read of the call', async ({ read, what, why }) => {
