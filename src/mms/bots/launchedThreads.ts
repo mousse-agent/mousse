@@ -2,6 +2,7 @@ import type { EventEmitter } from 'node:events'
 import { BOT_LAUNCHED_ENDED_SHOWN, compareLaunched, launchedGoing, type BotLaunchedThread } from '../../shared/bots/personal/chat'
 import { TERMINAL_RUN_STATUSES, type EffectRecord, type RunRecord, type ThreadEvent } from '../run/types'
 import type { RunEngine } from '../run/RunEngine'
+import { nextTurnComes } from '../run/delegation/hold'
 import { subagentDescendantsIn } from '../../shared/threadLineage'
 import { listPendingQueue } from '../queue/ThreadMessageQueue'
 import type { ChatMessage, PendingUserQuestions, QueuedMessage, Thread, ThreadActivitySnapshot, ThreadActivityState, ThreadLineage } from '../../shared/types'
@@ -370,7 +371,7 @@ function threadAsk(pending: PendingUserQuestions): BotThreadAsk {
 /**
  * One thread a bot handed a job to, as the ledger reads it (`JobThreadView`): how it stands, by the same rules as the
  * bot's list (`launchedThreadsOf`, its subagents rolled up), its title, its last run's answer (`result`) once its turn
- * ended, and what it waits on (`asks`). `gone` when the thread no longer exists (deleted, or in the trash: `trashed`).
+ * ended (also while its subagents still work, `subagents`), and what it waits on (`asks`). `gone` when the thread no longer exists (deleted, or in the trash: `trashed`).
  * With `ofRun`, how that one run ended, for a thread that has gone on to other work since: `subagents` while a task it
  * handed on still runs.
  */
@@ -389,10 +390,15 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   if (!thread || profile.trashed?.(threadId)) return { status: 'gone' }
   const title = thread.name?.trim() || undefined
   const exact = ofRun === undefined ? undefined : profile.engine.store.getRun(ofRun)
+  // The reply a run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
+  const replyOf = (run: RunRecord): Pick<JobThreadView, 'result' | 'runId'> => {
+    const result = jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId)
+    return { ...(result?.trim() ? { result } : {}), runId: run.runId }
+  }
   if (ofRun !== undefined) {
     if (!exact || exact.threadId !== threadId) return { status: 'idle', ...(title ? { title } : {}) }
     if (!TERMINAL_RUN_STATUSES.has(exact.status)) return { status: exact.status === 'queued' || exact.status === 'paused' ? exact.status : 'running', ...(title ? { title } : {}) }
-    if (profile.engine.delegations.listForParentRun(ofRun).some((task) => task.status === 'running')) return { status: 'subagents', ...(title ? { title } : {}) }
+    if (profile.engine.delegations.listForParentRun(ofRun).some((task) => task.status === 'running')) return { status: 'subagents', ...(title ? { title } : {}), ...(exact.status === 'completed' ? replyOf(exact) : {}) }
   }
   // Only the thread and the subagents below it are read: the lookup never lists every thread its creator started.
   const creator = thread.createdByThreadId ?? `job:${threadId}`
@@ -400,20 +406,23 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const below = all.filter((candidate) => candidate.lineage?.rootThreadId === threadId)
   const listed = exact ? { status: endedAs(exact) } : launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below] } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
+  // A subagent that just ended tells the thread, whose next turn answers it: until that turn starts it is not done.
+  if (listed.status === 'subagents' || (listed.status === 'done' && !exact && !thread.archivedAt && nextTurnComes(profile.engine.store, threadId))) {
+    const last = profile.engine.store.latestRun(threadId)
+    return { status: 'subagents', ...(title ? { title } : {}), ...(last?.status === 'completed' ? replyOf(last) : {}) }
+  }
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
   // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
   // ran, and a notice issued for it must not be bound to it (`BotIssuedFor`).
   const latest = exact ?? (ended ? profile.engine.store.latestRun(threadId) : undefined)
   const run = latest && TERMINAL_RUN_STATUSES.has(latest.status) ? latest : undefined
-  // The reply that run ended on, by its id, never a progress message or an earlier turn's reply (`jobResultOf`).
-  const result = run ? jobResultOf(profile.recorded?.(threadId, run.runId), profile.messages?.(threadId) ?? [], run.runId) : undefined
   const asks = listed.status === 'needs_input' ? profile.pending?.(threadId).map(threadAsk) : undefined
   // That run never started: its worktree could not be set up, and the thread keeps why for that run (a Retry clears it).
   const failure = listed.status === 'failed' && run && thread.setupFailure?.runId === run.runId ? thread.setupFailure : undefined
   const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
   // Who or what stopped it, as its run's end recorded it: a restart or its launcher's Stop is never the owner's.
   const stoppedBy = listed.status === 'stopped' ? jobStopCauseOf(run) : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(result?.trim() ? { result } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? { runId: run.runId } : {}) }
+  return { status: listed.status, ...(title ? { title } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? replyOf(run) : {}) }
 }
 
 /**
