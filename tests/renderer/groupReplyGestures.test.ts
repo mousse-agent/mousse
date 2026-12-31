@@ -3,8 +3,7 @@
  * Replying to a part of a Group message, and to a whole one by double-click. What goes wrong silently: a quote sent cut
  * short, words of one conversation in the box of another, or a reply begun by a gesture that meant something else.
  * Inputs: a send that works, one that fails and is tried again; a box that is open, closed, or closed while the bar
- * shows; a double-click on words, beside them, on a control, after a drag, with a key, where nobody can post, and one
- * that a third click makes a paragraph's selection; a quote of a message that is there, said twice, renamed or gone.
+ * shows; a double-click on words, beside them, on a control, after a drag, with a key, and where nobody can post; a quote of a message that is there, said twice, renamed or gone.
  */
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -17,7 +16,6 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 const { GroupConversation, lastOwnWords, quotedMessage } = await import('../../src/renderer/components/groups/GroupConversation')
-const { REPLY_AFTER_MS } = await import('../../src/renderer/components/bots/replyGesture')
 const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
 const { draftReply, draftText } = await import('../../src/renderer/components/groups/groupMentions')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
@@ -89,19 +87,12 @@ const replyingTo = () => {
   const { chat, view } = useGroupsStore.getState()
   return draftReply(chat!.store.getState().drafts.get(chat!.key(view!)))
 }
-async function doubleClick(target: Element, { from = [20, 120], third = false, ...init }: MouseEventInit & { from?: [number, number]; third?: boolean } = {}) {
-  const at = { bubbles: true, cancelable: true, clientX: 20, clientY: 120, ...init }
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  try {
-    act(() => {
-      target.dispatchEvent(new MouseEvent('mousedown', { ...at, detail: 2, clientX: from[0], clientY: from[1] }))
-      target.dispatchEvent(new MouseEvent('dblclick', { ...at, detail: 2 }))
-      if (third) target.dispatchEvent(new MouseEvent('mousedown', { ...at, detail: 3 }))
-      vi.advanceTimersByTime(REPLY_AFTER_MS)
-    })
-  } finally {
-    vi.useRealTimers()
-  }
+async function doubleClick(target: Element, { from = [450, 120], ...init }: MouseEventInit & { from?: [number, number] } = {}) {
+  const at = { bubbles: true, cancelable: true, clientX: 450, clientY: 120, ...init }
+  act(() => {
+    target.dispatchEvent(new MouseEvent('mousedown', { ...at, detail: 2, clientX: from[0], clientY: from[1] }))
+    target.dispatchEvent(new MouseEvent('dblclick', { ...at, detail: 2 }))
+  })
   await frames()
 }
 
@@ -184,11 +175,12 @@ it('never offers the box of the conversation beside it, also when its own closes
 })
 
 it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
-  ['on its words', words, {}, true],
+  ['on its words', words, { clientX: 20, from: [20, 120] }, false],
+  ['beside its words, where the browser selects the last one', words, {}, true],
   ['on the empty space at the side of the transcript', transcript, {}, true],
-  ['on the empty space of no message', transcript, { clientY: 300, from: [20, 300] }, false],
+  ['on the empty space of no message', transcript, { clientY: 300, from: [450, 300] }, false],
   ['on one of its buttons', () => row().querySelector('.group-row-tools button')!, {}, false],
-  ['that ends a drag over words', words, { clientX: 90 }, false],
+  ['that ends a drag', words, { from: [380, 120] }, false],
   ['with Shift, which extends the selection', words, { shiftKey: true }, false]
 ])('a double-click %s', async (_, target, init, replies) => {
   await open()
@@ -199,12 +191,6 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   // One or the other: the reply, or the selected word with its bar.
   expect(window.getSelection()!.toString()).toBe(replies ? '' : 'line.')
   expect(barButtons().length > 0).toBe(!replies)
-})
-
-it('begins no reply when a third click selects the paragraph', async () => {
-  await open()
-  await doubleClick(words(), { third: true })
-  expect(replyingTo()).toBeUndefined()
 })
 
 it('a double-click keeps the word selected once only admins can post', async () => {

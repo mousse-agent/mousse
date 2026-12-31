@@ -43,7 +43,8 @@ The types and window calls are in `src/shared/groupFiles.ts`. The window streams
 sends it. A file of a message is read in pieces by message and index (`read`), and the server checks access each time.
 
 - **Offered:** the window reads `groups.files` from `groups.features` of that Group. Without it the composer keeps
-  `allowAttachments={false}`. A Group on an older server therefore stays as it is now.
+  `allowAttachments={false}`. A Group on an older server therefore stays as it is now, and a picture or file pasted or
+  dropped there is refused with the reason.
 - **Composer:** it can keep using `AttachedFile`. Stage on attach, the same for picked, dropped and pasted files. Keep the chip on a failed stage and offer Retry. Keep `fileId`s in the channel's draft.
 - **Send:** allow blank text when at least one file is staged and none is still staging. The outbox takes over the
   files when `groups.unsent.save` answers. Clear the chips then, not before.

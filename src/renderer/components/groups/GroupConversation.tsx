@@ -19,7 +19,7 @@ import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { jumpToMessage } from '../bots/botMessageJump'
-import { replyOnDoubleClick } from '../bots/replyGesture'
+import { replyOnRow } from '../bots/replyGesture'
 import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatAvatar'
@@ -631,6 +631,7 @@ export function GroupChatComposer({
         placeholder={closed && privacy?.toggle ? 'Ask privately' : label}
         // Offered only where the Group's client and server both take files: anywhere else they would be lost.
         allowAttachments={!!files?.offered && !closed}
+        onFilesRefused={closed ? sayNoPrivateFiles : files?.refuse}
         attachedFiles={attachedFiles}
         onAttachedFilesChange={files?.set}
         attachmentStatus={attachmentStatus}
@@ -687,6 +688,7 @@ function showMessageIn(log: HTMLElement | null | undefined, messageId: string | 
   } else showToast({ key: 'groups.quote', message: 'That message isn’t loaded here.' })
 }
 const tagRefusal = (threadId: string) => botThreadRefusal(threadId)?.row ?? null
+const sayNoPrivateFiles = () => void showToast({ key: 'groups.files', tone: 'attention', message: 'Files can’t be sent privately yet.' })
 const sayRefused = (message: string) => void showToast({ key: 'groups.reference', tone: 'attention', message })
 
 const never = () => false
@@ -892,7 +894,7 @@ export function GroupTranscript({
       // At the top already, or with too few messages to scroll, no scroll says so.
       onWheel={earlier && ((event) => event.deltaY < 0 && event.currentTarget.scrollTop <= 0 && earlier.load())}
       data-quote-source
-      {...replyOnDoubleClick}
+      {...replyOnRow}
     >
       {lead}
       {earlier && <EarlierLine earlier={earlier} />}
