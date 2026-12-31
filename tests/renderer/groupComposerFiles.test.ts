@@ -244,7 +244,7 @@ it('says why a pasted picture is not taken, keeps the words, and takes one once 
   await paste([picture()])
   await drop(composer(), [picture()])
   expect(toasts).toHaveLength(2)
-  expect(toasts[0]).toContain('server needs an update')
+  expect(toasts[0]).toContain('server can’t take files')
   expect(button('Attach files')).toBeUndefined()
   expect(s.files.list(BOX)).toEqual([])
   expect(draftText(currentDraft(s.store))).toBe('Look at this')

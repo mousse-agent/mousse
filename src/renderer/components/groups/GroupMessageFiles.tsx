@@ -63,9 +63,9 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
       showToast({
         key: 'groups.files',
         tone: 'attention',
-        message: !files.can() ? 'Mousse can’t send files in Groups from this computer yet. Update Mousse here.'
-          : known ? 'This Group can’t take pictures or files yet. Its server needs an update.'
-          : 'Mousse is still checking whether this Group takes files. Try again in a moment.'
+        message: !files.can() ? 'Update Mousse here to send files in Groups.'
+          : known ? 'This Group’s server can’t take files yet.'
+          : 'Still checking if this Group takes files.'
       })
     }
     return { offered, refuse, held, set: (next) => files.set(box, place, owner(), next), retry: () => files.retry(box, place, owner()) }
