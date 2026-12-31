@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
 - In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
 - Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.

@@ -301,6 +301,14 @@ it('says of a bot of the Group that nobody can use it, and to somebody else only
   await until(() => expect(says()).toEqual(['Ledger', 'Your bot', 'Nobody can use it yet', '[Agent settings]']))
   await act(async () => root.unmount())
   root = createRoot(host)
+  // An ability that is stopped until its owner looks at it gives nobody anything: Finance has no other.
+  await start('ana', () => {
+    service.rights.get('ledger')!.abilities[0].to = [{ kind: 'person', memberId: 'leo' }]
+  })
+  await press(chip(LEDGER))
+  await until(() => expect(says()[2]).toBe('Leo can use it'))
+  await act(async () => root.unmount())
+  root = createRoot(host)
   await start('leo', none)
   await press(chip(LEDGER))
   await until(() => expect(says()).toEqual(['Ledger', 'Ana’s bot', 'You can’t use it yet']))
