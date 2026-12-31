@@ -7,10 +7,13 @@
  * or Stop that meets a release runs exactly once; reloads at once share one session; a thread a window shows stays
  * loaded; a failed or interrupted release loses nothing; and the kill switch turns it all off.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
@@ -37,6 +40,8 @@ class HoldingAdapter implements ProviderAdapter {
   readonly histories = new Map<string, string[]>()
   holdPrompts = new Set<string>()
   takeSteers = true
+  /** Runs work as a timer, socket or process the last turn started would: in that turn's async context. */
+  fromLastTurn!: ReturnType<typeof AsyncLocalStorage.snapshot>
   private readonly releases = new Map<string, () => void>()
   private readonly interrupts = new Set<() => void>()
 
@@ -51,6 +56,7 @@ class HoldingAdapter implements ProviderAdapter {
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     this.prompts.push(input.prompt)
+    this.fromLastTurn = AsyncLocalStorage.snapshot()
     this.histories.set(input.prompt, [input.priorHistory ?? '', input.prompt].filter(Boolean))
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
@@ -196,6 +202,23 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.orch.residency.counters).toMatchObject({ released: 1, reloads: 1, staleUses: 0, failedReleases: 0 })
   })
 
+  it('a thread leaves memory whole while something its turn started still runs, which goes on in the reloaded thread', async () => {
+    const w = world()
+    await w.send('first')
+    await w.settled('first turn')
+    const session = new WeakRef(w.d.orch.getOrCreateSession(w.thread.id))
+    expect(w.sweepIdle()).toEqual([w.thread.id])
+    setFlagsFromString('--expose-gc')
+    const collect = runInNewContext('gc') as () => void
+    await waitFor(() => {
+      collect()
+      return session.deref() === undefined
+    }, 'the released session is still held')
+
+    const reloaded = await w.d.orch.ensureSessionLoaded(w.thread.id)
+    expect(w.adapter.fromLastTurn(() => (w.d.orch as unknown as { session: unknown }).session)).toBe(reloaded)
+  })
+
   it('release then reload gives the same transcript and context, moves no updatedAt and emits nothing', async () => {
     const w = world()
     await w.send('first')
@@ -222,8 +245,6 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.orch.residency.counters.unsavedAtRelease).toBe(0)
     const reloaded = await w.d.orch.ensureSessionLoaded(w.thread.id)
     expect(reloaded).not.toBe(session)
-    // A timer or process the turn started still holds the old session (its async context); not the thread's text with it.
-    expect(session.messages).toEqual([])
     expect(JSON.stringify(reloaded.messages)).toBe(messages)
     expect({ measurement: reloaded.contextMeasurement, cache: reloaded.cacheObservation }).toEqual(JSON.parse(context))
     expect(emitted).toEqual([])
