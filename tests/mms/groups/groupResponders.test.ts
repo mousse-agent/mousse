@@ -1167,7 +1167,7 @@ it('gives a personal bot its tools only when its owner asks, and posts each of i
   await settled()
   expect(asked).toEqual([{
     botId: 'local', groupId: GROUP, groupBotId: botId, memberId: ME, messageId: hex(1002), text: 'mine',
-    name: 'Helper', instructions: 'Public', alone: false, place: '#help'
+    name: 'Helper', instructions: 'Public', alone: false, begun: { by: 'owner', still: expect.any(Function) }, place: '#help'
   }])
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual(['answer to from Ann', 'looked up mine', 'done'])
@@ -1216,12 +1216,14 @@ describe('a question in the words of another bot of the owner', () => {
 
   it('gets the tools given for it, and names the bot that asks', async () => {
     lend()
-    const { botId, asked } = await withTools(async () => 'done')
+    const during: boolean[] = []
+    const { botId, asked } = await withTools(async ({ stands }) => (during.push(stands!()), 'done'))
     await join()
     group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
     await settled()
     expect(asked).toMatchObject([{ byBot: { botId: BETA, name: 'Beta' }, place: '#help · asked by Beta' }])
-    expect(asked[0]!.stands!()).toBe(true)
+    expect(asked[0]!.begun).toBeUndefined()
+    expect(during).toEqual([true])
     expect(forBots).toEqual([true])
     expect(group.texts()).toEqual(['done'])
   })
@@ -1309,6 +1311,71 @@ describe('a question in the words of another bot of the owner', () => {
     expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'ask @Beta', mentions: undefined }])
   })
 
+  describe('that is the result of work it gave itself', () => {
+    let chain: { pin: string; still(): boolean } | undefined | 'untold'
+    let running: boolean
+    /** Its origin is not told, as when several bots answered. */
+    const comesBack = () => {
+      running = true
+      chain = { pin: 'chain-1', still: () => running }
+      ownTools = ['group_targets_read']
+      creators = { check: async () => ({ version: 1, still: () => true }) }
+      handoffs = {
+        ...ledger({ originOf: () => ({ kind: 'unknown' }) }),
+        continues: () => {
+          if (chain === 'untold') throw no('storage_unavailable')
+          return chain
+        }
+      }
+    }
+
+    it("goes on for the bot that made the Group, with the Group's own tools and none of its owner's", async () => {
+      lend()
+      comesBack()
+      const { botId, asked } = await withTools(() => new Promise(() => {}))
+      group.mention(botId, ME, 'results')
+      await settled()
+      expect(asked).toMatchObject([{ begun: { by: 'continued' }, ownTools: ['group_targets_read'] }])
+      expect([asked[0]!.granted, asked[0]!.byBot, forBots]).toEqual([undefined, undefined, []])
+      const { begun, stands } = asked[0]!
+      expect([begun!.still(), stands!()]).toEqual([true, true])
+      running = false
+      expect([begun!.still(), stands!()]).toEqual([false, false])
+    })
+
+    it.each<[string, () => void]>([
+      ['did not make the Group', () => { creators = { check: async () => undefined } }],
+      ['can not be told to have made it', () => { creators = { check: async () => { throw no('storage_unavailable') } } }],
+      ['gave no such work', () => { chain = undefined }],
+      ['has a chain that is over', () => { running = false }],
+      ['has a chain that can not be told', () => { chain = 'untold' }]
+    ])('gets no turn when the bot %s', async (_, happens) => {
+      lend()
+      comesBack()
+      happens()
+      const { botId, asked } = await withTools(async () => 'with tools')
+      group.mention(botId, ME, 'results')
+      await settled()
+      expect(asked).toEqual([])
+      expect(requests.map(({ text }) => text)).toEqual(['results'])
+    })
+
+    it("is never the owner's own after a restart that lost all that was kept of it", async () => {
+      lend()
+      comesBack()
+      const { botId, asked, responders } = await withTools(() => new Promise(() => {}))
+      group.mention(botId, ME, 'results')
+      await settled()
+      expect(asked).toHaveLength(1)
+      responders.stop()
+      handoffs = ledger()
+      turn = async (question) => (asked.push(question), "the owner's turn")
+      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+      await settled()
+      expect(asked).toHaveLength(1)
+    })
+  })
+
   it('posts nothing of an answer made while the bot had other tools', async () => {
     lend()
     const { botId } = await withTools(async () => (version = 'v2', 'found with a tool that was taken away'))
@@ -1394,7 +1461,8 @@ describe('work from another channel, on its whole way to a turn', () => {
     real.done(question, [real.take(question, `[HAND OFF <@${HELPER.botId}>]\nONLYHERE\n[END HAND OFF]`, info)])
     await real.kick(GROUP)
     await settled()
-    return group.feed.at(-1)!
+    // The bot may have answered already, and its result be back in the giver's channel.
+    return group.feed.filter((row) => row.botId === HELPER.botId).at(-1)!
   }
   /** Everything of this computer again, over what it kept. */
   const restart = async (on = true) => {
@@ -1408,7 +1476,8 @@ describe('work from another channel, on its whole way to a turn', () => {
   afterEach(() => real.stop())
 
   it("runs as the giving bot's question with the one tool given for it, beside the owner's own", async () => {
-    const { botId, asked } = await joined(async () => 'done')
+    const held: boolean[][] = []
+    const { botId, asked } = await joined(async ({ granted }) => (held.push(['read', 'secret'].map((tool) => granted!.holds('mail', tool))), 'done'))
     group.mention(botId, ME, 'my own question')
     await settled()
     expect(asked[0]!.byBot).toBeUndefined()
@@ -1419,8 +1488,8 @@ describe('work from another channel, on its whole way to a turn', () => {
     expect(work.text).toContain('Look into the prices')
     expect(work.text).not.toContain('ONLYHERE')
     expect(asked[1]).toMatchObject({ byBot: { botId: CEO.botId, name: 'CEO' }, text: work.text })
-    expect(asked[1]!.granted!.holds('mail', 'read')).toBe(true)
-    expect(asked[1]!.granted!.holds('mail', 'secret')).toBe(false)
+    expect(held).toEqual([[true, false], [true, false]])
+    expect([asked[0]!.begun?.by, asked[1]!.begun]).toEqual(['owner', undefined])
     expect(asked[1]!.place).toContain('asked by CEO')
   })
 
@@ -1433,7 +1502,8 @@ describe('work from another channel, on its whole way to a turn', () => {
     await settled()
     expect(asked).toHaveLength(1)
     expect(asked[0]!.byBot).toEqual({ botId: CEO.botId, name: 'CEO' })
-    expect(group.sends.size).toBe(1)
+    // The work once. The other one is its result, on its way back.
+    expect([...group.sends.values()].map(({ text }) => /\((Handoff|Handoff result) [0-9a-f]{32}\)$/.exec(text)?.[1])).toEqual(['Handoff', 'Handoff result'])
   })
 
   it.each<[string, () => unknown]>([
