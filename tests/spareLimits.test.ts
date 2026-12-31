@@ -108,7 +108,7 @@ function repository(name: string, kib = 16) {
 
 describe('the size of a checkout, told before it is written', () => {
   const written = async (cwd: string): Promise<number> => {
-    const { bytes } = await measureTree(cwd, { mode: 'usage', budgetMs: 30_000 })
+    const { bytes } = await measureTree(cwd, { mode: 'usage', filesOnly: true, budgetMs: 30_000 })
     const own = lstatBytes(join(cwd, '.git'))
     return bytes - own
   }

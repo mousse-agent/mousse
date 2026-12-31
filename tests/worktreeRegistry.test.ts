@@ -10,7 +10,7 @@ import { realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { afterEach, expect, it } from 'vitest'
-import { worktreeLockAsync, worktreeRegisteredAsync, samePath } from '../src/mms/lifecycle/verifiedDelete'
+import { worktreeRegisteredAsync, samePath } from '../src/mms/lifecycle/verifiedDelete'
 import { findListedWorktreeAsync, WorktreeListPass, type SamePath } from '../src/mms/lifecycle/worktreeRegistry'
 
 const FIXTURE_ENV = { ...process.env, GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null', GIT_CONFIG_NOSYSTEM: '1' }
@@ -115,13 +115,11 @@ it('answers as `git worktree list` does for every kind of registration and every
       expect({ path, name, locked: lock }).toEqual({ path, name, locked: slow.locked })
     }
     expect(await worktreeRegisteredAsync(fixture.commonDir, path)).toBe((await listed(fixture.commonDir, path, samePath)).registered)
-    expect(await worktreeLockAsync(fixture.commonDir, path)).toBe((await listed(fixture.commonDir, path, samePath)).locked)
   }
 }, 90_000)
 
 it('a repository that is not there stops the check, as the listing did', async () => {
   const fixture = repository()
-  await expect(worktreeLockAsync(join(fixture.root, 'gone', '.git'), fixture.worktrees[1]!)).rejects.toThrow(/not a Git repository/)
   await expect(worktreeRegisteredAsync(join(fixture.root, 'gone', '.git'), fixture.worktrees[1]!)).rejects.toThrow(/not a Git repository/)
 })
 

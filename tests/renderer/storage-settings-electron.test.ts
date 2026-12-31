@@ -37,7 +37,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(report.failures).toEqual([])
 
     // The saved values reach the controls, and every rule is a title and one short line.
-    expect(report.initial).toMatchObject({ remove: '14', trim: '3', subagents: '1', lowDisk: '10', groups: [true, true, true], machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees'] })
+    expect(report.initial).toMatchObject({ remove: '14', trim: '10', subagents: '1', lowDisk: '10', groups: [true, true, true], machineSelect: true, measuredAt: 'Measured 5m ago', order: ['storage-usage', 'storage-cleanup', 'storage-worktrees'] })
     for (const row of report.initial.ruleRows) {
       expect(row.text, row.id).not.toContain('Never deletes')
     }
@@ -67,8 +67,8 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     // Policy editing: each setting is sent, saved and read back; a bad number is never sent.
     const policy = report.policy
     // An empty Custom field, or Escape, goes back to the saved value instead of hiding it.
-    expect(policy.emptyBlur).toEqual({ shown: '3', configureCalls: 0 })
-    expect(policy.escape).toEqual({ shown: '3' })
+    expect(policy.emptyBlur).toEqual({ shown: '10', configureCalls: 0 })
+    expect(policy.escape).toEqual({ shown: '10' })
     expect(policy.custom45).toMatchObject({ typed: '45', configureCalls: 1, saved: 45, shown: '45', inputGone: true, bound: '' })
     expect(policy.invalid.map((entry: any) => entry.typed)).toEqual(['0', '4000', 'abc', '4.5'])
     for (const entry of policy.invalid) {
@@ -80,33 +80,36 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(policy.recovered).toMatchObject({ configureCalls: 1, saved: 60, bound: '' })
     expect(policy.removeOff).toBeNull()
     expect(policy.remove7).toBe(7)
-    expect(policy.trim7).toBe(7)
+    expect(policy.trimOver25).toBe(25)
     expect(policy.subagentsOff).toBeNull()
     expect(policy.lowDisk20).toBe(20)
-    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, trimDays: 7, subagentDays: null, lowDiskFreeGb: 20 } })
+    expect(policy.otherRulesKept).toEqual({ schemaVersion: 1, worktrees: { removeDays: 7, subagentDays: null, cacheGb: 25, lowDiskFreeGb: 20 } })
 
     // The worktree list: one group per state, in order, empty ones left out; largest first, saved ones by last use.
     const cleanup = report.cleanup
+    expect(cleanup.initialLoads).toBe(0)
+    expect(cleanup.match).toBe('live-2')
     expect(cleanup.groups).toEqual([
-      { id: 'storage-group-live', title: 'In use or recent · 2', rows: ['live-1', 'live-2'] },
-      { id: 'storage-group-trimmed', title: 'Trimmed · 1', rows: ['trimmed-1'] },
-      { id: 'storage-group-saved', title: 'Saved · 2', rows: ['saved-1', 'saved-2'] },
-      { id: 'storage-group-lost', title: 'Lost · 1', rows: ['lost-1'] },
-      { id: 'storage-group-cannot-save', title: "Can't save · 1", rows: ['cannot-1'] },
-      { id: 'storage-group-unclaimed', title: 'Not made by Mousse · 1', rows: ['folder:/w/threads/stray'] }
+      { id: 'live', title: 'In use or recent · 2', rows: ['live-1', 'live-2'] },
+      { id: 'due', title: 'Due for cleanup · 1', rows: ['due-1'] },
+      { id: 'trimmed', title: 'Trimmed · 1', rows: ['trimmed-1'] },
+      { id: 'saved', title: 'Saved · 2', rows: ['saved-1', 'saved-2'] },
+      { id: 'lost', title: 'Lost · 1', rows: ['lost-1'] },
+      { id: 'cannot-save', title: "Can't save · 1", rows: ['cannot-1'] },
+      { id: 'unclaimed', title: 'Not made by Mousse · 1', rows: ['folder:/w/threads/stray'] }
     ])
-    expect(cleanup.summary).toContain(`${formatBytes(1400 * MB)} in 5 folders.`)
-    expect(cleanup.summary).toContain(`trimmed 2 (${formatBytes(310 * MB)}), removed 1 (${formatBytes(1200 * MB)}).`)
-    expect(cleanup.rows.live).toContain(`Used recently · ${formatBytes(400 * MB)} · used 1h ago`)
+    expect(cleanup.summary).toContain(`${formatBytes(1640 * MB)} in 6 folders, ${formatBytes(900 * MB)} of it dependencies and builds.`)
+    expect(cleanup.summary).toContain(`Last 30 days: trimmed 2 (${formatBytes(310 * MB)}), removed 1 (${formatBytes(1200 * MB)}).`)
+    expect(cleanup.rows.live).toContain(`Saved and removed in 14 days unless used · ${formatBytes(400 * MB)} · used 1h ago`)
     expect(cleanup.rows.saved).toContain('Saved work of deleted thread Gone thread · used 1mo ago')
     expect(cleanup.rows.unclaimed).toContain(`A Git worktree Mousse did not make on old-branch · 2 changed files · ${formatBytes(30 * MB)} · changed 3d ago`)
-    expect(cleanup.rows.cannot).toContain('More than 1,000 ignored files')
+    expect(cleanup.rows['cannot-save']).toContain('More than 1,000 ignored files')
     // The common action is an icon button; the rest, and anything that asks first, are in the row's menu.
     expect(cleanup.controls).toEqual({
-      'live-1': { primary: 'trim', menu: true }, 'trimmed-1': { primary: 'restore', menu: true }, 'saved-1': { primary: 'restore', menu: true },
+      'live-1': { primary: 'trim', menu: true }, 'due-1': { primary: 'trim', menu: true }, 'trimmed-1': { primary: 'restore', menu: true }, 'saved-1': { primary: 'restore', menu: true },
       'lost-1': { primary: 'restore', menu: false }, 'cannot-1': { primary: 'trim', menu: true }, 'folder:/w/threads/stray': { primary: 'trim', menu: true }
     })
-    expect(cleanup.menu).toEqual({ 'live-1': ['Keep ready'], 'saved-1': ['Forget…'], 'cannot-1': ['Keep ready', 'Remove…'], 'folder:/w/threads/stray': ['Remove…'] })
+    expect(cleanup.menu).toEqual({ 'live-1': ['Keep ready'], 'due-1': ['Keep ready'], 'saved-1': ['Forget…'], 'cannot-1': ['Keep ready', 'Remove…'], 'folder:/w/threads/stray': ['Remove…'] })
     // Restore acts at once and the row moves; the usage is measured again.
     expect(cleanup.restore).toEqual({ calls: [['restore', 'saved-1', null]], dialog: false, group: 'live' })
     expect(cleanup.keepReady.call).toEqual(['keepReady', 'live-1', { keepReady: true }])
@@ -118,8 +121,8 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(cleanup.forgetDialog).toMatchObject({ button: 'Forget', callsBefore: 2 })
     // Forget sends back what the list showed it acting on.
     expect(cleanup.forget.call).toEqual(['forget', 'saved-2', { confirm: 'c-saved-2' }])
-    expect(cleanup.forget.groups.map((group: any) => group.id)).not.toContain('storage-group-saved')
-    expect(cleanup.forget.groups[0]).toEqual({ id: 'storage-group-live', title: 'In use or recent · 3', rows: ['live-1', 'saved-1', 'live-2'] })
+    expect(cleanup.forget.status).toBe('live')
+    expect(cleanup.forget.rows).toEqual(['live-1', 'saved-1', 'live-2'])
     expect(cleanup.removeDialog.text).toContain(CLEANUP_COPY.removeTitle)
     expect(cleanup.removeDialog.text).toContain('Its files are saved first and come back with Restore. Its branch stays.')
     expect(cleanup.removeDialog.button).toBe('Remove')
@@ -139,7 +142,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
       otherProject: '.venv'
     })
 
-    // Group by changes the table; each view shows its total once, as the sum of its rows, and one donut arc per row
+    // Group by changes the table; each view shows its total once, as the sum of its rows, and one tile per row
     // whose colour matches the row's swatch; there is no separate legend.
     const { project, thread, kind } = report.usage.byGroup
     expect(project.rows.map((row: any) => row.label)).toEqual(['Mousse', 'Website', 'Other'])
@@ -150,7 +153,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     for (const view of [project, thread, kind]) {
       const total = view.rows.reduce((sum: number, row: any) => sum + row.bytes, 0)
       expect(view.total).toBe(`${formatBytes(total)} in total`)
-      expect(view.arcs).toBe(view.rows.length)
+      expect(view.tiles).toBe(view.rows.length)
       expect(view.legend).toBe(0)
       expect(view.swatchesMatch).toBe(true)
     }
@@ -196,7 +199,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(report.links.remoteThread).toEqual({ select: 'nod_laptop:r1', dialog: false })
 
     // With every rule off, Clean up now says why it is disabled and asks for nothing.
-    expect(report.noRule).toEqual({ disabled: true, title: CLEANUP_COPY.noRule, policy: { schemaVersion: 1, worktrees: { removeDays: null, trimDays: null, subagentDays: null, lowDiskFreeGb: null } }, runCallsAdded: 0 })
+    expect(report.noRule).toEqual({ disabled: true, title: CLEANUP_COPY.noRule, policy: { schemaVersion: 1, worktrees: { removeDays: null, subagentDays: null, cacheGb: null, lowDiskFreeGb: null } }, runCallsAdded: 0 })
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited?.catch(() => undefined) }
     if (dirname(directory) !== temporaryRoot || !basename(directory).startsWith('mousse-storage-settings-')) throw new Error('Refusing cleanup outside owned storage settings fixture directory')

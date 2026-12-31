@@ -4,7 +4,8 @@
  * meant one, and a message that reaches out, speaks as Mousse or leads somewhere it does not say.
  * Inputs: names, paths, sums, ranges, dates, amounts, code pasted without a fence, line breaks and lone marks; every kind of mark that is
  * meant; HTML, pictures, icons, diagrams, alert boxes, footnotes, turned text; links to websites, disguised ones, and to
- * files, commands, threads and scripts; messages nested or marked thousands of times over; from the person, someone else and a bot.
+ * files, commands, threads and scripts; messages nested or marked thousands of times over; from the person, someone else and a bot;
+ * names of bots and people the message names, and of those it does not, in words, marks, code, links and addresses.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -16,7 +17,23 @@ import { groupLine } from '../../src/shared/groupWords'
 const EVERYONE = ['me', 'person', 'bot'] as const
 let host: HTMLElement
 let root: Root
-const show = (text: string, by: (typeof EVERYONE)[number] = 'person') => act(async () => root.render(createElement(GroupMessageText, { text, by })))
+/** In the Group: bots and people by ID, some with one name or with names that begin alike. */
+const NAMES = { t: 'tester', t2: 'tester 2', dev: 'R&D v2.0 (old)', twin: 'Twin', twin2: 'Twin' }
+const GROUP = {
+  bots: Object.entries(NAMES).map(([botId, name]) => ({ botId, name, ownerMemberId: 'jo', online: true })),
+  members: [{ memberId: 'jo', name: 'Jo', role: 'owner' as const }, { memberId: 'mina', name: 'Mína 🌿', role: 'member' as const }]
+}
+const show = (text: string, by: (typeof EVERYONE)[number] = 'person', named?: string[]) =>
+  act(async () => root.render(createElement(GroupMessageText, { text, by, named, group: GROUP })))
+/** What shows, each chip in the words as `<name>` and those after them as `+name`. */
+const withChips = () => {
+  const copy = host.cloneNode(true) as HTMLElement
+  for (const chip of copy.querySelectorAll('.bot-tag')) {
+    const name = chip.querySelector('.bot-tag-name')!.textContent
+    chip.replaceWith(chip.closest('.group-names-after') ? ` +${name}` : `<${name}>`)
+  }
+  return copy.textContent!.replace(/\s+/g, ' ').trim()
+}
 const shown = () => host.textContent!.replace(/\u00a0/g, ' ')
 const links = () => [...host.querySelectorAll('a')].map((a) => [a.textContent, a.getAttribute('href'), a.dataset.site ?? ''])
 
@@ -55,6 +72,14 @@ it.each([
     const parts = [...host.querySelectorAll('p')].map((p) => p.textContent!.replace(/\u00a0/g, ' '))
     expect(lines(parts.length ? parts.join('\n') : shown()), by).toEqual(lines(text.replace('&amp;', '&')))
     expect(host.querySelector('em, strong, del, ol, ul, blockquote, h1, h2, hr, a, sup, .katex'), by).toBeNull()
+  }
+})
+
+// Markdown reads these as notes about the text and draws none of them.
+it.each(['- [ETA]: tomorrow', '1. one\n2. [Mina]: yes', '> [ETA]: tomorrow', '- see[^1]\n\n  [^1]: a note'])('keeps the words of %j', async (text) => {
+  for (const by of EVERYONE) {
+    await show(text, by)
+    expect(shown().replace(/\s+/g, ' '), by).toContain(text.split(/[->.] /).pop()!.split('  ').pop())
   }
 })
 
@@ -191,6 +216,66 @@ it('takes out the characters that turn a line around, also when written as entit
   expect(host.textContent).not.toMatch(/[\u202a-\u202e\u2066-\u2069]/)
 })
 
+it.each<[string, string[], string]>([
+  ['@tester hello', ['t'], '<tester> hello'],
+  ['hi @tester, (@tester) **@tester** and @tester!', ['t'], 'hi <tester>, (<tester>) <tester> and <tester>!'],
+  ['@tester 2 and @tester', ['t', 't2'], '<tester 2> and <tester>'],
+  // The bot "tester 2" is here too, but this message does not name it.
+  ['@tester 2 and @tester', ['t'], '@tester 2 and <tester>'],
+  ['@Jo and @Mína 🌿: ask @R&D v2.0 (old)', ['jo', 'mina', 'dev'], '<Jo> and <Mína 🌿>: ask <R&D v2.0 (old)>'],
+  ['- @tester\n- [ETA]: @tester\n\n| a |\n|---|\n| @tester |', ['t'], '<tester> [ETA]: <tester> a<tester>'],
+  // Nobody is named, or somebody else.
+  ['@tester hello', [], '@tester hello'],
+  ['@tester @nobody', ['jo'], '@tester @nobody +Jo'],
+  // Renamed since, in another app's words, and more than one with that name.
+  ['@helper hello', ['t'], '@helper hello +tester'],
+  ['hello', ['t', 'jo'], 'hello +tester +Jo'],
+  ['@Twin hello', ['twin', 'twin2'], '@Twin hello +Twin +Twin'],
+  ['@Twin hello', ['twin2'], '<Twin> hello'],
+  // Not a name, or not only one.
+  ['a@tester @testers @tester-x @tester_1 me/@tester', ['t'], 'a@tester @testers @tester-x @tester_1 me/@tester +tester'],
+  ['`@tester` ``a @tester``', ['t'], '@tester a @tester +tester'],
+  ['```\n@tester\n```\n[@tester](https://a.example/@tester) https://a.example/?@tester', ['t'], '@tester@tester https://a.example/?@tester +tester'],
+  ['[@tester](https://a.example/b_(c))', ['t'], '@tester +tester'],
+  ['`@tester` is @tester', ['t'], '@tester is <tester>'],
+  // Gone from the Group: nothing says who it was.
+  ['@old hello', ['0123456789abcdef'], '@old hello'],
+  ['@tester hello', ['0123456789abcdef', 't'], '<tester> hello']
+])('draws who %j names (%j)', async (text, named, expected) => {
+  for (const by of EVERYONE) {
+    await show(text, by, named)
+    expect(withChips(), by).toBe(expected)
+  }
+})
+
+it('gives a bot in the words its face, a person their letter, and the sentence as it was written to who copies it', async () => {
+  await show('ask @tester and @Jo', 'person', ['t', 'jo'])
+  const [bot, person] = host.querySelectorAll('.bot-tag')
+  expect([!!bot!.querySelector('.bot-face'), bot!.querySelector('.chat-avatar')]).toEqual([true, null])
+  expect([person!.querySelector('.bot-face'), person!.querySelector('.chat-avatar')!.textContent]).toEqual([null, 'J'])
+  person!.querySelector('.bot-tag-face')!.remove()
+  expect(host.textContent).toBe('ask @tester and @Jo')
+})
+
+it('follows who is in the Group while a message is on screen', async () => {
+  await show('ask **@tester**', 'person', ['t'])
+  const render = (name: string) => act(async () => root.render(createElement(GroupMessageText, { text: 'ask **@tester**', by: 'person', named: ['t'], group: { members: [], bots: [{ ...GROUP.bots[0]!, name }] } })))
+  await render('checker')
+  expect(withChips()).toBe('ask @tester +checker')
+  await render('tester')
+  expect(withChips()).toBe('ask <tester>')
+})
+
+// Each chip is a drawn face, and a message has room for thousands.
+it('names each once after the words of a message that is nothing but names', async () => {
+  for (const between of [' ', '\n\n', '`` ']) {
+    const text = ('@tester' + between).repeat(1600)
+    await show(text, 'person', ['t'])
+    expect(host.querySelectorAll('.bot-tag')).toHaveLength(1)
+    expect(host.querySelector('.group-names-after')!.textContent).toBe('@tester')
+  }
+})
+
 it.each([
   ['**Copy Corner**: 30 copies by *Friday*, ~~120~~ `96`', 'Copy Corner: 30 copies by Friday, 120 96'],
   ['# Plan\n\n- a\n- b\n\n1. one\n2. two', 'Plan a b 1. one 2. two'],
@@ -199,6 +284,7 @@ it.each([
   ['>5 people\n#4483 ¯\\_(ツ)_/¯', '>5 people #4483 ¯\\_(ツ)_/¯'],
   ['<b>typed</b> \u202eabc', '<b>typed</b> abc'],
   ['## A heading  with # in it ##  ', 'A heading with # in it'],
+  ['use grid[0][1] and [the site](https://a.example)', 'use grid[0][1] and the site'],
   ['---', '---']
 ])('says %j on one line', (text, line) => {
   expect(groupLine(text)).toBe(line)

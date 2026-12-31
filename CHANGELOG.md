@@ -6,7 +6,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
+- Voice chat no longer loses what you start saying just as a reply goes quiet.
+- In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
+- In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
+- Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
+- Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
+- Adding your bot to a Group no longer stops halfway now and then with "Can’t confirm yet. Try again to finish." while the bot stays off.
 - Messages in Groups are shown with their formatting: bold, lists, links, code, quotes and tables, from bots and from people. File names and line breaks stay as typed.
+- A thread now lists every pull request that came from it by itself, also one you or a helper opened in the terminal. Its icon shows whether it is open, merged or closed, and the side card shows how many checks have finished while they run.
 - A bot's reply has one arrow in its corner for reactions, Reply, Copy and Read aloud. In a bot's chat and in Groups, double-click a word to select it, or the space beside a message to reply.
 - The line that shows what an agent is doing is calmer: each step stays long enough to read, and only the words that change move. "Thinking…" now shimmers, and stays in place until the reply starts.
 - Replies in threads are now written smoothly, word by word, and the page rises with them instead of jumping a paragraph at a time. A very long reply that arrives all at once still shows by paragraph. The setting is now called Smooth replies.
@@ -23,6 +31,9 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Pull requests and issues now open about twice as fast.
 - Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.
+- Settings opens without waiting for model providers. In Skills & MCP, you can check each server when you need it.
+- Storage shows disk usage as a treemap. Open Manage folders to search worktrees by status.
+- Storage cleanup now frees space by itself. Unused worktrees are saved and removed, and dependencies and builds are trimmed over 10 GB, a limit you can change.
 - Mousse's background service now frees the memory of threads you haven't used for a while. Before, some of it stayed in use until a restart.
 - New speech models appear automatically from Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel, and for speaking from ElevenLabs. Press Refresh to check now.
 - ElevenLabs now offers Scribe v3 alongside Scribe v2. We add listening models by hand because ElevenLabs doesn’t say which models transcribe in its list.
@@ -927,6 +938,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
 - The channel you open in a Group now loads before everything else, so its messages show sooner. While Mousse finds out who can read it, the header says "Checking…".
+- Voice chat on your phone now follows this computer's "Play a sound while you wait" setting. The phone app needs updating too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

@@ -22,7 +22,7 @@ afterEach(() => {
 const LISTED = { providerId: 'local-server', providerLabel: 'My server', label: 'A model', can: { listen: true } }
 
 /** The app's real speech host with one job from a phone: what it answers and when it said it was working. */
-async function serve(job: Record<string, unknown>, remote: (method: string, params: Record<string, unknown>) => unknown = () => undefined) {
+async function serve(job: Record<string, unknown>, remote: (method: string, params: Record<string, unknown>) => unknown = () => undefined, settings: unknown = {}) {
   const working: boolean[] = []
   let announced = false
   let finish: (answer: unknown) => void = () => undefined
@@ -40,6 +40,7 @@ async function serve(job: Record<string, unknown>, remote: (method: string, para
   })
   ;(window as unknown as { mousse: unknown }).mousse = bridge({
     'platformRequest.request': request,
+    'settings.get': async () => settings,
     'speech.setWorking': async (busy: boolean) => void working.push(busy),
     'settings.getOptions': async () => ({ llmProviders: [], voiceModels: [{ ...LISTED, modelId: 'unclear', unsaid: true }, { ...LISTED, modelId: 'whisper-1' }] }),
     'dictation.localModels': async () => [],
@@ -58,6 +59,11 @@ it('the window says it works while it runs a job another device sent, stops afte
   const answer = JSON.stringify(await serve({ op: 'options', kind: 'dictation' }))
   expect(answer).toContain('"modelId":"whisper-1"')
   expect(answer).not.toContain('unclear')
+})
+
+it("tells a phone whether voice chat here makes the waiting sound, on unless switched off", async () => {
+  expect(await serve({ op: 'options', kind: 'readAloud' }, undefined, { pill: { voice: { processingCues: false } } })).toMatchObject({ processingCues: false })
+  expect(await serve({ op: 'options', kind: 'readAloud' })).toMatchObject({ processingCues: true })
 })
 
 it("saves a phone's pick for the computer this window runs speech on, and changes nothing there", async () => {

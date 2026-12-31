@@ -152,6 +152,55 @@ describe('GitHubCodeHost.lookupPullRequest', () => {
 })
 
 describe('GitHubCodeHost shared read cache', () => {
+  it('says when the host was asked, also of an answer served again, and tells each answer once', async () => {
+    let now = 1_000
+    const host = new GitHubCodeHost(runner({ pr: async () => { now += 500; return ok(`[${prJson}]`) } }), () => now)
+    const heard: Array<number | undefined> = []
+    host.onPullRequests((standings) => { heard.push(...standings.map(({ askedAt }) => askedAt)) })
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ state: 'found', pullRequest: { askedAt: 1_000 } })
+    now += 5_000
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ state: 'found', pullRequest: { askedAt: 1_000 } })
+    expect(heard).toEqual([1_000])
+  })
+
+  it('serves a kept answer with where the pull request stands by now', async () => {
+    let now = 1_000
+    const node = { number: 3, title: 'Renamed', url: 'https://github.com/a/b/pull/3', state: 'MERGED', isDraft: false, repository: { nameWithOwner: 'a/b' }, statusCheckRollup: null }
+    const run = runner({ api: async () => ok(JSON.stringify({ data: { viewer: { login: 'me' }, l0: node } })) })
+    const host = new GitHubCodeHost(run, () => now)
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ pullRequest: { state: 'open', isDraft: true, title: 'T' } })
+    now = 2_000
+    await host.followPullRequests('github.com', [], ['https://github.com/a/b/pull/3'])
+    now = 3_000
+    let told = 0
+    host.onPullRequests(() => { told++ })
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ pullRequest: { state: 'merged', isDraft: false, title: 'Renamed', headRefName: 'feature', askedAt: 2_000 } })
+    expect([prListCalls(run).length, told]).toEqual([1, 0])
+  })
+
+  it('never says where a pull request stood before what it said already, however late an answer comes', async () => {
+    let now = 1_000
+    const pull = (state: 'FAILURE' | 'SUCCESS') => ({ number: 3, title: 'T', url: 'https://github.com/a/b/pull/3', state: 'OPEN', isDraft: false, statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: state }] })
+    let answer!: () => void
+    const late = new Promise<void>((resolve) => { answer = resolve })
+    const failing = { ...pull('FAILURE'), repository: { nameWithOwner: 'a/b' }, statusCheckRollup: { contexts: { checkRunCountsByState: [{ state: 'FAILURE', count: 1 }] } } }
+    const host = new GitHubCodeHost(runner({
+      pr: async () => { await late; return ok(JSON.stringify([pull('SUCCESS')])) },
+      api: async () => ok(JSON.stringify({ data: { viewer: { login: 'me' }, l0: failing } }))
+    }), () => now)
+    const heard: Array<[number | undefined, number]> = []
+    host.onPullRequests((standings) => { heard.push(...standings.map(({ askedAt, checkCounts }): [number | undefined, number] => [askedAt, checkCounts.failed])) })
+    await host.followPullRequests('github.com', [], ['https://github.com/a/b/pull/3'])
+    now = 2_000
+    const passing = host.lookupPullRequest('/repo')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    now = 3_000
+    await host.followPullRequests('github.com', [], ['https://github.com/a/b/pull/3'])
+    answer()
+    expect(await passing).toMatchObject({ state: 'found', pullRequest: { checks: 'failing', checkCounts: { failed: 1, total: 1 }, askedAt: 3_000 } })
+    expect(heard).toEqual([[1_000, 1], [3_000, 1], [3_000, 1]])
+  })
+
   it('does not share entries between two hosts with the same owner and repository', async () => {
     const run = runner({
       identity: (cwd) => (cwd === '/enterprise' ? identityJson('https://ghe.example.com/acme/app') : identityJson())

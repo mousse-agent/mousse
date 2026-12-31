@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { IntegrationPlatformClient, IntegrationPlatformSnapshot } from '../../../shared/integrationPlatform'
 import type { McpServerConfig, SkillDescriptor } from '../../../shared/integrations'
-import { AlertTriangle, CircleAlert, CircleCheck, Plug, Plus, RotateCcw, Sparkles, X } from '../../lib/icons'
+import { AlertTriangle, CircleAlert, CircleCheck, Plug, Plus, RefreshCw, RotateCcw, Sparkles, X } from '../../lib/icons'
 import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { asError, downloadPackage, snapshotItems } from './integrationUi'
 import { Modal } from '../ui/Modal'
@@ -71,7 +71,7 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
   }, [snapshot])
   const integrations = policy?.integrations
   const isOn = (kind: Kind, item: SkillDescriptor | McpServerConfig) => isIntegrationItemOn(kind, item, integrations)
-  // Only servers that are on get connection checks (which may start a local process).
+  // Discard results for servers that have been switched off.
   const checkedSnapshot = useMemo(() => own && integrations ? {
     ...own,
     mcp: { ...own.mcp, servers: own.mcp.servers.filter((server) => isIntegrationItemOn('mcp', server, integrations)) }
@@ -144,7 +144,7 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
           : servers.map((server) => <McpRow key={itemId(server)} server={server} on={isOn('mcp', server)} busy={pending === itemId(server)}
             check={mcpConnections.checks[itemId(server)]} error={serverError?.id === itemId(server) ? serverError.message : undefined}
             onToggle={(next) => void toggle('mcp', server, next)} onEdit={() => setDialog({ kind: 'mcp-edit', id: itemId(server) })}
-            onSignIn={() => void mcpConnections.authenticate(server)} onCancelSignIn={() => void mcpConnections.cancel(server)}
+            onCheck={() => void mcpConnections.check(server)} onSignIn={() => void mcpConnections.authenticate(server)} onCancelSignIn={() => void mcpConnections.cancel(server)}
             onDelete={() => setDialog({ kind: 'mcp-delete', id: itemId(server) })} />)}
     </SettingsGroup>
     {loading ? null : <OtherAppsGroup kind="mcp" rows={serverGroups.otherApps} />}
@@ -153,10 +153,10 @@ function ScopedWorkspace({ client, profileId, projectId, onTestSkill, policy, sk
     {deletedMcp ? <DeleteServerDialog name={deletedMcp.name} onClose={close} onDelete={() => remove(deletedMcp)} /> : null}
     {dialog?.kind === 'mcp-create' || selectedMcp ? <McpConnectionDialog key={selectedMcp ? itemId(selectedMcp) : 'new'} {...common} scope={scope} server={selectedMcp}
       onSaved={(added) => {
+        if (added) mcpConnections.added(added.installationId)
         saved()
-        if (added) void mcpConnections.added({ ...added.server, installationId: added.installationId })
       }}
-      onConnectionChanged={() => { mcpConnections.reset(); void load(true) }} /> : null}
+      onConnectionChanged={() => { void load(true); if (selectedMcp && isOn('mcp', selectedMcp)) void mcpConnections.check(selectedMcp) }} /> : null}
   </div>
 }
 
@@ -208,17 +208,17 @@ function mcpStatus(server: McpServerConfig, on: boolean, check: McpConnectionChe
   const needsSignIn = !signingIn && check?.phase === 'complete' && (category === 'auth-required' || category === 'unauthorized')
   const endpoint = mcpEndpoint(server)
   if (server.diagnostics?.length) return { text: server.diagnostics[0].message, needsSignIn: false, signingIn: false, tone: 'warn' }
-  if (!on) return { text: endpoint, needsSignIn: false, signingIn: false }
+  if (!on || !check) return { text: endpoint, needsSignIn: false, signingIn: false }
   if (signingIn) return { text: 'Signing in…', needsSignIn, signingIn }
-  if (!check || check.phase === 'checking') return { text: 'Checking…', needsSignIn, signingIn }
+  if (check.phase === 'checking') return { text: 'Checking…', needsSignIn, signingIn }
   if (check.result?.success) return { text: `Connected · ${check.result.toolCount ?? 0} tools`, needsSignIn, signingIn, tone: 'ok' }
   if (needsSignIn) return { text: 'Needs sign-in', needsSignIn, signingIn, tone: 'warn' }
   return { text: check.result?.error ?? 'Can’t connect', needsSignIn, signingIn, tone: 'bad' }
 }
 
-function McpRow({ server, on, busy, check, error, onToggle, onEdit, onSignIn, onCancelSignIn, onDelete }: {
+function McpRow({ server, on, busy, check, error, onToggle, onEdit, onCheck, onSignIn, onCancelSignIn, onDelete }: {
   server: McpServerConfig; on: boolean; busy: boolean; check: McpConnectionCheck | undefined; error?: string
-  onToggle: (next: boolean) => void; onEdit: () => void; onSignIn: () => void; onCancelSignIn: () => void; onDelete: () => void
+  onToggle: (next: boolean) => void; onEdit: () => void; onCheck: () => void; onSignIn: () => void; onCancelSignIn: () => void; onDelete: () => void
 }) {
   // Only Mousse's own servers come here; other apps' servers are in OtherAppsGroup.
   const status = mcpStatus(server, on, check)
@@ -231,6 +231,9 @@ function McpRow({ server, on, busy, check, error, onToggle, onEdit, onSignIn, on
       {error ? <span className="skills-mcp-row-error settings-status-bad" role="alert">{error}</span> : null}
     </>}
     control={<>
+      {on && !status.signingIn && !status.needsSignIn && (
+        <button type="button" className="settings-icon-btn" title="Check connection" aria-label={`Check connection to ${server.name}`} disabled={busy || check?.phase === 'checking'} onClick={onCheck}><RefreshCw size={14} /></button>
+      )}
       {on && status.needsSignIn ? <button type="button" className="settings-btn" onClick={onSignIn}>Sign in</button> : null}
       {on && status.signingIn ? <button type="button" className="settings-icon-btn" title="Cancel sign-in" aria-label="Cancel sign-in" onClick={onCancelSignIn}><X size={14} /></button> : null}
       <RowMenu label={`More actions for ${server.name}`} disabled={busy || status.signingIn} items={[

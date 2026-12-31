@@ -11,6 +11,7 @@ import type {
 } from '../../../shared/bridge/liveLists'
 import type { NodeId } from '../../../shared/net'
 import { checkoutIconPath } from '../../../shared/projectCheckoutLink'
+import { threadPullRequestsOf } from '../../../shared/pullRequests'
 import type { Thread, ThreadActivityState, TurnState } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { otherComputersSee } from '../../data/localOnlyThreads'
@@ -372,6 +373,7 @@ export class ListsSource implements LiveSource {
     const status = statusOf(activity, turn)
     const marks = this.marks.of(this.services, [thread], { [id]: activity })[id]
     const secrets = this.openSecrets(id)
+    const pullRequests = threadPullRequestsOf(thread)
     const { updatedAt, ...rest }: ListsThread = {
       id,
       name: thread.name,
@@ -407,6 +409,7 @@ export class ListsSource implements LiveSource {
       firstSendPending: thread.firstSendPending || undefined,
       goal: thread.goal,
       setupFailure: thread.setupFailure,
+      pullRequests: pullRequests.length ? pullRequests : undefined,
       titleSource: thread.titleSource === 'provisional' ? 'provisional' : undefined,
       status,
       marks

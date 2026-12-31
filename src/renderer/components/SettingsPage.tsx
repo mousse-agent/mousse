@@ -11,10 +11,12 @@ import { DelayedLoader } from './ui/DelayedLoader'
 import { landOnSettingsAnchor, searchIndex, searchSettings, type SettingsSearchResult, type SettingsSectionId } from '../lib/settingsSearch'
 import type {
   FrostedComposerSlider,
+  LlmProviderOption,
   MousseSettings,
   MousseSettingsUpdate,
   SettingsOptions
 } from '../../shared/settings'
+import { THEME_OPTIONS, ACCENT_COLORS } from '../../shared/settings'
 import { firstChatModel } from '../../shared/voiceModels'
 import { listingServes, selectionFromListing } from '../../shared/providerInstances'
 import { useAppStore } from '../stores/appStore'
@@ -44,6 +46,8 @@ import { ShortcutsSettings } from './settings/ShortcutsSettings'
 import { createIntegrationPlatformClient } from '../services/integrationPlatformClient'
 import { confirmNavigation } from '../services/navigationGuards'
 import '../styles/settings.css'
+
+const APPEARANCE_OPTIONS = { themes: THEME_OPTIONS, accentColors: ACCENT_COLORS }
 
 const SETTINGS_SECTIONS = [
   { id: 'general', label: 'General', icon: Settings, hue: 0, group: 'App', keywords: ['permission', 'runs', 'notification', 'sound', 'alert', 'completion', 'update', 'version', 'about'] },
@@ -93,6 +97,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
   const [settings, setSettings] = useState<MousseSettings | null>(null)
   const [options, setOptions] = useState<SettingsOptions | null>(null)
+  const [optionsFailed, setOptionsFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
   const [loadError, setLoadError] = useState<string | null>(null)
 
   const [restartRequired, setRestartRequired] = useState(false)
@@ -121,7 +127,8 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   // the page does not show (it needs a model, a sign-in…) lands on what it needs, with a line saying why.
   const contentRef = useRef<HTMLDivElement>(null)
   const noteRef = useRef<HTMLParagraphElement>(null)
-  const settingsReady = Boolean(settings && options)
+  const needsOptions = activeSection === 'agents' || activeSection === 'labs' || activeSection === 'integrations'
+  const settingsReady = settings !== null && (!needsOptions || options !== null)
   useEffect(() => {
     const root = contentRef.current
     if (!pendingAnchor || !settingsReady || !root) return
@@ -137,39 +144,38 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     if (anchorNote?.focus) noteRef.current?.focus()
   }, [anchorNote])
 
-  const refreshProviderData = useCallback(async () => {
-    const opts = await window.mousse.settings.getOptions()
-    setOptions(opts)
-    return { opts }
-  }, [])
+  // A provider edit needs the checked listing before validating the saved default.
+  const refreshProviderData = useCallback(async () => ({ opts: await window.mousse.settings.getOptions() }), [])
 
-  // Only settings and provider data gate the page; Skills & MCP loads its own data.
   const loadSettings = useCallback(() => {
     setLoadError(null)
-    setSettings(null)
-    setOptions(null)
-    Promise.all([window.mousse.settings.get(), refreshProviderData()])
-      .then(([s]) => {
-        setSettings(s)
-      })
-      .catch(() => {
-        setLoadError('Could not load settings. Try restarting the app.')
-      })
-  }, [refreshProviderData])
-
-  useEffect(() => {
-    if (!settingsOpen) return
-    setRestartRequired(false)
-    loadSettings()
-  }, [settingsOpen, loadSettings])
-
-  useEffect(() => {
-    if (!settingsOpen) return
-    const unsub = onProviderListingsChanged(() => {
-      void refreshProviderData()
+    void window.mousse.settings.get().then(setSettings, () => {
+      setLoadError('Could not load settings. Try restarting the app.')
     })
-    return unsub
-  }, [settingsOpen, refreshProviderData])
+  }, [])
+
+  useEffect(loadSettings, [loadSettings])
+
+  // Only pages with model choices read the daemon's last listing. A late response must
+  // never replace a newer listing or keep an unrelated page waiting.
+  useEffect(() => {
+    if (!needsOptions) return
+    let generation = 0
+    const read = () => {
+      const request = ++generation
+      setOptionsFailed(false)
+      void window.mousse.settings.getOptions('cached').then(
+        (next) => { if (generation === request) setOptions(next) },
+        () => { if (generation === request) setOptionsFailed(true) }
+      )
+    }
+    read()
+    const off = onProviderListingsChanged(read)
+    return () => {
+      generation++
+      off()
+    }
+  }, [needsOptions, retry])
 
   // External theme changes must reach the copy later saves start from. So must the pill's: the tray's Show turns it on
   // while Settings › Pill may be open.
@@ -292,7 +298,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   }, [])
 
   const ensureValidProviderSelection = useCallback(
-    async (nextSettings: MousseSettings, providers = options?.llmProviders ?? []) => {
+    async (nextSettings: MousseSettings, providers: LlmProviderOption[]) => {
       const current = nextSettings.provider
       // By instance first: two accounts of one provider are two listings.
       const selectedProvider = providers.find((p) => listingServes(p, current))
@@ -305,7 +311,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
       if (!provider && !current.instanceId && !current.model) return nextSettings
       return { ...nextSettings, provider: provider ?? { instanceId: '', llmProvider: '', model: '' } }
     },
-    [options?.llmProviders]
+    []
   )
 
   const handleRestart = () => {
@@ -445,42 +451,23 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     </nav>
   )
 
-  if (!settings || !options) {
-    return (
-      <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
-        {settingsOpen && <ChatWallpaper on="page" />}
-        {settingsHeader}
-        <div className="settings-body">
-          {settingsNav}
-          <div className="settings-pane">
-            <div className="settings-status">
-              {loadError ? (
-                <>
-                  <p className="settings-error">{loadError}</p>
-                  <button type="button" className="settings-retry-btn" onClick={loadSettings}>
-                    Retry
-                  </button>
-                </>
-              ) : (
-                <DelayedLoader label="Loading settings" />
-              )}
-            </div>
-          </div>
+  const error = loadError ?? (needsOptions && optionsFailed ? 'Could not load model choices.' : null)
+  const pane = !settingsReady
+    ? (
+        <div className="settings-status">
+          {error ? (
+            <>
+              <p className="settings-error">{error}</p>
+              <button type="button" className="settings-retry-btn" onClick={loadError ? loadSettings : () => setRetry((value) => value + 1)}>
+                Retry
+              </button>
+            </>
+          ) : (
+            <DelayedLoader label="Loading settings" />
+          )}
         </div>
-      </div>
-    )
-  }
-
-  return (
-    <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
-      {settingsOpen && <ChatWallpaper on="page" />}
-      {settingsOpen && <ChatWallpaper on="preview" />}
-      {settingsHeader}
-
-      <div className="settings-body">
-        {settingsNav}
-
-        <div className="settings-pane">
+      )
+    : (
         <div className="settings-content" key={activeSection} ref={contentRef}>
           {/* Devices draws its own title row: whose devices these are, and Add a device. */}
           {activeSection !== 'connections' && <SettingsPageTitle title={activeSectionLabel} />}
@@ -496,7 +483,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           {activeSection === 'appearance' && (
             <AppearanceSettings
               settings={settings}
-              options={options}
+              options={APPEARANCE_OPTIONS}
               onUpdate={updateSettings}
               restartRequired={restartRequired}
               onRestart={handleRestart}
@@ -514,7 +501,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
               onCommitFrostedComposer={commitFrostedComposer}
             />
           )}
-          {activeSection === 'integrations' && (
+          {activeSection === 'integrations' && options && (
             <SkillsMcpSettings
               client={integrationClient}
               profileId={profileId}
@@ -553,9 +540,9 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
 
           {activeSection === 'shortcuts' && <ShortcutsSettings key={pageFilter.seq} initialQuery={pageFilter.text} settings={settings} onUpdate={updateSettings} />}
 
-          {activeSection === 'labs' && <LabsSettings settings={settings} providers={options.llmProviders} onUpdate={updateSettings} />}
+          {activeSection === 'labs' && options && <LabsSettings settings={settings} providers={options.llmProviders} onUpdate={updateSettings} />}
 
-          {activeSection === 'agents' && <AgentsSettings settings={settings} options={options} updateSettings={updateSettings} />}
+          {activeSection === 'agents' && options && <AgentsSettings settings={settings} options={options} updateSettings={updateSettings} />}
 
           {activeSection === 'guardrails' && <GuardrailsSettings settings={settings} updateSettings={updateSettings} />}
 
@@ -575,7 +562,16 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           </section>
           )}
         </div>
-        </div>
+      )
+
+  return (
+    <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+      {settingsOpen && <ChatWallpaper on="page" />}
+      {settingsReady && <ChatWallpaper on="preview" />}
+      {settingsHeader}
+      <div className="settings-body">
+        {settingsNav}
+        <div className="settings-pane">{pane}</div>
       </div>
     </div>
   )
