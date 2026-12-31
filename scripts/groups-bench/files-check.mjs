@@ -7,7 +7,8 @@
 //
 // Linux, no display. All people, words, files and keys are made up. The pictures it takes are of the app itself.
 // SIMULATED, and only that: the last step of a download. A headless app has no place to ask where to save a file, so what
-// the app hands to the system to be saved is caught there and measured (`catchSaves`).
+// the app hands to the system to be saved is caught there and measured (`catchSaves`). And a picture is pasted as the
+// window's own paste event with a picture in it, not from the system's clipboard (`pastePicture`).
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -148,6 +149,34 @@ async function attach(name, bytes) {
     return !now.includes('Adding') || undefined
   })
 }
+/** Pastes a picture into the open message box, as a screenshot comes: a PNG without a name of its own. */
+const pastePicture = () => desktop.js(`(async () => {
+  const canvas = Object.assign(document.createElement('canvas'), { width: 320, height: 200 })
+  const draw = canvas.getContext('2d')
+  draw.fillStyle = '#2f6f4f'
+  draw.fillRect(0, 0, 320, 200)
+  draw.fillStyle = '#fff'
+  draw.font = '28px sans-serif'
+  draw.fillText('Open from 7', 70, 110)
+  const png = await new Promise((done) => canvas.toBlob(done, 'image/png'))
+  const clipboardData = new DataTransfer()
+  clipboardData.items.add(new File([png], 'image.png', { type: 'image/png' }))
+  const box = document.querySelector('.group-input-area textarea')
+  box.focus()
+  box.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+})()`)
+/** Makes the window as narrow as the app lets it be (`minWidth` in src/main/index.ts), or as it was. */
+const narrow = (on) => on
+  ? desktop.send('Emulation.setDeviceMetricsOverride', { width: 900, height: 700, deviceScaleFactor: 1, mobile: false })
+  : desktop.send('Emulation.clearDeviceMetricsOverride')
+/** Whether Attach is drawn whole inside the window, and can be pressed. */
+const canAttach = () => desktop.js(`(() => {
+  const button = document.querySelector('.group-input-area button[aria-label="Attach files"]')
+  if (!button?.checkVisibility() || button.disabled) return false
+  const { left, right, top, bottom, width } = button.getBoundingClientRect()
+  const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2)
+  return width > 0 && left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight && button.contains(hit)
+})()`)
 /** Jo's message with these words, as the app shows it now. */
 const own = async (text) => {
   const rows = ((await desktop.transcript()) ?? []).filter((row) => row.text === text)
@@ -271,8 +300,26 @@ try {
 
   if (skipped.length) {
     results.length = 0
+    await check('a picture pasted where the server takes no files is refused with the reason, and the words stay', async () => {
+      await desktop.start()
+      await desktop.enter()
+      await desktop.openChannel(GROUP, 'general')
+      await desktop.click('Message #general')
+      await desktop.send('Input.insertText', { text: 'The new sign' })
+      // The first answer of the server can still be on its way: until then the app says that it is checking.
+      const says = await until('the app says why', 30_000, async () => {
+        await pastePicture()
+        await sleep(500)
+        return (await desktop.js(`[...document.querySelectorAll('.ui-toast-text')].map((x) => x.textContent).find((x) => /can’t (take|send)/.test(x))`)) || undefined
+      })
+      note(`the app says "${says}"`)
+      must(!(await canAttach()), 'Attach is offered')
+      must((await desktop.js(`document.querySelector('.group-input-area textarea').value`)) === 'The new sign', 'the words are gone')
+      must(!(await desktop.js(`!!document.querySelector('.group-input-area [data-attachment-id]')`)), 'the picture is in the box')
+      await picture('files-0-refused')
+    })
     console.log('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
-    console.log(`SKIPPED: NOTHING ABOUT FILES WAS CHECKED. This Groups client and server do not offer ${skipped.join(', ')}.`)
+    console.log(`SKIPPED: ONLY THE REFUSAL OF A PICTURE WAS CHECKED. This Groups client and server do not offer ${skipped.join(', ')}.`)
     console.log('!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!')
   } else {
     const { look, looks, wheel, pageBack, readBack, rest, at } = reading(desktop)
@@ -456,6 +503,34 @@ try {
       note(`cut after ${read} of ${LARGE / CHUNK} pieces`)
     })
 
+    await check('a pasted picture shows, can be taken out, and arrives, also in a narrow window', async () => {
+      const text = 'The new sign'
+      const box = '.group-input-area .composer-attachments'
+      const preview = () => until('the picture shows in the box', 20_000, async () => (await desktop.js(`(document.querySelector('${box} [data-attachment-id] img')?.naturalWidth ?? 0) > 0 && !document.querySelector('${box}').innerText.includes('Adding')`)) || undefined)
+      await desktop.openChannel(GROUP, 'notes')
+      await until('Attach can be pressed', 20_000, async () => (await canAttach()) || undefined)
+      await narrow(true)
+      try {
+        await until('Attach can be pressed in the narrow window', 10_000, async () => (await canAttach()) || undefined)
+        await pastePicture()
+        await preview()
+        await picture('files-5-pasted')
+        await desktop.js(`[...document.querySelectorAll('${box} button')].find((x) => x.getAttribute('aria-label')?.startsWith('Remove ')).click()`)
+        await until('the picture is out of the box', 5000, async () => (await desktop.js(`!document.querySelector('${box} [data-attachment-id]')`)) || undefined)
+        await pastePicture()
+        await preview()
+        await desktop.write('notes', text)
+        await arrives(text)
+      } finally {
+        await narrow(false)
+      }
+      const { messages } = await mina.ask('groups.open', { channelId: mina.channels.notes })
+      const got = messages.filter((message) => message.text === text)
+      must(got.length === 1 && got[0].files?.length === 1 && got[0].files[0].type.startsWith('image/'), 'Mina is told ' + JSON.stringify(got.map((message) => message.files)))
+      await until('the picture shows in the message', 20_000, async () => (await desktop.js(`(document.querySelector('article[data-message-id="${got[0].messageId}"] .group-files img')?.naturalWidth ?? 0) > 0`)) || undefined)
+      await picture('files-6-picture-arrived')
+    })
+
     await check('a message that waits while Jo is taken out never arrives, the app says so, and Jo reads no file there', async () => {
       const text = 'The key of the safe'
       must(plan, 'there is no file that Jo could read before')
@@ -502,10 +577,10 @@ try {
       if (what === 'the way') results.push({ name: 'the relay understood everything', passed: false, why: error.message })
     })
   writeFileSync(join(out, 'files-log.txt'), said)
-  writeFileSync(join(out, 'files-results.json'), JSON.stringify(skipped?.length ? { skipped } : results, null, 2))
+  writeFileSync(join(out, 'files-results.json'), JSON.stringify(skipped?.length ? { skipped, results } : results, null, 2))
   rmSync(folder, { recursive: true, force: true })
 }
 const failed = results.filter((r) => !r.passed)
 const took = `in ${Math.round((Date.now() - began) / 1000)} s`
-console.log(failed.length ? `${failed.length} of ${results.length} failed, ${took}` : skipped?.length ? 'SKIPPED: nothing about files was checked' : `all ${results.length} passed, ${took}`)
+console.log(failed.length ? `${failed.length} of ${results.length} failed, ${took}` : skipped?.length ? 'SKIPPED: only the refusal of a picture was checked' : `all ${results.length} passed, ${took}`)
 process.exit(failed.length ? 1 : 0)

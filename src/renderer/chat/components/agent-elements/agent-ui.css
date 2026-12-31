@@ -547,6 +547,16 @@
   padding-left: 2px;
 }
 
+/* An item in paragraphs: each stands on its own, and the line breaks between them, which are not the writer's, draw
+   nothing. */
+.an-markdown .an-md-li:has(> .an-md-p) {
+  white-space: normal;
+}
+
+.an-markdown .an-md-li > .an-md-p {
+  margin-block-end: 0;
+}
+
 .an-markdown .an-md-li + .an-md-li {
   margin-block-start: 4px;
 }

@@ -410,13 +410,18 @@ html[data-theme='light'] {
     opacity: 0;
   }
 }
-/* A bot's live reply (reply-flow.ts): each word that shows fades in from a slight blur. Only new
+/* A live reply (reply-writing.ts, a bot's: reply-flow.ts): each word that shows fades in from a slight blur. Only new
    words are new elements, so words already shown never fade again. Animation speed scales it, and
    Off or reduced motion makes it instant. */
 .an-markdown[data-reveal-words] .an-word {
   transition:
-    opacity calc(380ms * var(--ui-motion-scale, 1)) ease-out,
-    filter calc(380ms * var(--ui-motion-scale, 1)) ease-out;
+    opacity calc(var(--word-fade, 380ms) * var(--ui-motion-scale, 1)) ease-out,
+    filter calc(var(--word-fade, 380ms) * var(--ui-motion-scale, 1)) ease-out;
+}
+/* A thread's reply rising with its words: the line being written may stand a little past its end. */
+.reply-writing[data-rising] {
+  overflow: clip;
+  overflow-clip-margin: 64px;
 }
 @starting-style {
   .an-markdown[data-reveal-words] .an-word {

@@ -367,7 +367,8 @@ describe("steers the live turn has not read", () => {
     await settle()
     joined()
     expect(live()!.hidden).toBe(false)
-    expect(live()!.textContent).toContain('Waiting…')
+    // The step before it is held for a moment.
+    await vi.waitFor(() => expect(live()!.textContent).toContain('Waiting…'))
   })
 
   it('offer Send now only while the wait can be interrupted, and the click names the wait it was shown for', async () => {

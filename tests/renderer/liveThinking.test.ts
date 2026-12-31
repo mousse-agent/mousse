@@ -198,6 +198,7 @@ describe('the end of a thought', () => {
     const view = { threadId: 'thread-1', messages: thread(3, 'Weighing the two options, and a third') }
     act(() => useAppStore.getState().applyThreadView(view as unknown as Parameters<ReturnType<typeof useAppStore.getState>['applyThreadView']>[0]))
     expect(useAppStore.getState().messages.find((m) => m.id === 'th')!.thinking!.content).toBe('Weighing the two options, and a third')
-    expect(answerText()).toContain('and a third')
+    // Its headline still reads as it did (held-step.ts); its tooltip has the text at once.
+    expect(host.querySelector<HTMLElement>('.turn-live-thought')?.title).toContain('and a third')
   })
 })

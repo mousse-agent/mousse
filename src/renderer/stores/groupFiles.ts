@@ -36,7 +36,7 @@ export function createGroupFiles(
 ) {
   const store = createStore(() => ({
     boxes: new Map<string, readonly BoxFile[]>(),
-    /** Whether a Group takes files, once it said so. */
+    /** Whether a Group takes files, as it said last. Without an entry it is not known. */
     offered: new Map<string, boolean>()
   }))
   /** This window's own copy of a file it sent, by `fileId`, until the message is read back. */
@@ -49,6 +49,11 @@ export function createGroupFiles(
   const scope = (groupId = '', channelId = '') => groupId + '/' + channelId
   const holds = ({ groupId, channelId }: Partial<Place>) =>
     [scope(), scope(groupId), scope(groupId, channelId)].map((at) => losses.get(at) ?? 0).join()
+  /**
+   * The Groups being asked whether they take files. `again`: something changed since, so that answer does not count.
+   * `word`: the service said something since, so a failed answer is asked for once more.
+   */
+  const asking = new Map<string, { again: boolean; word: boolean }>()
   let line: Promise<unknown> = Promise.resolve()
 
   const list = (box: string) => store.getState().boxes.get(box) ?? NONE
@@ -131,12 +136,36 @@ export function createGroupFiles(
   return {
     store,
     list,
-    /** Asks whether the Group takes files. A failed read says nothing, and nothing is offered on it. */
-    async ask(groupId: string): Promise<void> {
-      const since = holds({ groupId })
+    /** Whether this client can send files at all, whatever the Group takes. */
+    can,
+    /**
+     * Asks whether the Group takes files, one question at a time. A failed read says nothing: it is not known then, and
+     * nothing is offered on it. `word`: asked only because the service said something, which leaves a good answer that is
+     * on its way as it is. In a busy channel no answer would ever count otherwise.
+     */
+    async ask(groupId: string, word = false): Promise<void> {
       if (!can()) return
-      const { offered } = await call('groups.files.offered', { groupId }).catch(() => ({ offered: false }))
-      if (since === holds({ groupId }) && store.getState().offered.get(groupId) !== offered) store.setState((s) => ({ offered: new Map(s.offered).set(groupId, offered) }))
+      const running = asking.get(groupId)
+      if (running) return void (running[word ? 'word' : 'again'] = true)
+      const question = { again: false, word: false }
+      asking.set(groupId, question)
+      try {
+        do {
+          question.again = question.word = false
+          const since = holds({ groupId })
+          const answer = await call('groups.files.offered', { groupId }).catch(() => undefined)
+          // Access was lost meanwhile: what was answered is of before that.
+          question.again ||= since !== holds({ groupId }) || (!answer && question.word)
+          if (question.again) continue
+          if (store.getState().offered.get(groupId) === answer?.offered) continue
+          const offered = new Map(store.getState().offered)
+          if (answer) offered.set(groupId, answer.offered)
+          else offered.delete(groupId)
+          store.setState({ offered })
+        } while (question.again)
+      } finally {
+        asking.delete(groupId)
+      }
     },
     /** The box holds these now. `owner`: whose Groups these are. */
     set(box: string, place: Place, owner: string | undefined, next: readonly AttachedFile[]) {

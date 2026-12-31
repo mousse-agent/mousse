@@ -4,8 +4,8 @@ import { useMotionScale } from "../../../lib/motion";
 /**
  * Word flow of a reply that is still streaming, for a bot's chat: the reply is shown a few whole
  * words at a time, at an even pace, so it reads as a steady flow instead of jumps of a sentence or a
- * paragraph. Each word that shows fades in (`revealWords` on Markdown, global.css). A thread keeps
- * its calmer paragraph pacing (`usePacedText`).
+ * paragraph. Each word that shows fades in (`revealWords` on Markdown, global.css). A thread writes
+ * its own replies with the same rules at a finer pace (reply-writing.ts).
  *
  * Nothing that shows ever has to change shape later, so lines already on screen do not re-wrap:
  * - only whole words show, never one still being written;
