@@ -252,11 +252,20 @@ only when the server refuses that many (`update_required`) and the client keeps 
 This is off (`HANDOFFS_ON` in `src/mms/groups/handoffs/ChannelHandoffs.ts`) until its hosted security tests pass. While it
 is off no setup offers it and nothing is posted, also of what was kept.
 
-A bot can give work to a bot in another channel, on the routes its owner agreed to in a Group setup. It writes the work
-in a block of its answer. Mousse posts only those words in the other channel and brings the answer back. Both messages go
+A bot can give work to a bot in another channel, on the routes its owner agreed to in a Group setup. Its answer
+only names the bot. Mousse posts the work in the other channel and brings the answer back. Both messages go
 out under the owner's name, and say first which bot wrote them and that the owner did not. Only a question of the owner,
 or a schedule of theirs, can begin it. Work never returns to a bot it went through and passes three bots at most.
 
+- **The work is written apart** (`ChannelHandoffs.write`). The bot's answer was made with all that the bot reads, so not a
+  word of it is kept or passed on: it only picks bots, one time each. A separate request to its model, without tools, memory,
+  instructions or an earlier session, writes the work from the question and the other channel's own messages.
+- **The question counts** only when everyone in the other channel may read where it was asked, or the setup card said that
+  the owner's words may go there. That line is for the owner's own question, never for work a bot was given. A result goes
+  back only when everyone in the first channel may read the channel it was written in.
+- **A bot that reads more channels** (`ChannelReads.mayCarry`) gives work and results only to people who may read all of
+  them. So a bot that reads a private channel can't give work to people outside it, although nothing of it would be sent.
+- **Kept words** are checked again before each try, also after a restart. Those that may not go any more are deleted.
 - **Where it comes from** is kept, sealed, before the message is sent: the bots, the route, the owner's message it began
   with, the reporting lines and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
   only looks like it is unknown, and neither has the owner's authority: not their tools, not other bots, not what the bot
