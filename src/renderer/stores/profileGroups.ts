@@ -34,7 +34,7 @@ import { forgetAccount, forgetPermissions, goesFirst, linkPermissions, permissio
 import { privateDraftChanged } from './privateDrafts'
 import type { GroupFileCalls } from '../../shared/groupFiles'
 import { createGroupFiles } from './groupFiles'
-import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
+import { isBehind, useGroupsStore, type Behind, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes, readRetry, type ReadRetry } from './groupReads'
 import {
@@ -390,6 +390,7 @@ function conversation(
       showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse couldn’t save that a Group message was not sent. It may be sent by itself after a restart. Remove it if it should not be.' })
     },
     remove: (clientMessageId) => call('groups.unsent.remove', { clientMessageId }),
+    behind: (groupId) => isBehind(state().behind.get(groupId) ?? state().groups.find((g) => g.groupId === groupId)?.unreachable),
     sent: (id) => {
       const { view } = state()
       if (view && key(view) === id) invalidate()
@@ -1094,6 +1095,28 @@ export function profileGroups(profile: string) {
   }
   // The uncovered channel of the watched Group that its server was last asked to watch instead of another.
   let moved: string | undefined
+  /** Its row says so, and the channel on screen. Only a watch that starts says that it is over. */
+  function noteBehind(groupId: string, code?: Behind) {
+    const before = state().behind
+    if (before.get(groupId) === code) return
+    const next = new Map(before)
+    if (code) next.set(groupId, code)
+    else next.delete(groupId)
+    useGroupsStore.setState({ behind: next })
+  }
+  /** Starts the live updates of a Group. */
+  async function watch(groupId: string, channelIds: string[], shown?: true) {
+    const token = generation
+    try {
+      const reply = (await askToWatch(groupId, channelIds, shown)) as Partial<GroupWatchReply> | null
+      if (token === generation) noteBehind(groupId)
+      return reply
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (token === generation && isBehind(code)) noteBehind(groupId, code)
+      throw error
+    }
+  }
   // How far each channel of a Group had come when the server last said so, by a message or as its watch started.
   const heads = new Map<string, Map<string, string>>()
   const noteHeads = (groupId: string, channels: unknown) => {
@@ -1103,7 +1126,7 @@ export function profileGroups(profile: string) {
   const others = otherGroups({
     async watch(groupId, channelIds) {
       const token = generation
-      const reply = (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null
+      const reply = await watch(groupId, channelIds)
       if (token === generation) noteHeads(groupId, reply?.channels)
       return reply
     },
@@ -1209,7 +1232,7 @@ export function profileGroups(profile: string) {
     const ask = ++watchAsks
     const outdated = () => token !== generation || ask !== watchAsks || watching !== target
     moved = open
-    askToWatch(target, channelIds, true).then(
+    watch(target, channelIds, true).then(
       (reply) => {
         if (outdated()) return
         watchInFlight = false
@@ -1218,7 +1241,7 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision, notLive, limits, uncapped } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, notLive, limits, uncapped } = reply ?? {}
         const channels = Array.isArray(listed) ? listed : []
         const before = covered
         covered = new Set(channels.map((c) => c.channelId))
@@ -1442,6 +1465,7 @@ export function profileGroups(profile: string) {
       noteCoverage(event.groupId)
       noteLimits(event.groupId)
       noteUncapped(event.groupId)
+      if (isBehind(event.error)) noteBehind(event.groupId, event.error)
     }
     if (event.reason === 'message') {
       const known = heads.get(event.groupId)
