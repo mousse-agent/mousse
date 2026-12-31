@@ -595,10 +595,15 @@ it('takes everything private away at once when access changed, and brings back o
     return request(method, input)
   }
   await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
-  // Nothing on the old word: no row, no words, no lock to press.
+  // Nothing on the old word: no row, no words, and no answer from the buttons, which only keep their place.
   expect(branches()).toEqual([])
   expect(host.querySelector('aside')?.textContent ?? '').not.toContain('3.60 a unit.')
-  expect(button('Private')).toBeUndefined()
+  for (const name of ['Private', 'Private conversations']) {
+    expect(button(name)?.getAttribute('aria-disabled')).toBe('true')
+    await press(name)
+  }
+  expect(box('Ask privately')).toBeFalsy()
+  expect(host.querySelector('aside[aria-label="Private conversations"]')).toBeNull()
   // It ended for this person, and an ordinary channel goes on.
   service.offered = service.offered.filter((method) => !method.startsWith('groups.private.'))
   service.held.get('p-prices')!.members = []
@@ -607,6 +612,7 @@ it('takes everything private away at once when access changed, and brings back o
   await until(() => expect(sent('groups.features').length).toBeGreaterThan(1))
   expect(branches()).toEqual([])
   expect(text()).not.toContain('3.60 a unit.')
+  expect(['Private', 'Private conversations'].filter((name) => button(name))).toEqual([])
   expect(box('Message #design')).toBeTruthy()
   expect(open).toEqual([])
 })

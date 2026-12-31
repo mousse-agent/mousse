@@ -76,6 +76,10 @@ export function createGroupPictures(call: Call) {
       else near.delete(target)
     next()
   }
+  async function readMain() {
+    const main = await call('groups.pictures.main', {}).catch(() => undefined)
+    store.setState({ main })
+  }
 
   return {
     store,
@@ -101,11 +105,10 @@ export function createGroupPictures(call: Call) {
     again() {
       for (const [picture, how] of asked) if (how === 'failed') asked.delete(picture)
       next()
+      // Known before a card is opened, so that it opens with what can be done there.
+      if (!store.getState().main?.mark) void readMain()
     },
-    async readMain() {
-      const main = await call('groups.pictures.main', {}).catch(() => undefined)
-      store.setState({ main })
-    },
+    readMain,
     /** It shows at once wherever this person has a face there. If the Group does not take it, what was there is back. */
     async choose(groupId: string, picture: OwnGroupPicture) {
       const main = picture === 'main'

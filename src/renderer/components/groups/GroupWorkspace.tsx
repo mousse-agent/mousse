@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Hash, Lock, MessageLock, Settings, UserPlus, Users, X } from '../../lib/icons'
 import { canCreate, offers, type EditMethod, useGroupsStore, type GroupView } from '../../stores/groupsStore'
-import { useOffered, usePrivateList } from '../../stores/groupPermissions'
+import { useAskedAgain, useOffered, usePrivateList } from '../../stores/groupPermissions'
 import { openReplies, useReplies } from '../../stores/groupReplies'
 import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
@@ -254,6 +254,7 @@ function GroupWorkspaceContent({
   const readers = useChannelAudience(view)
   const invitations = useGroupsStore((s) => s.invitations)
   const privately = useOffered(group.groupId)('groups.private.list')
+  const askedAgain = useAskedAgain(group.groupId, 'groups.private.list')
   const { conversations, failed: unlisted, behind } = usePrivateList(group.groupId, channel.channelId, privately)
   const away = useServerAway()
   const unread = unlisted || behind || away ? 0 : (conversations?.reduce((sum, c) => sum + c.unread, 0) ?? 0)
@@ -326,13 +327,14 @@ function GroupWorkspaceContent({
               </button>
             )}
             {/* The same for everyone who can ask privately, so it says nothing about anybody else. */}
-            {privately && (
+            {(privately || askedAgain) && (
               <button
                 className="settings-icon-btn group-private-open"
                 title="Private conversations"
+                aria-disabled={!privately || undefined}
                 aria-label={'Private conversations' + (unread ? `, ${unread} unread` : '')}
                 aria-expanded={!!at}
-                onClick={() => openPrivate(at ? undefined : { groupId: group.groupId, channelId: channel.channelId })}
+                onClick={() => privately && openPrivate(at ? undefined : { groupId: group.groupId, channelId: channel.channelId })}
               >
                 <MessageLock size={16} />
                 {unread > 0 && <small aria-hidden="true">{unread}</small>}

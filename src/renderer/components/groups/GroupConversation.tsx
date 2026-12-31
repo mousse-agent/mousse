@@ -426,6 +426,8 @@ export type ComposerPrivacy = {
   closed: boolean
   /** Absent where a box is always private. */
   toggle?: () => void
+  /** The lock is there and can't be pressed right now (`useAskedAgain`). */
+  held?: true
   /** The readers of exactly this message are known, so it can go. */
   ready: boolean
   sending?: boolean
@@ -662,6 +664,7 @@ export function GroupChatComposer({
               aria-pressed={closed}
               title={closed ? 'Private. Press to write to the channel' : 'Ask privately'}
               aria-label="Private"
+              aria-disabled={privacy.held}
               disabled={disabled}
               onClick={privacy.toggle}
             >

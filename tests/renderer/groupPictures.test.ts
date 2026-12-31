@@ -162,6 +162,11 @@ it('has them wherever a person has a face', async () => {
 it('offers another picture on my own card alone, and the way back only from another one', async () => {
   const main = { mark: 'mark', data: ME }
   await open({ messages: TALK, prepare: () => (sample.pictures.main = main) })
+  // Known before the card opens: nothing comes into it later.
+  sample.pictures.main = new Promise(() => {}) as never
+  await openCard()
+  expect(actions()).toEqual(['Add a picture for this Group'])
+  sample.pictures.main = main
   await openCard('one')
   expect(actions()).toEqual([])
   await openCard()
