@@ -93,8 +93,10 @@ function setup() {
   const hold: { method?: string; release?: () => void } = {}
   const sent: Array<{ text: string; mentions: string[]; fileIds: string[] }> = []
   const server = { offered: true }
+  const asked: string[] = []
   let next = 0
   const files = createGroupFiles((async (method: string, input: { fileId?: string }) => {
+    if (method === 'groups.files.offered') asked.push(method)
     if (hold.method === method) await new Promise<void>((resolve) => (hold.release = resolve))
     const code = fail.get(method)
     fail.delete(method)
@@ -162,6 +164,7 @@ function setup() {
   return {
     files,
     server,
+    asked,
     store,
     chat,
     fail,
@@ -169,6 +172,7 @@ function setup() {
     hold,
     sent,
     setClosed: (nextClosed: boolean) => act(() => controls.setClosed(nextClosed)),
+    render: () => act(async () => root.render(createElement(Harness))),
     /** Opened, with its messages there: whether the Group takes files is asked then. */
     async open() {
       await act(async () => root.render(createElement(Harness)))
@@ -266,6 +270,21 @@ it('asks again after a failed check, on the next word of the service', async () 
   expect(button('Attach files')).toBeUndefined()
   await act(async () => useGroupsStore.setState((now) => ({ words: now.words + 1 })))
   await until(() => expect(button('Attach files')).toBeDefined())
+})
+
+it('asks nothing for a pasted picture before the messages are there, and a second one leaves the answer on its way', async () => {
+  const s = setup()
+  await s.render()
+  await paste([picture()])
+  expect(s.asked).toEqual([])
+  expect(toasts).toHaveLength(1)
+  s.hold.method = 'groups.files.offered'
+  await s.open()
+  await paste([picture()])
+  s.hold.method = undefined
+  await act(async () => s.hold.release!())
+  await until(() => expect(button('Attach files')).toBeDefined())
+  expect(s.asked).toEqual(['groups.files.offered'])
 })
 
 it('never takes a picture into a private message', async () => {

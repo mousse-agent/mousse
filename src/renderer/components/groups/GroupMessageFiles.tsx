@@ -59,7 +59,7 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
     const owner = () => store.getState().owner
     const refuse = () => {
       const known = files.store.getState().offered.has(groupId)
-      if (!known) void files.ask(groupId)
+      if (!known && read) void files.ask(groupId, true)
       showToast({
         key: 'groups.files',
         tone: 'attention',
@@ -69,7 +69,7 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
       })
     }
     return { offered, refuse, held, set: (next) => files.set(box, place, owner(), next), retry: () => files.retry(box, place, owner()) }
-  }, [files, store, box, groupId, channelId, offered, held])
+  }, [files, store, box, groupId, channelId, read, offered, held])
 }
 
 /** Why some files are not in the message, in one line. */
