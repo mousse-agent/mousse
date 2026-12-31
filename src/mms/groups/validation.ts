@@ -2,6 +2,7 @@ import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups
 import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
 import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
 import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
+import { MAX_GROUP_TOOLS, type GroupToolsCalls } from '../../shared/groupTools'
 import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
@@ -1029,6 +1030,18 @@ const scheduleTime = exact({
   time: (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
   timeZone: isTimeZone
 })
+const digest: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+const toolPart: Rule = (v) => typeof v === 'string' && !!v && v.length <= 200 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const groupTool = exact({ serverId: toolPart, tool: toolPart, digest })
+const toolsInputs = {
+  'groups.channelTools.list': exact({ ...responderPlace, botId: id }),
+  'groups.channelTools.save': exact({
+    ...responderPlace, account, botId: id, opId: id, expectedVersion: (v) => v === null || id(v), readers: digest,
+    tools: (v) => Array.isArray(v) && v.length <= MAX_GROUP_TOOLS && v.every(groupTool)
+  })
+} satisfies Record<keyof GroupToolsCalls, Rule>
+export const validToolsInput = <M extends keyof GroupToolsCalls>(method: M, value: unknown): value is GroupToolsCalls[M][0] =>
+  toolsInputs[method](value)
 const scheduleInputs = {
   'groups.schedules.list': exact(responderPlace),
   'groups.schedules.save': exact(

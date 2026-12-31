@@ -194,6 +194,8 @@ import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
+import { ChannelTools } from './groups/tools/ChannelTools'
+import { mcpGroupTools } from './groups/tools/mcpTools'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -498,6 +500,7 @@ export class MmsProfileServices {
   readonly groupResponders: GroupResponders
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
+  readonly channelTools: ChannelTools
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -1084,7 +1087,7 @@ export class MmsProfileServices {
     const opened = openPersonalBots({
       profileHome: homeDir,
       // Read when the owner answers a card, long after both are there.
-      groupStillAlone: (asked) => this.groupResponders.stillAlone(asked),
+      groupStillAlone: (asked, lent) => this.groupResponders.stillAlone(asked, lent),
       threadWords: (threadId, runId) => turnWords(this.threads.loadThreadData(threadId).messages.map((row) =>
         row.turnId === runId && row.streaming ? { ...row, streaming: false, incomplete: true } : row
       ), runId),
@@ -2179,7 +2182,19 @@ export class MmsProfileServices {
     this.scheduled.setChannelRunner(this.channelSchedules)
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
+    const channelToolCatalogue = mcpGroupTools(() => this.orchestrator.botMcp())
+    this.channelTools = new ChannelTools({
+      root: join(this.homeDir, 'groups', 'tools'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      groups: this.groups,
+      catalogue: channelToolCatalogue,
+      bot: (groupId, channelId, botId) => this.groupResponders.personalAt(groupId, channelId, botId)
+    })
     this.groupResponders = new GroupResponders({
+      tools: this.channelTools,
+      // No bot posts under its owner's name until handoffs are joined, which bring the ledger that tells (`ChannelHandoffs`).
+      handoffs: { originOf: () => ({ kind: 'none' }) },
       rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
@@ -4581,6 +4596,7 @@ export class MmsProfileServices {
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
     this.channelSchedules.left(groupId)
+    this.channelTools.deleteGroup(groupId)
     this.managedHosted?.left(groupId)
   }
 
