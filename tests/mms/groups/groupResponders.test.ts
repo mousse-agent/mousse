@@ -1343,6 +1343,28 @@ describe('a question in the words of another bot of the owner', () => {
       expect([begun!.still(), stands!()]).toEqual([false, false])
     })
 
+    it.each([[false], [true]])('asks its owner’s bots past its lines with a result that came back, and none once that chain is over (over: %s)', async (over) => {
+      lend()
+      comesBack()
+      let target = ''
+      const { botId, responders } = await withTools(async () => {
+        if (over) running = false
+        return `next <@${target}>`
+      })
+      group.asks = true
+      const made = [] as string[]
+      for (const name of ['Lead', 'Target']) made.push((await responders.save(change({ opId: name, name }))).botId)
+      target = made[1]!
+      think = async () => 'done'
+      reporting = linesOf([made[0]!, botId, target], ['delegate'])
+      group.mention(botId, ME, 'results')
+      await settled()
+      await settled()
+      const own = replies().filter((one) => one.botId === botId)
+      expect(own.map(({ mentions }) => mentions)).toEqual(over ? [] : [[target]])
+      expect(askedBots()).toEqual(over ? [] : ['Target'])
+    })
+
     it.each<[string, () => void]>([
       ['did not make the Group', () => { creators = { check: async () => undefined } }],
       ['can not be told to have made it', () => { creators = { check: async () => { throw no('storage_unavailable') } } }],

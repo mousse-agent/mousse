@@ -15,7 +15,7 @@ import { askable, askNote, notAsked, tagsMany, written, type Asked } from './bot
 import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
 import { fitted, messagesOf } from './replyMessages'
 import type { ReportingBounds } from '../../../shared/groupReporting'
-import { CREATOR_NOTE, reportingNote } from '../reporting/reportingNote'
+import { CREATOR_GOES_ON, CREATOR_NOTE, reportingNote } from '../reporting/reportingNote'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import type { ChannelReads, ReadAsCreator, ReadWords } from '../access/ChannelReads'
@@ -1227,8 +1227,6 @@ export class GroupResponders {
         const { personal } = run.kept
         // Words of a bot from another channel, or that only may be, ask nobody here: they have none of the owner's say.
         const passedOn = this.passedOn(run, row)
-        const asks = !passedOn && (await this.asks())
-        if (!still()) continue
         // The say of the bot that made the Group is there for its owner's own words, and for what comes back of work it gave
         // for them. That it made the Group is what lets it go on with the latter at all.
         let creator: CreatorProof | undefined
@@ -1246,6 +1244,8 @@ export class GroupResponders {
           if (began?.by === 'continued' && !creator) began = undefined
         }
         const chain = began?.by === 'continued' ? began : undefined
+        const asks = (!passedOn || !!chain) && (await this.asks())
+        if (!still()) continue
         const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
         const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
         const checkedAs = (grant: string) => {
@@ -1264,16 +1264,19 @@ export class GroupResponders {
           if (memberId === hostId && askerId === hostId) beyond = await this.deps.creators?.check(groupId, from!).catch(() => undefined)
           if (!still()) continue
           if (!beyond) return this.passed('the asking bot has no line to this one')
-        } else if (seated && began?.by === 'owner') beyond = creator
-        // In a turn of its owner's words that bot may ask any of their bots here, whatever its place.
-        const inLine = seated && beyond && !from
-          ? new Set([...seated, ...access.info.bots.filter((bot) => bot.ownerMemberId === hostId).map((bot) => bot.botId)])
+        } else if (chain || (seated && began?.by === 'owner')) beyond = creator
+        // That bot may ask any of its owner's bots here, whatever its place. When it goes on with a result it holds another
+        // bot's words, so then it asks nobody else's.
+        const inLine = beyond && !from
+          ? new Set([...(chain ? [] : seated ?? []), ...access.info.bots.filter((bot) => bot.ownerMemberId === hostId).map((bot) => bot.botId)])
           : seated
-        const ruled = [...(bounds && (seated || asked) ? ['reporting', bounds.version] : []), ...(beyond ? ['creator', String(beyond.version)] : [])]
+        const ruled = [...(bounds && (seated || asked) ? ['reporting', bounds.version] : []), ...(beyond ? ['creator', String(beyond.version)] : []), ...(chain ? ['continued', chain.pin] : [])]
         const at = inLine ? { ...access, inLine } : access
         let guarded = false
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
-          const { text, mentions, left } = written(reply, at, botId, asks, passedOn ? 'none' : asked)
+          const { text, mentions, left } = written(reply, at, botId, asks, passedOn && !chain ? 'none' : asked)
+          // The say of the bot that asks is in no permit of this one. That of this bot, and its chain, are (`live`).
+          if (beyond && !beyond.still()) throw refusal('withdrawn')
           if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
           return this.deps.groups.managed('groups.bots.reply', {
             groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {}),
@@ -1281,7 +1284,7 @@ export class GroupResponders {
           }, { still: current })
         }
         const note = [
-          beyond && !from ? CREATOR_NOTE : bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
+          beyond && !from ? (chain ? CREATOR_GOES_ON : CREATOR_NOTE) : bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
           asks ? askNote(at, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
         ].filter(Boolean).join('\n')
         if (personal) {
