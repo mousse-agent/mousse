@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { AppletReference } from '../../../shared/applets'
 import { readAppletAppearance, subscribeAppletAppearance } from './appearance'
 import { appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from './appletHeights'
-import type { AppletUiEvent } from '../../../shared/appletRuntime'
+import type { AppletSight, AppletUiEvent } from '../../../shared/appletRuntime'
 import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { AppletConversation } from './appletActions'
@@ -93,7 +93,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     let intersecting = false
     // On screen, not just near it: only a card out of sight may lose its page to a newer applet.
     let onScreen = false
-    let shown = true
+    let told: AppletSight = 'shown'
     let appearance = readAppletAppearance()
     let resizeTimer: ReturnType<typeof setTimeout> | undefined
     let sized = false
@@ -113,10 +113,11 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     }
     const report = () => {
       const id = runtime.current
-      if (!id || shown === onScreen) return
-      shown = onScreen
-      const sent = api.visible({ runtimeId: id, visible: onScreen })
-      if (!onScreen) void sent.then(slotMayBeFree, () => {})
+      const sight = !onScreen ? 'away' : document.visibilityState === 'visible' ? 'shown' : 'covered'
+      if (!id || told === sight) return
+      told = sight
+      const sent = api.sight({ runtimeId: id, sight })
+      if (sight === 'away') void sent.then(slotMayBeFree, () => {})
       else void sent.catch(() => {})
     }
     const retry = () => {
@@ -157,7 +158,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
           return
         }
         runtime.current = result.runtimeId
-        shown = true
+        told = 'shown'
         setReadOnly(Boolean(result.readOnly))
         setSrc(result.src)
         report()
@@ -204,10 +205,12 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       (entries) => {
         onScreen = entries.some((entry) => entry.isIntersecting)
         report()
+        if (onScreen) void start()
       },
       { root: scroller }
     )
     sight.observe(node)
+    document.addEventListener('visibilitychange', report)
     const unsubscribeAppearance = subscribeAppletAppearance((value) => {
       appearance = value
       const id = runtime.current
@@ -218,7 +221,9 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       if (event.runtimeId !== runtime.current) return
       if (event.type === 'released') {
         drop()
-        void start()
+        // A card only near the screen waits until it is on it. Starting again here, it would take the slot of another
+        // card near the screen, which would take the next one's: with more cards near than slots, without end.
+        if (onScreen) void start()
         return
       }
       if (event.type === 'error') {
@@ -254,6 +259,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       slotWaiters.delete(retry)
       intersection.disconnect()
       sight.disconnect()
+      document.removeEventListener('visibilitychange', report)
       unsubscribe()
       unsubscribeAppearance()
       unsubscribeComputer?.()

@@ -447,6 +447,25 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
+  it('sends the selected place only to a bot computer that understands it', async () => {
+    const source = owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Now retry' })
+    const quotes = [{ quote: 0, messageId: source.id, part: 0, start: 4, end: 9, before: 'Now ', after: '' }]
+    const text = '> retry\n\nwhy?'
+    const send = (clientRequestId: string) => viewer.dispatch('bots.chat.send', { botId: q, text, quotes, clientRequestId })
+    expect((await send('router-quote-new')).message).toMatchObject({ text, quotes })
+    const client = viewer.mms.bridge.router.client
+    const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
+    const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+      const versions = await offered.apply(client, args)
+      return versions && { ...versions, 'bots.chat.send': 6 }
+    })
+    try {
+      const { message } = await send('router-quote-old')
+      expect(message.text).toBe(text)
+      expect(message.quotes).toBeUndefined()
+    } finally { older.mockRestore() }
+  }, 60_000)
+
   it("hands which question a reply answers to the bot's computer, and sends one from before that word the reply alone", async () => {
     const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
     const client = viewer.mms.bridge.router.client

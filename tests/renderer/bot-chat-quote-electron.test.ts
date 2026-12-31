@@ -1,8 +1,8 @@
 /**
  * A quote of selected text in a bot's chat, in a real Chromium window: clicking it takes the reader to the very words it
  * was made of, which blink, also when the chat says them many times (twice in that message, again in a nearer one), when
- * their message is not loaded yet, and when they are under a long message's fold. The pills look the same and the bot is
- * sent the same words as before.
+ * their message is not loaded yet, and when they are under a long message's fold. The pills look the same and
+ * the words sent are the same; where each was selected goes beside them, for the bot.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -23,7 +23,7 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 } }
 
 type View = { words: string | null; message: string | null; before: string | null; inView: boolean; lit: Array<string | null>; top: number; toast: boolean }
-type Evidence = { draft: string; sent: Array<{ text: string; replyTo?: string }>; second: View; again: View; first: View; other: View; nearEnd: View; near: View; older: View; settled: View; oldest: View; folded: View; resting: View; visible: View; before: View; missing: View; still: View; pageErrors: string[]; rendererErrors: string[] }
+type Evidence = { draft: string; sent: unknown[]; second: View; again: View; first: View; other: View; nearEnd: View; near: View; older: View; settled: View; oldest: View; folded: View; resting: View; visible: View; before: View; missing: View; still: View; pageErrors: string[]; rendererErrors: string[] }
 
 it('takes a quote of selected text in a bot chat to the exact words it was made of', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-bot-chat-quote-'))
@@ -45,10 +45,18 @@ it('takes a quote of selected text in a bot chat to the exact words it was made 
     const all = JSON.stringify(evidence)
     expect(evidence.pageErrors, all).toEqual([])
 
-    // The three quotes look alike in the composer, and are sent as their words alone.
+    // The three quotes look alike in the composer and in the message's words. Where each is from is sent beside them:
+    // its message, its place in the text as shown (UTF-16, so the rocket counts twice) and the words around it.
     const pill = '\u2003\u00a0“retry\u00a0the\u00a0build”'
     expect(evidence.draft, all).toBe(`${pill} this one? ${pill} ${pill} `)
-    expect(evidence.sent[0], all).toEqual({ text: '> retry the build\n\nthis one?\n\n> retry the build\n\n> retry the build' })
+    expect(evidence.sent[0], all).toEqual({
+      text: '> retry the build\n\nthis one?\n\n> retry the build\n\n> retry the build',
+      quotes: [
+        { quote: 0, messageId: 'm140', part: 0, start: 69, end: 84, before: 'First 🚀 do not retry the build yet. Once the disk is clean, you can ', after: ' and it passes.' },
+        { quote: 1, messageId: 'm140', part: 0, start: 16, end: 31, before: 'First 🚀 do not ', after: ' yet. Once the disk is clean, you can retry the build and it passes.' },
+        { quote: 2, messageId: 'm156', part: 0, start: 18, end: 33, before: 'Say so and I will ', after: ' tonight.' }
+      ]
+    })
 
     // Each goes to its own place: the same words twice in m140, and in the nearer m156.
     const there = { words: 'retry the build', inView: true, lit: [] }

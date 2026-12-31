@@ -9,16 +9,20 @@ import claudeAsset from '../assets/provider-icons/claude.svg'
 import awsAsset from '../assets/provider-icons/aws-color.svg'
 import azureAsset from '../assets/provider-icons/azure-color.svg'
 import basetenAsset from '../assets/provider-icons/baseten.svg'
+import cartesiaAsset from '../assets/provider-icons/cartesia.svg'
 import cerebrasAsset from '../assets/provider-icons/cerebras-color.svg'
 import cloudflareAsset from '../assets/provider-icons/cloudflare-color.svg'
 import cohereAsset from '../assets/provider-icons/cohere-color.svg'
 import copilotAsset from '../assets/provider-icons/copilot-color.svg'
+import deepgramAsset from '../assets/provider-icons/deepgram.svg'
 import deepseekAsset from '../assets/provider-icons/deepseek-color.svg'
+import elevenlabsAsset from '../assets/provider-icons/elevenlabs.svg'
 import fireworksAsset from '../assets/provider-icons/fireworks-color.svg'
 import githubAsset from '../assets/provider-icons/github.svg'
 import googleAsset from '../assets/provider-icons/google-color.svg'
 import groqAsset from '../assets/provider-icons/groq.svg'
 import huggingfaceAsset from '../assets/provider-icons/huggingface-color.svg'
+import inworldAsset from '../assets/provider-icons/inworld.svg'
 import kimiAsset from '../assets/provider-icons/kimi-color.svg'
 import metaAsset from '../assets/provider-icons/meta-color.svg'
 import minimaxAsset from '../assets/provider-icons/minimax-color.svg'
@@ -29,6 +33,8 @@ import openrouterAsset from '../assets/provider-icons/openrouter-color.svg'
 import openaiAsset from '../assets/provider-icons/openai.svg'
 import opencodeAsset from '../assets/provider-icons/opencode.svg'
 import qwenAsset from '../assets/provider-icons/qwen-color.svg'
+import sarvamAsset from '../assets/provider-icons/sarvam.svg'
+import sonioxAsset from '../assets/provider-icons/soniox.svg'
 import togetherAsset from '../assets/provider-icons/together-color.svg'
 import vercelAsset from '../assets/provider-icons/vercel.svg'
 import xaiAsset from '../assets/provider-icons/xai.svg'
@@ -180,16 +186,20 @@ const PROVIDER_ASSET_ICONS: Record<string, ProviderAsset> = {
   aws: { src: awsAsset },
   azure: { src: azureAsset },
   baseten: { src: basetenAsset, monochrome: true },
+  cartesia: { src: cartesiaAsset, monochrome: true, color: '#309D4B' },
   cerebras: { src: cerebrasAsset },
   cloudflare: { src: cloudflareAsset },
   cohere: { src: cohereAsset },
   copilot: { src: copilotAsset },
+  deepgram: { src: deepgramAsset, monochrome: true },
   deepseek: { src: deepseekAsset },
+  elevenlabs: { src: elevenlabsAsset, monochrome: true },
   fireworks: { src: fireworksAsset },
   github: { src: githubAsset, monochrome: true },
   google: { src: googleAsset },
   groq: { src: groqAsset, monochrome: true },
   huggingface: { src: huggingfaceAsset },
+  inworld: { src: inworldAsset, monochrome: true },
   kimi: { src: kimiAsset },
   meta: { src: metaAsset },
   minimax: { src: minimaxAsset },
@@ -201,6 +211,8 @@ const PROVIDER_ASSET_ICONS: Record<string, ProviderAsset> = {
   'opencode-go': { src: opencodeAsset, monochrome: true },
   openrouter: { src: openrouterAsset },
   qwen: { src: qwenAsset },
+  sarvam: { src: sarvamAsset, monochrome: true },
+  soniox: { src: sonioxAsset, monochrome: true },
   together: { src: togetherAsset },
   vercel: { src: vercelAsset, monochrome: true },
   xai: { src: xaiAsset, monochrome: true },
@@ -468,12 +480,14 @@ const ACP_AGENT_BRANDS: Readonly<Record<string, string>> = {
 /**
  * Maps a provider id to a logo key. Accepts legacy `llmProvider` names
  * (`codex`, `claude-subscription`), provider instance ids (`claude`,
- * `antigravity`, `codex`, `pi:<provider>`, added `<driver>:<slug>`) and pi-ai provider ids.
+ * `antigravity`, `codex`, `pi:<provider>`, added `<driver>:<slug>`), pi-ai provider ids and speech
+ * connections (`speech-<provider>`).
  * An ACP entry (`acp:<slug>`) is a known agent only by its exact slug (`acp:opencode`), else `acp`.
  */
 export function normalizeProviderId(providerId: string): string {
   let id = providerId.trim().toLowerCase()
   if (id.startsWith('acp:')) return Object.hasOwn(ACP_AGENT_BRANDS, id.slice(4)) ? ACP_AGENT_BRANDS[id.slice(4)]! : 'acp'
+  if (id.startsWith('speech-')) id = id.slice(7)
   // A model API is named by its provider.
   if (id.startsWith('pi:') && id.length > 3) id = id.slice(3)
   // Added instances are `<driver>:<slug>` (a second Claude Code account is `claude:work`).

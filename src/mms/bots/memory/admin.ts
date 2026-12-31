@@ -121,7 +121,7 @@ export function createBotMemoryAdmin(options: BotMemoryAdminOptions): BotMemoryA
     },
     // Each entry goes through the owner's Forget, in one transaction: its words leave the journal, the chat and the
     // packs as they do for one, and its hash is kept so it is not learned again.
-    hiding: (botId) => store.hiding(botId, MEMORY_SECRET_DOTS),
+    hiding: (botId, options) => store.hiding(botId, MEMORY_SECRET_DOTS, options),
     forgetAll: (botId) => store.write(() => {
       const entries = store.list(botId).entries
       if (!entries.length) return 0

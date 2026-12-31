@@ -21,6 +21,7 @@ import {
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
+import { withoutQuoteSourcesNote } from '../../../shared/quoteSources'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -316,6 +317,15 @@ export class ThreadRouter implements ThreadRouterPort {
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { ...this.outgoing(node), placeOf: (id) => placeOfComputer(this.options.services, id) }
     const owner = this.ownerParams(method, row, split.params, context)
+    const field = MESSAGE_TEXT_PARAMS[method]
+    const words = field && owner[field]
+    if (field && typeof words === 'string') {
+      const visible = withoutQuoteSourcesNote(words)
+      if (visible !== words) {
+        const versions = await this.client.versionsOrRefusal(node, ctx.connection.lifetime)
+        if ((versions?.['queue.edit'] ?? 0) < 3) owner[field] = visible
+      }
+    }
     // The command line routes as it works here: a first message sent unbound, and no answer to a held chain. Only a
     // window's call carries what a window adds.
     const fromWindow = ctx.connection.clientType === 'gui'

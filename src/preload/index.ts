@@ -453,7 +453,7 @@ const api = {
   applets: {
     get: input => invoke('applets:get', input),
     mount: input => invoke('applets:mount', input),
-    visible: input => invoke('applets:visible', input),
+    sight: input => invoke('applets:sight', input),
     appearance: input => invoke('applets:appearance', input),
     unmount: input => invoke('applets:unmount', input),
     export: input => invoke('applets:export', input),
@@ -1707,6 +1707,8 @@ const api = {
   providers: {
     setSpeechKey: (providerId: string, apiKey: string | null, replace: boolean): Promise<void> =>
       invoke('providers:setSpeechKey', providerId, apiKey, replace),
+    /** Reads a provider's list of speech models again now. How it went comes with the voice models (`VoiceModel.list`). */
+    refreshSpeechModels: (providerId: string): Promise<void> => invoke('providers:refreshSpeechModels', providerId),
     getUsage: () => invoke('providers:getUsage'),
     /** Every provider the usage page shows, with its last reading, before any is read. */
     usageSlots: (): Promise<UsageSlotsResponse> => invoke('providers:usageSlots'),

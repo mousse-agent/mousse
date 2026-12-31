@@ -29,6 +29,12 @@ export type AppletMounted = { runtimeId: string; src: string; readOnly?: true } 
  * keyboard back to the thread.
  */
 export interface AppletUiEvent { runtimeId: string; type: 'ready' | 'resize' | 'error' | 'conversation-input' | 'state-changed' | 'wheel' | 'escape' | 'released'; height?: number; message?: string; text?: string; deltaY?: number }
+/**
+ * Where a running applet's card is: `shown` on screen; `covered` on screen in a window nobody sees (minimized, hidden),
+ * so it rests but keeps its slot; `away` scrolled out of sight, where a newer applet may take its slot.
+ */
+export const APPLET_SIGHTS = ['shown', 'covered', 'away'] as const
+export type AppletSight = (typeof APPLET_SIGHTS)[number]
 export interface AppletApi {
   get(input: AppletIdentity): Promise<Pick<AppletBundle, 'appletId' | 'revisionId' | 'sourceHash' | 'title' | 'description' | 'source'>>
   /**
@@ -36,8 +42,7 @@ export interface AppletApi {
    * holds an applet on screen; try again once one is unmounted or leaves the screen.
    */
   mount(input: AppletMountRequest): Promise<AppletMounted>
-  /** The applet's card left the screen (it may be released for a newer applet) or came back. */
-  visible(input: {runtimeId: string; visible: boolean}): Promise<void>
+  sight(input: {runtimeId: string; sight: AppletSight}): Promise<void>
   appearance(input:{runtimeId:string;appearance:AppletAppearance}):Promise<void>
   unmount(input: {runtimeId:string}): Promise<void>
   export(input: AppletIdentity & {format:'html'|'source'|'png';runtimeId?:string;appearance?:AppletAppearance}): Promise<{cancelled:boolean}>
