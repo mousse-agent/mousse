@@ -301,13 +301,15 @@ export class ChannelHandoffs {
     if (!record?.chain) return undefined
     const { chain } = record
     const { groupId, account } = record
+    // Every change of the sign-in ends this proof. Asked again after it, the ledger says whether it goes on.
+    const { life } = this
     if (chain.round >= ROUNDS || !this.live(groupId, account, chain)) return undefined
     return {
       began: { ...record.began },
       pin: digest('continues', record.id, record.began.messageId, record.words!),
       still: () => {
         try {
-          return this.live(groupId, account, chain)
+          return this.life === life && this.live(groupId, account, chain)
         } catch {
           return false
         }
@@ -327,8 +329,8 @@ export class ChannelHandoffs {
   }
 
   /** Whether what began it still stands, for whoever is signed in now. */
-  private live(groupId: string, account: string, { by, at }: Chain): boolean {
-    return this.on() && this.owner() === account && this.now() - at < CHAIN_MS &&
+  private live(groupId: string, account: string, { by, at, ended }: Chain): boolean {
+    return this.on() && !ended && this.owner() === account && this.now() - at < CHAIN_MS &&
       (by === 'owner' || this.deps.schedules?.().stands(groupId, by) === true)
   }
 
@@ -474,9 +476,9 @@ export class ChannelHandoffs {
   start(): void {
     this.stop()
     this.started = true
-    if (!this.on()) return
     const account = this.owner()
-    if (!account) return
+    if (account) this.endOthers(account)
+    if (!this.on() || !account) return
     for (const { groupId } of this.store.all(account)) {
       try {
         this.edit(groupId, (kept) => {
@@ -499,6 +501,23 @@ export class ChannelHandoffs {
       }
       void this.kick(groupId)
       void this.reconcile(groupId)
+    }
+  }
+
+  /** Somebody else is signed in now. What the others' words began is over for good: only a new word of theirs begins again. */
+  private endOthers(account: string): void {
+    for (const kept of this.store.others(account)) {
+      const before = JSON.stringify(kept)
+      for (const { chain } of kept.origins) if (chain) chain.ended = true
+      for (const hand of kept.hands) {
+        if (hand.chain || hand.items.some((item) => item.creator !== undefined)) hand.chain = { ...(hand.chain ?? { by: 'owner', at: 0, round: 0 }), ended: true }
+      }
+      if (JSON.stringify(kept) === before) continue
+      try {
+        this.store.save(kept)
+      } catch (error) {
+        console.warn('[groups] what another account began could not be ended', { code: codeOf(error) })
+      }
     }
   }
 

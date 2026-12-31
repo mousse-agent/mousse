@@ -9,9 +9,10 @@ import { refusal } from '../bots/responderWire'
 
 /**
  * What a bot that made the Group goes on with by itself: whose word began it, noted then and never guessed later. `round`:
- * how often it went on since. Work without one goes no further than its result.
+ * how often it went on since. `ended`: somebody else signed in since, so it is over also once its owner is back. Work
+ * without one goes no further than its result.
  */
-export type Chain = { by: 'owner' | { id: string; revision: string }; at: number; round: number }
+export type Chain = { by: 'owner' | { id: string; revision: string }; at: number; round: number; ended?: true }
 
 /**
  * Where a message that Mousse posts for a bot comes from. Written before the message is sent, and never changed after but
@@ -128,6 +129,14 @@ export class HandoffStore {
     return this.names().flatMap((name) => {
       const kept = this.read(join(this.root, name))
       return kept?.account === account ? [kept] : []
+    })
+  }
+
+  /** What other accounts have here, as far as it can be read. */
+  others(account: string): KeptHandoffs[] {
+    return this.names().flatMap((name) => {
+      const kept = this.read(join(this.root, name))
+      return kept && kept.account !== account ? [kept] : []
     })
   }
 
