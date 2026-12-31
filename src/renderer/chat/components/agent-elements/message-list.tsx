@@ -2218,7 +2218,7 @@ export const MessageList = memo(function MessageList({
     const container = chatContainerRef.current;
     if (!container) return;
 
-    const programmatic = isProgrammaticScroll();
+    const programmatic = isProgrammaticScroll() || Boolean(followerRef.current?.unmoved());
     dispatchFollow({ type: "scroll", atBottom: isAtBottom(), programmatic });
     followerRef.current?.settle();
     // Skip auto-scroll noise (streaming follow, mount pin, marker glide) —

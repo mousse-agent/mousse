@@ -89,6 +89,8 @@ export function createEndFollower(options: {
   let glideFrame = 0;
   /** The transcript changed size while the reader held it. */
   let missed = false;
+  /** Where our last scroll put the view. */
+  let landedAt = -1;
   let glided: HTMLElement[] = [];
   let lastAnchor: {
     row: Element;
@@ -144,6 +146,7 @@ export function createEndFollower(options: {
   const write = (container: HTMLElement, top: number) => {
     options.onProgrammaticScroll();
     container.scrollTop = top;
+    landedAt = container.scrollTop;
   };
 
   const stopCollapse = () => {
@@ -425,6 +428,11 @@ export function createEndFollower(options: {
     resume() {
       if (missed) this.follow();
     },
+    /**
+     * The view of a reader who has not left the end is still where our last scroll put it: a scroll event is that one's,
+     * however late a slow frame brings it. The reply has often grown past the view by then.
+     */
+    unmoved: () => options.mode() !== "free" && Math.abs((options.container()?.scrollTop ?? NaN) - landedAt) < 1,
     /** Whether a sent message is still gliding in. */
     gliding: () => glide !== null,
 
