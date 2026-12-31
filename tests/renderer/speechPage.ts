@@ -40,6 +40,7 @@ export const fakes = {
   /** How a download here ends; the test decides when. */
   download: vi.fn((_modelId: string): Promise<LocalModelStatus> => new Promise(() => undefined)),
   cancel: vi.fn(async (_modelId: string) => undefined),
+  refresh: vi.fn(async (_providerId: string) => undefined),
   remove: vi.fn(async (modelId: string): Promise<LocalModelStatus> => ({ modelId, state: { status: 'not-downloaded' } })),
   progress: (_event: { requestId: string; node: string; data: unknown }): void => undefined,
   status: (_status: LocalModelStatus): void => undefined,
@@ -79,7 +80,7 @@ export function setUpPage(): void {
   // jsdom lays nothing out; the dialog looks for what is on screen.
   Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList
   Object.assign(fakes, { studio: () => studioOffer(), ready: [], online: [] })
-  for (const fake of [fakes.download, fakes.cancel, fakes.remove, update]) fake.mockClear()
+  for (const fake of [fakes.download, fakes.cancel, fakes.refresh, fakes.remove, update]) fake.mockClear()
   fakes.download.mockImplementation(() => new Promise(() => undefined))
   const listeners = new Set<(status: LocalModelStatus) => void>()
   fakes.status = (status) => listeners.forEach((listener) => listener(status))
@@ -91,6 +92,7 @@ export function setUpPage(): void {
     'platformRequest.request': async (method: string, call: RemoteCall) => (method === 'speech.remote.call' ? fakes.studio(call) : undefined),
     'speech.onRemoteProgress': (listener: typeof fakes.progress) => ((fakes.progress = listener), () => undefined),
     'providers.onSnapshots': (listener: (event: ProviderSnapshotsEvent) => void) => (watching.add(listener), () => watching.delete(listener)),
+    'providers.refreshSpeechModels': fakes.refresh,
     'settings.getOptions': async () => ({ llmProviders: [], voiceModels: fakes.online }),
     ...Object.fromEntries(['dictation', 'readAloud'].flatMap((kind) => [
       [`${kind}.localModels`, list],
@@ -138,7 +140,7 @@ export const pick = async (title: string, option: string): Promise<void> => {
 }
 
 export const dialog = () => document.querySelector<HTMLElement>('[role=dialog]')
-export const place = (name: string) => [...document.querySelectorAll('.sp-rail button')].find((entry) => entry.querySelector('span')?.textContent === name)
+export const place = (name: string) => [...document.querySelectorAll('.sp-rail button')].find((entry) => entry.querySelector('.sp-rail-name')?.textContent === name)
 export const models = () => [...document.querySelectorAll<HTMLElement>('.sp-scroll .sp-tr')]
 /** Each model of the window as its cells read. */
 export const cells = (entry: Element) => [...entry.querySelectorAll('[role=cell]')].map((cell) => cell.textContent)

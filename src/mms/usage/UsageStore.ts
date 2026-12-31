@@ -1,5 +1,6 @@
 import type { ProviderUsage, UsageAccount, UsageSlot } from '../../shared/providerAuth'
 import type { MmsProfileServices } from '../MmsProfileServices'
+import { tracksSpend } from '../providers/apiSpend'
 import { limitReadings } from '../usageHistory/limitReadings'
 
 /**
@@ -22,6 +23,8 @@ export const USAGE_WATCH_LEASE_MS = 7 * 60_000
 const DUE_SLACK_MS = 30_000
 /** How often the limits are read in the background, so their trends have a point at least this often. */
 export const LIMIT_POLL_EVERY_MS = 15 * 60_000
+/** How often a key with a spending history is read in the background, so its graph has a point for each day Mousse runs. */
+export const SPEND_POLL_EVERY_MS = 60 * 60_000
 /** Short wait after a window's `resetsAt` passes before auto-refreshing once. */
 export const RESET_REFRESH_DEBOUNCE_MS = 2_000
 /** Node caps `setTimeout` delays at 2^31-1 ms (~24.8 days); cap well below that. */
@@ -44,6 +47,8 @@ export interface UsageStoreDeps {
   clock?: () => number
   deadlineMs?: number
   resetDebounceMs?: number
+  /** Whether this provider is an API key with a spending history (`apiSpend`). */
+  tracksSpend?(providerId: string): boolean
 }
 
 interface Kept {
@@ -505,7 +510,7 @@ export class UsageStore {
       }
     }
 
-    // 3. Idle 15-minute trend poll (skips signedOut, api_key, and onRequestOnly).
+    // 3. Idle 15-minute trend poll (skips signedOut, onRequestOnly, and an api_key without a spending history).
     if (this.polling && this.nextPollAt !== null && now >= this.nextPollAt) {
       this.nextPollAt = now + LIMIT_POLL_EVERY_MS
       await this.pollTrends()
@@ -514,17 +519,22 @@ export class UsageStore {
     this.scheduleNext()
   }
 
-  /** Runs one idle trend-poll round, skipping signed-out, API-key, and `onRequestOnly` providers. */
+  /**
+   * Runs one idle trend-poll round, skipping signed-out and `onRequestOnly` providers. An API key is read only for its
+   * spending history, and less often than a plan's limits.
+   */
   async pollTrends(): Promise<void> {
     if (this.stopped || this.pollRunning) return
     this.pollRunning = true
     try {
       for (const slot of this.deps.slots()) {
         if (this.stopped) return
-        if (slot.signedOut || slot.authType === 'api_key' || slot.onRequestOnly) continue
-        const recorded = await this.deps.lastTrendReadAt?.(slot.id)
+        if (slot.signedOut || slot.onRequestOnly) continue
+        const spend = this.deps.tracksSpend?.(slot.id) === true
+        if (slot.authType === 'api_key' && !spend) continue
+        const recorded = spend ? 0 : await this.deps.lastTrendReadAt?.(slot.id)
         if (recorded === undefined) continue
-        if (this.now() - Math.max(recorded, this.keptAt(slot.id) ?? 0) < LIMIT_POLL_EVERY_MS) continue
+        if (this.now() - Math.max(recorded, this.keptAt(slot.id) ?? 0) < (spend ? SPEND_POLL_EVERY_MS : LIMIT_POLL_EVERY_MS)) continue
         await this.ensureFresh(slot.id, { force: true, allowOnRequestOnly: false }).catch(() => undefined)
       }
     } catch {
@@ -613,7 +623,8 @@ function makeProfileStore(mms: MmsProfileServices): UsageStore {
       return mms.claudeSubscription.usageAccount(accountId, signal)
     },
     recordLimit: (usage) => recordLimitReading(mms, usage),
-    lastTrendReadAt: (providerId) => limitReadings(mms.getProfileHomeDir()).lastReadAt(providerId)
+    lastTrendReadAt: (providerId) => limitReadings(mms.getProfileHomeDir()).lastReadAt(providerId),
+    tracksSpend
   })
 }
 

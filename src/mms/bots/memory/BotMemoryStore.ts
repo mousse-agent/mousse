@@ -45,6 +45,7 @@ import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprin
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
+import { quoteSourceLine, sentQuotesOf, type SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * The bot memory store (docs/plans/bot-context.md §3, §6–§8) over `bots.db`: the journal (append,
@@ -600,9 +601,9 @@ export class BotMemoryStore {
   }
 
   /** Hides each password this bot's memory keeps in a text written elsewhere: its mark names the entry, or is `mark`. */
-  hiding(botId: string, mark?: string): (text: string) => string {
+  hiding(botId: string, mark?: string, options?: { short?: boolean }): (text: string) => string {
     return secretHider(this.all('SELECT id, secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL ORDER BY length(secret) DESC, row_id DESC', botId)
-      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })))
+      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })), options)
   }
 
   hideSecrets(botId: string, text: string): string {
@@ -1386,9 +1387,40 @@ export class BotMemoryStore {
     }
   }
 
+  /** Short passwords are safe to match here. A coincidental match loses only the optional context.
+   * Replace the original line before general redaction can change its words. */
+  private cutQuoteContext(botId: string, values: readonly string[]): void {
+    if (!this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'")) return
+    const hide = secretHider(values.map((value) => ({ value, mark: '' })), { short: true })
+    // A selection on another device can still have the original context after Forget.
+    // Keep only the affected message ids, including for short secrets left alone in ordinary text.
+    for (const row of this.all('SELECT id, text FROM bot_messages WHERE bot_id = ?', botId)) {
+      if (hide(row.text as string) !== row.text)
+        this.run("INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, 'true')", botId, `quote-private:${row.id}`)
+    }
+    for (const row of this.all('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL', botId)) {
+      const sources = JSON.parse(row.quotes_json as string) as SentQuoteSource[]
+      const words = sentQuotesOf(row.text as string)
+      const quotes = sources.map((source) => {
+        const { before = '', after = '', ...place } = source
+        if (hide(before) === before && hide(after) === after) return source
+        const quote = words[source.quote]
+        if (row.activation_id && quote !== undefined) {
+          const journal = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${source.messageId}`)
+          const ref = journal && `j${String(journal.seq)}`
+          replaceQuoteLine(this.db, botId, row.id as string, row.activation_id as string, quoteSourceLine(source, quote, ref), quoteSourceLine(place, quote, ref))
+        }
+        return place
+      })
+      if (quotes.some((quote, i) => quote !== sources[i])) this.run('UPDATE bot_messages SET quotes_json = ? WHERE id = ?', JSON.stringify(quotes), row.id as string)
+    }
+  }
+
   /** Cuts forgotten passwords out of everything `bots.db` keeps of the bot. Returns the seqs of the journal rows that said one. */
   private cutSecrets(botId: string, values: readonly string[]): number[] {
+    if (!values.length) return []
     const cut = secretHider(values.map((value) => ({ value, mark: '[removed at your request]' })))
+    this.cutQuoteContext(botId, values)
     const pieces = values.map(secretPiece).filter((piece) => piece !== undefined)
     if (!pieces.length) return []
     const holds = (column: string) => `(${pieces.map(() => `instr(${column}, ?) > 0`).join(' OR ')})`
@@ -1833,6 +1865,15 @@ function redactQuestionCopies(tx: BotStoreTx, has: (table: string) => boolean, b
   if (question.message_id === messageId && typeof asked === 'string') for (const tool of ['question_ask', 'ask_owner']) redactCalls(tool, "activation_id = ? AND json_extract(json, '$.input.question') = ?", question.activation_id, asked)
 }
 
+// The same quote can be in the initial prompt, a joined turn or its journal copy.
+function replaceQuoteLine(tx: BotStoreTx, botId: string, rowId: string, activationId: string, line: string, text: string): void {
+  const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
+  if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id = ? AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = replace(text, ?, ?) WHERE bot_id = ? AND from_message = ?').run(line, text, botId, rowId)
+  if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND activation_id = ? AND instr(text, ?) > 0').run(line, text, botId, activationId, line)
+}
+
 function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, text: string): void {
   heldCalls(tx)?.forgetMessage(botId, messageId)
   const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
@@ -1851,6 +1892,25 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       }
       const kept = Array.isArray(files) ? (files as Array<{ card?: unknown } | null>).filter((file) => !file?.card) : []
       tx.statement('UPDATE bot_messages SET cards_json = NULL, attachments_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, messageId, botId)
+    }
+  }
+  // A message that quotes the forgotten one tells the bot the words around the quote: they go from it, and from the
+  // prompts and captured rows of its turn, found by the message that was quoted.
+  if (tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'").get()) {
+    const quoting = tx.statement('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL AND (id = ? OR instr(quotes_json, ?) > 0)')
+      .all(botId, messageId, JSON.stringify(messageId)) as Array<{ id: string; text: string; activation_id: string | null; quotes_json: string }>
+    // As the bot was told of it (`BotStore.messageRef`).
+    const journaled = has('bot_journal') ? tx.statement('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?').get(botId, `bm:${messageId}`) as { seq: number } | undefined : undefined
+    for (const row of quoting) {
+      const sources = JSON.parse(row.quotes_json) as SentQuoteSource[]
+      const kept = row.id === messageId ? [] : sources.filter((source) => source.messageId !== messageId)
+      tx.statement('UPDATE bot_messages SET quotes_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, row.id, botId)
+      const words = sentQuotesOf(row.text)
+      for (const source of sources) {
+        const line = source.messageId === messageId && row.activation_id && words[source.quote] !== undefined ? quoteSourceLine(source, words[source.quote]!, journaled && `j${journaled.seq}`) : undefined
+        if (!line) continue
+        replaceQuoteLine(tx, botId, row.id, row.activation_id!, line, text)
+      }
     }
   }
   // Forgetting a message clears its reaction.

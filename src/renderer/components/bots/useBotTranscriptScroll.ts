@@ -205,12 +205,15 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     let first: { row: Element; top: number } | undefined
     /** How tall the chat showed then. */
     let tall = 0
+    /** Whether it was at its end then, also when the room for it grew there around a reader who had scrolled up a little. */
+    let near = true
     const topOf = (element: HTMLElement, row: Element) => row.getBoundingClientRect().top - element.getBoundingClientRect().top
     const mark = (element: HTMLElement) => {
       let row = element.lastElementChild
       while (row?.previousElementSibling && topOf(element, row) > 0) row = row.previousElementSibling
       first = row ? { row, top: topOf(element, row) } : undefined
       tall = element.clientHeight
+      near = fromEnd(element) < END_SLACK
     }
     /**
      * A glide starts, and goes on, from what the reader sees: the oldest row leaves as a new one comes (`botChatWindow`),
@@ -446,7 +449,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
     let findLanding: BotScrollLanding | undefined
     return {
-      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff, reopen,
+      s, wasNear: () => near, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff, reopen,
       onScroll(): { following: boolean; down: boolean } {
         const element = lane()
         if (!element) return { following: s.mode === 'follow' && !s.moving, down: true }
@@ -508,8 +511,9 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
   }, [transcript])
 
-  // After every draw of the chat: a send from here goes to the end; a reply is followed at the end and counted as unseen
-  // away from it; then the chat is put back as its mode says.
+  // After every draw of the chat: a send from here goes to the end when the chat was there, and leaves a reader who had
+  // scrolled up where they are; a reply is followed at the end and counted as unseen away from it; then the chat is put
+  // back as its mode says.
   const { botId, lastSeq, newestReply, sent } = options
   useLayoutEffect(() => {
     const element = transcript.current
@@ -522,10 +526,9 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       controller.reopen()
       Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, unseen: false })
       s.seen = { botId, lastSeq: undefined, sent }
-    } else if (sent > s.seen.sent) {
-      controller.endLandingNow(true)
+    } else if (sent > s.seen.sent && (s.mode === 'follow' || (!s.moving && controller.wasNear()))) {
       controller.smoothOff()
-      // From where the reader was: near the end the chat glides to what they sent, from far up it is there at once.
+      // The chat glides to what they sent; with Go to latest still far from the end on its way, it is there at once.
       if (element.scrollHeight - element.scrollTop - element.clientHeight < element.clientHeight) controller.glide()
       Object.assign(s, { mode: 'follow', moving: undefined, followed: null, unseen: false })
     } else if (s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {

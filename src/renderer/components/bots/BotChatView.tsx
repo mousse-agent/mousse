@@ -1,5 +1,6 @@
 import { usePastedBotSecret } from './usePastedBotSecret'
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import remend from 'remend'
 import { ArrowDown, Brain, ChevronRight, CircleAlert, Image as ImageIcon, Loader2, PanelRightClose, PanelRightOpen, Reply, Shield, X } from '../../lib/icons'
 import { findSentChips } from '../../../shared/inlineAttachments'
 import { isImageFile } from '../../../shared/replyImages'
@@ -95,10 +96,12 @@ import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
 import { BOT_TAG } from '../../../shared/botLink'
-import { sentQuoteSource, type QuoteSource } from '../../lib/composerQuotes'
+import type { QuoteSource } from '../../../shared/quoteSources'
 import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessage } from '../../chat/components/agent-elements/quote-jump'
 import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
 import { openAround } from '../../chat/components/agent-elements/find/reveal'
+import { markdownToSearchBlocks } from '../../chat/components/agent-elements/find/search-text'
+import { completeInlineCode } from '../../chat/components/agent-elements/markdown'
 import { replyOnDoubleClick } from './replyGesture'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
@@ -372,26 +375,53 @@ async function showFileNow(botId: string, id: string, key: string): Promise<void
 
 /** Whose message a quote is, in its label: the owner's or the bot's. */
 const quoteOwner = (quote: BotChatQuote, botName: string) => (quote.author === 'owner' ? 'your message' : `${botName}'s message`)
+/** Each quote's `shownWords`, read once: the one above the composer is drawn again and again while a reply is written. */
+const readWords = new WeakMap<BotChatQuote, string>()
+
+/**
+ * A quote's `words` as the message shows them, not as their Markdown: a link is its label, and a list item keeps its
+ * number. What the cut at 160 characters left open, such as a link's address, is closed first, as in a reply being
+ * written. Empty for words that show as none (a picture, a code fence).
+ */
+function shownWords(quote: BotChatQuote, words: string): string {
+  const held = readWords.get(quote)
+  if (held !== undefined) return held
+  const cut = quote.text.length >= 160 && words.endsWith('…')
+  const written = words.replace(/^(\d{1,9})([.)])(?= )/, '$1\\$2')
+  let shown = markdownToSearchBlocks(cut ? remend(completeInlineCode(written), { linkMode: 'text-only' }) : written, { person: quote.author === 'owner' }).join(' ').replace(/\s+/g, ' ').trim()
+  if (cut && shown && !shown.endsWith('…')) shown += '…'
+  readWords.set(quote, shown)
+  return shown
+}
+
 /**
  * A quote's words and the photos it names, which read as "photo" or "N photos" rather than by file name: each
- * `[image: shot.png]` in its words, or, for a message of files alone (quoted by their names), its names when all are images.
+ * `[image: shot.png]` in its words, or, for a message of files alone (quoted by their names), its names when all are
+ * images. A line that is only pictures reads the same.
  */
-function quoteParts(text: string, source?: BotChatMessage): { words: string; photos: number } {
-  const images = findSentChips(text).filter((chip) => chip.kind === 'image')
-  let words = text
+function quoteParts(quote: BotChatQuote, source?: BotChatMessage): { words: string; photos: number } {
+  const images = findSentChips(quote.text).filter((chip) => chip.kind === 'image')
+  let words = quote.text
   for (const chip of [...images].reverse()) words = words.slice(0, chip.index) + words.slice(chip.index + chip.length)
   words = words.replace(/\s+/g, ' ').trim()
-  if (images.length) return { words, photos: images.length }
+  if (images.length) return { words: shownWords(quote, words), photos: images.length }
   if (source) {
     const own = (source.plainFrom === undefined ? source.text : source.text.slice(0, source.plainFrom)).trim()
     const files = source.attachments ?? []
     if (!own && !source.error?.text && !source.cards?.length && !source.applets?.length && files.length && files.every((file) => isImageFile(file.name))) {
       return { words: '', photos: files.length }
     }
-    return { words, photos: 0 }
+    // The names of its files, its cards or its error: text, not Markdown.
+    if (!own) return { words, photos: 0 }
+  } else {
+    const names = words.split(', ')
+    if (words && names.every((name) => !/\s/.test(name) && isImageFile(name))) return { words: '', photos: names.length }
+    // Names of other files, whose message is not loaded to tell: `__init__.py` is not bold.
+    if (names.every((name) => /^[\p{L}\p{N}_.-]+\.\w+$/u.test(name))) return { words, photos: 0 }
   }
-  const names = words.split(', ')
-  return words && names.every((name) => !/\s/.test(name) && isImageFile(name)) ? { words: '', photos: names.length } : { words, photos: 0 }
+  const shown = shownWords(quote, words)
+  const pictures = shown ? 0 : words.split('![').length - 1
+  return { words: shown || (pictures ? '' : words), photos: pictures }
 }
 
 const photosLabel = (photos: number) => (photos === 1 ? 'photo' : `${photos} photos`)
@@ -399,7 +429,7 @@ const photosLabel = (photos: number) => (photos === 1 ? 'photo' : `${photos} pho
 /** A quote's one line: the message's first line, "Files" for files alone, or that it was removed. */
 function quoteLine(quote: BotChatQuote, source?: BotChatMessage): string {
   if (quote.gone) return 'This message was removed.'
-  const { words, photos } = quoteParts(quote.text, source)
+  const { words, photos } = quoteParts(quote, source)
   if (!photos) return words || 'Files'
   return words ? `${words} · ${photosLabel(photos)}` : photosLabel(photos)
 }
@@ -409,7 +439,7 @@ function quoteLine(quote: BotChatQuote, source?: BotChatMessage): string {
  * messages are told by the accent tint and the bot's by its own colour (styles/bots.css); only the bot's carry a name.
  */
 function QuoteLine({ quote, botName, source }: { quote: BotChatQuote; botName: string; source?: BotChatMessage }) {
-  const { words, photos } = quote.gone ? { words: '', photos: 0 } : quoteParts(quote.text, source)
+  const { words, photos } = quote.gone ? { words: '', photos: 0 } : quoteParts(quote, source)
   return <>
     <Reply size={14} className="bot-quote-mark" aria-hidden />
     {quote.author === 'bot' && <strong>{botName}</strong>}
@@ -480,8 +510,6 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
   const bubble = useRef<HTMLDivElement>(null)
   useBubbleTime(bubble)
   const { card, words } = useLinkCard(message.text)
-  // A message on its way has its request id in its id.
-  const request = message.clientRequestId ?? message.id.replace(/^pending:/, '')
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
@@ -497,7 +525,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
           <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: sentQuoteSource(request, index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
+              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: message.quotes?.find((source) => source.quote === index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
             </div>
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
@@ -1398,6 +1426,7 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
           the owner's, run by Mousse and never sent (runBotCommand.ts). */}
       <BotComposer
         key={bot.id}
+        conversation={bot.id}
         field={field}
         leadingActions={grant}
         notices={<>
@@ -1698,9 +1727,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id, newestSeq, store, unreachable, loaded])
 
   // Every scroll of the transcript goes through one controller (useBotTranscriptScroll.ts): it follows the end, or
-  // holds the row the reader is looking at through every change above or below it. A message the owner sends from
-  // here always goes to the end, as in a messenger; scrolled up, a new reply leaves the reader where they are and Go to
-  // latest says New message.
+  // holds the row the reader is looking at through every change above or below it. Scrolled up, a message the owner
+  // sends from here and the reply to it leave them where they are, and Go to latest says New message once it is there.
   const newest = messages.at(-1)
   const scroll = useBotTranscriptScroll(transcript, { botId: bot.id, lastSeq, newestReply: newest?.author === 'bot' ? newest.id : undefined, sent: pending.length })
   const { away, unseen, landing, toEnd } = scroll

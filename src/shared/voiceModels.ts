@@ -49,10 +49,21 @@ export interface VoiceModel {
   price?: VoicePrices
   /** Its server does not say what the model does, so `can` allows both and the person decides. */
   unsaid?: true
+  /**
+   * How the last read of its provider's list of speech models went: `denied` when the provider refused the key its list,
+   * `failed` when no list came. Absent for a provider without such a list.
+   */
+  list?: 'ok' | 'denied' | 'failed'
+}
+
+export function isElevenVoiceId(value: unknown): value is string {
+  return typeof value === 'string' && !value.startsWith('sk_') && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 }
 
 /** `asked` when the model has that voice, otherwise its default. */
-export function voiceOf(speak: SpeakAbility, asked: string | undefined): string | undefined {
+export function voiceOf(speak: SpeakAbility, asked: string | undefined, providerId?: string): string | undefined {
+  // The speech key may synthesize a saved clone without permission to list it.
+  if (providerId === 'speech-elevenlabs' && asked !== undefined) return asked
   // With nothing known about the model, a voice saved while it was known still goes with the request.
   if (speak === UNSAID_VOICE_ABILITY.speak) return asked
   return asked && speak.voices.some((voice) => voice.id === asked) ? asked : speak.defaultVoice

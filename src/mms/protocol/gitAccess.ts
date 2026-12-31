@@ -249,6 +249,7 @@ export const GIT_ACCESS = {
   'providers.setUsageProxyKey': 'none',
   'providers.clearUsageProxyKey': 'none',
   'providers.setSpeechKey': 'none',
+  'providers.refreshSpeechModels': 'none',
   'providers.synthesizeSpeech': 'none',
   'providers.transcribeAudio': 'none',
   'providers.snapshots': 'none',
