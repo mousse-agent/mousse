@@ -2253,6 +2253,8 @@ export class MmsProfileServices {
       // Nothing crosses a channel until the reporting lines and channel access say so. Off altogether for now (`HANDOFFS_ON`).
       permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, version: 0, still: () => false }),
       mayRead: async () => false,
+      mayCarry: async () => false,
+      write: (groupId, botId, prompt, signal) => this.groupResponders.write(groupId, botId, prompt, signal),
       runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
       tasks: () => this.groupTargets,
       decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),

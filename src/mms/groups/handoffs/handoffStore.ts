@@ -46,7 +46,8 @@ export type TaskLink = { id: string; by: string; to: HandoffSeat; title: string;
 export type Item = {
   id: string
   to: HandoffSeat
-  text: string
+  /** Written for that channel alone (`ChannelHandoffs.write`). Absent until then, and gone once it is settled. */
+  text?: string
   state: 'asking' | 'waiting' | 'sent' | 'settled'
   /** `to`: a manager by its bot ID, or the owner. It counts for this version of the reporting lines alone. */
   ask?: { to: string; version: number; digest: string; since: number }
@@ -68,8 +69,9 @@ export type Item = {
 export type Hand = {
   id: string
   from: HandoffSeat
-  /** The question it was given away in. */
+  /** The question it was given away in, which the work is written from. Nothing of the answer is kept. */
   messageId: string
+  question: string
   /** The bots the work went through, this one last. */
   path: string[]
   began: { messageId: string }

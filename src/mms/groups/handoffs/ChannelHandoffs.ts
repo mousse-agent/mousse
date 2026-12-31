@@ -2,11 +2,13 @@ import { createHash } from 'node:crypto'
 import type { GroupHandoffCalls, HandoffRoute, HandoffSeat } from '../../../shared/groupHandoffs'
 import { GROUP_SEND_PASSING, isGroupMessageText, type ChannelInfo, type GroupInfo } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
+import { earlierMessages } from '../bots/earlierMessages'
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
 import { withoutMentions } from '../rollups/withoutMentions'
+import { readersOf } from '../tools/ChannelTools'
 import { HandoffStore, type Hand, type Item, type KeptHandoffs, type Origin, type TaskLink } from './handoffStore'
-import { HANDOFFS_AT_ONCE, handoffNote, markOf, nameOf, resultMessage, takeBlocks, workMessage } from './words'
+import { HANDOFFS_AT_ONCE, handoffNote, isNothing, markOf, nameOf, resultMessage, takeLines, workMessage, writingOf } from './words'
 
 /**
  * Whether bots give work to other channels at all. Off until the hosted tests of delegated turns, their tools and lost
@@ -37,6 +39,16 @@ export interface ChannelHandoffsDeps {
   permit: (ask: { groupId: string; by: string; power: 'delegate' | 'handoff'; to: string }) => Promise<HandoffPermit>
   /** Whether that bot may read that channel now (Private channel access). A throw means it can't be told now. */
   mayRead: (ask: { account: string; groupId: string; botId: string; channelId: string }) => Promise<boolean>
+  /**
+   * Whether everyone who reads that channel may read all that its owner let the bot read (`ChannelReads.mayCarry`). A throw
+   * means it can't be told now.
+   */
+  mayCarry: (ask: { account: string; groupId: string; botId: string; channelId: string }) => Promise<boolean>
+  /**
+   * Has the bot's model write the work from `prompt` alone: no tools, memory, earlier session, instructions of the bot or
+   * other channel. Undefined when it can't now.
+   */
+  write: (groupId: string, botId: string, prompt: string, signal: AbortSignal) => Promise<string | undefined>
   /**
    * Whether this computer runs that bot in that channel. Only then is its answer seen here, and only then is it sure that
    * the message is not taken for the owner's own. `later`: it can't be told yet, as right after a start.
@@ -84,6 +96,9 @@ const MOST_ORIGINS = 1000
 /** The owner's yes, which can wait for a day. */
 const ASK_MS = 24 * 60 * 60_000
 const DECIDE_MS = 60_000
+const WRITE_MS = 2 * 60_000
+/** A cursor past the head reads the newest messages, and marks nothing as read. */
+const NEWEST = String(0x7fffffffffffffffn)
 /** Of a task's title, which is one line. */
 const TITLE = 200
 /** An answer that was never posted. */
@@ -96,7 +111,7 @@ const READS = 3
 const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const wordsOf = (text: string) => createHash('sha256').update(text).digest('hex')
-const passes = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'stale_generation' || code === 'stale_revision' || code === 'withdrawn'
+const passes = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'peer_offline' || code === 'outcome_uncertain' || code === 'cannot_check' || code === 'stale_generation' || code === 'stale_revision' || code === 'withdrawn'
 const same = (a: HandoffSeat, b: HandoffSeat) => a.botId === b.botId && a.channelId === b.channelId
 
 /** It may not go on, and asking again changes nothing. Its words are read in the channel that gave the work. */
@@ -116,6 +131,11 @@ type Names = Pick<GroupInfo, 'members' | 'bots'>
  * - The owner agreed to each route. Reporting and channel access only narrow that. All are read again before each post,
  *   and one that is gone ends the work without a word crossing.
  * - Only what the owner asked begins it, themselves or by a schedule. What another person or another bot asks never does.
+ * - A bot's answer only picks who gets work, from the routes. None of its words are kept or cross, as it was written with
+ *   all that the bot reads. The work is written apart (`write`), from the question and the other channel's own messages.
+ * - The question counts only where everyone in the other channel may read it, or its owner agreed that their words go there.
+ *   A result goes back only to people who may read the channel it was written in. That is checked again before each post,
+ *   also of words that were kept: those that may not go any more are dropped and not written anew.
  * - It never goes in a circle: work has the bots it went through with it, goes to none of them again and through
  *   `MOST_BOTS` at most. A bot that reads its results gives away nothing more for them.
  * - Both messages are posted as the owner's, but are a bot's words. `originOf` says so from what was kept before they were
@@ -150,7 +170,9 @@ export class ChannelHandoffs {
     const kept = found?.memberId === memberId ? found : this.store.empty(account, groupId, memberId)
     if (kept.allowed.includes(opId)) return
     kept.allowed.push(opId)
-    if (!kept.routes.some((one) => same(one.from, route.from) && same(one.to, route.to))) kept.routes.push({ id: opId, from: { ...route.from }, to: { ...route.to } })
+    const there = kept.routes.find((one) => same(one.from, route.from) && same(one.to, route.to))
+    if (there && route.asks) there.asks = true
+    if (!there) kept.routes.push({ id: opId, from: { ...route.from }, to: { ...route.to }, ...(route.asks ? { asks: true } : {}) })
     this.store.save(kept)
     this.deps.changed?.(groupId)
   }
@@ -166,7 +188,7 @@ export class ChannelHandoffs {
         account,
         routes: kept?.routes ?? [],
         requests: (kept?.hands ?? []).flatMap((hand) => hand.state !== 'open' ? [] : hand.items.flatMap((item) =>
-          item.state === 'asking' && item.ask?.to === 'owner' ? [{ id: item.id, digest: item.ask.digest, from: hand.from, to: item.to, text: item.text, askedAt: item.ask.since }] : []))
+          item.state === 'asking' && item.ask?.to === 'owner' && item.text !== undefined ? [{ id: item.id, digest: item.ask.digest, from: hand.from, to: item.to, text: item.text, askedAt: item.ask.since }] : []))
       }
     } catch {
       return { account, routes: [], requests: [], unreadable: true }
@@ -253,7 +275,7 @@ export class ChannelHandoffs {
     }
   }
 
-  /** Takes the work out of an answer and keeps it until the answer is posted. Gives the answer as people read it. */
+  /** Keeps whom an answer gives work to until it is posted, and nothing else of it. Gives the answer as people read it. */
   take(question: HandoffQuestion, reply: string, info: Names): string {
     const items: Item[] = []
     let kept: KeptHandoffs | undefined
@@ -264,17 +286,18 @@ export class ChannelHandoffs {
     }
     const targets = kept ? this.targets(kept, question) : []
     const id = digest('handoff', question.groupId, question.botId, question.messageId)
-    const said = takeBlocks(reply, ({ to, text }) => {
+    const said = takeLines(reply, (to) => {
       const name = nameOf(info, to)
       const target = targets.find((one) => one.botId === to)
       if (!target) return `(Not given to ${name}: it can't take work from here.)`
-      if (!isGroupMessageText(text)) return `(Not given to ${name}: it had no words.)`
       if (items.some((item) => item.to.botId === to)) return `(Not given to ${name} twice.)`
       if (items.length >= HANDOFFS_AT_ONCE) return `(Not given to ${name}: ${HANDOFFS_AT_ONCE} at once is the most.)`
-      items.push({ id: digest('item', id, to), to: target, text, state: 'waiting' })
+      items.push({ id: digest('item', id, to), to: target, state: 'waiting' })
       return `(Work for ${name}.)`
     })
     if (!items.length) return said
+    // One for each bot, and never in the order the answer had: that is all the answer could say by it.
+    items.sort((a, b) => (a.to.botId < b.to.botId ? -1 : 1))
     try {
       const { path, parent, began } = this.begun(kept!, question)!
       this.edit(question.groupId, (now) => {
@@ -282,7 +305,7 @@ export class ChannelHandoffs {
         if (now.hands.some((hand) => hand.id === id && hand.state !== 'held')) return
         now.hands = now.hands.filter((hand) => hand.id !== id)
         now.hands.push({
-          id, from: { botId: question.botId, channelId: question.channelId }, messageId: question.messageId,
+          id, from: { botId: question.botId, channelId: question.channelId }, messageId: question.messageId, question: question.text,
           path, began, ...(parent ? { parent } : {}), state: 'held', items, createdAt: this.now()
         })
         for (const item of items) {
@@ -296,7 +319,7 @@ export class ChannelHandoffs {
       return said
     } catch (error) {
       console.warn('[groups] work for another channel could not be kept', { code: codeOf(error) })
-      return takeBlocks(reply, ({ to }) => `(Not given to ${nameOf(info, to)}: it could not be saved.)`)
+      return takeLines(reply, (to) => `(Not given to ${nameOf(info, to)}: it could not be saved.)`)
     }
   }
 
@@ -450,7 +473,7 @@ export class ChannelHandoffs {
       const item = itemOf(kept, id)
       if (item?.state !== 'waiting') return
       item.state = 'asking'
-      item.ask = { to: whom, version, since: this.now(), digest: digest('ask', kept.account, groupId, id, JSON.stringify([hand.from, to]), text, whom, String(version)) }
+      item.ask = { to: whom, version, since: this.now(), digest: digest('ask', kept.account, groupId, id, JSON.stringify([hand.from, to]), text!, whom, String(version)) }
     })
     if (whom === 'owner') this.deps.changed?.(groupId)
   }
@@ -460,7 +483,7 @@ export class ChannelHandoffs {
     let said: 'yes' | 'no' | undefined
     try {
       const info = await this.deps.groups.call('groups.info', { groupId }, undefined, false, { still })
-      said = await this.deps.decide?.(groupId, ask!.to, decisionOf(info, hand.from.botId, to.botId, text), AbortSignal.timeout(DECIDE_MS))
+      said = await this.deps.decide?.(groupId, ask!.to, decisionOf(info, hand.from.botId, to.botId, text!), AbortSignal.timeout(DECIDE_MS))
     } catch (error) {
       console.warn('[groups] a manager could not be asked', { code: codeOf(error) })
     }
@@ -559,20 +582,23 @@ export class ChannelHandoffs {
   }
 
   private async sendWork(kept: KeptHandoffs, hand: Hand, item: Item, still: () => boolean): Promise<void> {
-    const { info, version, power, permitted } = await this.checked(kept, hand.from, item.to, item.to.channelId, still, item.yes)
+    const { info, version, needs, permitted } = await this.checked(kept, hand.from, item.to, 'work', still, item.yes, hand.parent === undefined)
+    // Everything is looked at again once it is written.
+    if (item.text === undefined) return this.write(kept.groupId, hand, item, info, permitted)
+    if (needs) throw needs
     this.edit(kept.groupId, (now) => {
       const one = itemOf(now, item.id)
       const from = now.origins.find(({ id }) => id === item.id)
       if (one?.state !== 'waiting' || !from) return
-      one.post ??= workMessage(info, kept.memberId, hand.from.botId, item.to.botId, item.text, item.id)
+      one.post ??= workMessage(info, kept.memberId, hand.from.botId, item.to.botId, item.text!, item.id)
       one.postedAt ??= this.now()
       from.words = wordsOf(one.post)
       from.reporting ??= version
       if (now.tasks.some(({ id }) => id === item.id)) return
-      const title = [...withoutMentions(item.text, info).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()]
+      const title = [...withoutMentions(item.text!, info).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()]
       now.tasks.push({
-        // A bot gives tasks only to those that report to it. Of a peer's work, or work that took a yes, the other bot has its own.
-        id: item.id, by: power === 'delegate' && !item.yes ? hand.from.botId : item.to.botId, to: item.to, want: 'working', tries: 0,
+        // Of work that took a yes the other bot has a task of its own, as the first may not give it one.
+        id: item.id, by: !item.yes ? hand.from.botId : item.to.botId, to: item.to, want: 'working', tries: 0,
         title: (title.length > TITLE / 2 ? `${title.slice(0, TITLE / 2 - 1).join('').trimEnd()}…` : title.join('')) || 'Work from another channel'
       })
     })
@@ -597,6 +623,20 @@ export class ChannelHandoffs {
     }
   }
 
+  /** The only place where work gets its words. Its inputs are all here, and none of them comes from the bot's answer. */
+  private async write(groupId: string, hand: Hand, { id, to }: Item, info: GroupInfo, still: () => boolean): Promise<void> {
+    const history = await earlierMessages({ groupId, channelId: to.channelId, before: NEWEST }, info, hand.from.botId,
+      (input) => this.deps.groups.call('groups.history', input, undefined, false, { still }))
+    if (!still()) throw refusal('withdrawn')
+    const said = await this.deps.write(groupId, hand.from.botId, writingOf(info, to.botId, hand.question, history), AbortSignal.timeout(WRITE_MS))
+    if (said === undefined) throw refusal('unavailable')
+    if (isNothing(said) || !isGroupMessageText(said)) throw new Refused('there was no work for it in the question')
+    this.edit(groupId, (kept) => {
+      const item = itemOf(kept, id)
+      if (item?.state === 'waiting') item.text ??= said
+    })
+  }
+
   private async sendBack(kept: KeptHandoffs, hand: Hand, still: () => boolean): Promise<void> {
     const back = hand.back!
     // Read last of all, and enough by itself when there is no result to show.
@@ -607,19 +647,18 @@ export class ChannelHandoffs {
     for (const item of hand.items) {
       if (item.result === undefined) continue
       try {
-        const checked = await this.checked(kept, hand.from, item.to, hand.from.channelId, still, item.yes)
+        const checked = await this.checked(kept, hand.from, item.to, 'result', still, item.yes)
+        if (checked.needs) throw new Refused('the reporting lines do not allow it now')
         permits.push(checked.permitted)
         versions.push(checked.version)
         revisions.add(checked.info.revision)
       } catch (error) {
         // The words were kept with this result in them, and may be there already: nothing else can go under that ID.
-        // Now it would need a yes that it did not need when it was given: nobody agreed to show this.
-        const refused = error instanceof NeedsYes ? new Refused('the reporting lines do not allow it now') : error
-        if (!(refused instanceof Refused) || back.post) throw refused
-        withheld.set(item.id, refused.message)
+        if (!(error instanceof Refused) || back.post) throw error
+        withheld.set(item.id, error.message)
       }
     }
-    const { info, permitted } = await this.checked(kept, hand.from, hand.from, hand.from.channelId, still, undefined, true)
+    const { info, permitted } = await this.checked(kept, hand.from, hand.from, 'word', still)
     permits.push(permitted)
     // All of it goes to the people who were there at one moment.
     if (revisions.add(info.revision).size > 1) throw refusal('withdrawn')
@@ -657,33 +696,38 @@ export class ChannelHandoffs {
 
   /**
    * Whether words may go from one bot's channel to the other's now. Who may do it is asked first and the Group's own list
-   * read last, so a change in between shows in one of them. `failedOnly`: no words of the other bot are in it, only that
-   * there is no result, so it only takes the place of the bot that gave the work.
+   * read last, so a change in between shows in one of them, and one after it in the revision the post names. `result`: the
+   * other way, back to `from`. `word`: only that there is no result, so it takes no more than the place of `from`. `began`:
+   * the question is the owner's own. `needs`: whose yes the reporting lines want first.
    */
-  private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, into: string, still: () => boolean, yes?: Item['yes'], failedOnly = false): Promise<{ info: GroupInfo; version: number; power: 'delegate' | 'handoff'; permitted: () => boolean }> {
+  private async checked(kept: KeptHandoffs, from: HandoffSeat, to: HandoffSeat, what: 'work' | 'result' | 'word', still: () => boolean, yes?: Item['yes'], began = false): Promise<{ info: GroupInfo; version: number; needs?: NeedsYes; permitted: () => boolean }> {
     const { account, groupId, memberId } = kept
-    const allowed = () => this.of(groupId)?.routes.some((route) => same(route.from, from) && same(route.to, to)) === true
+    const failedOnly = what === 'word'
+    const [source, into] = what === 'work' ? [from, to] : [to, from]
+    const route = () => this.of(groupId)?.routes.find((one) => same(one.from, from) && same(one.to, to))
     let reporting: HandoffPermit | undefined
-    let power: 'delegate' | 'handoff' = 'delegate'
-    const here = this.deps.runsHere(groupId, into === to.channelId ? to : from)
+    let needs: NeedsYes | undefined
+    const here = this.deps.runsHere(groupId, into)
     if (here === 'later') throw refusal('unavailable')
     if (here !== 'yes') throw new Refused('it is not running on this computer')
     if (!failedOnly) {
-      if (!allowed()) throw new Refused('its owner took that away')
+      if (!route()) throw new Refused('its owner took that away')
       const ask = { groupId, by: from.botId, to: to.botId }
       reporting = await this.deps.permit({ ...ask, power: 'delegate' })
-      if (reporting.decision.do === 'refuse' && reporting.decision.code === 'not_in_line') reporting = await this.deps.permit({ ...ask, power: power = 'handoff' })
+      if (reporting.decision.do === 'refuse' && reporting.decision.code === 'not_in_line') reporting = await this.deps.permit({ ...ask, power: 'handoff' })
       const { decision, version } = reporting
       if (decision.do === 'escalate') {
-        if (!yes) throw new NeedsYes(decision.to, version)
+        if (!yes) needs = new NeedsYes(decision.to, version)
         // The owner may always say yes. A manager only while it is the one the lines name.
-        if (yes.version !== version || (yes.by !== 'owner' && yes.by !== decision.to)) throw new Refused('who may allow it changed after the yes')
+        else if (yes.version !== version || (yes.by !== 'owner' && yes.by !== decision.to)) throw new Refused('who may allow it changed after the yes')
       } else if (decision.do !== 'go') throw new Refused('the reporting lines do not allow it')
     }
     const seats = failedOnly ? [from] : [from, to]
     for (const seat of seats) {
       if (!(await this.deps.mayRead({ account, groupId, ...seat }))) throw new Refused('a bot lost its channel')
     }
+    if (!failedOnly && !(await this.deps.mayCarry({ account, groupId, botId: source.botId, channelId: into.channelId })))
+      throw new Refused('not everyone there may read all that the bot reads')
     const { groups } = this.deps
     for (let read = 0; read < READS; read++) {
       const info = await groups.call('groups.info', { groupId }, undefined, false, { still })
@@ -704,11 +748,16 @@ export class ChannelHandoffs {
         if (!bot || bot.ownerMemberId !== memberId || bot.inactive || !channel.memberIds.includes(memberId) ||
             !(channel.isGeneral || channel.botIds.includes(botId))) throw new Refused('a bot lost its channel')
         // The bot there could not answer.
-        if (channelId === into && channel.adminsOnly) throw new Refused('only admins can post there')
+        if (channelId === into.channelId && channel.adminsOnly) throw new Refused('only admins can post there')
       }
-      const permitted = () => still() && (failedOnly || (allowed() && reporting!.still()))
+      if (!failedOnly) {
+        const may = channels.get(source.channelId)!.memberIds
+        const all = readersOf({ info, channel: channels.get(into.channelId)! }).every((reader) => may.includes(reader))
+        if (!all && !(what === 'work' && began && route()?.asks)) throw new Refused(what === 'work' ? 'not everyone there may read the question' : 'not everyone here may read its channel')
+      }
+      const permitted = () => still() && (failedOnly || (route() !== undefined && reporting!.still()))
       if (!permitted()) throw refusal('withdrawn')
-      return { info, version: reporting?.version ?? 0, power, permitted }
+      return { info, version: reporting?.version ?? 0, ...(needs ? { needs } : {}), permitted }
     }
     throw refusal('unavailable')
   }
@@ -780,7 +829,10 @@ export class ChannelHandoffs {
 
   private settle(kept: KeptHandoffs, item: Item, result: { text: string } | { why: string }): void {
     item.state = 'settled'
+    // Its words were for that channel then. Nothing sends them any more.
     delete item.ask
+    delete item.text
+    delete item.post
     delete item.result
     if ('text' in result) item.result = result.text
     else item.why = result.why

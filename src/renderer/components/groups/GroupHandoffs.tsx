@@ -129,7 +129,11 @@ export function GroupHandoffs({ groupId, bots }: { groupId: string; bots: GroupI
           key={route.id}
           className="group-bot-row"
           title={between(route)}
-          description={asking === route.id ? 'Work under way ends too, and its result is not shown.' : 'Gives it work and shows the result in its own channel.'}
+          description={
+            asking === route.id
+              ? 'Work under way ends too, and its result is not shown.'
+              : `Gives it work and shows the result in its own channel.${route.asks ? ` What you ask ${name(route.from.botId)} can be passed on there.` : ''}`
+          }
         >
           {removal(route.id, `Remove ${between(route)}`, route.id)}
         </SettingsRow>
