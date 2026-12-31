@@ -188,7 +188,7 @@ jobs:
           # What can go wrong with files. Alone, as it measures how fast the app answers.
           check files || failed=1
           if grep -q SKIPPED "$RUNNER_TEMP/groups-live/files.txt"; then
-            echo '::warning title=Files were not checked::This Groups client and server offer no files, so files-check.mjs checked nothing.'
+            echo '::warning title=Files were not checked::This Groups client and server offer no files, so files-check.mjs checked only that a picture is refused.'
           fi
           exit "$failed"
       - name: Say what held
