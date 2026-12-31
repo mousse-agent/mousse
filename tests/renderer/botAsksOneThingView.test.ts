@@ -1,18 +1,17 @@
 // @vitest-environment jsdom
 /**
  * A bot that asks like a coworker (docs/plans/bot-asks-one-thing.md), in the app window: what it says of its own accord
- * is one quiet line in the chat, and what it asks of its own accord waits in the list above the message box until the
+ * is a message like any other, and what it asks of its own accord waits in the list above the message box until the
  * owner picks it or comes back to the chat.
  *
- * Inputs to the quiet line (`quietLine`): one short paragraph, several, a long one, a picture; what is never one (an
- * answer to the owner, a question, a card, a file, what a schedule brought, an error, another bot's message).
+ * Inputs to an update's bubble: one short sentence, several paragraphs; right after an answer in the same minute.
  * Inputs to the list: opening the chat, coming back to the window, one or several waiting, a picked row, a tapped answer.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
-import { nextAloud, quietLine } from '../../src/renderer/components/bots/botChatShape'
+import { nextAloud } from '../../src/renderer/components/bots/botChatShape'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -26,24 +25,6 @@ const owner = (seq: number): BotChatMessage => message(seq, { author: 'owner', t
 const waits = (seq: number, words: string, first: string): BotChatMessage => aside(seq, {
   text: `About it.\n\n${words}\n\n${first} · Later`, plainFrom: `About it.\n\n${words}`.length, waiting: true,
   question: { questionId: `q_${seq}`, words, choices: [{ label: first }, { label: 'Later' }], other: true, status: 'open' }
-})
-
-describe('what the chat shows as one quiet line', () => {
-  it.each<[string, BotChatMessage, { line?: string } | undefined]>([
-    ['one short sentence is the whole line', aside(1), {}],
-    ['its links stay in it', aside(1, { text: 'The nightly is out: [446](https://example.com).' }), {}],
-    ['more than a paragraph opens from its first line', aside(1, { text: 'Prices: the **V15** is cheapest.\n\nIt is £399 there.' }), { line: 'Prices: the V15 is cheapest.' }],
-    ['one long paragraph too', aside(1, { text: `${'word '.repeat(60)}end.` }), { line: `${'word '.repeat(48).trimEnd().slice(0, 239)}…` }],
-    ['an answer to the owner', message(1, { text: 'Two calls.' }), undefined],
-    ['one that asks', { ...waits(1, 'Right?', 'Yes'), waiting: undefined }, undefined],
-    ['one with a picture', aside(1, { text: 'New tile: ![tile](/tmp/t.png)' }), undefined],
-    ['one with a file', aside(1, { attachments: [{ name: 'plan.md', path: '/f/plan.md' }] }), undefined],
-    ['what a schedule brought', aside(1, { scheduled: true }), undefined],
-    ['an error', aside(1, { kind: 'error', error: { code: 'x', text: 'Stuck.' } as BotChatMessage['error'] }), undefined],
-    ['the owner\'s own words', owner(1), undefined]
-  ])('%s', (_name, one, shown) => {
-    expect(quietLine({ kind: 'message', message: one })).toEqual(shown)
-  })
 })
 
 it('a voice chat says what is asked during it one at a time, the next once the last is answered', () => {
@@ -243,13 +224,12 @@ describe('what comes while a call to the bot is on its way', () => {
   })
 })
 
-it('what the bot says of its own accord is one quiet line; one that says more opens its message', async () => {
-  await openChat([owner(1), aside(2, { text: 'The nightly is out.' }), aside(3, { text: 'Prices: the V15 is cheapest.\n\nIt is £399 there.' }), message(4, { text: 'Two calls.' })])
-  expect(transcript().querySelector('[data-message-id="m2"]')?.className).toContain('is-quiet')
-  expect(transcript().querySelector('[data-message-id="m4"]')?.className).not.toContain('is-quiet')
-  const line = transcript().querySelector<HTMLButtonElement>('.bot-quiet-line button')!
-  expect(line.textContent).toBe('Prices: the V15 is cheapest.')
-  expect(transcript().textContent).not.toContain('It is £399 there.')
-  await act(async () => line.click())
-  expect(transcript().querySelector('[data-message-id="m3"]')?.textContent).toContain('It is £399 there.')
+it('what the bot says of its own accord is a bubble like its answers, with all its words', async () => {
+  await openChat([owner(1), message(2, { text: 'Two calls.' }), aside(3, { text: 'The nightly is out.' }), aside(4, { text: 'Prices: the V15 is cheapest.\n\nIt is £399 there.' })])
+  const bubble = (id: string) => transcript().querySelector(`[data-message-id="${id}"]`)!
+  expect(bubble('m4').querySelector('.bot-bubble')?.textContent).toContain('It is £399 there.')
+  expect(transcript().textContent!.split('the V15 is cheapest').length - 1).toBe(1)
+  // One look for all three, and one run: only the first starts a group.
+  expect(['m2', 'm3', 'm4'].map((id) => bubble(id).className.split(' ').filter((name) => name !== 'is-group-start'))).toEqual(Array(3).fill(bubble('m3').className.split(' ')))
+  expect(['m2', 'm3', 'm4'].map((id) => bubble(id).classList.contains('is-group-start'))).toEqual([true, false, false])
 })

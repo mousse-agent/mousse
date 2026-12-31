@@ -155,13 +155,8 @@ export interface BotChatMessage {
   /** Only delivered text reminders carry snooze replies; older services omit it. */
   reminder?: { expiresAt?: string; snoozedUntil?: string }
   /**
-   * What a schedule or a reminder the owner set brought (its run, its report, its line): the owner asked for it, so the
-   * chat never shows it as one quiet line (`aside`).
-   */
-  scheduled?: true
-  /**
    * The bot said it of its own accord (a wake-up, a thread's notice, or work one of those started), not to its owner's
-   * message: with words alone, the chat shows it as one quiet line that opens.
+   * message: it reads as any message, and what it asks waits beside the chat (`chatCard`).
    */
   aside?: true
   /**
