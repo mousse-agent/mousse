@@ -131,6 +131,84 @@ test.each<[string, (path: string) => void]>([
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
 })
 
+/**
+ * A worktree whose HEAD has files Git writes with other line endings than they were committed with. `mixed.txt` and
+ * `other.txt` were committed with both kinds before `.gitattributes` came: what Git writes for them does not read as
+ * HEAD's version again. `plain.txt`, `sub/plain.txt` and `z.txt` do.
+ */
+async function lineEndings() {
+  const f = await fixture()
+  for (const name of ['mixed.txt', 'other.txt']) writeFileSync(join(f.path, name), 'a\r\nb\nc\r\n')
+  mkdirSync(join(f.path, 'sub')); for (const name of ['plain.txt', 'sub/plain.txt', 'z.txt']) writeFileSync(join(f.path, name), 'a\nb\n')
+  git(f.path, ['add', '.']); git(f.path, ['commit', '-qm', 'files'])
+  writeFileSync(join(f.path, '.gitattributes'), '*.txt text eol=crlf\n'); git(f.path, ['add', '.gitattributes']); git(f.path, ['commit', '-qm', 'attributes'])
+  // As a new worktree has them.
+  for (const name of git(f.path, ['ls-files', '*.txt']).split('\n')) rmSync(join(f.path, name))
+  git(f.path, ['checkout', '-q', 'HEAD', '--', '.'])
+  expect(readFileSync(join(f.path, 'mixed.txt'), 'utf8')).toBe('a\r\nb\r\nc\r\n')
+  expect(git(f.path, ['hash-object', 'mixed.txt'])).not.toBe(git(f.path, ['rev-parse', 'HEAD:mixed.txt']))
+  const state = () => ({ files: filesOf(f.path), status: git(f.path, ['status', '--porcelain=v1']), index: git(f.path, ['ls-files', '-s']), staged: git(f.path, ['diff', '--cached']) })
+  const sweep = async () => expect(await sweepWorktreeAsync({ list: f.list, record: (await f.list.get(f.record.id))!, stillDue: () => undefined })).toHaveProperty('saved')
+  const back = async (add = f.add) => bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add })
+  const refs = () => git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])
+  return { ...f, state, sweep, back, refs, edit: (name: string, text = 'a\r\nb\r\nc\r\nMY EDIT\r\n') => writeFileSync(join(f.path, name), text) }
+}
+
+test.each<[string, (f: Awaited<ReturnType<typeof lineEndings>>) => void]>([
+  ['edited', (f) => f.edit('mixed.txt')],
+  ['edited and staged, then edited again', (f) => { f.edit('mixed.txt'); git(f.path, ['add', 'mixed.txt']); f.edit('mixed.txt', 'a\r\nagain\n') }],
+  ['deleted, and one edited', (f) => { rmSync(join(f.path, 'mixed.txt')); f.edit('other.txt') }],
+  ['executable', (f) => chmodSync(join(f.path, 'mixed.txt'), 0o755)],
+  ['a link', (f) => { rmSync(join(f.path, 'mixed.txt')); symlinkSync('other.txt', join(f.path, 'mixed.txt')) }],
+  ['edited, with .gitattributes deleted', (f) => { f.edit('mixed.txt'); f.edit('plain.txt'); rmSync(join(f.path, '.gitattributes')) }],
+  ['edited, with .gitattributes changed', (f) => { f.edit('mixed.txt'); f.edit('plain.txt'); f.edit('.gitattributes', '# none\n') }]
+])('a file Git writes with other bytes than it reads back, %s, comes back so, each time', async (_what, change) => {
+  const f = await lineEndings()
+  change(f)
+  const before = f.state()
+  for (let round = 1; round <= 2; round++) {
+    await f.sweep()
+    expect(existsSync(f.path)).toBe(false)
+    await f.back()
+    expect(f.state(), `round ${round}`).toEqual(before)
+    expect(f.refs()).toBe('')
+  }
+})
+
+test('a bring back cut short goes on with such files, and leaves the one a person changed since', async () => {
+  const f = await lineEndings()
+  for (const name of ['mixed.txt', 'other.txt', 'plain.txt']) f.edit(name)
+  const before = f.state()
+  await f.sweep()
+  // Cut short right after Git made the folder.
+  await f.add([f.path, 'feature'])
+  await f.back()
+  expect(f.state()).toEqual(before); expect(f.refs()).toBe('')
+
+  await f.sweep(); await f.add([f.path, 'feature'])
+  f.edit('other.txt', 'a\r\nb\r\nmine\r\n')
+  const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try { await f.back() } finally { warned.mockRestore() }
+  expect(f.state().files).toEqual({ ...before.files, 'other.txt': 'a\r\nb\r\nmine\r\n' })
+  expect(git(f.repo, ['cat-file', 'blob', `${f.refs().split(' ')[0]}:other.txt`])).toContain('MY EDIT')
+})
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0).each<[string, (f: Awaited<ReturnType<typeof lineEndings>>) => void]>([
+  ['changes', (f) => f.edit('.gitattributes', '# none\n')], ['does not have', (f) => rmSync(join(f.path, '.gitattributes'))]
+])('a bring back cut short while it writes knows HEAD\'s files by HEAD\'s .gitattributes, which the save %s', async (_what, change) => {
+  const f = await lineEndings()
+  for (const name of ['mixed.txt', 'plain.txt', 'sub/plain.txt', 'z.txt']) f.edit(name)
+  change(f)
+  const before = f.state()
+  await f.sweep()
+  // The files before `sub` are written, that one cannot be, and those after it are not.
+  await expect(f.back((target) => f.add(target).then(() => chmodSync(join(f.path, 'sub'), 0o555)))).rejects.toThrow('EACCES')
+  chmodSync(join(f.path, 'sub'), 0o755)
+  expect(filesOf(f.path)).toMatchObject({ 'mixed.txt': before.files['mixed.txt'], 'z.txt': 'a\r\nb\r\n' })
+  await f.back()
+  expect(f.state()).toEqual(before); expect(f.refs()).toBe('')
+})
+
 test('what a person changed after a bring back was cut short stays, and so does the save, which has what they replaced', async () => {
   const f = await fixture()
   symlinkSync('a.txt', join(f.path, 'alias')); mkdirSync(join(f.path, 'folder')); writeFileSync(join(f.path, 'folder', 'x.txt'), 'x\n')

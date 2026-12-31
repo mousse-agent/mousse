@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, resolve } from 'node:path'
 import { plainFsPromises } from '../data/plainFs'
 import { mousseCommitEnvNow, operationInProgressAsync } from '../actions/git'
+import { readConvertedAsync } from '../actions/heldBytes'
 import { gitDirectoryEnvAsync, withDrivers } from '../git/gitEnv'
 import { readOnlyGitAsync, runReadOnlyGitAsync } from '../git/readOnlyGit'
 import { repoProgramEnv, withoutRepoProgramsAsync } from '../git/repoPrograms'
@@ -630,7 +631,8 @@ const LINK = '120000'
 /**
  * What is at each changed path of the worktree at `root` now: `nothing` (or a folder), `head` for HEAD's version as Git
  * checked it out, `saved` for the saved one, or `other`, which someone put there since. Bytes, permissions and being a
- * link all count; Windows keeps no permission to run a file. A path below a link or a file has no place: `other`.
+ * link all count; Windows keeps no permission to run a file. A path below a link or a file has no place: `other`. Git
+ * converts by the `.gitattributes` on the disk, so it is asked while HEAD's are there.
  */
 async function standingOf(root: string, changes: readonly SavedChange[]): Promise<Array<'nothing' | 'head' | 'saved' | 'other'>> {
   const barred = new Map<string, Promise<boolean>>([['.', Promise.resolve(false)]])
@@ -659,13 +661,23 @@ async function standingOf(root: string, changes: readonly SavedChange[]): Promis
   }
   // Where links cannot be made, Git checks one out as a file with its bytes.
   const linksAsFiles = files.length > 0 && changes.some(({ from }) => from === LINK) && (await runReadOnlyGitAsync(root, ['config', '--bool', 'core.symlinks'])).stdout.trim() === 'false'
-  return found.map((entry, index) => {
+  const unread: SavedChange[] = []
+  const standings = found.map((entry, index) => {
     if (typeof entry === 'string') return entry
-    const { from, head, to, blob } = changes[index]!, { mode, ids } = entry
+    const change = changes[index]!, { from, head, to, blob } = change, { mode, ids } = entry
     const is = (other: string): boolean => mode === other || process.platform === 'win32' && mode !== LINK && other !== LINK && other !== ABSENT
     if (is(to) && ids[0] === blob) return 'saved'
-    return ids.includes(head) && (is(from) || from === LINK && linksAsFiles || from !== LINK && is(to)) ? 'head' : 'other'
+    const file = mode !== LINK && from !== LINK && from !== ABSENT && (is(from) || is(to))
+    if (ids.includes(head) && (file || is(from) || from === LINK && linksAsFiles)) return 'head'
+    if (file) unread.push(change)
+    return 'other'
   })
+  if (!unread.length) return standings
+  // What Git writes for a file need not read as HEAD's again: one committed with mixed line endings, which its attributes
+  // now convert. Such a file is HEAD's when it has the very bytes Git writes.
+  const { read } = await readConvertedAsync(root, new Map(unread.map(({ path, head }) => [path, head])), unread.map(({ path }) => path))
+  const written = new Set(read.filter(({ held }) => held).map(({ path }) => path))
+  return standings.map((standing, index) => written.has(changes[index]!.path) ? 'head' : standing)
 }
 
 /**
@@ -685,9 +697,11 @@ async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: stri
     if (change && change[2] !== '160000') changes.push({ path: fields[index + 1]!, from: change[1]!, to: change[2]!, head: change[3]!, blob: change[4]! })
   }
   const kept = new Set<string>()
-  const removes = changes.filter(({ to }) => to === ABSENT)
-  for (const [index, standing] of (await standingOf(root, removes)).entries()) {
-    const { path } = removes[index]!
+  const standings = new Map((await standingOf(root, changes)).map((standing, index) => [changes[index]!, standing]))
+  const writes: SavedChange[] = [], blocked: SavedChange[] = []
+  for (const [change, standing] of standings) {
+    const { path, to } = change
+    if (to !== ABSENT) { if (standing === 'other') blocked.push(change); else if (standing !== 'saved') writes.push(change); continue }
     if (standing === 'other') kept.add(path)
     if (standing !== 'head') continue
     await unlink(join(root, path)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
@@ -696,13 +710,14 @@ async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: stri
       try { await rmdir(join(root, folder)) } catch { break }
     }
   }
-  // Read only now: a folder may have taken the place of a removed link or file, or the other way round.
-  const saved = changes.filter(({ to }) => to !== ABSENT)
-  const writes: SavedChange[] = []
-  for (const [index, standing] of (await standingOf(root, saved)).entries()) {
-    if (standing === 'other') kept.add(saved[index]!.path)
-    else if (standing !== 'saved') writes.push(saved[index]!)
+  // Asked again: a link or a file above one of these may be gone now.
+  for (const [index, standing] of (await standingOf(root, blocked)).entries()) {
+    if (standing === 'other') kept.add(blocked[index]!.path)
+    else if (standing !== 'saved') writes.push(blocked[index]!)
   }
+  // `.gitattributes` go last: until all others are written, HEAD's tell a bring back that goes on after a stop what Git wrote.
+  const attributes = (path: string): number => Number(basename(path).toLowerCase() === '.gitattributes')
+  writes.sort((a, b) => attributes(a.path) - attributes(b.path))
   const out = writes.length ? await gitBytes(root, ['cat-file', '--batch'], writes.map((write) => write.blob).join('\n') + '\n') : Buffer.alloc(0)
   let position = 0
   for (const write of writes) {
