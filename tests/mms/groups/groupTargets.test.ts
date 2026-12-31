@@ -262,7 +262,7 @@ describe('the bot that made the Group', () => {
   ])('has nothing more than any other bot when %s', async (_, turn, by) => {
     expect(await all(turn, by)).toEqual(by === CEO ? AS_ANY : ['New site'])
     await expect(drop(turn, by)).rejects.toEqual(refused('not_found'))
-    await expect(give(turn, by)).rejects.toEqual(refused('access_denied'))
+    await expect(give(turn, by)).rejects.toEqual(refused(turn?.begun?.by === 'continued' ? 'owners_words' : 'access_denied'))
     expect((await page()).state).toBe('open')
   })
 
@@ -299,10 +299,14 @@ describe('the bot that made the Group', () => {
     ['drops', { state: 'dropped' }], ['renames', { title: 'Old page' }], ['moves the day of', { due: '2027-03-31' }],
     ['drops, among what it may do,', { state: 'dropped', note: 'As the result said', now: 1 }]
   ])('never %s an item with the result of its work, its own neither, and does when its owner says so', async (_, edit) => {
-    const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => true } }
+    let on = true
+    const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => on } }
     const items = [await page(), await named(CEO, '100 customers')]
-    for (const { itemId } of items)
-      await expect(targets.change(CEO, { opId: 'x', groupId: GROUP, itemId, expectedRevision: 1, ...edit }, goesOn)).rejects.toEqual(refused('owners_words'))
+    const refuses = (itemId: string) => expect(targets.change(CEO, { opId: 'x', groupId: GROUP, itemId, expectedRevision: 1, ...edit }, goesOn)).rejects.toEqual(refused('owners_words'))
+    for (const { itemId } of items) await refuses(itemId)
+    // Its chain is over: it has what any bot has, and this turn still brings a result.
+    on = false
+    await refuses(items[1]!.itemId)
     expect([await page(), await named(CEO, '100 customers')]).toEqual(items)
     // This one has a count.
     await expect(targets.change(CEO, { opId: 'x', groupId: GROUP, itemId: items[1]!.itemId, expectedRevision: 1, ...edit }, owners)).resolves.toMatchObject({ item: { revision: 2 } })
