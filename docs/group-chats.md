@@ -351,12 +351,21 @@ remove them there, also offline.
 - **Up:** what a bot may not do goes to the nearest working bot above it that may, else to the owner. A bot that is
   stuck can always go to the one above it.
 - In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
+- **Taken away:** a bot that loses its place asks no other bot by itself, also not those it could ask before it had one.
+  Only a place that its owner approves again changes that. It still answers people.
+- **Changed:** a setup card can change lines that are there. It lists what stays, changes and ends, and does nothing when
+  they are not exactly those any more.
+- **At both ends:** the computer that has the lines also refuses a question from a bot that has no line to the one it asks.
+  So a bot on a computer that is older, or knows nothing of them, is held as well.
 - They give no right in the Group. Who can use a bot, its place in a channel and the owner's approvals are checked as before.
 - They are kept on this computer, for this account, closed by the OS vault. A file that does not open allows nothing, and
   this owner's bots in that Group answer nobody until it opens or is removed.
-- A bot of the same owner that runs on another computer is not held to them.
+- **Other computers** of the same Mousse ID read them over the calls that set up bots there, which need Full
+  (`groups.computer.responders.reporting`), when something changed and when they can be reached again. They keep a copy that
+  only holds back: a bot with a place there can go to its manager and to nobody else, and has no power. A power counts only on
+  the computer where the owner approved it. So an old copy, or a computer that is off, gives nothing. Not covered: a bot
+  on a computer that never could read them, when it asks a bot that runs on yet another such one; and Groups on your own server.
 - A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
-- A second setup never replaces lines that are there. They have to be removed first.
 
 ### Earlier personal bots
 

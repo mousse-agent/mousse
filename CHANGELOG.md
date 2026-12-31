@@ -6,7 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Group settings now show who reports to whom among your bots, and you can take that away there.
+- Group settings now show who reports to whom among your bots, and you can take that away there. A bot that loses its place can do less, never more.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
