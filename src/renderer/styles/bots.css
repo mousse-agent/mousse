@@ -701,11 +701,13 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-ghost-button:disabled, .ask-card .chat-primary-button:disabled { opacity: .5; }
 
 /* Something went wrong: one red line and one way out, straight on its bubble. */
-.bot-error { display: flex; align-items: center; gap: 10px; max-width: 520px; padding: 2px 0; color: var(--error, #e79090); font-size: var(--bot-meta, 12.5px); line-height: 1.5; }
-.bot-error > svg { flex: none; }
-.bot-error span { flex: 1; }
+.bot-error { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; max-width: 520px; padding: 2px 0; color: var(--error, #e79090); font-size: var(--bot-meta, 12.5px); line-height: 1.5; }
+.bot-error > p { display: flex; flex: 1 1 220px; gap: 8px; margin: 0; }
+.bot-error > p > svg { flex: none; margin-top: 2px; }
+.bot-error > div { display: flex; gap: 8px; }
+.bot-error > div:empty { display: none; }
 .bot-error.is-settled { color: var(--text-secondary); }
-.bot-error button { color: var(--text-primary); font-weight: 500; font-size: 12px; padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
+.bot-error button { color: var(--text-primary); font-weight: 500; font-size: 12px; height: 24px; padding: 0 10px; border-radius: 7px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
 .bot-paused-line { margin: 16px 0 0; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); }
 .bot-paused-line button { color: var(--accent); font-weight: 500; }
 

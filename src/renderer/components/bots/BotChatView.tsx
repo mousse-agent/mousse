@@ -170,10 +170,12 @@ export function errorActionShown(bot: Pick<BotSummary, 'lives'>, action: BotErro
 
 export function BotErrorLine({ error, onAction, settled, onRetry }: { error: BotError; onAction(action: NonNullable<BotError['action']>): void; settled?: boolean; onRetry?: () => void }) {
   return <div className={settled ? 'bot-error is-settled' : 'bot-error'} role="status">
-    <CircleAlert size={15} aria-hidden /><span>{error.text}</span>
-    {error.action && !settled && <button type="button" onClick={() => onAction(error.action!)}>{error.action.label}</button>}
-    {onRetry && !settled && <button type="button" onClick={onRetry}>Retry</button>}
-    {!settled && error.action?.kind !== 'resume' && <ReportButton error={{ title: 'Bot error', message: error.text, surface: 'bot chat' }} />}
+    <p><CircleAlert size={15} aria-hidden /><span>{error.text}</span></p>
+    {!settled && <div>
+      {error.action && <button type="button" onClick={() => onAction(error.action!)}>{error.action.label}</button>}
+      {onRetry && <button type="button" onClick={onRetry}>Retry</button>}
+      {error.action?.kind !== 'resume' && <ReportButton error={{ title: 'Bot error', message: error.text, surface: 'bot chat' }} />}
+    </div>}
   </div>
 }
 
