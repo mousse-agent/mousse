@@ -4,7 +4,7 @@ import type { BotTalkRow } from '../../../shared/bots/personal/talkUsage'
 import type { BotTalkUsages } from '../remote/botTalkUsage'
 import type { ModelListRevisionPort } from '../remote/modelListRevision'
 import type { BotAttention } from '../../../shared/bots/personal/telling'
-import { liveReplyText, postedFrom } from '../../../shared/bots/personal/liveReply'
+import { liveReplyText } from '../../../shared/bots/personal/liveReply'
 import type { BotReachPort } from '../../protocol/botReachPort'
 import { NetError } from '../../../shared/net'
 import { fittedBotMessage, fittedBotPage, phoneBotSummary, remoteBotSummary, type RemoteBotMessage, type RemoteBotPage } from '../remote/RemoteBots'
@@ -458,8 +458,8 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         if (!threadId || !services.orchestrator.isTurnActive?.(threadId)) continue
         const messages = services.orchestrator.getMessages?.(threadId) ?? []
         const turn = messages.at(-1)?.turnId
-        const posted = bots.service.chatList(botId).messages
-        for (const message of messages) if (message.turnId === turn && !posted.some((entry) => postedFrom(entry, String(message.id)))) noted(false, { threadId, message })
+        const posted = new Set(bots.service.chatList(botId).messages.map((entry) => entry.streamedAs))
+        for (const message of messages) if (message.turnId === turn && !posted.has(String(message.id))) noted(false, { threadId, message })
       }
       bots.events.on('changed', changed)
       bots.events.on('message', message)

@@ -5,7 +5,7 @@ import { previewFiles } from '../components/bots/botFileKinds'
 import { replyImages } from '../components/bots/botReplyImages'
 import { submitBotChat } from '../components/bots/runBotCommand'
 import type { SpeechAttachments } from '../readAloud/speechText'
-import { ownerLiveReplies, ownerReadOf, ownerTurnOf, postedReplyKey, subscribeBotLiveReply } from '../stores/botLiveReplies'
+import { ownerLiveReplies, ownerReadOf, ownerTurnOf, subscribeBotLiveReply } from '../stores/botLiveReplies'
 import { useBotsStore } from '../stores/botsStore'
 import { observeVoiceTarget, type SentWords, type WordsRead } from './observeVoiceTarget'
 import type { VoiceReply, VoiceStall, VoiceTarget } from './voiceTarget'
@@ -23,7 +23,7 @@ interface AnswerRow { reply: VoiceReply; answers?: number; seq: number }
 
 /**
  * A bot's chat for voice chat. Which message a text answers is said by the service (`BotReplyEvent.answers`, the posted
- * message's `replyTo`), and which text a message was posted from too (`postedReplyKey`): nothing is told by its words.
+ * message's `replyTo`), and which text a message was posted from too (`streamedAs`): nothing is told by its words.
  */
 export function createBotVoiceTarget(botId: string): VoiceTarget {
   const { profileId } = useBotsStore.getState()
@@ -101,7 +101,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
           })
         }
         found.push({
-          reply: { botId, turnId, rowId: postedReplyKey(botId, message.id) ?? message.id, text: liveReplyText(media.text), ...(message.cut ? {} : { final: 'end' as const }) },
+          reply: { botId, turnId, rowId: message.streamedAs ?? message.id, text: liveReplyText(media.text), ...(message.cut ? {} : { final: 'end' as const }) },
           seq: message.seq, ...(answers !== undefined ? { answers } : {})
         })
       }

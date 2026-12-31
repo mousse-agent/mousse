@@ -8,8 +8,6 @@ import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
-import { showChatOnly } from '../../../shared/chatOnly'
-import { replyPreviewText } from '../../../shared/threadPreview'
 import type { BotLiveRow } from '../../stores/botLiveReplies'
 
 /**
@@ -163,31 +161,6 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
     runs.push(run)
   })
   return runs
-}
-
-/** The most a quiet line says before it opens into its message. */
-const QUIET_LINE_CHARS = 240
-
-/**
- * The quiet line a message shows as (docs/plans/bot-asks-one-thing.md): what the bot said of its own accord (`aside`), in
- * words alone. One short paragraph is the line; more than that shows its opening line (`line`), which opens into the
- * message. Undefined for every other message: an answer to the owner, one that asks or carries something (a card, a
- * file, a picture), what a schedule or a reminder they set brought, an error, and another bot's or thread's message.
- */
-export function quietLine(row: BotChatRow): { line?: string } | undefined {
-  if (row.kind !== 'message' || !row.message.aside || row.message.author !== 'bot' || row.message.kind === 'error' || exchangeSender(row)) return undefined
-  const { message } = row
-  if (message.scheduled || message.systemLine || message.error || message.ask || message.action || message.browserAsk || message.question || message.reminder ||
-    message.cards?.length || message.applets?.length || message.attachments?.length) return undefined
-  const words = showChatOnly(message.text).trim()
-  if (!words || /!\[[^\]]*\]\(/.test(words)) return undefined
-  return words.length <= QUIET_LINE_CHARS && !words.includes('\n') ? {} : { line: openingLine(message) }
-}
-
-/** A message's opening line, in plain words. */
-export function openingLine(message: Pick<BotChatMessage, 'text' | 'plainFrom'>): string {
-  const words = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
-  return words.split('\n').map((line) => replyPreviewText(line, QUIET_LINE_CHARS)).find(Boolean) ?? 'An update'
 }
 
 /** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */

@@ -914,7 +914,7 @@ export class BotChatService {
     for (const id of this.engine.openBrowserAskMessages()) ids.add(id)
     return [...ids]
       .map((id) => this.store.message(id))
-      .filter((row): row is BotMessageRow => row?.botId === botId && row.author === 'bot' && !outOfSightRow(row.kind, row.id))
+      .filter((row): row is BotMessageRow => row?.botId === botId && row.author === 'bot' && !outOfSightRow(row.kind, row.id) && !this.engine.chat.ofGroup(row))
       .sort((a, b) => a.seq - b.seq)
       .map((row) => this.engine.chat.toMessage(row))
       .filter(waitsOnOwner)

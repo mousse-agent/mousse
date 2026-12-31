@@ -469,6 +469,7 @@ export class BotChatProjection {
         clientRequestId: input.clientRequestId ?? null,
         replyTo: input.replyTo ?? null,
         ...(input.spoken ? { spoken: true as const } : {}),
+        ...(input.transcriptMessageId ? { streamedAs: input.transcriptMessageId } : {}),
         ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
       }, place?.seq)
@@ -510,7 +511,7 @@ export class BotChatProjection {
       // A held row is emitted as it posts.
       if (!holds && !outOfSightRow(input.kind, id)) this.store.db.afterCommit(() => {
         const row = this.store.message(id)
-        if (row) this.emitMessage({ ...this.toMessage(row), ...(input.transcriptMessageId ? { streamedAs: input.transcriptMessageId } : {}) }, row.botId)
+        if (row) this.emitMessage(this.toMessage(row), row.botId)
       })
       if (!input.external) this.store.db.afterCommit(() => this.keepPictures(id))
       if (holds || input.author === 'owner') this.store.db.afterCommit(() => this.options.held?.(input.botId, ...(holds ? [] : [true as const])))
@@ -570,7 +571,7 @@ export class BotChatProjection {
     return next.id
   }
 
-  /** The last message of the conversation: the bot's quiet lines are none of it, however many came since. */
+  /** The last message of the conversation: what the bot said of its own accord is none of it, however much came since. */
   private lastTalk(botId: string): BotChatMessage | undefined {
     for (let beforeSeq: number | undefined; ;) {
       const page = this.store.messages(botId, { limit: 50, ...(beforeSeq === undefined ? {} : { beforeSeq }) })
@@ -668,7 +669,7 @@ export class BotChatProjection {
   }
 
   /** Whether a row is what a chat Group's turn was asked or said: that Group's alone, never shown in the private chat. */
-  ofGroup(row: { id: string; activationId?: string }): boolean {
+  ofGroup(row: { id: string; activationId?: string | null }): boolean {
     return isGroupMentionRow(row.id) || isGroupTurnKey((row.activationId && this.store.activation(row.activationId)?.idempotencyKey) || '')
   }
 
@@ -680,23 +681,6 @@ export class BotChatProjection {
   private streamedTurn(activationId: string | undefined): boolean {
     const activation = activationId ? this.store.activation(activationId) : undefined
     return activation?.lane === 'chat' && !hiddenChatActivity(activation)
-  }
-
-  /**
-   * Whether a bot's message is what a schedule or a reminder its owner set brought (`BotChatMessage.scheduled`): a
-   * scheduled run's words, the report of work such a run or reminder started, the reminder itself, or a schedule's own
-   * line.
-   */
-  private scheduledRow(row: BotMessageRow, reminder: { wake?: boolean; ownerSet?: boolean | null } | undefined): boolean {
-    const ownerReminder = (one: { wake?: boolean; ownerSet?: boolean | null }) => !one.wake && one.ownerSet !== false
-    if (reminder) return ownerReminder(reminder)
-    if (row.id.startsWith('bm_schedule_') || row.id.startsWith('bm_page_') || row.id.includes('_sched_')) return true
-    const activation = row.activationId ? this.store.activation(row.activationId) : undefined
-    if (activation?.trigger.kind === 'schedule') return true
-    if (activation?.trigger.kind !== 'work') return false
-    const from = activation.trigger.from
-    const started = this.store.reminder(from)
-    return started ? ownerReminder(started) : this.store.activation(from)?.trigger.kind === 'schedule'
   }
 
   /** A lightweight row-kind check for telling priority; no card or message reads. */
@@ -759,10 +743,10 @@ export class BotChatProjection {
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
       ...(action ? { action } : {}),
       ...(expiredRun?.trigger.kind === 'schedule' ? { expiredActionSchedule: expiredRun.trigger.scheduleId } : {}),
-      ...(row.author === 'bot' && this.scheduledRow(row, reminder) ? { scheduled: true as const } : {}),
       ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
       ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
       ...(row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
+      ...(row.streamedAs ? { streamedAs: row.streamedAs } : {}),
       seq: row.seq,
       id: row.id,
       at: row.at,
@@ -1072,7 +1056,7 @@ export class BotChatProjection {
       ? `${typeof approvalMetadata.actionTitle === 'string' ? approvalMetadata.actionTitle : typeof approvalMetadata.title === 'string' ? approvalMetadata.title : readableActionTitle(JSON.parse(String(approval!.target_json)).tool)} · ${typeof approvalMetadata.serverName === 'string' ? approvalMetadata.serverName : 'Your service'}`
       : String(approval?.text ?? 'Send this action?').split('\n')[0]
     const waitingOn = this.store.waitingQuestions(definition.id)
-    const chatQuestions = this.store.openChatQuestions(definition.id)
+    const chatQuestions = this.store.openChatQuestions(definition.id).filter((question) => !this.ofGroup(question))
     const held = this.store.heldChainSteps(definition.id)
     const chainHold = held[0] ? {
       holdId: held[0].holdId,

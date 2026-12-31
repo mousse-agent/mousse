@@ -19434,6 +19434,7 @@ export class OrchestratorService extends EventEmitter {
       const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
+        writingReply: (writing) => delivery.writingReply(writing),
         providerOwned: (token, opts) => delivery.providerOwned(token, opts),
         taken: (token) => delivery.taken(token),
         consumed: (token) => delivery.consumed(token),

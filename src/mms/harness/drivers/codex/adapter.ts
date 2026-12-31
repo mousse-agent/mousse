@@ -263,11 +263,11 @@ export class CodexAdapter implements ProviderAdapter {
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
       // Called once Codex read a batch (its `userMessage` item started, or the `turn/start` carrying it was accepted),
       // so the reply row splits there.
-      onSteerRead: () => {
+      onSteerRead: (cut) => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
-        streams.text.break()
+        streams.text.break(cut)
       },
       onText: (text) => {
         progress()

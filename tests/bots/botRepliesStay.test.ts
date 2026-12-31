@@ -12,12 +12,13 @@
  */
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotTurnWords } from '../../src/mms/bots/activation/dispatcher'
 import { keepReplyCard } from '../../src/mms/bots/chat/replyCards'
 import { BOT_UPDATE_HOLD_MS, type BotChatMessage } from '../../src/shared/bots/personal/chat'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { earlierMention, mentionId } from './earlierGroupTurns'
 
 let f: BotFixture
 let botId: string
@@ -57,6 +58,8 @@ async function turn(activationId: string, n = 1) {
   const written: Array<BotTurnWords & { open?: true }> = []
   let id = 0
   const closed = () => written.filter((words) => !words.open).map(({ open: _open, ...words }) => words)
+  const saved = () => written.map(({ open, ...words }) => ({ ...words, ...(open ? { cut: true as const } : {}) }))
+  f.host.threadWords = (threadId, runId) => payload.threadId === threadId && payload.runId === runId ? saved() : []
   return {
     payload, prepared, activationId,
     /** A finished text. */
@@ -87,7 +90,7 @@ async function turn(activationId: string, n = 1) {
     /** The run ends, on its last text; cut there when it did not finish it. */
     async ends(status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; unanswered?: boolean; by?: 'user' } = {}) {
       f.clock.now += 1_000
-      const all = written.map(({ open, ...words }) => ({ ...words, ...(open ? { cut: true as const } : {}) }))
+      const all = saved()
       const last = all.at(-1)
       await finish(f, payload, status, {
         ...(status === 'completed' ? { text: options.text ?? last?.text ?? '', ...(last && options.text === undefined ? { messageId: last.messageId } : {}) } : { outcome: options.by ? { interruptedBy: options.by } : { error: 'boom' } }),
@@ -98,6 +101,20 @@ async function turn(activationId: string, n = 1) {
 }
 
 describe('every answer stays where it was read', () => {
+  it.each([true, false])('a read after compaction alone keeps the reply once, with another step: %s', async (step) => {
+    const running = await turn((await owner('How much?')).activationId!)
+    running.says('Ten.')
+    running.prepared.steer!.compacted()
+    running.reads()
+    if (step) {
+      running.steps()
+      expect(chat()).toEqual(['O: How much?', 'B: Ten. → How much?'])
+    }
+    running.says('Including tax.')
+    await running.ends()
+    expect(chat()).toEqual(['O: How much?', 'B: Ten. → How much?', 'B: Including tax. → How much?'])
+  })
+
   it('an answer finished as the owner writes again stays above their message, once, and the next one follows', async () => {
     const plan = await owner('What does the plan cost?')
     const running = await turn(plan.activationId!)
@@ -119,6 +136,8 @@ describe('every answer stays where it was read', () => {
     ])
     await f.restart()
     expect(chat()).toHaveLength(5)
+    // Every copy says it, so a window or a phone that was away matches them too.
+    expect(chatOf(f, botId).flatMap((row) => row.streamedAs ?? [])).toEqual(['t-1-1', 't-1-2', 't-1-3'])
   })
 
   it('says which message the turn read as it begins and at each steer, before any word after it', async () => {
@@ -190,14 +209,14 @@ describe('every answer stays where it was read', () => {
     expect(chat()).toEqual(['O: What does the plan cost?', 'B: Checking. → What does the plan cost?', 'O: And the roof?', 'B: The plan costs ten. → What does the plan cost?'])
   })
 
-  it('more texts than there are places above a message keep their order', async () => {
+  it('even a long series of texts stays above the next message', async () => {
     const running = await turn((await owner('List them')).activationId!)
     for (let n = 1; n <= 10; n++) running.says(`Number ${n}.`)
     await owner('Thanks')
     running.reads()
     running.says('Any time.')
     await running.ends()
-    expect(chat().filter((line) => line.startsWith('B: Number')).map((line) => line.split(' →')[0])).toEqual(Array.from({ length: 10 }, (_, n) => `B: Number ${n + 1}.`))
+    expect(chat().slice(1, -1)).toEqual([...Array.from({ length: 10 }, (_, n) => `B: Number ${n + 1}. → List them`), 'O: Thanks'])
     expect(chat().at(-1)).toBe('B: Any time. → Thanks')
   })
 
@@ -219,6 +238,21 @@ describe('every answer stays where it was read', () => {
     next.says('The roof costs five.')
     await next.ends()
     expect(chat()).toEqual([...before, 'B: The roof costs five. → And the roof?'])
+  })
+
+  it.each(['question', 'text'] as const)('a %s begun before the turn read the follow-up cannot answer it', async (kind) => {
+    const running = await turn((await owner('Plan?')).activationId!)
+    await owner('Roof?')
+    const line = kind === 'text' ? running.begins('Ten.') : undefined
+    if (!line) f.bots.askOwner(botId, running.activationId, [{ spec: { question: 'Book?', choices: [{ label: 'Yes' }, { label: 'No' }], other: false } }])
+    running.reads()
+    line?.done()
+    await running.ends()
+    expect(chatOf(f, botId).at(-1)?.replyTo?.text).toBe('Plan?')
+    const next = await turn(running.activationId, 2)
+    next.says('Five.')
+    await next.ends()
+    expect(chat().at(-1)).toBe('B: Five. → Roof?')
   })
 
   it('a turn that has nothing to add ends on what it said, and is not sent on', async () => {
@@ -251,6 +285,45 @@ describe('a turn that is cut short', () => {
     expect(chat()).toEqual(kept)
   })
 
+  it.each(['completed', 'stopped', 'failed', 'streaming', 'read'] as const)('a crash before handover keeps the transcript once (%s)', async (end) => {
+    const running = await turn((await owner('Plan?')).activationId!)
+    running.says('Checking.')
+    running.steps()
+    if (end === 'streaming' || end === 'stopped') running.begins('Ten')
+    else running.says('Ten.')
+    if (end === 'read') {
+      await owner('Roof?')
+      running.reads()
+      await flush()
+    }
+    if (end === 'stopped') await f.bots.service.chatStop(botId, undefined, 'local')
+    else if (end !== 'streaming') f.runs.markTerminal(running.payload.runId, end === 'failed' ? 'failed' : 'completed')
+    await f.restart({ crashed: true })
+    if (end === 'read') {
+      const next = await turn(running.activationId, 2)
+      next.says('Five.')
+      await next.ends()
+    }
+    const expected = ['O: Plan?', 'B: Checking. → Plan?', end === 'streaming' || end === 'stopped' ? 'B: Ten (cut) → Plan?' : 'B: Ten. → Plan?',
+      ...(end === 'read' ? ['O: Roof?', 'B: Five. → Roof?'] : [])]
+    expect(chat()).toEqual(expected)
+    await f.restart({ crashed: true })
+    expect(chat()).toEqual(expected)
+  })
+
+  it.each(['resume', 'restart'])('a failed chat write shows the error and retries the saved reply on %s', async (how) => {
+    const running = await turn((await owner('Plan?')).activationId!)
+    running.says('Ten.')
+    vi.spyOn(f.store, 'insertMessage').mockImplementationOnce(() => { throw new Error('disk full') })
+    await running.ends()
+    expect(chat()).toEqual(['O: Plan?'])
+    expect(f.bots.service.summary(botId).error).toBeDefined()
+    if (how === 'resume') await f.bots.resumeBot(botId)
+    else await f.restart({ crashed: true })
+    expect(chat()).toEqual(['O: Plan?', 'B: Ten. → Plan?'])
+    expect(f.store.activation(running.activationId)?.status).toBe('done')
+  })
+
   it('a Pause keeps what it wrote', async () => {
     const running = await turn((await owner('What does the plan cost?')).activationId!)
     running.says('The plan costs ten.')
@@ -279,10 +352,14 @@ describe('a turn that is cut short', () => {
     running.says('Day one: the park.')
     await owner('and a quiz')
     const { token } = running.prepared.steer!.take()!
+    f.bots.chat.post({ botId, author: 'bot', kind: 'run_report', text: 'Update' })
     await f.bots.service.chatClear(botId, 'local')
     running.prepared.steer!.accepted(token, [{ messageId: 't-1-1', text: 'Day one: the park.', since: now() }])
     await running.ends('interrupted', { by: 'user' })
     expect(chatOf(f, botId)).toEqual([])
+    await f.restart({ crashed: true })
+    expect(chatOf(f, botId)).toEqual([])
+    expect(f.store.heldMessages(botId)).toEqual([])
   })
 
   it('words that come after the wait for them ran out still post, once', async () => {
@@ -393,6 +470,17 @@ describe('updates come after the answer', () => {
     expect(from('Tidy my threads').at(-1)).toBe(PRICES)
   })
 
+  it('a crash at a wall keeps the permission on the answer and releases the report after it', async () => {
+    const running = await turn((await owner('Tidy my threads')).activationId!)
+    running.says('May I?')
+    f.bots.chat.post({ botId, author: 'bot', kind: 'run_report', text: PRICES })
+    f.bots.raiseWall(running.activationId, { dispatchN: 1, kind: 'gate', permission: { tool: 'threads' }, reason: 'Tidy' })
+    await f.restart({ crashed: true })
+    expect(chatOf(f, botId).slice(1).map((row) => [row.text, row.ask?.status])).toEqual([
+      ['Tidy my threads', undefined], ['May I?', 'open'], [PRICES, undefined]
+    ])
+  })
+
   it('a long answer holds them no longer than BOT_UPDATE_HOLD_MS, also while the owner types on', async () => {
     const prices = await job('Prices')
     const running = await turn((await owner('Read my whole inbox')).activationId!)
@@ -421,4 +509,16 @@ describe('updates come after the answer', () => {
     await f.bots.deliverDueReminders()
     expect(chatOf(f, botId).at(-1)!.text).toContain('Take your pill')
   })
+})
+
+it.each(['question', 'permission'])('a Group’s %s stays out of the private chat and its open cards', async (kind) => {
+  const id = await earlierMention(f, botId, 'Private', mentionId('a'))
+  const { payload, prepared } = await start(f, id)
+  if (kind === 'question') f.bots.askOwner(botId, id, [{ spec: { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: false } }])
+  else prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'Check' })
+  await finish(f, payload, 'completed', { text: 'Group reply' })
+  await f.restart({ crashed: true })
+  expect(chat()).toEqual([])
+  expect(f.bots.service.summary(botId).state).not.toBe('needs_you')
+  expect(f.bots.service.openMessages(botId)).toEqual([])
 })

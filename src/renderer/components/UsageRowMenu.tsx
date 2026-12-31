@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { MoreHorizontal } from '../lib/icons'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
 import type { ProviderUsage } from '../../shared/providerAuth'
+import { isSpeechProvider } from '../../shared/speechProviders'
 
 export interface UsageRowActions {
   onHide?: (provider: ProviderUsage) => void
@@ -11,8 +12,8 @@ export interface UsageRowActions {
 }
 
 /**
- * A row's "…" in Other usage and Needs attention, shown on hover or focus: Hide from Usage (or Unhide)
- * and Disable provider, in the app's menu.
+ * The "…" of an API key's card and of a row in Needs attention, shown on hover or focus: Hide from Usage
+ * (or Unhide) and Disable provider, in the app's menu.
  */
 export function UsageRowMenu({ provider, hidden, actions }: { provider: ProviderUsage; hidden: boolean; actions: UsageRowActions }) {
   const [open, setOpen] = useState(false)
@@ -38,7 +39,8 @@ export function UsageRowMenu({ provider, hidden, actions }: { provider: Provider
   const pick = (run: ((provider: ProviderUsage) => void) | undefined) => () => { setOpen(false); run?.(provider) }
   const items = [
     hidden ? actions.onUnhide && { label: 'Unhide', run: pick(actions.onUnhide) } : actions.onHide && { label: 'Hide from Usage', run: pick(actions.onHide) },
-    actions.onDisable && { label: 'Disable provider', run: pick(actions.onDisable) }
+    // A speech key is no entry of Settings, Providers, so there is nothing to turn off.
+    actions.onDisable && !isSpeechProvider(provider.id) && { label: 'Disable provider', run: pick(actions.onDisable) }
   ].filter((item): item is { label: string; run: () => void } => !!item)
   if (!items.length) return null
   return <>

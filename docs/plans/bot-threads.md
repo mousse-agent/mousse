@@ -60,7 +60,7 @@ Replay of the same two weeks with these following rules, before counting rule 4:
 
 ### Writing while the bot is busy
 
-- **A message joins the running turn** and is read at its next step. An addition or a correction gives one reply that covers everything, written fresh. An unsent draft is only a draft: the new reply replaces it. Today the draft is kept as written and the bot may only add to it (`withDraft`), so four quick messages become four answers in one bubble. A separate question is answered at once, and the work carries on.
+- **A message joins the running turn** and is read at its next step. What the bot had written by then stays in the chat, and its next reply answers what is still open without repeating it. (An unsent draft that the next reply replaced was tried and dropped: the owner had already read it.) A separate question is answered at once, and the work carries on.
 - **When it may interrupt** is decided by the rules normal threads already have (`DeliveryController.interruptsNow`): only calls that are safe to stop are stopped. That covers agents that read nothing until their turn ends.
 - **Mousse shows what is happening,** straight away and from what the bot is really doing ("Reading the test file"). No model writes filler.
 
@@ -223,7 +223,7 @@ Rejected:
 
 ## Order
 
-1. The clean-up that needs no new engine: the rules above, short replies, and one fresh reply in place of glued drafts. It helps today's bots at once and carries over.
+1. The clean-up that needs no new engine: the rules above and short replies. It helps today's bots at once and carries over.
 2. Requests and their results in the thread engine, with the failure cases below as tests. Nothing is deleted yet.
 3. Personal bots move over. `BotEngine`'s runtime is deleted in the same step, so two never ship together.
 4. One starter for programs, still only on this computer.

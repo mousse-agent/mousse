@@ -213,7 +213,7 @@ it.each([
 })
 
 it('a chat opened while a reply is written shows it from its first word, under what was already posted', async () => {
-  fake.chats.inbox!.push(message(2, { id: 'bm_act_s_r1', activationId: 'act', text: LINE, at: iso() }))
+  fake.chats.inbox!.push(message(2, { id: 'bm_act_s_r1', activationId: 'act', streamedAs: 'r1', text: LINE, at: iso() }))
   fake.bots = [bot(turn('q1'))]
   await act(async () => useChatsStore.getState().activate('p1'))
   await wait(50)

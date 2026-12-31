@@ -155,13 +155,8 @@ export interface BotChatMessage {
   /** Only delivered text reminders carry snooze replies; older services omit it. */
   reminder?: { expiresAt?: string; snoozedUntil?: string }
   /**
-   * What a schedule or a reminder the owner set brought (its run, its report, its line): the owner asked for it, so the
-   * chat never shows it as one quiet line (`aside`).
-   */
-  scheduled?: true
-  /**
    * The bot said it of its own accord (a wake-up, a thread's notice, or work one of those started), not to its owner's
-   * message: with words alone, the chat shows it as one quiet line that opens.
+   * message: it reads as any message, and what it asks waits beside the chat (`chatCard`).
    */
   aside?: true
   /**
@@ -171,7 +166,7 @@ export interface BotChatMessage {
   waiting?: true
   /** The bot was cut off in the middle of these words (a Stop, a failure): the chat says so under them. */
   cut?: true
-  /** As it posts: the message of the bot's thread its words showed live as (`botLiveReplies`, `FollowedBot`), which it takes the place of. */
+  /** The message of the bot's thread its words showed live as (`botLiveReplies`, `FollowedBot`), which it takes the place of. */
   streamedAs?: string
   seq: number
   id: string

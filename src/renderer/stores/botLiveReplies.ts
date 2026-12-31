@@ -1,6 +1,6 @@
 import { useCallback, useSyncExternalStore } from 'react'
 import type { BotChatMessage, BotSummary } from '../../shared/bots/personal/chat'
-import { liveReplyText, postedFrom } from '../../shared/bots/personal/liveReply'
+import { liveReplyText } from '../../shared/bots/personal/liveReply'
 import type { BotReplyEvent } from '../../shared/bots/personal/methods'
 import { showChatOnly } from '../../shared/chatOnly'
 import type { ChatMessage } from '../../shared/types'
@@ -17,14 +17,14 @@ import { quietEnd } from '../chat/components/agent-elements/reply-flow'
  *
  * Each text of the turn is a row of its own, by its thread's row, and several can be there at once: words that carry an
  * applet are posted only as the turn ends. A row goes
- * - when the message posted from it comes (`postedFrom`), which takes its place and its key (`postedReplyKey`), or
+ * - when the message posted from it comes (`BotChatMessage.streamedAs`), which takes its place, or
  * - when it has nothing left to show, or
  * - `SETTLE_MS` after its turn ended without such a message: that turn meant to say nothing.
  *
  * A turn that answers another bot posts only its last text, so it has one row, whose words the next text replaces.
  */
 export interface BotLiveRow {
-  /** Names the row, and then the message posted from it, for as long as this window is open. */
+  /** Names the row: `rowId`, or its turn when that answers another bot. */
   key: string
   /** The thread's row it streams as. */
   rowId: string
@@ -50,8 +50,6 @@ interface LiveChat {
   /** The rows with words to show, the same list while only their words grow. */
   begun: readonly BotLiveRow[]
   texts: Map<string, string>
-  /** What rows were posted as, by the message's id. */
-  posted: Map<string, { key: string; rowId: string }>
   /** The owner's message its chat turn read last (`bots.activity`), ahead of the bot's summary. `named`: the summary has named that turn. */
   read?: { activationId: string; answers: string; named?: true }
   settling: Map<string, ReturnType<typeof setTimeout>>
@@ -88,7 +86,7 @@ function notifySoon(botId: string): void {
 
 function chatOf(botId: string): LiveChat {
   let chat = chats.get(botId)
-  if (!chat) chats.set(botId, (chat = { rows: NO_ROWS, begun: NO_ROWS, texts: new Map(), posted: new Map(), settling: new Map() }))
+  if (!chat) chats.set(botId, (chat = { rows: NO_ROWS, begun: NO_ROWS, texts: new Map(), settling: new Map() }))
   return chat
 }
 
@@ -166,7 +164,7 @@ function noteMessage(bot: BotSummary, message: TurnMessage, from: Pick<BotReplyE
   }
   if (held?.rowId === message.id) {
     if (chat.texts.get(key) === text) return
-  } else if ([...chat.posted.values()].some((posted) => posted.rowId === message.id) || sources.messages(bot.id).some((entry) => postedFrom(entry, message.id))) return
+  } else if (sources.messages(bot.id).some((entry) => entry.streamedAs === message.id)) return
   chat.texts.set(key, text)
   const begun = quietEnd(showChatOnly(text, { live: true })) > 0
   if (held?.rowId !== message.id) {
@@ -198,11 +196,7 @@ export function noteBots(): void {
     }
     if (!chat.rows.length) continue
     const messages = sources.messages(botId)
-    for (const { key, rowId } of chat.rows) {
-      const message = messages.find((entry) => postedFrom(entry, rowId))
-      if (message) chat.posted.set(message.id, { key, rowId })
-    }
-    if (drop(chat, (row) => [...chat.posted.values()].some((posted) => posted.rowId === row.rowId))) notify(botId)
+    if (drop(chat, (row) => messages.some((entry) => entry.streamedAs === row.rowId))) notify(botId)
     for (const { key, activationId } of chat.rows) {
       if (runs(bot, activationId) || chat.settling.has(key)) continue
       chat.settling.set(key, setTimeout(() => {
@@ -247,11 +241,6 @@ export function subscribeBotLiveReply(botId: string, listener: () => void): () =
 export function ownerLiveReplies(botId: string): Array<BotLiveRow & { text: string }> {
   const chat = chats.get(botId)
   return (chat?.rows ?? NO_ROWS).filter((row) => !row.toBot).map((row) => ({ ...row, text: chat!.texts.get(row.key) ?? '' }))
-}
-
-/** The key of the row message `messageId` was posted from, when this window had it. */
-export function postedReplyKey(botId: string, messageId: string): string | undefined {
-  return chats.get(botId)?.posted.get(messageId)?.key
 }
 
 function useBot<T>(botId: string, read: () => T): T {

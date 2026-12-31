@@ -637,7 +637,7 @@ describe('its reply as it is written', () => {
   })
 
   it('the next turn types, never showing the reply before it again when that reply\'s words come late', async () => {
-    const posted = message(2, { id: 'bm_act1_s_r1', text: 'Three invoices are overdue.', activationId: 'act1', at: '2026-11-07T09:00:05.000Z' })
+    const posted = message(2, { id: 'bm_act1_s_r1', text: 'Three invoices are overdue.', activationId: 'act1', streamedAs: 'r1', at: '2026-11-07T09:00:05.000Z' })
     await open(remote({ state: 'working', chat: { activationId: 'act2' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort the inbox.' }), posted, message(3, { id: 'o3', author: 'owner', text: 'And the spam?' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Three invoices are overdue.\n\n', added: false, timestamp: '2026-11-07T09:00:00.000Z' }))
     await frame()

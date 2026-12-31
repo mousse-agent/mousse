@@ -129,6 +129,7 @@ export function deliveryControl(
         }
       }),
       atBoundary: () => controller.atBoundary(),
+      writingReply: (writing) => controller.writingReply(writing),
       providerOwned: logged('providerOwned', (token: string, opts?: { until?: 'turn_end' }) => controller.providerOwned(token, opts)),
       taken: (token: string) => controller.taken(token),
       consumed: logged('consumed', (token) => controller.consumed(token)),

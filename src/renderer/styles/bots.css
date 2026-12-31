@@ -182,15 +182,6 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-exchange-chevron { flex: none; transition: transform 150ms ease-out; }
 .bot-exchange-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .bot-exchange-line > button, .bot-exchange-chevron { transition: none; } }
-/* What the bot said of its own accord (`quietLine`): one quiet line of words with no bubble, in line with the bubbles'
-   words; one that says more opens its message under it. */
-.bot-quiet-line { display: flex; margin: 6px 0 0; }
-.bot-quiet-line > button { display: inline-flex; align-items: baseline; gap: 6px; max-width: min(86%, 560px); min-width: 0; padding: 1px 12px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; line-height: 19px; text-align: left; color: var(--text-secondary); background: none; cursor: pointer; transition: color 150ms ease-out; }
-.bot-quiet-line > button:hover, .bot-quiet-line > button[aria-expanded="true"] { color: var(--text-primary); }
-.bot-quiet-line > button:focus-visible { outline: none; color: var(--text-primary); background-image: var(--ui-focus-layer); }
-.bot-quiet-line > button > span { min-width: 0; overflow-wrap: anywhere; }
-.bot-quiet-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .bot-quiet-line > button { transition: none; } }
 
 /* The bot's messages: bubbles on the left, the time in each one's corner. */
 /* A reply keeps a gutter on its right, so it reads as the bot's side; its applets take the whole reply width instead. */
@@ -223,11 +214,6 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-message.is-from-bot { --bot-bubble-fill: color-mix(in srgb, var(--from-colour) 13%, var(--bg-primary, transparent)); }
 .bot-bubble { position: relative; min-width: 0; max-width: 100%; padding: 8px 12px; border-radius: 16px 16px 16px 5px; color: var(--text-primary); background: var(--bot-bubble-fill); }
 .bot-message:not(.is-group-start) .bot-bubble { border-top-left-radius: 6px; }
-/* A quiet line that is its whole message (`quietLine`): its time and steps show with the pointer or the focus on it. */
-.bot-message.is-quiet .bot-bubble { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-block: 1px; border-radius: 8px; background: none; color: var(--text-secondary); font-size: 13px; line-height: 19px; }
-.bot-message.is-quiet .bot-bubble :is(.bot-markdown, .bot-markdown > *, .an-md-p) { font-size: inherit; line-height: inherit; color: inherit; }
-.bot-message.is-quiet .bot-bubble > .bot-bubble-foot { position: static; margin: 0; opacity: 0; transition: opacity 120ms ease-out; }
-.bot-message.is-quiet:is(:hover, :focus-within) .bot-bubble-foot { opacity: 1; }
 /* A message from another of the owner's bots, as in a group chat: that bot's face at the foot of its bubble, its name on
    the bubble's first line in its colour, and the bubble lightly tinted with it (--from-colour, set on the message). */
 .bot-from-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
