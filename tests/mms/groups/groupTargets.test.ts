@@ -181,6 +181,16 @@ describe('work for another bot', () => {
     expect((await seen(SITE))).toHaveLength(1)
   })
 
+  it('goes to one beside it only with the power to hand over, and stays that one\'s to change', async () => {
+    manages.mockImplementation(async ({ power }) => ({ decision: power === 'handoff' ? { do: 'go' } : { do: 'refuse', code: 'not_in_line' }, still: () => lineHolds }))
+    const { itemId } = await targets.create(CEO, { ...task, botId: DESIGN }) as { itemId: string }
+    // It can read it here, and still only the bot that has it may change it.
+    await expect(targets.change(CEO, { opId: 'b', groupId: GROUP, itemId, expectedRevision: 1, state: 'done' })).rejects.toEqual(refused('access_denied'))
+    await expect(targets.create(CEO, { ...task, opId: 'c', kind: 'target', botId: DESIGN })).rejects.toEqual(refused('access_denied'))
+    manages.mockImplementation(async () => ({ decision: { do: 'refuse', code: 'not_in_line' }, still: () => lineHolds }))
+    await expect(targets.create(CEO, { ...task, opId: 'd', botId: DESIGN })).rejects.toEqual(refused('access_denied'))
+  })
+
   it('is not made when the reporting line ended meanwhile', async () => {
     manages.mockImplementationOnce(async () => {
       lineHolds = false
