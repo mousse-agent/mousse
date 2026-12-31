@@ -445,7 +445,9 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
 - When Mousse stops after it posted a question and before the bot answered, that question stays without an answer, as a bot
   answers nothing from before a new sign-in. The list says so only if Mousse stopped before it had noted the post; otherwise
   nothing tells.
-- A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
+- When the bot's rights can't be read because the Group changes just then, they are read again at once, a few times. After
+  that, and when a Group cannot be reached, it is tried again when the rights, the connection or the Groups change, or at the
+  next time. The log has a code for why it waits.
 - Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
 
 ### A whole Group from one card
