@@ -17,6 +17,7 @@ import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQu
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
+import { notice } from '../../../shared/mousseContext'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
 import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, WAITING_FILES_KEY, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
@@ -674,6 +675,8 @@ function sandboxAllowancesOf(json: unknown): BotSandboxAllowance[] {
 
 /** The `end_reason` of a queued notice a chat turn took in and answered (`BotDispatchRow.prompt.merged`): it never ran. */
 export const MERGED_END_REASON = 'merged'
+/** Ends the key of a thread's notice given again after its turn failed (`BotStore.noticeAgain`). */
+const NOTICE_AGAIN = ':again'
 
 /** The `end_reason` of a running activation that waits for the internet. */
 export const BOT_OFFLINE_REASON = 'waiting_for_internet'
@@ -2275,12 +2278,14 @@ export class BotStore {
    * internet. One that fails or is cancelled (a Stop, a failure, the bot deleted) withdraws the questions it asked and never
    * posted, in the same statement's transaction: no reply carries them now. Work that ends, however it ends, withdraws
    * the question it still waited on: nothing would carry on with its answer. A chat turn that ends done ends the queued
-   * notices its first dispatch took in (`merged`) with it, in the same transaction: they were answered.
+   * notices its first dispatch took in (`merged`) with it, in the same transaction: they were answered. A thread's
+   * notice whose turn fails is queued once more in it (`noticeAgain`).
    */
   moveActivation(id: string, from: readonly BotActivationStatus[], to: BotActivationStatus, patch: { endReason?: string | null; result?: string | null; threadId?: string; scratch?: string } = {}): boolean {
     if (to === 'failed' || to === 'cancelled' || to === 'done') return this.db.transaction(() => {
       const moved = this.moveActivationRow(id, from, to, patch)
       if (moved && to !== 'done') this.withdrawUnpostedQuestions(id)
+      if (moved && to === 'failed') this.noticeAgain(id)
       if (moved && to === 'done') for (const merged of this.dispatch(id, 1)?.prompt.merged ?? []) this.moveActivation(merged, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       if (moved) {
         this.withdrawWorkQuestions(id)
@@ -2294,6 +2299,22 @@ export class BotStore {
       return moved
     })
     return this.db.transaction(() => this.moveActivationRow(id, from, to, patch))
+  }
+
+  /**
+   * A thread's notice (`job:`) whose turn failed goes to the bot once more, under its key with `:again`, so a thread's
+   * reply is not lost with a turn that broke, and a failure that lasts ends there. A Stop cancels, so it brings none back.
+   */
+  private noticeAgain(id: string): void {
+    const row = this.activation(id)
+    if (!row || row.lane !== 'chat' || row.trigger.kind !== 'manual' || !row.idempotencyKey.startsWith('job:') || row.idempotencyKey.endsWith(NOTICE_AGAIN)) return
+    const limits = this.get('SELECT limits_json FROM bot_counters WHERE activation_id = ?', id)?.limits_json
+    if (typeof limits !== 'string') return
+    const told = notice({ kind: 'job_update', reply: 'if-needed' }, ['Your turn that was given this failed. See what it already did and said before you do or say it again.'])
+    this.insertActivation({
+      id: `act_${randomUUID()}`, botId: row.botId, revision: row.revision, grantDigest: row.grantDigest, status: 'queued', createdAt: this.now(), lane: row.lane,
+      idempotencyKey: `${row.idempotencyKey}${NOTICE_AGAIN}`, trigger: { ...row.trigger, input: `${row.trigger.input}\n\n${told}` }
+    }, JSON.parse(limits) as ActivationLimits, { provenance: row.provenance, readOutside: row.readOutside })
   }
 
   private moveActivationRow(id: string, from: readonly BotActivationStatus[], to: BotActivationStatus, patch: { endReason?: string | null; result?: string | null; threadId?: string; scratch?: string }): boolean {

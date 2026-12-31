@@ -227,14 +227,38 @@ describe('a thread that replies while its subagents still work', () => {
 
   it.each([
     ['read', 'completed', false],
-    ['lost with a failed turn', 'failed', true]
+    ['lost with two failed turns', 'failed', true]
   ] as const)('ends on a reply the bot was given and %s: the end repeats it only when it was lost', async (_name, outcome, repeats) => {
     const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
     await replies('r1', 'Page A is fixed.')
     await read(noticesOf(jobId!)[0]!.id, outcome)
+    // A failed turn has its notice once more; failing again, that ends there.
+    if (repeats) await read(running()[0]!.id, outcome)
+    expect(running()).toEqual([])
     await replies('r1', 'Page A is fixed.', 'done')
-    const end = noticesOf(jobId!)[1]!
+    const end = noticesOf(jobId!).at(-1)!
+    expect(end.idempotencyKey).not.toContain(':again')
     expect((end.trigger as { input: string }).input.includes('Page A is fixed.')).toBe(repeats)
+  })
+
+  it('a reply whose turn failed reaches the bot again beside the newer one, as the turn it was; a stopped one does not', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Which color?')
+    const first = noticesOf(jobId!)[0]!
+    const { payload } = await start(f, first.id)
+    await replies('r2', 'I chose blue.')
+    await finish(f, payload, 'failed')
+    const again = noticesOf(jobId!).find((entry) => entry.idempotencyKey.endsWith(':again'))!
+    expect(again).toMatchObject({ provenance: first.provenance, readOutside: first.readOutside, grantDigest: first.grantDigest })
+    expect((again.trigger as { issued?: unknown }).issued).toEqual((first.trigger as { issued?: unknown }).issued)
+    const text = prompt(running()[0]!.id)
+    expect(text).toContain('Which color?')
+    expect(text).toContain('Your turn that was given this failed.')
+    expect(text).toContain('I chose blue.')
+
+    const before = noticesOf(jobId!).length
+    f.store.moveActivation(running()[0]!.id, ['running'], 'cancelled', { endReason: 'stopped' })
+    expect(noticesOf(jobId!)).toHaveLength(before)
   })
 
   it('an end that comes while the bot reads that reply does not hand it over twice', async () => {
