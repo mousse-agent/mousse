@@ -2232,6 +2232,7 @@ export class MmsProfileServices {
           homes: (groupId, channelId) => this.groupResponders.homes(groupId, channelId),
           list: (botId, query) => this.groupTargets.list(botId, query)
         }),
+        missing: (groupId, channelIds) => this.channelHandoffs.missingIn(groupId, channelIds),
         root: join(this.homeDir, 'groups', 'rollups'),
         codec: createSecretCodec
       })
@@ -2257,6 +2258,7 @@ export class MmsProfileServices {
       mayCarry: async () => false,
       write: (groupId, botId, prompt, signal) => this.groupResponders.write(groupId, botId, prompt, signal),
       runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
+      bots: (groupId) => this.groupResponders.here().filter((bot) => bot.groupId === groupId),
       tasks: () => this.groupTargets,
       decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),
       changed: (groupId) => this.events.emit({
