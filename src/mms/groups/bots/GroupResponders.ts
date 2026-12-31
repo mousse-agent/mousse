@@ -77,7 +77,7 @@ export interface GroupRespondersDeps {
      * began. `pin`: the same for the same chain after a restart. Undefined: it is not. Throws while that can't be told.
      */
     continues?(result: { groupId: string; messageId: string; text: string; botId: string }): Continues | undefined
-  } & Partial<Pick<ChannelHandoffs, 'recheck'>>
+  }
   /** Who reports to whom among this person's bots there (`ReportingLines.bounds`). Throws while that can't be read. */
   reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
@@ -431,13 +431,6 @@ export class GroupResponders {
     } catch {
       // What stays can only run in a Group this profile no longer has.
     }
-  }
-
-  /** The channel that bot answers in, when this computer runs it in that Group. Throws while its bots are not read yet. */
-  home(groupId: string, botId: string): string | undefined {
-    if (!this.account || this.account !== this.owner()) throw refusal('unavailable')
-    const kept = this.runs.get(botId)?.kept
-    return kept?.groupId === groupId ? kept.channelId : undefined
   }
 
   /** Whether bots can be set up here now. */
@@ -1119,7 +1112,6 @@ export class GroupResponders {
       case 'revision':
         if (event.reason === 'revision' && BigInt(event.revision) > run.revision) run.revision = BigInt(event.revision)
         run.seen++
-        this.deps.handoffs?.recheck?.(run.kept.groupId)
         void this.recheck(run)
         void this.kick(run)
         return

@@ -1926,13 +1926,13 @@ describe('a question whose answer was refused, when the Group is away before it 
     for (const one of running) one.wake()
     await settled()
     await settled()
-    expect(next.slice(1)).toEqual([[false, false]])
+    expect(next.slice(1)).toEqual([false])
     expect(group.texts()).toEqual(['hello'])
     if (!updated) return
     // Only that question stays without them.
     group.mention(botId, ME, 'next')
     await settled()
-    expect(next.slice(2)).toEqual([[true, true]])
+    expect(next.slice(2)).toEqual([true])
     expect(group.texts()).toEqual(['hello', 'it is secret'])
   })
 })
