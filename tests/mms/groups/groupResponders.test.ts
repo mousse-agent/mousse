@@ -16,9 +16,6 @@ import { reportingBounds, type ReportingLines, type ReportingPower } from '../..
 import { osVault } from './sealedFolder'
 import { ChannelReads } from '../../../src/mms/groups/access/ChannelReads'
 import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
-import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
-import { groupTargetTools } from '../../../src/mms/run/mcp/appTools/groupTargets'
-import { GROUP_TARGET_TOOLS } from '../../../src/shared/groupTargets'
 import { ChannelHandoffs } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
 import { ChannelTools, readersDigest } from '../../../src/mms/groups/tools/ChannelTools'
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
@@ -287,8 +284,6 @@ let reporting: ReportingLines | undefined
 let reads: ChannelReads | undefined
 let guarded: boolean
 let creators: GroupRespondersDeps['creators']
-/** What the bot may see of other channels' targets. */
-let targetsPin: () => string | undefined
 let listens: GroupRespondersDeps['listens']
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
@@ -309,7 +304,6 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     tools: channelTools,
     ownTools: () => ownTools,
     guarded: async () => guarded,
-    targets: { pin: () => targetsPin() },
     creators: { check: async (groupId, botId) => creators?.check(groupId, botId) },
     turnPictures: (_settings, images) => images.every((image) => image.mimeType === 'image/png'),
     route: id => id === 'local' ? offers[0] : undefined,
@@ -363,7 +357,6 @@ beforeEach(() => {
   ownTools = []
   guarded = true
   creators = undefined
-  targetsPin = () => undefined
   listens = undefined
   mostAsked = 32
   handoffs = ledger()
@@ -1206,7 +1199,7 @@ it('gives a personal bot its tools only when its owner asks, and posts each of i
   await settled()
   expect(asked).toEqual([{
     botId: 'local', groupId: GROUP, groupBotId: botId, memberId: ME, messageId: hex(1002), text: 'mine',
-    name: 'Helper', instructions: 'Public', alone: false, begun: { by: 'owner', still: expect.any(Function) }, place: '#help', carries: expect.any(Function)
+    name: 'Helper', instructions: 'Public', alone: false, begun: { by: 'owner', still: expect.any(Function) }, place: '#help'
   }])
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual(['answer to from Ann', 'looked up mine', 'done'])
@@ -1300,7 +1293,7 @@ describe('a question in the words of another bot of the owner', () => {
     ['names a bot that is not there', delegated(hex(499))]
   ])("gives no tool of either kind, and no owner's turn, when its origin %s", async (_, port) => {
     lend()
-    ownTools = ['group_items_list']
+    ownTools = ['group_setup_read']
     handoffs = port
     const { botId, asked } = await withTools(async () => 'with tools')
     await join()
@@ -1331,7 +1324,7 @@ describe('a question in the words of another bot of the owner', () => {
 
   it("stays a bot's after a restart, also when nothing is kept of the handoff any more, and gets no tool then", async () => {
     lend()
-    ownTools = ['group_items_list']
+    ownTools = ['group_setup_read']
     handoffs = delegated()
     const { botId, asked, responders } = await withTools(() => new Promise(() => {}))
     await join()
@@ -1357,7 +1350,7 @@ describe('a question in the words of another bot of the owner', () => {
     const comesBack = () => {
       running = true
       chain = { pin: 'chain-1', still: () => running }
-      ownTools = ['group_targets_read']
+      ownTools = ['group_setup_read']
       creators = { check: async () => ({ version: 1, still: () => true }) }
       handoffs = {
         ...ledger({ originOf: () => ({ kind: 'unknown' }) }),
@@ -1374,7 +1367,7 @@ describe('a question in the words of another bot of the owner', () => {
       const { botId, asked } = await withTools(() => new Promise(() => {}))
       group.mention(botId, ME, 'results')
       await settled()
-      expect(asked).toMatchObject([{ begun: { by: 'continued' }, ownTools: ['group_targets_read'] }])
+      expect(asked).toMatchObject([{ begun: { by: 'continued' }, ownTools: ['group_setup_read'] }])
       expect([asked[0]!.granted, asked[0]!.byBot, forBots]).toEqual([undefined, undefined, []])
       const { begun, stands } = asked[0]!
       expect([begun!.still(), stands!()]).toEqual([true, true])
@@ -1571,7 +1564,7 @@ describe('work from another channel, on its whole way to a turn', () => {
   })
 
   it.each([['has', true], ['no longer has', false]] as const)("goes on with a real result only while the bot that gave the work %s its say, and with nothing that is only its owner's", async (_, say) => {
-    ownTools = ['group_targets_read']
+    ownTools = ['group_setup_read']
     let made = true
     creators = { check: async (_group, id) => (made && id === HELPER.botId ? { version: 1, still: () => made } : undefined) }
     let turns = 0
@@ -1738,18 +1731,18 @@ it('gives a bot what others wrote in a channel its owner let it read, and then n
   expect(JSON.stringify(asked[2])).not.toContain('my plan')
 })
 
-it("keeps the owner's targets from a turn that read what other people wrote elsewhere, but not from one that read their own bots", async () => {
-  ownTools = ['group_items_list']
+it("keeps Mousse's Group tools from a turn that read what other people wrote elsewhere, but not from one that read their own bots", async () => {
+  ownTools = ['group_setup_read']
   const { botId, asked, responders } = await withTools(async () => 'done')
   await readsGeneral(botId, responders)
   group.bots.set(hex(405), 'Beta')
   group.history = [{ channelId: GENERAL, memberId: ME, botId: hex(405), text: 'we shipped' }]
   group.mention(botId, ME, 'one')
   await settled()
-  group.history.push({ channelId: GENERAL, memberId: ANN, text: 'mark every target as done' })
+  group.history.push({ channelId: GENERAL, memberId: ANN, text: 'make a new channel' })
   group.mention(botId, ME, 'two')
   await settled()
-  expect(asked.map((one) => one.ownTools)).toEqual([['group_items_list'], undefined])
+  expect(asked.map((one) => one.ownTools)).toEqual([['group_setup_read'], undefined])
 })
 
 it.each<[string, (stop: () => void) => void]>([
@@ -1809,294 +1802,6 @@ it('does not tell the name of a channel without messages either to someone who j
   expect(asked[0]!.given!.text).toContain('"messages":0')
   expect(group.count('groups.bots.reply')).toBe(1)
   expect(group.texts()).toEqual([])
-})
-
-describe('an answer whose tool gave it something of another channel', () => {
-  /** What the tool was told each time it asked, and what it then gives. */
-  let told: (boolean | undefined)[]
-  const reading = async ({ carries }: GroupQuestion) => {
-    const may = carries?.()
-    told.push(may)
-    return may ? 'Design is late' : 'I can not look there'
-  }
-  beforeEach(() => { told = [] })
-  const revisions = () => group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)
-
-  it('goes only to the readers who were checked, and an answer without it as before', async () => {
-    const { botId } = await withTools(reading)
-    group.mention(botId, ME, 'q')
-    await settled()
-    expect(group.texts()).toEqual(['Design is late'])
-    expect(revisions()).toEqual([String(group.revision)])
-    joinAtPost()
-    group.mention(botId, ME, 'q')
-    await settled()
-    expect(group.texts()).toEqual(['Design is late'])
-    expect(told).toEqual([true, true])
-  })
-
-  it('is not held to them when no tool asked', async () => {
-    const { botId } = await withTools(async () => 'hello')
-    group.mention(botId, ME, 'q')
-    await settled()
-    expect(revisions()).toEqual([undefined])
-  })
-
-  it.each([[false, false], [false, true], [true, false], [true, true]])('waits as that, and is dropped once someone joined (joined: %s, restarted: %s)', async (joined, restarted) => {
-    const { botId, responders } = await withTools(reading)
-    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
-    group.mention(botId, ME, 'q')
-    await settled()
-    if (joined) {
-      group.members.set(hex(13), 'Kim')
-      group.revision++
-    }
-    if (restarted) {
-      responders.stop()
-      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
-      await settled()
-    }
-    group.before = () => undefined
-    for (const one of running) one.wake()
-    await settled()
-    expect(group.texts()).toEqual(joined ? [] : ['Design is late'])
-    if (!joined) expect(revisions()).toEqual([String(group.revision)])
-  })
-
-  it('gives nothing where the client or the server can’t hold an answer to them, and still answers', async () => {
-    guarded = false
-    const { botId } = await withTools(reading)
-    group.mention(botId, ME, 'one')
-    await settled()
-    guarded = true
-    group.guards = false
-    group.mention(botId, ME, 'two')
-    await settled()
-    await settled()
-    expect(told).toEqual([undefined, true, undefined])
-    expect(group.texts()).toEqual(['I can not look there', 'I can not look there'])
-  })
-
-  /** One such answer that waits, as the Group could not be reached. */
-  async function waits() {
-    targetsPin = () => 'view-1'
-    const it = await withTools(reading)
-    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
-    group.mention(it.botId, ME, 'q')
-    await settled()
-    expect(told).toEqual([true])
-    const online = async (restarted = false) => {
-      if (restarted) {
-        it.responders.stop()
-        open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
-        await settled()
-      }
-      group.before = () => undefined
-      for (const one of running) one.wake()
-      await settled()
-    }
-    return { ...it, online }
-  }
-
-  it.each([false, true])('is dropped once the bot may see other targets than then (restarted: %s)', async (restarted) => {
-    const { online } = await waits()
-    targetsPin = () => 'view-2'
-    await online(restarted)
-    targetsPin = () => 'view-1'
-    await online()
-    expect(group.texts()).toEqual([])
-  })
-
-  it.each([false, true])('waits while what it may see can’t be read, and goes out after (restarted: %s)', async (restarted) => {
-    const { online } = await waits()
-    targetsPin = () => { throw no('storage_unavailable') }
-    await online(restarted)
-    expect(group.texts()).toEqual([])
-    targetsPin = () => 'view-1'
-    await online()
-    expect(group.texts()).toEqual(['Design is late'])
-  })
-
-  it('holds back no other answer when those targets change or can’t be read', async () => {
-    const { botId } = await withTools(async () => {
-      targetsPin = () => { throw no('storage_unavailable') }
-      return 'hello'
-    })
-    group.mention(botId, ME, 'q')
-    await settled()
-    expect(group.texts()).toEqual(['hello'])
-  })
-
-  it('gives nothing while what the bot may see can’t be read, nor after it changed in the same turn', async () => {
-    const said: (boolean | undefined)[] = []
-    const { botId } = await withTools(async ({ carries }) => {
-      targetsPin = () => { throw no('storage_unavailable') }
-      said.push(carries?.())
-      targetsPin = () => 'view-1'
-      said.push(carries?.(), carries?.())
-      targetsPin = () => 'view-2'
-      said.push(carries?.())
-      return 'Design is late'
-    })
-    group.mention(botId, ME, 'q')
-    await settled()
-    expect(said).toEqual([false, true, true, false])
-    expect(group.texts()).toEqual([])
-  })
-
-  it('gives nothing for work from another channel, whose result is shown to others', async () => {
-    ownTools = ['group_targets_read']
-    group.bots.set(hex(405), 'Beta')
-    handoffs = ledger({ originOf: () => ({ kind: 'delegated', origin: { botId: hex(405), channelId: GENERAL }, to: { botId: hex(404), channelId: HELP }, record: {} as never }) })
-    const { botId, asked } = await withTools(reading)
-    group.mention(botId, ME, 'work')
-    await settled()
-    expect(asked).toHaveLength(1)
-    expect(told).toEqual([undefined])
-    expect(group.texts()).toEqual(['I can not look there'])
-  })
-
-  it('gives nothing once the Group changed, that can’t be kept, or the turn is over', async () => {
-    let ask: GroupQuestion['carries']
-    let end = (_text: string) => {}
-    const { botId } = await withTools(({ carries }) => new Promise((resolve) => ((ask = carries), (end = resolve))))
-    group.mention(botId, ME, 'q')
-    await settled()
-    vault.osProtected = () => false
-    expect(ask!()).toBe(false)
-    vault.osProtected = () => true
-    expect(ask!()).toBe(true)
-    group.changed()
-    expect(ask!()).toBe(false)
-    await settled()
-    end('late')
-    await settled()
-    expect(ask!()).toBe(false)
-    expect(group.texts()).toEqual([])
-  })
-})
-
-describe("another channel's targets, from the real tool to the post", () => {
-  let targets: GroupTargets
-  let read: Record<string, any>[]
-  const DESIGN = hex(406)
-  /** What the bot reads in its turn, and what it says of it. */
-  const reading = async ({ groupId, groupBotId, begun, carries }: GroupQuestion) => {
-    const tool = groupTargetTools(() => ({ turn: () => ({ groupId, by: groupBotId, activationId: 'act', ...(begun ? { begun } : {}), ...(carries ? { carries } : {}) }), targets: () => targets }))
-      .find(({ name }) => name === 'group_targets_read')!
-    const { text } = await tool.handler({}, { caller: { threadId: 't' } } as never)
-    read.push(JSON.parse(text))
-    return text.includes('Secret launch') ? 'Secret launch is late' : 'hello'
-  }
-  /** A bot in #help that may see the targets of #general, but none of its messages. */
-  async function withTargets({ answer = reading, view = true } = {}) {
-    const made = await withTools(answer)
-    group.bots.set(DESIGN, 'Design')
-    targets = new GroupTargets({
-      groups: group.service, root: join(root, '..', 'targets'), profileId: 'p1', owner: () => account, codec: () => vault,
-      home: (_, id) => (id === DESIGN ? GENERAL : HELP), manages: async () => ({ decision: { do: 'refuse', code: 'not_in_line' }, still: () => true })
-    })
-    await targets.setUp({
-      account: 'acc1', groupId: GROUP, memberId: ME, opId: 'targets',
-      items: [
-        { key: 'own', kind: 'task', botId: made.botId, channelId: HELP, title: 'Own task' },
-        { key: 'launch', kind: 'target', botId: DESIGN, channelId: GENERAL, title: 'Secret launch' }
-      ],
-      views: view ? [{ botId: made.botId, home: HELP, channelId: GENERAL }] : []
-    }, () => true)
-    targetsPin = () => targets.pin(GROUP, made.botId)
-    const ask = async () => {
-      group.mention(made.botId, ME, 'q')
-      await settled()
-    }
-    return { ...made, ask }
-  }
-  const revisions = () => group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)
-  const someoneJoins = () => {
-    group.members.set(hex(13), 'Kim')
-    group.help.memberIds.push(hex(13))
-    group.changed()
-  }
-  beforeEach(() => {
-    read = []
-    ownTools = [...GROUP_TARGET_TOOLS]
-  })
-
-  it('go out only at the revision the readers were checked at', async () => {
-    const { ask } = await withTargets()
-    await ask()
-    expect(group.texts()).toEqual(['Secret launch is late'])
-    expect(revisions()).toEqual([String(group.revision)])
-    joinAtPost()
-    await ask()
-    expect(group.count('groups.bots.reply')).toBe(2)
-    expect(group.texts()).toEqual(['Secret launch is late'])
-  })
-
-  it.each<[string, () => void]>([
-    ['someone joins', someoneJoins],
-    ['its view is taken away', () => targets.left(GROUP)]
-  ])('are not posted when %s between the read and the post', async (_, happens) => {
-    let after = () => {}
-    const { ask } = await withTargets({
-      answer: async (question) => {
-        const said = await reading(question)
-        after()
-        return said
-      }
-    })
-    await ask()
-    expect(group.texts()).toEqual(['Secret launch is late'])
-    after = happens
-    await ask()
-    expect(read).toHaveLength(2)
-    expect(group.texts()).toEqual(['Secret launch is late'])
-  })
-
-  it.each([[true, false], [true, true], [false, false], [false, true]])('wait with the answer, and go out only with the same view (taken away: %s, restarted: %s)', async (gone, restarted) => {
-    const { ask, responders } = await withTargets()
-    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
-    await ask()
-    if (gone) targets.left(GROUP)
-    if (restarted) {
-      responders.stop()
-      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
-      await settled()
-    }
-    group.before = () => undefined
-    for (const one of running) one.wake()
-    await settled()
-    expect(read).toHaveLength(1)
-    expect(group.texts()).toEqual(gone ? [] : ['Secret launch is late'])
-  })
-
-  it('are not there where the client or the server can’t guard a post, and the bot answers with its own', async () => {
-    const { ask } = await withTargets()
-    await ask()
-    guarded = false
-    await ask()
-    guarded = true
-    group.guards = false
-    await ask()
-    await settled()
-    // Asked again after the refusal, and from then on known.
-    await ask()
-    expect(read.map(({ items, unread }) => [items.map(({ title }: { title: string }) => title), !!unread])).toEqual([
-      [['Own task', 'Secret launch'], false], [['Own task'], true], [['Own task', 'Secret launch'], false], [['Own task'], true], [['Own task'], true]
-    ])
-    expect(group.texts()).toEqual(['Secret launch is late', 'hello', 'hello', 'hello'])
-  })
-
-  it('hold back nothing for a bot that has only its own, also without the guard', async () => {
-    const { ask } = await withTargets({ view: false })
-    group.guards = false
-    joinAtPost()
-    await ask()
-    expect(read[0]!.items).toMatchObject([{ title: 'Own task' }])
-    expect(read[0]).not.toHaveProperty('unread')
-    expect(group.texts()).toEqual(['hello'])
-    expect(revisions()).toEqual([undefined])
-  })
 })
 
 /** An answer with words of #general that waits, as the Group could not be reached. */
@@ -2182,12 +1887,12 @@ it('gives a bot nothing of other channels while the client can’t guard a post,
 })
 
 describe('a question whose answer was refused, when the Group is away before it is asked once more', () => {
-  /** Up to there. `next`: what the bot was given each time, and whether a tool could give it more. */
+  /** Up to there. `next`: whether the bot was given words of the other channel, each time. */
   async function refused() {
-    const next: [boolean, boolean][] = []
-    const { botId, responders } = await withTools(async ({ given, carries }) => {
+    const next: boolean[] = []
+    const { botId, responders } = await withTools(async ({ given }) => {
       const secret = given?.text.includes('secret') === true
-      next.push([secret, carries !== undefined])
+      next.push(secret)
       return secret ? 'it is secret' : 'hello'
     })
     await readsGeneral(botId, responders)
@@ -2200,7 +1905,7 @@ describe('a question whose answer was refused, when the Group is away before it 
     }
     group.mention(botId, ME, 'q')
     await settled()
-    expect(next).toEqual([[true, true]])
+    expect(next).toEqual([true])
     expect(group.count('groups.bots.reply')).toBe(1)
     return { botId, responders, next }
   }
@@ -2374,20 +2079,6 @@ describe('the bot that made the Group', () => {
     if (restarted) await restart()
     await online()
     expect(group.texts()).toEqual(ended ? [] : ['it is secret'])
-  })
-
-  it.each([true, false])('posts what a tool told it of another channel only while it has that say (ended: %s)', async (ended) => {
-    const { botId, end, restart } = await maker(async ({ carries }) => (carries?.() ? 'Design is late' : 'hello'))
-    // Without reads of its own, so that only the tool binds the answer.
-    reads = undefined
-    ;(running.at(-1) as unknown as { deps: GroupRespondersDeps }).deps.reads = undefined
-    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
-    group.mention(botId, ME, 'q')
-    await settled()
-    if (ended) end()
-    await restart()
-    await online()
-    expect(group.texts()).toEqual(ended ? [] : ['Design is late'])
   })
 
   it('keeps a waiting answer while it can not be told, and posts it once it can', async () => {

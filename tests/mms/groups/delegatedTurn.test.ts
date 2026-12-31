@@ -152,12 +152,12 @@ it('puts a tool that asks first on a card that names the bot, and checks that bo
 
 it("has nothing that is only its owner's in the result of work it gave itself, and says whose words it holds", async () => {
   const t = await setup()
-  const turn = await t.ask({ byBot: undefined, granted: undefined, ownTools: ['group_targets_read'], begun: { by: 'continued', still: () => t.question.stands } })
+  const turn = await t.ask({ byBot: undefined, granted: undefined, ownTools: ['group_setup_read'], begun: { by: 'continued', still: () => t.question.stands } })
   const { allow } = turn.prepared.policy.tools as { allow: string[] }
   expect(allow.filter((name) => /^mcp__|^skill_|^web_/.test(name))).toEqual([])
   expect(turn.prepared.instructions).not.toContain('Your owner wrote the message')
   expect(f.bots.groupTurn(turn.row.threadId!)?.begun?.by).toBe('continued')
-  const own = { kind: 'app' as const, tool: 'group_targets_read', args: {} }
+  const own = { kind: 'app' as const, tool: 'group_setup_read', args: {} }
   expect(turn.prepared.authority.check(own).ok).toBe(true)
   t.question.stands = false
   expect(turn.prepared.authority.check(own).ok).toBe(false)

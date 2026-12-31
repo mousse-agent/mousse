@@ -3,7 +3,7 @@
  * scripted. What the turn holds, that nothing of it reaches the private chat, and how it ends when it is stopped.
  */
 import { afterEach, beforeEach, expect, it } from 'vitest'
-import { GROUP_TARGET_TOOLS } from '../../../src/shared/groupTargets'
+import { BOT_GROUP_SETUP_TOOLS } from '../../../src/shared/bots/personal/manifest'
 import type { GroupQuestion } from '../../../src/mms/bots/activation/BotEngine'
 import { groupTurnManifest } from '../../../src/mms/bots/grants/compile'
 import type { BotManifest } from '../../../src/shared/bots/personal/definition'
@@ -130,13 +130,12 @@ it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's 
   if (waited) expect(calls.at(-1)).toBe('read')
 })
 
-it.each([true, undefined] as const)("has the Group's targets only where the owner set some up, as the bot of that Group: %s", async (targets) => {
-  const carries = () => true
-  const { payload, prepared } = await ask(new AbortController().signal, targets && { ownTools: GROUP_TARGET_TOOLS, carries })
+it.each([true, undefined] as const)('can propose changes to that Group only where it was given the tools for it, as the bot of that Group: %s', async (given) => {
+  const { payload, prepared } = await ask(new AbortController().signal, given && { ownTools: BOT_GROUP_SETUP_TOOLS })
   const { allow } = prepared.policy.tools as { allow: string[] }
-  expect(allow.filter((name) => name.startsWith('group_targets'))).toEqual(targets ? ['group_targets_read', 'group_targets_save'] : [])
-  expect(prepared.authority.check({ kind: 'app', tool: 'group_targets_save', args: {} }).ok).toBe(targets === true)
-  expect(f.bots.groupTurn(payload.threadId)).toEqual({ groupId: hex('a'), by: hex('b'), activationId: groupTurn().id, begun: { by: 'owner', still: expect.any(Function) }, ...(targets ? { carries } : {}) })
+  expect(allow.filter((name) => name.startsWith('group_setup'))).toEqual(given ? BOT_GROUP_SETUP_TOOLS : [])
+  expect(prepared.authority.check({ kind: 'app', tool: 'group_setup_propose', args: {} }).ok).toBe(given === true)
+  expect(f.bots.groupTurn(payload.threadId)).toEqual({ groupId: hex('a'), by: hex('b'), activationId: groupTurn().id, begun: { by: 'owner', still: expect.any(Function) } })
   await finish(f, payload, 'completed', { text: 'ok' })
   expect(f.bots.groupTurn(payload.threadId)).toBeUndefined()
 })
