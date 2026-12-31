@@ -2072,6 +2072,7 @@ describe('the bot that made the Group', () => {
     })
 
     const loses: [string, (own: string) => void][] = [
+      // No server does this: an owner is written once (docs/group-chats.md). Only the filter here is looked at.
       ['becomes the bot of somebody else', (own) => void group.owners.set(own, ANN)],
       ['is inactive', (own) => void group.inactive.add(own)],
       ['leaves the channel', (own) => void (group.help.botIds = group.help.botIds.filter((id) => id !== own))]
