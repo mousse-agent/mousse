@@ -846,6 +846,11 @@ export interface GroupQuestion extends GroupTurnHolds {
   place?: string
   /** A stop of Mousse cut an earlier try off, which may have acted already. */
   again?: true
+  /**
+   * Asked right before a tool returns anything of another channel, also only a name or a count. True: from now on the answer
+   * is posted only to the readers who were checked, also after a restart. False or absent: nothing of it may be returned.
+   */
+  carries?: () => boolean
 }
 
 /** The `end_reason` of a Group's turn that was under way when personal bots stopped answering in Groups (`holdGroupTurn`). */

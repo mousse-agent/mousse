@@ -259,7 +259,11 @@ describe('What a bot is given of other channels', () => {
     reads.revoke({ groupId: GROUP, account: 'local', botId: CEO, channelId: DESIGN })
     expect(await words(reads)).toMatchObject({ carries: true, others: false })
     at.rows.clear()
-    expect(await words(reads)).toMatchObject({ carries: false, others: false })
+    // Without a message its name is told still, and so is that a channel can't be read.
+    expect(await words(reads)).toMatchObject({ carries: true, others: false, text: expect.stringContaining('growth') })
+    at.channels.get(GROWTH)!.memberIds = [BO]
+    at.revision++
+    expect(await words(reads)).toMatchObject({ carries: true, others: false, text: expect.not.stringContaining('growth') })
   })
 
   it('says when older messages were left out', async () => {
@@ -269,6 +273,17 @@ describe('What a bot is given of other channels', () => {
     expect(lines[0]).toEqual({ channel: 'design', messages: 24, older: true })
     expect(lines[1].text).toBe('m2')
     expect(lines.at(-1).text).toBe('m25')
+  })
+
+  it('a channel whose newest message is too long for its share is told of, and so counts as told', async () => {
+    const many = Array.from({ length: 20 }, (_, i) => (i + 32).toString(16).padStart(32, '0'))
+    for (const [i, channelId] of many.entries()) {
+      at.channels.set(channelId, { name: 'team-' + i, memberIds: [ME], botIds: [] })
+      at.rows.set(channelId, [{ memberId: ME, text: 'x'.repeat(4000) }])
+    }
+    const given = (await words(await approved({ channelIds: many })))!
+    expect(given.text).toContain(JSON.stringify({ channel: 'team-0', messages: 0, older: true }))
+    expect(given).toMatchObject({ carries: true, others: false })
   })
 
   it('and they go into another channel only if everyone there may read all of them', async () => {

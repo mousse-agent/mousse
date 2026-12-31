@@ -523,6 +523,8 @@ too, by approving a Group setup's card that names each of them (`src/mms/groups/
 
 - It is no right in the Group. The computer that runs the bot reads those channels as its owner, so the bot never gets
   what its owner can't read at that moment. Only that computer knows of it.
+- Words of another channel are also its name, a count, or that something is there. A tool that gives a turn any of these asks the
+  turn first (`GroupQuestion.carries`), and gives nothing where the answer can't be held to who was checked.
 - With each question a person asks, the bot gets the newest messages of those channels (24 of each, 48 KiB in all). What another
   bot asks gets none.
 - Everyone in the bot's own channel reads its answers. So each of them, and the owner of each bot there, must read the
