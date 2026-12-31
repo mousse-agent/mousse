@@ -159,7 +159,7 @@ const NO_LOOKS = new Set<unknown>(['unsupported', 'method_not_available', 'updat
 const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'id_conflict', 'limit'])
 const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 
-const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false, carries: false }
+const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false, people: false, carries: false }
 
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const operation = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -1430,7 +1430,8 @@ export class GroupResponders {
     if (elsewhere?.others) alone = false
     const lent = !!mine && !asks && (!delegated || !!byBot)
     const granted = lent && !elsewhere?.others ? await untilStopped(this.deps.tools?.forTurn(mine, permit, delegated) ?? Promise.resolve(undefined), run.over.signal) : undefined
-    const ownTools = lent ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
+    // The owner's targets move on what their bots say, never on what other people wrote.
+    const ownTools = lent && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
