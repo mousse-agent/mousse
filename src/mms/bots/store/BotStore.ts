@@ -3984,6 +3984,10 @@ export class BotStore {
     return this.run("UPDATE bot_reminders SET event_json = ?, due_at = ? WHERE id = ? AND status = 'waiting' AND wake = 1 AND fired_json IS NULL", JSON.stringify(event), dueAt, id) > 0
   }
 
+  quoteContextForgotten(botId: string, messageId: string): boolean {
+    return !!this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `quote-private:${messageId}`)
+  }
+
   messageForgotten(botId: string, messageId: string): boolean {
     return !!this.get('SELECT 1 FROM bot_journal WHERE bot_id = ? AND source_key = ? AND redacted_at IS NOT NULL', botId, `bm:${messageId}`)
   }

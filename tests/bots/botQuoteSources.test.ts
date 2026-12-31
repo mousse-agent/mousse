@@ -193,6 +193,21 @@ it('a quote picked before its message was forgotten and sent after goes as its w
   expect(message.quotes).toEqual([quotes[1]])
 })
 
+it.each(['plum-harbour-88', 'Q7x'])('a live draft cannot bring a forgotten password back in quote context (%s)', async (secret) => {
+  const before = `Use ${secret} then `
+  const quoted = await answered('How?', 'q1', before + 'retry the build.')
+  const other = await answered('And there?', 'q2', 'Now retry the build.')
+  const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
+  const saved = memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Router password', secret }) as { id: string }
+  const quotes = [source(0, quoted, before.length, before, '.'), source(1, other, 4, 'Now ', '.')]
+  expect(memory.forget(botId, { id: saved.id, by: 'owner_ui' })).not.toHaveProperty('error')
+  const { message } = await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'stale', quotes })
+  await start(f, running().id)
+  expect(told()).not.toContain(secret)
+  const { before: _before, after: _after, ...place } = quotes[0]!
+  expect(f.store.message(message.id)?.quotes).toEqual([place, quotes[1]])
+})
+
 it('forgetting a password saved after the quote was sent leaves the quote its place, without the words that said it', async () => {
   const quoted = await answered('How?', 'q1', 'The router password is plum-harbour-88. Then retry the build.')
   const kept = await answered('And there?', 'q2', 'On the phone, retry the build.')

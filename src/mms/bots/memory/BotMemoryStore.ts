@@ -1392,6 +1392,12 @@ export class BotMemoryStore {
   private cutQuoteContext(botId: string, values: readonly string[]): void {
     if (!this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'")) return
     const hide = secretHider(values.map((value) => ({ value, mark: '' })), { short: true })
+    // A selection on another device can still have the original context after Forget.
+    // Keep only the affected message ids, including for short secrets left alone in ordinary text.
+    for (const row of this.all('SELECT id, text FROM bot_messages WHERE bot_id = ?', botId)) {
+      if (hide(row.text as string) !== row.text)
+        this.run("INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, 'true')", botId, `quote-private:${row.id}`)
+    }
     for (const row of this.all('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL', botId)) {
       const sources = JSON.parse(row.quotes_json as string) as SentQuoteSource[]
       const words = sentQuotesOf(row.text as string)

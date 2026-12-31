@@ -317,11 +317,13 @@ export class ThreadRouter implements ThreadRouterPort {
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { ...this.outgoing(node), placeOf: (id) => placeOfComputer(this.options.services, id) }
     const owner = this.ownerParams(method, row, split.params, context)
-    if ((SENDS.has(method) || method === 'queue.edit') && typeof owner.content === 'string') {
-      const visible = withoutQuoteSourcesNote(owner.content)
-      if (visible !== owner.content) {
+    const field = MESSAGE_TEXT_PARAMS[method]
+    const words = field && owner[field]
+    if (field && typeof words === 'string') {
+      const visible = withoutQuoteSourcesNote(words)
+      if (visible !== words) {
         const versions = await this.client.versionsOrRefusal(node, ctx.connection.lifetime)
-        if ((versions?.['queue.edit'] ?? 0) < 3) owner.content = visible
+        if ((versions?.['queue.edit'] ?? 0) < 3) owner[field] = visible
       }
     }
     // The command line routes as it works here: a first message sent unbound, and no answer to a held chain. Only a

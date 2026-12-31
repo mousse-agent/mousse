@@ -238,6 +238,14 @@ it.each([2, 3])('routes a quote to a queue.edit v%d owner without exposing its n
     await t.dispatch('queue.enqueue', { threadId, content, requestId: 'quote-' + version })
     expect(t.owner.runEngine.queue.list(thread.id)[0]?.content).toBe(version === 3 ? content : words)
     expect((await t.dispatch('queue.list', { threadId })).items[0].content).toBe(words)
+
+    // Direct Steer carries text instead of content. Compaction makes it wait in the same queue.
+    const held = vi.spyOn(t.owner.orchestrator as unknown as { compactionHoldsQueue(id: string): boolean }, 'compactionHoldsQueue').mockReturnValue(true)
+    try {
+      const steer = await t.dispatch('orchestrator.steer', { threadId, text: content, clientRequestId: 'quote-steer-' + version })
+      expect(steer.queued).toBe(true)
+      expect(t.owner.runEngine.queue.list(thread.id)[1]?.content).toBe(version === 3 ? content : words)
+    } finally { held.mockRestore() }
   })
 }, 60_000)
 

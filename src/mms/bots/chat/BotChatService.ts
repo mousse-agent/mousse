@@ -1552,6 +1552,7 @@ export class BotChatService {
       const row = this.store.message(source.messageId)
       if (row?.botId !== botId || (this.options.memory && this.store.messageForgotten(botId, source.messageId))) return []
       const { before, after, ...place } = source
+      if (this.options.memory && this.store.quoteContextForgotten(botId, source.messageId)) return [place]
       return [[row.text, before ?? '', after ?? ''].every((text) => maskMemoryCredentials(hide(text)) === text) ? source : place]
     })
   }

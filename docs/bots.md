@@ -256,7 +256,7 @@ Text selected in the chat and replied to is a quote inside the message (`> …`)
 
 - **Never a guess.** A quote typed by hand, or whose words the message quotes more often than the composer had pills for, has no source, and the bot is told nothing of it.
 - **This chat only.** A source in any other chat is dropped (`BotChatService.quotesHere`). The words around a quote are left out when its message holds a password the bot's memory keeps, of any length, or what looks like a key.
-- **Forget.** Forgetting the quoted message also removes the source from the messages that quote it, and its line from their prompts and captured journal rows. A quote still in the composer then goes as its words alone. Forgetting a password drops the words around a quote that say it.
+- **Forget.** Forgetting the quoted message also removes the source from the messages that quote it, and its line from their prompts and captured journal rows. A quote still in the composer then goes as its words alone. Forgetting a password drops the words around a quote that say it. The bot keeps the affected message ids so a draft still open on another device cannot send those words back.
 
 ## Questions
 
