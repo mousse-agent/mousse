@@ -78,6 +78,21 @@ export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): Gro
   ], bothFor(draftTo(first), draftTo(then)), draftReply(then) ?? draftReply(first))
 }
 
+/** The words of a message as a draft again: each bot it names is picked where its name stands. */
+export function wordsDraft({ text, mentions = [] }: { text: string; mentions?: readonly string[] }, bots: readonly { botId: string; name: string }[]): GroupDraft {
+  const picked: GroupMention[] = []
+  // The longest first: "@Ann" begins "@Ann Lee" too.
+  for (const { botId, name } of bots.filter((bot) => mentions.includes(bot.botId)).sort((a, b) => b.name.length - a.name.length)) {
+    const words = '@' + name
+    let start = text.indexOf(words)
+    while (start >= 0 && !standsAlone(text, start, start + words.length, picked)) start = text.indexOf(words, start + 1)
+    if (start >= 0) picked.push({ start, end: start + words.length, botId })
+  }
+  return withMentions(text, picked.sort((a, b) => a.start - b.start))
+}
+const standsAlone = (text: string, start: number, end: number, taken: readonly GroupMention[] = []) =>
+  (!start || /[\s([{"']/u.test(text[start - 1]!)) && !/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end)) && !taken.some((one) => one.start < end && one.end > start)
+
 function shiftMention(mention: GroupMention, by: number): GroupMention {
   return { ...mention, start: mention.start + by, end: mention.end + by }
 }
@@ -100,10 +115,7 @@ export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit
   const kept: GroupMention[] = []
   for (const mention of draftMentions(draft)) {
     const next = mention.end <= start ? mention : mention.start >= end ? shiftMention(mention, by) : null
-    if (!next) continue
-    if (next.start && !/[\s([{"']/u.test(text[next.start - 1]!)) continue
-    if (/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(next.end))) continue
-    kept.push(next)
+    if (next && standsAlone(text, next.start, next.end)) kept.push(next)
   }
   if (edit?.botId) {
     const bot = channelBots(view).get(edit.botId)

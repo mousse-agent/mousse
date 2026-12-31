@@ -148,6 +148,7 @@ function chatWith(...rows: Row[]) {
     },
     files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
     reactions: { store: createStore(() => ({ picks: new Map() })), react: vi.fn() },
+    changes: { store: createStore(() => ({ waiting: new Map(), editing: new Map(), removed: new Map() })), fill: vi.fn() },
     outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
   }
 }

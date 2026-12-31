@@ -419,6 +419,12 @@ const api = {
       ipcRenderer.on('groups:changed', handler)
       return () => ipcRenderer.removeListener('groups:changed', handler)
     },
+    /** An edit or a removal of a message goes on, or got its answer: they are read again (`groups.changes.list`). */
+    onGroupChanges: (cb: (what: { profileId: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)
+      ipcRenderer.on('groups:changes', handler)
+      return () => ipcRenderer.removeListener('groups:changes', handler)
+    },
     /** Kept Group messages were deleted: this window drops them too. */
     onGroupsForgotten: (cb: (what: import('../shared/groups').GroupForgotten & { profileId: string }) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, what: Parameters<typeof cb>[0]) => cb(what)

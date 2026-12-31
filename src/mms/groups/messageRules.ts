@@ -18,7 +18,7 @@ import { ANY, count, exact, id, inputList, list, millis, sequence, type Fields, 
  * at any size, as a newer writer may send more than this one does.
  */
 const channel = { groupId: id, channelId: id }
-const yes: Rule = (v) => v === true
+export const yes: Rule = (v) => v === true
 const words: Rule = (v) => typeof v === 'string' && !/\p{Cs}/u.test(v)
 /** An opaque name of a state of something, given back as it is. */
 const version: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,256}$/.test(v)
@@ -67,7 +67,7 @@ const whole = (optional: Fields): Rule => {
   return (v) => rule(v) && (!(v as GroupMessage).alsoInChannel || !!(v as GroupMessage).parentId)
 }
 /** A message read, and one that came live, which can lack a part that did not fit. */
-const message = whole({})
+export const message = whole({})
 const liveMessage = whole({ partial })
 const expired = exact({ messageId: id, expired: yes })
 const messageOrExpired: Rule = (v) => message(v) || expired(v)
@@ -99,7 +99,8 @@ function validPage(input: GroupHistoryInput, value: GroupMessagePage): boolean {
   )
 }
 
-const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
+/** When somebody wrote or did it (Unix ms). */
+export const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
 const askSent = { clientMessageIds: list(id, undefined, GROUP_SENT_IDS) }
 const place = exact(channel, { parentId: id, ...askSent })
 const change = { ...channel, messageId: id, opId: id, createdAt: written }

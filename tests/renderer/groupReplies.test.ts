@@ -361,6 +361,21 @@ it('reads nothing in the channel while the replies lie over it in a narrow windo
   }
 })
 
+it('names the message over its replies while it is out of sight', async () => {
+  // A browser tells in one go what became of it since the last time: here that it was in sight, and then was not.
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private readonly report: IntersectionObserverCallback) {}
+    observe(target: Element) { this.report([true, false].map((isIntersecting) => ({ target, isIntersecting }) as IntersectionObserverEntry), this as unknown as IntersectionObserver) }
+    disconnect() {}
+  })
+  await open()
+  await openAt('poster')
+  const name = panel()!.querySelector('.group-parent-strip')
+  expect(words(name)).toContain(words(row('poster').querySelector('.group-message-text'))!)
+  await click(name)
+  expect(at()).toBe('poster')
+})
+
 it('shows the replies without a box where only admins can post', async () => {
   await open({ before: (api) => { api.group.role = api.group.members[0].role = 'member'; const info = api['groups.channels.info']; api['groups.channels.info'] = async (input) => ({ ...(await info(input)), adminsOnly: true }) } })
   await openAt('poster')

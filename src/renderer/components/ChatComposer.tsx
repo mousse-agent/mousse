@@ -334,6 +334,7 @@ export interface ChatComposerProps {
   onSendNewestNow?: () => boolean
   /** What the send button says it does, when the parent sends somewhere other than the thread (see `ComposerFooter`). */
   sendLabel?: string
+  sendIcon?: ComponentProps<typeof ComposerFooter>['sendIcon']
   onStop?: () => void
   /** The thread's last sent prompt, which Up in an empty box brings back. */
   lastPrompt?: () => string | undefined
@@ -533,6 +534,7 @@ export function ChatComposer({
   onSendNewestNow,
   linkPreviews = false,
   sendLabel,
+  sendIcon,
   onStop,
   lastPrompt,
   disableSkillsPicker = false,
@@ -2784,6 +2786,7 @@ export function ChatComposer({
         transcribing={transcribing}
         onSend={() => submit(sendMode === 'steer' ? { steer: true } : undefined)}
         sendLabel={sendLabel}
+        sendIcon={sendIcon}
         onStop={handleStop}
         onStartRecording={readOnly ? undefined : startDictation}
         onStopRecording={dictation.stop}

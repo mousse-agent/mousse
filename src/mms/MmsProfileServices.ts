@@ -197,6 +197,7 @@ import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
 import { StagedFiles } from './groups/files/stagedFiles'
+import { MessageChanges } from './groups/messageChanges'
 import { UnsentMessages } from './groups/unsentMessages'
 import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
@@ -2087,6 +2088,13 @@ export class MmsProfileServices {
     const stagedGroupFiles = new StagedFiles(join(this.homeDir, 'groups', 'unsent-files'), this.profileId, () => this.managedHosted?.groupsOwner(), () => unsentGroupMessages.files())
     unsentGroupMessages.onFilesDone = (fileIds) => stagedGroupFiles.remove(fileIds)
     this.groups.unsent = unsentGroupMessages
+    this.groups.changes = new MessageChanges(
+      join(this.homeDir, 'groups', 'changes'),
+      this.profileId,
+      () => this.managedHosted?.groupsOwner(),
+      (change, still) => this.groups.change(change, still),
+      () => this.events.emit({ channel: 'protocol:event', data: { type: 'ui.notify', data: { kind: 'groups.changes', profileId: this.profileId } } })
+    )
     this.groups.files = stagedGroupFiles
     // What an earlier version wrote must not stay readable.
     this.groupBotReplies = fileBridgeStore(join(this.homeDir, 'groups', 'bot-bridge'))

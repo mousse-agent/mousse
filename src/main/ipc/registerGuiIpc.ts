@@ -23,6 +23,7 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
+import { GROUP_CHANGE_METHODS } from '../../shared/groupChanges'
 import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
 import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
@@ -338,6 +339,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_MESSAGE_METHODS,
   ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
+  ...GROUP_CHANGE_METHODS,
   ...GROUP_FILE_METHODS,
   ...GROUP_SERVER_METHODS,
   'groups.server.review',
@@ -1764,6 +1766,7 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
+      if (change?.kind === 'groups.changes') target('groups:changes', { profileId: binding.profileId })
       if (change?.kind === 'groups.bots') {
         const { groupId, node } = event.data as { groupId?: string; node?: string }
         target('groups:bots', { groupId, node })

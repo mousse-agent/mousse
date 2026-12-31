@@ -112,6 +112,7 @@ export type GroupHistoryInput = GroupPageInput & ({ before: string } | { after: 
 
 /** A change, saved whole before its first try and repeated unchanged: the server answers it with its first receipt. */
 type Change = Channel & { messageId: string; opId: string; createdAt: number }
+export type GroupRemoveMessage = Change
 export type GroupEditMessage = Change & { seen: string; text: string; mentions: string[]; people?: string[]; everyone?: GroupEveryone }
 export type GroupAnswerInput = Change & { seen: string; answer: { messageId: string; version: string } | null }
 /** `changed`: somebody was faster, and nothing was written. `gone`: nothing is left of that message to change. */
@@ -127,7 +128,7 @@ export type GroupMessageCalls = {
   'groups.messages.get': [Channel & { messageIds: string[] }, Channel & { clock: string; messages: GroupMessage[]; gone: string[] }]
   'groups.messages.read': [List & { sequence: string }, List & { maxRead: string; unread: number }]
   'groups.messages.edit': [GroupEditMessage, GroupChangeResult]
-  'groups.messages.remove': [Change, GroupChangeResult]
+  'groups.messages.remove': [GroupRemoveMessage, GroupChangeResult]
   'groups.messages.answer': [GroupAnswerInput, GroupChangeResult]
   /** One emoji of this person, on or off. */
   'groups.react': [Channel & { messageId: string; emoji: string; on: boolean }, Channel & { message: GroupMessage }]

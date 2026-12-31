@@ -196,7 +196,7 @@
 }
 .group-row:hover > .group-row-tools,
 .group-row-tools:focus-within,
-.group-row-tools:has(.is-open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused']) {
+.group-row-tools:has(.is-open, .open, [data-read-aloud='loading'], [data-read-aloud='playing'], [data-read-aloud='paused']) {
   opacity: 1;
   translate: none;
   pointer-events: auto;
@@ -219,6 +219,58 @@
 .group-row-tools button:not([role^='menuitem']):hover {
   color: var(--text-primary);
   background: var(--ui-hover);
+}
+
+/* Words that were changed, and the box they are changed in, where they stood. */
+.group-edited {
+  margin-left: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  user-select: none;
+  -webkit-user-select: none;
+}
+/* Right after the words, also where these are one paragraph with marks in it. After more than that it has a line of its own. */
+.group-message-text > .an-markdown:has(+ .group-edited):has(> .space-y-4 > .an-md-p:only-child),
+.group-message-text > .an-markdown:has(+ .group-edited) > .space-y-4:has(> .an-md-p:only-child),
+.group-message-text > .an-markdown:has(+ .group-edited) > .space-y-4 > .an-md-p:only-child {
+  display: inline;
+}
+.group-message-text > .an-markdown:not(:has(> .space-y-4 > .an-md-p:only-child)) + .group-edited {
+  display: block;
+  margin-left: 0;
+}
+.group-row:has(> .group-row-body .group-row-editor) {
+  scroll-margin-block: 12px;
+  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
+}
+.group-conversation .group-row-editor > .chat-input-area.group-input-area {
+  padding: 4px 0 6px;
+}
+.group-row-editor .composer-footer-right {
+  justify-content: flex-end;
+}
+
+/* A message that was removed. */
+.group-removed-row > .group-row-side {
+  color: var(--text-secondary);
+}
+.group-removed-row > .group-row-side > svg {
+  height: 24px;
+}
+.group-removed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 10px;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 24px;
+  color: var(--text-secondary);
+}
+.group-removed > button {
+  color: var(--accent);
+}
+.group-removed > button:hover {
+  text-decoration: underline;
 }
 
 /* Reactions: each emoji with its count, under the words. */

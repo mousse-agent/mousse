@@ -2,6 +2,7 @@ import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 import { availableMethods, permissionEvents, registerPermissions, type GroupPermissionSource } from './registerPermissions'
 import { CHAT_CAPABILITY } from '../../shared/chats'
 import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
+import { GROUP_CHANGE_METHODS, type GroupChangeCalls, type GroupChangeMethod } from '../../shared/groupChanges'
 import { GROUP_FILE_METHODS, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
 import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
 import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchEvent, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
@@ -10,8 +11,9 @@ import { connectionIsLocal } from '../protocol/threadVisibility'
 import type { GroupSendGuard, GroupService } from './GroupService'
 import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
+import type { MessageChanges } from './messageChanges'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validCachedInput, validFileInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validChangeInput, validFileInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -65,6 +67,12 @@ const unsentRefs: Record<GroupUnsentMethod, MethodRefs> = {
   'groups.unsent.send': 'none',
   'groups.unsent.mark': 'none',
   'groups.unsent.remove': 'none'
+}
+
+const changeRefs: Record<GroupChangeMethod, MethodRefs> = {
+  'groups.changes.make': { params: { text: ['input.text'] } },
+  'groups.changes.list': { result: { text: ['changes[].input.text', 'changes[].message.text'] } },
+  'groups.changes.drop': 'none'
 }
 
 const fileRefs: Record<GroupFileMethod, MethodRefs> = {
@@ -398,6 +406,29 @@ export function registerGroupWatch(
       }
     })
   for (const method of GROUP_UNSENT_METHODS) register(method)
+  const changes: { [M in GroupChangeMethod]: (groups: MessageChanges, input: GroupChangeCalls[M][0]) => GroupChangeCalls[M][1] } = {
+    'groups.changes.make': (kept, input) => (kept.make(input), {}),
+    'groups.changes.list': (kept, { owner }) => ({ changes: kept.list(owner) }),
+    'groups.changes.drop': (kept, input) => (kept.drop(input), {})
+  }
+  const registerChange = <M extends GroupChangeMethod>(method: M) =>
+    domains.register<GroupChangeCalls[M][0]>({
+      method,
+      refs: changeRefs[method],
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validChangeInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { groups } = await local(context, binding?.profileId)
+        if (!groups.changes) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        return changes[method](groups.changes, params)
+      }
+    })
+  for (const method of GROUP_CHANGE_METHODS) registerChange(method)
   type FileHandler<M extends GroupFileMethod> = (groups: GroupService, input: GroupFileCalls[M][0], window: string, lifetime?: AbortSignal) => GroupFileCalls[M][1] | Promise<GroupFileCalls[M][1]>
   const files: { [M in GroupFileMethod]: FileHandler<M> } = {
     'groups.files.offered': async (groups, { groupId }, _window, lifetime) => ({ offered: await groups.offersFiles(groupId, lifetime) }),

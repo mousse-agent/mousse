@@ -5,6 +5,7 @@ import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
 import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod, PrivatePage } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
+import type { GroupChange, GroupChangeCalls, GroupChangeMethod } from '../../shared/groupChanges'
 import { GROUP_FILE_CHUNK, isGroupFileSize, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
 import type { GroupMessageMethod, GroupMessagesEvent } from '../../shared/groupMessages'
 import {
@@ -32,7 +33,7 @@ import {
 } from '../../shared/groups'
 import type { KeptChannel } from './messageCache'
 export { validMessageFiles } from './messageRules'
-import { answersMessages, fileInfo, index, isWholeCopy, messageEvents, messageInputs, messageOutputs, packedCopy, sendDetails, sha256, validMessageFiles, validPlace, validPlacement } from './messageRules'
+import { answersMessages, fileInfo, index, isWholeCopy, message, messageEvents, messageInputs, messageOutputs, packedCopy, sendDetails, sha256, validMessageFiles, validPlace, validPlacement, written, yes } from './messageRules'
 import { ANY, count, exact, flag, id, inputList, list, millis, sequence, size, token, type Fields, type Rule } from './rules'
 
 const cursor: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(v)
@@ -494,8 +495,6 @@ const sendFields = {
 const sendWith = (required: Fields, files: Rule, optional: Fields = {}): Rule => (v) =>
   exact({ ...sendFields, ...required }, { ...optional, ...sendDetails, files })(v) && validPlacement(v) &&
   isGroupMessageBody((v as { text: string }).text, (v as { files?: unknown[] }).files)
-/** When a message was written (Unix ms). */
-const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
 const shownName: Rule = (v) => typeof v === 'string' && v.length <= 1000
 const unsentFields = { input: sendWith({ createdAt: written }, draftFiles), myMemberId: id, groupName: shownName, channelName: shownName }
 const unsentState: Rule = (v) => v === 'queued' || v === 'failed'
@@ -510,6 +509,21 @@ const unsentInputs: Record<GroupUnsentMethod, Rule> = {
   'groups.unsent.mark': exact({ clientMessageId: id, state: unsentState, maybe: flag }),
   'groups.unsent.remove': exact({ clientMessageId: id })
 }
+
+const changeRequest = (more: Fields = {}, optional: Fields = {}): Rule => (v) =>
+  exact({ kind: (k) => k === 'edit', input: messageInputs['groups.messages.edit'], ...more }, optional)(v) ||
+  exact({ kind: (k) => k === 'remove', input: messageInputs['groups.messages.remove'], ...more }, optional)(v)
+const keptChange = changeRequest({ order: written, state: (s) => s === 'waiting' || s === 'refused' }, { why: (w) => typeof w === 'string', message })
+/** A change as it is kept (`MessageChanges`). */
+export const validChange = (value: unknown): value is GroupChange => keptChange(value)
+const changeInputs: Record<GroupChangeMethod, Rule> = {
+  'groups.changes.make': changeRequest({ owner: ownerName }, { hold: yes }),
+  'groups.changes.list': exact({ owner: ownerName }),
+  'groups.changes.drop': exact({ owner: ownerName, opId: id })
+}
+export const validChangeInput = <M extends GroupChangeMethod>(method: M, value: unknown): value is GroupChangeCalls[M][0] =>
+  Object.hasOwn(changeInputs, method) && changeInputs[method](value)
+
 export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: unknown): value is GroupUnsentCalls[M][0] =>
   Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
 

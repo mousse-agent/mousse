@@ -610,6 +610,19 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 }
 .group-composer-notices:not(:empty) {
   margin-bottom: 6px;
+  container: composer-notice / inline-size;
+}
+/* Beside the sidebar of a small window two buttons leave the words no room: these come first, on a line of their own. */
+@container composer-notice (max-width: 420px) {
+  .group-composer-notices .composer-notice:has(> button + button) {
+    flex-wrap: wrap;
+  }
+  .group-composer-notices .composer-notice:has(> button + button) .composer-notice-text {
+    flex: 1 1 calc(100% - 32px);
+  }
+  .group-composer-notices .composer-notice .composer-notice-text + button:has(+ button) {
+    margin-left: auto;
+  }
 }
 @media (max-width: 950px) {
   .group-conversation .chat-input-area.group-input-area {
