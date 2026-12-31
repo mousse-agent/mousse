@@ -104,6 +104,55 @@ test('a saved and deleted worktree comes back with the same files, staged state,
   await vi.waitFor(() => expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe(''))
 })
 
+test.each<[string, (path: string) => void]>([
+  ['made executable', (path) => chmodSync(join(path, 'a.txt'), 0o755)],
+  ['made executable, staged', (path) => { chmodSync(join(path, 'a.txt'), 0o755); git(path, ['add', 'a.txt']) }],
+  ['no longer executable', (path) => chmodSync(join(path, 'tool.sh'), 0o644)],
+  ['no longer executable, staged, then executable again', (path) => { chmodSync(join(path, 'tool.sh'), 0o644); git(path, ['add', 'tool.sh']); chmodSync(join(path, 'tool.sh'), 0o755) }],
+  ['executable and edited', (path) => { chmodSync(join(path, 'a.txt'), 0o755); writeFileSync(join(path, 'a.txt'), 'edited\n') }],
+  ['a link with the same bytes', (path) => { rmSync(join(path, 'name')); symlinkSync('a.txt', join(path, 'name')) }],
+  ['a file with a link’s bytes', (path) => { rmSync(join(path, 'alias')); writeFileSync(join(path, 'alias'), 'a.txt') }],
+  ['a link to another file', (path) => { rmSync(join(path, 'alias')); symlinkSync('b.txt', join(path, 'alias')) }],
+  ['a folder where a link to one was', (path) => { rmSync(join(path, 'docs')); mkdirSync(join(path, 'docs')); writeFileSync(join(path, 'docs', 'page.md'), 'mine\n') }],
+  ['a link where a folder was', (path) => { rmSync(join(path, 'shared'), { recursive: true }); symlinkSync('docs', join(path, 'shared')) }]
+])('a tracked file that is %s comes back so', async (_what, change) => {
+  const f = await fixture()
+  writeFileSync(join(f.path, 'tool.sh'), '#!/bin/sh\n'); chmodSync(join(f.path, 'tool.sh'), 0o755)
+  writeFileSync(join(f.path, 'name'), 'a.txt'); symlinkSync('a.txt', join(f.path, 'alias'))
+  mkdirSync(join(f.path, 'shared')); writeFileSync(join(f.path, 'shared', 'page.md'), 'shared\n'); symlinkSync('shared', join(f.path, 'docs'))
+  git(f.path, ['add', '.']); git(f.path, ['commit', '-qm', 'more'])
+  change(f.path)
+  const state = () => ({ files: filesOf(f.path), status: git(f.path, ['status', '--porcelain=v1']), index: git(f.path, ['ls-files', '-s']) })
+  const before = state()
+  expect(before.status).not.toBe('')
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toHaveProperty('saved')
+  await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: f.add })
+  expect(state()).toEqual(before)
+  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+})
+
+test('what a person changed after a bring back was cut short stays, and so does the save, which has what they replaced', async () => {
+  const f = await fixture()
+  symlinkSync('a.txt', join(f.path, 'alias')); mkdirSync(join(f.path, 'folder')); writeFileSync(join(f.path, 'folder', 'x.txt'), 'x\n')
+  git(f.path, ['add', '.']); git(f.path, ['commit', '-qm', 'more'])
+  // Saved: two edits, a link to another file, and a file where a folder was.
+  writeFileSync(join(f.path, 'a.txt'), 'saved a\n'); writeFileSync(join(f.path, 'b.txt'), 'saved b\n'); writeFileSync(join(f.path, 'gone.txt'), 'saved gone\n')
+  rmSync(join(f.path, 'alias')); symlinkSync('b.txt', join(f.path, 'alias'))
+  rmSync(join(f.path, 'folder'), { recursive: true }); writeFileSync(join(f.path, 'folder'), 'saved folder\n')
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toHaveProperty('saved')
+  const saved = (await f.list.get(f.record.id))!
+  // Cut short right after Git made the folder, with HEAD's files in it. Then the person works in it.
+  await f.add([f.path, 'feature'])
+  chmodSync(join(f.path, 'a.txt'), 0o755); writeFileSync(join(f.path, 'b.txt'), 'mine\n')
+  rmSync(join(f.path, 'alias')); symlinkSync('gone.txt', join(f.path, 'alias')); writeFileSync(join(f.path, 'folder', 'mine.txt'), 'mine\n')
+  const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  try { expect(await bringBackSavedAsync({ list: f.list, record: saved, add: f.add })).toMatchObject({ state: { kind: 'live' } }) }
+  finally { warned.mockRestore() }
+  expect(filesOf(f.path)).toMatchObject({ 'a.txt': 'x:first\n', 'b.txt': 'mine\n', alias: 'link:gone.txt', 'folder/mine.txt': 'mine\n', 'gone.txt': 'saved gone\n' })
+  const save = git(f.repo, ['for-each-ref', '--format=%(objectname)', 'refs/mousse/saved/'])
+  expect(git(f.repo, ['show', `${save}:b.txt`])).toBe('saved b')
+})
+
 test('a delete stopped half way loses nothing, and a file written after the save is kept and comes back', async () => {
   const f = await fixture()
   dirty(f.path)

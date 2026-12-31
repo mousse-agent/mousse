@@ -283,7 +283,7 @@ async function fileHashesAsync(path: string, size: number, objectFormat?: 'sha1'
 }
 
 /** The id Git gives `bytes` as a blob. */
-function blobIdOf(bytes: Buffer, objectFormat: 'sha1' | 'sha256'): string {
+export function blobIdOf(bytes: Buffer, objectFormat: 'sha1' | 'sha256'): string {
   return createHash(objectFormat).update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
 }
 

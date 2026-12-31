@@ -53,7 +53,8 @@ export async function syncFilesAsync(top: string, files: readonly string[]): Pro
     const file = await open(path, windows ? 'r+' : 'r')
     try { await file.sync() } finally { await file.close() }
   })
-  await each(folders, async (folder) => { if (await lstat(folder).catch(() => undefined)) await syncFolderAsync(folder) })
+  // A folder that is gone, or whose place a link to nothing took, has nothing to sync.
+  await each(folders, (folder) => syncFolderAsync(folder).catch((error: NodeJS.ErrnoException) => { if (!['ENOENT', 'ELOOP'].includes(error.code ?? '')) throw error }))
 }
 
 /** The newest commit in the history of `commit` whose objects count as on the disk; undefined when all are too new. */

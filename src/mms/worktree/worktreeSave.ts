@@ -10,7 +10,7 @@ import { acquireRepositoryLease, RepositoryLeaseBusyError, type RepositoryLeaseH
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { renameFolderAsync } from '../lifecycle/renameFolder'
-import { deleteVerifiedAsync, mayDeleteInAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
+import { blobIdOf, deleteVerifiedAsync, mayDeleteInAsync, unregisterDeletedAsync, walkOwnedContentAsync, type ContentEntry, type LateWrites, type WalkOptions } from '../lifecycle/verifiedDelete'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing, sizeText } from './ignoredContent'
 import { settledCommitAsync, syncFilesAsync, syncFolderAsync, syncObjectsAsync, syncRefAsync } from './saveOnDisk'
@@ -37,7 +37,8 @@ const { access, chmod, copyFile, lstat, mkdir, readFile, readlink, rename, rm, r
  * - **Bring back** ({@link bringBackSavedAsync}): the worktree is added again at its path, on its branch when the branch
  *   still points at the saved commit and detached there otherwise, through its maker's normal setup; the saved files are
  *   written back, the staged state restored, the record made live and the save's ref dropped. Something else at the path
- *   is renamed beside it first, never deleted.
+ *   is renamed beside it first, never deleted. When someone changed a saved file after a bring back was cut short, theirs
+ *   stays, and the save's ref too.
  *
  * The owner's thread lease is held for all of it. The repository's is taken only for the rename aside and for Git's
  * registration, so nothing else in the repository waits for a worktree's files to be read or deleted. A caller that
@@ -594,7 +595,7 @@ async function bringBack(input: Parameters<typeof bringBackSavedAsync>[0]): Prom
     for (const file of (await git(['ls-tree', '-r', '-z', '--name-only', `${base}^{tree}`])).split('\0').filter(Boolean)) if (!await present(join(path, file))) missing.push(file)
     if (missing.length) await lifecycleGitAsync(path, ['checkout', base, '--pathspec-from-file=-', '--pathspec-file-nul'], missing.join('\0') + '\0')
   }
-  const written = await writeSavedFiles(git, path, `${base}^{tree}`, `${save.commit}^{tree}`)
+  const { written, kept } = await writeSavedFiles(git, path, `${base}^{tree}`, `${save.commit}^{tree}`)
   await lifecycleGitAsync(path, ['read-tree', `${staged}^{tree}`])
   await lifecycleGitAsync(path, ['update-index', '-q', '--refresh']).catch(() => undefined)
   if ((await runReadOnlyGitAsync(path, ['config', '--bool', 'core.sparseCheckout'])).stdout.trim() === 'true') {
@@ -609,7 +610,8 @@ async function bringBack(input: Parameters<typeof bringBackSavedAsync>[0]): Prom
   // the save is dropped, so a stop in between brings it back again rather than leaving it half recorded.
   await input.beforeLive?.()
   const live = await list.changeState(record.id, ['saved'], { kind: 'live' })
-  if (onDisk) await dropSave(commonDir, save)
+  if (kept.length) console.warn('[worktrees] a worktree came back, and what was changed in it meanwhile stays; its save has the versions of before', { path, save, kept })
+  else if (onDisk) await dropSave(commonDir, save)
   return live ?? record
 }
 
@@ -620,43 +622,88 @@ async function syncBroughtBack(path: string, written: readonly string[]): Promis
   if (!('problem' in registration)) await syncFilesAsync(dirname(registration.adminDir), [join(registration.adminDir, 'index')])
 }
 
+/** A path the save has otherwise than the commit HEAD was on: its mode (`000000`: not there) and the id of its bytes, there and in the save. */
+interface SavedChange { path: string; from: string; head: string; to: string; blob: string }
+const ABSENT = '000000'
+const LINK = '120000'
+
 /**
- * Writes the saved files over a fresh checkout of the save's base: every path whose saved bytes or mode differ from the
- * checkout's tree is written as saved, and every path the save does not have is removed. A file goes in whole (written
- * beside it, then renamed), with its permissions. Returns every such path, those a bring back cut short wrote included.
+ * What is at each changed path of the worktree at `root` now: `nothing` (or a folder), `head` for HEAD's version as Git
+ * checked it out, `saved` for the saved one, or `other`, which someone put there since. Bytes, permissions and being a
+ * link all count; Windows keeps no permission to run a file. A path below a link or a file has no place: `other`.
  */
-async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: string, fromTree: string, toTree: string): Promise<string[]> {
+async function standingOf(root: string, changes: readonly SavedChange[]): Promise<Array<'nothing' | 'head' | 'saved' | 'other'>> {
+  const barred = new Map<string, Promise<boolean>>([['.', Promise.resolve(false)]])
+  const isBarred = (folder: string): Promise<boolean> => {
+    const known = barred.get(folder)
+    if (known) return known
+    const found = isBarred(dirname(folder)).then((above) => above || lstat(join(root, folder)).then((stat) => !stat.isDirectory(), () => false))
+    barred.set(folder, found)
+    return found
+  }
+  const found: Array<{ mode: string; ids: string[] } | 'nothing' | 'other'> = []
+  for (const change of changes) {
+    if (await isBarred(dirname(change.path))) { found.push(change.to === ABSENT ? 'nothing' : 'other'); continue }
+    const path = join(root, change.path)
+    const stat = await lstat(path).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return undefined; throw error })
+    if (!stat || stat.isDirectory()) found.push('nothing')
+    else if (stat.isFile()) found.push({ mode: stat.mode & 0o111 ? '100755' : '100644', ids: [] })
+    else if (stat.isSymbolicLink()) found.push({ mode: LINK, ids: [blobIdOf(Buffer.from(await readlink(path, { encoding: 'buffer' })), change.blob.length === 64 ? 'sha256' : 'sha1')] })
+    else found.push('other')
+  }
+  // A file's id as Git reads it (line endings and filters undone), and that of its very bytes.
+  const files = found.flatMap((entry, index) => typeof entry === 'object' && entry.mode !== LINK ? [{ entry, path: changes[index]!.path }] : [])
+  for (const args of files.length ? [['--no-filters'], []] : []) {
+    const ids = (await lifecycleGitAsync(root, ['hash-object', ...args, '--stdin-paths'], files.map(({ path }) => path).join('\n') + '\n')).split(/\r?\n/)
+    files.forEach(({ entry }, index) => entry.ids.push(ids[index]!))
+  }
+  // Where links cannot be made, Git checks one out as a file with its bytes.
+  const linksAsFiles = files.length > 0 && changes.some(({ from }) => from === LINK) && (await runReadOnlyGitAsync(root, ['config', '--bool', 'core.symlinks'])).stdout.trim() === 'false'
+  return found.map((entry, index) => {
+    if (typeof entry === 'string') return entry
+    const { from, head, to, blob } = changes[index]!, { mode, ids } = entry
+    const is = (other: string): boolean => mode === other || process.platform === 'win32' && mode !== LINK && other !== LINK && other !== ABSENT
+    if (is(to) && ids[0] === blob) return 'saved'
+    return ids.includes(head) && (is(from) || from === LINK && linksAsFiles || from !== LINK && is(to)) ? 'head' : 'other'
+  })
+}
+
+/**
+ * Writes the saved files over a fresh checkout of the save's base: every path whose saved bytes, permissions or kind
+ * differ from the checkout's tree is written as saved, and every path the save does not have is removed. Only HEAD's
+ * version is replaced: what someone put there since (a bring back cut short, then used) stays, and is in `kept`. A file
+ * goes in whole (written beside it, then renamed), with its permissions. `written` has every other such path, those a
+ * bring back cut short wrote included.
+ */
+async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: string, fromTree: string, toTree: string): Promise<{ written: string[]; kept: string[] }> {
   const fields = (await git(['diff-tree', '-r', '-z', '--no-renames', fromTree, toTree])).split('\0').filter(Boolean)
-  const changes: Array<{ path: string; mode: string; head: string; blob: string; status: string }> = []
+  const changes: SavedChange[] = []
   for (let index = 0; index + 1 < fields.length; index += 2) {
     // ":<old mode> <new mode> <old id> <new id> <status>", then the path. A save holds files and links, so a submodule, an
     // empty folder in a worktree, reads as removed: its folder stays.
-    const change = /^:(?!160000 0)\d+ (\d+) ([0-9a-f]+) ([0-9a-f]+) ([A-Z])/.exec(fields[index]!)
-    if (change && change[1] !== '160000') changes.push({ path: fields[index + 1]!, mode: change[1]!, head: change[2]!, blob: change[3]!, status: change[4]! })
+    const change = /^:(?!160000 0)(\d+) (\d+) ([0-9a-f]+) ([0-9a-f]+) [A-Z]/.exec(fields[index]!)
+    if (change && change[2] !== '160000') changes.push({ path: fields[index + 1]!, from: change[1]!, to: change[2]!, head: change[3]!, blob: change[4]! })
   }
-  // A file already there is replaced only while it is HEAD's version (as Git reads it) and not yet the saved one: one
-  // written since (a bring back cut short, then used) stays.
-  const files: typeof changes = []
-  for (const change of changes) if ((await lstat(join(root, change.path)).catch(() => undefined))?.isFile()) files.push(change)
-  const hashes = async (args: string[]): Promise<string[]> => files.length ? (await lifecycleGitAsync(root, ['hash-object', ...args, '--stdin-paths'], files.map((change) => change.path).join('\n') + '\n')).split(/\r?\n/) : []
-  const [clean, raw] = [await hashes([]), await hashes(['--no-filters'])]
-  const present = new Map(files.map((change, index) => [change.path, { clean: clean[index], raw: raw[index] }]))
-  const due = changes.filter((change) => {
-    const found = present.get(change.path)
-    return !found || found.raw !== change.blob && found.clean === change.head
-  })
-  const writes = due.filter((change) => change.status !== 'D')
-  const removes = due.filter((change) => change.status === 'D').map((change) => change.path)
-  for (const path of removes.sort((a, b) => b.length - a.length)) {
+  const kept = new Set<string>()
+  const removes = changes.filter(({ to }) => to === ABSENT)
+  for (const [index, standing] of (await standingOf(root, removes)).entries()) {
+    const { path } = removes[index]!
+    if (standing === 'other') kept.add(path)
+    if (standing !== 'head') continue
     await unlink(join(root, path)).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
     // Folders the removal emptied go too, up to the worktree's top.
     for (let folder = dirname(path); folder !== '.' && folder !== ''; folder = dirname(folder)) {
       try { await rmdir(join(root, folder)) } catch { break }
     }
   }
-  const written = changes.map((change) => change.path)
-  if (!writes.length) return written
-  const out = await gitBytes(root, ['cat-file', '--batch'], writes.map((write) => write.blob).join('\n') + '\n')
+  // Read only now: a folder may have taken the place of a removed link or file, or the other way round.
+  const saved = changes.filter(({ to }) => to !== ABSENT)
+  const writes: SavedChange[] = []
+  for (const [index, standing] of (await standingOf(root, saved)).entries()) {
+    if (standing === 'other') kept.add(saved[index]!.path)
+    else if (standing !== 'saved') writes.push(saved[index]!)
+  }
+  const out = writes.length ? await gitBytes(root, ['cat-file', '--batch'], writes.map((write) => write.blob).join('\n') + '\n') : Buffer.alloc(0)
   let position = 0
   for (const write of writes) {
     const end = out.indexOf(0x0a, position)
@@ -666,19 +713,20 @@ async function writeSavedFiles(git: ReturnType<typeof repositoryGit>, root: stri
     const target = join(root, write.path)
     await mkdir(dirname(target), { recursive: true })
     const existing = await lstat(target).catch(() => undefined)
-    if (existing?.isDirectory() && !existing.isSymbolicLink()) await rm(target, { recursive: true })
-    if (write.mode === '120000') {
-      if (existing) await unlink(target).catch(() => undefined)
+    // A folder in its place goes only when it is empty (a submodule's, say).
+    if (existing?.isDirectory() && !await rmdir(target).then(() => true, () => false)) { kept.add(write.path); continue }
+    if (write.to === LINK) {
+      if (existing?.isDirectory() === false) await unlink(target).catch(() => undefined)
       await symlink(data.toString(), target)
       continue
     }
-    const mode = write.mode === '100755' ? 0o755 : 0o644
+    const mode = write.to === '100755' ? 0o755 : 0o644
     const temporary = `${target}.mousse-${randomBytes(4).toString('hex')}`
     await writeFile(temporary, data, { flag: 'wx', mode })
     await chmod(temporary, mode)
     await rename(temporary, target)
   }
-  return written
+  return { written: changes.map(({ path }) => path).filter((path) => !kept.has(path)), kept: [...kept] }
 }
 
 /**
