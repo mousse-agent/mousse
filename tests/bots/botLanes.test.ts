@@ -238,14 +238,13 @@ describe('messages sent one after another', () => {
     const { payload } = await start(f, turn)
     await send('check the flat', 'm2')
     await finish(f, payload, 'completed', { text: 'Hi! What can I do?' })
-    f.bots.close()
     if (end === 'done') {
-      f.store.run('UPDATE bot_dispatches SET ended_at = ? WHERE activation_id = ? AND n = 2', new Date(f.clock.now).toISOString(), turn)
-      f.store.moveActivation(turn, ['running'], 'done', { result: 'Checking the flat.' })
+      const { payload: second } = await start(f, turn, 2)
+      const since = new Date(f.clock.now).toISOString()
+      f.host.threadWords = (_, runId) => runId === second.runId ? [{ messageId: 'answer', text: 'Checking the flat.', since }] : []
+      f.runs.markTerminal(second.runId, 'completed')
     } else if (end !== 'running') f.store.moveActivation(turn, ['running'], end, { endReason: 'stopped' })
-    f.bots = new BotEngine(f.host)
-    await f.bots.reconcileOnStartup()
-    await flush()
+    await f.restart({ crashed: true })
     if (f.store.activation(turn)?.status === 'running') {
       const dispatch = f.store.lastMainDispatch(turn)!
       await finish(f, (await start(f, turn, dispatch.n)).payload, 'completed', { text: 'Checking the flat.' })
