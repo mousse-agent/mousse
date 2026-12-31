@@ -596,6 +596,23 @@ describe('continuing an owner ask (issue #2541)', () => {
       expect(w.f.store.job(jobId)?.state).toBe('done')
     })
 
+    it('that told the thread was done after a later run of it, the reply before is no news any more', async () => {
+      const { w, threadId, owner, jobId, notices, followed } = await onTheMac()
+      const [work] = followed()
+      setWake(w, threadId)
+      await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true })
+      w.f.clock.now += 1_000
+      fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'wake-run-2' })
+      w.f.clock.now += 1_000
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, nextRunId: 'wake-run-2' })
+      expect(followed()).toEqual([{ ...work, runId: 'wake-run-2' }])
+      w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Reply two.', more: false })
+      await flush()
+      expect(notices()).toEqual([])
+      expect(w.f.store.job(jobId)?.state).toBe('done')
+    })
+
     it.each([
       ['the newer run', 'remote-run-2', 0],
       ['the earlier run, late', 'remote-run-1', 1]
@@ -677,6 +694,21 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(end).toHaveLength(1)
     expect(end[0]).not.toContain('Reply one.')
     expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it('a computer that goes back to an older Mousse leaves in doubt whether its subagents still work', async () => {
+    const { w, owner, notices, followed } = await onTheMac()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const [work] = followed()
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await flush()
+    const turn = await w.queuedTurn('job:')
+    await finish(w.f, turn.turn.payload, 'completed', { text: '[SILENT]' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.' })
+    await flush()
+    const [last] = notices().filter((input) => input.includes('the one you were given before'))
+    expect(last).toContain('can\'t see from here whether its subagents still work there')
+    expect(last).not.toContain('nothing it started still works')
   })
 
   it('work from before Mousse followed it ends quietly; followed again after a restart, newer work is still told', async () => {

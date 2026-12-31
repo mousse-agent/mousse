@@ -2786,9 +2786,9 @@ export class BotStore {
     return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
   }
 
-  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started: its end is news for the bot. */
-  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: this.now(), by }))
+  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`at`: when that work was sent): its end is news for the bot. */
+  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, at = this.now()): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at, by }))
   }
 
   /** The run `followRemoteRun` kept for the job, since when, and the turn that started it; undefined for work from before Mousse followed it. */
@@ -2810,6 +2810,12 @@ export class BotStore {
       fired?.kind === 'thread' && (fired.runId ? runIds.includes(fired.runId) : dueAt >= since) ? { told: fired.status } : undefined
     return wakes.filter((wake) => wake.status === 'delivered').map(tells).find(Boolean)
       ?? (wakes.some((wake) => wake.status === 'waiting' && (!wake.fired || tells(wake))) ? 'waits' : undefined)
+  }
+
+  /** Whether a wake told the bot, since `since`, that thread `threadId` was done: what it replied before that is no news any more. */
+  toldDoneSince(botId: string, threadId: string, since: string): boolean {
+    return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status = 'delivered' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf)
+      .some(({ fired, dueAt }) => fired?.kind === 'thread' && fired.settled === true && dueAt >= since)
   }
 
   private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {

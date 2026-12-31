@@ -14302,9 +14302,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (wake === 'waits') return
     // It goes on there: the bot is given this reply, as of a thread here, and the work waits for the thread's next run.
     if (sent && more) {
-      if (!wake && end.status === 'done') this.stepJob(this.asSent(job), { ...seen, status: 'subagents' })
+      const old = nextRunId !== undefined && this.store.toldDoneSince(job.botId, job.threadId, sent.at)
+      if (!wake && !old && end.status === 'done') this.stepJob(this.asSent(job), { ...seen, status: 'subagents' })
       if (!nextRunId) return
-      this.store.followRemoteRun(job, nextRunId, sent.by)
+      this.store.followRemoteRun(job, nextRunId, sent.by, sent.at)
       this.syncRemoteWork()
       return
     }
