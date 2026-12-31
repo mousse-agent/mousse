@@ -4,7 +4,7 @@ import type { GroupSendGuard, GroupService } from '../GroupService'
 import type { GroupMessageCache } from '../messageCache'
 import { refusal } from '../sealedFolder'
 import { validPictureRead, validPictureSet } from '../validation'
-import type { MainPicture, MousseIdPicture } from './mousseIdPicture'
+import type { MainPicture, MousseIdPicture } from './mainPicture'
 
 /** What a Group says of this person's own picture. */
 type Own = { groupId: string; revision: string; picture?: string; follows?: string }
