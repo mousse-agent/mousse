@@ -24,6 +24,8 @@ export type ChannelSchedule = {
   nextAt?: string
   /** The last time it posted. */
   lastAt?: string
+  /** That time the bot was not listening yet, so it may not have answered. */
+  lastUnsure?: true
   /** The latest time it did not post, and why. Gone once it posts again. */
   skipped?: { at: string; reason: string }
 }

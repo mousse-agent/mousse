@@ -30,7 +30,10 @@ export interface ChannelSchedulesDeps {
    * can't tell, only a channel's own people may.
    */
   mayRead?: (at: { groupId: string; channelId: string; memberId: string }) => Promise<boolean>
+  /** Whether a bot of this computer listens there (`GroupResponders.listensAt`). `no`: also one that another computer runs. */
+  listens?: (groupId: string, seat: { botId: string; channelId: string }) => 'yes' | 'no' | 'later'
   codec?: () => SecretCodec
+  now?: () => number
 }
 
 /** What the OS vault keeps closed (`ScheduledJobChannel.sealed`). */
@@ -66,6 +69,11 @@ const NOT_FOR_ALL = 'Not everyone who reads this channel can read every channel 
 const NOT_GUARDED = 'Summaries of other channels need an update of Mousse.'
 const GROUP_NOT_GUARDED = 'This Group’s server can’t take summaries of other channels yet.'
 const LOOP = 'These channels would sum each other up without end.'
+/**
+ * How long a question is held for its bot. After a start of Mousse a bot answers only what is asked once it listens, and
+ * the scheduler can be faster. Then it is posted all the same: people there read it too.
+ */
+export const HOLD_MS = 2 * 60_000
 /** How often one occurrence is tried again after its Group could not be reached. */
 const TRIES = 5
 /** Reads of a Group that changes meanwhile. */
@@ -111,7 +119,18 @@ export class ChannelSchedules implements ScheduledChannelRunner {
   /** By job, how often the occurrence due at `at` could not reach its Group. */
   private readonly tried = new Map<string, { at: string; times: number }>()
 
-  constructor(private readonly deps: ChannelSchedulesDeps) {}
+  /** By job, the occurrence that is held for its bot, and until when. */
+  private readonly held = new Map<string, { at: string; until: number; timer: NodeJS.Timeout }>()
+  /** Since when a bot here can have listened. */
+  private readonly began: number
+
+  constructor(private readonly deps: ChannelSchedulesDeps) {
+    this.began = this.now()
+  }
+
+  private now(): number {
+    return this.deps.now?.() ?? Date.now()
+  }
 
   // ---------- its owner's window ----------
 
@@ -162,7 +181,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
         paused,
         ...(paused && job.pausedReason ? { pausedReason: job.pausedReason } : {}),
         ...(!paused && job.nextRunAt ? { nextAt: job.nextRunAt } : {}),
-        ...(job.lastRunAt ? { lastAt: job.lastRunAt } : {}),
+        ...(job.lastRunAt ? { lastAt: job.lastRunAt, ...(job.lastUnsure ? { lastUnsure: true as const } : {}) } : {}),
         ...(job.botSkip ? { skipped: job.botSkip } : {})
       }]
     })
@@ -257,15 +276,35 @@ export class ChannelSchedules implements ScheduledChannelRunner {
   private drop(id: string): void {
     this.deps.jobs.remove(id)
     this.tried.delete(id)
+    this.unhold(id)
     this.deps.rollups?.forget(id)
   }
 
   /** Mousse is closing. */
   stop(): void {
+    for (const id of [...this.held.keys()]) this.unhold(id)
     this.deps.rollups?.stop()
   }
 
   // ---------- a run ----------
+
+  /** Whether an occurrence still waits for its bot. `GroupResponders` tells when that bot listens; the timer only ends the wait. */
+  private holds(jobId: string, at: string): boolean {
+    let hold = this.held.get(jobId)
+    if (hold?.at !== at) {
+      this.unhold(jobId)
+      const timer = setTimeout(() => this.deps.jobs.ready(), HOLD_MS + 100)
+      timer.unref()
+      hold = { at, until: this.now() + HOLD_MS, timer }
+      this.held.set(jobId, hold)
+    }
+    return this.now() < hold.until
+  }
+
+  private unhold(jobId: string): void {
+    clearTimeout(this.held.get(jobId)?.timer)
+    this.held.delete(jobId)
+  }
 
   async run({ jobId, channel, at, still }: Parameters<ScheduledChannelRunner['run']>[0]): Promise<ChannelRunResult> {
     const account = this.owner()
@@ -276,6 +315,8 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const live = () => still() && this.owner() === account
     const { groupId } = channel
     const { channelId, botId } = kept
+    const listens = () => (botId ? this.deps.listens?.(groupId, { botId, channelId }) : undefined)
+    if (listens() === 'later' && this.holds(jobId, at)) return { kind: 'waiting' }
     try {
       const place = { ...kept, groupId }
       const capabilities = await this.deps.groups.capabilities()
@@ -297,13 +338,17 @@ export class ChannelSchedules implements ScheduledChannelRunner {
         if ('nothing' in ready) return this.done(jobId, { kind: 'nothing' })
         const { text } = ready
         if (!isGroupMessageText(text)) return this.done(jobId, { kind: 'ended', reason: 'Its message is too long now.' })
+        // From when it listens on, a bot answers all that is posted, each once.
+        const heard = listens()
         try {
-          await this.deps.groups.call('groups.send', {
+          const receipt = await this.deps.groups.call('groups.send', {
             groupId, channelId, clientMessageId: digest('channel-schedule', jobId, at).slice(0, 32), text, mentions: botId ? [botId] : [],
             ...(recoverable ? { createdAt: Date.parse(at) } : {}),
             ...(from ? { expectedRevision: now.revision } : {})
           }, signal, true, { still: live })
-          return this.posted(jobId, at, kept)
+          // An earlier start of Mousse posted it, and the bot of this one answers nothing from before it listened.
+          const before = heard === 'yes' && receipt?.committed !== undefined && receipt.committed < this.began
+          return this.posted(jobId, at, kept, false, heard === 'later' || before)
         } catch (error) {
           // The Group changed after it was checked, and took nothing. All of it is checked again, for the same message.
           if (!from || codeOf(error) !== 'stale_revision' || left <= 1) throw error
@@ -343,14 +388,14 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     return rollups.words(jobId, at, { groupId, channelId, memberId, account, ...rollup }, names, still)
   }
 
-  private posted(jobId: string, at: string, kept: Kept, earlier = false): ChannelRunResult {
+  private posted(jobId: string, at: string, kept: Kept, earlier = false, unsure = false): ChannelRunResult {
     try {
       if (kept.rollup) this.deps.rollups?.sent(jobId, at, earlier)
     } catch {
       // The next one covers the same messages again.
       console.warn('[groups] how far a rollup came could not be saved')
     }
-    return this.done(jobId, { kind: 'sent' })
+    return this.done(jobId, { kind: 'sent', ...(unsure ? { unsure: true as const } : {}) })
   }
 
   private later(jobId: string, at: string): ChannelRunResult {
@@ -363,6 +408,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
 
   private done(jobId: string, result: ChannelRunResult): ChannelRunResult {
     this.tried.delete(jobId)
+    this.unhold(jobId)
     return result
   }
 

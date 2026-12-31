@@ -2228,6 +2228,7 @@ export class MmsProfileServices {
       creator: (groupId, botId) => this.groupCreators.check(groupId, botId)
     })
     this.channelSchedules = new ChannelSchedules({
+      listens: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
       groups: this.groups,
       jobs: this.scheduled.channels,
       owner: groupsOwnerNow,
@@ -2348,6 +2349,8 @@ export class MmsProfileServices {
       },
       mostAsked: (groupId) => groupMentionLimit(this.groups.limitsFor(groupId)),
       handoffs: this.channelHandoffs,
+      // A question of a schedule can be held for it.
+      listens: () => this.scheduled.channels.ready(),
       suggested: () => botModels.suggested(),
       changed: (groupId) => {
         this.events.emit({

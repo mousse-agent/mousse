@@ -105,6 +105,7 @@ export interface ScheduledJobRuntime {
   waitingBehind?: ScheduledJob['waitingBehind']
   ownThreadId?: ScheduledJob['ownThreadId']
   botSkip?: ScheduledJob['botSkip']
+  lastUnsure?: ScheduledJob['lastUnsure']
   runHistory?: ScheduledJob['runHistory']
   repeat?: { times: number; completed: number }
   runClaim?: ScheduledJob['runClaim']
