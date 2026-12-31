@@ -200,6 +200,33 @@ it('says nothing of a message that only changed, and alerts the next one', async
   expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2'])
 })
 
+it('tells the writer of a chosen answer once for each choice, and nobody else', async () => {
+  const t = setup()
+  const chosen = (version: string, more: object = {}, reply: Partial<GroupMessage> = {}) => ({
+    memberId: 'ana',
+    answer: { version, state: 'chosen' as const, by: 'ana', at: Date.now(), message: wireMessage({ messageId: 'mine', sequence: '2', memberId: 'me', parentId: 'm1', text: 'the **crane**', ...reply }), ...more }
+  })
+  const now = async (more: Partial<GroupMessage>, windows = ['w1']) => {
+    t.server.messages = []
+    t.say(1, more)
+    for (const window of windows) t.hear(1, window, C, 9)
+    await t.settle()
+    return t.shown.splice(0).map(({ body, parentId }) => [body, parentId])
+  }
+  expect(await now(chosen('v1'), ['w1', 'w2'])).toEqual([['Ana chose your answer: the crane', 'm1']])
+  // The question comes again when somebody reacts to it.
+  expect(await now(chosen('v1'))).toEqual([])
+  expect(await now(chosen('v2', { state: 'changed' }))).toEqual([])
+  expect(await now(chosen('v3'))).toEqual([['Ana chose your answer: the crane', 'm1']])
+  // Somebody else's answer, my bot's, one I chose myself, and one from before Mousse started.
+  expect(await now(chosen('v4', {}, { memberId: 'ana' }))).toEqual([])
+  expect(await now(chosen('v5', {}, { botId: 'bot' }))).toEqual([])
+  expect(await now(chosen('v6', { by: 'me' }))).toEqual([])
+  expect(await now(chosen('v7', { at: Date.now() - 60_000 }))).toEqual([])
+  t.server.muted = true
+  expect(await now(chosen('v8'))).toEqual([])
+})
+
 it('still alerts a message when another channel, Group or profile is muted, and later ones of a channel unmuted again', async () => {
   const t = setup()
   t.say(1)

@@ -88,7 +88,7 @@ export function atlasChat(
   let live = (_event: GroupWatchEvent) => {}
   let changed = (_what: { profileId: string }) => {}
   let saying = 0
-  // What this computer keeps of edits and removals, as the service does it. Nothing is written to a disk here.
+  // What this computer keeps of edits, removals and chosen answers, as the service does it. Nothing is written to a disk here.
   const changes = new MessageChanges(
     '/nowhere',
     'sample',
@@ -96,14 +96,14 @@ export function atlasChat(
     async ({ kind, input }) => {
       if (sample.changing === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
       else if (sample.changing !== 'ok') throw Object.assign(new Error(), { code: sample.changing })
-      return structuredClone(world.ask(me(input.groupId), kind === 'edit' ? 'groups.messages.edit' : 'groups.messages.remove', input))
+      return structuredClone(world.ask(me(input.groupId), `groups.messages.${kind}`, input))
     },
     () => changed({ profileId: sample.profileId }),
     () => ({ osProtected: () => false }) as never
   )
   const sample = {
     sending,
-    /** What becomes of an edit or a removal made here, or the code it is refused with. */
+    /** What becomes of an edit, a removal or a choice made here, or the code it is refused with. */
     changing: 'ok' as 'ok' | 'waits' | (string & {}),
     profileId: '',
     changes,

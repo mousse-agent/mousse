@@ -3,7 +3,7 @@ import type { GroupMessage, GroupMessageCalls } from '../../shared/groupMessages
 import { groupLine } from '../../shared/groupWords'
 import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupWatchEvent } from '../../shared/groups'
 
-/** A new Group message, as the system notification says it. */
+/** A new Group message, or one of this person's that became the answer, as the system notification says it. */
 export interface GroupAlert {
   groupId: string
   channelId: string
@@ -37,15 +37,16 @@ type Channel = {
   hushed?: boolean
 }
 
-type Due<Window> = { window: Window; profileId: string; groupId: string; channelId: string; message: GroupMessage }
+/** `chosen`: it is told that this question has an answer, not that it is new. */
+type Due<Window> = { window: Window; profileId: string; groupId: string; channelId: string; message: GroupMessage; chosen?: true }
 /** Where a message counts as unread: a reply that stands in the main list too counts there. */
 const listOf = (message: GroupMessage) => (isInList(message, MAIN_LIST) ? MAIN_LIST : message.parentId!)
 const keyOf = (...of: [profileId: string, groupId: string, channelId: string, list?: string]) => JSON.stringify(of)
 
 /**
  * Tells the person about new messages in their Groups, from the live updates the windows already have (`groups.watch`):
- * nothing is asked on a timer, and a message from before the watch is never alerted, nor is a change of one. A message is
- * read again without marking it read, one at a time; several that come meanwhile in one list are one alert, for the
+ * nothing is asked on a timer, and a message from before the watch is never alerted. Of what changes only one thing is: a
+ * message of this person was chosen as the answer since Mousse started. A message is read again without marking it read, one at a time; several that come meanwhile in one list are one alert, for the
  * newest. A failed read is not repeated: the message still counts as unread.
  */
 export class GroupAlerts<Window> {
@@ -53,6 +54,9 @@ export class GroupAlerts<Window> {
   /** By list: a reply that is not followed says nothing, and may not stand in the way of a message in the channel. */
   private readonly due = new Map<string, Due<Window>>()
   private working = false
+  /** The choices that were told, each by its version. */
+  private readonly chosen = new Set<string>()
+  private readonly began = Date.now()
 
   constructor(
     private readonly deps: {
@@ -70,15 +74,18 @@ export class GroupAlerts<Window> {
     if (event.reason === 'messages') {
       const { groupId, channelId } = event
       const key = keyOf(profileId, groupId, channelId)
-      const known = this.channels.get(key)
-      const from = known && known.head > BigInt(event.known) ? known.head : BigInt(event.known)
+      const channel = this.channels.get(key) ?? { head: 0n, read: new Map() }
+      const from = channel.head > BigInt(event.known) ? channel.head : BigInt(event.known)
       const fresh = event.messages.filter((m) => BigInt(m.sequence) > from)
-      if (!fresh.length) return
-      const head = BigInt(fresh.at(-1)!.sequence)
-      if (known) known.head = head
-      else this.channels.set(key, { head, read: new Map() })
+      const answered = event.messages.filter(({ answer }) => answer?.state === 'chosen' && (answer.at ?? 0) >= this.began && !this.chosen.has(answer.version))
+      if (!fresh.length && !answered.length) return
+      channel.head = fresh.length ? BigInt(fresh.at(-1)!.sequence) : from
+      this.channels.set(key, channel)
+      for (const { answer } of answered) this.chosen.add(answer!.version)
       if (!this.wanted(window, profileId, groupId, channelId)) return
-      for (const message of fresh) this.due.set(keyOf(profileId, groupId, channelId, listOf(message)), { window, profileId, groupId, channelId, message })
+      const heard = { window, profileId, groupId, channelId }
+      for (const message of answered) this.due.set(keyOf(profileId, groupId, channelId, 'answer to ' + message.messageId), { ...heard, message, chosen: true })
+      for (const message of fresh) this.due.set(keyOf(profileId, groupId, channelId, listOf(message)), { ...heard, message })
       void this.work()
     } else if (event.reason === 'read') {
       const channel = this.channels.get(keyOf(profileId, event.groupId, event.channelId))
@@ -124,16 +131,17 @@ export class GroupAlerts<Window> {
     this.working = true
     try {
       for (let next = this.due.entries().next(); !next.done; next = this.due.entries().next()) {
-        const [waiting, { window, profileId, groupId, channelId, message }] = next.value
+        const [waiting, { window, profileId, groupId, channelId, message, chosen }] = next.value
         this.due.delete(waiting)
         const key = keyOf(profileId, groupId, channelId)
         const channel = this.channels.get(key)
         if (!channel) continue
         channel.hushed = false
         try {
-          const alert = await this.read(window, groupId, channelId, message)
+          const alert = await (chosen ? this.readChosen(window, groupId, channelId, message) : this.read(window, groupId, channelId, message))
           // Read elsewhere, opened or muted here, switched off or no longer this person's to see, while it was being read.
-          if (alert && this.channels.get(key) === channel && !channel.hushed && (channel.read.get(listOf(message)) ?? 0n) < BigInt(message.sequence) && this.wanted(window, profileId, groupId, channelId))
+          const read = !chosen && (channel.read.get(listOf(message)) ?? 0n) >= BigInt(message.sequence)
+          if (alert && this.channels.get(key) === channel && !channel.hushed && !read && this.wanted(window, profileId, groupId, channelId))
             this.deps.show(window, profileId, alert)
         } catch (error) {
           console.warn('[groups] a message was not alerted', { code: (error as { code?: unknown } | null)?.code ?? 'unknown' })
@@ -146,7 +154,7 @@ export class GroupAlerts<Window> {
 
   /** A message as an alert, or undefined when it is muted, read, the person's own or gone. */
   private async read(window: Window, groupId: string, channelId: string, { messageId, parentId, ...heard }: GroupMessage): Promise<GroupAlert | undefined> {
-    const ask = <T>(method: string, params: object) => this.deps.request(window, method, params) as Promise<T>
+    const ask = this.asking(window)
     const list = listOf({ messageId, parentId, ...heard })
     const { capabilities } = await ask<GroupCapabilities>('groups.capabilities', {})
     if (!capabilities.includes('groups.messages.get')) return undefined
@@ -171,8 +179,29 @@ export class GroupAlerts<Window> {
       groupId,
       channelId,
       ...(list === MAIN_LIST ? {} : { parentId: list }),
-      title: `${line(group.name, MAX_NAME)} · ${line(channel.name, MAX_NAME)}`,
+      title: titleOf(group, channel),
       body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(groupLine(message.text), MAX_TEXT)}`
     }
   }
+
+  /** A question with its answer as an alert, or undefined when somebody else wrote that, or this person chose it. */
+  private async readChosen(window: Window, groupId: string, channelId: string, { messageId, answer: heard }: GroupMessage): Promise<GroupAlert | undefined> {
+    const ask = this.asking(window)
+    const channel = await ask<ChannelInfo>('groups.channels.info', { groupId, channelId })
+    if (channel.muted) return undefined
+    const { messages } = await ask<GroupMessageCalls['groups.messages.get'][1]>('groups.messages.get', { groupId, channelId, messageIds: [messageId] })
+    const { state, version, by, message: reply } = messages[0]?.answer ?? {}
+    // A later choice is told by itself.
+    if (state !== 'chosen' || version !== heard?.version || !reply || reply.botId) return undefined
+    const group = await ask<GroupInfo>('groups.info', { groupId })
+    if (reply.memberId !== group.myMemberId || by === group.myMemberId || !group.channels.some((c) => c.channelId === channelId)) return undefined
+    const who = line(group.members.find((m) => m.memberId === by)?.name ?? '', MAX_NAME) || 'Someone'
+    const words = line(groupLine(reply.text), MAX_TEXT)
+    return { groupId, channelId, ...(reply.parentId ? { parentId: reply.parentId } : {}), title: titleOf(group, channel), body: `${who} chose your answer${words && ': ' + words}` }
+  }
+
+  private asking(window: Window) {
+    return <T>(method: string, params: object) => this.deps.request(window, method, params) as Promise<T>
+  }
 }
+const titleOf = (group: { name: string }, channel: { name: string }) => `${line(group.name, MAX_NAME)} · ${line(channel.name, MAX_NAME)}`
