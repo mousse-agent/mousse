@@ -271,6 +271,10 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
   restarted is refused. A result goes back only when everyone in the first channel may read the channel it was written in.
 - **A bot that reads more channels** (`ChannelReads.mayCarry`) gives work and results only to people who may read all of
   them. So a bot that reads a private channel can't give work to people outside it, although nothing of it would be sent.
+- **Going on:** when a result comes back for work that the bot that made the Group gave with its owner's say, it may give the
+  next work by itself (`continues`). What began it is noted at the start: the owner's own message, or a schedule of theirs,
+  which must still run unchanged. It goes on five times and for a day at most, and then says what is open and waits. A
+  result is material and never the owner's instruction. No other bot can go on this way.
 - **Kept words** are checked again before each try, also after a restart. Those that may not go any more are deleted.
 - **Where it comes from** is kept, sealed, before the message is sent: the bots, the route, the owner's message it began
   with, the reporting lines and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
