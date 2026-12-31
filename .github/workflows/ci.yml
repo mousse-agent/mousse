@@ -56,11 +56,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/install
       - run: npx vitest run tests/netEngine/appSessionVectors.test.ts tests/noMousseIdLeftovers.test.ts tests/electronFixturesWithoutGpu.test.ts
       - run: npm run typecheck
       - run: npm run lint
@@ -78,11 +74,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/install
       - name: Build application and CLI
         run: npm run build
 
@@ -114,12 +106,7 @@ jobs:
             echo "Nothing that networking uses changed."
           fi
       - if: steps.devices.outputs.run
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - if: steps.devices.outputs.run
-        run: npm ci
+        uses: ./.github/actions/install
       - if: steps.devices.outputs.run
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,11 +177,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/install
       - name: Build application and CLI
         run: npm run build
       - name: Install test prerequisites
@@ -306,11 +289,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/install
       - run: npm run typecheck
       # Test fixtures create their own repositories and compare checked-out bytes;
       # the runner's default core.autocrlf=true would rewrite LF to CRLF.
