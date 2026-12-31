@@ -352,7 +352,7 @@ export class ChannelHandoffs {
 
   /** Whether only the bound ends what this bot goes on with: its owner took nothing back, and hears of it. */
   private async atLimit({ account, groupId }: KeptHandoffs, { chain, from, items }: Hand): Promise<boolean> {
-    if (!chain || !(this.deps.on ?? CONTINUES_ON) || (chain.round < ROUNDS && this.now() - chain.at < CHAIN_MS)) return false
+    if (!chain || !CONTINUES_ON || (chain.round < ROUNDS && this.now() - chain.at < CHAIN_MS)) return false
     try {
       const proof = await this.deps.creator?.(groupId, from.botId)
       return proof?.version === items[0]!.creator && proof?.still() === true && this.stands(groupId, account, chain)
