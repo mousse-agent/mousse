@@ -2193,8 +2193,6 @@ export class MmsProfileServices {
     })
     this.groupResponders = new GroupResponders({
       tools: this.channelTools,
-      // No bot posts under its owner's name until handoffs are joined, which bring the ledger that tells (`ChannelHandoffs`).
-      handoffs: { originOf: () => ({ kind: 'none' }) },
       rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
