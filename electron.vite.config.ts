@@ -181,6 +181,7 @@ const config = defineConfig({
 
 // `npm run build` (scripts/build-app.mjs) builds the renderer beside the rest, one process each.
 const part = process.env.MOUSSE_BUILD_PART
+if (part === 'renderer') process.send?.('config read')
 export default part === 'renderer' ? { renderer: config.renderer }
   : part === 'main' ? { main: config.main, preload: config.preload }
   : config
