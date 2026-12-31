@@ -217,6 +217,8 @@ html[data-theme='high-contrast'] .review-menu {
   font-size: 12.5px;
   outline: none;
 }
+/* The field around it carries the fill: focus and the light and acrylic themes paint every input. */
+html[data-theme] body .review-menu-search input { background: transparent; }
 
 .review-menu-list {
   min-height: 0;

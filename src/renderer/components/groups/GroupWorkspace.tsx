@@ -5,7 +5,7 @@ import { useOffered, usePrivateList } from '../../stores/groupPermissions'
 import { openPrivate, usePrivate } from '../../stores/privateConversations'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { AudienceLine, useChannelAudience, useServerAway } from './GroupAudience'
-import { because, CANT_CHECK } from './readerWords'
+import { because, CANT_CHECK, CHECKING } from './readerWords'
 import { GroupBotSettings } from './GroupBotSettings'
 import { closeBotSettings, GroupBotSheet, useBotSettingsOpen } from './GroupBotSheet'
 import { GroupPhoneBot } from './GroupPhoneBot'
@@ -36,7 +36,7 @@ function InfoPanel({ view }: { view: GroupView }) {
   const Icon = channel.isGeneral ? Hash : Lock
   const close = useRef<HTMLButtonElement>(null)
   usePanelFocus(close)
-  const audience = useChannelAudience(view)
+  const { audience, checking } = useChannelAudience(view)
   return (
     <>
     <aside className="group-details" aria-label="Channel info" onKeyDown={(event) => onPanelEscape(event, () => show(null))}>
@@ -58,7 +58,7 @@ function InfoPanel({ view }: { view: GroupView }) {
           {channel.name}
         </h3>
         {/* The people below are the readers, each with why. Who comes later is the one thing they don't show. */}
-        <p>{audience ? `People ${channel.isGeneral ? 'who join' : 'added'} later can read earlier messages too.` : CANT_CHECK}</p>
+        <p>{audience ? `People ${channel.isGeneral ? 'who join' : 'added'} later can read earlier messages too.` : checking ? CHECKING : CANT_CHECK}</p>
         <div className="group-info-actions">
           {can('groups.channels.update') && channel.canManage && !channel.isGeneral && (
             <button className="settings-btn" disabled={disabled} onClick={() => show('access')}>
@@ -251,7 +251,7 @@ function GroupWorkspaceContent({
   }
   const members = group.members.filter((m) => channel.memberIds.includes(m.memberId))
   const bots = group.bots.filter((b) => channel.botIds.includes(b.botId))
-  const audience = useChannelAudience(view)
+  const readers = useChannelAudience(view)
   const invitations = useGroupsStore((s) => s.invitations)
   const privately = useOffered(group.groupId)('groups.private.list')
   const { conversations, failed: unlisted, behind } = usePrivateList(group.groupId, channel.channelId, privately)
@@ -289,7 +289,7 @@ function GroupWorkspaceContent({
             </h1>
             <div className="group-subtitle">
               <button onClick={openSettings}>{group.name}</button>
-              <AudienceLine audience={audience} me={group.myMemberId} onOpen={() => show('channel')} />
+              <AudienceLine {...readers} me={group.myMemberId} onOpen={() => show('channel')} />
             </div>
           </div>
           <div className="group-header-actions">

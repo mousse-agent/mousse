@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Type /archive or /settle in a thread to archive it.
 - You can now set up speech on your other computers from Settings, Speech. Pick a computer at the top, then browse, download and delete its models, choose its language and voice, and connect its speech providers. It needs this version too, and must allow this computer Full control.
 - Settings, Speech now lists your speech providers. Connect one with its key, replace the key, or disconnect it. If Listening or Speaking uses it, Mousse tells you before you disconnect.
 - Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
@@ -24,6 +25,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
 - The search box in Chats no longer shows a lighter square behind its text.
+- The search boxes for fonts, branches, review models, speech models and Groups no longer show that lighter square either.
 - Under a bot's reply you now see just the time it worked, like "47s". Click it and the steps open below it, one after the other on a small timeline.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
@@ -908,6 +910,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
+- The channel you open in a Group now loads before everything else, so its messages show sooner. While Mousse finds out who can read it, the header says "Checking…".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
