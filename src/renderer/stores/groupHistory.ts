@@ -270,8 +270,10 @@ export function createGroupHistory(port: {
   async function take(groupId: string, channelId: string, ask: () => Promise<readonly GroupMessage[]>) {
     const since = holds(groupId, channelId)
     const messages = await ask()
-    if (since === holds(groupId, channelId)) each(groupId, channelId, (shown) => ({ ...shown, copy: withMessages(shown.copy, messages) }))
+    if (since === holds(groupId, channelId)) put(groupId, channelId, messages)
   }
+  const put = (groupId: string, channelId: string, messages: readonly GroupMessage[]) =>
+    each(groupId, channelId, (shown) => ({ ...shown, copy: withMessages(shown.copy, messages) }))
 
   const restoring = new Map<string, Promise<void>>()
   /** Shows what this computer kept of a listed channel while its details and new messages are read. */
@@ -412,6 +414,7 @@ export function createGroupHistory(port: {
     show,
     sees,
     take,
+    put,
     mark,
     /** A send was confirmed or taken back: what waited for that shows. */
     settled() {

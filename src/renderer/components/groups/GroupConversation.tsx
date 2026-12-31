@@ -8,14 +8,14 @@ import type { GroupMessage } from '../../../shared/groupMessages'
 import type { PrivateMessage } from '../../../shared/groupPermissions'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupSend, type GroupSummary } from '../../../shared/groups'
-import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
+import { ArrowUpRight, Check, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { motionOff, scaleMotionMs } from '../../lib/motion'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
 import { parseThreadLink } from '../../../shared/threadLink'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
-import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
+import { groupTimeline, type Outgoing, type TimelineRow } from '../../stores/groupOutbox'
 import { pageHidden, type ShownChannel } from '../../stores/groupHistory'
 import type { NotKept, ProfileChat } from '../../stores/profileGroups'
 import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
@@ -48,10 +48,12 @@ import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './Grou
 import { senderName } from './GroupFaces'
 import { keepTabStop, onRowKeys } from './groupRowKeys'
 import { NewLine } from './RepliesLine'
+import { EditedMark, RemovedRow, RowMenu, useMessageChanges, type RowChanges } from './MessageChanges'
 import { NewReplies } from './NewReplies'
 import { useNewLine, type NewFrom } from './useNewLine'
 import { useReplyBranches } from './useReplyBranches'
 import { useSeen } from './useSeen'
+import { useShownChannel } from './useShownChannel'
 import '../../styles/bots.css'
 import '../../styles/botTag.css'
 import '../../styles/group-rows.css'
@@ -65,7 +67,7 @@ export type GroupBotRunMeta = {
 }
 
 /** A message as a transcript shows it, of a channel or of a private conversation, which says less of its messages. */
-export type GroupDisplayMessage = PrivateMessage & Partial<Omit<GroupMessage, keyof PrivateMessage>> & { botRun?: GroupBotRunMeta }
+export type GroupDisplayMessage = PrivateMessage & Partial<Omit<GroupMessage, keyof PrivateMessage>> & { botRun?: GroupBotRunMeta; waits?: true }
 /** The messages of a transcript, up to `head`, with the people and bots that wrote them. */
 export type TranscriptHistory = Pick<GroupInfo, 'members' | 'bots'> & { head: string; floor?: string; messages: readonly GroupDisplayMessage[] }
 /** A channel's own messages. Undefined while only replies in it were read. */
@@ -218,6 +220,7 @@ function GroupMessageRow({
   under,
   branches,
   reactions,
+  changes,
   drafts,
   files,
   onSize,
@@ -246,6 +249,8 @@ function GroupMessageRow({
   branches?: ReactNode
   /** Absent where nobody can react: in a private conversation. */
   reactions?: RowReactions
+  /** Absent where nothing can be changed or taken back: in a private conversation. */
+  changes?: RowChanges
   /** The files of a message this window wrote, until it is read back. */
   drafts?: readonly GroupDraftFile[]
   files?: GroupFiles
@@ -253,6 +258,7 @@ function GroupMessageRow({
   onShowQuote: (quote: string) => void
 }) {
   const [stepsOpen, setStepsOpen] = useState(false)
+  const row = useRef<HTMLElement>(null)
   const content = useRef<HTMLDivElement>(null)
   const isBot = Boolean(message.botId)
   const asked = isBot ? readGroupQuestion(message.text) : undefined
@@ -280,17 +286,25 @@ function GroupMessageRow({
 
   const at = sentAt(message)
   const said = useMemo(() => at && botGroupTime(at), [at])
-  const sending = isOwn && outgoing?.state === 'queued'
+  const sending = message.waits || (isOwn && outgoing?.state === 'queued')
+  const mayEdit = !outgoing && changes?.may(message).edit
+  const editor = changes?.editor(message)
   // Beside the name, or in the margin where there is none.
   const time = at ? <BubbleTime at={at} pending={sending} /> : sending && <SendingIcon />
 
   return (
     <article
+      ref={row}
       className={`chat-participant-message group-row${starts ? ' is-group-start' : ''}${isOwn ? ' is-own' : ''}`}
       data-message-id={message.messageId}
       data-row={rowKey}
       tabIndex={-1}
-      aria-label={[isOwn ? 'You' : sender, said, words].filter(Boolean).join(', ')}
+      aria-label={[isOwn ? 'You' : sender, said, words, message.edited && 'edited'].filter(Boolean).join(', ')}
+      onKeyDown={(event) => {
+        if (!mayEdit || event.target !== event.currentTarget || event.key.toLowerCase() !== 'e' || event.ctrlKey || event.metaKey || event.altKey) return
+        event.preventDefault()
+        changes!.edit(message.messageId)
+      }}
     >
       <div className="group-row-side">
         {!starts ? time : senderLook ? <BotFace look={senderLook} state="idle" size={32} view="head" still /> : <ChatAvatar name={sender} />}
@@ -309,9 +323,13 @@ function GroupMessageRow({
             <GroupMessageFiles files={message.files} drafts={drafts} source={files} at={{ groupId, channelId, messageId: message.messageId }} onSize={onSize} />
           )}
           {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
-          <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
-            {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={isOwn ? withThreadChips : plainWords} onShowQuote={onShowQuote} />}
-          </div>
+          {(!editor || editor.newer) && (
+            <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
+              {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={isOwn ? withThreadChips : plainWords} onShowQuote={onShowQuote} />}
+              {message.edited && <EditedMark at={message.edited} />}
+            </div>
+          )}
+          {editor?.box}
           {asked && (
             <GroupQuestionCard
               question={asked.question}
@@ -319,7 +337,7 @@ function GroupMessageRow({
               settlement={questions.settled.get(message.messageId)}
             />
           )}
-          {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
+          {!!mentions?.length && !editor && <MentionChips mentions={mentions} group={group} />}
           {stepsOpen && hasSteps && (
             <BotSteps botId={message.botId!} chips={runMeta?.chips ?? []} commands={runMeta?.commands} />
           )}
@@ -342,7 +360,7 @@ function GroupMessageRow({
         )}
         {under}
       </div>
-      <div className="group-row-tools">
+      {!editor && <div className="group-row-tools">
         {reacted && <BotReactionBar current={mine} onPick={(emoji) => react(emoji, !mine.includes(emoji))} onPicked={() => content.current?.focus({ preventScroll: true })} />}
         {text && !isOwn && <ReadAloudButton speechKey={speechKey} markdown={text} />}
         {text && <CopyButton text={text} />}
@@ -358,7 +376,8 @@ function GroupMessageRow({
             <ArrowUpRight size={14} />
           </button>
         )}
-      </div>
+        {changes && !outgoing && <RowMenu message={message} changes={changes} row={() => row.current} />}
+      </div>}
     </article>
   )
 }
@@ -383,7 +402,7 @@ const keysAre = (body: Record<string, unknown>, keys: string[]) =>
  * client's field set, 16-byte hex ids and in-range numbers (not the sender's role, which a transfer changes).
  * Other text shows as written.
  */
-function isTransferControlMessage(text: string): boolean {
+export function isTransferControlMessage(text: string): boolean {
   const offer = text.startsWith(TRANSFER_CONTROL_PREFIXES[0])
   if (!offer && !text.startsWith(TRANSFER_CONTROL_PREFIXES[1])) return false
   let body: Record<string, unknown>
@@ -472,6 +491,8 @@ export function GroupChatComposer({
   onReply,
   lastPrompt,
   files,
+  changing,
+  notices: more,
   actions
 }: {
   chat: Pick<ProfileChat, 'store' | 'key' | 'edit'> & { send(view: GroupView, text: string, anyway?: boolean): unknown }
@@ -485,6 +506,9 @@ export function GroupChatComposer({
   lastPrompt?: () => string | undefined
   /** Absent where a message carries none: in a private conversation. */
   files?: ComposerFiles
+  /** The message whose words are changed here. It keeps its files, and asks no bot anything. */
+  changing?: Pick<GroupDisplayMessage, 'files' | 'mentions'>
+  notices?: ReactNode
   /** Before the buttons of the box. */
   actions?: ReactNode
 }) {
@@ -508,7 +532,8 @@ export function GroupChatComposer({
   )
   const notKept = useStore(chat.store, (s) => s.notKept.get(chat.key(view)))
   const held = files?.held
-  const isValid = useCallback((text: string) => canSendText(text, reply, held), [reply, held])
+  const besides = held ?? changing?.files
+  const isValid = useCallback((text: string) => canSendText(text, reply, besides), [reply, besides])
   const attachedFiles = useMemo(() => held?.map((one) => one.attached), [held])
   const attachmentStatus = useMemo(
     () => new Map((held ?? []).flatMap((one): [string, ChipStatus][] =>
@@ -597,7 +622,11 @@ export function GroupChatComposer({
     <div className="group-composer-notices">
       <ComposerNoticeSlot />
       {privacy?.notices}
-      {selected.size > 0 && (
+      {more}
+      {changing && bots.some((bot) => selected.has(bot.id) && !changing.mentions?.includes(bot.id)) && (
+        <ComposerNotice tone="info" wrap title="A bot does not answer an edited message. To ask it, write a new one." />
+      )}
+      {selected.size > 0 && (!changing || tooMany) && (
         <ComposerNotice
           tone={tooMany ? 'error' : 'info'}
           title={tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots (${selected.size} picked).` : 'Mentioning ' + bots
@@ -687,6 +716,8 @@ export function GroupChatComposer({
           ))
         }
         isTextValid={tooMany || (closed && !ready) ? never : isValid}
+        sendLabel={changing && 'Save'}
+        sendIcon={changing && Check}
         onSend={handleSend}
       />
     </div>
@@ -781,6 +812,7 @@ export function GroupTranscript({
   under,
   replies,
   reactions,
+  changes,
   earlier,
   files,
   lead,
@@ -806,6 +838,7 @@ export function GroupTranscript({
   /** Conversations about a message, which branch off right under it. */
   replies?: UnderMessage
   reactions?: RowReactions
+  changes?: RowChanges
   /** Asked for as the reader scrolls up near the first message. */
   earlier?: EarlierMessages
   files?: GroupFiles
@@ -831,11 +864,17 @@ export function GroupTranscript({
   // A settled question says so itself; only one out of sight leaves its line.
   const top = parent?.message
   const visible = useMemo(
-    () =>
+    (): TimelineRow<GroupDisplayMessage>[] =>
       groupTimeline<GroupDisplayMessage>([...(top ? [top] : []), ...(messages ?? [])], outgoing, written, channel.myMemberId).filter(
-        (r) => r.message === top || (!isTransferControlMessage(r.message.text) && !questions.told.has(r.message.messageId))
+        ({ message }: TimelineRow<GroupDisplayMessage>) =>
+          message === top ||
+          // One that was removed leaves its place where others replied, and where its writer can write it again or
+          // others still see it.
+          (message.removed
+            ? !!message.replies?.count || !!changes?.writeAgain(message.messageId) || (message.waits && message.memberId === channel.myMemberId)
+            : !isTransferControlMessage(message.text) && !questions.told.has(message.messageId))
       ),
-    [top, messages, outgoing, written, channel.myMemberId, questions]
+    [top, messages, outgoing, written, channel.myMemberId, questions, changes]
   )
   // Placed as in a bot chat, once it is known which rows show. A person and a bot are never one sender. The message
   // replied to stands alone, and so does a reply among the channel's own messages.
@@ -844,7 +883,7 @@ export function GroupTranscript({
     () =>
       placeMessages(
         visible.map(({ message }) => ({
-          author: groupSenderKey(message) + ((inReplies ? message === top : message.parentId) ? message.messageId : ''),
+          author: groupSenderKey(message) + ((inReplies ? message === top : message.parentId) || message.removed ? message.messageId : ''),
           at: sentAt(message)
         }))
       ),
@@ -876,9 +915,19 @@ export function GroupTranscript({
     lastTop.current = view.scrollTop
     room.current = roomOf(view)
   }
+  /** The rows before, for the one that takes the place of a removed one. */
+  const rows = useRef<readonly string[]>([])
   useLayoutEffect(() => {
     const view = log.current
     if (!view) return
+    const reading = place.current
+    const keys = visible.map((row) => row.key)
+    const gone = reading && !keys.includes(reading.messageId) ? rows.current.indexOf(reading.messageId) : -1
+    if (reading && gone >= 0) {
+      const next = rows.current.slice(gone).find((key) => keys.includes(key))
+      chat.keepPlace((place.current = next === undefined ? undefined : { ...reading, messageId: next }))
+    }
+    rows.current = keys
     // A message sent from this window is followed to the end once. One's own from another device is like any other.
     if (sending && sending !== followed.current) chat.keepPlace((place.current = undefined))
     followed.current = sending
@@ -924,7 +973,7 @@ export function GroupTranscript({
     if (log.current && !jumping.has(log.current)) settle(log.current)
   }
   // So do reactions, and what goes under a message: at the end they would be out of sight.
-  useLayoutEffect(onSize, [reactions, replies, under, about])
+  useLayoutEffect(onSize, [reactions, changes, replies, under, about])
   // And with less room beside them the words take more lines.
   const sized = useRef(onSize)
   sized.current = onSize
@@ -982,7 +1031,9 @@ export function GroupTranscript({
               {/* Among replies it is today until a line says otherwise. */}
               {place.day && !(inReplies && !index && place.day === TODAY) && <DayLine day={place.day} />}
               {message.messageId === newFrom?.at && <NewLine count={newFrom.count} />}
-              <GroupMessageRow
+              {message.removed ? (
+                <RemovedRow rowKey={rowKey} message={message} me={channel.myMemberId} onWriteAgain={changes?.writeAgain(message.messageId)} branches={replies?.(message)} />
+              ) : <GroupMessageRow
                 rowKey={rowKey}
                 outgoing={unconfirmed}
                 chat={chat}
@@ -1002,11 +1053,12 @@ export function GroupTranscript({
                 under={under?.(message)}
                 branches={replies?.(message)}
                 reactions={reactions}
+                changes={changes}
                 drafts={drafts}
                 files={files}
                 onSize={onSize}
                 onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members: history?.members ?? [], bots: history?.bots ?? [] })?.messageId)}
-              />
+              />}
               {message === top && between}
             </Fragment>
           )
@@ -1115,7 +1167,7 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
-  const shown = useStore(chat.history.store, (s) => s.channels.get(id))
+  const shown = useShownChannel(chat, view)
   const { members, bots } = group
   const history = useMemo(() => shown && transcriptOf({ ...shown, members, bots }), [shown, members, bots])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>(history ? 'ready' : 'loading')
@@ -1230,11 +1282,12 @@ export function GroupConversation({
   const ask = useAskPrivately(chat, view)
   const own = useUnderMessages(view, undefined, history?.messages, ask, chat)
   const replies = useReplyBranches(chat, view, shown?.copy, own.replies)
+  const changes = useMessageChanges(chat, view, shown?.copy)
   const privacy = useNewPrivate(chat, view)
   useKeptDrafts(chat, view)
   const askPrivately = useMemo(() => ask && ((messageId: string) => ask(messageId, { memberIds: [], botIds: [] })), [ask])
   const focusBox = useCallback(() => composerArea.current?.querySelector('textarea')?.focus(), [])
-  const lastPrompt = () => lastOwnWords(history?.messages, chat.outbox.store.getState().channels.get(id)?.filter((m) => !m.input.parentId), group.myMemberId)
+  const lastPrompt = () => void changes.editLast(chat.outbox.store.getState().channels.get(id)?.filter((m) => replies.own.shows(m.input)))
   return (
     <>
       <NewReplies log={log} to={replies.waiting} messages={shown?.copy.messages} unread={counts?.unreadReplies ?? 0} onOpen={replies.show} />
@@ -1253,6 +1306,7 @@ export function GroupConversation({
         under={own.under}
         replies={replies.under}
         reactions={reactions}
+        changes={changes.rows}
         earlier={earlier}
         files={chat.files}
         onLeave={focusBox}
@@ -1283,6 +1337,7 @@ export function GroupConversation({
           disabled={closed}
           privacy={privacy}
           lastPrompt={lastPrompt}
+          notices={changes.notices}
           files={boxFiles}
         />
       )}

@@ -1,4 +1,5 @@
 import { World, newChannel } from '../../../scripts/groups-bench/world.mjs'
+import { MessageChanges } from '../../../src/mms/groups/messageChanges'
 import type { GroupMessage } from '../../../src/shared/groupMessages'
 import type { GroupMethod, GroupSend, GroupWatchEvent } from '../../../src/shared/groups'
 import type { atlas } from './atlas'
@@ -85,9 +86,27 @@ export function atlasChat(
     channels: group.channels.map((c) => ({ ...c, ...world.unread(world.channel(group.groupId, c.channelId), me(group.groupId)) }))
   })
   let live = (_event: GroupWatchEvent) => {}
+  let changed = (_what: { profileId: string }) => {}
   let saying = 0
+  // What this computer keeps of edits and removals, as the service does it. Nothing is written to a disk here.
+  const changes = new MessageChanges(
+    '/nowhere',
+    'sample',
+    () => 'jo',
+    async ({ kind, input }) => {
+      if (sample.changing === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
+      else if (sample.changing !== 'ok') throw Object.assign(new Error(), { code: sample.changing })
+      return structuredClone(world.ask(me(input.groupId), kind === 'edit' ? 'groups.messages.edit' : 'groups.messages.remove', input))
+    },
+    () => changed({ profileId: sample.profileId }),
+    () => ({ osProtected: () => false }) as never
+  )
   const sample = {
     sending,
+    /** What becomes of an edit or a removal made here, or the code it is refused with. */
+    changing: 'ok' as 'ok' | 'waits' | (string & {}),
+    profileId: '',
+    changes,
     /** Whether a message can be kept on this computer before it is sent. Undefined: the service does not keep any. */
     keeping: undefined as 'ok' | 'fails' | undefined,
     world,
@@ -103,7 +122,10 @@ export function atlasChat(
       live({ groupId, reason: 'ended', error: 'unavailable' })
     },
     /** What the window hears of. */
-    chats: { onGroupWatch: (listener: typeof live) => ((live = listener), () => { live = () => {} }) },
+    chats: {
+      onGroupWatch: (listener: typeof live) => ((live = listener), () => { live = () => {} }),
+      onGroupChanges: (listener: typeof changed) => ((changed = listener), () => { changed = () => {} })
+    },
     /** What somebody else writes in #design, from another device. */
     say: (memberId: string, text: string, more: { parentId?: string; alsoInChannel?: true } = {}) =>
       world.write(...place('atlas', 'design'), { messageId: `said-${++saying}`, memberId, text, created: Date.now(), committed: Date.now(), version: '0', ...more }) as SampleMessage & { sequence: number },
@@ -125,6 +147,14 @@ export function atlasChat(
           unsent.set(kept.clientMessageId, kept)
           return { order: unsent.size }
         }
+        case 'groups.changes.make':
+          changes.make(structuredClone(input))
+          return {}
+        case 'groups.changes.list':
+          return structuredClone({ changes: changes.list((input as { owner: string }).owner) })
+        case 'groups.changes.drop':
+          changes.drop(input)
+          return {}
         case 'groups.unsent.send':
           return sample.request('groups.send', unsent.get((input as GroupSend).clientMessageId) as never)
         case 'groups.list': {

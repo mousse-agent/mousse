@@ -1934,8 +1934,9 @@ it('shows a message at once, with only a clock on it until its delivery is confi
       copy.querySelector('.bot-bubble-sending')?.remove()
       copy.querySelector('time')!.removeAttribute('datetime')
       copy.querySelector('time')!.replaceChildren()
-      // It can be replied to and get a reaction only once the server has it. Reply keeps its place until then.
+      // It can be replied to, changed and get a reaction only once the server has it. Reply keeps its place until then.
       copy.querySelector('.bot-react-bar')?.remove()
+      copy.querySelector('.group-row-more')?.remove()
       copy.querySelector('[data-reply-action]')!.removeAttribute('disabled')
       return copy.innerHTML
     })

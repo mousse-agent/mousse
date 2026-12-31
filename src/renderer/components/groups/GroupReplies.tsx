@@ -10,15 +10,17 @@ import type { GroupView } from '../../stores/groupsStore'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Checkbox } from '../ui/Tick'
 import { AudienceLine, useChannelAudience } from './GroupAudience'
-import { GroupChatComposer, GroupTranscript, lastOwnWords, ownWords, showMessageIn, useEarlierMessages, type GroupDisplayMessage } from './GroupConversation'
+import { GroupChatComposer, GroupTranscript, ownWords, showMessageIn, useEarlierMessages, type GroupDisplayMessage } from './GroupConversation'
 import { senderName } from './GroupFaces'
 import { useComposerFiles } from './GroupMessageFiles'
 import { onPanelEscape } from './groupPanel'
 import { useGroupReactions } from './GroupReactions'
+import { useMessageChanges } from './MessageChanges'
 import { RepliesDivider } from './RepliesLine'
 import { useNewLine } from './useNewLine'
 import { useRepliesRead } from './useRepliesRead'
 import { useSeen } from './useSeen'
+import { useShownChannel } from './useShownChannel'
 
 /** The replies to one message, beside its channel. Another channel closes them. What was written stays in their box. */
 export function RepliesPanel({ chat, view }: { chat: ProfileChat; view: GroupView }) {
@@ -40,7 +42,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
   const { messageId: parentId, reply } = at
   const id = chat.key(view)
   const { failed, unread, retry } = useRepliesRead(chat, view, parentId)
-  const copy = useStore(chat.history.store, (s) => s.channels.get(id)?.copy)
+  const copy = useShownChannel(chat, view)?.copy
   const held = copy?.lists.get(parentId)
   // While the channel starts over, what was here stays.
   const last = useRef<{ parent?: GroupMessage; messages?: readonly GroupMessage[] }>({})
@@ -109,7 +111,8 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
     }
   }, [chat, parentId])
   const files = useComposerFiles(box, view)
-  const lastPrompt = () => lastOwnWords(messages, sending?.filter((m) => own.shows(m.input)), myMemberId)
+  const changes = useMessageChanges(chat, view, copy, parentId)
+  const lastPrompt = () => void changes.editLast(sending?.filter((m) => own.shows(m.input)))
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const count = Math.max(parent?.replies?.count ?? 0, messages?.filter((m) => !m.removed).length ?? 0) + waiting
   return (
@@ -156,6 +159,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
           newFrom={newFrom}
           about={about}
           reactions={reactions}
+          changes={changes.rows}
           earlier={earlier}
           files={chat.files}
           onLeave={focusBox}
@@ -193,7 +197,7 @@ function ParentStrip({ log, parent, view }: { log: HTMLElement | null; parent?: 
   useEffect(() => {
     const row = messageId && log?.querySelector(`[data-message-id="${CSS.escape(messageId)}"]`)
     if (!row || typeof IntersectionObserver === 'undefined') return setAway(false)
-    const watch = new IntersectionObserver(([change]) => setAway(!change.isIntersecting), { root: log })
+    const watch = new IntersectionObserver((changes) => setAway(!changes.at(-1)!.isIntersecting), { root: log })
     watch.observe(row)
     return () => watch.disconnect()
   }, [log, messageId])

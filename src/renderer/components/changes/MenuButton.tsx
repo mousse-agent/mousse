@@ -18,6 +18,8 @@ export interface MenuItem {
   locked?: boolean
   /** A line under the row, before the next ones. */
   lineAfter?: boolean
+  /** It takes something away. */
+  danger?: boolean
   disabled?: boolean
   title?: string
   onSelect: () => void
@@ -98,6 +100,7 @@ export function MenuButton({ label, items, children, className = 'changes-icon-b
                 aria-disabled={item.locked || undefined}
                 tabIndex={-1}
                 className={`composer-workspace-menu-item${item.box ? ' with-box' : ''}`}
+                data-danger={item.danger || undefined}
                 disabled={item.disabled}
                 title={item.title}
                 onClick={() => {

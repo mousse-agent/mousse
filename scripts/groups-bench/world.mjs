@@ -173,7 +173,7 @@ export class World {
       const g = this.group(input.groupId)
       return { ...summary(g), retentionDays: g.retentionDays, members: g.members, bots: g.bots }
     }
-    if (op === 'groups.features') return { groupId: input.groupId, methods: ['groups.audience'] }
+    if (op === 'groups.features') return { groupId: input.groupId, methods: ['groups.audience', 'groups.files.begin', 'groups.files.part', 'groups.files.read'] }
     const group = this.group(input.groupId)
     const channel = this.channel(input.groupId, input.channelId)
     const place = { groupId: input.groupId, channelId: input.channelId }

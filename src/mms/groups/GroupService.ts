@@ -34,8 +34,10 @@ import { personalMethods, type PersonalManagementPort } from './runtime/personal
 import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, verifiedPrivateOffer, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
 import { command, groupClientInstalled, groupClientSupportsUncapped, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
-import type { GroupMessagePage, GroupMessagesEvent } from '../../shared/groupMessages'
+import type { GroupChangeRequest } from '../../shared/groupChanges'
+import type { GroupChangeResult, GroupMessagePage, GroupMessagesEvent } from '../../shared/groupMessages'
 import type { GroupMessageCache } from './messageCache'
+import type { MessageChanges } from './messageChanges'
 import type { UnsentMessages } from './unsentMessages'
 import type { StagedFiles } from './files/stagedFiles'
 import { GROUP_FILE_OPS, type GroupFileCalls, type GroupFileOp } from '../../shared/groupFiles'
@@ -1391,6 +1393,7 @@ export class GroupService {
   /** A discovery added or removed Groups: every window reads only its list again, and leaves an open Group alone. */
   relist() {
     this.changed('list')
+    this.changes?.wake()
   }
 
   /** A window stopped showing this Group. */
@@ -1969,8 +1972,16 @@ export class GroupService {
     }
   }
 
-  /** The messages written here that no server confirmed yet. */
+  /** The messages written here that no server confirmed yet, and the edits and removals that wait for their answer. */
   unsent?: UnsentMessages
+  changes?: MessageChanges
+
+  /** Asks the server for a change that is kept here. */
+  change(change: GroupChangeRequest, still: () => boolean): Promise<GroupChangeResult> {
+    return change.kind === 'edit'
+      ? this.call('groups.messages.edit', change.input, undefined, true, { still })
+      : this.call('groups.messages.remove', change.input, undefined, true, { still })
+  }
 
   /**
    * Sends a message this window has (`UnsentMessages.list`), exactly as it was saved. The window listed the Groups
@@ -2720,6 +2731,7 @@ export class GroupService {
 
   async close(): Promise<void> {
     this.disposed = true
+    this.changes?.close()
     this.remember((messages) => messages.flush())
     this.stopDrafts()
     this.phoneReviews.clear()

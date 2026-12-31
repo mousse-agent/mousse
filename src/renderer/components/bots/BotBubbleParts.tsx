@@ -21,8 +21,8 @@ export function ReplyButton({ onReply, disabled }: { onReply(): void; disabled?:
 }
 
 /** The small clock on a message that is on its way, in bot chats and Group channels. */
-export function SendingIcon() {
-  return <Clock size={10} strokeWidth={1.5} className="bot-bubble-sending" role="img" aria-label="Sending" />
+export function SendingIcon({ label = 'Sending' }: { label?: string }) {
+  return <Clock size={10} strokeWidth={1.5} className="bot-bubble-sending" role="img" aria-label={label} />
 }
 
 /** The time in a bubble's corner; while the message is on its way, a small clock beside it, as in a messaging app. */
