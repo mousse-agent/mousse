@@ -4409,7 +4409,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The reply and the turn's end rolled back together. Resume or startup can post it without running it again.
       if (postingChat && this.store.moveActivation(row.id, ['running'], 'paused', { endReason: 'reply_failed' })) {
         console.warn('a chat reply could not be saved', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
-        this.journalFailedFor(row.botId)
+        // Only a journal failure blocks the bot's other turns. A notice waiting for this reply can now run.
+        if (isJournalFailure(error)) this.journalFailedFor(row.botId)
+        else {
+          this.store.setError(row.botId, { code: 'reply_failed', error: BOT_JOURNAL_ERROR })
+          this.changed({ botId: row.botId, activationId: row.id })
+          this.pumpLater(row.botId)
+        }
         return undefined
       }
       if (!isJournalFailure(error)) throw error
