@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { ProviderUsage, ProviderUsageWindow, UsageAccountIdentity, UsageStaleReason } from '../../../shared/providerAuth'
 import type { LlmProviderOption } from '../../../shared/settings'
+import { isSpeechProvider } from '../../../shared/speechProviders'
 import { orderUsageWindows, remainingNow } from '../../../shared/usageLimits'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { cachedUsage, usageSlotList, usageStore } from '../../usage/UsageStore'
@@ -193,7 +194,8 @@ export async function deviceUsageLimits(deps: DeviceUsageDeps): Promise<DeviceUs
   } catch {
     // No listing: each provider is named by its own kind, or its id.
   }
-  const slots = deps.slots().filter((slot) => !slot.id.startsWith('local-')).slice(0, MAX_DEVICE_PROVIDERS)
+  // A speech key has no limit a device can draw, only amounts, and those stay on this computer.
+  const slots = deps.slots().filter((slot) => !slot.id.startsWith('local-') && !isSpeechProvider(slot.id)).slice(0, MAX_DEVICE_PROVIDERS)
   const coldReads: Promise<unknown>[] = []
   for (const slot of slots) {
     if (slot.signedOut) continue
