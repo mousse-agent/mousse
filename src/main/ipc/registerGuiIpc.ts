@@ -267,7 +267,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, ...CHANNEL_TOOLS_METHODS, 'groups.server.review', 'groups.server.trust'])
 
 
 export interface GuiIpcServices {
@@ -775,7 +775,8 @@ export function registerGuiIpc(
             review.candidate = undefined
           }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
-          if (!capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          // Which tools a bot has is kept by Mousse, not by the Groups client that tells what it can do.
+          if (method !== 'groups.channelTools.save' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
             (await confirmGroupChange(window, candidate) && window.isFocused()))
