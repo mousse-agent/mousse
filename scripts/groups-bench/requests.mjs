@@ -202,7 +202,7 @@ async function measured({ folder, copy, client, server: binary, result, picture 
       design: ['The room for the workshop is booked, 10 to 4.', 'I can print the posters on Friday, before noon.', 'A3 is fine for the shop.', 'Which poster do you like?'],
       general: ['The new oven arrives on Tuesday.', 'Then we open an hour later.']
     })) for (const text of texts) await mina.write(text, { group: GROUP, channel })
-    await mina.request('groups.watch', { groupId, channelIds: channels.map((one) => one.channelId), resume: true })
+    await mina.request('groups.watch', { groupId, channelIds: channels.map((one) => one.channelId) })
 
     await desktop.start()
     await desktop.js(WATCH_SCREEN)

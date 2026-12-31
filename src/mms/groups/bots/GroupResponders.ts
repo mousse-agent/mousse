@@ -953,9 +953,9 @@ export class GroupResponders {
     const { groupId, channelId } = run.kept
     run.watching = true
     try {
-      const { notLive, revision } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
+      const { revision } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
       if (revision && BigInt(revision) > run.revision) run.revision = BigInt(revision)
-      run.covered = !notLive?.channelIds.includes(channelId)
+      run.covered = true
     } catch (error) {
       run.watching = false
       throw error
@@ -971,7 +971,7 @@ export class GroupResponders {
     switch (event.reason) {
       case 'messages':
         // An edit starts no bot, but the list of what it has to answer reads otherwise then.
-        if (event.channelId === channelId && event.messages.some((m) => m.mentions?.includes(botId))) void this.kick(run)
+        if (event.channelId === channelId && event.messages.some((m) => m.mentions?.includes(botId) || m.partial?.includes('text'))) void this.kick(run)
         return
       case 'coverage':
         run.covered = event.channels.some((c) => c.channelId === channelId)

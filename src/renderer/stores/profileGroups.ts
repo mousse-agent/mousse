@@ -14,7 +14,7 @@ import type {
   GroupSend,
   GroupSummary,
   GroupUnsentCalls,
-  GroupWatched, GroupWatchEvent, GroupNotLive, GroupWatchReply, GroupLimits, GroupUncapped,
+  GroupWatched, GroupWatchEvent, GroupWatchReply, GroupLimits, GroupUncapped,
   HostedGroupCalls,
   HostedGroupMethod,
   HostedGroupsState,
@@ -672,15 +672,6 @@ export function profileGroups(profile: string) {
   const liveFor = (channelId?: string) => (covered && channelId && covered.has(channelId) ? 'on' : 'off')
   const request = (method: 'groups.capabilities' | 'groups.watch' | 'groups.unwatch' | 'groups.away', input: unknown) =>
     window.mousse.platformRequest.request<unknown>(method, input)
-  /** What the server of a Group can't keep live. Only its newest answer counts, so nothing is left after an update. */
-  function noteCoverage(groupId: string, notLive?: GroupNotLive) {
-    const before = state().notLive
-    if (!notLive && !before.has(groupId)) return
-    const next = new Map(before)
-    if (notLive) next.set(groupId, new Set(notLive.channelIds))
-    else next.delete(groupId)
-    useGroupsStore.setState({ notLive: next })
-  }
   /** What messages to this Group may go past: only while its watch says so, as its newest answer. */
   function noteLimits(groupId: string, limits?: GroupLimits) {
     const before = state().limits
@@ -699,27 +690,6 @@ export function profileGroups(profile: string) {
     else next.delete(groupId)
     useGroupsStore.setState({ uncapped: next })
   }
-  // The service that refused what older ones do not know, until this window connects again (`generation`).
-  let plainFor: number | undefined
-  /**
-   * Asks for a watch. After an update the window can be newer than the service it runs with, which refuses `shown` and
-   * more than eight channels as malformed. It is then asked once the way it knows, with the channel on screen first.
-   */
-  async function askToWatch(groupId: string, channelIds: string[], shown?: true) {
-    const token = generation
-    const plain = () => request('groups.watch', { groupId, channelIds: channelIds.slice(0, 8) })
-    if (plainFor === token) return plain()
-    try {
-      return await request('groups.watch', { groupId, channelIds, ...(shown ? { shown } : {}) })
-    } catch (error) {
-      if ((error as { code?: unknown } | null)?.code !== 'invalid_params' || token !== generation) throw error
-      const reply = await plain()
-      plainFor = token
-      return reply
-    }
-  }
-  // The uncovered channel of the watched Group that its server was last asked to watch instead of another.
-  let moved: string | undefined
   // How far each channel of a Group had come when the server last said so, by a message or as its watch started.
   const heads = new Map<string, Map<string, string>>()
   const noteHeads = (groupId: string, channels: unknown) => {
@@ -729,11 +699,9 @@ export function profileGroups(profile: string) {
   const others = otherGroups({
     async watch(groupId, channelIds) {
       const token = generation
-      const reply = (await askToWatch(groupId, channelIds)) as Partial<GroupWatchReply> | null
+      const reply = (await request('groups.watch', { groupId, channelIds })) as Partial<GroupWatchReply> | null
       if (token === generation) noteHeads(groupId, reply?.channels)
-      return reply
     },
-    note: noteCoverage,
     unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
     read: (groupId) => call('groups.info', { groupId }),
     held: () => watchInFlight,
@@ -836,8 +804,7 @@ export function profileGroups(profile: string) {
     const token = generation
     const ask = ++watchAsks
     const outdated = () => token !== generation || ask !== watchAsks || watching !== target
-    moved = open
-    askToWatch(target, channelIds, true).then(
+    request('groups.watch', { groupId: target, channelIds }).then(
       (reply) => {
         if (outdated()) return
         watchInFlight = false
@@ -846,11 +813,10 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision, notLive, limits, uncapped } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, limits, uncapped } = (reply ?? {}) as Partial<GroupWatchReply>
         const channels = Array.isArray(listed) ? listed : []
         cover(target, channels)
         asked = new Set(channelIds)
-        noteCoverage(target, notLive)
         noteLimits(target, limits)
         noteUncapped(target, uncapped)
         // Another channel was opened meanwhile.
@@ -923,7 +889,6 @@ export function profileGroups(profile: string) {
     watchOpenedAt = 0
     watchRetryAttempt = 0
     interrupted = false
-    moved = undefined
     watching = null
     covered = null
     chat.store.setState({ live: 'off' })
@@ -952,15 +917,9 @@ export function profileGroups(profile: string) {
         const channelId = state().view?.channel.channelId
         const next = liveFor(channelId)
         if (next !== live) chat.store.setState({ live: next })
-        // The server can't watch it beside the others: it takes the place of one, as the person looks at it.
-        if (channelId && channelId !== moved && state().notLive.get(target ?? '')?.has(channelId)) {
-          const others = [...state().notLive.get(target!)!].filter((id) => id !== channelId)
-          noteCoverage(target!, others.length ? { channelIds: others, reason: 'server_update' } : undefined)
-          openWatch(target!)
-        }
         // One added while there was no watch: the server says nothing of it, so the running watch is asked to take it up.
         const group = state().view?.group
-        const lacks = (id: string) => !covered!.has(id) && !asked.has(id) && !state().notLive.get(target!)?.has(id)
+        const lacks = (id: string) => !covered!.has(id) && !asked.has(id)
         if (group?.groupId === target && group.channels.some((c) => lacks(c.channelId))) openWatch(target)
       } else if (target && !covered && !watchInFlight && watchRetryTimer === undefined && !pendingReconnect && (live === 'reconnecting' || live === 'full')) {
         openWatch(target)
@@ -1068,7 +1027,6 @@ export function profileGroups(profile: string) {
     if (event.reason === 'limits') return noteLimits(event.groupId, event.limits)
     if (event.reason === 'uncapped') return noteUncapped(event.groupId, event.uncapped)
     if (event.reason === 'coverage') {
-      noteCoverage(event.groupId, event.notLive)
       chat.history.covered(event.groupId, event.channels)
       if (event.groupId !== watching || !covered) return
       cover(event.groupId, event.channels)
@@ -1076,9 +1034,8 @@ export function profileGroups(profile: string) {
       if (live === 'on' || live === 'off') chat.store.setState({ live: liveFor(state().view?.channel.channelId) })
       return
     }
-    // What an ended watch could not cover says nothing about the next one.
+    // What an ended watch said of its server says nothing about the next one.
     if (event.reason === 'ended') {
-      noteCoverage(event.groupId)
       noteLimits(event.groupId)
       noteUncapped(event.groupId)
       chat.history.ended(event.groupId)

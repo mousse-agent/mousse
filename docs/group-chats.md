@@ -81,10 +81,8 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
 - Once the live updates are back, the details of the Group are read if its revision changed, and its unread counts if
   another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the list
   of Groups changes or the window comes back.
-- A server without `watch-resume` takes 8 channels in a watch, and 8 watches from everyone together, so a Group with more
-  can't be live as a whole there. The channel on screen always is: opening another one moves the watch to it. The others
-  are marked in the list as not live until the server is updated (`notLive`). Its restart ends the watch, and the next
-  one covers them all.
+- A Group whose server is too old for this app is listed as `unreachable` with `server_update_required`. Its row says
+  "Needs an update", what this computer kept of it stays shown, and what was being written or waits to be sent stays too.
 - A window also watches the listed Groups it does not show (`src/renderer/stores/otherGroups.ts`), one after another and
   after the one on screen. Each word about one has its unread counts read once.
 - An open ownership offer is looked at when a message arrives, and once when its time is over.

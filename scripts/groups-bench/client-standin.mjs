@@ -7,10 +7,12 @@ import { join } from 'node:path'
 import { idOf, newId, refuse, without, World } from './world.mjs'
 
 const PIECE = 200 * 1024
+/** All a watch may be asked with. The real client refuses a request with anything else in it. */
+const WATCH = new Set(['groupId', 'channelIds', 'places', 'revision', 'limits', 'uncapped'])
 const CAPABILITIES = [
   'groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.history', 'groups.messages.get',
   'groups.messages.read', 'groups.messages.edit', 'groups.messages.remove', 'groups.messages.answer', 'groups.react',
-  'groups.send.recoverable', 'groups.watch', 'groups.watch.resume', 'groups.unwatch', 'groups.reply.parts', 'groups.audience', 'groups.features',
+  'groups.send.recoverable', 'groups.watch', 'groups.unwatch', 'groups.reply.parts', 'groups.audience', 'groups.features',
   'groups.channels.mute', 'groups.files.begin', 'groups.files.part', 'groups.files.get'
 ]
 
@@ -44,6 +46,7 @@ export function serve(world, me, input, output, { capabilities = CAPABILITIES, r
       if (refused) throw refuse(refused)
       if (op === 'hello') return answer(id, { version: 2, capabilities, ...(input.abilities ? { abilities: [] } : {}) })
       if (op === 'groups.watch') {
+        if (Object.keys(input).some((field) => !WATCH.has(field))) throw refuse('invalid_request')
         watches.get(input.groupId)?.stop()
         const watchId = String(++tag)
         const watch = world.watch(me, input, (event) => say({ ev: 'groups.changed', watchId, ...event }))

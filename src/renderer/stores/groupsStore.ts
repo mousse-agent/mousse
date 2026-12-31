@@ -192,6 +192,8 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'Local Group storage is unavailable right now.', retryable: true, denied: false, malformed: false }
   if (code === 'update_required')
     return { message: 'This Group needs a newer version of Mousse.', retryable: false, denied: false, malformed: false }
+  if (code === 'server_update_required')
+    return { message: "This Group's server needs an update.", retryable: true, denied: false, malformed: false }
   return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
 }
 
@@ -201,6 +203,7 @@ const SHORT: Record<string, string> = {
   pass_expired: 'Check the clock',
   access_denied: 'No access',
   update_required: 'Update Mousse',
+  server_update_required: 'Needs an update',
   unavailable: 'No answer',
   timeout: 'No answer',
   no_capacity: 'Not ready',
@@ -516,8 +519,6 @@ export interface GroupsState {
   words: number
   /** Counts what of that can lift a refusal: the list of Groups changed, or the live connection is back. */
   openings: number
-  /** Channels without live updates until their Group's server is updated, by Group. */
-  notLive: ReadonlyMap<string, ReadonlySet<string>>
   /**
    * mousse-spaces#152 (docs/groups-wire-caps.md): what a message may go past, by Group, as its live watch says
    * (`groupMentionsFit`). Any other Group, or one whose watch ended, keeps the old limits.
@@ -610,7 +611,6 @@ const initial = {
   transferSignal: 0,
   words: 0,
   openings: 0,
-  notLive: new Map(),
   limits: new Map(),
   uncapped: new Map(),
   creation: null,

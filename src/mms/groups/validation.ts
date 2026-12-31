@@ -22,7 +22,6 @@ import {
   type GroupSummary,
   type GroupTransferCalls,
   type GroupWatchEvent,
-  type GroupNotLive,
   type GroupWatched,
   type GroupWatchInput,
   type GroupCachedInput,
@@ -727,7 +726,7 @@ function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: 
 }
 
 /** A watch covers every channel of its Group that the member may read. */
-export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0 }, { shown: (v) => v === true }) as (
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0 }) as (
   value: unknown
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
@@ -745,18 +744,17 @@ const groupUncapped = exact({ approvals: flag, botText: flag })
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, place: validPlace, head: count }, { maxRead: count, floor: count, reset: (v) => v === true }), 'channelId', ANY) },
   // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
-  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, uncapped: groupUncapped, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, uncapped: groupUncapped }
 )
 /** `reset`: the server is not where this computer left it, so what is kept of the channel says nothing any more. */
 export type AckedChannel = GroupWatched & { floor?: string; reset?: true }
-/** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: AckedChannel[]; watchId?: string; revision?: string; notLive?: GroupNotLive; limits?: GroupLimits; uncapped?: GroupUncapped } {
+/** The client's `groups.watch` reply: the same Group, and every channel asked for. */
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: AckedChannel[]; watchId?: string; revision?: string; limits?: GroupLimits; uncapped?: GroupUncapped } {
   if (!watchAck(value)) return false
-  const ack = value as { groupId: string; channels: { channelId: string }[]; notLive?: GroupNotLive }
-  const named = [...ack.channels.map((c) => c.channelId), ...(ack.notLive?.channelIds ?? [])]
+  const ack = value as { groupId: string; channels: { channelId: string }[] }
+  const named = ack.channels.map((c) => c.channelId)
   return (
     ack.groupId === input.groupId &&
-    ack.channels.length > 0 &&
     named.length === input.channelIds.length &&
     new Set(named).size === named.length &&
     named.every((id) => input.channelIds.includes(id))

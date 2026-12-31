@@ -123,7 +123,7 @@ try {
     const [MINA, JO] = [member('Mina'), member('Jo')]
     await ask('groups.channels.create', { opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [MINA, JO], botIds: [] })
     const channelId = (await mina.group(GROUP)).channels.find((c) => c.name === 'design').channelId
-    await ask('groups.watch', { channelIds: [channelId], resume: true })
+    await ask('groups.watch', { channelIds: [channelId] })
     const say = (text, more = {}) => ask('groups.send', { channelId, clientMessageId: id(), text, mentions: [], ...more })
     const { messageId: question } = await say('Which poster do you like? The blue one is easier to read from the street.')
     const reactionsOf = async (messageId) => (await ask('groups.messages.get', { channelId, messageIds: [messageId] })).messages[0].reactions ?? []

@@ -338,7 +338,7 @@ export function registerGroupWatch(
       }
       const reply = await groups.watch(params, connection.id, tell, lifetime)
       // Where each channel starts goes in one stream with its changes, so none of them passes it on the way.
-      tell({ groupId: reply.groupId, reason: 'coverage', channels: reply.channels, ...(reply.notLive ? { notLive: reply.notLive } : {}) })
+      tell({ groupId: reply.groupId, reason: 'coverage', channels: reply.channels })
       if (lifetime?.aborted) {
         groups.forget(connection.id)
         throw new DomainRpcError('unavailable', 'Connection closed')

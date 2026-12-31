@@ -488,13 +488,11 @@ async function openChild(child: Child, service: GroupService) {
       input: { groupId: string; channels: { channelId: string; head: string }[] }
       channels: { channelId: string; head: string }[]
       revision?: string
-      shown: Map<string, string>
       ready: Promise<void>
       permissionEpoch?: symbol
       renewing?: boolean
       replacing?: { watchId?: string }
       leaving?: boolean
-      notLive?: unknown
       windows: Map<string, () => void>
       cancel: AbortController
       waiting: number
@@ -506,14 +504,12 @@ async function openChild(child: Child, service: GroupService) {
     session: internals.session,
     input: { groupId, channels: [{ channelId, place: 'p', head: '0' }] },
     channels: [{ channelId, place: 'p', head: '0' }],
-    revision: '1',
-    shown: new Map<string, string>(),
+    revision: '1' as string | undefined,
     ready: ready.promise,
     permissionEpoch: Symbol(),
     renewing: true,
     replacing: undefined as { watchId?: string } | undefined,
     leaving: undefined as boolean | undefined,
-    notLive: undefined as unknown,
     windows: new Map([['w', () => {}]]),
     cancel: new AbortController(),
     waiting: 0,
@@ -554,11 +550,11 @@ it('R1: waits on watchReady and acquires once when real GroupService.permissionS
 })
 
 it('R1: propagates unavailable without retrying when the watch is not renewing, was replaced, or the call is a write', async () => {
-  // Non-renewing watch (notLive) -> unavailable, watchReady never called.
+  // A watch without its revision, not renewing -> unavailable, watchReady never called.
   const notRenewing = realWatchHarness()
   const nr = await openChild(notRenewing.child, notRenewing.service)
   nr.watch.renewing = false
-  nr.watch.notLive = 'missing'
+  nr.watch.revision = undefined
   const nrWait = vi.spyOn(notRenewing.service, 'watchReady')
   await expect(notRenewing.dispatch('groups.roles.list', { groupId })).rejects.toMatchObject({ code: 'unavailable' })
   expect(nrWait).not.toHaveBeenCalled()

@@ -1115,7 +1115,6 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
-  const notLive = useGroupsStore((s) => live !== 'on' && !!s.notLive.get(group.groupId)?.has(channel.channelId))
   const shown = useStore(chat.history.store, (s) => s.channels.get(id))
   const { members, bots } = group
   const history = useMemo(() => shown && transcriptOf({ ...shown, members, bots }), [shown, members, bots])
@@ -1259,7 +1258,7 @@ export function GroupConversation({
         onLeave={focusBox}
       />
       {own.rest}
-      {(status !== 'ready' || live === 'reconnecting' || live === 'full' || notLive) && (
+      {(status !== 'ready' || live === 'reconnecting' || live === 'full') && (
         <div className="group-history-actions">
           {status === 'error' && <span role="alert">{errorMessage}</span>}
           {status === 'error' && (
@@ -1269,9 +1268,6 @@ export function GroupConversation({
           )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
           {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
-          {live === 'off' && notLive && status === 'ready' && (
-            <span role="status">Not live: this Group's server needs an update. New messages show when you come back to this window.</span>
-          )}
           {live === 'full' && status === 'ready' && (
             <span role="status">Too many Groups open for live updates. New messages show when you come back to this window.</span>
           )}

@@ -172,7 +172,7 @@ async function as(groupName, who, act) {
   const device = new NativeDevice({ binary: client, folder: place(who) })
   try {
     const group = await device.group(groupName)
-    await device.request('groups.watch', { groupId: group.groupId, channelIds: group.channels.map((c) => c.channelId), resume: true })
+    await device.request('groups.watch', { groupId: group.groupId, channelIds: group.channels.map((c) => c.channelId) })
     return await act({
       group,
       /** Puts files with a message of this device: each `[name, type, bytes]`, whole. */

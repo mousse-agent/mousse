@@ -418,14 +418,11 @@ export type GroupCapability =
   | GroupPermissionMethod
   | typeof GROUP_WATCH
   | 'groups.send.recoverable'
-/** `shown`: the first channel is on screen. A server that can't watch them all then watches that one before others. */
-export type GroupWatchInput = Group & { channelIds: string[]; shown?: true }
-/** Channels without live updates, as the Group's server takes only 8 in a watch until it is updated. */
-export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
+export type GroupWatchInput = Group & { channelIds: string[] }
 /**
  * The channels the watch covers, each with how far its updates have come (`place`): everything later is pushed. A window
  * that shows a channel from another place missed something and reads it again. So it does with the Group's details when
- * `revision` is not the one it shows. An older client gives no revision and covers at most 8 channels.
+ * `revision` is not the one it shows.
  */
 export type GroupWatched = { channelId: string; place: string; head: string; floor?: string; maxRead?: string }
 export type GroupWatchReply = Group & {
@@ -438,8 +435,6 @@ export type GroupWatchReply = Group & {
   limits?: GroupLimits
   /** Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps on this watch. */
   uncapped?: GroupUncapped
-  /** Absent when every channel asked for is covered. */
-  notLive?: GroupNotLive
   channels: GroupWatched[]
 }
 /** What changed: messages, how far this person has read, or the Group's details, which the window reads again. */
@@ -449,8 +444,8 @@ export type GroupWatchEvent =
   | (Extract<GroupMessagesEvent, { reason: 'messages' }> & { known: string })
   // `channelsAdded` are covered from here on, `channelsRemoved` no longer.
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
-  // The watch goes on with other channels: which are covered now, and which are not.
-  | (Group & { reason: 'coverage'; channels: GroupWatched[]; notLive?: GroupNotLive })
+  // The watch goes on with other channels: which are covered now.
+  | (Group & { reason: 'coverage'; channels: GroupWatched[] })
   // mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits changed. Absent: the old limits.
   | (Group & { reason: 'limits'; limits?: GroupLimits })
   // Owner device abilities changed on this Group's live watch. Absent: the old caps hold.

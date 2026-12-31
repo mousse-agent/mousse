@@ -333,6 +333,15 @@ it('makes a bot in the chosen channel that answers each later mention once, with
   expect(requests[0]).toMatchObject({ text: '@Helper hello', settings: { name: 'Helper', instructions: 'Be kind to beginners', instanceId: 'claude', model: 'small' } })
 })
 
+it('answers a mention also when the message was told without its words, and so without who it names', async () => {
+  const responders = open()
+  const { botId } = await responders.save(change())
+  vi.spyOn(group, 'told').mockImplementationOnce((sequence) => group.told(sequence, HELP, { text: '', partial: ['text'] }))
+  group.mention(botId, ANN, '@Helper hello')
+  await settled()
+  expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'answer to @Helper hello' }])
+})
+
 it.each(['groups.watch', 'groups.bots.mentions'])('has made a new bot while %s still waits for an answer, and only then calls it ready', async (step) => {
   const responders = open()
   let go = () => {}

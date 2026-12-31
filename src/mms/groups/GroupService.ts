@@ -11,7 +11,7 @@ import {
   type GroupMethod,
   type GroupReceipt,
   type GroupSendReceipt,
-  type GroupNotLive, type GroupWatchEvent,
+  type GroupWatchEvent,
   type GroupWatchInput,
   type GroupWatchReply,
   type GroupLimits,
@@ -76,6 +76,7 @@ const errors = new Set([
   // What a bot answers has other words by now, or is gone.
   'question_changed',
   'question_removed',
+  'question_answered',
   // Version 2: command status, joins and invitations.
   'unknown_operation',
   'uncertain',
@@ -291,7 +292,6 @@ function hello(
 
 type WatchAck = Omit<GroupWatchReply, 'groupId' | 'channels'> & {
   channels: AckedChannel[]
-  resumes: boolean
   watchId?: string
 }
 
@@ -524,7 +524,7 @@ class Session {
   }
 
   async watch(
-    { shown: _shown, ...all }: GroupWatchInput,
+    input: GroupWatchInput,
     install: (ack: WatchAck) => void,
     signal: AbortSignal,
     from?: WatchFrom
@@ -536,22 +536,15 @@ class Session {
     if (!capabilities.includes(GROUP_WATCH)) throw failure('unsupported')
     // A window that closed meanwhile must not take one of the client's slots.
     if (signal.aborted) throw failure()
-    const resumes = (capabilities as string[]).includes(WATCH_RESUME)
-    const input = resumes ? all : { ...all, channelIds: all.channelIds.slice(0, OLD_CLIENT_CHANNELS) }
     const places = Object.entries(from?.places ?? {}).filter(([channelId]) => input.channelIds.includes(channelId))
     const request = {
       ...input,
       ...(places.length ? { places: Object.fromEntries(places) } : {}),
+      ...(from?.revision ? { revision: from.revision } : {}),
       // mousse-spaces#206: what the Group's server takes is said only to a watch that asks for it.
       ...(this.offersLimits ? { limits: true } : {}),
       // mousse-spaces#251: owner-device uncapped gates are said only to a watch that asks for them.
-      ...(this.offersUncapped ? { uncapped: true } : {}),
-      ...(resumes
-        ? {
-            resume: true,
-            ...(from?.revision ? { revision: from.revision } : {})
-          }
-        : {})
+      ...(this.offersUncapped ? { uncapped: true } : {})
     }
     // `accept` below is a method of its own object: what this client takes is read from the session itself.
     const heard = (limits?: GroupLimits) => this.heard(limits)
@@ -568,12 +561,10 @@ class Session {
           install({
             channels: ack.channels,
             revision: ack.revision,
-            notLive: ack.notLive,
             // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
             ...(heard(ack.limits) ? { limits: heard(ack.limits) } : {}),
             ...(uncapped ? { uncapped } : {}),
-            watchId: ack.watchId,
-            resumes
+            watchId: ack.watchId
           })
           resolve(events)
         }
@@ -827,15 +818,9 @@ type Watch = {
   // The newest number of a channel before the changes that are still arriving for it.
   known: Map<string, string>
   revision?: string
-  // What the server can't watch until it is updated.
-  notLive?: GroupNotLive
-  // The channel on screen of each window that has one, the latest last.
-  shown: Map<string, string>
   ready: Promise<void>
   // A permission event can invalidate a pending editor read without changing the revision.
   permissionEpoch?: symbol
-  // The client goes on with it, and with more channels, without missing anything.
-  resumes?: boolean
   // Set while it is replaced by one with more channels: the old one's tag, whose end is not this watch's.
   replacing?: { watchId?: string }
   windows: Map<string, (event: GroupWatchEvent) => void>
@@ -882,10 +867,6 @@ const LIMITS = 'groups.limits'
 const GROUP_UNWATCH = 'groups.unwatch'
 /** A client with this reads bots' looks in `groups.info`, and sets one for the bot's owner. */
 const BOT_LOOKS = 'groups.bots.look'
-/** The client goes on with a watch from where the last one stopped, and covers every channel of a Group. */
-const WATCH_RESUME = 'groups.watch.resume'
-/** Channels an older client watches at once. */
-const OLD_CLIENT_CHANNELS = 8
 /** Where a watch stopped: how far its updates of each channel came, and the Group's revision. */
 type WatchFrom = { places: Record<string, string>; revision?: string }
 
@@ -1347,7 +1328,6 @@ export class GroupService {
         channels: [],
         known: new Map(),
         windows: new Map(),
-        shown: new Map(),
         ready: this.startWatch(session, watchInput, cancel.signal, (ack) => this.acked(created, ack, from), { places: from }).then(
           () => {
             // The windows hear that it is live first.
@@ -1366,10 +1346,6 @@ export class GroupService {
       this.watches.set(input.groupId, watch)
     }
     watch.windows.set(connection, deliver)
-    if (input.shown) {
-      watch.shown.delete(connection)
-      watch.shown.set(connection, input.channelIds[0])
-    }
     // Each waiting window holds the queued call; the last one to close cancels it.
     const held = watch
     held.waiting++
@@ -1387,11 +1363,6 @@ export class GroupService {
         this.widen(session, watch, input.channelIds)
         await watch.ready
       }
-      // The server watches only some, and not the one this window shows: that one takes the place of another.
-      if (input.shown && watch.notLive?.channelIds.includes(input.channelIds[0]) && this.watches.get(input.groupId) === watch && !watch.leaving) {
-        this.widen(session, watch, [])
-        await watch.ready
-      }
     } catch (error) {
       throw error instanceof DomainRpcError ? error : failure()
     } finally {
@@ -1404,7 +1375,6 @@ export class GroupService {
       groupId: input.groupId,
       channels: structuredClone(watch.channels),
       ...(watch.revision ? { revision: watch.revision } : {}),
-      ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {}),
       ...(watch.limits ? { limits: { ...watch.limits } } : {}),
       ...(watch.uncapped ? { uncapped: { ...watch.uncapped } } : {})
     }
@@ -1426,7 +1396,6 @@ export class GroupService {
   /** A window stopped showing this Group. */
   unwatch(groupId: string, connection: string) {
     const watch = this.watches.get(groupId)
-    watch?.shown.delete(connection)
     if (watch?.windows.delete(connection)) this.release(groupId, watch)
   }
 
@@ -1701,7 +1670,7 @@ export class GroupService {
       watch.left?.()
     }
     // New channels are covered first, so a window told of them misses nothing in them.
-    if (event.reason === 'revision' && event.channelsAdded?.length && watch.resumes && !watch.leaving)
+    if (event.reason === 'revision' && event.channelsAdded?.length && !watch.leaving)
       this.widen(session, watch, event.channelsAdded, event)
     else this.deliver(watch, event)
     return true
@@ -1725,8 +1694,6 @@ export class GroupService {
       if (!gone?.length) return
       watch.channels = watch.channels.filter((c) => !gone.includes(c.channelId))
       watch.input.channelIds = watch.input.channelIds.filter((id) => !gone.includes(id))
-      const left = watch.notLive?.channelIds.filter((id) => !gone.includes(id))
-      watch.notLive = left?.length ? { channelIds: left, reason: 'server_update' } : undefined
     }
   }
 
@@ -1744,17 +1711,14 @@ export class GroupService {
       return { ...channel, place: from[channel.channelId], head }
     })
     watch.revision = ack.revision
-    watch.notLive = ack.notLive
     watch.limits = ack.limits
     watch.uncapped = ack.uncapped
-    watch.resumes = ack.resumes
     watch.watchId = ack.watchId
   }
 
   /** Whether a running watch lacks some of these channels and can take them. */
   private lacks(watch: Watch, channelIds: string[]): boolean {
     return (
-      !!watch.resumes &&
       !watch.leaving &&
       this.watches.get(watch.input.groupId) === watch &&
       !channelIds.every((id) => watch.input.channelIds.includes(id))
@@ -1765,10 +1729,7 @@ export class GroupService {
   private widen(session: Session, watch: Watch, more: string[], event?: GroupWatchEvent) {
     const { groupId } = watch.input
     const before = watch.ready.catch(() => undefined)
-    // What is on screen comes first, the latest before the others, for a server that can't watch them all.
-    const all = new Set([...watch.input.channelIds, ...more])
-    const first = [...watch.shown].filter(([window, id]) => watch.windows.has(window) && all.has(id)).map(([, id]) => id).reverse()
-    watch.input.channelIds = [...new Set([...first, ...all])]
+    watch.input.channelIds = [...new Set([...watch.input.channelIds, ...more])]
     this.rewatch(session, watch, 'unavailable', async () => {
       await before
       if (this.watches.get(groupId) !== watch || watch.leaving) return
@@ -1868,17 +1829,16 @@ export class GroupService {
         const was = watch.channels
         const wasRevision = watch.revision
         const places = Object.fromEntries(was.map((c) => [c.channelId, c.place]))
-        const wasNotLive = watch.notLive
         const wasLimits = JSON.stringify(watch.limits ?? null)
         const wasUncapped = JSON.stringify(watch.uncapped ?? null)
         await this.startWatch(session, watch.input, watch.cancel.signal, (ack) => {
           if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
           this.acked(watch, ack, places)
           watch.passRenewals = 0
-          // Every window of the Group hears which channels are covered now, also after the server was updated.
-          // So does what it takes: a server moved back to an older version takes only the old limits again.
-          if (wasNotLive || ack.notLive || watch.channels.some((c) => c.place !== places[c.channelId] || c.floor !== was.find((one) => one.channelId === c.channelId)?.floor))
-            this.deliver(watch, { groupId, reason: 'coverage', channels: structuredClone(watch.channels), ...(ack.notLive ? { notLive: ack.notLive } : {}) })
+          // Every window of the Group hears which channels are covered now, and what its server takes: one moved back to
+          // an older version takes only the old limits again.
+          if (watch.channels.some((c) => c.place !== places[c.channelId] || c.floor !== was.find((one) => one.channelId === c.channelId)?.floor))
+            this.deliver(watch, { groupId, reason: 'coverage', channels: structuredClone(watch.channels) })
           if (wasLimits !== JSON.stringify(ack.limits ?? null))
             this.deliver(watch, { groupId, reason: 'limits', ...(ack.limits ? { limits: ack.limits } : {}) })
           if (wasUncapped !== JSON.stringify(ack.uncapped ?? null))
@@ -2209,7 +2169,7 @@ export class GroupService {
    */
   private remake(session: Session, groupId: string) {
     const watch = this.watches.get(groupId)
-    if (!watch?.resumes || watch.session !== session || watch.renewing || watch.leaving || !watch.windows.size || this.remade.has(groupId)) return
+    if (!watch || watch.session !== session || watch.renewing || watch.leaving || !watch.windows.size || this.remade.has(groupId)) return
     this.remade.add(groupId)
     this.widen(session, watch, [])
     void watch.ready.then(() => {
@@ -2240,7 +2200,7 @@ export class GroupService {
 
   private liveReaderWatch(watch: Watch): boolean {
     return !!watch.watchId && watch.revision !== undefined && watch.windows.size > 0 &&
-      !watch.leaving && !watch.renewing && !watch.replacing && !watch.notLive
+      !watch.leaving && !watch.renewing && !watch.replacing
   }
 
   /** Wait until this exact watch is live again, bounded by `deadlineMs` and `signal`. */
