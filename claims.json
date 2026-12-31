@@ -14,21 +14,7 @@
         "src/renderer/stores/botsStore.ts"
       ],
       "claimedAt": "2026-12-31T06:31:22.018Z",
-      "expiresAt": "2027-01-01T02:29:36.326Z"
-    },
-    {
-      "task": "first-voice-only",
-      "session": "pc-edd4ed-b10fcc",
-      "machine": "pc-edd4ed",
-      "branch": "first-voice-only",
-      "paths": [
-        "src/renderer/speech/primarySpeaker.ts",
-        "src/renderer/speech/firstVoice.ts",
-        "src/renderer/voice/voiceInput.ts",
-        "src/renderer/voice/VoiceSession.ts"
-      ],
-      "claimedAt": "2026-12-30T16:53:56.254Z",
-      "expiresAt": "2026-12-30T18:53:56.254Z"
+      "expiresAt": "2027-01-01T07:16:04.032Z"
     },
     {
       "task": "fix/phone-voice-waiting-sound",
