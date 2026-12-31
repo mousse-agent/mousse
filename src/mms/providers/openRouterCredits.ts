@@ -1,4 +1,4 @@
-import type { ProviderUsage, UsageCredit, UsageProblem } from '../../shared/providerAuth'
+import type { ApiUsage, ApiReading, ProviderUsage, UsageCredit, UsageProblem } from '../../shared/providerAuth'
 import type { CreditsFetch } from './vercelGatewayCredits'
 
 /**
@@ -30,32 +30,40 @@ export function parseOpenRouterCredits(value: unknown): UsageCredit | undefined 
   const totalCredits = finiteNumber(data.total_credits)
   const totalUsage = finiteNumber(data.total_usage)
   if (totalCredits === undefined || totalUsage === undefined) return undefined
-  const balance = Math.max(0, totalCredits - totalUsage)
-  return {
-    balanceUsd: balance,
-    ...(totalUsage >= 0 ? { usedUsd: totalUsage } : {}),
-    ...(totalCredits > 0 ? { limitUsd: totalCredits } : {})
-  }
+  return { balanceUsd: totalCredits - totalUsage, usedUsd: totalUsage }
 }
 
-/** Per-key spend cap from `GET /api/v1/key`, only when `limit` is a finite positive number. */
-export function parseOpenRouterKeyLimit(value: unknown): UsageCredit | undefined {
-  const data = parseData(value)
-  if (!data) return undefined
-  const limit = finiteNumber(data.limit)
-  if (limit === undefined || limit <= 0) return undefined
-  const remaining = finiteNumber(data.limit_remaining)
-  const usage = finiteNumber(data.usage)
-  const balance = remaining !== undefined ? Math.max(0, remaining) : usage !== undefined ? Math.max(0, limit - usage) : undefined
-  if (balance === undefined) return undefined
-  return {
-    balanceUsd: balance,
-    ...(usage !== undefined && usage >= 0 ? { usedUsd: usage } : {}),
-    limitUsd: limit
-  }
+function interval(value: unknown): string {
+  return value === 'daily' || value === 'weekly' || value === 'monthly' ? ', ' + value : ''
 }
 
-export type OpenRouterCreditsUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'credit' | 'problem'>
+/** Whose spending each of OpenRouter's budget layers counts. */
+const BUDGETS: Record<string, string> = {
+  workspace_default_member: 'Member budget', workspace_default_key: 'Key budget', member: 'Member budget',
+  api_key: 'Key budget', workspace: 'Workspace budget', key_limit: 'Key cap'
+}
+
+function budgets(data: Record<string, unknown>): ApiReading[] {
+  const result: ApiReading[] = []
+  for (const budget of Array.isArray(data.budgets) && data.budgets.length ? data.budgets : [data.effective_budget]) {
+    if (!Object.hasOwn(BUDGETS, String(budget?.scope))) continue
+    const limit = finiteNumber(budget.limit_usd)
+    if (limit === undefined || limit < 0) continue
+    const used = finiteNumber(budget.spend_usd)
+    const left = finiteNumber(budget.remaining_usd)
+    const reset = typeof budget.resets_at === 'string' ? Date.parse(budget.resets_at) : NaN
+    const name = BUDGETS[budget.scope]!
+    result.push({
+      label: name + interval(budget.reset_interval), limit,
+      ...(used !== undefined ? { used } : {}),
+      ...(left !== undefined ? { left } : {}),
+      ...(Number.isFinite(reset) ? { resetsAt: new Date(reset).toISOString() } : {})
+    })
+  }
+  return result
+}
+
+export type OpenRouterCreditsUsage = Pick<ProviderUsage, 'status' | 'windows' | 'message' | 'credit' | 'problem' | 'apiUsage'>
 
 async function fetchJson(
   fetchImpl: CreditsFetch,
@@ -98,22 +106,31 @@ export async function readOpenRouterCredits(
     fetchJson(fetchImpl, OPENROUTER_KEY_URL, apiKey, timeoutMs)
   ])
 
-  if (!creditsRes && !keyRes) return failed('Not reachable')
-  if (creditsRes?.status === 401 || creditsRes?.status === 403 || keyRes?.status === 401 || keyRes?.status === 403) {
-    return failed('Key rejected', 'key_rejected')
+  const account = creditsRes?.status === 200 ? parseOpenRouterCredits(creditsRes.body) : undefined
+  const data = keyRes?.status === 200 ? parseData(keyRes.body) : undefined
+  const used = finiteNumber(data?.usage)
+  const limit = finiteNumber(data?.limit)
+  const remaining = finiteNumber(data?.limit_remaining)
+  const readings = data ? budgets(data) : []
+  if (!account && used === undefined && limit === undefined && !readings.length) {
+    if (keyRes?.status === 401) return failed('Key rejected', 'key_rejected')
+    if (creditsRes?.status === 429 || keyRes?.status === 429) return failed('Rate limited')
+    if (keyRes?.status === 403) return failed('Key usage permission required')
+    return failed(!creditsRes && !keyRes ? 'Not reachable' : 'No balance reported')
   }
-  if (creditsRes?.status === 429 && (!keyRes || keyRes.status === 429)) {
-    return failed('Rate limited')
+  const apiUsage: ApiUsage = { unit: 'USD', readings }
+  // Lifetime usage cannot be subtracted from a recurring cap. Prefer the counted window from budgets.
+  if (limit !== undefined && limit >= 0 && !readings.some(r => r.label.startsWith('Key cap'))) {
+    const left = remaining ?? (data?.limit_reset === null && data.include_byok_in_limit === false && used !== undefined ? Math.max(0, limit - used) : undefined)
+    readings.unshift({ label: 'Key cap' + interval(data?.limit_reset), limit,
+      ...(left !== undefined ? { left, used: limit - left } : { note: 'Amount left unknown' }) })
   }
-
-  const keyLimit = keyRes && keyRes.status >= 200 && keyRes.status < 300 ? parseOpenRouterKeyLimit(keyRes.body) : undefined
-  const accountCredit = creditsRes && creditsRes.status >= 200 && creditsRes.status < 300 ? parseOpenRouterCredits(creditsRes.body) : undefined
-  // Prefer a configured per-key cap when present (it is the tighter limit for this key), else account balance.
-  const credit = keyLimit ?? accountCredit
-  if (credit) return { status: 'available', windows: [], credit }
-  if (creditsRes?.status === 429 || keyRes?.status === 429) return failed('Rate limited')
-  if ((creditsRes && creditsRes.status >= 200 && creditsRes.status < 300) || (keyRes && keyRes.status >= 200 && keyRes.status < 300)) {
-    return failed('No balance reported')
-  }
-  return failed('Not reachable')
+  const cap = readings.find(r => r.label.startsWith('Key cap'))
+  if (used !== undefined) apiUsage.counter = { scope: 'Key', used }
+  else readings.push({ label: 'Key use', note: keyRes?.status === 403 ? 'Not allowed for this key' : 'Unavailable' })
+  readings.push({ label: 'Account balance', ...(account ? { left: account.balanceUsd } : { note: creditsRes?.status === 403 ? 'Needs an admin’s key' : 'Unavailable' }) })
+  const credit = cap?.left !== undefined && cap.limit !== undefined
+    ? { balanceUsd: cap.left, limitUsd: cap.limit, ...(cap.used !== undefined ? { usedUsd: cap.used } : {}) }
+    : account
+  return { status: 'available', windows: [], apiUsage, ...(credit ? { credit } : {}) }
 }

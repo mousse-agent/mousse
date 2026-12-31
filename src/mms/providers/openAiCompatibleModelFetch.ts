@@ -17,8 +17,7 @@ const OPENAI_COMPAT_PROVIDER_IDS = new Set([
   'nvidia',
   'huggingface',
   'opencode',
-  'opencode-go',
-  'vercel-ai-gateway'
+  'opencode-go'
 ])
 
 function modelsUrl(baseUrl: string): string {

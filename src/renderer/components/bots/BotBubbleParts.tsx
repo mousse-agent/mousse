@@ -1,6 +1,6 @@
 import { useEffect, type RefObject } from 'react'
 import { ChevronRight, Clock, Reply } from '../../lib/icons'
-import { formatDurationLong, formatWorkedFor } from '../../utils/responseTimeline'
+import { formatDurationLong, formatSpanShort, formatWorkedFor } from '../../utils/responseTimeline'
 import { botGroupTime } from './messageGroups'
 
 /** The line above the first message of a day: "Today", "Yesterday", "3 Nov". */
@@ -47,17 +47,23 @@ export function BubbleTime({
   )
 }
 
-/** "Worked for 32s ›", as under a thread's prompt: the steps of the reply's work fold behind it. */
-export function WorkedToggle({ ms, open, onToggle }: { ms?: number; open: boolean; onToggle(): void }) {
+/**
+ * "Worked for 32s ›", as under a thread's prompt: the steps of the reply's work fold behind it. `brief`, in a bot's
+ * chat, shows only "32s", with the chevron while it is hovered or has keyboard focus; its name stays "Worked for 32s".
+ */
+export function WorkedToggle({ ms, open, brief, onToggle }: { ms?: number; open: boolean; brief?: boolean; onToggle(): void }) {
+  const label = ms === undefined ? 'Steps' : formatWorkedFor(ms)
   return (
     <button
       type="button"
       className="bot-worked"
+      data-brief={brief || undefined}
+      aria-label={label}
       aria-expanded={open}
       title={ms === undefined ? 'What I did' : `Worked for ${formatDurationLong(ms)}`}
       onClick={onToggle}
     >
-      {ms === undefined ? 'Steps' : formatWorkedFor(ms)}
+      {brief && ms !== undefined ? formatSpanShort(ms) : label}
       <ChevronRight size={13} className="bot-worked-chevron" data-open={open || undefined} aria-hidden />
     </button>
   )

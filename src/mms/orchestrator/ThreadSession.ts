@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type {
   Agent,
   CacheObservation,
@@ -53,6 +54,29 @@ export interface ActiveTurnControl {
  * repeats a revision an earlier one gave out (`ThreadSession.transcriptRevision`).
  */
 let transcriptRevisions = 0
+
+/** A thread as async work remembers it: always its id, and its session only while the thread is in memory. */
+export interface SessionHandle {
+  readonly threadId: string
+  session: ThreadSession | null
+}
+
+/**
+ * The thread the running code works for. Every timer, socket and process started here keeps this context for as long as
+ * it lives, often long after the turn. So the context holds a session's handle, never the session: releasing a thread
+ * (`ThreadSession.release`) cuts the handle once, whatever still holds it.
+ */
+export class SessionContext {
+  private readonly storage = new AsyncLocalStorage<SessionHandle>()
+
+  run<T>(session: ThreadSession, work: () => T): T {
+    return this.storage.run(session.handle, work)
+  }
+
+  current(): SessionHandle | undefined {
+    return this.storage.getStore()
+  }
+}
 
 /** Mutable per-thread execution state owned by MMS. */
 export class ThreadSession {
@@ -141,8 +165,12 @@ export class ThreadSession {
   }
   /** When true, no further turns/drain may execute for this thread. */
   deleted = false
+  /** What async work started for this thread keeps of it (`SessionContext`). */
+  readonly handle: SessionHandle
   /** Released from memory (`ThreadResidency`): a use of this object is re-resolved to the thread's current session. */
-  released = false
+  get released(): boolean {
+    return this.handle.session === null
+  }
   /** Project cwd for this thread (resolved path; never process.chdir). */
   projectCwd: string | null = null
   workspace: WorkspaceExecutionContext | null = null
@@ -172,11 +200,17 @@ export class ThreadSession {
 
   constructor(threadId: string) {
     this.threadId = threadId
+    this.handle = { threadId, session: this }
   }
 
   /** A message or queued item was added, updated or removed in place. */
   noteTranscriptChanged(): void {
     this.transcriptRevision = ++transcriptRevisions
+  }
+
+  /** The thread left memory (`releaseIfIdle`), saved: work that still runs in this session's context lets it go. */
+  release(): void {
+    this.handle.session = null
   }
 
   isTurnActive(): boolean {

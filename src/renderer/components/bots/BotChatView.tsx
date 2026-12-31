@@ -702,8 +702,8 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
       {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
-        {/* The steps behind one quiet line: "Worked for 32s" when the bot's computer knows how long, else "Steps". */}
-        {hasSteps && <WorkedToggle ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
+        {/* The steps behind one quiet word: "32s" when the bot's computer knows how long it worked, else "Steps". */}
+        {hasSteps && <WorkedToggle brief ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}

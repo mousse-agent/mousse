@@ -452,6 +452,20 @@ export class LineEditStatsStore extends EventEmitter {
     }
   }
 
+  /** One provider's tokens per UTC day and model, for as long as Mousse has kept count. */
+  providerDays(provider: string): UsageDailyRollup[] {
+    if (!this.db && !existsSync(this.dbPath) && !existsSync(this.legacyJsonPath)) return []
+    try {
+      return this.statement(`
+        SELECT day, provider, model, input, output, cache_read AS cacheRead, cache_write AS cacheWrite, tokens
+        FROM usage_daily_rollups WHERE provider = ? ORDER BY day ASC
+      `).all(provider) as unknown as UsageDailyRollup[]
+    } catch (err) {
+      console.error('[LineEditStatsStore] Failed to read daily tokens:', err)
+      return []
+    }
+  }
+
   close(): void {
     if (this.closed) return
     this.closed = true
