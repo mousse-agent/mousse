@@ -57,9 +57,14 @@ function commonProjectModels(catalogues: readonly ModelCatalogue[]) {
 }
 
 export function useProjectModelOptions(projects: readonly Pick<Project, 'id' | 'node'>[]) {
-  const scopeKey = JSON.stringify(projects.map(({ id, node }) => ({ id, node })))
+  const [open, setOpen] = useState(false)
+  const scopeKey = open && projects.length ? JSON.stringify(projects.map(({ id, node }) => ({ id, node }))) : ''
   const [loaded, setLoaded] = useState<{ scopeKey: string; catalogues: ModelCatalogue[]; error: boolean }>()
   useEffect(() => {
+    if (!scopeKey) {
+      setLoaded(undefined)
+      return
+    }
     const targets = JSON.parse(scopeKey) as Array<Pick<Project, 'id' | 'node'>>
     let request = 0
     const refresh = () => {
@@ -90,5 +95,5 @@ export function useProjectModelOptions(projects: readonly Pick<Project, 'id' | '
 
   const current = loaded?.scopeKey === scopeKey ? loaded : undefined
   const common = useMemo(() => commonProjectModels(current?.catalogues ?? []), [current?.catalogues])
-  return { ...common, loading: !current, error: current?.error }
+  return { ...common, setOpen, loading: !current, error: current?.error }
 }
