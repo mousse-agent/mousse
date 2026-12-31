@@ -2804,7 +2804,9 @@ export class BotStore {
    */
   wakeOnRun(botId: string, threadId: string, runIds: readonly string[], since: string): 'waits' | { told: string } | undefined {
     const wakes = this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status <> 'cancelled' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf)
-      .filter((wake) => wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || runIds.includes(wake.event.runId)))
+      .filter((wake) => wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || runIds.includes(wake.event.runId)
+        // Set on a run that another carried on: it tells of the run it saw end.
+        || (wake.fired?.kind === 'thread' && wake.fired.runId !== undefined && runIds.includes(wake.fired.runId))))
     const tells = ({ fired, dueAt }: BotReminderRow) =>
       // By the run it saw end. One that names none (the thread was archived, or an older build fired it) counts by its time.
       fired?.kind === 'thread' && (fired.runId ? runIds.includes(fired.runId) : dueAt >= since) ? { told: fired.status } : undefined
