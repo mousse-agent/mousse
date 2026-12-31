@@ -70,6 +70,12 @@ it('excludes earlier days and keeps new chats before the replacement key’s fir
   startChatSpend(home, 'openrouter', 'replacement', chat(2).rows, at('10T10:00'))
   const usage = reading('10T12:00', 50, { key: 'replacement', chat: chat(3) })
   expect(apiUsageDays(usage, at('10T12:00'), 3).mousse).toEqual([null, null, 1])
+
+  // Returning to the original key already excludes its $2 before the first reading.
+  startChatSpend(home, 'openrouter', 'sk-fixture', chat(3).rows, at('10T13:00'))
+  const back = reading('10T14:00', 41, { chat: chat(4) })
+  expect(back.tracking?.used).toBe(1)
+  expect(back.mousse).toMatchObject({ days: [{ used: 1 }], since: 1 })
 })
 
 describe('Mousse’s own part', () => {

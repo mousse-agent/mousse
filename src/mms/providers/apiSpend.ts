@@ -67,6 +67,14 @@ export function startChatSpend(home: string, providerId: string, apiKey: string,
   const day = new Date(now).toISOString().slice(0, 10)
   saved.chatBaseline = rows.filter(row => row.day === day)
   write(home, providerId, saved)
+
+  // Reconnecting a key excludes all earlier chats via the new baseline. Only speech
+  // charges from before its first reading still need to be subtracted.
+  const { path, data } = keyUsage(home, providerId, saved.key, now)
+  if (data.counted && data.counted.before !== data.counted.beforeCalls) {
+    data.counted.before = data.counted.beforeCalls
+    atomicWriteJsonSync(path, data, { mode: 0o600 })
+  }
 }
 
 /** The statistics store combines keys. Remove earlier keys before applying today's prices. */
