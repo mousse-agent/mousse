@@ -2529,11 +2529,8 @@ export class MmsProfileServices {
       store: this.threads.lifecycleStore,
       threads: this.threads,
       policy: this.storagePolicy,
-      idle: (threadId) => this.threadPendingWork(threadId),
-      otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
       worktreeList: this.worktreeList,
       installationHome: shared.installationHome,
-      codeHost: this.gitService.codeHost,
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
       onSpaceChanged: () => this.storageUsage.rescanSoon(),
@@ -3601,8 +3598,8 @@ export class MmsProfileServices {
     void this.incognitoReaper.stop()
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
-    void this.storageCleanup.stop()
-    this.dropWorktreeUseCheck?.()
+    // The worktree a run is on is still asked about until that run has stopped.
+    void this.storageCleanup.stop().finally(() => this.dropWorktreeUseCheck?.())
     void this.storageUsage.stop()
     void this.threadDeletes.stop()
     // Spare worktrees are the installation's, as the worktree list is.
@@ -3791,8 +3788,7 @@ export class MmsProfileServices {
     // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
     try {
       const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.profileId === this.profileId, async (record) => {
-        // Only a thread that is there has a lease to take; a deleted one or a dispatch job runs nothing, and only the
-        // repository's is needed.
+        // Only a thread that is there has a lease to take; a deleted one or a dispatch job runs nothing.
         const task = record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)
         if (task?.state !== 'active') return () => undefined
         const lease = tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })

@@ -872,7 +872,9 @@ function storageCleanup(f: Awaited<ReturnType<typeof fixture>>, otherWork?: (pat
   const store = f.threads.lifecycleStore
   const policy = new StoragePolicyStore(store)
   policy.configure(STORAGE_POLICY_DEFAULTS, true)
-  return new StorageCleanupService({ store, threads: f.threads, policy, idle: () => undefined, otherWork, installationHome: f.home, worktreeList: worktreeListFor(f.home) })
+  const worktreeList = worktreeListFor(f.home)
+  if (otherWork) worktreeList.addUseCheck('another thread', ({ path }) => otherWork(path))
+  return new StorageCleanupService({ store, threads: f.threads, policy, installationHome: f.home, worktreeList })
 }
 
 describe('a dispatch\'s worktree leaves through the worktree list', () => {
@@ -936,7 +938,7 @@ describe('a dispatch\'s worktree leaves through the worktree list', () => {
     try {
       // Whatever rules are on: the default policy removes nothing by age.
       const report = await cleanup.run('schedule')
-      expect(report.items).toContainEqual(expect.objectContaining({ rule: 'worktree-unused', label: `Dispatch ${record.id}`, outcome: 'removed', reason: 'Dispatch ended; its work is saved' }))
+      expect(report.items).toContainEqual(expect.objectContaining({ rule: 'worktree-unused', label: `Dispatch ${record.id}`, outcome: 'removed', reason: 'Its dispatch ended; its work is saved' }))
       expect(existsSync(worktree)).toBe(false)
       expect(await git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(worktree)
       // Git only unregistered a folder that was already gone.

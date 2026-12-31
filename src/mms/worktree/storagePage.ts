@@ -1,6 +1,6 @@
-import { lstat, readdir, rename, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, sep } from 'node:path'
+import { plainFsPromises } from '../data/plainFs'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { canonicalPathAsync, pathsOverlap } from '../lifecycle/canonicalPath'
 import { runReadOnlyGitAsync } from '../git/readOnlyGit'
@@ -8,6 +8,8 @@ import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing } from './ignoredContent'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { isReservedInRepositoryFolder, worktreeContainers, worktreeRegistrationOf } from './worktreeLayout'
+
+const { lstat, readdir, rename, rm } = plainFsPromises
 
 /**
  * What the Storage page needs beyond the worktree list: the folders in Mousse's worktree folders that no record names,
@@ -35,6 +37,8 @@ export async function unclaimedFolders(home: string, listed: readonly string[]):
   const listedReal = await Promise.all(listed.map((path) => canonicalPathAsync(path)))
   const found: UnclaimedFolder[] = []
   const visit = async (directory: string, label: string, depth: number): Promise<void> => {
+    // A worktree renamed aside while its save deletes it: Mousse's own, finished by the next run (`finishSweepsAsync`).
+    if (/^\..+\.sweep-[0-9a-f]+$/i.test(basename(directory))) return
     let stat
     try { stat = await lstat(directory) } catch { return }
     if (!stat.isDirectory() || stat.isSymbolicLink()) return
@@ -54,8 +58,6 @@ export async function unclaimedFolders(home: string, listed: readonly string[]):
     for (const name of names.sort()) {
       // A repository's folder in a chosen worktree folder holds its agents' folder and its marker beside the worktrees.
       if (kind === 'folder' && isReservedInRepositoryFolder(name)) continue
-      // A worktree renamed aside while its save deletes it: Mousse's own, finished by the next run (`finishSweepsAsync`).
-      if (/^\..+\.sweep-[0-9a-f]+$/i.test(name)) continue
       await visit(join(folder, name), `${kind === 'folder' ? basename(folder) : kind}/${name}`, 0)
     }
   }

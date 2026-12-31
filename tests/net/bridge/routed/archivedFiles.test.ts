@@ -8,7 +8,7 @@
  * - who opens one after: a window here, another computer, a fork made after;
  * - a folder of files swapped for a link to elsewhere; a caller that is not a window; the thread brought back halfway.
  */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -78,12 +78,15 @@ it('takes the files of archived threads and their subagents only, as large as sa
   expect(await w.call('storage.archivedFiles')).toEqual({ bytes: 0, files: 0 })
   await w.archive(old.id)
 
-  // The size said is what Disk usage counts for these threads' files, apart from the rest of the threads.
+  // The size said is the files' own, which Disk usage counts for these threads, with the folders they are in, apart from
+  // the rest of the threads.
   const usage = await w.call<StorageUsageSnapshot>('storage.usage', { refresh: true })
   const counted = (threadId: string) => usage.entries.find((entry) => entry.part === 'thread-files' && entry.threadId === threadId)?.bytes
   const size = await w.call<ArchivedThreadFiles>('storage.archivedFiles')
-  expect(size).toEqual({ bytes: counted(old.id), files: 4 })
+  const taken = [old, child].flatMap(({ sent, kept }) => [sent, kept]).map((path) => lstatSync(path)).reduce((sum, info) => sum + (process.platform === 'win32' ? info.size : info.blocks * 512), 0)
+  expect(size).toEqual({ bytes: taken, files: 4 })
   expect(size.bytes).toBeGreaterThan(0)
+  expect(counted(old.id)).toBeGreaterThanOrEqual(size.bytes)
   expect(counted(open.id)).toBeGreaterThan(0)
 
   await expect(w.call('storage.removeArchivedFiles', {}, 'cli')).rejects.toMatchObject({ code: 'forbidden' })

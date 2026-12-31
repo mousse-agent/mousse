@@ -7,7 +7,8 @@ import { Select } from '../ui/Select'
 import { ExtraTrimFoldersRow } from './ExtraTrimFoldersRow'
 
 const PRESET_DAYS = [7, 30, 90]
-const TRIM_DAYS = [1, 3, 7]
+const CACHE_GB = [2, 10, 25]
+const SUBAGENT_DAYS = [1, 3, 7]
 const REMOVE_DAYS = [7, 14, 30]
 const LOW_DISK_GB = [5, 10, 20]
 const CUSTOM = 'custom'
@@ -93,7 +94,7 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
         inputMode="numeric"
         className="settings-input narrow storage-days-input"
         data-testid={`${testId}-custom`}
-        aria-label={`${label}: number of days`}
+        aria-label={`${label}: number of ${unit}`}
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? `${id}-bound` : undefined}
         value={draft}
@@ -136,13 +137,15 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
         control={<DaysSelect
           id="storage-trim-select"
           testId="storage-trim-select"
-          value={policy ? policy.worktrees.trimDays : undefined}
+          value={policy ? policy.worktrees.cacheGb : undefined}
           offLabel="Off"
           offValue="off"
-          presets={TRIM_DAYS}
+          presets={CACHE_GB}
+          unit="GB"
+          valueLabel={(gb) => `Over ${gb} GB`}
           label={STORAGE_RULE_COPY.trim.title}
           disabled={busy}
-          onChange={(days) => setWorktrees({ trimDays: days })}
+          onChange={(gb) => setWorktrees({ cacheGb: gb })}
         />}
       />
       <SettingsRow
@@ -200,7 +203,7 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           value={policy ? policy.worktrees.subagentDays : undefined}
           offLabel="Off"
           offValue="off"
-          presets={TRIM_DAYS}
+          presets={SUBAGENT_DAYS}
           allowCustom={false}
           label={STORAGE_RULE_COPY.subagents.title}
           disabled={busy}
