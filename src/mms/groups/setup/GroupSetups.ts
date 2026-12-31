@@ -43,7 +43,7 @@ export interface GroupSetupsDeps {
   now?: () => number
 }
 
-/** How often a step is tried again by itself, each time only after word that the Groups may work again. */
+/** How often a step is tried again by itself, after word that the Groups may work again, or at once for `LIVE`. */
 const TRIES = 5
 /** Finished setups kept for each bot, so its owner can still read what was done. */
 const KEEP = 5
@@ -53,6 +53,9 @@ const CHANGES = 4
 type Step = { id: string; text: string; run(at: Run): Promise<void> }
 type Reading = { plan: GroupSetupPlan; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
 type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
+
+/** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
+const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation'])
 
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
 const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'withdrawn' || code === 'stale_generation'
@@ -64,12 +67,12 @@ const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'can
  *   calls their own window makes. A plan, account, name or line that is another one by then needs another yes.
  * - Every write is kept before it is sent, with its operation ID. After a lost answer or a restart the same one is sent
  *   again, so nothing is made twice.
- * - A step that nobody refused goes on by itself when there is word that the Groups may work again, `TRIES` times. After
- *   that, and after a refusal, it stops, says at what, and only its owner goes on. What was made stays.
+ * - A step that nobody refused goes on by itself when there is word that the Groups may work again, or at once when the
+ *   Group only changed meanwhile, `TRIES` times in all. After that, and after a refusal, it stops, says at what, and only its owner goes on. What was made stays.
  */
 export class GroupSetups {
   private readonly store: SetupStore
-  private readonly runs = new Map<string, { over: AbortController; done: Promise<void> }>()
+  private readonly runs = new Map<string, { over: AbortController; done: Promise<void>; heard: boolean }>()
   private stopping = false
 
   constructor(private readonly deps: GroupSetupsDeps) {
@@ -237,7 +240,12 @@ export class GroupSetups {
       // The keyring can be locked for a while after a start: at the next word.
       return
     }
-    for (const kept of waiting) if (!this.runs.has(kept.setupId)) this.start(kept)
+    for (const kept of waiting) {
+      const run = this.runs.get(kept.setupId)
+      // It can be about to pause over what is just told to be over. Nobody tells it a second time.
+      if (run) run.heard = true
+      else this.start(kept)
+    }
   }
 
   /** The profile left or deleted that Group: nothing more is done in it. */
@@ -265,13 +273,20 @@ export class GroupSetups {
     const over = new AbortController()
     const { setupId, account } = kept
     const still = () => !over.signal.aborted && !this.stopping && this.deps.owner() === account
-    const run = { over, done: Promise.resolve() }
+    const run = { over, done: Promise.resolve(), heard: false }
     this.runs.set(setupId, run)
-    run.done = this.go({ kept, signal: over.signal, still }).catch((error: unknown) => {
+    const at: Run = { kept, signal: over.signal, still }
+    run.done = this.go(at).then(() => {
+      // `TRIES` ends this too. Without a connection it waits for word of one.
+      const { state, stopped } = at.kept
+      return state === 'running' && still() && (run.heard || LIVE.has(stopped?.code))
+    }, (error: unknown) => {
       // The disk did not take how far it came. The kept writes make it safe to go on from what is there.
       console.warn('[groups] a setup paused', { code: codeOf(error) })
-    }).finally(() => {
+      return false
+    }).then((again) => {
       if (this.runs.get(setupId) === run) this.runs.delete(setupId)
+      if (again && !this.runs.has(setupId)) this.start(at.kept)
       this.deps.changed(kept.mousseBotId)
     })
   }
