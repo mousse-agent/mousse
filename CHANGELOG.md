@@ -911,6 +911,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
+- The channel you open in a Group now loads before everything else, so its messages show sooner. While Mousse finds out who can read it, the header says "Checking…".
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
