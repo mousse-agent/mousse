@@ -298,26 +298,25 @@
   background-image: var(--ui-focus-layer);
 }
 
-.side-card-git-pr-check {
+.side-card-git-pr-checks {
+  display: inline-flex;
   flex: none;
-}
-
-.side-card-git-pr-check[data-checks='passing'] {
+  align-items: center;
+  gap: 5px;
   color: var(--success);
+  font-variant-numeric: tabular-nums;
 }
 
-.side-card-git-pr-check[data-checks='failing'] {
+.side-card-git-pr-checks[data-checks='failing'] {
   color: var(--danger);
 }
 
-.side-card-git-pr-pending {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin: 0 3px;
-  border-radius: 50%;
-  background: var(--ui-faint);
-  animation: side-card-git-pr-pulse 1.6s steps(12, jump-none) infinite;
+.side-card-git-pr-checks[data-checks='pending'] {
+  color: var(--warning);
+}
+
+.side-card-git-pr-checks[data-checks='pending'] > span {
+  color: var(--text-secondary);
 }
 
 .side-card-git-pr-number {
@@ -361,16 +360,6 @@
 
 .side-card-git-pr-error {
   color: var(--danger);
-}
-
-@keyframes side-card-git-pr-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
 }
 
 /* The shared Git action status sits inside the card's own padding, without the panel's rule. */
@@ -857,10 +846,6 @@
    all properties, and rows inherit the popover's visibility, so they would still
    read as hidden when focus moves into them. */
 @media (prefers-reduced-motion: reduce) {
-  .side-card-git-pr-pending {
-    animation: none;
-  }
-
   .side-card-git-popover *,
   .side-card-device-menu * {
     transition-property: none !important;

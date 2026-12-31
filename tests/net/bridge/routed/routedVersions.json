@@ -515,9 +515,9 @@
     "security": "6f012c3ca58ce7c5"
   },
   "git.push": {
-    "version": 1,
-    "digest": "32a20763b1e57bc3",
-    "security": "6f012c3ca58ce7c5"
+    "version": 2,
+    "digest": "288fb4c3173bb94a",
+    "security": "db8939d97d846841"
   },
   "git.renameBranch": {
     "version": 1,

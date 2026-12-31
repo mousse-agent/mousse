@@ -108,7 +108,7 @@ const archivedRow = (thread: Thread): Thread =>
   Object.fromEntries(ARCHIVED_FIELDS.flatMap((field) => (thread[field] === undefined ? [] : [[field, thread[field]]]))) as unknown as Thread
 
 /** What only an open thread shows, or only the service reads. */
-const NOT_LISTED: ReadonlySet<string> = new Set(['lastReply', 'goal', 'workspaceBinding', 'permissionMode', 'settingsRevision', 'accessCeiling'] satisfies Array<keyof Thread>)
+const NOT_LISTED: ReadonlySet<string> = new Set(['lastReply', 'goal', 'unlinkedPullRequests', 'workspaceBinding', 'permissionMode', 'settingsRevision', 'accessCeiling'] satisfies Array<keyof Thread>)
 
 const listedRow = (thread: Thread): Thread =>
   Object.fromEntries(Object.entries(thread).filter(([field]) => !NOT_LISTED.has(field))) as unknown as Thread

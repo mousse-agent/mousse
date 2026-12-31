@@ -1965,6 +1965,18 @@ html .threads-context-menu-item[aria-disabled='true']:hover:not(:focus-visible) 
   line-height: 1;
 }
 
+.threads-sidebar-pr-icon[data-state='open'] {
+  color: var(--success);
+}
+
+.threads-sidebar-pr-icon[data-state='merged'] {
+  color: var(--accent);
+}
+
+.threads-sidebar-pr-icon[data-state='closed'] {
+  color: var(--danger);
+}
+
 /* A run of archived rows not drawn (ArchivedList): it holds their room, and is never the row the scroll keeps in place. */
 .threads-sidebar-archived-spacer {
   flex: none;

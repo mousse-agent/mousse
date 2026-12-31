@@ -94,6 +94,8 @@ export interface AcpLaunchRequest {
   purpose: AcpPurpose
   /** A personal bot turn needs a launch without the owner’s tool settings. */
   bot?: true
+  /** The thread a turn's process runs for; absent when several share it. */
+  threadId?: string
   /** A one-shot's own empty folder: the agent process starts there, as its ACP session does. */
   cwd?: string
   handlers: AcpClientHandlers
