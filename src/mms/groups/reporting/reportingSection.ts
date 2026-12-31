@@ -12,8 +12,6 @@ export type ReportingPart = {
   before?: ReportingSeat[]
 }
 
-const KIND = { ceo: 'CEO', department: 'Department', project: 'Project' } as const
-
 const seatList = (description: string) => ({
   type: 'array',
   minItems: 1,
@@ -21,15 +19,14 @@ const seatList = (description: string) => ({
   items: {
     type: 'object',
     additionalProperties: false,
-    required: ['bot', 'kind'],
+    required: ['bot'],
     properties: {
       bot: { type: 'string', description: 'The key of a bot in this plan. A bot has one place at most.' },
-      kind: { enum: ['ceo', 'department', 'project'] },
-      reportsTo: { type: 'string', description: 'The key of its manager. Left out for the ceo only.' },
+      reportsTo: { type: 'string', description: 'The key of the bot it reports to. Left out: it reports to the owner.' },
       powers: {
         type: 'array',
         items: { enum: [...REPORTING_POWERS] },
-        description: 'What it may do without asking. Needed for the ceo, whose list is the most anybody here gets. Left out: all that its manager has.'
+        description: 'What it may do without asking, and the most that any bot below it may. Needed for a bot that reports to the owner. Left out: all that its manager has.'
       }
     }
   }
@@ -39,7 +36,7 @@ const schema = {
   additionalProperties: false,
   required: ['seats'],
   properties: {
-    seats: seatList('Who reports to whom. Exactly one ceo; each department reports to it, and each project to a department.'),
+    seats: seatList('Who reports to whom: each bot to the owner, or to another bot of this list.'),
     before: seatList('Only to change lines that are there: all of them, exactly as they are now, also for a bot that loses its place. The owner sees what changes.')
   }
 }
@@ -54,29 +51,28 @@ function read(part: unknown, bots: Bots): ReportingPart {
 }
 
 function readSeats(given: unknown, bots: Bots): ReportingSeat[] {
-  if (!Array.isArray(given) || !given.length) throw new Error('reporting needs a list of seats with at least the ceo.')
+  if (!Array.isArray(given) || !given.length) throw new Error('reporting needs a list of seats.')
   const seats = given.map((one: unknown): ReportingSeat => {
-    if (!only(one, ['bot', 'kind', 'reportsTo', 'powers'])) throw new Error('A seat has only `bot`, `kind`, `reportsTo` and `powers`.')
-    const { kind, reportsTo, powers } = one
+    if (!only(one, ['bot', 'reportsTo', 'powers'])) throw new Error('A seat has only `bot`, `reportsTo` and `powers`.')
+    const { reportsTo, powers } = one
     const bot = bots.find(({ key }) => key === one.bot)
     if (!bot) throw new Error(`No bot of this plan has the key ${JSON.stringify(one.bot)}.`)
-    if (kind !== 'ceo' && kind !== 'department' && kind !== 'project') throw new Error(`The kind of ${bot.key} must be ceo, department or project.`)
     if (reportsTo !== undefined && typeof reportsTo !== 'string') throw new Error(`\`reportsTo\` of ${bot.key} must be the key of a bot.`)
     const may = Array.isArray(powers) ? REPORTING_POWERS.filter((power) => powers.includes(power)) : undefined
     // Fewer than were listed: one of them is unknown, or listed twice.
     if (powers !== undefined && (!Array.isArray(powers) || may?.length !== powers.length))
       throw new Error(`The powers of ${bot.key} can only be ${REPORTING_POWERS.join(', ')}, each once.`)
-    return { botId: bot.key, channelId: bot.channel, kind, ...(reportsTo === undefined ? {} : { reportsTo }), powers: may ?? 'inherit' }
+    return { botId: bot.key, channelId: bot.channel, ...(reportsTo === undefined ? {} : { reportsTo }), powers: may ?? 'inherit' }
   })
   if (!validSeats(seats))
-    throw new Error('The seats need exactly one ceo with a list of powers and no manager, departments that report to it, and projects that report to a department. No bot may be listed twice.')
+    throw new Error('Each seat reports to the owner, with a list of powers, or to another bot of this list, and never in a circle. No bot may be listed twice.')
   return seats
 }
 
 /** One bot's place and what it may do by itself there, in the owner's words. */
-function words(seats: ReportingSeat[], { botId, kind, reportsTo }: ReportingSeat, names: SetupNames): { text: string; powers: ReportingPower[] } {
+function words(seats: ReportingSeat[], { botId, reportsTo }: ReportingSeat, names: SetupNames): { text: string; powers: ReportingPower[] } {
   const powers = [...powersOf({ seats }, botId)]
-  const place = `${KIND[kind]}: ${names.bot(botId)} reports to ${reportsTo === undefined ? 'you' : names.bot(reportsTo)}.`
+  const place = `${names.bot(botId)} reports to ${reportsTo === undefined ? 'you' : names.bot(reportsTo)}.`
   return { powers, text: `${place} ${powers.length ? `Without asking you, it may ${powers.map((power) => REPORTING_MAY[power]).join('; ')}.` : 'It does nothing without asking.'}` }
 }
 

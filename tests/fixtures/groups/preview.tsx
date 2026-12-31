@@ -207,10 +207,10 @@ function sampleReporting(which: string | null) {
     lines: {
       groupId: 'atlas', memberId: 'mina', version: 1,
       seats: [
-        { botId: a, channelId: 'general', kind: 'ceo', powers: ['delegate', 'targets', 'schedule'] },
-        { botId: b, channelId: 'design', kind: 'department', reportsTo: a, powers: 'inherit' },
-        { botId: c, channelId: 'general', kind: 'project', reportsTo: b, powers: ['schedule'] },
-        { botId: d, channelId: 'general', kind: 'department', reportsTo: a, powers: [] }
+        { botId: a, channelId: 'general', powers: ['delegate', 'schedule'] },
+        { botId: b, channelId: 'design', reportsTo: a, powers: 'inherit' },
+        { botId: c, channelId: 'general', reportsTo: b, powers: ['schedule'] },
+        { botId: d, channelId: 'general', reportsTo: a, powers: [] }
       ]
     }
   }

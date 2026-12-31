@@ -1,13 +1,11 @@
 /**
- * Who reports to whom among one person's bots in a Group: a CEO, its departments and their projects. The owner approves
+ * Who reports to whom among one person's bots in a Group: each to its owner, or to another of their bots. The owner approves
  * the lines as a whole. They only narrow what a bot does by itself: its place in a channel, who may ask it and the
  * owner's approvals are checked as without them. Types and rules only. Browser-safe.
  */
 export const REPORTING_POWERS = [
-  /** Give a task to a bot that reports to it. */
+  /** Give work to a bot that reports to it. */
   'delegate',
-  /** Set targets for a bot that reports to it. */
-  'targets',
   /** Pass work on to a bot with the same manager. */
   'handoff',
   /** Plan its own check-ins and rollups. */
@@ -18,8 +16,7 @@ export const REPORTING_POWERS = [
 export type ReportingPower = (typeof REPORTING_POWERS)[number]
 /** What the owner reads: "it may ...". */
 export const REPORTING_MAY: Record<ReportingPower, string> = {
-  delegate: 'give tasks to the bots that report to it',
-  targets: 'set targets for the bots that report to it',
+  delegate: 'give work to the bots that report to it',
   handoff: 'pass work on to bots with the same manager',
   schedule: 'plan its own check-ins and rollups',
   tools: 'start the tools you gave it'
@@ -29,10 +26,9 @@ export const REPORTING_MAY: Record<ReportingPower, string> = {
 export type ReportingSeat = {
   botId: string
   channelId: string
-  kind: 'ceo' | 'department' | 'project'
-  /** A department's CEO, a project's department. Absent for the CEO alone. */
+  /** The bot it reports to. Absent: its owner. */
   reportsTo?: string
-  /** The CEO's list is the most the owner allows anybody here. `inherit`: all that its manager has. */
+  /** The most that it and all below it may do. `inherit`: all that its manager has, so only for a bot that has one. */
   powers: 'inherit' | ReportingPower[]
 }
 export type ReportingLines = {
@@ -64,7 +60,7 @@ export type ReportingBounds = {
 export type ReportingAsk = {
   by: string
   power: ReportingPower
-  /** Whom it is about: needed for `delegate`, `targets` and `handoff`, and refused for the others. */
+  /** Whom it is about: needed for `delegate` and `handoff`, and refused for the others. */
   to?: string
 }
 export type ReportingDecision =
@@ -101,19 +97,17 @@ export const GROUP_REPORTING_METHODS = [
 ] as const satisfies readonly (keyof GroupReportingCalls)[]
 
 type Seats = Pick<ReportingLines, 'seats'>
-const MANAGER = { department: 'ceo', project: 'department' } as const
 
 export const seatOf = ({ seats }: Seats, botId: string): ReportingSeat | undefined => seats.find((seat) => seat.botId === botId)
 
-/** Whether the seats make one complete line up to one CEO. No seats at all: the lines were taken away. */
+/** Whether every bot's line ends at one that reports to the owner. No seats at all: the lines were taken away. */
 export function validSeats(seats: readonly ReportingSeat[]): boolean {
-  const byBot = new Map(seats.map((seat) => [seat.botId, seat]))
-  if (byBot.size !== seats.length) return false
-  if (seats.length && seats.filter(({ kind }) => kind === 'ceo').length !== 1) return false
-  return seats.every(({ kind, reportsTo, powers }) => {
+  if (new Set(seats.map(({ botId }) => botId)).size !== seats.length) return false
+  return seats.every(({ botId, reportsTo, powers }) => {
     if (powers !== 'inherit' && new Set(powers).size !== powers.length) return false
-    if (kind === 'ceo') return reportsTo === undefined && powers !== 'inherit'
-    return reportsTo !== undefined && byBot.get(reportsTo)?.kind === MANAGER[kind]
+    if (reportsTo === undefined) return powers !== 'inherit'
+    const top = managersOf({ seats: [...seats] }, botId).at(-1)
+    return top !== undefined && top.reportsTo === undefined
   })
 }
 
@@ -133,8 +127,9 @@ export function managersOf(lines: Seats, botId: string): ReportingSeat[] {
 export function powersOf(lines: Seats, botId: string): ReadonlySet<ReportingPower> {
   const seat = seatOf(lines, botId)
   const line = seat ? [seat, ...managersOf(lines, botId)] : []
-  // Without a CEO at its end there is no owner's list to inherit from.
-  if (line.at(-1)?.kind !== 'ceo') return new Set()
+  // Unless it ends at one that reports to the owner, there is no list of theirs to inherit from.
+  const top = line.at(-1)
+  if (!top || top.reportsTo !== undefined) return new Set()
   return new Set(REPORTING_POWERS.filter((power) => line.every(({ powers }) => powers === 'inherit' || powers.includes(power))))
 }
 

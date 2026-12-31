@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ReportingLines, type ReportingChange } from '../../../src/mms/groups/reporting/ReportingLines'
 import { registerReporting } from '../../../src/mms/groups/reporting/registerReporting'
+import { ReportingStore } from '../../../src/mms/groups/reporting/reportingStore'
 import { createReportingSection } from '../../../src/mms/groups/reporting/reportingSection'
 import type { SetupStepRun } from '../../../src/mms/groups/setup/section'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
@@ -45,15 +46,15 @@ class FakeGroup {
   }
 }
 
-const seat = (botId: string, kind: ReportingSeat['kind'], reportsTo?: string, powers: ReportingSeat['powers'] = 'inherit'): ReportingSeat =>
-  ({ botId, channelId: channelOf(botId), kind, ...(reportsTo ? { reportsTo } : {}), powers })
+const seat = (botId: string, reportsTo?: string, powers: ReportingSeat['powers'] = 'inherit'): ReportingSeat =>
+  ({ botId, channelId: channelOf(botId), ...(reportsTo ? { reportsTo } : {}), powers })
 /** The CEO may do all but hand off. Design gave up its tools. */
 const seats = (): ReportingSeat[] => [
-  seat(CEO, 'ceo', undefined, ['delegate', 'targets', 'schedule', 'tools']),
-  seat(DESIGN, 'department', CEO, ['delegate', 'targets', 'handoff', 'schedule']),
-  seat(SALES, 'department', CEO),
-  seat(SITE, 'project', DESIGN, ['tools', 'schedule']),
-  seat(SHOP, 'project', DESIGN)
+  seat(CEO, undefined, ['delegate', 'schedule', 'tools']),
+  seat(DESIGN, CEO, ['delegate', 'handoff', 'schedule']),
+  seat(SALES, CEO),
+  seat(SITE, DESIGN, ['tools', 'schedule']),
+  seat(SHOP, DESIGN)
 ]
 
 let root: string, group: FakeGroup, account: string | undefined, vault: ReturnType<typeof osVault>, protectedNow: { protected: boolean }
@@ -82,16 +83,41 @@ afterEach(() => {
 })
 
 it.each<[string, ReportingSeat[]]>([
-  ['no CEO', [seat(DESIGN, 'department', CEO)]],
-  ['two CEOs', [seat(CEO, 'ceo', undefined, []), seat(DESIGN, 'ceo', undefined, [])]],
-  ['a CEO that inherits', [seat(CEO, 'ceo')]],
-  ['a CEO with a manager', [seat(CEO, 'ceo', DESIGN, []), seat(DESIGN, 'department', CEO)]],
-  ['a bot with two places', [seat(CEO, 'ceo', undefined, []), seat(DESIGN, 'department', CEO), seat(DESIGN, 'department', CEO)]],
-  ['a project under the CEO', [seat(CEO, 'ceo', undefined, []), seat(SITE, 'project', CEO)]],
-  ['departments under each other', [seat(CEO, 'ceo', undefined, []), seat(DESIGN, 'department', SALES), seat(SALES, 'department', DESIGN)]]
+  ['a manager that is not in the lines', [seat(DESIGN, CEO)]],
+  ['a bot that inherits from nobody', [seat(CEO)]],
+  ['a circle, and so nobody who reports to the owner', [seat(CEO, DESIGN, []), seat(DESIGN, CEO)]],
+  ['a bot that reports to itself', [seat(CEO, undefined, []), seat(DESIGN, DESIGN)]],
+  ['a bot with two places', [seat(CEO, undefined, []), seat(DESIGN, CEO), seat(DESIGN, CEO)]],
+  ['two bots under each other, beside one that reports to the owner', [seat(CEO, undefined, []), seat(DESIGN, SALES), seat(SALES, DESIGN)]]
 ])('refuses %s', async (_, wrong) => {
   expect(validSeats(wrong)).toBe(false)
   await expect(start().save(change({ seats: wrong }), yes)).rejects.toMatchObject({ code: 'invalid_params' })
+})
+
+it('takes any line that ends at its owner: two bots that report to them, and one of four levels', async () => {
+  const deep = [seat(CEO, undefined, ['delegate']), seat(DESIGN, CEO), seat(SITE, DESIGN), seat(SHOP, SITE), seat(SALES, undefined, ['tools'])]
+  const lines = start()
+  await lines.save(change({ seats: deep }), yes)
+  expect((await lines.permit({ groupId: GROUP, by: SITE, power: 'delegate', to: SHOP })).decision).toEqual({ do: 'go' })
+  // Each has its own list from the owner, and nothing of the other one's.
+  expect((await lines.permit({ groupId: GROUP, by: SALES, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'not_in_line' })
+  expect((await lines.permit({ groupId: GROUP, by: CEO, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
+})
+
+it('opens lines and copies that an earlier build kept, without the kind of a bot and a power that is gone', async () => {
+  const old = seats().map((one, n) => ({ ...one, kind: n ? 'department' : 'ceo', powers: one.powers === 'inherit' ? one.powers : [...one.powers, 'targets'] }))
+  const whose = { v: 1 as const, profile: 'p1', account: 'acc1', groupId: GROUP }
+  const store = new ReportingStore(root, 'p1', () => vault)
+  store.save({ ...whose, memberId: ME, version: 3, seats: old, opId: 'old', request: 'old' } as never)
+  store.saveCopies({ ...whose, copies: { studio: { seats: old, held: [] } } } as never)
+  const lines = start()
+  expect(lines.of(GROUP)).toMatchObject({ version: 3 })
+  expect(lines.of(GROUP)!.seats).toEqual(seats())
+  expect(await mayDirect(lines, GROUP, CEO, DESIGN)).toBe(true)
+  expect(() => lines.bounds(GROUP)).not.toThrow()
+  // It can be changed as any other.
+  await lines.save(change({ opId: 'op-2', expectedVersion: 3, seats: seats().slice(0, 2) }), yes)
+  expect(start().of(GROUP)!.seats).toEqual(seats().slice(0, 2))
 })
 
 describe('a decision', () => {
@@ -99,7 +125,7 @@ describe('a decision', () => {
     ['a direct report gets work', { by: CEO, power: 'delegate', to: DESIGN }, { do: 'go' }],
     ['a report further down goes through its manager', { by: CEO, power: 'delegate', to: SITE }, { do: 'refuse', code: 'not_in_line' }],
     ['nobody directs its manager', { by: DESIGN, power: 'delegate', to: CEO }, { do: 'refuse', code: 'not_in_line' }],
-    ['another department’s project is not its own', { by: SALES, power: 'delegate', to: SITE }, { do: 'refuse', code: 'not_in_line' }],
+    ['a bot that reports to another manager is not its own', { by: SALES, power: 'delegate', to: SITE }, { do: 'refuse', code: 'not_in_line' }],
     ['a bot without a place has no authority', { by: hex(99), power: 'schedule' }, { do: 'refuse', code: 'no_seat' }],
     ['a power the owner never gave goes to the owner, also when the seat lists it', { by: DESIGN, power: 'handoff', to: SALES }, { do: 'escalate', to: 'owner' }],
     ['a power its manager gave up goes past it to the CEO, also when the seat lists it', { by: SITE, power: 'tools' }, { do: 'escalate', to: CEO }],
@@ -312,7 +338,7 @@ describe('lines set on another of the owner’s computers', () => {
     expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
     lines.learned('acc1', GROUP, 'attic', far())
     expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
-    for (const wrong of [undefined, {}, { seats: [seat(DESIGN, 'department', CEO)], held: [] }, { seats: [], held: ['x'] }])
+    for (const wrong of [undefined, {}, { seats: [seat(DESIGN, CEO)], held: [] }, { seats: [], held: ['x'] }])
       expect(() => lines.learned('acc1', GROUP, 'studio', wrong)).toThrow(expect.objectContaining({ code: 'cannot_check' }))
     expect(() => lines.learned('acc2', GROUP, 'studio', far())).toThrow(expect.objectContaining({ code: 'cannot_check' }))
     // Nothing new was said, so nobody is told again.
@@ -348,7 +374,7 @@ describe('the part of a setup', () => {
     channels: [{ key: 'top', name: 'top' }, { key: 'design', name: 'design' }],
     bots: [{ key: 'ceo', mousseBotId: 'x', channel: 'top', about: '' }, { key: 'dept', mousseBotId: 'y', channel: 'design', about: '' }]
   }
-  const part = { seats: [{ bot: 'ceo', kind: 'ceo', powers: ['delegate'] }, { bot: 'dept', kind: 'department', reportsTo: 'ceo', powers: ['delegate', 'tools'] }] }
+  const part = { seats: [{ bot: 'ceo', powers: ['delegate'] }, { bot: 'dept', reportsTo: 'ceo', powers: ['delegate', 'tools'] }] }
   const ids: Record<string, string> = { ceo: CEO, dept: DESIGN, top: channelOf(CEO), design: channelOf(DESIGN) }
   const names = { channel: (key: string) => key, bot: (key: string) => key }
   const at = (more: Partial<SetupStepRun> = {}): SetupStepRun => ({
@@ -362,7 +388,7 @@ describe('the part of a setup', () => {
     const read = section.read(part, plan)
     const granted = section.lines(read, names).filter(({ grants }) => grants).map(({ text }) => text)
     expect(granted).toHaveLength(2)
-    // The department asked for tools, which its CEO does not have.
+    // The lower one asked for tools, which its manager does not have.
     expect(granted.join()).not.toContain('tools')
     await section.steps(read, names)[0]!.run(at())
     expect(await mayDirect(lines, GROUP, CEO, DESIGN)).toBe(true)
@@ -408,10 +434,12 @@ describe('the part of a setup', () => {
   })
 
   it.each([
-    [{ seats: [{ bot: 'other', kind: 'ceo', powers: [] }] }],
-    [{ seats: [{ bot: 'ceo', kind: 'ceo', powers: ['everything'] }] }],
-    [{ seats: [{ bot: 'ceo', kind: 'ceo', powers: [], owner: true }] }],
-    [{ seats: [] }]
+    [{ seats: [{ bot: 'other', powers: [] }] }],
+    [{ seats: [{ bot: 'ceo', powers: ['everything'] }] }],
+    [{ seats: [{ bot: 'ceo', powers: [], owner: true }] }],
+    [{ seats: [] }],
+    [{ seats: [{ bot: 'ceo', kind: 'ceo', powers: [] }] }],
+    [{ seats: [{ bot: 'ceo', powers: ['targets'] }] }]
   ])('refuses a part it does not know: %j', (wrong) => {
     expect(() => createReportingSection({ reportingLines: start() }).read(wrong, plan)).toThrow()
   })

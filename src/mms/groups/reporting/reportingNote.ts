@@ -1,8 +1,6 @@
 import { managersOf, powersOf, seatOf, type ReportingLines } from '../../../shared/groupReporting'
 import type { GroupInfo } from '../../../shared/groups'
 
-const KIND = { ceo: 'the CEO', department: 'a department', project: 'a project' } as const
-
 /** Instead of its place, for the bot that made the Group, in a turn that its owner's own words began. */
 export const CREATOR_NOTE = [
   'You made this Group for your owner, and it is your owner who asks you now. In this Group you may give work to any of their bots, whatever their place.',
@@ -17,14 +15,13 @@ export const CREATOR_GOES_ON = [
 
 /** What a bot is told of its place. Mousse holds it to the lines whatever it makes of this. */
 export function reportingNote(lines: ReportingLines, botId: string, bots: Pick<GroupInfo['bots'][number], 'botId' | 'name'>[]): string {
-  const seat = seatOf(lines, botId)
-  if (!seat) return ''
+  if (!seatOf(lines, botId)) return ''
   const name = (id: string) => JSON.stringify(bots.find((bot) => bot.botId === id)?.name ?? 'a bot that is gone')
   const powers = powersOf(lines, botId)
   const manager = managersOf(lines, botId)[0]
   const reports = lines.seats.filter((one) => one.reportsTo === botId)
   return [
-    `You are ${KIND[seat.kind]} in your owner's reporting lines, which only your owner can change.`,
+    'Your owner set who reports to whom among their bots here, and only they can change it.',
     manager ? `You report to ${name(manager.botId)}.` : 'You report to your owner.',
     ...(reports.length ? [`These bots report to you: ${reports.map((one) => name(one.botId)).join(', ')}.`] : []),
     ...(reports.length && powers.has('delegate')

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import * as fs from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
-import { REPORTING_POWERS, validSeats, type ReportingCopy, type ReportingLimits, type ReportingLines, type ReportingSeat } from '../../../shared/groupReporting'
+import { REPORTING_POWERS, validSeats, type ReportingCopy, type ReportingLimits, type ReportingLines, type ReportingPower, type ReportingSeat } from '../../../shared/groupReporting'
 import { atomicWriteFileSync } from '../../data/AtomicFs'
 import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
@@ -28,22 +28,26 @@ export type KeptOnServer = Whose & {
 }
 
 export const ID = /^[a-f0-9]{32}$/
-const KINDS = new Set<unknown>(['ceo', 'department', 'project'])
 
 export const cleanIds = (value: unknown): value is string[] => Array.isArray(value) && value.every((id) => typeof id === 'string' && ID.test(id))
 
-/** Seats as this file writes them, with nothing else in them. */
+/**
+ * Seats as this file writes them, with nothing else in them. Builds from before gave each a kind, and some a power over
+ * targets, which Mousse has none of: both are left out, which never gives a bot more.
+ */
 export function cleanSeats(value: unknown): ReportingSeat[] | undefined {
   if (!Array.isArray(value)) return undefined
   const seats: ReportingSeat[] = []
-  for (const one of value as Partial<ReportingSeat>[]) {
+  for (const one of value as (Partial<ReportingSeat> & { kind?: unknown })[]) {
     if (!one || typeof one !== 'object') return undefined
-    const { botId, channelId, kind, reportsTo, powers } = one
-    if (typeof botId !== 'string' || !ID.test(botId) || typeof channelId !== 'string' || !ID.test(channelId) || !KINDS.has(kind)) return undefined
+    const { kind: _kind, ...rest } = one
+    const { botId, channelId, reportsTo } = rest
+    const powers: unknown = Array.isArray(rest.powers) ? rest.powers.filter((power: string) => power !== 'targets') : rest.powers
+    if (typeof botId !== 'string' || !ID.test(botId) || typeof channelId !== 'string' || !ID.test(channelId)) return undefined
     if (reportsTo !== undefined && typeof reportsTo !== 'string') return undefined
     if (powers !== 'inherit' && !(Array.isArray(powers) && powers.every((power) => REPORTING_POWERS.includes(power)))) return undefined
-    const seat: ReportingSeat = { botId, channelId, kind: kind!, ...(reportsTo === undefined ? {} : { reportsTo }), powers: powers === 'inherit' ? powers : [...powers] }
-    if (!isDeepStrictEqual({ ...one }, seat)) return undefined
+    const seat: ReportingSeat = { botId, channelId, ...(reportsTo === undefined ? {} : { reportsTo }), powers: powers === 'inherit' ? powers : [...powers as ReportingPower[]] }
+    if (!isDeepStrictEqual({ ...rest, powers }, seat)) return undefined
     seats.push(seat)
   }
   return validSeats(seats) ? seats : undefined
@@ -74,7 +78,9 @@ export class ReportingStore {
 
   load(account: string, groupId: string): KeptLines | undefined {
     const kept = this.open(account, groupId, 'lines') as KeptLines | undefined
-    if (!kept || (Number.isSafeInteger(kept.version) && kept.version > 0 && cleanSeats(kept.seats) && cleanIds(kept.held ?? []))) return kept
+    if (!kept) return undefined
+    const seats = cleanSeats(kept.seats)
+    if (seats && Number.isSafeInteger(kept.version) && kept.version > 0 && cleanIds(kept.held ?? [])) return { ...kept, seats }
     throw refusal('storage_unavailable')
   }
 
@@ -84,7 +90,9 @@ export class ReportingStore {
 
   loadCopies(account: string, groupId: string): KeptCopies | undefined {
     const kept = this.open(account, groupId, 'copies') as KeptCopies | undefined
-    if (!kept || (!!kept.copies && Object.values(kept.copies).every(cleanCopy))) return kept
+    if (!kept) return undefined
+    const copies = Object.entries(kept.copies ?? {}).map(([device, copy]) => [device, cleanCopy(copy)] as const)
+    if (kept.copies && copies.every(([, copy]) => copy)) return { ...kept, copies: Object.fromEntries(copies) as KeptCopies['copies'] }
     throw refusal('storage_unavailable')
   }
 

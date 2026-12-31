@@ -3708,9 +3708,9 @@ it('drops an answer to another bot when the person it began with loses the yes b
 const linesOf = ([a, b, c]: [string, string, string], powers: ReportingPower[], version = 1): ReportingLines => ({
   groupId: GROUP, memberId: ME, version,
   seats: [
-    { botId: a, channelId: HELP, kind: 'ceo', powers },
-    { botId: b, channelId: HELP, kind: 'department', reportsTo: a, powers: 'inherit' },
-    { botId: c, channelId: HELP, kind: 'department', reportsTo: a, powers: 'inherit' }
+    { botId: a, channelId: HELP, powers },
+    { botId: b, channelId: HELP, reportsTo: a, powers: 'inherit' },
+    { botId: c, channelId: HELP, reportsTo: a, powers: 'inherit' }
   ]
 })
 

@@ -2452,11 +2452,11 @@ export class MmsProfileServices {
         responders: this.groupResponders,
         reporting: (groupId) => {
           const named = (botId: string) => this.groupResponders.personalOf(groupId, botId)
-          return this.reportingLines.of(groupId)?.seats.map(({ botId, channelId, kind, reportsTo, powers }) => {
+          return this.reportingLines.of(groupId)?.seats.map(({ botId, channelId, reportsTo, powers }) => {
             const mousseBotId = named(botId), manager = reportsTo === undefined ? undefined : named(reportsTo)
             // One that does not run here can't be named in a plan, so no plan from here can change these lines.
             if (!mousseBotId || (reportsTo !== undefined && !manager)) throw new Error('a bot of the reporting lines does not run here')
-            return { mousseBotId, channelId, kind, ...(manager ? { reportsTo: manager } : {}), ...(powers === 'inherit' ? {} : { powers }) }
+            return { mousseBotId, channelId, ...(manager ? { reportsTo: manager } : {}), ...(powers === 'inherit' ? {} : { powers }) }
           })
         },
         sections: setupSections({

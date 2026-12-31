@@ -10,7 +10,7 @@ const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 /** What a bot does without asking. The setup card says it in full. */
 const DOES: Record<ReportingPower, string> = {
-  delegate: 'gives tasks', targets: 'sets targets', handoff: 'hands work on', schedule: 'plans check-ins', tools: 'starts its tools'
+  delegate: 'gives work', handoff: 'hands work on', schedule: 'plans check-ins', tools: 'starts its tools'
 }
 
 /** This computer holds its bots to it in any case. */

@@ -37,7 +37,7 @@ export interface GroupSetupsDeps {
   /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
   creators?: Pick<GroupCreators, 'give' | 'check'>
   /** Who reports to whom there now, for a plan that changes it. Undefined: nobody. */
-  reporting?: (groupId: string) => { mousseBotId: string; channelId: string; kind: string; reportsTo?: string; powers?: readonly string[] }[] | undefined
+  reporting?: (groupId: string) => { mousseBotId: string; channelId: string; reportsTo?: string; powers?: readonly string[] }[] | undefined
   /** A card or its progress changed. */
   changed: (mousseBotId: string) => void
   now?: () => number
