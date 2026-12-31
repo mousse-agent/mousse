@@ -37,7 +37,8 @@ export type TargetsSetup = {
   opId: string
   /** `under`: the key of another item here. */
   items: { key: string; kind: GroupItem['kind']; botId: string; channelId: string; title: string; under?: string; due?: string; measure?: GroupItemMeasure }[]
-  views: GroupItemView[]
+  /** `home`: the channel that bot answers in. */
+  views: (GroupItemView & { home: string })[]
 }
 
 type Seat = { botId: string; channelId: string }
@@ -166,14 +167,14 @@ export class GroupTargets implements GroupTargetsPort {
   async setUp(setup: TargetsSetup, approved: () => boolean): Promise<void> {
     const { account, groupId, memberId, opId, items, views } = setup
     const keys = new Map(items.map((item) => [item.key, item]))
-    const seats = [...items, ...views.map(({ botId }) => ({ botId, channelId: this.deps.home(groupId, botId) ?? '' }))]
+    const seats = [...items, ...views.map(({ botId, home }) => ({ botId, channelId: home }))]
     if (!ID.test(groupId) || !ID.test(memberId) || !opId || keys.size !== items.length ||
         !items.every((item) => ID.test(item.botId) && ID.test(item.channelId) && isGroupItemTitle(item.title) &&
           (item.under === undefined || keys.has(item.under)) && (item.due === undefined || isGroupItemDue(item.due)) &&
           (item.measure === undefined || validMeasure(item.measure))) ||
-        !views.every((view) => ID.test(view.botId) && ID.test(view.channelId))) throw refusal('invalid_params')
+        !views.every((view) => ID.test(view.botId) && ID.test(view.channelId) && ID.test(view.home))) throw refusal('invalid_params')
     const request = digest(memberId, items.map((item) => [item.key, item.kind, item.botId, item.channelId, item.title, item.under ?? null, item.due ?? null, item.measure ? [item.measure.goal, item.measure.now, item.measure.unit] : null]),
-      views.map(({ botId, channelId }) => [botId, channelId]))
+      views.map(({ botId, home, channelId }) => [botId, home, channelId]))
     const before = () => {
       if (this.mine() !== account) throw refusal('unavailable')
       const kept = this.store.load(account, groupId)
@@ -194,8 +195,18 @@ export class GroupTargets implements GroupTargetsPort {
     const idOf = (key: string) => digest(groupId, 'setup', opId, key).slice(0, 32)
     const fresh = items.map(({ key, under, ...item }) =>
       this.fresh(kept, { ...item, itemId: idOf(key), made: digest(opId, key), ...(under === undefined ? {} : { parentId: idOf(under) }), by: 'owner' }))
-    const added = views.filter((view) => !kept.views.some((one) => one.botId === view.botId && one.channelId === view.channelId))
+    const added = views.filter((view) => !kept.views.some((one) => one.botId === view.botId && one.channelId === view.channelId)).map(({ botId, channelId }) => ({ botId, channelId }))
     this.put({ ...kept, views: [...kept.views, ...added], setups: [...kept.setups, { opId, request }] }, fresh)
+  }
+
+  /** Whether the owner approved any for this Group, so its bots get the tools. One that can't be read says so when used. */
+  has(groupId: string): boolean {
+    try {
+      const account = this.deps.owner()
+      return !!account && !!this.store.load(account, groupId)
+    } catch {
+      return true
+    }
   }
 
   /** This profile left or deleted that Group: all of it goes, whichever account's it is. */

@@ -111,3 +111,7 @@ export const isGroupItemDue = (value: unknown): value is string => {
   const at = new Date(`${value}T00:00:00Z`)
   return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(value)
 }
+
+/** What a bot's turn in a Group uses for them, once its owner approved targets there. */
+export const GROUP_TARGET_TOOLS = ['group_targets_read', 'group_targets_save'] as const
+export type GroupTargetTool = (typeof GROUP_TARGET_TOOLS)[number]
