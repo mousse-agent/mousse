@@ -185,7 +185,7 @@ export class World {
     const at = this.now()
     switch (op) {
       case 'groups.audience':
-        return { ...place, revision: String(group.revision), open: true, readers: group.members.map((m) => ({ ...m, because: ['member', ...(group.bots.some((b) => b.ownerMemberId === m.memberId) ? ['botOwner'] : [])] })), bots: group.bots.map(({ botId, name, ownerMemberId }) => ({ botId, name, ownerMemberId })) }
+        return { ...place, revision: String(group.revision), open: channel.isGeneral, readers: group.members.map((m) => ({ ...m, because: ['member', ...(group.bots.some((b) => b.ownerMemberId === m.memberId) ? ['botOwner'] : [])] })), bots: group.bots.map(({ botId, name, ownerMemberId }) => ({ botId, name, ownerMemberId })) }
       case 'groups.channels.info':
         return {
           ...place, name: channel.name, isGeneral: channel.isGeneral, ...this.unread(channel, me), revision: String(group.revision), memberIds: group.members.map((m) => m.memberId),

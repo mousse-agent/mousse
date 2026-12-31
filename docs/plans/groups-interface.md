@@ -17,7 +17,8 @@ Decided on 31 December 2026. It carries out "The first release" of [Groups, wher
 
 | Thing | Decision |
 |---|---|
-| **Use this answer** | Whoever asked, or whoever has the work, chooses a reply, or a bot's answer in the channel. Its own words and file show under the question. An edit of that reply turns the line into "Answer changed" until somebody chooses again. No bot, vote or emoji chooses. |
+| **Use this answer** | Whoever asked, or whoever has the work, chooses a reply, or a bot's answer in the channel. Its own words and file show under the question. An edit of that reply turns the line into "Answer changed" until somebody chooses again. No bot, vote or emoji chooses. Over the replies, where it stands itself, its first words in one line are enough. |
+| **Replies on the desktop** | Beside the channel. Without room for both they lie over it, with "‹ #launch" first in the header. The box says whom it answers: "Reply to Sam", under my own message "Add a reply". |
 | **Work** | One block: what, how far, who has it, and a link to the message where they said so. Moves only by "Hand over" and "Take it" / "Not me". Saying "it's mine" in chat moves nothing; a bot may offer the button. One or two people. |
 | **A bot and its sources** | A job names the messages and files it relies on. When one changes before the next act outside, the bot stops and says so. Nothing is claimed to be undone that isn't. |
 | **Waits for you** | One line under the header, only while something in this channel waits for me and is off screen. Tap jumps there. No button to approve on the line itself: the file under it may have changed. |

@@ -23,6 +23,8 @@ type Messages = ReadonlyMap<string, GroupMessage>
 
 /** The answers people chose, for the rows of a list of messages. Without `actions` they are only shown. */
 export type RowAnswers = {
+  /** The answers stand in this list themselves, so their question only names them. */
+  brief?: true
   /** What became of this message as an answer to another one. */
   at(message: GroupDisplayMessage): { by?: string; state?: 'chosen' | 'changed' | Missed['why'] } | undefined
   actions?: {
@@ -52,7 +54,7 @@ const stateAt = (messages: Messages | undefined, missed?: ReadonlyMap<string, Mi
 export const shownAnswers = (messages: Messages | undefined): RowAnswers => ({ at: stateAt(messages) })
 
 /** The answers of a channel, and choosing them. */
-export function useAnswers(chat: ProfileChat, view: GroupView, copy: GroupCopy | undefined): RowAnswers {
+export function useAnswers(chat: ProfileChat, view: GroupView, copy: GroupCopy | undefined, brief?: true): RowAnswers {
   const { changes } = chat
   const { groupId, myMemberId: me } = view.group
   const { channelId } = view.channel
@@ -61,6 +63,7 @@ export function useAnswers(chat: ProfileChat, view: GroupView, copy: GroupCopy |
   return useMemo(() => {
     const mine = (question: GroupMessage | undefined) => !!question && question.memberId === me && !question.botId && !question.removed
     return {
+      brief,
       at: stateAt(messages, missed),
       actions: {
         mayChoose(message) {
@@ -85,7 +88,7 @@ export function useAnswers(chat: ProfileChat, view: GroupView, copy: GroupCopy |
         }
       }
     }
-  }, [changes, view, groupId, channelId, me, messages, missed])
+  }, [changes, view, groupId, channelId, me, messages, missed, brief])
 }
 /** What a refused choice said at its reply goes with the channel. */
 export function useAnswersLeft({ changes }: ProfileChat, { group: { groupId }, channel: { channelId } }: GroupView) {
@@ -93,13 +96,13 @@ export function useAnswersLeft({ changes }: ProfileChat, { group: { groupId }, c
 }
 
 const MOST_FILES = 6
-/** Under a question: the reply that was chosen, in its own words and with its files. */
-export function ChosenAnswer({ message, group, files, at, actions, onSize }: {
+/** Under a question: the reply that was chosen, in its own words and with its files, or in one line. */
+export function ChosenAnswer({ message, group, files, at, answers: { actions, brief }, onSize }: {
   message: GroupDisplayMessage
   group: People
   files?: GroupFiles
   at: { groupId: string; channelId: string }
-  actions: RowAnswers['actions']
+  answers: RowAnswers
   onSize(): void
 }) {
   const { answer } = message
@@ -134,6 +137,18 @@ export function ChosenAnswer({ message, group, files, at, actions, onSize }: {
         </div>
       </div>
     )
+  const whose = sentence(!writer ? `Chosen by ${by}` : writer === by && !reply.botId ? writer : `${writer}, chosen by ${by}`)
+  if (brief) {
+    const words = reply && groupLine(ownWords(reply))
+    return (
+      <button key={which} type="button" className="group-answer" data-brief="" {...frame} title="Go to the answer" aria-label={`Answer: ${words ? words + ', ' : ''}${whose}`} disabled={!show} onClick={show}>
+        <span className="group-answer-mark"><Check size={11} strokeWidth={2.6} aria-hidden="true" /></span>
+        {words && <span dir="auto">{words}</span>}
+        <small>{whose}</small>
+        {answer.waits && <SendingIcon />}
+      </button>
+    )
+  }
   const text = reply && reply.text.trim() && !reply.fallback ? ownWords({ ...reply, files: undefined }) : ''
   const left = (reply?.files?.length ?? 0) - MOST_FILES
   return (
@@ -147,7 +162,7 @@ export function ChosenAnswer({ message, group, files, at, actions, onSize }: {
         )}
         {files && reply?.files && <GroupMessageFiles files={reply.files.slice(0, MOST_FILES)} source={files} at={{ ...at, messageId: reply.messageId }} onSize={onSize} />}
         <Leads to={show}>
-          {sentence(!writer ? `Chosen by ${by}` : writer === by && !reply.botId ? writer : `${writer}, chosen by ${by}`)}
+          {whose}
           {left > 0 && ` · ${left} more ${left === 1 ? 'file' : 'files'}`}
         </Leads>
         {answer.waits && <SendingIcon />}

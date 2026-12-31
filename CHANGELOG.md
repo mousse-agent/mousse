@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
 - In Groups, type @ to mention people as well as bots, or @channel for everyone in the channel. A message that mentions you stands out, and its notification no longer gets lost when others come right after it.
 - A Group whose server needs an update now says so on its row and in its channels, and goes on by itself after the update. Messages you write meanwhile wait and are sent then.
 - A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.

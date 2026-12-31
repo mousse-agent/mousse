@@ -4,7 +4,7 @@ import { groupList } from '../../../shared/groupCopy'
 import type { GroupMessage } from '../../../shared/groupMessages'
 import type { GroupSend } from '../../../shared/groups'
 import { groupLine } from '../../../shared/groupWords'
-import { X } from '../../lib/icons'
+import { ChevronLeft, X } from '../../lib/icons'
 import { openReplies, repliesBox, useReplies, type RepliesAt } from '../../stores/groupReplies'
 import type { ProfileChat } from '../../stores/profileGroups'
 import type { GroupView } from '../../stores/groupsStore'
@@ -24,20 +24,31 @@ import { useRepliesRead } from './useRepliesRead'
 import { useSeen } from './useSeen'
 import { useShownChannel } from './useShownChannel'
 
-/** The replies to one message, beside its channel. Another channel closes them. What was written stays in their box. */
-export function RepliesPanel({ chat, view }: { chat: ProfileChat; view: GroupView }) {
+/** The replies to one message, beside its channel or `over` it. Another channel closes them. What was written stays in their box. */
+export function RepliesPanel({ chat, view, over }: { chat: ProfileChat; view: GroupView; over: boolean }) {
   const at = useReplies((s) => s.at)
   const here = at && at.groupId === view.group.groupId && at.channelId === view.channel.channelId
   useEffect(() => {
     if (at && !here) openReplies(undefined)
   }, [at, here])
-  return here ? <Replies key={at.messageId} chat={chat} view={view} at={at} /> : null
+  return here ? <Replies key={at.messageId} chat={chat} view={view} at={at} over={over} /> : null
 }
 
 const NO_PLACE = { place: () => undefined, keepPlace: () => {} }
 const FAILED: Record<string, string> = { gone: 'These replies are no longer kept.', access_denied: 'You can’t open these replies any more.' }
 
-function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: RepliesAt }) {
+/** What the box says before anything is written in it: whom it answers. */
+function boxLabel(parent: GroupMessage | undefined, { group, channel }: GroupView): string {
+  if (parent && !parent.removed) {
+    const { botId, memberId } = parent
+    if (!botId && memberId === group.myMemberId) return 'Add a reply'
+    const writer = botId ? group.bots.find((b) => b.botId === botId) : group.members.find((m) => m.memberId === memberId)
+    if (writer) return 'Reply to ' + writer.name
+  }
+  return 'Reply in #' + channel.name
+}
+
+function Replies({ chat, view, at, over }: { chat: ProfileChat; view: GroupView; at: RepliesAt; over: boolean }) {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { channelId } = channel
@@ -123,7 +134,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
   }, [chat, parentId])
   const files = useComposerFiles(box, view)
   const changes = useMessageChanges(chat, view, copy, parentId)
-  const answers = useAnswers(chat, view, copy)
+  const answers = useAnswers(chat, view, copy, true)
   const lastPrompt = () => void changes.editLast(sending?.filter((m) => own.shows(m.input)))
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const count = Math.max(parent?.replies?.count ?? 0, messages?.filter((m) => !m.removed).length ?? 0) + waiting
@@ -134,8 +145,16 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
           <h2>Replies</h2>
           <AudienceLine {...readers} me={myMemberId} />
         </div>
-        <button ref={close} type="button" className="settings-icon-btn" title="Close" aria-label="Close replies" onClick={() => openReplies(undefined)}>
-          <X size={16} />
+        {/* One button, wherever it stands: the keyboard stays on it when the window gets another width. */}
+        <button
+          ref={close}
+          type="button"
+          className={over ? 'group-replies-back' : 'settings-icon-btn'}
+          title={over ? undefined : 'Close'}
+          aria-label={over ? 'Back to #' + channel.name : 'Close replies'}
+          onClick={() => openReplies(undefined)}
+        >
+          {over ? <><ChevronLeft size={16} aria-hidden="true" /><span>#{channel.name}</span></> : <X size={16} />}
         </button>
       </header>
       <section className="chat-conversation group-conversation">
@@ -185,7 +204,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
             view={view}
             composerArea={area}
             disabled={failed === 'access_denied' || failed === 'gone'}
-            label={'Reply in #' + channel.name}
+            label={boxLabel(parent, view)}
             said={() => [...(copy ? groupList(copy) : []), ...(parent ? [parent] : []), ...history.messages]}
             lastPrompt={lastPrompt}
             files={files}

@@ -314,7 +314,7 @@ function GroupMessageRow({
           <GroupReactionBadges reactions={reacted} me={group.myMemberId} picked={picked} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} />
         )}
         {answers && <AnswerMark message={message} answers={answers} group={group} focusRow={focusRow} />}
-        {answers && <ChosenAnswer message={message} group={group} files={files} at={{ groupId, channelId }} actions={answers.actions} onSize={onSize} />}
+        {answers && <ChosenAnswer message={message} group={group} files={files} at={{ groupId, channelId }} answers={answers} onSize={onSize} />}
         {branches && <div className="group-branches-off">{branches}</div>}
         {outgoing?.state === 'failed' && (
           <NotSentLine

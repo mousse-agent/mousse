@@ -259,7 +259,7 @@ and who chose it, and the reply says "Chosen by you". Only the person who asked 
 The Group's server decides (`groups.messages.answer`).
 
 - Press the answer to go to the reply. Replies before it that are not loaded yet are read first. A long answer shows its
-  first lines and **Show more**, and up to six of its files.
+  first lines and **Show more**, and up to six of its files. Over the replies, where it stands itself, one line names it.
 - Choose another reply to put it in its place. **More**, then **Take the answer back** leaves the question without one.
 - When the reply is edited, the question says "Answer changed" and shows none of its words until you choose again. When
   it is deleted, the question says "The answer was removed".
