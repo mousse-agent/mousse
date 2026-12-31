@@ -71,7 +71,7 @@ export function groupClientInstalled(): boolean {
  * Remove this allowlist once mousse-spaces offers a hello-level marker.
  */
 export const UNCAPPED_COMMITS: ReadonlySet<string> = new Set([
-  'a46e885a0cf2d8eff3887c3b3916294c4729cf67cd1aa25ce6593281ca9531c1'
+  '31dbe06ae6f9aef61587a33a96f07687ed49ffc25dcc6802e6937f270369124b'
 ])
 
 /** Whether the bundled client's `SPACES_COMMIT` stamp supports `hello.abilities` and `groups.watch.uncapped`. */

@@ -196,20 +196,18 @@ export function mentionsPage(value: unknown, groupId: string, botId: string, bot
   let last: bigint | undefined
   const mention: Rule = (v) => {
     const fields = {
-      cursor: count, channelId: id, messageId: id, memberId: id, sequence: count, version: token, created: Number.isSafeInteger, committed: Number.isSafeInteger,
+      cursor: count, place: readTo, channelId: id, messageId: id, memberId: id, sequence: count, version: token, created: Number.isSafeInteger, committed: Number.isSafeInteger,
       text: (t: unknown) => typeof t === 'string'
     }
     const other: Fields = bots ? { botId: (b) => id(b) && b !== botId, askerId: id } : {}
-    if (!shape(v, fields, { place: readTo, parentId: id, people: (p) => Array.isArray(p) && p.every(id), answered: (a) => a === true, truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true, ...other }) || !chain(v)) return false
+    if (!shape(v, fields, { parentId: id, people: (p) => Array.isArray(p) && p.every(id), answered: (a) => a === true, truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true, ...other }) || !chain(v)) return false
     const cursor = BigInt((v as Mention).cursor)
     const later = last === undefined || cursor > last
     last = cursor
     return later
   }
-  const given = { groupId: (g: unknown) => g === groupId, botId: (b: unknown) => b === botId, start: count, head: count, mentions: (m: unknown) => Array.isArray(m) && m.every(mention) }
-  const page = strict<Mentions>(value, shape(value, given, { place: readTo, reset: (r) => r === true }))
-  // The packed client gives no places yet: its numbers do until it does.
-  return { ...page, place: page.place ?? page.head, mentions: page.mentions.map((row) => ({ ...row, place: row.place ?? row.cursor })) }
+  const given = { groupId: (g: unknown) => g === groupId, botId: (b: unknown) => b === botId, start: count, head: count, place: readTo, mentions: (m: unknown) => Array.isArray(m) && m.every(mention) }
+  return strict(value, shape(value, given, { reset: (r) => r === true }))
 }
 
 export const posted = (value: unknown) => strict<{ messageId: string; sequence: string }>(value, shape(value, { messageId: id, sequence: count }))

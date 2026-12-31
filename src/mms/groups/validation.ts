@@ -75,7 +75,9 @@ const unreachableSummary = exact({
   unreachable: (v) => typeof v === 'string' && /^[a-z0-9_]{1,40}$/.test(v),
   channels: (v) => Array.isArray(v) && v.length === 0
 })
-const member = exact({ memberId: id, name, role })
+const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+/** `picture`: which one they have. `follows`: on this person's own row, whose Mousse ID it is kept like. Nothing shows them yet. */
+const member = exact({ memberId: id, name, role }, { picture: fingerprint, follows: fingerprint })
 export const validAudienceInput = exact(channel)
 const channelAudience = exact({
   ...channel, revision: count, open: flag,
@@ -379,7 +381,6 @@ const creationState: Rule = (v) =>
   exact({ state: (s) => s === 'failed', errorCode })(v)
 const deviceOp = { operationId: token }
 // SHA-256 of the private server key, as the pinned client prints it.
-const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const serverInputs = {
   'groups.protect': exact({ value: privateInput }),
   'groups.connect': exact({ intent: (v) => v === 'create', locator: (v) => v === 'server_link', codeHandle: handle }),

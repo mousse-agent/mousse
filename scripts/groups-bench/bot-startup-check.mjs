@@ -7,7 +7,7 @@
 // With --split-reply: runs the reusable owner streaming + local MCP tool + [NEXT MESSAGE] split-reply scenario ONLY
 // when this checkout has src/mms/groups/bots/replyMessages.ts. Otherwise logs a skip and exits 0.
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -514,6 +514,32 @@ async function runDefaultScenario() {
       await until('the bot answers', 45_000, async () => (await saysAfter(jo, question)).length || undefined)
       must(model.last.text.endsWith('which oven?') && model.last.text.length > 16_000, 'the model did not get all of it')
     })
+  })
+
+  await check('after the server is restored from a backup the bot answers what is asked then, once each', async () => {
+    const asksTwo = (first, second) => as(GROUP, 'jo', async (jo) => {
+      const out = []
+      for (const text of [first, second]) {
+        const question = await asksBot(jo, text)
+        await until(`the bot answers "${text}"`, 45_000, async () => (await saysAfter(jo, question)).length || undefined)
+        await sleep(1500)
+        out.push(...await saysAfter(jo, question))
+      }
+      return { out, head: BigInt((await jo.ask('groups.history', { channelId: designId })).head) }
+    })
+    const backup = server.data + '-backup'
+    await server.stop()
+    cpSync(server.data, backup, { recursive: true })
+    await server.start()
+    const lost = await asksTwo('Which oven was lost?', 'Which tray was lost?')
+    await server.stop()
+    renameSync(server.data, server.data + '-lost')
+    renameSync(backup, server.data)
+    await server.start()
+    model.resetStats()
+    const { out, head } = await asksTwo('Which oven is left?', 'Which tray is left?')
+    must(head <= lost.head, 'the numbers of the channel went on')
+    must(out.length === 2 && model.stats.total === 2, `the model was asked ${model.stats.total} times, the bot said ${JSON.stringify(out)}`)
   })
 
   const OTHER = 'Oven helper'
