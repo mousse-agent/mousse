@@ -730,6 +730,26 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.store.job(jobId)?.state).toBe('done')
   })
 
+  it.each([
+    ['the bot read that its work goes on', true, 'turn', 1],
+    ['the follower saw that its work goes on', false, 'turn', 1],
+    ['the wake said the thread was done', true, 'settled', 0]
+  ] as const)('a wake told of the reply, and the work ends later with no new run: %s', async (_name, read, on, count) => {
+    const { w, threadId, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    w.f.store.insertReminder({ id: 'rem_t', botId: w.botId, dueAt: new Date(w.f.clock.now).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: new Date(w.f.clock.now).toISOString(), wake: true, event: { kind: 'thread', threadId, ...(on === 'settled' ? { on } : { runId: work!.runId }) }, starter: 'local' })
+    w.f.store.run("UPDATE bot_reminders SET fired_json = ?, status = 'delivered' WHERE id = 'rem_t'", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: work!.runId, ...(on === 'settled' ? { settled: true } : {}) }))
+    if (read) w.f.bots.resultRead(w.botId, owner.id, { runId: work!.runId, goesOn: true })
+    else w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    expect(notices()).toEqual([])
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toHaveLength(count)
+    expect(w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith('job:') && row.status === 'cancelled')).toEqual([])
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
   it('a computer that goes back to an older Mousse leaves in doubt whether its subagents still work', async () => {
     const { w, owner, notices, followed } = await onTheMac()
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })

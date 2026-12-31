@@ -3355,6 +3355,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const read = this.resultsRead.get(activationId) ?? new Set<string>()
     this.resultsRead.set(activationId, read.add('watcherId' in result ? result.watcherId : result.goesOn ? replyOnly(result.runId) : result.runId))
+    if ('runId' in result && result.goesOn) {
+      for (const job of this.store.openJobs()) {
+        const sent = job.botId === botId ? this.store.remoteRunOf(job) : undefined
+        if (sent?.run === result.runId && !sent.goesOn) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOn: true })
+      }
+    }
     for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) this.takeReadNotice(row)
   }
 
@@ -14315,12 +14321,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // One that named a later run of this work makes this reply old news.
       const old = this.store.toldDoneSince(job.botId, job.threadId, sent.at).some(({ runId }) => runId !== undefined && nextRunIds.includes(runId))
       if (!wake && !old && end.status === 'done') this.stepJob(this.asSent(job), { ...seen, status: 'subagents' })
-      if (!nextRunId) return
+      if (!nextRunId) {
+        if (!sent.goesOn) this.store.followRemoteRun(job, work.runId, sent.by, { ...sent, goesOn: true })
+        return
+      }
       this.store.followRemoteRun(job, nextRunId, sent.by, { at: sent.at, first: sent.first ?? work.runId })
       this.syncRemoteWork()
       return
     }
-    if (sent && !wake) return this.stepJob(this.asSent(job), seen)
+    // A wake on that run told of its reply; the end of work that went on after it is still news.
+    if (sent && (!wake || (sent.goesOn && !wake.settled))) return this.stepJob(this.asSent(job), seen)
     this.endQuietly(job, end.status, endedLine(seen))
   }
 

@@ -2786,28 +2786,28 @@ export class BotStore {
     return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
   }
 
-  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`work`: when that work was sent and the run it began with, for a later run of it): its end is news for the bot. */
-  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, work: { at?: string; first?: string } = {}): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: work.at ?? this.now(), by, ...(work.first ? { first: work.first } : {}) }))
+  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`work`: when that work was sent and the run it began with, for a later run of it, and that it was seen to go on after `runId` ended): its end is news for the bot. */
+  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, work: { at?: string; first?: string; goesOn?: true } = {}): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: work.at ?? this.now(), by, ...(work.first ? { first: work.first } : {}), ...(work.goesOn ? { goesOn: true } : {}) }))
   }
 
   /** The run `followRemoteRun` kept for the job, since when, and the turn that started it; undefined for work from before Mousse followed it. */
-  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string; first?: string } | undefined {
+  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string; first?: string; goesOn?: true } | undefined {
     const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', job.botId, `${REMOTE_WORK_KEY}${job.id}`)?.value
-    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string; first?: string }
+    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string; first?: string; goesOn?: true }
   }
 
   /**
    * What a wake of the bot has to do with the end of a run of thread `threadId`, handed on at `since` (`runIds`: the run,
    * and the one a pause or restart handed it on to): `waits`, one is still to tell of it, also while it fired and its turn
-   * is not queued yet; or what the wake that told of it said. Undefined: none does, as when it was cancelled or gave up.
+   * is not queued yet; or what the wake that told of it said (`settled`: that the thread was done, not only that run). Undefined: none does, as when it was cancelled or gave up.
    */
-  wakeOnRun(botId: string, threadId: string, runIds: readonly string[], since: string): 'waits' | { told: string } | undefined {
+  wakeOnRun(botId: string, threadId: string, runIds: readonly string[], since: string): 'waits' | { told: string; settled?: true } | undefined {
     const wakes = this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status <> 'cancelled' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf)
       .filter((wake) => wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || runIds.includes(wake.event.runId)))
     const tells = ({ fired, dueAt }: BotReminderRow) =>
       // By the run it saw end. One that names none (the thread was archived, or an older build fired it) counts by its time.
-      fired?.kind === 'thread' && (fired.runId ? runIds.includes(fired.runId) : dueAt >= since) ? { told: fired.status } : undefined
+      fired?.kind === 'thread' && (fired.runId ? runIds.includes(fired.runId) : dueAt >= since) ? { told: fired.status, ...(fired.settled ? { settled: true as const } : {}) } : undefined
     return wakes.filter((wake) => wake.status === 'delivered').map(tells).find(Boolean)
       ?? (wakes.some((wake) => wake.status === 'waiting' && (!wake.fired || tells(wake))) ? 'waits' : undefined)
   }
