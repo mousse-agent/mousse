@@ -61,6 +61,9 @@ class FakeGroup {
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [OTHER_ANN, 'Ann']])
   help = { memberIds: [ME, ANN, OTHER_ANN], botIds: [] as string[], canManage: true, adminsOnly: false }
   bots = new Map<string, string>()
+  /** Whose a bot is, when it is not mine. */
+  owners = new Map<string, string>()
+  inactive = new Set<string>()
   looks = new Map<string, string>()
   journal = new Map<string, { botId: string; request: string }>()
   feed: (Row & { botId: string })[] = []
@@ -132,7 +135,7 @@ class FakeGroup {
           members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })), role: this.role,
           channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0 }, { channelId: HELP, name: 'help', isGeneral: false, unread: 0 }],
           bots: [...this.bots].map(([botId, name]) => ({
-            botId, name, ownerMemberId: ME, online: true, ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
+            botId, name, ownerMemberId: this.owners.get(botId) ?? ME, online: true, ...(this.inactive.has(botId) ? { inactive: true } : {}), ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
           }))
         }
       case 'groups.channels.info':
@@ -2037,6 +2040,97 @@ describe('the bot that made the Group', () => {
       ['the schedule that began it is paused', () => { stands = false }],
       ['another account is signed in', () => { account = 'acc2' }]
     ]
+
+    /** One more bot of its owner, which runs here, and one of Ann's, both in its channel. */
+    async function crew() {
+      group.asks = true
+      const { botId: own } = await running.at(-1)!.save(change({ opId: 'Target', name: 'Target' }))
+      const hers = hex(406)
+      group.bots.set(hers, 'Hers')
+      group.owners.set(hers, ANN)
+      group.help.botIds.push(hers)
+      group.changed()
+      await settled()
+      return { own, hers, both: `<@${own}> <@${hers}>` }
+    }
+    /** Whom that bot's messages started, as the Group's server has it. */
+    const startedBy = (botId: string) => group.feed.filter(({ from }) => from === botId).map((row) => row.botId)
+
+    it("asks its owner's bot when a result comes back, and neither is offered nor starts the bot of somebody else", async () => {
+      const { botId } = await goesOn()
+      const { own, hers, both } = await crew()
+      think = async () => (requests.at(-1)!.settings.name === 'Target' ? 'done' : both)
+      group.mention(botId, ME, 'results')
+      await settled()
+      await settled()
+      expect(requests[0]!.settings.instructions).toContain(`<@${own}>`)
+      expect(requests[0]!.settings.instructions).not.toContain(hers)
+      expect(startedBy(botId)).toEqual([own])
+      expect(askedBots()).toEqual(['Helper', 'Target'])
+      // What it wrote is still read, with both names.
+      expect(group.texts()).toEqual(['@Target @Hers', 'done'])
+    })
+
+    const loses: [string, (own: string) => void][] = [
+      ['becomes the bot of somebody else', (own) => void group.owners.set(own, ANN)],
+      ['is inactive', (own) => void group.inactive.add(own)],
+      ['leaves the channel', (own) => void (group.help.botIds = group.help.botIds.filter((id) => id !== own))]
+    ]
+    describe.each([['once the answer is written', false], ['just as it is posted', true]])('%s', (_, atPost) => {
+      it.each(loses)('starts nobody when the bot it asks %s', async (_, happens) => {
+        const { botId } = await goesOn()
+        const { own } = await crew()
+        think = async () => {
+          if (!atPost) {
+            happens(own)
+            group.changed()
+          }
+          return `<@${own}>`
+        }
+        // The server has the change already, and the word of it is still on its way.
+        let left = atPost ? 1 : 0
+        group.before = (op) => {
+          if (op !== 'groups.bots.reply' || !left) return
+          left--
+          happens(own)
+          group.revision++
+        }
+        group.mention(botId, ME, 'results')
+        await settled()
+        await online()
+        expect(left).toBe(0)
+        expect(requests).not.toEqual([])
+        expect(startedBy(botId)).toEqual([])
+        expect(group.texts()).toEqual([])
+      })
+    })
+
+    it.each(ends)('starts nobody when %s before the answer is posted', async (_, happens) => {
+      const { botId, end } = await goesOn()
+      const { own } = await crew()
+      think = async () => {
+        happens(end)
+        return `<@${own}>`
+      }
+      group.mention(botId, ME, 'results')
+      await settled()
+      await online()
+      expect(requests).toHaveLength(1)
+      expect(startedBy(botId)).toEqual([])
+      expect(group.texts()).toEqual([])
+    })
+
+    it.each([[false], [true]])('leaves a turn that its owner began as it is (with reporting lines: %s)', async (lined) => {
+      let both = ''
+      const { botId } = await maker(async () => both)
+      const made = await crew()
+      both = made.both
+      // Its place gives it no line to either. Without lines the Group's own rule stands: any bot of the channel.
+      if (lined) reporting = linesOf([hex(407), botId, made.own], [])
+      group.mention(botId, ME, 'q')
+      await settled()
+      expect(startedBy(botId)).toEqual(lined ? [made.own] : [made.own, made.hers])
+    })
 
     it("reads the channels its owner can, with none of their tools, and posts once at the revision it was checked at", async () => {
       const { botId, asked } = await goesOn()
