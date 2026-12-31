@@ -2075,6 +2075,7 @@ export class MmsProfileServices {
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
+      seek: () => this.groupResponders.wake(),
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {

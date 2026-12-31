@@ -123,9 +123,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # sshAddApp takes as long as half of the others together.
+          # pathSwitch waits out a call of two and a half minutes, so it goes with the shorter half.
           - part: adding
             tests: >-
+              tests/netEngine/checks/pathSwitch.test.ts
               tests/netEngine/checks/sshAddApp.test.ts
               tests/netEngine/confirmedLink.test.ts
               tests/netEngine/deviceNames.test.ts
@@ -137,7 +138,7 @@ jobs:
               tests/netEngine/startOverRoutes.test.ts
               tests/net/bridge/routed/connectWait.test.ts
           - part: using
-            tests: $(find tests/netEngine/checks -name '*.test.ts' ! -name sshAddApp.test.ts)
+            tests: $(find tests/netEngine/checks -name '*.test.ts' ! -name sshAddApp.test.ts ! -name pathSwitch.test.ts)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
