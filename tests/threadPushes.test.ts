@@ -215,29 +215,39 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
       await inThread('t1', folder, `git checkout -q -b ${stack} && git commit -q --allow-empty -m base && git checkout -q -b ${stack}-tip && git commit -q --allow-empty -m tip && ${command.replaceAll('BASE', stack)}`)
       expect(await branches(), command).toEqual([['t1', stack], ['t1', command.includes('top') ? `${stack}-top` : `${stack}-tip`]])
     }
-    // Pushes that take about as long as they do to a real host, looked into once the next ones ended too.
-    const again = () => {
+    const again = (settleMs = 20) => {
       stop()
-      pushes = new ThreadPushes(undefined, join(root, 'temp'), 1_500)
+      pushes = new ThreadPushes(undefined, join(root, 'temp'), settleMs)
       stop = pushes.onPush((news) => { told.push(...news) })
       told.length = 0
       return nextSecond()
     }
-    const slowly = (seconds: number) => `git push -q --receive-pack='sleep ${seconds}; git-receive-pack' origin HEAD`
-    await again()
+    // Pushes that take about as long as they do to a real host, looked into once the next ones ended too.
+    const slowly = (seconds: number, branch = 'HEAD') => `git push -q --receive-pack='sleep ${seconds}; git-receive-pack' origin ${branch}`
+    await again(1_500)
     await inThread('t1', folder, `for branch in a b c d e; do git checkout -q -b $branch && git commit -q --allow-empty -m $branch && ${slowly(0.9)}; done`)
     expect(await branches()).toEqual(['a', 'b', 'c', 'd', 'e'].map((branch) => ['t1', branch]))
     // Someone else pushes the branch that was checked out until then, in the second it changed: also when the thread goes on to another.
     const outside = 'env -u GIT_TRACE2_EVENT -u GIT_TRACE2_PARENT_SID git push -q origin HEAD'
-    for (const [branch, next] of [['alternate', 'true'], ['other', `git checkout -q -b another && git commit -q --allow-empty -m next && unset GIT_COMMITTER_DATE && ${slowly(1.1)}`]]) {
-      await again()
+    for (const [branch, next, settleMs] of [['alternate', 'true', 20], ['other', `git checkout -q -b another && git commit -q --allow-empty -m next && unset GIT_COMMITTER_DATE && ${slowly(1.1)}`, 1_500]] as const) {
+      await again(settleMs)
       await inThread('t1', folder, `export GIT_COMMITTER_DATE="$(date +%s) +0000"; git commit -q --allow-empty -m last && ${outside} && git checkout -q -b ${branch} && git commit -q --allow-empty -m six && git push -q -u origin HEAD && ${next}`)
       expect(await branches(), branch).toEqual([])
     }
-    // A branch the command names is no question.
-    await inThread('t1', folder, 'git checkout -q -b named && git commit -q --allow-empty -m seven && git push -q origin named')
-    await run('git', ['push', '-q', 'origin', 'alternate:theirs'], { cwd: folder, env: base })
-    expect(await branches()).toEqual([['t1', 'named']])
+    // A branch that is sent twice accounts for one push of it.
+    await again()
+    await inThread('t1', folder, `export GIT_COMMITTER_DATE="$(date +%s) +0000"; git commit -q --allow-empty -m last && ${outside} && git checkout -q -b base && git commit -q --allow-empty -m base && git push -q origin base && git checkout -q -b tip-two && git commit -q --allow-empty -m tip && git push -q -u origin base HEAD`)
+    expect(await branches()).toEqual([['t1', 'base']])
+    // A branch the command names is the thread's, whoever pushed before it.
+    await again()
+    await inThread('t1', folder, `export GIT_COMMITTER_DATE="$(date +%s) +0000"; git commit -q --allow-empty -m last && ${outside} && git checkout -q -b mine && git commit -q --allow-empty -m one && git push -q origin HEAD && git commit -q --allow-empty -m two && ${slowly(0.9, 'mine')}`)
+    expect(await branches()).toEqual([['t1', 'mine'], ['t1', 'mine']])
+    // Neither tags nor the branches of a pattern are the branch that is checked out.
+    for (const [command, sent] of [['git tag -a -m tag v1 && git push -q --tags origin', []], ["git push -q origin 'refs/heads/bas*:refs/heads/to/*'", []], ["git checkout -q -b me/one && git push -q origin 'refs/heads/me/*:refs/heads/to/*'", [['t1', 'to/one']]]] as const) {
+      await again()
+      await inThread('t1', folder, `export GIT_COMMITTER_DATE="$(date +%s) +0000"; git commit -q --allow-empty -m last && ${outside} && ${command}`)
+      expect(await branches(), command).toEqual(sent)
+    }
   }, 60_000)
 
   it('tells apart two threads that push from one repository at once: by the branch and remote each sends to, else not at all', async () => {
@@ -382,10 +392,14 @@ it('keeps of a command line only the branches it names', () => {
   expect(JSON.stringify(command)).not.toContain('hunter2')
   // The branch that is checked out, under its own name or where its settings say.
   for (const refspec of ['HEAD', '@', '+HEAD']) expect(gitCommandOf(events('push', '-u', 'origin', refspec))).toMatchObject({ push: { sends: { to: [null], from: [] } } })
-  for (const args of [[], ['origin'], ['--tags', 'origin']]) expect(gitCommandOf(events('push', ...args)), args.join(' ')).toMatchObject({ push: { sends: { to: [], from: [null] } } })
-  for (const args of [['origin', ':'], ['--all', 'origin'], ['--mirror'], ['origin', 'refs/heads/*:refs/heads/*']]) {
-    expect(gitCommandOf(events('push', ...args)), args.join(' ')).toMatchObject({ push: { sends: { to: [], from: ['*'] } } })
+  const sends = (...args: string[]) => (gitCommandOf(events('push', ...args)) as { push: { sends: unknown } }).push.sends
+  for (const args of [[], ['--follow-tags']]) expect(sends(...args), args.join(' ')).toEqual({ to: [], from: [null], every: [] })
+  for (const args of [['--tags'], ['--tag']]) expect(sends(...args, 'origin')).toEqual({ remote: 'origin', to: [], from: [], every: [] })
+  const every = ['refs/heads/*', 'refs/heads/*']
+  for (const args of [['origin', ':'], ['origin', '+:'], ['origin', '--all'], ['--mirror', 'origin'], ['origin', '+refs/heads/*:refs/heads/*'], ['origin', 'refs/heads/*']]) {
+    expect(sends(...args), args.join(' ')).toEqual({ remote: 'origin', to: [], from: [], every: [every] })
   }
+  expect(sends('origin', 'refs/heads/me/*:refs/heads/x/*', 'main', ':gone')).toEqual({ remote: 'origin', to: ['gone'], from: ['main'], every: [['refs/heads/me/*', 'refs/heads/x/*']] })
 })
 
 it('reads nothing into another command’s events', () => {

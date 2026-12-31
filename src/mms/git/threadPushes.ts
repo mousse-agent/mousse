@@ -44,7 +44,7 @@ interface PushCommand {
   own?: true
 }
 
-/** What a command line says a push sends. Null stands for the branch that is checked out, `*` for all there are. */
+/** What a command line says a push sends. Null stands for the branch that is checked out. */
 interface Sends {
   /** The remote it names. */
   remote?: string
@@ -52,6 +52,14 @@ interface Sends {
   to: ReadonlyArray<string | null>
   /** Branches here; where they go is the configuration's to say. */
   from: ReadonlyArray<string | null>
+  /** Every branch here whose whole name is like the first, there named as the second says: `refs/heads/*`. */
+  every: ReadonlyArray<readonly [string, string]>
+}
+
+/** One branch that a push sends, and where to. */
+interface Send {
+  by: RepositoryPush
+  place: ReadonlySet<string>
 }
 
 interface RepositoryPush extends PushCommand {
@@ -83,27 +91,43 @@ const LOG_ENTRIES = 50
 /** The options of `git push` that take the argument after them. */
 const WITH_VALUE = new Set(['-o', '--push-option', '--repo', '--receive-pack', '--exec', '--recurse-submodules'])
 
+const HEADS = 'refs/heads/'
+const EVERY_BRANCH = [`${HEADS}*`, `${HEADS}*`] as const
+
 /** `push <remote> <branch>`, `push <remote> <what>:<branch>`, or nothing said. */
 function sendsOf(argv: unknown): Sends {
   const args = Array.isArray(argv) ? argv.map(String) : []
+  const said = (option: RegExp): boolean => args.some((arg) => option.test(arg))
   const [remote, ...refspecs] = args.slice(args.indexOf('push') + 1).filter((arg, index, all) => !arg.startsWith('-') && !WITH_VALUE.has(all[index - 1]))
+  const every: Array<readonly [string, string]> = said(/^--(?:all|branches|mirror)$/) ? [EVERY_BRANCH] : []
   const to: Array<string | null> = []
-  const from: Array<string | null> = args.some((arg) => /^--(?:all|branches|mirror)$/.test(arg)) ? ['*'] : refspecs.length ? [] : [null]
+  // `--tags` alone sends no branch.
+  const from: Array<string | null> = refspecs.length || every.length || said(/^--tags?$/) ? [] : [null]
   for (const refspec of refspecs) {
-    const [, colon, place] = /^\+?(?:.*(:))?(.*)$/s.exec(refspec)!
-    const branch = place.replace(/^refs\/heads\//, '')
-    if (!branch || branch.includes('*')) from.push('*')
-    else if (!colon && (branch === 'HEAD' || branch === '@')) to.push(null)
-    else (colon ? to : from).push(branch)
+    const [what, place] = refspec.replace(/^\+/, '').split(/:(.*)/s)
+    const branch = (place ?? what).replace(HEADS, '')
+    if (what.includes('*')) every.push([what, place ?? what])
+    else if (!what && !place) every.push(EVERY_BRANCH)
+    else if (place === undefined && (branch === 'HEAD' || branch === '@')) to.push(null)
+    else (place === undefined ? from : to).push(branch)
   }
-  return { ...(remote ? { remote } : {}), to, from }
+  return { ...(remote ? { remote } : {}), to, from, every }
+}
+
+/** Where a pattern sends this branch; undefined when it does not. */
+function sentAs(branch: string, [here, there]: readonly [string, string]): string | undefined {
+  const [start, end] = here.split('*')
+  const name = HEADS + branch
+  if (name.length < start.length + end.length || !name.startsWith(start) || !name.endsWith(end)) return undefined
+  const place = there.replace('*', () => name.slice(start.length, name.length - end.length))
+  return place.startsWith(HEADS) ? place.slice(HEADS.length) : undefined
 }
 
 /** What Git's event file of a finished command says when it pushed or packed; undefined for any other. */
 export function gitCommandOf(events: string): { push: PushCommand } | { packed: string } | undefined {
   if (!/"name":"(?:push|pack-objects)"/.test(events)) return undefined
   let folder: string | undefined
-  let sends: Sends = { to: [], from: [] }
+  let sends: Sends = { to: [], from: [], every: [] }
   let startedAt = Number.NaN
   let command: unknown
   let last: Record<string, unknown> = {}
@@ -180,7 +204,7 @@ export class ThreadPushes {
   /** A push Mousse itself made for the thread. Remembered at once, for the push of another thread that is being looked into. */
   made(threadId: string, folder: string, { remote, branch, commit }: { remote: string; branch: string; commit: string }): Promise<void> {
     const at = Date.now()
-    const known = this.located([{ sid: '', threadId, folder, sends: { remote, to: [branch], from: [] }, startedAt: at - LOGGED_BEFORE_END_MS, endedAt: at, own: true }])
+    const known = this.located([{ sid: '', threadId, folder, sends: { remote, to: [branch], from: [], every: [] }, startedAt: at - LOGGED_BEFORE_END_MS, endedAt: at, own: true }])
     return this.next(async () => {
       await known
       this.tell(await this.addressed({ threadId, folder }, [{ to: `${remote}/${branch}`, commit, at }]))
@@ -318,7 +342,7 @@ export class ThreadPushes {
   private async pushed(push: RepositoryPush): Promise<ThreadPush[]> {
     if (!this.sent(push)) return []
     const logged = (await this.log(push.folder, '--remotes', '--grep-reflog=^update by push')).reverse()
-    return this.addressed(push, [...new Set(push.places.flatMap((place) => this.moved(push, place, logged)))])
+    return this.addressed(push, this.moved(push, logged))
   }
 
   /** The pushes of these branches, to the addresses the checkout has for their remotes. */
@@ -346,47 +370,41 @@ export class ThreadPushes {
   }
 
   /**
-   * What this push moved by sending one of its branches. Nothing when another thread sent there at the same moment, or when
-   * something that moved may be from elsewhere: a pull request that is missing can be linked, a wrong one misleads.
+   * What this push moved. Not what another thread may have moved at the same moment, nor what may be from elsewhere: a
+   * pull request that is missing can be linked, a wrong one misleads.
    */
-  private moved(push: RepositoryPush, place: ReadonlySet<string>, logged: readonly LogEntry[]): LogEntry[] {
-    const sends = this.recent.filter((other) => other.repository === push.repository && this.sent(other)).flatMap((by) => by.places.map((its) => ({ by, place: its })))
-    const mayMove = (send: (typeof sends)[number], { to, at }: LogEntry) => send.place.has(to) && loggedBy(send.by, at)
-    const movedBy = (some: typeof sends) => logged.filter((entry) => some.some((send) => mayMove(send, entry)))
-    const thatMoved = (entries: readonly LogEntry[]) => sends.filter((send) => entries.some((entry) => mayMove(send, entry)))
-    const entries = movedBy([{ by: push, place }])
-    const senders = thatMoved(entries)
-    if (senders.some(({ by }) => pusherOf(by) !== pusherOf(push))) return []
-    if (place.size > 1) {
-      // A branch moves once each time it is sent. So of these, and all they can be mixed up with in turn (a stack that is
-      // pushed branch by branch), no more moved than was sent.
-      let mixed = senders
-      for (let known = 0; known < mixed.length;) {
-        known = mixed.length
-        mixed = thatMoved(movedBy(mixed))
-      }
-      if (movedBy(mixed).length > mixed.length) return []
-    }
-    // What two of one thread's may have moved is told once.
-    return entries.filter((entry) => senders.find((send) => mayMove(send, entry))?.by === push)
+  private moved(push: RepositoryPush, logged: readonly LogEntry[]): LogEntry[] {
+    const sends = this.recent.filter((other) => other.repository === push.repository && this.sent(other)).flatMap((by) => by.places.map((place) => ({ by, place })))
+    const doubtful = unaccounted(logged, sends)
+    return logged.filter((entry) => {
+      const senders = sends.filter((send) => mayMove(send, entry))
+      // Where a push sends for certain is the thread's, also when someone outside sent there too.
+      const certain = senders.find(({ place }) => place.size === 1)
+      // What two of one thread's may have moved is told once.
+      return (certain ?? senders[0])?.by === push && (certain || !doubtful.has(entry)) && senders.every(({ by }) => pusherOf(by) === pusherOf(push))
+    })
   }
 
   /** Where each branch goes that a push sends. */
   private async places(push: PushCommand): Promise<Array<Set<string>>> {
-    const { remote, to, from } = push.sends
-    const here = [...to, ...from].some((branch) => branch === null || branch === '*') ? await this.checkedOut(push) : []
-    // Of all there are, only what was checked out is known to be the thread's.
-    const each = from.flatMap((branch) => (branch === '*' ? here : [branch]))
-    const sent = each.flatMap((branch) => branch ?? here)
-    const said = sent.length ? await this.git(push.folder, 'for-each-ref', '--format=%(refname:lstrip=2) %(push:lstrip=2) %(push:remotename)', ...sent.map((branch) => `refs/heads/${branch}`)) : undefined
+    const { remote, to, from, every } = push.sends
+    const here = every.length || [...to, ...from].includes(null) ? await this.checkedOut(push) : []
+    const asked = [...from.flatMap((branch) => branch ?? here), ...(every.length ? here : [])]
+    const said = asked.length ? await this.git(push.folder, 'for-each-ref', '--format=%(refname:lstrip=2) %(push:lstrip=2) %(push:remotename)', ...asked.map((branch) => HEADS + branch)) : undefined
     const configured = new Map((said ?? '').split('\n').map((line) => line.split(' ')).map(([branch, ...place]) => [branch, place]))
+    const remoteOf = (branch: string): string => remote ?? (configured.get(branch)?.[1] || 'origin')
     const placeOf = (branch: string): string => {
-      const [place, itsRemote] = configured.get(branch) ?? []
-      return place && (!remote || place.startsWith(`${remote}/`)) ? place : `${remote ?? (itsRemote || 'origin')}/${branch}`
+      const place = configured.get(branch)?.[0]
+      return place && (!remote || place.startsWith(`${remote}/`)) ? place : `${remoteOf(branch)}/${branch}`
     }
     return [
       ...to.map((branch) => new Set((branch ? [branch] : here).map((name) => `${remote}/${name}`))),
-      ...each.map((branch) => new Set((branch ? [branch] : here).map(placeOf)))
+      ...from.map((branch) => new Set((branch ? [branch] : here).map(placeOf))),
+      // Of every branch, only what was checked out is known to be the thread's.
+      ...here.flatMap((branch) => every.flatMap((pattern) => {
+        const place = sentAs(branch, pattern)
+        return place ? [new Set([`${remoteOf(branch)}/${place}`])] : []
+      }))
     ]
   }
 
@@ -450,6 +468,30 @@ function discard(folder: string): void {
 /** Whether a log entry of that (whole) second can be this command's. */
 function loggedBy(push: PushCommand, at: number): boolean {
   return at + 1000 > Math.max(push.startedAt, push.endedAt - LOGGED_BEFORE_END_MS) && at <= push.endedAt
+}
+
+const mayMove = ({ by, place }: Send, { to, at }: LogEntry): boolean => place.has(to) && loggedBy(by, at)
+
+/**
+ * What moved without a push of these to account for it, and all that this could be instead: a push moves each branch it
+ * sends once at most. Gives every move a send of its own, moving others to another of theirs where that makes room.
+ */
+function unaccounted(moves: readonly LogEntry[], sends: readonly Send[]): Set<LogEntry> {
+  const given = new Map<Send, LogEntry>()
+  const give = (move: LogEntry, tried: Set<Send>): boolean => sends.some((send) => {
+    if (tried.has(send) || !mayMove(send, move)) return false
+    tried.add(send)
+    const other = given.get(send)
+    if (other && !give(other, tried)) return false
+    given.set(send, move)
+    return true
+  })
+  const without = new Set<LogEntry>()
+  for (const move of moves) {
+    const tried = new Set<Send>()
+    if (!give(move, tried)) for (const other of [move, ...[...tried].map((send) => given.get(send)!)]) without.add(other)
+  }
+  return without
 }
 
 /** The pushes of every thread of this service. */
