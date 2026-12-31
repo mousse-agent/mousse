@@ -218,7 +218,7 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     await desktop.write('design', mine)
     const press = await pressed(from, 'Enter')
     const sent = await shows(press, ({ texts }) => texts.includes(mine))
-    const there = await until("the other one's client hears of the message", PATIENCE, () => heard.find((one) => one.at >= press && one.reason === 'message' && one.channelId === channelId)?.at)
+    const there = await until("the other one's client hears of the message", PATIENCE, () => heard.find((one) => one.at >= press && one.reason === 'messages' && one.channelId === channelId && one.messages.some(({ text }) => text === mine))?.at)
     if (!(await mina.messages({ group: GROUP, channel: 'design' })).some(({ text }) => text === mine)) throw new Failed('the message from the app did not arrive')
     await action('A message from the app', from, { press, 'sent': sent, "at the other one's client": there })
 

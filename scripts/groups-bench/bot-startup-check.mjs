@@ -105,8 +105,7 @@ const reads = async (device) => {
   clientFiles = capabilities.includes('groups.files.begin')
   asking.offered = capabilities.includes('groups.bots.asks')
 }
-// Only with `includeMeta` does the client say which messages a bot wrote.
-const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
+const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel })).messages.filter((m) => m.botId === botId).map((m) => m.text)
 const picture = (name) => desktop?.picture(join(out, name + '.png'))
 const dialog = () => desktop.js(`document.querySelector('[role=dialog]')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
 
@@ -325,12 +324,12 @@ async function runDefaultScenario() {
   }, { stops: true })
 
   await check('allowed member mention receives exactly one reply from the bot', async () => {
-    const before = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
+    const before = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))
     const priorReplies = before.messages.filter((m) => m.botId === botId).length
     model.resetStats()
     await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${JO_Q1}`, mentions: [botId] }))
     const page = await until('the bot replies to Jo', 40_000, async () => {
-      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))
+      const now = await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))
       return now.messages.filter((m) => m.botId === botId).length > priorReplies ? now : undefined
     })
     const replies = page.messages.filter((m) => m.botId === botId)
@@ -340,11 +339,11 @@ async function runDefaultScenario() {
   }, { stops: true })
 
   await check('non-allowed member mention gets no reply', async () => {
-    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
+    const beforeReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
     const beforeModel = model.stats.total
     await as(GROUP, 'sam', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${SAM_Q}`, mentions: [botId] }))
     await sleep(5000)
-    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId, includeMeta: true }))).messages.filter((m) => m.botId === botId).length
+    const afterReplies = (await as(GROUP, 'jo', ({ ask }) => ask('groups.open', { channelId: designId }))).messages.filter((m) => m.botId === botId).length
     must(afterReplies === beforeReplies, `Sam triggered ${afterReplies - beforeReplies} bot reply`)
     must(model.stats.total === beforeModel, `Sam triggered ${model.stats.total - beforeModel} model request(s)`)
   })
@@ -357,7 +356,7 @@ async function runDefaultScenario() {
       await desktop.openChannel(GROUP, 'design')
       await desktop.openChannel(GROUP, 'general')
       await until('nothing is unread in #design', 15_000, async () => (await badge()) === '' || undefined)
-      const said = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === botId).length)
+      const said = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId })).messages.filter((m) => m.botId === botId).length)
       const before = await said()
       await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@${BOT} ${question}`, mentions: [botId] }))
       await until(`${replies} replies to Jo`, 40_000, async () => (await said()) >= before + replies || undefined)
@@ -376,10 +375,10 @@ async function runDefaultScenario() {
 
   // Of the whole channel: a page has only the newest messages, so a new reply can push an old one out and leave the count as it was.
   const botReplies = () => as(GROUP, 'jo', async ({ ask }) => {
-    let { messages } = await ask('groups.open', { channelId: designId, includeMeta: true })
+    let { messages } = await ask('groups.open', { channelId: designId })
     const all = [...messages]
     while (messages.length && messages[0].sequence !== '1') {
-      ;({ messages } = await ask('groups.history', { channelId: designId, before: messages[0].sequence, includeMeta: true }))
+      ;({ messages } = await ask('groups.history', { channelId: designId, before: messages[0].sequence }))
       all.push(...messages)
     }
     return all.filter((m) => m.botId === botId).length
@@ -471,7 +470,7 @@ async function runDefaultScenario() {
     await desktop.openChannel(GROUP, 'design')
     asking.other = await addForEveryone(OTHER)
     await sleep(1500)
-    const messages = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages)
+    const messages = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId })).messages)
     const last = (await messages()).at(-1).sequence
     const since = async () => (await messages()).filter((m) => BigInt(m.sequence) > BigInt(last) && m.botId).map((m) => [m.botId === botId ? BOT : OTHER, m.text])
     model.resetStats()
@@ -502,7 +501,7 @@ async function runDefaultScenario() {
     })
     const there = (await desktop.request('groups.channels.info', { groupId, channelId: designId })).botIds
     must([botId, ...crowd].every((one) => there.includes(one)), `the channel has ${there.length} bots`)
-    const page = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages)
+    const page = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId })).messages)
     const last = (await page()).at(-1).sequence
     const answers = (messages) => messages.filter((m) => BigInt(m.sequence) > BigInt(last) && m.botId).map((m) => [m.botId, m.text, [...(m.mentions ?? [])].sort()])
     const expected = [[botId, 'First half.', []], [botId, 'Second half.', []], [botId, `All of you: ${names.map((name) => '@' + name).join(' ')}`, [...crowd].sort()]]
@@ -530,7 +529,7 @@ async function runDefaultScenario() {
     await until('the answer to 40 bots', 90_000, async () => answers(await page()).length >= 3 || undefined)
     await sleep(8000)
     same(answers(await page()), expected, 'the channel for Jo')
-    same(answers((await desktop.request('groups.open', { groupId, channelId: designId, includeMeta: true })).messages), expected, "the owner's app")
+    same(answers((await desktop.request('groups.open', { groupId, channelId: designId })).messages), expected, "the owner's app")
     await picture('bot-asks-40')
     return `the model was asked ${model.stats.total} time(s)`
   })
@@ -679,7 +678,7 @@ async function runSplitReplyScenario() {
     await desktop.send('Input.insertText', { text: ' ' + asked })
     await desktop.press('Enter', 13)
     const page = await until('two split replies appear in #general', 60_000, async () => {
-      const now = await desktop.request('groups.open', { groupId, channelId: generalId, includeMeta: true })
+      const now = await desktop.request('groups.open', { groupId, channelId: generalId })
       return now.messages.filter((m) => m.botId === botId).length >= 2 ? now : undefined
     })
     const botMessages = page.messages.filter((m) => m.botId === botId)

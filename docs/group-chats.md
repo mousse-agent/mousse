@@ -53,24 +53,34 @@ loopback address still cannot issue a link.
 
 ## Reading and sending
 
-- A channel opened for the first time shows the latest page of up to 12 messages.
-  Opened again, also after a restart, it shows the messages this computer kept at
-  once and reads only what came after them. The composer opens once the server
-  answered.
-- Scrolling up near the first message shown reads the page of up to 12 messages before it
+A message has one shape everywhere (`GroupMessage` in `src/shared/groupMessages.ts`): on a page, asked for by its ID, and
+live. It always comes whole, as it stands now, with who reacted, how many replies it has and what was chosen as its
+answer. Each change in a channel moves the channel's `clock`, and the message carries the clock of its last change. So
+there is one rule, and it is in one file (`src/shared/groupCopy.ts`): the state with the higher clock takes the place of
+the other one, and nothing is ever joined together from parts. MMS keeps its copy with it, and so does every window.
+
+- A channel shows its latest page of messages. Opened again, also after a restart, it shows the messages this computer
+  kept at once. The composer opens once the server answered.
+- Scrolling up near the first message shown reads the page before it
   (`groups.history`, `groupEarlier.ts`), and so on up to the first message, or to what
   retention removed. There is no limit to how many a window shows. Only the reader asks:
   one page at a time, and a page that failed waits for Retry. A channel that is not on
   screen keeps its newest 240 messages in the window.
-- A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring new messages in
-  every channel of the Group, however many there are, and nothing is read on a timer. When they stop, only the
-  connection is tried again, with growing pauses of up to 30 seconds. Once it is back, what came meanwhile is read
-  once: new messages, how far the Group was read elsewhere, its details if its revision changed, and its unread counts
-  if another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the
-  list of Groups changes or the window comes back.
-- MMS keeps what it saw last of each watched Group. With a client that offers `groups.watch.resume` it goes on from
-  there when it renews a pass or adds a new channel, so nothing in between is missed. An older client watches the first
-  8 channels; the others are read when they are opened and when the window comes back.
+- A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring the new and changed
+  messages of every channel of the Group, however many there are, and how far this person read on any device. Nothing is
+  asked for a message that came live, and nothing is read on a timer. When they stop, only the connection is tried again,
+  with growing pauses of up to 30 seconds.
+- Each live update says its `place`: how far the channel has come with it. MMS keeps the place beside the messages it
+  keeps, and a watch starts from there, also after a restart. So what came meanwhile is told, and nothing is missed. A
+  window hears from which place each channel goes on (`coverage`). One that shows it from another place reads its latest
+  page again, and starts over from it. When the server went back to an earlier state (a backup), it says so, and
+  everything kept of its channels goes.
+- A page and the live updates can cross. A page that is older than what came live is brought up to it when the changes
+  are still at hand, and is asked for again otherwise. A page has every message of its part, so one that is held there
+  and is not on the page is gone.
+- Once the live updates are back, the details of the Group are read if its revision changed, and its unread counts if
+  another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the list
+  of Groups changes or the window comes back.
 - A server without `watch-resume` takes 8 channels in a watch, and 8 watches from everyone together, so a Group with more
   can't be live as a whole there. The channel on screen always is: opening another one moves the watch to it. The others
   are marked in the list as not live until the server is updated (`notLive`). Its restart ends the watch, and the next
@@ -86,17 +96,15 @@ loopback address still cannot issue a link.
   runs again, a request slot is free, a live connection to that Group was made, or Plus answered. When a read fails
   although the live connection seems to work, that connection is made again once.
 - A broken connection is tried again with growing pauses too: the client process, and the live connection to a Group.
-- Reading a channel marks it as read. While nobody can see the window it reads none, and says so (`groups.away`), so that
+- Opening a channel marks it as read, and so does a message that comes while it is on screen (`groups.messages.read`). While nobody can see the window it reads none, and says so (`groups.away`), so that
   a read of it that still waits in the service is not sent either. It reads once when it shows again. A page says it as
   it starts too: one that was loaded again keeps the connection on which the page before said that it was hidden.
 - A new message shows a system notification with its Group, channel, writer and first words (`GroupAlerts` in
   `src/main/notifications/groupAlerts.ts`). It follows the live updates of the windows, so there is none while no window
-  is open, and none for what came before. Its text is read with `groups.history`, which marks nothing as read. There is
+  is open, and none for what came before. The message is asked for once more by its ID, so the words are those it has now. There is
   none for your own messages, a muted channel (also when muted here while the message is being read), one you already read on any device, or the channel on screen in a focused
   window. **Settings → General → Group messages** switches them all off. A window whose profile had Groups connects to
   them at start, without waiting for Chats to be opened.
-- More new messages than one page holds are read as up to four older pages. If that
-  does not close the gap, the channel starts over at the latest page.
 - The message being read stays in place when others arrive or are removed. New
   messages scroll into view only at the end of the channel, or after sending one
   from this window.
@@ -376,9 +384,9 @@ rest of Mousse's data (see "sandbox" in `docs/bots.md`).
 
 ## Messages kept on this computer
 
-`GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps what `groups.open` and
-`groups.history` answered in the profile's `groups/message-cache` folder, and
-`groups.cached` reads it for a local window without asking the Group's client.
+`GroupMessageCache` (`src/mms/groups/messageCache.ts`) keeps the channels a person opened in the profile's
+`groups/message-cache` folder, and live updates keep that copy as the server has it. `groups.cached` reads it for a
+local window without asking the Group's client.
 
 - It answers only for a Group and channel the server listed for this member since
   Mousse started. So a channel shows nothing until the list was read once. A list that
@@ -388,11 +396,10 @@ rest of Mousse's data (see "sandbox" in `docs/bots.md`).
   account destroys the key and every file. Every window of the profile then drops the
   messages too, and an open channel asks the server again. So it is when the server says
   that its retention removed some. An answer to an earlier call brings nothing back.
-- It keeps 40 channels, and of each the newest messages: 240, or as many as fit in
-  256 KiB. The names and the encryption come on top, and the newest message is always kept.
-- The first read of a channel asks for the last kept message once more. When it is not
-  the same one, the server was restored from a backup and the kept messages are
-  replaced.
+- It keeps 40 channels, and of each the newest messages: 240 of its main list and of the replies to the 8 messages read
+  last, or as many as fit in 256 KiB. The names and the encryption come on top, and the newest message is always kept.
+- What somebody removed goes from the disk at once. Other live changes are written together, about a second later.
+  One that was not written when Mousse stopped comes again from the place that was.
 - On disk everything is encrypted (`MessageVault`): AES-256-GCM with a random key, each
   file bound to its account and name. The OS vault seals that key (DPAPI on Windows,
   Keychain on macOS, the keyring on Linux, through Electron's `safeStorage`). File names
@@ -403,27 +410,19 @@ rest of Mousse's data (see "sandbox" in `docs/bots.md`).
   in memory only until Mousse's service stops. It is asked before every write, so this
   also holds when the vault goes while Mousse runs, from the next write on. That is so on Linux without a keyring, in
   an unsigned Mac build, and when the service runs outside Electron.
-- Files of an earlier build that were not encrypted are deleted when the service starts,
-  never read. A damaged, changed or swapped file does not open and is deleted.
+- Files of an earlier build that were not encrypted, or kept messages in another shape, are deleted when the service
+  starts, never read. A damaged, changed or swapped file does not open and is deleted.
 - A device that is offline when it loses access deletes its messages once it is told.
 
 The longest a message stays, on disk and on screen:
 
 | When | Limit |
 |---|---|
-| Mousse runs, the Group has a retention | On disk: that retention, counted from when this computer first read the message, and up to 10 minutes more. On screen: also up to an hour more, see below |
+| Mousse runs, the Group has a retention | That retention, counted from when the server took the message, and up to 10 minutes more |
 | Mousse runs, the Group keeps messages forever | 30 days after the channel was last read, and up to 10 minutes more. A channel read more often keeps its newest messages |
-| The message was already old when first read | Longer than the server keeps it, by at most its age at that time and 10 minutes. A later read removes it sooner when the server says it is gone |
 | Mousse is closed | An expired message stays on disk until 10 minutes after Mousse next starts. It is not shown |
 | Another program holds the file open | Emptied at once, or else made unreadable at once by replacing the key. Only when the key file cannot be replaced either does it stay readable to this OS account, until the next try: every 10 minutes, or the next start |
 | There is no OS vault, or a file cannot be written | Never on disk. In memory and on screen under the limits above, and gone when the service stops |
-
-The server sends no message times, so only the next read says exactly what its
-retention removed. Messages read within an hour of each other share one time. In a
-channel read in more than 256 separate hours, neighbouring times are joined, so one can
-stand for longer: about a 128th of the retention (6 hours of 30 days). The copy on this
-computer goes with the first message of such a time, a window shows them until the last
-one is over. A read that says what retention removed takes them off the screen sooner.
 
 A message whose time is over, or that the server removed, does not show again in a window
 that knew it, and is not kept again. That holds also when the server still has it, or has
