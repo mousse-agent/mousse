@@ -260,9 +260,10 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
 - **The work is written apart** (`ChannelHandoffs.write`). The bot's answer was made with all that the bot reads, so not a
   word of it is kept or passed on: it only picks bots, one time each. A separate request to its model, without tools, memory,
   instructions or an earlier session, writes the work from the question and the other channel's own messages.
-- **The question counts** only when everyone in the other channel may read where it was asked, or the setup card said that
-  the owner's words may go there. That line is for the owner's own question, never for work a bot was given. A result goes
-  back only when everyone in the first channel may read the channel it was written in.
+- **The question counts** only when everyone in the other channel may read where it was asked. An owner's question can be
+  private too, and agreeing to a route is no yes to what is asked later. Otherwise the work is refused, and the owner is told
+  to give the words in that channel. The question's words are never kept on disk: work that was not written before Mousse
+  restarted is refused. A result goes back only when everyone in the first channel may read the channel it was written in.
 - **A bot that reads more channels** (`ChannelReads.mayCarry`) gives work and results only to people who may read all of
   them. So a bot that reads a private channel can't give work to people outside it, although nothing of it would be sent.
 - **Kept words** are checked again before each try, also after a restart. Those that may not go any more are deleted.
