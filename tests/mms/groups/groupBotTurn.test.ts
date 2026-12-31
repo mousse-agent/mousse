@@ -112,6 +112,16 @@ it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's 
   if (waited) expect(calls.at(-1)).toBe('read')
 })
 
+it.each([true, undefined] as const)("has the Group's targets only where the owner set some up, as the bot of that Group: %s", async (targets) => {
+  const { payload, prepared } = await ask(new AbortController().signal, targets && { targets })
+  const { allow } = prepared.policy.tools as { allow: string[] }
+  expect(allow.filter((name) => name.startsWith('group_targets'))).toEqual(targets ? ['group_targets_read', 'group_targets_save'] : [])
+  expect(prepared.authority.check({ kind: 'app', tool: 'group_targets_save', args: {} }).ok).toBe(targets === true)
+  expect(f.bots.groupTurn(payload.threadId)).toEqual({ groupId: hex('a'), by: hex('b'), activationId: groupTurn().id })
+  await finish(f, payload, 'completed', { text: 'ok' })
+  expect(f.bots.groupTurn(payload.threadId)).toBeUndefined()
+})
+
 it('stops with whoever asked, and refuses what its tools would do after', async () => {
   const stop = new AbortController()
   const { answer, payload, prepared } = await ask(stop.signal)
