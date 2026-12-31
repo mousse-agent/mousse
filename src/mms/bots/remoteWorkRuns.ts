@@ -10,6 +10,8 @@ export interface RemoteWork {
   /** The thread's qualified id. */
   threadId: string
   runId: string
+  /** The run the work began with, when `runId` is a later one its thread went on with: what still comes is asked from it. */
+  firstRunId?: string
   starter: Starter
   /** From before Mousse followed such runs: only a few of a computer's are read at once (`OLDER_AT_ONCE`). */
   older?: true
@@ -22,10 +24,12 @@ export interface RemoteWorkEnd {
   stoppedBy?: BotJobStopCause
   /** The run that ended for it, when a pause or restart had handed the work's run on. */
   endedRunId?: string
-  /** Whether the thread there goes on by itself after this run (`RunWaitReply.more`); undefined when that computer can't say. */
+  /** Whether the work there goes on by itself after this run and `nextRunIds` (`RunWaitReply.more`); undefined when that computer can't say. */
   more?: boolean
-  /** The run it went on with, once there is one. */
-  nextRunId?: string
+  /** The runs it went on with after this one so far, oldest first. */
+  nextRunIds?: string[]
+  /** When that computer was asked (epoch ms): what happened here since may be newer than its answer. */
+  askedAt?: number
 }
 
 /** Most older work of one computer read at once. */
@@ -37,7 +41,9 @@ export interface RemoteWorkRunsDeps {
   computer(node: string, remoteThreadId: string): string | undefined
   /** The work still open with run `runId`, as it stands now; undefined ends its loop. */
   open(jobId: string, runId: string): RemoteWork | undefined
-  ended(work: RemoteWork, end: RemoteWorkEnd): void
+  /** `again`: the answer is older than what the bot knows, so that computer is asked again. */
+  ended(work: RemoteWork, end: RemoteWorkEnd): 'again' | void
+  now?(): number
   retryMs?: number
   maxRetryMs?: number
   idleMs?: number
@@ -45,7 +51,7 @@ export interface RemoteWorkRunsDeps {
 
 /**
  * Follows the runs of bots' work on other computers to their end, one long read per run, so the end reaches the bot as a
- * thread's end here does, and goes on with the runs its subagents there start (`RemoteWorkEnd.nextRunId`). Apart from
+ * thread's end here does, and goes on with the runs its subagents there start (`RemoteWorkEnd.nextRunIds`). Apart from
  * `RemoteWakeThreads`, which follows a thread for the wakes that wait on it: work waits for one run, which may stand behind another. A computer that does not answer is asked again, backing off; one that
  * refuses this computer is not asked again until Mousse restarts or the work gets a new run.
  */
@@ -94,12 +100,17 @@ export class RemoteWorkRuns {
         continue
       }
       let reply: RunWaitReply
+      // What the work's first run says comes after it: a later turn may be other people's work too.
+      let fromFirst: RunWaitReply | undefined
+      const askedAt = (this.deps.now ?? Date.now)()
       try {
-        reply = await reads.follow({ node: ref.node, remoteThreadId: ref.id, computer: this.deps.computer(ref.node, ref.id) ?? 'that computer', starter: work.starter }, { runId: work.runId, timeoutMs: DEFAULT_SLICE_MS, signal })
+        const at = { node: ref.node, remoteThreadId: ref.id, computer: this.deps.computer(ref.node, ref.id) ?? 'that computer', starter: work.starter }
+        reply = await reads.follow(at, { runId: work.runId, timeoutMs: DEFAULT_SLICE_MS, signal })
+        if (reply.status === 'finished' && work.firstRunId) fromFirst = await reads.follow(at, { runId: work.firstRunId, timeoutMs: DEFAULT_SLICE_MS, signal })
       } catch (error) {
         if (signal.aborted) return
         const code = String((error as { code?: unknown } | null)?.code)
-        if (REMOTE_THREAD_GONE.has(code)) return this.deps.ended(work, { status: 'gone' })
+        if (REMOTE_THREAD_GONE.has(code)) return void this.deps.ended(work, { status: 'gone' })
         if (REMOTE_READ_ENDS.has(code)) {
           this.refused.add(key)
           return
@@ -110,14 +121,16 @@ export class RemoteWorkRuns {
       failures = 0
       if (signal.aborted) return
       // Only this run's end, or the end of the one a pause or restart handed it on to, is the work's.
-      if (reply.status === 'finished' && reply.run && (reply.run.runId === work.runId || reply.continuedFrom === work.runId)) {
+      if (reply.status === 'finished' && reply.run && (!fromFirst || fromFirst.status === 'finished') && (reply.run.runId === work.runId || reply.continuedFrom === work.runId)) {
         const { status } = reply.run
         const text = (value: unknown) => typeof value === 'string' ? value : undefined
         const stoppedBy = jobStopCauseOf({ status, outcome: { interruptedBy: text(reply.run.interruptedBy), restartCause: text(reply.run.restartCause) } })
-        this.deps.ended(work, { status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(reply.run.runId !== work.runId ? { endedRunId: reply.run.runId } : {}),
-          ...(reply.more !== undefined ? { more: reply.more } : {}), ...(reply.nextRunId ? { nextRunId: reply.nextRunId } : {}) })
+        const { more, nextRunIds: runs = [] } = fromFirst ?? reply
+        const nextRunIds = runs.slice(Math.max(runs.indexOf(work.runId), runs.indexOf(reply.run.runId)) + 1)
+        const again = this.deps.ended(work, { askedAt, status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(reply.run.runId !== work.runId ? { endedRunId: reply.run.runId } : {}),
+          ...(more !== undefined ? { more } : {}), ...(nextRunIds.length ? { nextRunIds } : {}) })
         // Its next run is followed as the work's own (`follow`). Until there is one, this run is looked at again.
-        if (!reply.more || reply.nextRunId) return
+        if (again !== 'again' && (!more || nextRunIds.length)) return
       }
       // More comes there, it waits on a person there, or the answer was about something else: read again after a while, never in a tight loop.
       await pause(this.deps.idleMs ?? DEFAULT_IDLE_MS, signal)

@@ -47,13 +47,13 @@ export interface RunWaitReply {
   resultText?: string
   resultChars?: number
   /**
-   * With `finished`: whether the thread goes on by itself with that run's work, as subagents of it still work or what one
-   * told it starts its next turn; what others started there says nothing. With `idle`: whether the thread goes on at all.
+   * With `finished`: whether that run's work goes on by itself after `nextRunIds`, as subagents of it still work or what
+   * one told it starts the thread's next turn; what others started there says nothing. With `idle`: whether the thread goes on at all.
    * A computer before this field leaves it out: then it is not known.
    */
   more?: boolean
-  /** With `finished`: the next run there that answers subagents or background work of that run's work, once there is one. */
-  nextRunId?: string
+  /** With `finished`: the runs there that carried that run's work on so far, oldest first, at most the newest `NEXT_RUNS_MAX`. */
+  nextRunIds?: string[]
   /** With `idle`: the thread's newest run, which ended. */
   lastRun?: RunWaitRun
 }
@@ -71,6 +71,7 @@ export interface RunWaitDeps {
 }
 
 const ERROR_MAX_CHARS = 1_000
+const NEXT_RUNS_MAX = 200
 
 function runView(run: RunRecord): RunWaitRun {
   const outcome = run.outcome
@@ -152,10 +153,10 @@ export async function waitOnRun(
   }
 
   /** What comes of the work of `run` after it ended (`workAfter`), and of the run it was asked as. */
-  const after = (run: RunRecord): Pick<RunWaitReply, 'more' | 'nextRunId'> => {
+  const after = (run: RunRecord): Pick<RunWaitReply, 'more' | 'nextRunIds'> => {
     const asked = continuedFrom ? engine.getRun(continuedFrom) : null
-    const { next, more } = workAfter(engine, asked ? [run, asked] : [run])
-    return { more, ...(next ? { nextRunId: next.runId } : {}) }
+    const { later, more } = workAfter(engine, asked ? [run, asked] : [run])
+    return { more, ...(later.length ? { nextRunIds: later.slice(-NEXT_RUNS_MAX).map((next) => next.runId) } : {}) }
   }
 
   /** What `run` replied: as kept with it, else as its thread shows it for a turn the thread went on with by itself, whichever run carried that on. */

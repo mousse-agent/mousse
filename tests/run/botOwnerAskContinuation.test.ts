@@ -604,13 +604,27 @@ describe('continuing an owner ask (issue #2541)', () => {
       w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true })
       w.f.clock.now += 1_000
       fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'wake-run-2' })
+      // An answer asked for before that wake, and late: asked for again, with nothing told.
+      expect(w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, askedAt: w.f.clock.now - 500 })).toBe('again')
       w.f.clock.now += 1_000
-      w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, nextRunId: 'wake-run-2' })
-      expect(followed()).toEqual([{ ...work, runId: 'wake-run-2' }])
+      expect(w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, nextRunIds: ['wake-run-2'], askedAt: w.f.clock.now })).toBeUndefined()
+      expect(followed()).toEqual([{ ...work, runId: 'wake-run-2', firstRunId: work!.runId }])
       w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Reply two.', more: false })
       await flush()
       expect(notices()).toEqual([])
       expect(w.f.store.job(jobId)?.state).toBe('done')
+    })
+
+    it('that told the thread was done after an earlier run of it, late, hides no reply', async () => {
+      const { w, threadId, owner, notices, followed } = await onTheMac()
+      const [work] = followed()
+      await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+      setWake(w, threadId)
+      fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'run-before' })
+      w.f.clock.now += 1_000
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, nextRunIds: ['wake-run-2'], askedAt: w.f.clock.now })
+      await flush()
+      expect(notices()).toHaveLength(1)
     })
 
     it.each([
@@ -668,8 +682,8 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.store.job(jobId)?.state).toBe('running')
     expect(followed()).toEqual([first])
     // The thread's next run there is the work's now.
-    w.f.bots.remoteWorkEnded(first!, { status: 'done', result: 'Reply one.', more: true, nextRunId: 'wake-run-2' })
-    expect(followed()).toEqual([{ ...first, runId: 'wake-run-2' }])
+    w.f.bots.remoteWorkEnded(first!, { status: 'done', result: 'Reply one.', more: true, nextRunIds: ['wake-run-2'] })
+    expect(followed()).toEqual([{ ...first, runId: 'wake-run-2', firstRunId: 'remote-run-1' }])
     w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Reply two.', more: false })
     await flush()
     expect(notices()).toHaveLength(before + 1)

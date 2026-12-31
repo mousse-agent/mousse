@@ -1,5 +1,5 @@
 /**
- * `runs.wait` says what still comes of the work it was asked about (`more`, `nextRunId`), over a real run engine.
+ * `runs.wait` says what still comes of the work it was asked about (`more`, `nextRunIds`), over a real run engine.
  *
  * Inputs: whose subagent or background work it is (the asked run's, a later turn's of the same work, another person's);
  * how that stands (working, its result waiting, its turn started, ended); whether a turn was handed on by a pause.
@@ -33,10 +33,10 @@ describe('a wait on a run says what still comes of its work', () => {
     f.finish(work.runId, 'reply one')
     expect(await read(work.runId)).toMatchObject({ status: 'finished', resultText: 'reply one', more: true })
     f.finish(task.childRunId)
-    expect((await read(work.runId)).nextRunId).toBeUndefined()
+    expect((await read(work.runId)).nextRunIds).toBeUndefined()
     expect(await read(work.runId)).toMatchObject({ more: true })
     const answer = wake()
-    expect(await read(work.runId)).toMatchObject({ more: true, nextRunId: answer.runId })
+    expect(await read(work.runId)).toMatchObject({ nextRunIds: [answer.runId] })
     f.finish(answer.runId)
     expect(await read(answer.runId)).toMatchObject({ status: 'finished', resultText: `transcript of ${answer.runId}`, more: false })
   })
@@ -50,7 +50,7 @@ describe('a wait on a run says what still comes of its work', () => {
     const nothing = async () => {
       const reply = await read(work.runId)
       expect(reply).toMatchObject({ status: 'finished', more: false })
-      expect(reply.nextRunId).toBeUndefined()
+      expect(reply.nextRunIds).toBeUndefined()
     }
     await nothing()
     // The thread itself does go on: a wait for the thread is told so.
@@ -77,15 +77,33 @@ describe('a wait on a run says what still comes of its work', () => {
     f.finish(second.childRunId)
     const two = wake()
     f.finish(two.runId)
-    expect((await read(work.runId)).nextRunId).toBe(one.runId)
-    expect((await read(one.runId)).nextRunId).toBe(two.runId)
+    expect((await read(work.runId)).nextRunIds).toEqual([one.runId, two.runId])
+    expect((await read(one.runId)).nextRunIds).toEqual([two.runId])
     // Read as the second answer, the first one's subagent is still this work's.
     expect(await read(two.runId)).toMatchObject({ more: true })
     f.finish(third.childRunId)
     const three = wake()
     f.finish(three.runId)
-    expect((await read(two.runId)).nextRunId).toBe(three.runId)
+    expect((await read(two.runId)).nextRunIds).toEqual([three.runId])
     expect((await read(three.runId)).more).toBe(false)
+  })
+
+  it('one turn that answers two people\'s subagents at once: asked from the first run, the other\'s next is none of it', async () => {
+    const work = await f.runningRun('parent', 'send-1', 'mcp')
+    const own = await f.delegate(work.runId, 'a')
+    f.finish(work.runId)
+    const other = await f.runningRun('parent', 'send-2', 'gui')
+    const theirs = await f.delegate(other.runId, 'b')
+    const slow = await f.delegate(other.runId, 'c')
+    f.finish(other.runId)
+    f.finish(own.childRunId)
+    f.finish(theirs.childRunId)
+    const shared = wake()
+    f.finish(shared.runId)
+    expect(await read(work.runId)).toMatchObject({ more: false, nextRunIds: [shared.runId] })
+    f.finish(slow.childRunId)
+    f.finish(wake().runId)
+    expect(await read(work.runId)).toMatchObject({ more: false, nextRunIds: [shared.runId] })
   })
 
   it('an answer that a usage limit paused comes with its reply once the turn that carried it on ended', async () => {
@@ -106,7 +124,7 @@ describe('a wait on a run says what still comes of its work', () => {
     f.engine.inbox.markDelivered(rows)
     f.engine.inbox.markAcknowledged(rows)
     f.engine.markTerminal(resumed.runId, 'completed')
-    expect((await read(work.runId)).nextRunId).toBe(answer.runId)
+    expect((await read(work.runId)).nextRunIds).toEqual([answer.runId, resumed.runId])
     expect(await read(answer.runId)).toMatchObject({ status: 'finished', run: { runId: resumed.runId }, continuedFrom: answer.runId, resultText: `transcript of ${resumed.runId}`, more: false })
   })
 })

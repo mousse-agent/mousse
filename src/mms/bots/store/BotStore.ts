@@ -2786,15 +2786,15 @@ export class BotStore {
     return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
   }
 
-  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`at`: when that work was sent): its end is news for the bot. */
-  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, at = this.now()): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at, by }))
+  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`work`: when that work was sent and the run it began with, for a later run of it): its end is news for the bot. */
+  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, work: { at?: string; first?: string } = {}): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: work.at ?? this.now(), by, ...(work.first ? { first: work.first } : {}) }))
   }
 
   /** The run `followRemoteRun` kept for the job, since when, and the turn that started it; undefined for work from before Mousse followed it. */
-  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string } | undefined {
+  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string; first?: string } | undefined {
     const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', job.botId, `${REMOTE_WORK_KEY}${job.id}`)?.value
-    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string }
+    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string; first?: string }
   }
 
   /**
@@ -2812,10 +2812,10 @@ export class BotStore {
       ?? (wakes.some((wake) => wake.status === 'waiting' && (!wake.fired || tells(wake))) ? 'waits' : undefined)
   }
 
-  /** Whether a wake told the bot, since `since`, that thread `threadId` was done: what it replied before that is no news any more. */
-  toldDoneSince(botId: string, threadId: string, since: string): boolean {
+  /** The wakes that told the bot, since `since`, that thread `threadId` was done, each by the last run it named, when it named one. */
+  toldDoneSince(botId: string, threadId: string, since: string): Array<{ runId?: string }> {
     return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status = 'delivered' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf)
-      .some(({ fired, dueAt }) => fired?.kind === 'thread' && fired.settled === true && dueAt >= since)
+      .flatMap(({ fired, dueAt }) => fired?.kind === 'thread' && fired.settled === true && dueAt >= since ? [fired.runId ? { runId: fired.runId } : {}] : [])
   }
 
   private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {

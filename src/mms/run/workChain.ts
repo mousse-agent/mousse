@@ -24,12 +24,12 @@ function causesOf(engine: RunEngine, run: RunRecord): string[] {
 
 /**
  * What still comes of the work `runs` did in their thread (a run, and the one that carried it on), by recorded causes
- * alone: another person's or agent's turns there, with their subagents and background work, are none of it. `next`: the
- * first turn after it that answers its subagents or background work. `more`: there is one, or one is to come, as such a
- * subagent still works or its result waits to start a turn. The work is everything from its first turn on: a turn that
- * answers one subagent goes on to the one that answers another subagent of the same earlier turn.
+ * alone: another person's or agent's turns there, with their subagents and background work, are none of it. `later`: the
+ * turns it went on with so far, oldest first. `more`: another is to come, as a subagent of the work still works or its
+ * result waits to start a turn. The work is everything from its first turn on. One turn may answer the subagents of two
+ * people's work at once, and read from that turn both are its work: whoever follows one asks from the run it began with.
  */
-export function workAfter(engine: RunEngine, runs: readonly RunRecord[]): { next?: RunRecord; more: boolean } {
+export function workAfter(engine: RunEngine, runs: readonly RunRecord[]): { later: RunRecord[]; more: boolean } {
   const threadId = runs[0]!.threadId
   const work = new Map(runs.map((run) => [run.runId, run]))
   for (const run of work.values()) {
@@ -42,8 +42,6 @@ export function workAfter(engine: RunEngine, runs: readonly RunRecord[]): { next
   const later = engine.store.runsAfter(threadId, Math.min(...[...work.values()].map((run) => run.ordinal)), SOURCES)
   for (const run of later) if (!work.has(run.runId) && causesOf(engine, run).some((cause) => work.has(cause))) work.set(run.runId, run)
   const from = Math.min(...runs.map((run) => run.ordinal))
-  const next = later.find((run) => run.ordinal > from && work.has(run.runId) && goesOnByItself(run) && !runs.some((done) => done.runId === run.runId))
-  if (next) return { next, more: true }
   const waits = nextTurnWaits(engine.store, threadId)
-  return { more: [...waits.parentRunIds, ...inboxCauses(engine, waits.inboxIds)].some((cause) => work.has(cause)) }
+  return { later: later.filter((run) => run.ordinal > from && work.has(run.runId) && !runs.some((done) => done.runId === run.runId)), more: [...waits.parentRunIds, ...inboxCauses(engine, waits.inboxIds)].some((cause) => work.has(cause)) }
 }

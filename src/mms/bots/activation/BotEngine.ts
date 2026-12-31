@@ -14268,7 +14268,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const run = sent?.run ?? (job.ownerAsk ? this.ownerAsks.runOn(job.ownerAsk, job.threadId) : undefined)
     if (!run || (runId !== undefined && runId !== run) || (sent && this.store.wakeOnRun(job.botId, job.threadId, [run], sent.at) === 'waits')) return undefined
     // Read as whoever had this run started: more work for the same ask may come from another of the owner's devices.
-    return { jobId: job.id, threadId: job.threadId, runId: run, starter: this.starterOfId(sent?.by ?? job.activationId), ...(sent ? {} : { older: true as const }) }
+    return { jobId: job.id, threadId: job.threadId, runId: run, ...(sent?.first ? { firstRunId: sent.first } : {}), starter: this.starterOfId(sent?.by ?? job.activationId), ...(sent ? {} : { older: true as const }) }
   }
 
   /** Follows the bots' work on other computers. */
@@ -14290,22 +14290,27 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * The run that did a bot's work on another computer ended there: the bot is told as of a thread here, with what it
    * replied. Nothing is told, and the job just ends, when a wake told the bot of the same end, or for work handed on
    * before Mousse followed such runs: its end may be weeks old. While a wake waits on it, the end is the wake's to tell;
-   * should that be cancelled or give up, the run is followed again (`remoteWork`).
+   * should that be cancelled or give up, the run is followed again (`remoteWork`). `again`: a wake told the bot since the
+   * answer was asked for that the thread is done, so that computer is asked again.
    */
-  remoteWorkEnded(work: RemoteWork, end: RemoteWorkEnd): void {
+  remoteWorkEnded(work: RemoteWork, end: RemoteWorkEnd): 'again' | void {
     const job = this.store.job(work.jobId)
     if (!job || !this.openRemoteWork(work.jobId, work.runId)) return
     const sent = this.store.remoteRunOf(job)
-    const { endedRunId, more, nextRunId, ...ended } = end
+    const { endedRunId, more, nextRunIds = [], askedAt, ...ended } = end
     const seen: JobThreadView = { ...ended, title: job.title, runId: work.runId, ...(more === undefined ? { elsewhere: true as const } : {}) }
     const wake = sent && this.store.wakeOnRun(job.botId, job.threadId, [work.runId, ...(endedRunId ? [endedRunId] : [])], sent.at)
     if (wake === 'waits') return
     // It goes on there: the bot is given this reply, as of a thread here, and the work waits for the thread's next run.
-    if (sent && more) {
-      const old = nextRunId !== undefined && this.store.toldDoneSince(job.botId, job.threadId, sent.at)
+    if (sent && (more || nextRunIds.length)) {
+      // A wake told the bot since that the thread was done: this answer may be from before that.
+      if (askedAt !== undefined && this.store.toldDoneSince(job.botId, job.threadId, new Date(askedAt).toISOString()).length) return 'again'
+      const [nextRunId] = nextRunIds
+      // One that named a later run of this work makes this reply old news.
+      const old = this.store.toldDoneSince(job.botId, job.threadId, sent.at).some(({ runId }) => runId !== undefined && nextRunIds.includes(runId))
       if (!wake && !old && end.status === 'done') this.stepJob(this.asSent(job), { ...seen, status: 'subagents' })
       if (!nextRunId) return
-      this.store.followRemoteRun(job, nextRunId, sent.by, sent.at)
+      this.store.followRemoteRun(job, nextRunId, sent.by, { at: sent.at, first: sent.first ?? work.runId })
       this.syncRemoteWork()
       return
     }

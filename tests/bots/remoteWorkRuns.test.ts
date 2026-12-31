@@ -20,7 +20,7 @@ function follower(replies: Array<RunWaitReply | Error>, open: () => RemoteWork |
     if (next instanceof Error) throw next
     return next
   })
-  runs = new RemoteWorkRuns({ reads: () => ({ follow: follow as never }), computer: () => 'Mac mini', open, ended, retryMs: 1, idleMs: 1 })
+  runs = new RemoteWorkRuns({ now: () => 5, reads: () => ({ follow: follow as never }), computer: () => 'Mac mini', open, ended, retryMs: 1, idleMs: 1 })
   return { ended, follow }
 }
 const settled = () => vi.waitFor(() => expect(runs.following()).toEqual([]))
@@ -39,22 +39,52 @@ it.each<[string, Array<RunWaitReply | Error>, unknown]>([
   // Looked at again on each upkeep pass: still one loop.
   runs.follow([work])
   await settled()
-  expect(ended.mock.calls).toEqual([[work, end]])
+  expect(ended.mock.calls).toEqual([[work, (end as { status: string }).status === 'gone' ? end : { askedAt: 5, ...(end as object) }]])
   expect(follow).toHaveBeenLastCalledWith(expect.objectContaining({ remoteThreadId: 't1', starter: 'local' }), expect.objectContaining({ runId: 'r1' }))
 })
 
 it('looks again at a run after which more comes, until the thread there went on with another or is done', async () => {
-  const { ended } = follower([finished('r1', 'completed', { more: true }), finished('r1', 'completed', { more: true, nextRunId: 'r2' }), finished('r2', 'completed', { more: false })], () => current)
+  const { ended } = follower([finished('r1', 'completed', { more: true }), finished('r1', 'completed', { more: false, nextRunIds: ['r2'] }), finished('r2', 'completed', { more: false })], () => current)
   let current = work
   runs.follow([current])
   await settled()
   expect(ended.mock.calls.map(([, end]) => end)).toEqual([
-    { status: 'done', result: 'Reply of r1.', more: true }, { status: 'done', result: 'Reply of r1.', more: true, nextRunId: 'r2' }
+    { askedAt: 5, status: 'done', result: 'Reply of r1.', more: true }, { askedAt: 5, status: 'done', result: 'Reply of r1.', more: false, nextRunIds: ['r2'] }
   ])
   current = { ...work, runId: 'r2' }
   runs.follow([current])
   await settled()
-  expect(ended).toHaveBeenLastCalledWith(current, { status: 'done', result: 'Reply of r2.', more: false })
+  expect(ended).toHaveBeenLastCalledWith(current, { askedAt: 5, status: 'done', result: 'Reply of r2.', more: false })
+})
+
+it('what comes after a later run is asked from the run the work began with, as that later run may be others\' work too', async () => {
+  const later: RemoteWork = { ...work, runId: 'r2', firstRunId: 'r1' }
+  const { ended, follow } = follower([
+    // Read from r2 alone, another person's subagent still works.
+    finished('r2', 'completed', { more: true }), finished('r1', 'completed', { more: false, nextRunIds: ['r2'] })
+  ], () => later)
+  runs.follow([later])
+  await settled()
+  expect(follow.mock.calls.map(([, request]) => (request as { runId?: string }).runId)).toEqual(['r2', 'r1'])
+  expect(ended.mock.calls).toEqual([[later, { askedAt: 5, status: 'done', result: 'Reply of r2.', more: false }]])
+})
+
+it('of the runs that came after, only those after the one that ended are told, also when a pause handed it on', async () => {
+  const later: RemoteWork = { ...work, runId: 'r2', firstRunId: 'r1' }
+  const { ended } = follower([
+    finished('r3', 'completed', { continuedFrom: 'r2' }), finished('r1', 'completed', { more: false, nextRunIds: ['r2', 'r3', 'r4'] })
+  ], () => later)
+  runs.follow([later])
+  await settled()
+  expect(ended.mock.calls).toEqual([[later, { askedAt: 5, status: 'done', result: 'Reply of r3.', endedRunId: 'r3', more: false, nextRunIds: ['r4'] }]])
+})
+
+it('an answer older than what the bot was told is asked for again', async () => {
+  const { ended } = follower([finished('r1', 'completed', { more: false }), finished('r1', 'completed', { more: false })])
+  ended.mockReturnValueOnce('again')
+  runs.follow([work])
+  await settled()
+  expect(ended).toHaveBeenCalledTimes(2)
 })
 
 it('stops at a refusal, and asks again only for a new run', async () => {
@@ -67,7 +97,7 @@ it('stops at a refusal, and asks again only for a new run', async () => {
   current = { ...work, runId: 'r2' }
   runs.follow([current])
   await settled()
-  expect(ended.mock.calls).toEqual([[current, { status: 'done', result: 'Reply of r2.' }]])
+  expect(ended.mock.calls).toEqual([[current, { askedAt: 5, status: 'done', result: 'Reply of r2.' }]])
 })
 
 it('work that ended or moved on meanwhile is let go, with nothing told', async () => {
