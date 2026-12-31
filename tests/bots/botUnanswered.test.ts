@@ -9,10 +9,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NOT_DELIVERED_TEXT } from '../../src/mms/bots/chat/BotChatService'
+import type { BotOwnerTurn } from '../../src/shared/bots/personal/definition'
 import { botFixture, chatOf, createBot, finish, flush, PI, runDispatch, start, type BotFixture } from './botFixture'
 
 const CLAUDE = { instanceId: 'claude:main', model: 'claude-x' }
 const PHONE = `nod_${'7'.repeat(26)}`
+/** A phone whose chat the owner lets the bot's offered messages go from on their own. */
+const granted: BotOwnerTurn = { node: PHONE, offers: 2, run: '0'.repeat(8) + '-0000-4000-8000-' + '0'.repeat(12) }
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
@@ -33,9 +36,9 @@ const limit = (until?: string) => ({ status: 'failed' as const, outcome: { error
 const failed = { status: 'failed' as const, outcome: { error: 'boom' } }
 
 /** The owner writes; `node`: from another device. */
-async function owner(text: string, node?: string) {
+async function owner(text: string, from?: BotOwnerTurn) {
   f.clock.now += 1_000
-  const { message } = await f.bots.service.chatSend({ botId, text, clientRequestId: `o-${sent += 1}`, ...(node ? { from: { node } } : {}) })
+  const { message } = await f.bots.service.chatSend({ botId, text, clientRequestId: `o-${sent += 1}`, ...(from ? { from } : {}) })
   await flush()
   return message
 }
@@ -50,7 +53,7 @@ const count = (text: string, part: string) => text.split(part).length - 1
 const errors = () => chatOf(f, botId).filter((row) => row.kind === 'error')
 const mine = () => chatOf(f, botId).filter((row) => row.author === 'owner')
 const summary = () => f.bots.chat.summary(f.bots.published(botId))
-const retry = (from?: { node: string }) => f.bots.service.chatRetry(botId, from).then(() => flush())
+const retry = (from?: BotOwnerTurn) => f.bots.service.chatRetry(botId, from).then(() => flush())
 
 describe('a usage limit', () => {
   it.each(['its end', 'Resume'])('keeps what the owner wrote before and during it, and %s answers it all once', async (by) => {
@@ -149,11 +152,82 @@ describe('a usage limit', () => {
     expect(count(prompt(only().id), 'Any news?')).toBe(1)
   })
 
+  it('answers each device in a turn of its own, as they wrote: one\'s chat grant is never the other\'s', async () => {
+    const until = at(HOUR)
+    const phone = await owner('from the phone', granted)
+    const desk = await owner('from the desk')
+    expect(desk.activationId).not.toBe(phone.activationId)
+    while (going().length) await limitedOut(f.store.laneActivations(botId, 'chat', ['running'])[0]!.id, until)
+    f.limited.clear()
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    const asked = going()
+    expect(asked.map((row) => row.trigger)).toMatchObject([
+      { starter: PHONE, owner: granted, input: 'from the phone' },
+      { starter: 'local', input: 'from the desk' }
+    ])
+    expect(asked[1]!.trigger).not.toHaveProperty('owner')
+    expect(mine().map((row) => row.activationId)).toEqual(asked.map((row) => row.id))
+  })
+
+  it('answers a message it stopped also when one from another device, sent after it, is answered', async () => {
+    const until = at(HOUR)
+    f.bots.setModel(botId, 'a', 'always', { pick: CLAUDE, rows: 'talk' })
+    const phone = await owner('from the phone', { node: PHONE })
+    const { payload } = await start(f, phone.activationId!)
+    // Another model is picked while the first is at work.
+    f.bots.setModel(botId, 'a', 'always', { pick: PI, rows: 'talk' })
+    const desk = await owner('from the desk')
+    await finish(f, payload, 'failed', limit(until))
+    await runDispatch(f, desk.activationId!, 1, { text: 'The desk it is.' })
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    expect(prompt(only().id)).toContain('from the phone')
+    expect(prompt(only().id)).not.toContain('from the desk')
+  })
+
+  it('stopped by the owner stays unanswered at its end, says so, and offers Retry', async () => {
+    const until = at(HOUR)
+    const first = await owner('What is on today?')
+    await limitedOut(first.activationId!, until)
+    await f.bots.service.chatStop(botId, undefined, 'local')
+    expect(errors()).toMatchObject([{ error: { text: expect.stringMatching(/^Paused until \d\d:\d\d \(your Claude usage limit\)$/) } }])
+    expect(summary().retry).toEqual({})
+    f.limited.clear()
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    expect(going()).toEqual([])
+    expect(summary().retry).toEqual({})
+    await retry()
+    expect(count(prompt(only().id), 'What is on today?')).toBe(1)
+  })
+
+  it('answers what was only said as said', async () => {
+    const until = at(HOUR)
+    await f.bots.service.chatSend({ botId, text: 'What is on today?', clientRequestId: 'said', spoken: true })
+    await flush()
+    await limitedOut(only().id, until)
+    f.limited.clear()
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    expect(only().trigger).toMatchObject({ spoken: true })
+  })
+
+  it('takes nothing up while the bot moves to another computer', async () => {
+    const until = at(5 * MINUTE)
+    await limitedOut((await owner('Any news?')).activationId!, until)
+    await f.bots.service.transferPrepare(botId, 'trf_unanswered01', 'local')
+    f.limited.clear()
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    await f.bots.service.resume(botId).catch(() => undefined)
+    await flush()
+    expect(going()).toEqual([])
+    await f.bots.service.transferFinalize(botId, 'trf_unanswered01', 'abort', 'local')
+    await f.tickSchedules(new Date(Date.parse(until) + 3 * MINUTE))
+    expect(count(prompt(only().id), 'Any news?')).toBe(1)
+  })
+
   it('takes nothing up for a device that can no longer reach the bot', async () => {
     const until = at(HOUR)
     const mineToo = await owner('mine')
     await limitedOut(mineToo.activationId!, until)
-    const theirs = await owner('theirs', PHONE)
+    const theirs = await owner('theirs', { node: PHONE })
     for (const row of going()) await limitedOut(row.id, until)
     expect(f.bots.service.waitingFrom([PHONE])).toBe(1)
     expect(await f.bots.service.withdrawQueued((_id, node) => node === PHONE)).toBe(1)
@@ -254,7 +328,7 @@ describe('Retry', () => {
     expect(prompt(turn.id)).not.toContain('one')
   })
 
-  it('says what it had begun, and keeps what the owner quoted and attached', async () => {
+  it('says what it had begun, and keeps what the owner replied to', async () => {
     const reply = chatOf(f, botId)[0]!
     f.clock.now += 1_000
     const { message } = await f.bots.service.chatSend({ botId, text: 'Why?', clientRequestId: 'quoted', replyToId: reply.id })
@@ -267,24 +341,16 @@ describe('Retry', () => {
     expect(input).toContain('What you wrote then is in the chat and stays there')
   })
 
-  it('by another device is that device\'s turn', async () => {
-    const message = await owner('hi')
-    await runDispatch(f, message.activationId!, 1, failed)
-    await retry({ node: PHONE })
-    expect(only().trigger).toMatchObject({ starter: PHONE })
-  })
-
-  it('needs none when a message was still to be read: the bot answers both by itself, once', async () => {
-    const first = await owner('Plan the trip')
-    const { payload } = await start(f, first.activationId!)
-    await owner('for four people')
-    await finish(f, payload, 'failed', failed)
-    const turn = only()
-    for (const text of ['Plan the trip', 'for four people']) expect(count(prompt(turn.id), text)).toBe(1)
-    expect(mine().map((row) => row.activationId)).toEqual([turn.id, turn.id])
-    await runDispatch(f, turn.id, 1, failed)
-    expect(going()).toEqual([])
-    expect(summary().retry).toEqual({ messageId: errors().at(-1)!.id })
+  it('is a turn of the device it was pressed on, with its chat\'s grant only for messages that all came with it', async () => {
+    const { run: _run, ...plain } = granted
+    for (const from of [granted, undefined]) {
+      await runDispatch(f, (await owner('hi', from)).activationId!, 1, failed)
+      await retry(granted)
+      const turn = only()
+      expect(turn.trigger).toMatchObject({ starter: PHONE })
+      expect((turn.trigger as { owner?: BotOwnerTurn }).owner).toEqual(from ?? plain)
+      await runDispatch(f, turn.id, 1, { text: 'Hello.' })
+    }
   })
 })
 
@@ -293,7 +359,7 @@ describe('Stop', () => {
     const first = await owner('Plan the trip')
     const { payload } = await start(f, first.activationId!)
     const joined = await owner('for four people')
-    const phone = await owner('and book a table', PHONE)
+    const phone = await owner('and book a table', { node: PHONE })
     expect(going()).toHaveLength(2)
     await f.bots.service.chatStop(botId, undefined, 'local')
     await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
