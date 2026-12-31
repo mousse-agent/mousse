@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ChannelHandoffs, HANDOFFS_ON, type ChannelHandoffsDeps, type HandoffPermit, type HandoffQuestion } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
+import { HandoffStore } from '../../../src/mms/groups/handoffs/handoffStore'
 import { createHandoffsSection } from '../../../src/mms/groups/handoffs/section'
 import { registerHandoffs } from '../../../src/mms/groups/handoffs/registerHandoffs'
 import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
@@ -33,6 +34,8 @@ class FakeGroup {
   before: (method: string) => unknown = () => undefined
   after: (method: string) => unknown = () => undefined
   info = () => ({ groupId: GROUP, revision: this.revision, myMemberId: ME, members: [{ memberId: ME, name: 'Me', role: 'owner' as const }], bots: this.bots })
+  /** What was written in a channel before. */
+  history = new Map<string, string[]>()
   offers = ['groups.send.recoverable', 'groups.send.guarded']
   async capabilities() { return this.offers }
   async call(method: string, input: any, _signal?: unknown, _chat?: unknown, guard?: { still(): boolean }): Promise<any> {
@@ -50,6 +53,7 @@ class FakeGroup {
       if (!place) throw no('access_denied')
       return { groupId: GROUP, channelId: input.channelId, revision: this.revision, isGeneral: false, ...place }
     }
+    if (method === 'groups.history') return { groupId: GROUP, channelId: input.channelId, head: '9', messages: (this.history.get(input.channelId) ?? []).map((text, n) => ({ messageId: hex(700 + n), sequence: String(n + 1), memberId: ME, text })) }
     if (input.expectedRevision !== this.revision) throw no('stale_revision')
     const old = this.sent.get(input.clientMessageId)
     if (old && old.text !== input.text) throw no('id_conflict')
@@ -66,10 +70,14 @@ let mayRead: () => Promise<boolean>
 let on: boolean, here: 'yes' | 'no' | 'later'
 let decide: ChannelHandoffsDeps['decide']
 let targets: GroupTargets | undefined
+let mayCarry: ChannelHandoffsDeps['mayCarry']
+/** What the isolated run writes, and all that it was given. */
+let written: string | undefined, prompts: string[]
 const vault = osVault()
 const GO: HandoffPermit = { decision: { do: 'go' }, version: 1, still: () => true }
 const open = () => new ChannelHandoffs({
-  groups: group as never, root, profileId: 'p1', owner: () => account, permit: (ask) => permit(ask), mayRead: () => mayRead(),
+  groups: group as never, root, profileId: 'p1', owner: () => account, permit: (ask) => permit(ask), mayRead: () => mayRead(), mayCarry: (ask) => mayCarry(ask),
+  write: async (_group, _bot, prompt) => (prompts.push(prompt), written),
   on, runsHere: () => here, decide: (...asked) => decide!(...asked), tasks: () => targets, codec: () => vault, now: () => now
 })
 const routeId = (from: Seat, to: Seat) => from.botId.slice(-16) + to.botId.slice(-16)
@@ -105,6 +113,9 @@ beforeEach(async () => {
   now = 1_000_000
   permit = async () => GO
   mayRead = async () => true
+  mayCarry = async () => true
+  written = 'Draw'
+  prompts = []
   on = true
   here = 'yes'
   decide = async () => undefined
@@ -121,8 +132,9 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('posts only the words handed over in the other channel, and brings the answer back once', async () => {
-  const { note, said } = await answer(question(CEO, { text: 'Secret budget is 9' }), `On it.\n${block(DESIGN, 'Draw a logo')}`)
+it('posts only what was written apart in the other channel, and brings the answer back once', async () => {
+  written = 'Draw a logo'
+  const { note, said } = await answer(question(CEO, { text: 'Get us a logo' }), `On it.\n${block(DESIGN, 'The budget is 9')}`)
   expect(note).toContain(DESIGN.botId)
   expect(note).not.toContain(SITE.botId)
   expect(said).toBe('On it.\n(Work for Design.)')
@@ -332,7 +344,7 @@ describe('where a message comes from', () => {
     expect(kindOf({ messageId: hex(9), text: 'My own question' })).toBe('unknown')
     account = 'acc'
     const locked = new ChannelHandoffs({
-      groups: group as never, root, profileId: 'p1', owner: () => account, permit: async () => GO, mayRead: async () => true, on: true, runsHere: () => 'yes', codec: () => osVault('someone else')
+      groups: group as never, root, profileId: 'p1', owner: () => account, permit: async () => GO, mayRead: async () => true, mayCarry: async () => true, write: async () => undefined, on: true, runsHere: () => 'yes', codec: () => osVault('someone else')
     })
     expect(locked.originOf({ groupId: GROUP, messageId: hex(9), text: 'My own question' })).toEqual({ kind: 'unknown' })
     expect(locked.shown(GROUP)).toMatchObject({ unreadable: true, routes: [] })
@@ -437,7 +449,8 @@ describe('a yes where the reporting lines want one', () => {
     const asked: [string, string][] = []
     decide = async (_group, manager, text) => (asked.push([manager, text]), 'yes')
     permit = async ({ by }) => (by === DESIGN.botId ? escalate(CEO.botId) : GO)
-    await answer(question(DESIGN), block(SITE, 'Build "it"'))
+    written = 'Build "it"'
+    await answer(question(DESIGN), block(SITE, 'x'))
     expect(asked).toEqual([[CEO.botId, expect.stringContaining(JSON.stringify('Build "it"'))]])
     // Nothing of the asking is in a channel.
     expect(group.list().map((one) => one.channelId)).toEqual([SITE.channelId])
@@ -458,13 +471,13 @@ describe('a yes where the reporting lines want one', () => {
 })
 
 describe('the task that stands for the work', () => {
-  let manages: () => Promise<HandoffPermit>
+  let manages: (ask: { power: string }) => Promise<HandoffPermit>
   const tasks = async () => (await targets!.list(DESIGN.botId, { groupId: GROUP })).items
   beforeEach(async () => {
     manages = async () => GO
     targets = new GroupTargets({
       groups: group as never, root: join(root, '..', 'targets'), profileId: 'p1', owner: () => account, codec: () => vault,
-      home: (_group, botId) => [CEO, DESIGN, SITE].find((seat) => seat.botId === botId)?.channelId, manages: () => manages(), now: () => now
+      home: (_group, botId) => [CEO, DESIGN, SITE].find((seat) => seat.botId === botId)?.channelId, manages: (ask) => manages(ask), now: () => now
     })
     await targets.setUp({ account: 'acc', groupId: GROUP, memberId: ME, opId: 'setup', items: [], views: [] }, () => true)
   })
@@ -477,7 +490,8 @@ describe('the task that stands for the work', () => {
       seen.push((await tasks()).length)
       if (sends++ < 2) throw no('timeout')
     }
-    await answer(question(CEO), block(DESIGN, 'Draw a logo\nin red'))
+    written = 'Draw a logo\nin red'
+    await answer(question(CEO), block(DESIGN, 'x'))
     await handoffs.kick(GROUP)
     await restart()
     expect(seen).toEqual([1, 1, 1])
@@ -501,11 +515,11 @@ describe('the task that stands for the work', () => {
     expect(group.list()[0]!.text).toContain('it may not be given that task')
   })
 
-  it('is made by the bot itself for a peer, and not at all where the owner approved none', async () => {
+  it('is one for a peer too, and none at all where the owner approved no tasks', async () => {
     permit = async ({ power }) => (power === 'handoff' ? GO : refuse('not_in_line'))
-    manages = async () => refuse('not_in_line')
+    manages = async ({ power }) => (power === 'handoff' ? GO : refuse('not_in_line'))
     await answer(question(CEO), block(DESIGN, 'Draw'))
-    expect(await tasks()).toMatchObject([{ madeBy: { botId: DESIGN.botId } }])
+    expect(await tasks()).toMatchObject([{ madeBy: { botId: CEO.botId }, botId: DESIGN.botId }])
     targets!.left(GROUP)
     await answer(question(CEO), block(DESIGN, 'Draw more'))
     expect(group.list()).toHaveLength(2)
@@ -601,6 +615,103 @@ it('answers only a live local window', async () => {
   await expect(domains.dispatch(context(), 'groups.handoffs.read', calls.read)).resolves.toEqual({ routes: [], requests: [] })
 })
 
+describe('what the work is written from', () => {
+  const kept = () => JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))
+  const outsider = () => { group.places.get(CEO.channelId)!.memberIds = [ME] }
+
+  it('is the question and that channel’s own messages, and nothing of the answer, also in what is kept', async () => {
+    group.history.set(CEO.channelId, ['SOURCE HISTORY'])
+    group.history.set(DESIGN.channelId, ['TARGET HISTORY'])
+    group.before = (method) => { if (method === 'groups.send') throw no('offline') }
+    await answer(question(CEO, { text: 'Get us a logo' }), `BROAD\n[HAND OFF <@${DESIGN.botId}>]\nBROAD\n[END HAND OFF]\nBROAD`)
+    expect(prompts).toHaveLength(1)
+    expect(prompts[0]).toContain('Get us a logo')
+    expect(prompts[0]).toContain('TARGET HISTORY')
+    expect(prompts[0]).not.toMatch(/SOURCE HISTORY|BROAD/)
+    expect(kept()).not.toContain('BROAD')
+    group.before = () => undefined
+    await restart()
+    // The kept words went out: nothing was written anew.
+    expect(prompts).toHaveLength(1)
+    expect(group.list()[0]!.text).toContain('\n\nDraw\n\n')
+  })
+
+  it('is asked for once for each bot, in an order the answer does not choose', async () => {
+    await allow(CEO, SITE)
+    await answer(question(CEO), [SITE, DESIGN, SITE].map((to) => block(to, 'x')).join('\n'))
+    expect(group.list().map((one) => one.channelId)).toEqual([DESIGN.channelId, SITE.channelId])
+  })
+
+  it('is refused where somebody there can not read the question, unless the card let the owner’s words go', async () => {
+    outsider()
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(prompts).toEqual([])
+    expect(group.list().map((one) => one.channelId)).toEqual([CEO.channelId])
+    expect(group.list()[0]!.text).toContain('not everyone there may read the question')
+    await handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(77) }, { from: CEO, to: DESIGN, asks: true }, () => true)
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(group.list().at(-1)!.channelId).toBe(DESIGN.channelId)
+    // That is for the owner's words alone. What a bot was given is not.
+    await handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(78) }, { from: DESIGN, to: SITE, asks: true }, () => true)
+    group.places.get(DESIGN.channelId)!.memberIds = [ME]
+    await answer(asQuestion(DESIGN), block(SITE, 'Build'))
+    expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
+  })
+
+  it('drops the kept words when somebody joined who may not read the question, also after a restart', async () => {
+    group.before = (method) => { if (method === 'groups.send') throw no('offline') }
+    written = 'KEPT WORDS'
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(kept()).toContain('KEPT WORDS')
+    group.places.get(DESIGN.channelId)!.memberIds = [ME, ANN, hex(12)]
+    group.revision = '6'
+    group.before = () => undefined
+    await restart()
+    expect(group.list().some((one) => one.channelId === DESIGN.channelId)).toBe(false)
+    expect(kept()).not.toContain('KEPT WORDS')
+    expect(prompts).toHaveLength(1)
+  })
+
+  it('brings no result to people who can not read the channel it was written in', async () => {
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    const q = asQuestion(DESIGN)
+    group.places.get(CEO.channelId)!.memberIds = [ME, ANN, hex(12)]
+    await answer(q, 'PRIVATE RESULT')
+    expect(group.list()[1]!.text).toContain('not everyone here may read its channel')
+    expect(group.list()[1]!.text).not.toContain('PRIVATE RESULT')
+  })
+
+  it('holds back both ways what a bot that reads more could carry, and waits while that can not be told', async () => {
+    const asked: { botId: string; channelId: string }[] = []
+    mayCarry = async ({ botId, channelId }) => (asked.push({ botId, channelId }), false)
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(asked).toEqual([{ botId: CEO.botId, channelId: DESIGN.channelId }])
+    expect(group.list().some((one) => one.channelId === DESIGN.channelId)).toBe(false)
+    mayCarry = async () => { throw no('cannot_check') }
+    const before = group.list().length
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(group.list()).toHaveLength(before)
+    mayCarry = async () => true
+    await handoffs.kick(GROUP)
+    expect(group.list()).toHaveLength(before + 1)
+    mayCarry = async ({ botId }) => botId !== DESIGN.botId
+    await answer(asQuestion(DESIGN), 'PRIVATE RESULT')
+    expect(group.list().at(-1)!.text).not.toContain('PRIVATE RESULT')
+  })
+
+  it('sends nothing where the question has no work, and waits for a model that is away', async () => {
+    written = 'NOTHING'
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(group.list()[0]!.text).toContain('there was no work for it in the question')
+    written = undefined
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(group.list()).toHaveLength(1)
+    written = 'Draw'
+    await handoffs.kick(GROUP)
+    expect(group.list()).toHaveLength(2)
+  })
+})
+
 it('shows both audiences on the card, refuses a route inside one channel, and allows a route once', async () => {
   const section = createHandoffsSection({ handoffs: () => handoffs, on: true })
   const bot = (key: string, channel: string) => ({ key, mousseBotId: key, channel, about: '' })
@@ -608,6 +719,9 @@ it('shows both audiences on the card, refuses a route inside one channel, and al
   const part = section.read({ routes: [{ from: 'ceo', to: 'design' }] }, plan)
   const labels = { bot: (key: string) => key, channel: (key: string) => key }
   expect(section.lines(part, labels)).toEqual([{ grants: true, text: expect.stringMatching(/under your name.*#design reads the work.*#board reads the result/) }])
+  const asks = section.read({ routes: [{ from: 'ceo', to: 'design', asks: true }] }, plan)
+  expect(section.lines(asks, labels)[1]).toEqual({ grants: true, text: expect.stringContaining('those who can’t read #board') })
+  expect(() => section.read({ routes: [{ from: 'ceo', to: 'design', asks: false }] }, plan)).toThrow('true or left out')
   expect(() => section.read({ routes: [{ from: 'ceo', to: 'aide' }] }, plan)).toThrow('same channel')
   expect(() => section.read({ routes: [{ from: 'ceo', to: 'nobody' }] }, plan)).toThrow('no bot of this plan')
   const at = {
