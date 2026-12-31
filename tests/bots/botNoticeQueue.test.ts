@@ -14,6 +14,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { NOTICES_CAME_STEER } from '../../src/mms/bots/activation/BotEngine'
+import { chatRowAnsweredElsewhere } from '../../src/mms/bots/activation/unattended'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { notice } from '../../src/shared/mousseContext'
@@ -362,5 +363,84 @@ describe('a thread that replies while its subagents still work', () => {
     f.store.db.transaction(() => f.store.setPaused(botId, null))
     await replies('r2', 'Second.')
     expect(noticesOf(jobId!).map((notice) => (notice.trigger as { input: string }).input.includes('Second.'))).toEqual([true])
+  })
+})
+
+describe('a wake-up or a thread\'s message whose turn fails', () => {
+  /** What starts the turn: its first turn, running, and words only its input has. */
+  const starts = {
+    'a wake-up on a thread': async () => {
+      f.host.wakeThread = () => ({ state: 'running', title: 'Page A' })
+      await f.bots.service.chatSend({ botId, text: 'Tell me when page A is done', clientRequestId: 'w1' })
+      const owner = running()[0]!
+      const { payload } = await start(f, owner.id)
+      await f.bots.tools.wakes!.add(botId, owner.id, { brief: 'Look at page A.', event: { kind: 'thread', threadId: 't1' } })
+      await finish(f, payload, 'completed', { text: 'I will.' })
+      f.host.wakeThread = () => ({ state: 'idle', title: 'Page A', lastRun: { status: 'completed' } })
+      f.bots.threadRunEnded('t1')
+      await flush()
+      for (const timer of f.timers.splice(0)) timer.fn()
+      await flush()
+      return 'Look at page A.'
+    },
+    'a message from a thread': async () => {
+      await f.bots.threadMessage(botId, 't1', { message: 'Which color?', title: 'Page A', requestKey: 'q1' })
+      await flush()
+      return 'Which color?'
+    }
+  }
+  const fails = async (outcome?: Record<string, unknown>) => {
+    const turn = running()[0]!
+    const { payload } = await start(f, turn.id)
+    await finish(f, payload, 'failed', outcome ? { outcome } : {})
+    f.clock.now += 1_000
+    return turn
+  }
+  const kinds = Object.keys(starts) as Array<keyof typeof starts>
+
+  it.each(kinds)('%s is given once more, as the turn it was, and a second failure ends it', async (kind) => {
+    const words = await starts[kind]()
+    // The threads the turn may act on.
+    const scopeOf = (id: string) => [...(f.bots as unknown as { assignedOwnerWork(botId: string, id: string): { threads: Set<string> } }).assignedOwnerWork(botId, id).threads]
+    const first = running()[0]!
+    const scope = scopeOf(first.id)
+    await fails()
+    const again = running()[0]!
+    expect(again.id).not.toBe(first.id)
+    expect(prompt(again.id)).toContain(words)
+    expect(prompt(again.id)).toContain('Your turn that was given this failed.')
+    expect({ ...again.trigger, input: '' }).toEqual({ ...first.trigger, input: '' })
+    expect([again.provenance, again.readOutside, again.grantDigest, scopeOf(again.id)]).toEqual([first.provenance, first.readOutside, first.grantDigest, scope])
+    // A thread's message is that turn's to answer now: a turn of the owner's beside it does not take it for unanswered.
+    const said = f.store.messages(botId, { limit: 50 }).find((message) => message.id.startsWith('bm_wake_threadmsg_'))
+    if (said) expect(chatRowAnsweredElsewhere(f.store, botId, 'act_other', { activationId: null, sourceKey: `bm:${said.id}` })).toBe(true)
+    expect(said !== undefined).toBe(kind === 'a message from a thread')
+    await fails()
+    expect([...running(), ...queued()]).toEqual([])
+  })
+
+  it.each(kinds)('%s the owner stopped is not given again', async (kind) => {
+    await starts[kind]()
+    f.store.moveActivation(running()[0]!.id, ['running'], 'cancelled', { endReason: 'stopped' })
+    expect(queued()).toEqual([])
+  })
+
+  it.each(kinds)('%s at a usage limit comes once on Resume, and so does the answer to what the owner wrote meanwhile', async (kind) => {
+    const words = await starts[kind]()
+    const limit = { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() }
+    await fails(limit)
+    expect(running()).toEqual([])
+    await f.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'o1' })
+    await flush()
+    // It meets the same limit, at once.
+    expect(f.store.activationByKey('chat:o1')).toMatchObject({ status: 'failed', endReason: 'usage_limit' })
+    expect(running()).toEqual([])
+    f.limited.clear()
+    await f.bots.resumeBot(botId)
+    await flush()
+    const texts = running().map((turn) => prompt(turn.id))
+    expect(texts.filter((text) => text.includes(words) && text.includes('Your turn that was given this failed.'))).toHaveLength(1)
+    expect(texts.filter((text) => text.startsWith('Are you there?'))).toHaveLength(1)
+    expect(texts).toHaveLength(2)
   })
 })

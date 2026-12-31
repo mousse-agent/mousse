@@ -187,7 +187,7 @@ import { stopCost } from '../../run/tools/idempotency'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkChat, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import type { BotSessionStamp } from '../memory/sessionGeneration'
-import { MERGED_END_REASON, deriveBotProvenance, isNoticeAgain, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
+import { MERGED_END_REASON, deriveBotProvenance, isNoticeAgain, wakeIdOfKey, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
 import { SEVERAL_MESSAGES } from '../../groups/bots/replyMessages'
@@ -3415,7 +3415,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private resultOf(row: BotActivationRow): string | undefined {
     if (fastNotice(row)) return undefined
     if (row.idempotencyKey.startsWith('job:')) return row.trigger.kind === 'manual' ? row.trigger.issued?.run : undefined
-    const wake = row.idempotencyKey.startsWith('wake:') ? this.store.reminder(row.idempotencyKey.slice('wake:'.length)) : undefined
+    const wakeId = wakeIdOfKey(row.idempotencyKey)
+    const wake = wakeId ? this.store.reminder(wakeId) : undefined
     return wake?.event?.kind === 'watcher' ? wake.id : wake?.event?.kind === 'thread' ? wake.event.runId : undefined
   }
 
@@ -12634,7 +12635,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (tracked && attempt) bind({ ask: tracked, attempt })
         if (this.store.openJobOn(botId, threadId) || tracked) scope.threads.add(threadId)
       } else if (key.startsWith('wake:')) {
-        const wake = this.store.reminder(key.slice(5))
+        const wake = this.store.reminder(wakeIdOfKey(key)!)
         if (wake?.botId !== botId) continue
         if (wake.event?.kind === 'thread') scope.threads.add(wake.event.threadId)
         for (const binding of ownerAskBindingsOf(wake.ownerAsks)) {
@@ -14698,7 +14699,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The chat turn Resume answers again: the newest one, when a usage limit ended it and nothing in the chat lane runs
-   * or waits. A Group's turns count for neither: what is said there stays there. None when the bot can't
+   * or waits, but for a notice that waits to be given again (`isNoticeAgain`), which runs beside it. A Group's turns count for neither: what is said there stays there. None when the bot can't
    * run now (its approval, its thread in the trash): Resume still clears the pause.
    * Its key keeps the owner's start (`chat:`, `answer:`), as `chat:after:` does, so the retry still holds the owner's
    * threads and memory (`threadsActOf`, `memoryLaneOf`). A start that may act without the owner (a wake, a thread's
@@ -14706,7 +14707,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * could. Any other start (another bot's message) is `resume:` alone, which acts as that message's turn could.
    */
   private chatToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
-    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !this.groupTurnHeld(row))) return undefined
+    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !this.groupTurnHeld(row) && !isNoticeAgain(row))) return undefined
     const row = this.store.newestOwnChatTurn(botId)
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     return this.chatRetryOf(botId, row)
@@ -16360,7 +16361,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row) return undefined
     if (row.trigger.kind === 'work') return row.trigger.replyTo
     const wake = row.idempotencyKey.startsWith(`${RESUME_KEY_PREFIX}wake:`) ? row.idempotencyKey.slice(RESUME_KEY_PREFIX.length + 5)
-      : row.idempotencyKey.startsWith('wake:') ? row.idempotencyKey.slice(5) : undefined
+      : wakeIdOfKey(row.idempotencyKey)
     return wake ? this.store.reminder(wake)?.replyTo ?? undefined : undefined
   }
 
@@ -17088,8 +17089,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.trigger.kind === 'manual' && row.trigger.fromBot) return Math.max(1, row.trigger.fromBot.chain)
     // News from a bot it messaged is the next step of that exchange.
     if (row.trigger.kind === 'manual' && row.trigger.relayNews) return Math.max(1, row.trigger.relayNews.chain)
-    if (!row.idempotencyKey.startsWith('wake:')) return 0
-    return this.store.reminder(row.idempotencyKey.slice('wake:'.length))?.chain ?? 1
+    const wakeId = wakeIdOfKey(row.idempotencyKey)
+    return wakeId ? this.store.reminder(wakeId)?.chain ?? 1 : 0
   }
 
   // -- Messages between the owner's bots (`bot_list`, `bot_send`) ---------------------------------------------------
@@ -17165,7 +17166,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       } else if (turn.trigger.kind === 'manual' && turn.trigger.relayNews) {
         exchange = Math.max(exchange, 1, turn.trigger.relayNews.chain)
       } else if (turn.idempotencyKey.startsWith('wake:')) {
-        const wake = this.store.reminder(turn.idempotencyKey.slice('wake:'.length))
+        const wake = this.store.reminder(wakeIdOfKey(turn.idempotencyKey)!)
         if (wake && renewedAt <= wake.createdAt) exchange = Math.max(exchange, wake.exchange)
       } else {
         const asked = /^question:(.+):default$/.exec(turn.idempotencyKey)?.[1]
@@ -18023,7 +18024,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const seen = new Set<string>()
     for (let key = row.idempotencyKey; ; ) {
       if (key.startsWith('wake:')) {
-        const wake = this.store.reminder(key.slice('wake:'.length))
+        const wake = this.store.reminder(wakeIdOfKey(key)!)
         return wake?.botId === row.botId && wake.event?.kind === 'watcher' ? wake : undefined
       }
       if (!key.startsWith(retryPrefix)) return undefined
