@@ -143,8 +143,8 @@ export class BotModelChooser implements BotModelResolver {
    * The ready models that can hold a bot now, by instance (the Settings choices). Read with a
    * policy that stands for any bot's (`REPRESENTATIVE_BOT_POLICY`).
    */
-  async holdable(): Promise<Array<{ instanceId: string; model: string }>> {
-    return (await this.holdableCandidates()).map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.model }))
+  async holdable(known?: readonly InstanceSnapshot[]): Promise<Array<{ instanceId: string; model: string }>> {
+    return this.candidatesOf(known ?? await this.deps.snapshots()).map((candidate) => ({ instanceId: candidate.instanceId, model: candidate.model }))
   }
 
   /**
@@ -205,10 +205,6 @@ export class BotModelChooser implements BotModelResolver {
       ...(this.unbilled(candidate, entries) ? { unbilled: true as const } : {}),
       ...(candidate.names?.length ? { names: candidate.names } : {})
     }
-  }
-
-  private async holdableCandidates(): Promise<BotModelCandidate[]> {
-    return this.candidatesOf(await this.deps.snapshots())
   }
 
   /** `now`: with each one's usage limit. */

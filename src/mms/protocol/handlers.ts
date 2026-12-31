@@ -5043,7 +5043,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { activity: remote ? { ...activity, ...remote } : activity, revision: ctx.globalSequence() }
     }
     case 'stats.usage':
-      return ctx.mms.lineEditStats.getUsageSnapshot()
+      return ctx.mms.lineEditStats.getUsageSnapshot(isObject(params) && params.summaryOnly === true ? 'summary' : 'full')
     case 'stats.lineEdits':
       return ctx.mms.lineEditStats.getSnapshot()
     case 'stats.recordManualEdits': {
@@ -5454,18 +5454,28 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { titleOptions }
     }
     case 'settings.getOptions': {
-      await ctx.mms.providerAuth.init()
-      // The first read after start waits for each instance's first check (`awaitFirstChecks`).
-      const llmProviders = (await ctx.mms.harness?.llmProviders({ kind: 'device' })) ?? []
-      const agentTypes = buildAgentTypesFromCatalogs(ctx.mms.providerAuth.getCatalogLlmProviders())
-      // The bot model choices: the listed models that can hold a bot now. A failed read offers only Automatic.
-      const holdable = ctx.mms.botModels ? await ctx.mms.botModels.holdable().catch(() => []) : []
+      const view = isObject(params) ? params.view : undefined
+      const cached = view === 'cached' || view === 'speech'
+      const scope = { kind: 'device' } as const
+      const { harness, providerAuth, botModels } = ctx.mms
+      if (!cached) await providerAuth.init()
+      // Settings follows provider events. A read of either listing must not start a probe,
+      // including the second snapshot read for bot eligibility.
+      const llmProviders = cached
+        ? harness?.listedLlmProviders(scope) ?? []
+        : (await harness?.llmProviders(scope)) ?? []
+      if (view === 'speech') {
+        return { options: { themes: THEME_OPTIONS, accentColors: ACCENT_COLORS, llmProviders: [], agentTypes: [], voiceModels: providerAuth.voiceModels(llmProviders) } }
+      }
+      const agentTypes = buildAgentTypesFromCatalogs(providerAuth.getCatalogLlmProviders())
+      const known = cached ? harness?.cachedSnapshots?.(scope) ?? [] : undefined
+      const holdable = botModels ? await botModels.holdable(known).catch(() => []) : []
       return {
         options: {
           themes: THEME_OPTIONS,
           accentColors: ACCENT_COLORS,
           llmProviders,
-          voiceModels: ctx.mms.providerAuth.voiceModels(llmProviders),
+          ...(!cached && { voiceModels: providerAuth.voiceModels(llmProviders) }),
           agentTypes,
           botProviders: botProviderOptions(llmProviders, holdable)
         }
@@ -5606,6 +5616,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'providers.speechConnections': {
       requireSpeechOwner(ctx)
+      // The local Settings page follows provider events. Routed reads still refresh the other computer.
+      if (isObject(params) && params.view === 'cached') {
+        return ctx.mms.providerAuth.speechConnections(ctx.mms.harness?.listedLlmProviders({ kind: 'device' }) ?? [])
+      }
       await ctx.mms.providerAuth.init()
       return ctx.mms.providerAuth.speechConnections((await ctx.mms.harness?.llmProviders({ kind: 'device' })) ?? [])
     }

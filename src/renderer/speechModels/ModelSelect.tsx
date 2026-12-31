@@ -18,12 +18,13 @@ interface ModelSelectProps {
   /** What it says while no model is chosen. */
   placeholder?: string
   disabled?: boolean
+  onOpenChange?(open: boolean): void
   onPick(row: ModelRow): void
   onBrowse(): void
 }
 
 /** The models that can be used now, by where they run, and the way to all others. */
-export function ModelSelect({ id, catalogue, placeholder = 'Choose a model', disabled, onPick, onBrowse }: ModelSelectProps) {
+export function ModelSelect({ id, catalogue, placeholder = 'Choose a model', disabled, onOpenChange, onPick, onBrowse }: ModelSelectProps) {
   const { places, menu, current } = catalogue
   const where = current && (current.through ? `${current.through}, ${current.placeName}` : current.placeName)
   const listed = places.flatMap((place) => {
@@ -46,6 +47,7 @@ export function ModelSelect({ id, catalogue, placeholder = 'Choose a model', dis
       align="end"
       filterAfter={FILTER_AFTER}
       options={options}
+      onOpenChange={onOpenChange}
       onChange={(key) => {
         const row = menu.find((entry) => entry.key === key)
         if (row) onPick(row)

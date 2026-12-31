@@ -31,6 +31,8 @@ export function SettingsModelPicker({
   disabled,
   clear,
   offeredBy,
+  onOpenChange,
+  emptyState,
   selectEffort = true,
   quiet = false
 }: {
@@ -65,6 +67,9 @@ export function SettingsModelPicker({
   offeredBy?: string
   /** When false, picking a model closes the menu immediately with no reasoning column (e.g. Thread titles). */
   selectEffort?: boolean
+  /** A picker that reads its choices on opening stays usable before the first read. */
+  onOpenChange?: (open: boolean) => void
+  emptyState?: React.ReactNode
   /**
    * A value at the right of its row instead of a box: the model, its level muted after it, and an up-down arrow. The entry
    * is left to the logo and the tooltip.
@@ -72,6 +77,11 @@ export function SettingsModelPicker({
   quiet?: boolean
 }) {
   const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open || disabled) return
+    onOpenChange?.(true)
+    return () => onOpenChange?.(false)
+  }, [open, disabled, onOpenChange])
   const buttonRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
   const selected = Boolean(instanceId && modelId)
@@ -153,7 +163,7 @@ export function SettingsModelPicker({
         aria-expanded={open}
         aria-label={`${ariaLabel}: ${label}${where ? ` on ${where}` : ''}`}
         title={title ?? (where ? `${label} on ${where}` : label)}
-        disabled={disabled || (providers.length === 0 && !unavailableProviders?.length && (!clear || clearActive))}
+        disabled={disabled || (!onOpenChange && providers.length === 0 && !unavailableProviders?.length && (!clear || clearActive))}
         onClick={() => setOpen((current) => !current)}
       >
         {selected && <ProviderIcon providerId={providerId || listing?.id || instanceId || ''} size={14} badge={badge} />}
@@ -167,6 +177,7 @@ export function SettingsModelPicker({
       {open && !disabled && (
         <ModelFamilyMenu
           providers={providers}
+          emptyState={emptyState}
           unavailableProviders={unavailableProviders}
           selectedProviderId={providerId}
           selectedInstanceId={instanceId}

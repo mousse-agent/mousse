@@ -9,6 +9,7 @@ import { dismissToast, ToastHost } from '../../src/renderer/components/ui/Toast'
 import { openProjectSettings, takePendingSettingsRequest } from '../../src/renderer/lib/settingsNavigation'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { describePermissionMode, PERMISSION_MODES } from '../../src/shared/permissionMode'
+import { model, snapshot } from '../providerSnapshotFixture'
 import type { Project } from '../../src/shared/types'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -109,6 +110,35 @@ async function showProjects(projects: Project[], projectId: string, mousse: Reco
   }
   return { host, close }
 }
+
+it('reads models for the selected projects only while choosing a model', async () => {
+  const projects = ['one', 'two'].map((id, order) => ({ id, name: id, path: '/' + id, createdAt: '', order, repositories: [] }))
+  let projectReads = 0
+  let answer!: (entries: ReturnType<typeof snapshot>[]) => void
+  const snapshots = async (scope: { kind: string }) => {
+    if (scope.kind !== 'project') return []
+    projectReads++
+    return new Promise<ReturnType<typeof snapshot>[]>((resolve) => { answer = resolve })
+  }
+  const { host, close } = await showProjects(projects, 'one', { providers: { snapshots } })
+  try {
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(projectReads).toBe(0)
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="Default model:"]')!
+    trigger.focus()
+    await click(trigger)
+    expect(projectReads).toBe(1)
+    await new Promise(requestAnimationFrame)
+    await act(async () => { answer([snapshot({ models: { entries: [model('opus')] } })]) })
+    await new Promise(requestAnimationFrame)
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('Search models')
+    await click(trigger)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(projectReads).toBe(1)
+  } finally {
+    close()
+  }
+})
 
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 const click = (target: Element | null | undefined) => act(async () => { (target as HTMLElement).click() })
