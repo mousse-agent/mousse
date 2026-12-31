@@ -2116,6 +2116,20 @@ describe('the bot that made the Group', () => {
     expect(group.texts()).toEqual(ended ? [] : ['it is secret'])
   })
 
+  it.each([true, false])('posts what a tool told it of another channel only while it has that say (ended: %s)', async (ended) => {
+    const { botId, end, restart } = await maker(async ({ carries }) => (carries?.() ? 'Design is late' : 'hello'))
+    // Without reads of its own, so that only the tool binds the answer.
+    reads = undefined
+    ;(running.at(-1) as unknown as { deps: GroupRespondersDeps }).deps.reads = undefined
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    group.mention(botId, ME, 'q')
+    await settled()
+    if (ended) end()
+    await restart()
+    await online()
+    expect(group.texts()).toEqual(ended ? [] : ['Design is late'])
+  })
+
   it('keeps a waiting answer while it can not be told, and posts it once it can', async () => {
     const { botId } = await maker()
     group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }

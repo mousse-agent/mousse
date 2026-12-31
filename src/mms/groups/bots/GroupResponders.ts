@@ -1260,8 +1260,9 @@ export class GroupResponders {
         if (!still()) continue
         const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
         const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
-        // A tool gave it something of another channel, which says itself who may see that. The readers here are held to this check.
-        const byTool = (grant: string) => operation('by a tool', grant)
+        // A tool gave it something of another channel, which says itself who may see that. The readers here are held to this
+        // check, and what the bot that made the Group saw as that ends with its say.
+        const byTool = (grant: string) => operation('by a tool', asCreator(grant) ?? grant)
         const checkedAs = (grant: string) => {
           const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant)) || (!!old && old.proof?.grant === byTool(grant))
           if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
