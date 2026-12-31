@@ -298,6 +298,7 @@ jobs:
               tests/claudeSubscriptionProvider.test.ts
               tests/net/transports/ssh.test.ts
               tests/net/ssh/bootstrap.test.ts
+              tests/net/ssh/bootstrapRecovery.test.ts
               tests/net/ssh/knownHosts.test.ts
               tests/net/ssh/shellQuote.test.ts
               tests/threadDbNonblocking.test.ts
