@@ -35,6 +35,7 @@ const services: Record<SpeechProviderId, SpeechService> = {
     baseUrl: 'https://api.elevenlabs.io/v1',
     models: [
       listen('scribe_v2', 'Scribe v2'),
+      listen('scribe_v3', 'Scribe v3'),
       speak('eleven_multilingual_v2', 'Multilingual v2', elevenVoices),
       speak('eleven_flash_v2_5', 'Flash v2.5', elevenVoices),
       speak('eleven_v3', 'Eleven v3', elevenVoices),

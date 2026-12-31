@@ -6,7 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- New listening and speaking models from ElevenLabs, Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel now show up by themselves. Press Refresh beside a provider to check right away.
+- New speech models appear automatically from Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel, and for speaking from ElevenLabs. Press Refresh to check now.
+- ElevenLabs now offers Scribe v3 alongside Scribe v2. We add listening models by hand because ElevenLabs doesn’t say which models transcribe in its list.
 - Listening and Speaking models now show each provider's own logo.
 - With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.

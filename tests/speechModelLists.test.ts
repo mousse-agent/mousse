@@ -96,11 +96,11 @@ describe('what a provider’s own list adds', () => {
       { model: 'maker/Talk-9', voices: [{ id: '1', name: 'anna' }, { name: 'bert' }] }, { model: 'maker/no-voices', voices: [] }
     ] }, [['maker/Talk-9', 'Talk 9', ['Anna', 'Bert']]]],
     ['speech-vercel', 'https://ai-gateway.vercel.sh/v1/models', { data: [
-      { id: 'elevenlabs/scribe-v9', name: 'Scribe v9', type: 'transcription' }, { id: 'elevenlabs/scribe-live', type: 'transcription', tags: ['websocket-transcription'] },
+      { id: 'elevenlabs/scribe-v3', name: 'Scribe v3', type: 'transcription' }, { id: 'elevenlabs/scribe-v3-live', type: 'transcription', tags: ['websocket-transcription'] },
       { id: 'elevenlabs/eleven-v9', name: 'Eleven v9', type: 'speech', tags: ['websocket-speech'] }, { id: 'elevenlabs/music-v9', type: 'speech', tags: ['music'] },
       // Its voices are not in the list, and Mousse does not know them.
       { id: 'maker/tts-9', name: 'TTS-9', type: 'speech' }, { id: 'openai/tts-1-hd', name: 'TTS-1 HD', type: 'speech' }, { id: 'openai/gpt-9', type: 'language' }
-    ] }, [['elevenlabs/scribe-v9', 'ElevenLabs: Scribe v9', 'listen'], ['elevenlabs/eleven-v9', 'ElevenLabs: Eleven v9', VOICES.eleven], ['openai/tts-1-hd', 'OpenAI: TTS-1 HD', VOICES.openai]]]
+    ] }, [['elevenlabs/scribe-v3', 'ElevenLabs: Scribe v3', 'listen'], ['elevenlabs/eleven-v9', 'ElevenLabs: Eleven v9', VOICES.eleven], ['openai/tts-1-hd', 'OpenAI: TTS-1 HD', VOICES.openai]]]
   ])('%s: only models its rows say it can use, after the ones it always had', async (id, url, body, added) => {
     await connect(id)
     const before = models()
@@ -114,6 +114,24 @@ describe('what a provider’s own list adds', () => {
       const wanted = added.find(([model]) => model === modelId)?.[2]
       return [modelId, label, can.listen && voices ? 'both' : can.listen ? 'listen' : typeof wanted === 'number' ? voices!.length : voices]
     })).toEqual(added)
+  })
+
+  it('offers both Scribe recording models in order and sends the chosen v3 ID to ElevenLabs', async () => {
+    const providerId = 'speech-elevenlabs'
+    await connect(providerId)
+    expect(models().filter((model) => model.can.listen).map(({ modelId, label }) => [modelId, label])).toEqual([
+      ['scribe_v2', 'Scribe v2'], ['scribe_v3', 'Scribe v3']
+    ])
+    const audio = new Uint8Array([1, 2, 3])
+    const result = await service.transcribeAudio({ providerId, modelId: 'scribe_v3', audio, mimeType: 'audio/wav' }, async (url, init) => {
+      expect(String(url)).toBe('https://api.elevenlabs.io/v1/speech-to-text')
+      expect(init?.method).toBe('POST')
+      const form = init?.body as FormData
+      expect(form.get('model_id')).toBe('scribe_v3')
+      expect(new Uint8Array(await (form.get('file') as File).arrayBuffer())).toEqual(audio)
+      return Response.json({ text: 'Hello' })
+    })
+    expect(result.text).toBe('Hello')
   })
 
   it('keeps a model’s name and default voice when its list names it with other voices', async () => {
