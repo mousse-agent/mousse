@@ -3182,6 +3182,22 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /**
+   * This bot went on by itself in a Group it made for as long as it may, and waits for its owner. One line in their
+   * private chat, once for each `id`. It has the Group's name and nothing else of the Group.
+   */
+  groupWaits(botId: string, id: string, group: string): void {
+    const messageId = `bm_group_waits_${id}`
+    const bot = this.store.registry(botId)
+    if (!bot || bot.deletedAt || this.store.message(messageId)) return
+    const name = [...group.replace(/[\p{C}\p{Zl}\p{Zp}\s“”]+/gu, ' ').trim()].slice(0, 60).join('') || 'a Group'
+    this.store.db.transaction(() => this.chat.post({
+      id: messageId, botId, author: 'bot', kind: 'notice', lane: 'chat',
+      text: `I went on by myself in the Group “${name}” for as long as I may. I wait there for a word from you.`
+    }))
+    this.changed({ botId })
+  }
+
   /** The Group and the bot's ID there, while the thread's turn answers in it, and whose words began it. Undefined for any other turn. */
   groupTurn(threadId: string): { groupId: string; by: string; activationId: string; begun?: GroupTurnBegun } | undefined {
     const at = this.activationOf(threadId)
