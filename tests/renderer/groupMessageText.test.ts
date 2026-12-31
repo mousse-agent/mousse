@@ -58,6 +58,14 @@ it.each([
   }
 })
 
+// Markdown reads these as notes about the text and draws none of them.
+it.each(['- [ETA]: tomorrow', '1. one\n2. [Mina]: yes', '> [ETA]: tomorrow', '- see[^1]\n\n  [^1]: a note'])('keeps the words of %j', async (text) => {
+  for (const by of EVERYONE) {
+    await show(text, by)
+    expect(shown().replace(/\s+/g, ' '), by).toContain(text.split(/[->.] /).pop()!.split('  ').pop())
+  }
+})
+
 it('formats what is meant, for a person and for a bot', async () => {
   const text =
     '# Plan\n**bold** *italic* ~~gone~~ `code`\nnext line\n\n- a\n  - b\n\n1. one\n2. two\n\n> said\n\nanswer\n\n```ts\nconst a = 1\n```\n\n| k | v |\n|---|---|\n| x | **y** |'
@@ -199,6 +207,7 @@ it.each([
   ['>5 people\n#4483 ¯\\_(ツ)_/¯', '>5 people #4483 ¯\\_(ツ)_/¯'],
   ['<b>typed</b> \u202eabc', '<b>typed</b> abc'],
   ['## A heading  with # in it ##  ', 'A heading with # in it'],
+  ['use grid[0][1] and [the site](https://a.example)', 'use grid[0][1] and the site'],
   ['---', '---']
 ])('says %j on one line', (text, line) => {
   expect(groupLine(text)).toBe(line)

@@ -69,16 +69,18 @@ const asTyped = () => (tree: Root, file: { value: unknown }) => {
           return inLink ? [words(node.alt || node.identifier)] : [{ ...node, type: 'linkReference', children: [words(node.alt || node.identifier)] }]
         case 'footnoteReference':
           return [words(written(node))]
+        // A line such as `[note]: tomorrow` would show nothing: it is words, and still the address of what refers to it.
+        case 'definition':
+        case 'footnoteDefinition': {
+          const line = { type: 'paragraph' as const, children: [words(written(node).replace(TURNS, ''))] }
+          return node.type === 'definition' ? [node, line] : [line]
+        }
         default:
           return [node]
       }
     })
   }
   tree.children = read(tree) as RootContent[]
-  // A line such as `[note]: tomorrow` would show nothing: it is words.
-  tree.children = tree.children.map((node) =>
-    node.type === 'footnoteDefinition' || node.type === 'definition' ? { type: 'paragraph', children: [words(written(node).replace(TURNS, ''))] } : node
-  )
 }
 
 function textOf(node: ReactNode): string {
