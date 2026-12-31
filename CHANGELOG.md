@@ -911,6 +911,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
 - Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
 - The channel you open in a Group now loads before everything else, so its messages show sooner. While Mousse finds out who can read it, the header says "Checking…".
+- Voice chat on your phone now follows this computer's "Play a sound while you wait" setting. The phone app needs updating too.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 
