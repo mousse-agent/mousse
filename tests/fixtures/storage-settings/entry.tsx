@@ -9,6 +9,8 @@ import '../../../src/renderer/styles/layout-tokens.css'
 import '../../../src/renderer/styles/compact-shell.css'
 import '../../../src/renderer/styles/polish.css'
 import '../../../src/renderer/styles/app.css'
+import '../../../src/renderer/styles/modal-surface.css'
+import '../../../src/renderer/styles/specular.css'
 import '../../../src/renderer/styles/settings.css'
 
 /*
@@ -335,7 +337,9 @@ async function run() {
   evidence.policy = policy
 
   // The worktree list: every state in its own group, each row its name, why, size and last use.
-  const cleanup: Record<string, unknown> = {}
+  const cleanup: Record<string, unknown> = { initialLoads: callsOf('storage.worktrees').length }
+  const manage = () => $<HTMLButtonElement>(tid('storage-manage'))!.click()
+  manage()
   await until(() => $$(tid('storage-worktree-row')).length > 0, 'worktree rows')
   const groupsShown = () => $$('.storage-state-group').map((group) => ({ id: group.id, title: text(`#${group.id} .settings-group-title`), rows: $$(`#${group.id} ${tid('storage-worktree-row')}`).map((row) => row.dataset.rowId) }))
   const rowText = (id: string) => text(`[data-row-id="${id}"]`)
@@ -360,11 +364,11 @@ async function run() {
     await until(() => !$('[role="menu"]'), 'menu closed')
   }
 
-  // Restore acts at once: one click, no dialog, and the row moves to its new state.
+  // Restore acts at once: one click, no confirmation, and the row moves to its new state.
   const usageCallsBefore = callsOf('storage.usage').length
   rowEl('saved-1')!.querySelector<HTMLButtonElement>('[data-action="restore"]')!.click()
   await until(() => rowEl('saved-1')?.dataset.group === 'live', 'restored row is live')
-  cleanup.restore = { calls: actionCalls(), dialog: Boolean($('[role="dialog"]')), group: rowEl('saved-1')!.dataset.group }
+  cleanup.restore = { calls: actionCalls(), dialog: Boolean($(tid('storage-confirm'))), group: rowEl('saved-1')!.dataset.group }
   await until(() => callsOf('storage.usage').length > usageCallsBefore, 'usage re-read after an action')
 
   // Keep ready from the menu: saved by the daemon and read back.
@@ -372,21 +376,22 @@ async function run() {
   await until(() => rowText('live-1').includes('Kept ready'), 'kept ready')
   cleanup.keepReady = { call: actionCalls().at(-1), row: rowText('live-1') }
 
+  const confirmation = () => $(tid('storage-confirm'))!.closest('[role="dialog"]')!
   // Forget asks first, says what is lost, and does nothing until confirmed.
   await openMenu('saved-2', 'forget')
   await until(() => $(tid('storage-confirm')), 'forget confirm')
-  cleanup.forgetDialog = { text: text('[role="dialog"]'), button: text(tid('storage-confirm-action')), callsBefore: actionCalls().length }
+  cleanup.forgetDialog = { text: confirmation().textContent, button: text(tid('storage-confirm-action')), callsBefore: actionCalls().length }
   $<HTMLButtonElement>(tid('storage-confirm-action'))!.click()
-  await until(() => !rowEl('saved-2') && !$('[role="dialog"]'), 'forgotten')
+  await until(() => !rowEl('saved-2') && !$(tid('storage-confirm')), 'forgotten')
   cleanup.forget = { call: actionCalls().at(-1), groups: groupsShown() }
 
   // Remove asks first with what is deleted for good; closing the dialog sends nothing.
   await openMenu('folder:/w/threads/stray', 'remove')
   await until(() => $(tid('storage-confirm')), 'remove confirm')
-  cleanup.removeDialog = { text: text('[role="dialog"]'), button: text(tid('storage-confirm-action')) }
+  cleanup.removeDialog = { text: confirmation().textContent, button: text(tid('storage-confirm-action')) }
   const before = actionCalls().length
-  $<HTMLButtonElement>('[role="dialog"] .modal-close, [role="dialog"] [aria-label="Close"]')!.click()
-  await until(() => !$('[role="dialog"]'), 'remove dialog closed')
+  confirmation().querySelector<HTMLButtonElement>('[aria-label="Close"]')!.click()
+  await until(() => !$(tid('storage-confirm')), 'remove dialog closed')
   cleanup.removeCancelled = { callsAdded: actionCalls().length - before, row: Boolean(rowEl('folder:/w/threads/stray')) }
 
   // A refused action says which row and why, and the list stays.
@@ -405,6 +410,8 @@ async function run() {
   await until(() => $(tid('storage-cleanup-error')), 'failure shown')
   cleanup.failure = text(tid('storage-cleanup-error'))
   daemon.runMode = 'ok'
+  $<HTMLButtonElement>('[role="dialog"] [aria-label="Close"]')!.click()
+  await until(() => !$('[role="dialog"]'), 'folder manager closed')
   evidence.cleanup = cleanup
 
   // Extra folders to trim: saved with the chosen project; a name with a slash is never sent.
@@ -548,6 +555,8 @@ async function run() {
   await until(() => valueOf('storage-trim-select') === 'off', 'trim off')
   await pick('storage-low-disk-select', 'off')
   await until(() => valueOf('storage-low-disk-select') === 'off', 'low disk off')
+  manage()
+  await until(() => $(tid('storage-cleanup-summary')), 'folder manager reopened')
   const runCallsBefore = callsOf('storage.cleanupRun').length
   const button = $<HTMLButtonElement>(tid('storage-cleanup-button'))!
   evidence.noRule = { disabled: button.disabled, title: button.title, policy: structuredClone(daemon.policy) }
@@ -558,7 +567,7 @@ async function run() {
   return { ...evidence, failures, calls: calls.map((call) => call.method) }
 }
 
-Object.assign(window, { storageFixture: { run, ready: () => Boolean($(tid('storage-usage-table')) && $(tid('storage-cleanup-button'))) } })
+Object.assign(window, { storageFixture: { run, ready: () => Boolean($(tid('storage-usage-table')) && $(tid('storage-manage'))) } })
 // The theme tokens hang off the document's theme, and the page's spacing tokens off .settings-page.
 document.documentElement.dataset.theme = 'dark'
 Object.assign(document.body.style, { margin: '0', fontFamily: "'Segoe UI', system-ui, sans-serif", fontSize: '14px', background: 'var(--surface-base)', color: 'var(--text-primary)' })
