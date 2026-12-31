@@ -6,6 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
+- Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.
 - Mousse's background service now frees the memory of threads you haven't used for a while. Before, some of it stayed in use until a restart.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
