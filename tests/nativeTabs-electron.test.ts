@@ -41,6 +41,10 @@ it('takes a press, a pick and a paste only from the person, only on the page the
   await runFixture('tests/fixtures/native-tabs/browsing.ts', ['run'])
 }, 20000)
 
+it('unloads a page nobody needs, brings it back as it was, and keeps one that could lose something', async () => {
+  await runFixture('tests/fixtures/native-tabs/unload.ts', ['run'], 40000)
+}, 45000)
+
 it('delivers typed click, text, key, and wheel input to a hidden tab while preserving the mounted panel’s active field and fencing stale/wrong tabs', async () => {
   const { MousseMainService } = await import('../src/mms/MousseMainService')
   const { MmsProtocolServer } = await import('../src/mms/protocol/server')
@@ -206,6 +210,19 @@ it('delivers typed click, text, key, and wheel input to a hidden tab while prese
       await expect(
         mms.browserHost.sendInput(hiddenThread.id, hiddenTab.id, version, { kind: 'key', key: 'Enter' })
       ).rejects.toMatchObject({ code: 'stale_document' })
+
+      // Unloaded while the thread was idle, the page is back once a run of the thread starts, and only that one.
+      const other = await mms.browserHost.openTab(hiddenThread.id, { openedBy: 'agent', url: url + 'other' })
+      await vi.waitFor(async () => expect(await readTab(other.id)).toMatchObject({ url: url + 'other', loading: false }), { timeout: 5000 })
+      const unloaded = async () => (await mms.browserHost.listTabs()).filter((tab) => tab.unloaded).map((tab) => tab.id).sort()
+      await vi.waitFor(async () => {
+        child.stdin.write('unload')
+        expect(await unloaded()).toEqual([hiddenTab.id, other.id].sort())
+      }, { timeout: 5000, interval: 200 })
+      expect(await readTab(hiddenTab.id)).toMatchObject({ title: 'next-page', url: url + 'next' })
+      mms.orchestrator.emit('run-event', { type: 'run.status', threadId: hiddenThread.id, payload: { runId: 'next-run', status: 'running' } })
+      await vi.waitFor(async () => expect(await unloaded()).toEqual([other.id]), { timeout: 5000 })
+      await vi.waitFor(async () => expect(await readTab(hiddenTab.id)).toMatchObject({ title: 'next-page', url: url + 'next', loading: false }), { timeout: 5000 })
     } finally {
       if (child.stdin.writable) child.stdin.end('stop')
       const [code] = await closed

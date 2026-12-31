@@ -13,7 +13,7 @@ import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
 import { pageHidden, type NotKept, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
-import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { BEHIND, GROUPS_BUSY, isBehind, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
@@ -352,7 +352,8 @@ const TRANSIENT_OPEN_ERRORS = new Set([
   'pass_expired',
   'pass_invalid',
   'storage_unavailable',
-  'trust_failed'
+  'trust_failed',
+  'update_required'
 ])
 
 function openErrorMessage(code?: string): string {
@@ -363,6 +364,7 @@ function openErrorMessage(code?: string): string {
   if (code === 'offline' || code === 'disconnected') return 'You are offline. Reconnect to load messages.'
   if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')
     return 'Could not confirm access to this Group right now.'
+  if (isBehind(code)) return BEHIND[code]
   return 'Could not load messages.'
 }
 
@@ -984,6 +986,7 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
+  const behind = useGroupsStore((s) => s.behind.get(group.groupId))
   const notLive = useGroupsStore((s) => live !== 'on' && !!s.notLive.get(group.groupId)?.has(channel.channelId))
   const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
   // Only the message the mentions were verified against: a sequence alone may name another message.
@@ -1149,7 +1152,7 @@ export function GroupConversation({
             </button>
           )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
-          {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
+          {live === 'reconnecting' && status === 'ready' && <span role="status">{behind ? BEHIND[behind] : 'Reconnecting…'}</span>}
           {live === 'off' && notLive && status === 'ready' && (
             <span role="status">Not live: this Group's server needs an update. New messages show when you come back to this window.</span>
           )}
