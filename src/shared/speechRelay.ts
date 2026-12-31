@@ -219,6 +219,11 @@ export interface PhoneSpeechOptions {
   speed?: number
   /** Read aloud only: saved voice overrides keyed by `readAloudVoiceKey`. */
   voices?: Record<string, string>
+  /**
+   * Read aloud only: whether voice chat on this computer makes the quiet waiting sound while a reply is awaited
+   * (`pill.voice.processingCues`). A phone uses it until its person chooses otherwise by voice there; absent from an older computer.
+   */
+  processingCues?: boolean
   /** Dictation only: the language saved for the selected model (`auto` detects it); absent when that model takes none. */
   language?: string
   /** The online models last chosen on the computer, which its own menu keeps at hand. */

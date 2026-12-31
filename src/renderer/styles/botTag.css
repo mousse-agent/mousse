@@ -39,6 +39,20 @@
   margin: 0 3px 2px 0;
 }
 
+/* A person, where a Group's message names one. */
+.bot-tag-face > .chat-avatar {
+  display: inline-flex;
+  width: 16px;
+  height: 16px;
+  font-size: 9px;
+  line-height: 1;
+}
+
+/* The `@` it was written with: not drawn, but there for who listens to it or copies the sentence. */
+.bot-tag-at {
+  font-size: 0;
+}
+
 .bot-tag.is-gone {
   padding: 0;
   font-weight: inherit;
@@ -54,13 +68,5 @@
 }
 
 .bot-tag.is-across:hover {
-  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
-}
-
-.bot-tag.is-group {
-  cursor: default;
-}
-
-.bot-tag.is-group:hover {
   background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
 }

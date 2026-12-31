@@ -53,8 +53,13 @@ async function main() {
       document.getElementById('turns').innerHTML = Array.from({ length: ${TURNS} }, (_, i) => ${JSON.stringify(TURN)}.replaceAll('TURN', String(i))).join('');
       getComputedStyle(document.body).color`)
     debug.attach('1.3')
-    /** Elements Chromium restyles after one span is added to a code block in the middle of the transcript. */
-    const restyledByOneInsert = async (): Promise<number> => {
+    /** One span more in a code block in the middle of the transcript. */
+    const IN_CODE = `const span = document.createElement('span'); span.className = 'an-tok-3'; span.textContent = 'y';
+      document.querySelectorAll('.an-markdown pre code')[${Math.floor(TURNS / 2)}].appendChild(span); window.__added = span`
+    /** One row more above all others, as earlier messages come in. */
+    const ON_TOP = `const row = document.createElement('div'); row.textContent = 'Earlier'; document.getElementById('turns').prepend(row); window.__added = row`
+    /** Elements Chromium restyles after `insert` adds one. */
+    const restyledBy = async (insert: string): Promise<number> => {
       await execute('document.body.offsetHeight')
       const counts: number[] = []
       const onMessage = (_event: unknown, method: string, params: { value?: Array<{ name: string; ph: string; args?: { elementCount?: number } }> }) => {
@@ -64,9 +69,7 @@ async function main() {
       debug.on('message', onMessage)
       const complete = new Promise<void>(done => debug.on('message', (_event, method) => { if (method === 'Tracing.tracingComplete') done() }))
       await debug.sendCommand('Tracing.start', { transferMode: 'ReportEvents', traceConfig: { includedCategories: ['devtools.timeline', 'disabled-by-default-devtools.timeline'], excludedCategories: ['*'] } })
-      await execute(`(() => { const code = document.querySelectorAll('.an-markdown pre code')[${Math.floor(TURNS / 2)}];
-        const span = document.createElement('span'); span.className = 'an-tok-3'; span.textContent = 'y'; code.appendChild(span);
-        getComputedStyle(span).color; window.__added = span })()`)
+      await execute(`(() => { ${insert}; getComputedStyle(window.__added).color })()`)
       await debug.sendCommand('Tracing.end')
       await complete
       debug.removeListener('message', onMessage)
@@ -74,11 +77,16 @@ async function main() {
       return counts.reduce((sum, count) => sum + count, 0)
     }
     const elements = await execute<number>("document.getElementsByTagName('*').length")
-    const appCss = await restyledByOneInsert()
-    // Control: one rule of the shape that used to ship (a :has() on an ancestor, with any element as its subject).
+    const appCss = await restyledBy(IN_CODE)
+    const appCssOnTop = await restyledBy(ON_TOP)
+    // Controls: one rule of each shape that used to ship. A neighbour rule that begins at any element, of a part that is not even on the page.
+    await execute(`document.head.insertAdjacentHTML('beforeend', '<style id="neighbour">.not-here > * + * { margin-left: -6px }</style>'); document.body.offsetHeight`)
+    const withAnyNeighbour = await restyledBy(ON_TOP)
+    await execute(`document.getElementById('neighbour').remove(); document.body.offsetHeight`)
+    // And a :has() on an ancestor, with any element as its subject.
     await execute(`document.head.insertAdjacentHTML('beforeend', '<style>:where(.group\\\\/edit-line):has(:focus-visible) * { outline-offset: 1px }</style>'); document.body.offsetHeight`)
-    const withAncestorHas = await restyledByOneInsert()
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ elements, appCss, withAncestorHas }))
+    const withAncestorHas = await restyledBy(IN_CODE)
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ elements, appCss, appCssOnTop, withAnyNeighbour, withAncestorHas }))
   } finally {
     if (debug.isAttached()) debug.detach()
     window.destroy()

@@ -67,6 +67,8 @@ T = "mousse-computer-proof/1" with length-framed: initiator endpoint, responder 
 
 Challenges are 32 random bytes, fresh per hello. A receiver checks that the key hashes to the claimed id, that the proof verifies over T, that the id is not its own, and that the row's pinned computer and enrollment (if any) match (pin rules under Enrollments). Then it pins them. A failed check closes the connection and marks the row with the reason Devices shows.
 
+**A plain reply says the id without proving it.** A phone let in by the account alone has no enrollment to sign, so its hello stays plain. Every reply carries `computerId`, this computer's public id, so such a phone can name it in references. It is a label, never a proof: nothing is pinned or let in by it, and an id another computer proved wins over it. It is not called `computer`, which beside no key and challenge reads as a malformed proof.
+
 **Nothing but the handshake is served before the hello is proven.** The gate is by message and connection state, not by stream label: the `mousse.hello` label also carries `access.open`, access messages and pairback today (`session/host.ts` `route`). Before proof, a connection accepts only `hello` and `hello.proof` on one channel. After proof, access and pairback are admitted under the row's current grant, and pairback checks its receipt against the current ceremony. Tunnels and bot views wait too.
 
 ### Enrollments: re-pair never restores a grant, and keeps the access its owner chose

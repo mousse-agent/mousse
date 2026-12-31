@@ -22,8 +22,8 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 
 const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
 
-/** A shell a person types the command into. Throws with what it printed when the command fails. */
-interface Shell { name: string; run(command: string, cwd: string): void }
+/** A shell a person types commands into, one after another. Throws with what it printed when one of them fails. */
+interface Shell { name: string; run(commands: string[], cwd: string): void }
 
 function present(program: string, args: string[]): boolean {
   return spawnSync(program, args, { stdio: 'ignore' }).status === 0
@@ -37,15 +37,27 @@ function shells(): Shell[] {
   if (WINDOWS) {
     const comspec = process.env.ComSpec ?? 'cmd.exe'
     // The line exactly as typed at a cmd prompt: /s takes the outer quotes off and leaves the rest as it is.
-    const cmd: Shell = { name: 'cmd', run: (command, cwd) => checked('cmd', spawnSync(comspec, ['/d', '/s', '/c', `"${command}"`], { cwd, windowsVerbatimArguments: true, encoding: 'utf8' })) }
-    // The line exactly as typed at a PowerShell prompt; the exit code is the command's.
+    const cmd: Shell = {
+      name: 'cmd',
+      run: (commands, cwd) => {
+        for (const command of commands) checked('cmd', spawnSync(comspec, ['/d', '/s', '/c', `"${command}"`], { cwd, windowsVerbatimArguments: true, encoding: 'utf8' }))
+      }
+    }
+    // Each line exactly as typed at a PowerShell prompt. All in one session, which takes most of a second to start;
+    // the first command that fails ends it with that command's exit code.
     const powershell = (program: string): Shell => ({
       name: program,
-      run: (command, cwd) => checked(program, spawnSync(program, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(`${command}\nexit $LASTEXITCODE`, 'utf16le').toString('base64')], { cwd, encoding: 'utf8' }))
+      run: (commands, cwd) => {
+        const lines = commands.flatMap((command, index) => [command, `if ($LASTEXITCODE -ne 0) { [Console]::Error.WriteLine('command ${index + 1}'); exit $LASTEXITCODE }`])
+        checked(program, spawnSync(program, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(lines.join('\n'), 'utf16le').toString('base64')], { cwd, encoding: 'utf8' }))
+      }
     })
     return [cmd, powershell('powershell.exe'), ...(present('pwsh', ['-NoProfile', '-Command', 'exit 0']) ? [powershell('pwsh')] : [])]
   }
-  const posix = (program: string): Shell => ({ name: program, run: (command, cwd) => checked(program, spawnSync(program, ['-c', command], { cwd, encoding: 'utf8' })) })
+  const posix = (program: string): Shell => ({
+    name: program,
+    run: (commands, cwd) => { for (const command of commands) checked(program, spawnSync(program, ['-c', command], { cwd, encoding: 'utf8' })) }
+  })
   return ['sh', 'zsh', 'bash'].filter((program) => program === 'sh' || present(program, ['-c', 'exit 0'])).map(posix)
 }
 
@@ -90,13 +102,14 @@ function writeAll(cwd: string, files: Record<string, Buffer>): void {
 }
 
 /**
- * Runs `commands[path]` in each shell, in `top`, after the file is removed, and compares what it wrote with `expected`.
+ * Runs every `commands[path]` in each shell, in `top`, after the files are removed, and compares what each wrote with
+ * `expected`.
  */
 function expectRestored(top: string, commands: Record<string, string>, expected: Record<string, Buffer>): void {
   for (const shell of shells()) {
-    for (const [path, command] of Object.entries(commands)) {
-      rmSync(join(top, path), { force: true })
-      shell.run(command, top)
+    for (const path of Object.keys(commands)) rmSync(join(top, path), { force: true })
+    shell.run(Object.values(commands), top)
+    for (const path of Object.keys(commands)) {
       expect({ shell: shell.name, path, bytes: [...readFileSync(join(top, path))] }).toEqual({ shell: shell.name, path, bytes: [...expected[path]!] })
     }
   }

@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject, type SyntheticEvent } from 'react'
 import { GitMerge, GitPullRequest, GitPullRequestClosed } from '../lib/icons'
-import { pullRequestIdentityKey, type ThreadPullRequestSummary } from '../../shared/pullRequests'
+import { asListed, pullRequestIdentityKey, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { FloatingPortal, useFloatingPosition } from '../lib/floatingLayer'
 import { openThreadOnScreen } from '../lib/openThread'
 import { isQualifiedId } from '../../shared/threadRef'
@@ -48,6 +48,10 @@ export function ThreadPullRequestCount({ threadId, pullRequests, className = '' 
   useEffect(() => () => window.clearTimeout(timer.current), [])
   if (!pullRequests.length) return null
   const label = `${pullRequests.length} pull request${pullRequests.length === 1 ? '' : 's'}`
+  // The one that may still need something: the newest open one, else the newest.
+  const { state, isDraft } = [...pullRequests].reverse().find((entry) => entry.state === 'open') ?? pullRequests[pullRequests.length - 1]
+  const shown = state === 'open' && isDraft ? 'draft' : state
+  const Icon = STATE_ICONS[shown ?? 'open']
   return (
     <span
       ref={anchor}
@@ -60,7 +64,7 @@ export function ThreadPullRequestCount({ threadId, pullRequests, className = '' 
       onPointerEnter={enter}
       onPointerLeave={leave}
     >
-      <GitPullRequest size={11} strokeWidth={2} aria-hidden="true" />
+      <Icon className="threads-sidebar-pr-icon" data-state={shown} size={11} strokeWidth={2} aria-hidden="true" />
       {pullRequests.length}
       {open && <ThreadPullRequestPopover threadId={threadId} pullRequests={pullRequests} anchorRef={anchor} onKeep={clear} onLeave={leave} onClose={close} />}
     </span>
@@ -100,7 +104,8 @@ function ThreadPullRequestPopover({ threadId, pullRequests, anchorRef, onKeep, o
   }, [identities])
   const groups = pullRequestGroups(pullRequests, (entry) => {
     const identity = identities.get(entry.url)
-    return identity ? viewed[pullRequestIdentityKey(identity)]?.detail : null
+    const read = identity && viewed[pullRequestIdentityKey(identity)]
+    return read?.detail && asListed(read.detail, [entry], read.askedAt)
   })
   const lines = groups.flatMap((group) => group.lines)
   const openLine = (line: PullRequestLine, inBrowser: boolean) => {

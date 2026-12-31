@@ -35,6 +35,7 @@ export type RemoteCall = { method: string; params: Record<string, unknown>; requ
 export type ProvidersCall = { node: string; method: string; params: Record<string, unknown> }
 
 export const fakes = {
+  options: vi.fn(async (): Promise<{ llmProviders: never[]; voiceModels: VoiceModel[] }> => ({ llmProviders: [], voiceModels: fakes.online })),
   /** What Studio answers; a promise that never settles is an answer still on its way. */
   studio: (_call: RemoteCall): unknown => undefined,
   /** The speech providers of this computer (`''`) and of others by node; what is connected and changed lands here. */
@@ -105,7 +106,7 @@ export function setUpPage(): void {
   // jsdom lays nothing out; the dialog looks for what is on screen.
   Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList
   Object.assign(fakes, { studio: () => studioOffer(), ready: [], online: [], connections: {}, providers: async () => undefined, providerCalls: [] })
-  for (const fake of [fakes.download, fakes.cancel, fakes.refresh, fakes.remove, update]) fake.mockClear()
+  for (const fake of [fakes.options, fakes.download, fakes.cancel, fakes.refresh, fakes.remove, update]) fake.mockClear()
   fakes.download.mockImplementation(() => new Promise(() => undefined))
   const listeners = new Set<(status: LocalModelStatus) => void>()
   fakes.status = (status) => listeners.forEach((listener) => listener(status))
@@ -121,7 +122,7 @@ export function setUpPage(): void {
     'providers.speechConnections': () => answerProviders('', 'providers.speechConnections'),
     'providers.setSpeechKey': (providerId: string, apiKey: string | null, replace: boolean) => answerProviders('', 'providers.setSpeechKey', { providerId, apiKey, replace }),
     'providers.remote': answerProviders,
-    'settings.getOptions': async () => ({ llmProviders: [], voiceModels: fakes.online }),
+    'settings.getOptions': fakes.options,
     ...Object.fromEntries(['dictation', 'readAloud'].flatMap((kind) => [
       [`${kind}.localModels`, list],
       [`${kind}.downloadLocalModel`, fakes.download],

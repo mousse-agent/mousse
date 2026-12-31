@@ -8,6 +8,7 @@ import { providersApi } from '../lib/providersComputer'
 import { useSpeechConnections, type SpeechConnectionsRead } from '../speech/speechConnections'
 import { connectable, ConnectProvider } from './ConnectProvider'
 import { SPEECH_KINDS } from './speechKinds'
+import { useOnlineVoiceModels } from './useOnlineVoiceModels'
 import { cancelDownload, readComputerAgain } from './modelStates'
 import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
 import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
@@ -28,7 +29,8 @@ function sentTo(kind: PhoneSpeechKind, provider: string): string {
  * with that once a model is chosen.
  */
 export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose: () => void }) {
-  const catalogue = useSpeechCatalogue(kind)
+  const online = useOnlineVoiceModels(true)
+  const catalogue = useSpeechCatalogue(kind, online, true)
   const read = useSpeechConnections()
   return <ModelBrowser kind={kind} catalogue={catalogue} read={read} onPick={(row) => pickRow(kind, row)} onClose={onClose} />
 }

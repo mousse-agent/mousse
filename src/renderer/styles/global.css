@@ -34,7 +34,6 @@
   --an-foreground: #f0f0f0;
   --an-foreground-muted: rgba(255,255,255,0.65);
   --an-border-color: rgba(255,255,255,0.08);
-  --an-primary-color: var(--accent);
   --an-user-message-bg: #2e3340;
   --an-user-message-text: #ffffff;
   --an-tool-background: #242832;

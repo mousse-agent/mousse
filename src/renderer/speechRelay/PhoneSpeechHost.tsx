@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { DictationSelection, LocalSttModelId } from '../../shared/dictation'
+import { DEFAULT_PILL_SETTINGS } from '../../shared/pill'
 import type { LocalTtsModelId, ReadAloudSelection } from '../../shared/readAloud'
 import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { useDictationStore } from '../dictation/dictationStore'
@@ -71,6 +72,8 @@ const windowDeps: PhoneSpeechDeps = {
   setDictationLanguage: (language) => useSpeechPreferences.getState().setDictationLanguage(language),
   setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
   setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
+  // Read for every request, so a phone hears of the switch as soon as it is flipped here.
+  processingCues: async () => (await window.mousse.settings.get()).pill?.voice?.processingCues ?? DEFAULT_PILL_SETTINGS.voice.processingCues,
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
   listen: (...args) => {

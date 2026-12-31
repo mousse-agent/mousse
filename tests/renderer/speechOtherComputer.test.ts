@@ -152,6 +152,9 @@ describe('Settings, Speech for another computer', () => {
   })
 
   it('drops an answer from before a change', async () => {
+    // Visit Studio first so the next visit has a cached answer before the new read ends.
+    await set('Computer', 'Studio')
+    await set('Computer', 'Laptop')
     const read = held()
     let old: unknown
     // The page opens on what was read a moment ago; its own read is still out as the speed is changed.

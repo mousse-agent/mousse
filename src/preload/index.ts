@@ -1167,7 +1167,7 @@ const api = {
     get: (): Promise<MousseSettings> => invoke('settings:get'),
     set: (partial: MousseSettingsUpdate): Promise<MousseSettings> =>
       invoke('settings:set', partial),
-    getOptions: (): Promise<SettingsOptions> => invoke('settings:getOptions'),
+    getOptions: (view?: 'cached' | 'speech'): Promise<SettingsOptions> => invoke('settings:getOptions', view),
     /** Thread titles' choices from the daemon's cached state: it never waits for a provider check. */
     getTitleOptions: (): Promise<TitleOptions> => invoke('settings:getTitleOptions'),
     onChanged: (cb: (settings: MousseSettings) => void): (() => void) => {

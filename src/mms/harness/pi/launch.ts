@@ -202,12 +202,13 @@ export interface PiProcess {
 export function startPiProcess(
   env: InstanceEnv,
   launch: Extract<PiLaunch, { runs: 'yes' }>,
-  options: { cwd: string; handlers?: PiRpcHandlers; onProcess?: (pid: number) => void }
+  options: { cwd: string; handlers?: PiRpcHandlers; onProcess?: (pid: number) => void; gitThread?: string }
 ): PiProcess {
   const child = spawnHarness({ ...env, env: launch.env }, 'turn', launch.command, launch.args, {
     cwd: options.cwd,
     stdio: ['pipe', 'pipe', 'pipe'],
-    ...(options.onProcess ? { onProcess: options.onProcess } : {})
+    ...(options.onProcess ? { onProcess: options.onProcess } : {}),
+    ...(options.gitThread ? { gitThread: options.gitThread } : {})
   })
   let tail = ''
   // Always drained: a full stderr pipe would stall the child.

@@ -357,6 +357,13 @@ export interface GitPushTarget {
   toBranch?: string
 }
 
+/** The branch a push left on a remote, by its name there. */
+export interface GitPushed {
+  remote: string
+  branch: string
+  commit: string
+}
+
 /** What a long GitService action takes: where its events go, and optionally an action opened earlier. */
 export type GitOperationRequest = GitOperationOptions & { operation?: GitOperationHandle }
 
@@ -2877,11 +2884,12 @@ ${run.output}`))
     if (onRemote) throw gitErrors.create('git_amend_pushed')
   }
 
-  push(cwd: string, userRequested: UserAction, options: GitPushOptions & GitPushTarget & GitOperationRequest = {}): Promise<void> {
+  /** Resolves with what the server took, or null when it had it already. */
+  push(cwd: string, userRequested: UserAction, options: GitPushOptions & GitPushTarget & GitOperationRequest = {}): Promise<GitPushed | null> {
     return this.asUser(userRequested, () => this.runOperation(cwd, 'push', options, true, (live) => this.pushNow(cwd, options, live)))
   }
 
-  private async pushNow(cwd: string, options: GitPushOptions & GitPushTarget, live: Live): Promise<void> {
+  private async pushNow(cwd: string, options: GitPushOptions & GitPushTarget, live: Live): Promise<GitPushed | null> {
     const current = await this.currentBranch(cwd)
     assertNotCancelled(live)
     if (!current) throw gitErrors.create('git_detached_head')
@@ -2889,12 +2897,15 @@ ${run.output}`))
     const branch = options.expectedBranch ?? current
     // A pull request's branch only takes the one checked out: it belongs to the thread, not to a branch the agent left.
     if (branch !== current && (options.toBranch !== undefined || !await this.read(cwd, ['show-ref', '--verify', `refs/heads/${branch}`]))) throw gitErrors.create('git_branch_changed')
-    await this.onBranch(cwd, branch, () => this.pushBranch(cwd, branch, options, live), live.signal)
+    return this.onBranch(cwd, branch, () => this.pushBranch(cwd, branch, options, live), live.signal)
   }
 
-  private async pushBranch(cwd: string, branch: string, options: GitPushTarget, live: Live): Promise<void> {
+  private async pushBranch(cwd: string, branch: string, options: GitPushTarget, live: Live): Promise<GitPushed | null> {
     const git = this.gitFor(cwd)
     const source = `refs/heads/${branch}`
+    const commit = await this.read(cwd, ['rev-parse', '--verify', source]) ?? ''
+    const pushed = (run: GitRun, target: Omit<GitPushed, 'commit'>): GitPushed | null =>
+      commit && !/^Everything up-to-date$/m.test(run.output) ? { remote: target.remote, branch: target.branch, commit } : null
     if (options.toRemote !== undefined || options.toBranch !== undefined) {
       const { toRemote, toBranch } = options
       if (!toRemote || !toBranch) throw gitErrors.create('git_branch_invalid')
@@ -2905,7 +2916,7 @@ ${run.output}`))
       // The thread's own branch is published under the name the pull request's head branch has there. No `-u`: the
       // branch keeps no upstream, so a push after the link is gone cannot follow it to the pull request's branch.
       const run = await this.runLive(cwd, [...PUSH, toRemote, `${source}:refs/heads/${toBranch}`], live, { env: explicitActionGitEnv(), silenceMs: PUSH_SILENCE_MS, hooks: true })
-      if (run.ok) return
+      if (run.ok) return pushed(run, { remote: toRemote, branch: toBranch })
       if (run.cancelled) throw cancelledError()
       if (run.stalled) throw gitErrors.create('git_silence_timeout')
       throw this.pushFailure(run)
@@ -2916,7 +2927,7 @@ ${run.output}`))
     // slow but healthy upload from looking silent; a push that does go silent is waiting on a prompt nobody
     // can answer and is stopped.
     const run = await this.runLive(cwd, [...PUSH, ...(target.publish ? ['-u'] : []), target.remote, `${source}:refs/heads/${target.branch}`], live, { env: explicitActionGitEnv(), silenceMs: PUSH_SILENCE_MS, hooks: true })
-    if (run.ok) return
+    if (run.ok) return pushed(run, target)
     if (run.cancelled) throw cancelledError()
     if (run.stalled) throw gitErrors.create('git_silence_timeout')
     throw this.pushFailure(run)

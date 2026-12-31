@@ -1,15 +1,14 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useStore, type StoreApi } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
-import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
+import { groupLine } from '../../../shared/groupWords'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { motionOff, scaleMotionMs } from '../../lib/motion'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
-import { parseThreadLink } from '../../../shared/threadLink'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
@@ -20,16 +19,13 @@ import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { jumpToMessage } from '../bots/botMessageJump'
 import { replyOnRow } from '../bots/replyGesture'
-import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
-import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import type { ComposerKeyHint } from '../PastedKeyHint'
-import { WithSentQuotes } from '../QuotePill'
-import { ThreadChip } from '../ThreadChip'
 import { showToast } from '../ui/Toast'
 import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
-import { parseWireBotLook } from './groupBotLooks'
+import { GroupBotFace, PersonFace } from './GroupFace'
+import { Who } from './GroupWho'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
@@ -40,9 +36,9 @@ import type { BoxFile, GroupFiles } from '../../stores/groupFiles'
 import { attachmentChipKey, attachmentChipRegistry, findAttachmentChips, unregisterAttachmentChips } from '../../lib/composerAttachmentChips'
 import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
 import { BotReactionBar } from '../bots/BotReactions'
+import { GroupMessageText } from './GroupMessageText'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
-import '../../styles/botTag.css'
 import '../../styles/group-rows.css'
 
 /** Optional bot run details attached to a Group bot message when supplied. */
@@ -96,67 +92,26 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** The message a quote's words came from: the nearest of `earlier`, by the sender a reply names when one fits. */
 export function quotedMessage(quote: string, earlier: readonly GroupDisplayMessage[], group: Pick<GroupInfo, 'members' | 'bots'>): GroupDisplayMessage | undefined {
-  const words = flat(quote).replace(/…$/, '')
-  if (!words) return undefined
   const newestFirst = [...earlier].reverse()
-  // Someone may have another name by now: then the words alone say which.
-  const unnamed = words.slice(words.indexOf(': ') + 2)
-  return (
-    newestFirst.find((m) => `${senderName(m, group)}: ${flat(ownWords(m))}`.startsWith(words)) ??
-    newestFirst.find((m) => flat(ownWords(m)).includes(words)) ??
-    (words.includes(': ') && unnamed ? newestFirst.find((m) => flat(ownWords(m)).startsWith(unnamed)) : undefined)
-  )
+  // A reply names the words without their marks. Older ones, and those of other apps, have the marks too.
+  for (const said of [(text: string) => groupLine(text, Infinity), flat]) {
+    const words = said(quote).replace(/…$/, '')
+    if (!words) return undefined
+    // Someone may have another name by now: then the words alone say which.
+    const unnamed = words.slice(words.indexOf(': ') + 2)
+    const found =
+      newestFirst.find((m) => `${senderName(m, group)}: ${said(ownWords(m))}`.startsWith(words)) ??
+      newestFirst.find((m) => said(ownWords(m)).includes(words)) ??
+      (words.includes(': ') && unnamed ? newestFirst.find((m) => said(ownWords(m)).startsWith(unnamed)) : undefined)
+    if (found) return found
+  }
+  return undefined
 }
 
 /** The person's last message here, on its way or sent, which Up in an empty box brings back. */
 export function lastOwnWords(messages: readonly GroupDisplayMessage[] | undefined, outgoing: readonly Outgoing[] | undefined, me: string): string | undefined {
   const text = outgoing?.at(-1)?.input.text ?? [...(messages ?? [])].reverse().find((m) => !m.botId && m.memberId === me && !isTransferControlMessage(m.text))?.text
   return text && sentMessageWords(text)
-}
-
-function MentionChips({
-  mentions,
-  group
-}: {
-  mentions: readonly string[]
-  group: Pick<GroupInfo, 'members' | 'bots'>
-}) {
-  if (!mentions.length) return null
-  return (
-    <span className="chat-network-mentions">
-      {mentions.map((id) => {
-        const bot = group.bots.find((b) => b.botId === id)
-        if (bot) {
-          const look = parseWireBotLook(bot.look)
-          if (look) {
-            return (
-              <span
-                key={id}
-                className="bot-tag is-group"
-                style={{ '--tag-colour': BOT_COLOUR_HEX[normalizeBotLook(look).colour] } as CSSProperties}
-              >
-                <span className="bot-tag-face" aria-hidden>
-                  <BotFace look={look} state="idle" size={16} view="head" still />
-                </span>
-                <span className="bot-tag-name">{bot.name}</span>
-              </span>
-            )
-          }
-          return (
-            <span key={id} className="bot-tag is-gone">
-              {bot.name}
-            </span>
-          )
-        }
-        const member = group.members.find((m) => m.memberId === id)
-        return (
-          <span key={id} className="bot-tag is-gone">
-            {member?.name ?? id}
-          </span>
-        )
-      })}
-    </span>
-  )
 }
 
 /** Under a message that could not be delivered. Until then only a clock says it is on its way. */
@@ -248,12 +203,10 @@ function GroupMessageRow({
   // The line that stands in for files is for an app that shows none.
   const text = message.fallback ? '' : message.text
   const isOwn = !isBot && message.memberId === group.myMemberId
-  const senderBot = message.botId ? group.bots.find((b) => b.botId === message.botId) : undefined
   const sender = senderName(message, group)
-  const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
-  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(ownWords(message, drafts)) })
+  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(groupLine(ownWords(message, drafts))) })
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
   const speechKey = `group:${groupId}:${channelId}:${message.messageId}`
 
@@ -279,12 +232,16 @@ function GroupMessageRow({
       data-row={rowKey}
     >
       <div className="group-row-side">
-        {!starts ? time : senderLook ? <BotFace look={senderLook} state="idle" size={32} view="head" still /> : <ChatAvatar name={sender} />}
+        {!starts ? time : (
+          <Who id={message.botId ?? message.memberId} group={group} face>
+            {message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
+          </Who>
+        )}
       </div>
       <div className="group-row-body">
         {starts && (
           <div className="group-row-by">
-            <strong>{isOwn ? 'You' : sender}</strong>
+            <strong><Who id={message.botId ?? message.memberId} group={group}>{isOwn ? 'You' : sender}</Who></strong>
             {isBot && <span className="group-row-bot">Bot</span>}
             {time}
           </div>
@@ -295,7 +252,7 @@ function GroupMessageRow({
           )}
           {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
           <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
-            {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={isOwn ? withThreadChips : plainWords} onShowQuote={onShowQuote} />}
+            <GroupMessageText text={asked ? asked.lead : text} by={isBot ? 'bot' : isOwn ? 'me' : 'person'} named={mentions} group={group} onShowQuote={onShowQuote} />
           </div>
           {asked && (
             <GroupQuestionCard
@@ -304,7 +261,6 @@ function GroupMessageRow({
               settlement={questions.settled.get(message.messageId)}
             />
           )}
-          {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
           {stepsOpen && hasSteps && (
             <BotSteps botId={message.botId!} chips={runMeta?.chips ?? []} commands={runMeta?.commands} />
           )}
@@ -347,15 +303,6 @@ function GroupMessageRow({
     </article>
   )
 }
-
-const plainWords = (words: string) => words
-const THREAD_LINKS = /(mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)/i
-/** The person's own words, each thread they tagged as its chip. A link from someone else is of a thread not on this account. */
-const withThreadChips = (words: string) =>
-  words.split(THREAD_LINKS).map((part, index) => {
-    const threadId = index % 2 ? parseThreadLink(part) : null
-    return threadId ? <ThreadChip key={index} threadId={threadId} /> : part
-  })
 
 const TRANSFER_CONTROL_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 /** Only a well-formed control envelope (prefix + JSON object with a transferId) is hidden; other text shows. */
@@ -744,6 +691,7 @@ function wordsOf(row: HTMLElement): HTMLElement {
   return words?.hasChildNodes() ? words : (row.querySelector<HTMLElement>('.group-files') ?? row)
 }
 
+const NOBODY = { members: [], bots: [] }
 type TranscriptChannel = { groupId: string; channelId: string; name: string; myMemberId: string }
 
 /**
@@ -755,6 +703,7 @@ export function GroupTranscript({
   chatKey,
   channel,
   history,
+  people = NOBODY,
   mentionsOf,
   busy,
   empty,
@@ -773,6 +722,8 @@ export function GroupTranscript({
   chatKey: string
   channel: TranscriptChannel
   history: ShownHistory | undefined
+  /** Who is in the Group, for the words written here before the messages were read. */
+  people?: Pick<GroupInfo, 'members' | 'bots'>
   mentionsOf?: (message: GroupDisplayMessage) => readonly string[] | undefined
   busy?: boolean
   empty?: boolean
@@ -793,6 +744,7 @@ export function GroupTranscript({
   const log = useRef<HTMLDivElement>(null)
   const place = useRef(chat.place())
   const messages = history?.messages
+  const { members, bots } = history ?? people
   const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
   const written = useStore(chat.outbox.store, (s) => s.written)
   const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
@@ -914,7 +866,7 @@ export function GroupTranscript({
                 chatKey={chatKey}
                 groupId={channel.groupId}
                 channelId={channel.channelId}
-                group={{ myMemberId: channel.myMemberId, members: history?.members ?? [], bots: history?.bots ?? [] }}
+                group={{ myMemberId: channel.myMemberId, members, bots }}
                 message={message}
                 mentions={carried ?? mentionsOf?.(message)}
                 starts={place.starts}
@@ -929,7 +881,7 @@ export function GroupTranscript({
                 drafts={drafts}
                 files={files}
                 onSize={onSize}
-                onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members: history?.members ?? [], bots: history?.bots ?? [] })?.messageId)}
+                onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members, bots })?.messageId)}
               />
             </Fragment>
           )
@@ -1176,6 +1128,7 @@ export function GroupConversation({
         chatKey={id}
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history && { ...history, members: group.members, bots: group.bots }}
+        people={group}
         mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
         onReply={canPost ? handleReply : undefined}

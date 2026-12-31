@@ -301,7 +301,7 @@ function bestEffortNamer(provider: LlmProviderOption | undefined, model?: string
  */
 function useTitleOptions(title: MousseSettings['title'] | undefined): TitleOptions | undefined {
   const [value, setValue] = useState<TitleOptions>()
-  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE)
+  const { snapshots } = useProviderSnapshots(DEVICE_SCOPE, undefined, false)
   const key = JSON.stringify(title ?? null)
   useEffect(() => {
     const read = window.mousse?.settings?.getTitleOptions

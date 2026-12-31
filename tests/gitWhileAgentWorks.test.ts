@@ -80,7 +80,7 @@ describe('Git while an agent works in the folder', () => {
     finish?.()
     await Promise.all([sent, ...savedAgentsLeave.map((leaves) => leaves())])
     // The thread's last save sends its search index notice a second later; its file has to be closed before the folder goes.
-    await new Promise((resolve) => setTimeout(resolve, 1_200))
+    await Promise.all([f.services.threads.flushSearchIndex(), f.bobServices.threads.flushSearchIndex()])
     await sharedThreadDbClient().call('closeEverything')
     await f.close()
   })

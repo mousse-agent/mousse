@@ -223,6 +223,21 @@ describe('the threads another device lists', () => {
   })
 })
 
+it('sends a thread’s pull requests with its row, again as their checks go on, and not the ones the person unlinked', () => {
+  const counted = (pending: number) => [{ number: 7, url: 'https://github.com/acme/app/pull/7', nameWithOwner: 'acme/app', state: 'open' as const, checkCounts: { passed: 8 - pending, failed: 0, pending, waiting: 0, total: 8 } }]
+  const thread = row(1, { pullRequests: counted(3), unlinkedPullRequests: ['https://github.com/acme/app/pull/6'] })
+  const p = profile([thread])
+  const reader = watchSource(new ListsSource(p.services), newId('node'))
+  const held = reader.full() as ListsState
+  const listed = () => threadRow(applyLists(held, reader.changes).threads[0] as unknown as Record<string, unknown>, 0, { node: newId('node'), offline: false }).pullRequests
+  expect(listed()).toEqual(counted(3))
+  expect(JSON.stringify(held)).not.toContain('pull/6')
+  p.change(thread.id, { pullRequests: counted(1) })
+  vi.advanceTimersByTime(200)
+  expect(listed()).toEqual(counted(1))
+  reader.stop()
+})
+
 describe('the end of a thread’s work', () => {
   it('says the thread finished though a window here showed it and it was seen at once, until it works again', () => {
     const thread = row(1)
