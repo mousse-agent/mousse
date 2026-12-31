@@ -176,6 +176,24 @@ describe("a thread the owner's turn started ends while that turn still runs", ()
     expect((await endsMeanwhile(false)).status).toBe('running')
   })
 
+  it('a wake on that run goes with the turn that read its reply, also while the thread\'s work goes on', async () => {
+    f.host.wakeThread = () => ({ state: 'running', title: 'Page A', runId: 'r1' })
+    await f.bots.service.chatSend({ botId, text: 'Look at the page', clientRequestId: 'm1' })
+    const turn = running()[0]!
+    const { payload } = await start(f, turn.id)
+    await f.bots.tools.wakes!.add(botId, turn.id, { brief: 'Look at page A.', event: { kind: 'thread', threadId: 't1', on: 'turn' } })
+    f.bots.resultRead(botId, turn.id, { runId: 'r1', goesOn: true })
+    f.host.wakeThread = () => ({ state: 'idle', title: 'Page A', lastRun: { status: 'completed' } })
+    f.bots.threadRunEnded('t1', { status: 'completed', runId: 'r1' })
+    await flush()
+    for (const timer of f.timers.splice(0)) timer.fn()
+    await flush()
+    const woken = () => f.store.listActivations(botId).filter((activation) => activation.idempotencyKey.startsWith('wake:'))
+    expect(woken()).toHaveLength(1)
+    await finish(f, payload, 'completed', { text: 'A reviewer looks at it.' })
+    expect(woken()[0]).toMatchObject({ status: 'cancelled', endReason: 'merged' })
+  })
+
   it('a thread that waits for a person is told at once, while the owner\'s turn still runs', async () => {
     await f.bots.service.chatSend({ botId, text: 'Fix the page', clientRequestId: 'm1' })
     const turn = running()[0]!

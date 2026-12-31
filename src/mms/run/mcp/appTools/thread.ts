@@ -1245,6 +1245,9 @@ function remoteRegisteredView(threadId: string, computer: string, result: Remote
   }
 }
 
+/** Whether the work of the run that ended went on there by itself, or will. */
+const remoteGoesOn = (result: Pick<RemoteWaitResult, 'more' | 'nextRunIds'>): boolean => result.more === true || Boolean(result.nextRunIds?.length)
+
 /** What `thread_wait` returns for a thread on another computer, in the words it uses on one computer. */
 function remoteWaitView(threadId: string, computer: string, result: RemoteWaitResult, covered?: WaitNotification | null): Record<string, unknown> {
   const base = { threadId, computer, ...(result.run ? { run: result.run } : {}), ...(result.continuedFrom ? { continuedFrom: result.continuedFrom } : {}) }
@@ -1255,6 +1258,7 @@ function remoteWaitView(threadId: string, computer: string, result: RemoteWaitRe
         ...base,
         ...(result.resultText !== undefined ? { resultText: result.resultText } : {}),
         ...(result.resultChars !== undefined ? { resultTruncated: true, resultChars: result.resultChars, hint: RESULT_READ_ON } : {}),
+        ...(remoteGoesOn(result) ? { goesOn: true, note: 'This run ended, but the work it began goes on there by itself (subagents or background work): it is not finished.' } : {})
       }
     case 'needs_input':
       return {
@@ -2260,8 +2264,9 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const stoppedBy = jobStopCauseOf({ status: result.run.status, outcome: { interruptedBy: text(result.run.interruptedBy), restartCause: text(result.run.restartCause) } })
       const endedRun = result.continuedFrom ?? result.run.runId
       // This turn has the answer now: the notice of the same end goes with it.
-      if (owner) bots?.()?.host.resultRead?.(owner.botId, owner.activationId, { runId: endedRun })
-      owner?.policy.remoteEnded(owner.botId, threadId, endedRun, status, stoppedBy)
+      // While the work goes on there by itself (`RemoteWorkRuns` follows it), its end is still to come.
+      if (owner) bots?.()?.host.resultRead?.(owner.botId, owner.activationId, { runId: endedRun, ...(remoteGoesOn(result) ? { goesOn: true as const, threadId } : {}) })
+      if (!remoteGoesOn(result)) owner?.policy.remoteEnded(owner.botId, threadId, endedRun, status, stoppedBy)
     }
     const needsInputCovered = result.status === 'needs_input' && mayNotify && result.run?.runId
       ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom, result.ancestorRunIds)

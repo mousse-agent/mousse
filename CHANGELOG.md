@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot also hears when helpers still work on another of your computers, and what comes after they finish. Both computers need this version.
 - A bot now hears when work it started on another of your computers ends, with what was replied there.
 - You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
 - On macOS, stopping an extension or MCP server now cleanly ends it and its child processes. Extensions now run without a separate Node install, and one that crashes repeatedly is paused and shown as failed until you turn it back on.

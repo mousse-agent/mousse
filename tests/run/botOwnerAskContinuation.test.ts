@@ -658,6 +658,9 @@ describe('continuing an owner ask (issue #2541)', () => {
       expect(w.f.store.job(jobId)?.state).toBe('running')
       fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'remote-run-1' })
       await w.f.bots.maintain()
+      expect(followed()).toEqual([work])
+      w.f.bots.remoteWorkEnded(work!, DONE)
+      await flush()
       expect(notices()).toEqual([])
       expect(w.f.store.job(jobId)?.state).toBe('done')
     })
@@ -694,6 +697,37 @@ describe('continuing an owner ask (issue #2541)', () => {
       await flush()
       expect(notices()).toEqual([])
       expect(w.f.store.job(jobId)?.state).toBe('done')
+    })
+
+    it('that told the thread was done after a later run of it, the reply before is no news any more', async () => {
+      const { w, threadId, owner, jobId, notices, followed } = await onTheMac()
+      const [work] = followed()
+      setWake(w, threadId)
+      await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true })
+      w.f.clock.now += 1_000
+      fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'wake-run-2' })
+      // An answer asked for before that wake, and late: asked for again, with nothing told.
+      expect(w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, askedAt: w.f.clock.now - 500 })).toBe('again')
+      w.f.clock.now += 1_000
+      expect(w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, nextRunIds: ['wake-run-2'], askedAt: w.f.clock.now })).toBeUndefined()
+      expect(followed()).toEqual([{ ...work, runId: 'wake-run-2', firstRunId: work!.runId }])
+      w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Reply two.', more: false })
+      await flush()
+      expect(notices()).toEqual([])
+      expect(w.f.store.job(jobId)?.state).toBe('done')
+    })
+
+    it('that told the thread was done after an earlier run of it, late, hides no reply', async () => {
+      const { w, threadId, owner, notices, followed } = await onTheMac()
+      const [work] = followed()
+      await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+      setWake(w, threadId)
+      fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'run-before' })
+      w.f.clock.now += 1_000
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, more: true, nextRunIds: ['wake-run-2'], askedAt: w.f.clock.now })
+      await flush()
+      expect(notices()).toHaveLength(1)
     })
 
     it('set on a run that carried the work\'s own on, and fired for the one that carried that on, nothing is told twice', async () => {
@@ -745,6 +779,152 @@ describe('continuing an owner ask (issue #2541)', () => {
     await flush()
     expect(notices()).toHaveLength(1)
     expect(w.f.store.listActivations(w.botId).find((row) => row.idempotencyKey.startsWith('job:'))!.trigger.starter).toEqual(starter)
+  })
+
+  it.each(['no wake', 'a wake that told of the first reply'] as const)('a thread there that goes on by itself is told reply by reply, each once, with %s', async (wake) => {
+    const { w, threadId, owner, jobId, notices, followed } = await onTheMac()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const [first] = followed()
+    if (wake !== 'no wake') {
+      w.f.store.insertReminder({ id: 'rem_t', botId: w.botId, dueAt: new Date(w.f.clock.now).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: new Date(w.f.clock.now).toISOString(), wake: true, event: { kind: 'thread', threadId, runId: 'remote-run-1' }, starter: 'local' })
+      w.f.store.run("UPDATE bot_reminders SET fired_json = ?, status = 'delivered' WHERE id = 'rem_t'", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: 'remote-run-1' }))
+    }
+    const before = wake === 'no wake' ? 1 : 0
+    // A subagent still works there: this reply is told once, however often it is read.
+    for (let read = 0; read < 3; read += 1) w.f.bots.remoteWorkEnded(first!, { status: 'done', result: 'Reply one.', more: true })
+    await flush()
+    expect(notices()).toHaveLength(before)
+    if (before) expect(notices()[0]).toContain('it is not finished')
+    expect(w.f.store.job(jobId)?.state).toBe('running')
+    expect(followed()).toEqual([first])
+    // The thread's next run there is the work's now.
+    w.f.bots.remoteWorkEnded(first!, { status: 'done', result: 'Reply one.', more: true, nextRunIds: ['wake-run-2'] })
+    expect(followed()).toEqual([{ ...first, runId: 'wake-run-2', firstRunId: 'remote-run-1' }])
+    w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Reply two.', more: false })
+    await flush()
+    expect(notices()).toHaveLength(before + 1)
+    const last = notices().filter((input) => input.includes('Reply two.'))
+    expect(last).toHaveLength(1)
+    expect(last[0]).not.toContain('another computer')
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it('a subagent that ends there with nothing more to say ends the work on the reply already told', async () => {
+    const { w, owner, notices, followed, jobId } = await onTheMac()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const [work] = followed()
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await flush()
+    const turn = await w.queuedTurn('job:')
+    await finish(w.f, turn.turn.payload, 'completed', { text: '[SILENT]' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toHaveLength(2)
+    const end = notices().filter((input) => input.includes('nothing it started still works'))
+    expect(end).toHaveLength(1)
+    expect(end[0]).not.toContain('Reply one.')
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it.each([
+    ['while its work goes on: that reply is not told again, and the end is', true],
+    ['with nothing more to come: neither is told', false]
+  ] as const)('a reply the bot read with thread_wait %s', async (_name, goesOn) => {
+    const { w, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    w.f.bots.resultRead(w.botId, owner.id, { runId: work!.runId, ...(goesOn ? { goesOn } : {}) })
+    if (goesOn) w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await flush()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    const rows = w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith('job:'))
+    const told = rows.filter((row) => row.status !== 'cancelled').map((row) => (row.trigger as { input: string }).input)
+    expect(notices()).toHaveLength(goesOn ? 2 : 1)
+    expect(told).toHaveLength(goesOn ? 1 : 0)
+    if (goesOn) expect(told[0]).toContain('nothing it started still works')
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it.each([
+    ['the bot read that its work goes on', true, 'turn', 1],
+    ['the follower saw that its work goes on', false, 'turn', 1],
+    ['the wake said the thread was done', true, 'settled', 0]
+  ] as const)('a wake told of the reply, and the work ends later with no new run: %s', async (_name, read, on, count) => {
+    const { w, threadId, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    w.f.store.insertReminder({ id: 'rem_t', botId: w.botId, dueAt: new Date(w.f.clock.now).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: new Date(w.f.clock.now).toISOString(), wake: true, event: { kind: 'thread', threadId, ...(on === 'settled' ? { on } : { runId: work!.runId }) }, starter: 'local' })
+    w.f.store.run("UPDATE bot_reminders SET fired_json = ?, status = 'delivered' WHERE id = 'rem_t'", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: work!.runId, ...(on === 'settled' ? { settled: true } : {}) }))
+    if (read) w.f.bots.resultRead(w.botId, owner.id, { runId: work!.runId, goesOn: true })
+    else w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    expect(notices()).toEqual([])
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toHaveLength(count)
+    expect(w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith('job:') && row.status === 'cancelled')).toEqual([])
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it.each([
+    ['the run that carried the work\'s own on', ['carried-on'], 1],
+    ['that run, and then another of the thread', ['carried-on', 'someone-elses'], 1],
+    ['only another run of the thread', ['someone-elses'], 0]
+  ] as const)('a wake told of the reply of a run a restart carried on, and the bot read that the work of %s goes on', async (_name, reads, count) => {
+    const { w, threadId, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    w.f.store.insertReminder({ id: 'rem_t', botId: w.botId, dueAt: new Date(w.f.clock.now).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: new Date(w.f.clock.now).toISOString(), wake: true, event: { kind: 'thread', threadId, runId: 'carried-on' }, starter: 'local' })
+    w.f.store.run("UPDATE bot_reminders SET fired_json = ?, status = 'delivered' WHERE id = 'rem_t'", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: 'carried-on' }))
+    for (const runId of reads) w.f.bots.resultRead(w.botId, owner.id, { runId, goesOn: true, threadId })
+    expect(followed()).toEqual([work])
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false, endedRunId: 'carried-on' })
+    await flush()
+    expect(notices()).toHaveLength(count)
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it.each([
+    ['fires', 0],
+    ['is cancelled', 1]
+  ] as const)('a wake told of the reply and another waits for the thread to be done: the end is that one\'s, told once when it %s', async (then, count) => {
+    const { w, threadId, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    const at = () => new Date(w.f.clock.now).toISOString()
+    const set = (id: string, event: { runId: string } | { on: 'settled' }) => w.f.store.insertReminder({ id, botId: w.botId, dueAt: new Date(w.f.clock.now + 3_600_000).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: at(), wake: true, event: { kind: 'thread', threadId, ...event }, starter: 'local' })
+    const fires = (id: string, settled: boolean) => w.f.store.run("UPDATE bot_reminders SET fired_json = ?, due_at = ?, status = 'delivered' WHERE id = ?", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: work!.runId, ...(settled ? { settled } : {}) }), at(), id)
+    set('rem_turn', { runId: work!.runId })
+    set('rem_done', { on: 'settled' })
+    fires('rem_turn', false)
+    w.f.bots.resultRead(w.botId, owner.id, { runId: work!.runId, goesOn: true })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    // The follower sees the end first.
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toEqual([])
+    expect(w.f.store.job(jobId)?.state).toBe('running')
+    if (then === 'fires') fires('rem_done', true)
+    else w.f.store.run("UPDATE bot_reminders SET status = 'cancelled' WHERE id = 'rem_done'")
+    await w.f.bots.maintain()
+    for (const open of followed()) w.f.bots.remoteWorkEnded(open, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    expect(notices()).toHaveLength(count)
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
+  it('a computer that goes back to an older Mousse leaves in doubt whether its subagents still work', async () => {
+    const { w, owner, notices, followed } = await onTheMac()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const [work] = followed()
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await flush()
+    const turn = await w.queuedTurn('job:')
+    await finish(w.f, turn.turn.payload, 'completed', { text: '[SILENT]' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.' })
+    await flush()
+    const [last] = notices().filter((input) => input.includes('the one you were given before'))
+    expect(last).toContain('can\'t see from here whether its subagents still work there')
+    expect(last).not.toContain('nothing it started still works')
   })
 
   it.each(['before', 'after'] as const)('the bot read the run that carried its work on, by that run\'s id, %s the notice came: it is not told again', async (when) => {

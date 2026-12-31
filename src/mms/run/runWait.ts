@@ -1,9 +1,10 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
-import { readRunResultText } from './delegation/hold'
+import { nextTurnComes, readRunResultText } from './delegation/hold'
 import { carriesOn, handOffOf } from './restartContinuation'
 import type { RunEngine } from './RunEngine'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
 import { waitUntil } from './waitUntil'
+import { goesOnByItself, workAfter } from './workChain'
 
 /**
  * `runs.wait` on the computer that runs the thread (issue #1160): `thread_wait` of an agent on another computer. It waits
@@ -45,19 +46,32 @@ export interface RunWaitReply {
   /** A finished run's final text, cut to `resultMaxChars`; `resultChars` is its full length when it was cut. */
   resultText?: string
   resultChars?: number
+  /**
+   * With `finished`: whether that run's work goes on by itself after `nextRunIds`, as subagents of it still work or what
+   * one told it starts the thread's next turn; what others started there says nothing. With `idle`: whether the thread goes on at all.
+   * A computer before this field leaves it out: then it is not known.
+   */
+  more?: boolean
+  /** With `finished`: the runs there that carried that run's work on so far, oldest first, at most the newest `NEXT_RUNS_MAX`. */
+  nextRunIds?: string[]
+  /** With `idle`: the thread's newest run, which ended. */
+  lastRun?: RunWaitRun
 }
 
 export interface RunWaitDeps {
-  engine: Pick<RunEngine, 'getRun' | 'getActiveRun' | 'listRuns' | 'store'>
+  engine: RunEngine
   /** Requests in the thread that wait on a person now. */
   waitingOnPerson(threadId: string): number
   /** Messages waiting in the thread's queue. */
   queued(threadId: string): number
+  /** What run `runId` replied, from the thread's transcript: for a run the thread went on with by itself, whose text is not kept apart. */
+  reply?(threadId: string, runId: string): string | undefined
   /** How often a wait looks for a request that waits on a person (they are not run events). */
   pollMs?: number
 }
 
 const ERROR_MAX_CHARS = 1_000
+const NEXT_RUNS_MAX = 200
 
 function runView(run: RunRecord): RunWaitRun {
   const outcome = run.outcome
@@ -102,6 +116,8 @@ export async function waitOnRun(
   const timeoutMs = Math.max(0, Math.min(request.timeoutMs, ROUTED_RUN_WAIT_MAX_MS))
   let target = request.runId
   let continuedFrom: string | undefined
+  /** Every run that handed on to the one that answers: none of them comes after it. */
+  const handedOn = new Map<string, RunRecord>()
 
   /** The run that answers for `run`: itself, or the run a pause or a restart handed it on to. */
   const followed = (run: RunRecord): RunRecord => {
@@ -111,6 +127,7 @@ export async function waitOnRun(
       const joined = current.outcome?.joinedRunId ? engine.getRun(current.outcome.joinedRunId) : null
       if (joined) {
         continuedFrom ??= current.runId
+        handedOn.set(current.runId, current)
         current = joined
         continue
       }
@@ -120,21 +137,37 @@ export async function waitOnRun(
       const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === from && carriesOn(handOff, entry))
       if (!next) break
       continuedFrom ??= current.runId
+      handedOn.set(current.runId, current)
       current = next
     }
     return current
   }
 
   const finished = (run: RunRecord): RunWaitReply => {
-    const text = readRunResultText(engine.store, threadId, run.runId)
+    const text = replyOf(run)
     const cut = text !== undefined && text.length > request.resultMaxChars
     return {
       status: 'finished',
       run: runView(run),
       ...(continuedFrom ? { continuedFrom } : {}),
       ...(text !== undefined ? { resultText: cut ? `${text.slice(0, request.resultMaxChars)}…` : text } : {}),
-      ...(cut ? { resultChars: text!.length } : {})
+      ...(cut ? { resultChars: text!.length } : {}),
+      ...after(run)
     }
+  }
+
+  /** What comes of the work of `run` after it ended (`workAfter`), and of the runs that handed it on. */
+  const after = (run: RunRecord): Pick<RunWaitReply, 'more' | 'nextRunIds'> => {
+    const { later, more } = workAfter(engine, [run, ...handedOn.values()])
+    return { more, ...(later.length ? { nextRunIds: later.slice(-NEXT_RUNS_MAX).map((next) => next.runId) } : {}) }
+  }
+
+  /** What `run` replied: as kept with it, else as its thread shows it for a turn the thread went on with by itself, whichever run carried that on. */
+  const replyOf = (run: RunRecord): string | undefined => {
+    const kept = readRunResultText(engine.store, threadId, run.runId)
+    if (kept !== undefined || !deps.reply) return kept
+    const wentOn = runLineageIds(engine, run).some((id) => { const from = engine.getRun(id); return from !== null && goesOnByItself(from) })
+    return wentOn ? deps.reply(threadId, run.runId) : undefined
   }
 
   /** Where the thread stands now; undefined while the wait goes on. */
@@ -155,7 +188,10 @@ export async function waitOnRun(
     if (run && requests > 0) return { status: 'needs_input', run: runView(run), ...ancestors, needsInput: { requests }, ...(continuedFrom ? { continuedFrom } : {}) }
     if (!run) {
       const queued = deps.queued(threadId)
-      if (queued === 0) return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}) }
+      if (queued === 0) {
+        const last = engine.store.latestRun(threadId)
+        return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}), more: nextTurnComes(engine.store, threadId), ...(last ? { lastRun: runView(last) } : {}) }
+      }
       return final ? { status: 'timeout', pending: 'queued_message' } : undefined
     }
     if (!final) return undefined

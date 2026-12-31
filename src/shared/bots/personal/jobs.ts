@@ -248,7 +248,7 @@ export function jobNoticeInput(job: BotJob, seen: { result?: string; asks?: read
     parts.push(quoted('why it did not start', jobLine(setup.reason, 400)))
     if (setup.detail?.trim()) parts.push(quoted('what Git said', jobLine(setup.detail, 400)))
     parts.push(`The thread shows this reason${setup.retryable ? ' and a Retry button that sends the same message again' : ''}. Tell your owner in one line, with the link.`)
-  } else if (seen.told) parts.push('Its answer is the one you were given before (thread_read shows it), and nothing it started still works.')
+  } else if (seen.told) parts.push(`Its answer is the one you were given before (thread_read shows it)${seen.elsewhere ? '' : ', and nothing it started still works'}.`)
   else if (seen.result?.trim()) parts.push(quoted('its answer', capReport(seen.result, 'read the rest with thread_read view "messages"').text))
   else if (job.state !== 'needs_input' && job.state !== 'gone') parts.push('It ended without a final answer: thread_read shows what happened (view "events" for why a run failed).')
   if (seen.elsewhere && job.state === 'done') parts.push("It is on another computer, and Mousse can't see from here whether its subagents still work there: look with thread_read before you say that all of it is done.")

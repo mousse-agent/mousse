@@ -344,9 +344,10 @@ export interface BotToolHost {
   /**
    * Chat turn `activationId` was given, over a tool, how a background command or a thread's run ended: it answers that, so
    * no turn of its own starts for the same end (`BotEngine.resultRead`). Returns whether the
-   * bot's work that run did goes on, as its subagents still work: its end is then still to tell. Absent: nothing keeps track.
+   * bot's work that run did goes on, as its subagents still work: its end is then still to tell.
+   * `goesOn`: another computer said so of its run in its thread `threadId`. Absent: nothing keeps track.
    */
-  resultRead?(botId: string, activationId: string, result: { watcherId: string } | { runId: string }): boolean
+  resultRead?(botId: string, activationId: string, result: { watcherId: string } | { runId: string; goesOn?: true; threadId?: string }): boolean
 }
 
 /**
