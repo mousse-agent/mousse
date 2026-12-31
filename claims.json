@@ -69,6 +69,23 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
+    },
+    {
+      "task": "issue-3880-extension-runtime-shutdown",
+      "session": "pc-0db3bc-d28769",
+      "machine": "pc-0db3bc",
+      "branch": "issue-3880-extension-runtime-shutdown",
+      "paths": [
+        "src/mms/integrations/mcp/ownedProcessTree.ts",
+        "src/mms/integrations/mcp/ownedStdioTransport.ts",
+        "src/mms/integrations/mcp/extensionTransport.ts",
+        "src/mms/integrations/mcp/McpManager.ts",
+        "src/mms/extensions/ExtensionInstallerService.ts",
+        "src/mms/extensions/ExtensionIntegrationBridge.ts",
+        "src/mms/MmsProfileServices.ts"
+      ],
+      "claimedAt": "2026-12-31T14:14:48.695Z",
+      "expiresAt": "2026-12-31T16:14:48.695Z"
     }
   ]
 }
