@@ -2181,6 +2181,57 @@ it('gives a bot nothing of other channels while the client can’t guard a post,
   expect(group.texts()).toEqual(['hello', 'hello', 'hello', 'it is secret'])
 })
 
+describe('a question whose answer was refused, when the Group is away before it is asked once more', () => {
+  /** Up to there. `next`: what the bot was given each time, and whether a tool could give it more. */
+  async function refused() {
+    const next: [boolean, boolean][] = []
+    const { botId, responders } = await withTools(async ({ given, carries }) => {
+      const secret = given?.text.includes('secret') === true
+      next.push([secret, carries !== undefined])
+      return secret ? 'it is secret' : 'hello'
+    })
+    await readsGeneral(botId, responders)
+    group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
+    group.guards = false
+    let away = false
+    group.before = (op) => {
+      if (away && op === 'groups.info') throw no('offline')
+      if (op === 'groups.bots.reply') away = true
+    }
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(next).toEqual([[true, true]])
+    expect(group.count('groups.bots.reply')).toBe(1)
+    return { botId, responders, next }
+  }
+
+  it.each([
+    ['Mousse started again', true, false],
+    ['its watch ended', false, false],
+    ['Mousse started again with an updated server', true, true],
+    ['its watch ended as the server was updated', false, true]
+  ])('answers it once without other channels when %s', async (_, restarted, updated) => {
+    const { botId, responders, next } = await refused()
+    group.before = () => undefined
+    group.guards = updated
+    if (restarted) {
+      responders.stop()
+      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+    } else group.tell({ groupId: GROUP, reason: 'ended', error: 'unavailable' })
+    for (const one of running) one.wake()
+    await settled()
+    await settled()
+    expect(next.slice(1)).toEqual([[false, false]])
+    expect(group.texts()).toEqual(['hello'])
+    if (!updated) return
+    // Only that question stays without them.
+    group.mention(botId, ME, 'next')
+    await settled()
+    expect(next.slice(2)).toEqual([[true, true]])
+    expect(group.texts()).toEqual(['hello', 'it is secret'])
+  })
+})
+
 it('answers a question whose refused answer waited over a restart, where the server can’t guard it', async () => {
   const { asked, restart, online } = await waitingPost()
   group.guards = false
