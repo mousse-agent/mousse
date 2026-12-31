@@ -319,7 +319,7 @@ export const UserMessage = memo(function UserMessage({
     <>
       {images.length === 1 && pictures}
       {images.length > 1 && (
-        <div className={cn("chat-user-pictures", images.length > 3 && "is-scrolling")}>
+        <div className={cn("chat-user-pictures", images.length === 2 && "is-pair", images.length > 3 && "is-scrolling")}>
           <PictureCarousel count={images.length} label="Attached images">{pictures}</PictureCarousel>
         </div>
       )}
@@ -332,34 +332,36 @@ export const UserMessage = memo(function UserMessage({
         />
       )}
       {(videos.size > 0 || otherFiles.length > 0) && (
-        <div className="chat-user-files" role="region" aria-label="Attached files" tabIndex={0}>
-          {[...videos.values()].map((video) => {
-            const attached = files.some(({ path }) => path === video.path);
-            const opened = selectedVideo?.path === video.path;
-            const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
-            return marked(JSON.stringify([threadId, video.path]), video.path, video.filename, (
-              <MessageVideoTile
-                video={video}
-                threadId={threadId}
-                thumbnailScope={thumbnailScope}
-                onOpen={() => openFile(video.path)}
-                onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
-              />
-            ));
-          })}
-          {otherFiles.map((file, i) => {
-            const path = file.path;
-            return marked(`${file.filename}-${i}`, path, file.filename, (
-              <MessageFileTile
-                name={file.filename}
-                path={path}
-                // Only a thread of this computer names files here: another computer's paths are read there, never here.
-                local={Boolean(path) && local}
-                onOpen={path ? () => openFile(path) : undefined}
-                onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
-              />
-            ));
-          })}
+        <div className="chat-user-files">
+          <PictureCarousel count={videos.size + otherFiles.length} label="Attached files">
+            {[...videos.values()].map((video) => {
+              const attached = files.some(({ path }) => path === video.path);
+              const opened = selectedVideo?.path === video.path;
+              const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
+              return marked(JSON.stringify([threadId, video.path]), video.path, video.filename, (
+                <MessageVideoTile
+                  video={video}
+                  threadId={threadId}
+                  thumbnailScope={thumbnailScope}
+                  onOpen={() => openFile(video.path)}
+                  onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
+                />
+              ));
+            })}
+            {otherFiles.map((file, i) => {
+              const path = file.path;
+              return marked(`${file.filename}-${i}`, path, file.filename, (
+                <MessageFileTile
+                  name={file.filename}
+                  path={path}
+                  // Only a thread of this computer names files here: another computer's paths are read there, never here.
+                  local={Boolean(path) && local}
+                  onOpen={path ? () => openFile(path) : undefined}
+                  onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
+                />
+              ));
+            })}
+          </PictureCarousel>
         </div>
       )}
       {selectedVideo && (

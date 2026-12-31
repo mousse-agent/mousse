@@ -865,6 +865,9 @@ html.platform-darwin .overlay-titlebar {
 button.chat-user-image {
   cursor: pointer;
 }
+.chat-user-pictures.is-pair .chat-user-image {
+  height: 160px;
+}
 .chat-user-pictures.is-scrolling .chat-user-image {
   flex: 0 0 calc((100% - 16px) / 2.6);
 }
@@ -891,19 +894,16 @@ button.chat-user-image {
   pointer-events: none;
 }
 /* Videos and files sent with a message: the preview is the tile, its name under it. */
-.chat-user-files {
-  display: flex;
+.chat-user-files .picture-carousel-track {
   gap: 8px;
-  min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scroll-snap-type: x proximity;
-  overscroll-behavior-x: contain;
-  scrollbar-width: thin;
 }
-.chat-user-files > * {
+.chat-user-files .picture-carousel-track > * {
   flex: 0 0 auto;
   scroll-snap-align: start;
+}
+/* In the middle of the preview, not of the preview and the name. */
+.chat-user-files .picture-carousel-arrow {
+  top: calc(50% - 10px);
 }
 .chat-user-files .chat-video-tile {
   padding: 0;

@@ -44,9 +44,15 @@ export function PictureCarousel({ count, label, showCount = false, fades = false
   }, [measure, count])
   const slides = () => [...(track.current?.children ?? [])] as HTMLElement[]
   const go = (next: number) => {
-    const target = Math.max(0, Math.min(count - 1, next))
-    const slide = slides()[target]
+    const all = slides()
     const element = track.current
+    let target = Math.max(0, Math.min(count - 1, next))
+    // The last pictures can't reach the start, so back from the end goes to the nearest one that moves the strip.
+    if (element && target < index) {
+      const end = element.scrollWidth - element.clientWidth
+      while (target > 0 && all[target] && all[target].offsetLeft >= end) target--
+    }
+    const slide = all[target]
     if (slide && element) {
       if (typeof element.scrollTo === 'function') element.scrollTo({ left: slide.offsetLeft, behavior: 'smooth' })
       else element.scrollLeft = slide.offsetLeft
