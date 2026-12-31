@@ -55,7 +55,7 @@ type Reading = { plan: GroupSetupPlan; names: SetupNames; lines: GroupSetup['lin
 type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
 
 /** What failed while the Group could be reached, because it changed meanwhile. No word follows that it works again, so none is waited for. */
-const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation'])
+const LIVE: ReadonlySet<string | undefined> = new Set(['cannot_check', 'withdrawn', 'stale_generation', 'busy'])
 
 const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
 const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'withdrawn' || code === 'stale_generation'
