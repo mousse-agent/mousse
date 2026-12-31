@@ -8,6 +8,7 @@ import { BOT_APP_TOOLS, BOT_EXTENSION_PANEL_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, B
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
+import { GROUP_TARGET_TOOLS } from '../../../shared/groupTargets'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
 import type { BindPolicy, HarnessCaps, HarnessError } from '../../../shared/harness/types'
 import { stableStringify } from '../../run/json'
@@ -108,8 +109,9 @@ export interface CompileInput {
   /**
    * A turn that answers its owner's mention in a chat Group (`BotEngine.answerInGroup`): it holds only `groupTurnManifest`
    * of the grant, whatever `botTools` says, as others read the answer. `alone`: only the owner reads that channel.
+   * `targets`: the owner set up targets for that Group, which need no grant (`GroupTargets` decides each call).
    */
-  inGroup?: { alone: boolean }
+  inGroup?: { alone: boolean; targets?: true }
   /**
    * The bot tools the thread gets beside its grant (6c-2): `permission_ask` on every bot thread, and
    * `consult` on the activation thread of a bot with context threads. `memory`: the five
@@ -345,6 +347,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     // What runs in its folders, on every turn (chat, work, consults and subagents alike), so it reuses a running server
     // instead of starting another: it only reads.
     ...(input.inGroup ? [] : [BOT_RUNNING_TOOL]),
+    ...(input.inGroup?.targets ? GROUP_TARGET_TOOLS : []),
     ...(own?.frontDesk ? BOT_WORK_TOOLS.filter((tool) => tool !== 'watch_start' || own.watcherStart === true) : []),
     ...(own?.frontDesk ? [BOT_OWNER_NAME_TOOL] : []),
     ...(own?.viewAttachments ? [BOT_CHAT_ATTACHMENT_TOOL] : []),
