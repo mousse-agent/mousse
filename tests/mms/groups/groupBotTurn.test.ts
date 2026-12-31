@@ -133,7 +133,7 @@ it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's 
 it.each([true, undefined] as const)('can propose changes to that Group only where it was given the tools for it, as the bot of that Group: %s', async (given) => {
   const { payload, prepared } = await ask(new AbortController().signal, given && { ownTools: BOT_GROUP_SETUP_TOOLS })
   const { allow } = prepared.policy.tools as { allow: string[] }
-  expect(allow.filter((name) => name.startsWith('group_setup'))).toEqual(given ? BOT_GROUP_SETUP_TOOLS : [])
+  expect(allow.filter((name) => name.startsWith('group_setup')).sort()).toEqual(given ? [...BOT_GROUP_SETUP_TOOLS].sort() : [])
   expect(prepared.authority.check({ kind: 'app', tool: 'group_setup_propose', args: {} }).ok).toBe(given === true)
   expect(f.bots.groupTurn(payload.threadId)).toEqual({ groupId: hex('a'), by: hex('b'), activationId: groupTurn().id, begun: { by: 'owner', still: expect.any(Function) } })
   await finish(f, payload, 'completed', { text: 'ok' })
