@@ -87,6 +87,18 @@
       "expiresAt": "2026-12-31T15:17:38.029Z"
     },
     {
+      "task": "groups-profile-card",
+      "session": "pc-0db3bc-db31d1",
+      "machine": "pc-0db3bc",
+      "branch": "groups-profile-card",
+      "paths": [
+        "src/renderer/components/groups",
+        "src/renderer/stores"
+      ],
+      "claimedAt": "2026-12-31T09:22:55.045Z",
+      "expiresAt": "2026-12-31T11:22:55.045Z"
+    },
+    {
       "task": "thread-pull-requests",
       "session": "pc-0db3bc-95de6a",
       "machine": "pc-0db3bc",
