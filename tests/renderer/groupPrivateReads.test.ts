@@ -6,6 +6,7 @@
  * conversation never read before; access lost behind another page. For the sidebar: a Group that has them, one that does
  * not, one that can't be asked; an open Group whose messages wait or fail; an account that changes. For the readers: a
  * service that names them only in its list; a reader added before a send; a list that failed, waits or isn't confirmed.
+ * For a new one: a list that waits after it was started, readers that changed or access that ended while it was.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -48,8 +49,9 @@ const aside = () => host.querySelector('aside[aria-label="Private conversation"]
 const count = (n: number) => host.querySelector(`.groups-tree [aria-label="${n} unread private"]`)
 const tell = (groupId = 'atlas') => act(async () => permissionsChanged({ groupId, what: 'private' }))
 const sent = (method: string) => service.calls.filter((c) => c.method === method).map((c) => c.input as Record<string, unknown>)
+/** A name in a list or a message opens the card of who it is: it is never the control that a test means. */
 const press = (name: string) => act(async () => {
-  const found = [...document.body.querySelectorAll<HTMLElement>('button, [role="checkbox"]')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name)
+  const found = [...document.body.querySelectorAll<HTMLElement>('button:not(.group-who), [role="checkbox"]')].find((b) => (b.getAttribute('aria-label') ?? b.textContent!.trim()) === name)
   if (!found) throw new Error(`Nothing to press: ${name}`)
   found.click()
 })
@@ -404,6 +406,96 @@ it('starts a private conversation and adds somebody to it with what the first se
   expect(bots.length).toBeGreaterThan(1)
   for (const bot of bots) expect(names).not.toContain(bot.name)
   onlyOffered()
+})
+
+/** Writes to Leo behind the lock and sends it. What the service answers, and its next list, wait until they are let go. */
+async function startHeld() {
+  await start()
+  await openDesign()
+  await until(() => expect(host.querySelector('[aria-label="Private conversations"]')).toBeTruthy())
+  await press('Private')
+  await type('Ask privately', 'Friday at ten?')
+  await press('Add a bot or a person')
+  await press('Leo')
+  await until(() => expect(host.textContent).toContain('Only you, Leo and Ana (Group owner)'))
+  await settle()
+  const started = Promise.withResolvers<void>()
+  const listed = Promise.withResolvers<void>()
+  held.set('groups.private.start atlas', started.promise)
+  held.set('groups.private.list atlas', listed.promise)
+  await enter('Ask privately')
+  await until(() => expect(sent('groups.private.start')).toHaveLength(1))
+  return { started: () => act(async () => started.resolve()), listed: () => act(async () => listed.resolve()) }
+}
+const GONE = 'This message isn’t available.'
+const rows = () => [...host.querySelectorAll('aside[aria-label="Private conversation"] article')]
+
+it('opens a new conversation with the words just sent, before its list was read again', async () => {
+  const lists = () => times('groups.private.list atlas')
+  const said: string[] = []
+  const watch = new MutationObserver(() => said.push(aside()))
+  watch.observe(host, { childList: true, subtree: true, characterData: true })
+  const { started, listed } = await startHeld()
+  const before = lists()
+  await started()
+  await until(() => expect(aside()).toContain('Friday at ten?'))
+  expect(aside()).toContain('You, Leo and Ana (Group owner) can read this')
+  expect(document.activeElement).toBe(box('Reply privately'))
+  expect(lists()).toBe(before + 1)
+  const [row] = rows()
+  await listed()
+  await until(() => expect(times('groups.private.open atlas')).toBeGreaterThan(0))
+  await settle()
+  // The service's own copy takes the place of the one written here, in the same row.
+  expect(rows()).toEqual([row])
+  expect(aside()).toContain('Friday at ten?')
+  watch.disconnect()
+  expect(said.filter((text) => text.includes(GONE))).toEqual([])
+  // From the first look on, the words were there.
+  expect(said.filter((text) => text && !text.includes('Friday at ten?'))).toEqual([])
+})
+
+it('names no readers of a new conversation from before they changed', async () => {
+  const { started, listed } = await startHeld()
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'audience' }))
+  await started()
+  await until(() => expect(aside()).toContain('Friday at ten?'))
+  expect(aside()).toContain('Can’t check who can read this right now.')
+  expect(aside()).not.toContain('Leo')
+  await listed()
+  await until(() => expect(aside()).toContain('You, Leo and Ana (Group owner) can read this'))
+})
+
+it('shows nothing of a new conversation whose access ended before the answer came', async () => {
+  const { started, listed } = await startHeld()
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  // The list of after that is here, and what was started before it is not put in.
+  service.held.forEach((entry, id) => id.startsWith('p-') && id !== 'p-prices' && id !== 'p-second' && Object.assign(entry, { members: [] }))
+  await listed()
+  await settle()
+  const again = Promise.withResolvers<void>()
+  held.set('groups.private.list atlas', again.promise)
+  await started()
+  await settle()
+  expect(aside()).not.toContain('Friday at ten?')
+  // It is there once the service says so again.
+  service.held.forEach((entry) => entry.members.length || Object.assign(entry, { members: ['priya'] }))
+  await act(async () => again.resolve())
+  await tell()
+  await until(() => expect(aside()).toContain('Friday at ten?'))
+})
+
+it('lists a new conversation once when the list had it before the answer came', async () => {
+  const { started, listed } = await startHeld()
+  await tell()
+  await listed()
+  await settle()
+  held.set('groups.private.list atlas', new Promise(() => {}))
+  await started()
+  await until(() => expect(aside()).toContain('Friday at ten?'))
+  await press('All private conversations')
+  const names = [...host.querySelectorAll('.group-private-list strong')].map((e) => e.textContent)
+  expect(names.filter((name) => name!.includes('Leo'))).toEqual(['Leo and Ana (Group owner)'])
 })
 
 it('keeps earlier readers and bots, previews the full set, rejects a stale audience, and retries a lost reply with the same opId', async () => {
