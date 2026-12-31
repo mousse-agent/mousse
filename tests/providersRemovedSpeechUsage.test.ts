@@ -134,3 +134,96 @@ it('keeps speech keys local to the profile and never replaces, removes or falls 
   await expect(access.transcribeAudio(request)).rejects.toThrow(/reconnect/i)
   expect(auth.credentials.get('openai')).toEqual(before)
 })
+
+/** ElevenLabs as its documentation describes the two reads: the allowance, and credits per product and day. */
+const elevenLabs = (allowance: object, rows: unknown[][]) => async (url: unknown, init?: unknown) => {
+  const { headers, redirect } = init as RequestInit
+  if (new Headers(headers).get('xi-api-key') !== 'fixture-speech' || redirect !== 'error') return new Response(null, { status: 401 })
+  return String(url).endsWith('/v1/user/subscription')
+    ? Response.json(allowance)
+    : Response.json({ columns: ['timestamp', 'product_type', 'usage'], column_types: ['DateTime', 'String', 'Float'], column_units: [null, null, 'credits'], rows })
+}
+
+it('reads a speech key’s allowance and days, keeps what its permissions allow, and never repeats the reply', async () => {
+  const id = 'speech-elevenlabs'
+  await auth.setSpeechKey(id, 'fixture-speech')
+  const { access } = profileAccess([])
+  expect(access.usageSlots().map((slot) => slot.id)).toContain(id)
+  expect(auth.getConfiguredProviders().map((provider) => provider.id)).not.toContain(id)
+  const today = new Date().toISOString().slice(0, 10)
+  fetchSpy.mockImplementation(elevenLabs(
+    { character_count: 110, character_limit: 100, next_character_count_reset_unix: 1800000000, private: 'fixture-speech' },
+    [[`${today} 00:00:00`, 'text_to_speech', 45], [`${today} 00:00:00`, 'speech_to_text', 5]]
+  ))
+  const usage = (await access.usageFor(id))?.apiUsage
+  expect(usage?.readings).toMatchObject([{ used: 110, limit: 100, left: -10, resetsAt: '2027-01-15T08:00:00.000Z' }])
+  expect(usage?.history).toHaveLength(30)
+  expect(usage?.history?.at(-1)).toEqual({ at: Date.parse(`${today}T00:00:00Z`), used: 50 })
+  expect(usage?.history?.at(-2)?.used).toBe(0)
+  expect(JSON.stringify(usage)).not.toContain('fixture-speech')
+  // A reply whose columns are not what is documented draws nothing rather than something wrong.
+  fetchSpy.mockImplementation(elevenLabs({ character_count: 1, character_limit: 100 }, [['someday', 'text_to_speech', 45]]))
+  expect((await access.usageFor(id))?.apiUsage?.history).toBeUndefined()
+
+  fetchSpy.mockImplementation(async () => Response.json({ detail: { status: 'missing_permissions' } }, { status: 401 }))
+  const restricted = await access.usageFor(id)
+  expect(restricted?.status).toBe('available')
+  expect(restricted?.apiUsage?.counter).toBeUndefined()
+  expect(restricted?.apiUsage?.readings[0]!.note).toMatch(/permission/)
+  fetchSpy.mockImplementation(async () => Response.json({ detail: { status: 'invalid_api_key' } }, { status: 401 }))
+  expect(await access.usageFor(id)).toMatchObject({ status: 'error', problem: 'key_rejected' })
+  await auth.setSpeechKey(id, null)
+  expect(await access.usageFor(id)).toBeUndefined()
+})
+
+it('tracks a team’s spend across restarts: a top-up is no spending, and another key starts over', async () => {
+  const id = 'speech-vercel'
+  await auth.setSpeechKey(id, 'fixture-first')
+  fetchSpy.mockImplementationOnce(async () => Response.json({ balance: '9', total_used: '1' }))
+  const first = (await profileAccess([]).access.usageFor(id))?.apiUsage?.tracking
+  expect(first?.used).toBe(0)
+  auth.stop()
+  auth = new ProviderAuthService(join(dir, 'auth.json'))
+  const { access } = profileAccess([])
+  fetchSpy.mockImplementation(async () => Response.json({ balance: '28', total_used: '2' }))
+  const { apiUsage } = (await access.usageFor(id))!
+  expect(apiUsage).toMatchObject({ counter: { scope: 'Team', used: 2 }, tracking: { start: first!.start, used: 1 }, readings: [{ left: 28 }] })
+  await auth.setSpeechKey(id, 'fixture-other', true)
+  expect((await access.usageFor(id))?.apiUsage?.tracking?.used).toBe(0)
+})
+
+it.each([
+  ['speech-elevenlabs', 'the credits in the reply’s header', () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'audio/mpeg', 'character-cost': '12' } }), { since: 12 }],
+  ['speech-vercel', 'the charge in the gateway’s metadata', () => Response.json({ audio: 'AQ==', providerMetadata: { gateway: { cost: '0.002', gatewayCost: '0.003' } } }), { since: 0.003 }],
+  ['speech-openrouter', 'nothing, and says so, when the reply is only sound', () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'audio/mpeg' } }), { since: 0, unpriced: true }]
+] as const)('%s: a spoken reply counts %s as Mousse’s own use', async (id, _what, reply, mousse) => {
+  await auth.setSpeechKey(id, 'fixture-speech')
+  const { access } = profileAccess([])
+  const usageReply = async (url: unknown) => (/credits$/.test(String(url))
+    ? Response.json(id === 'speech-vercel' ? { balance: '9', total_used: '1' } : { data: { total_credits: 10, total_usage: 1 } })
+    : /key$/.test(String(url)) ? Response.json({ data: { usage: 1, limit: null } }) : Response.json({ character_count: 5, character_limit: 100 }))
+  fetchSpy.mockImplementation(usageReply)
+  expect((await access.usageFor(id))?.apiUsage?.mousse?.since).toBe(0)
+  fetchSpy.mockImplementation(async () => reply())
+  const model = auth.voiceModels([]).find((entry) => entry.providerId === id && entry.can.speak)!
+  expect((await access.synthesizeSpeech({ providerId: id, modelId: model.modelId, text: 'Hi' })).audio.byteLength).toBe(1)
+  fetchSpy.mockImplementation(usageReply)
+  await vi.waitFor(async () => expect((await access.usageFor(id))?.apiUsage?.mousse).toMatchObject(mousse))
+})
+
+it('a speech key that is also the provider’s chat key is one entry, and its calls count there', async () => {
+  await auth.setApiKey('openrouter', 'fixture-same')
+  await auth.setSpeechKey('speech-openrouter', 'fixture-same')
+  const { access } = profileAccess([])
+  const ids = () => access.usageSlots().map((slot) => slot.id).filter((id) => id.includes('openrouter'))
+  expect(ids()).toEqual(['openrouter'])
+  const model = auth.voiceModels([]).find((entry) => entry.providerId === 'speech-openrouter' && entry.can.speak)!
+  const usageReply = async (url: unknown) => Response.json({ data: String(url).endsWith('credits') ? { total_credits: 10, total_usage: 1 } : { usage: 1, limit: null } })
+  fetchSpy.mockImplementation(async () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'audio/mpeg' } }))
+  await access.synthesizeSpeech({ providerId: 'speech-openrouter', modelId: model.modelId, text: 'Hi' })
+  fetchSpy.mockImplementation(usageReply)
+  await vi.waitFor(async () => expect((await access.usageFor('openrouter'))?.apiUsage?.mousse?.unpriced).toBe(true))
+  // Another key is another count, so it is listed on its own.
+  await auth.setSpeechKey('speech-openrouter', 'fixture-other', true)
+  expect(ids()).toEqual(['openrouter', 'speech-openrouter'])
+})

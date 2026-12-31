@@ -159,6 +159,8 @@ export interface ProviderUsage {
   accounts?: UsageAccount[]
   /** A prepaid credit balance, for a provider billed by credits rather than limit windows. */
   credit?: UsageCredit
+  /** What an API key used and has left, beside its key figure in `credit`. */
+  apiUsage?: ApiUsage
   /** Credits the plan has beside its limit windows (ChatGPT credits), counted in credits, not money. */
   planCredits?: UsagePlanCredits
   /** Limit resets the account has available, when the provider reports them. */
@@ -210,6 +212,36 @@ export type LimitResetOutcome = 'reset' | 'nothingToReset' | 'noCredit' | 'alrea
 
 export interface UseLimitResetResponse {
   outcome: LimitResetOutcome
+}
+
+/** One number an API key's provider reports: a balance, a real cap, or why it is missing (`note`). */
+export interface ApiReading {
+  label: string
+  used?: number
+  left?: number
+  limit?: number
+  resetsAt?: string
+  note?: string
+}
+
+/** One UTC day's amount, or a reading's running total; `at` is in ms. */
+export interface ApiDay {
+  at: number
+  used: number
+}
+
+/** What an API key used: by its provider (every app that shares the key) and by Mousse's own records. */
+export interface ApiUsage {
+  unit: 'USD' | 'credits'
+  readings: ApiReading[]
+  /** The provider's running total. `reset` is when it starts over, for a total that does. */
+  counter?: { scope: 'Key' | 'Team' | 'Account'; used: number; reset?: string }
+  /** The provider's own amounts per day, when it reports them. */
+  history?: ApiDay[]
+  /** How far the counter moved since Mousse first read it with this key; `samples` are the last total of each day read. */
+  tracking?: { start: number; used: number; samples: ApiDay[]; partial?: true }
+  /** What Mousse itself used, since `start`; `since` is its part since the tracking began. */
+  mousse?: { start: number; days: ApiDay[]; since: number; estimate?: true; unpriced?: true }
 }
 
 /** A credit balance in USD: what is left, what was spent, and the limit when the provider has one. */

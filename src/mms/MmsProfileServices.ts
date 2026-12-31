@@ -879,6 +879,7 @@ export class MmsProfileServices {
     this.fileService = new FileService()
     this.gitService = new GitService()
     this.lineEditStats = new LineEditStatsStore(homeDir)
+    this.providerAuth.chatTokens = (providerId) => this.lineEditStats.providerDays(providerId)
 
     const repoRoot = opts?.repoRoot ?? process.env.MOUSSE_REPO_ROOT ?? process.cwd()
     this.worktrees = new WorktreeManager(repoRoot, shared.installationHome)
