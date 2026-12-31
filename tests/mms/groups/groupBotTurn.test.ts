@@ -23,7 +23,7 @@ afterEach(() => f.close())
 
 const question = (more: Partial<GroupQuestion> = {}): GroupQuestion => ({
   botId: bot, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId: hex('1'),
-  text: 'GROUPWORD please', name: 'Helper', instructions: 'Text for the Group', alone: false, ...more
+  text: 'GROUPWORD please', name: 'Helper', instructions: 'Text for the Group', alone: false, begun: { by: 'owner', still: () => true }, ...more
 })
 const groupTurn = () => f.store.listActivations(bot).find((row) => row.idempotencyKey.startsWith('botmsg:group-'))!
 async function ask(signal: AbortSignal, more?: Partial<GroupQuestion>) {
@@ -86,9 +86,15 @@ it('gives private results only where the owner reads alone', () => {
   const shared = groupTurnManifest(manifest, { alone: false })
   expect([shared.tools, shared.mcp, shared.skills, shared.extensions]).toEqual([[], [], [], undefined])
   expect([...shared.appTools].sort()).toEqual(['web_fetch', 'web_search'])
-  const alone = groupTurnManifest(manifest, { alone: true })
+  const alone = groupTurnManifest(manifest, { alone: true, begun: { by: 'owner', still: () => true } })
   expect([alone.tools, alone.mcp, alone.skills, alone.extensions]).toEqual([[], manifest.mcp, ['mine'], ['calendar']])
   expect([...alone.appTools].sort()).toEqual(['web_fetch', 'web_search'])
+  // Not proven to be the owner's words, or a bot's answer to work the bot gave: none of what is only the owner's.
+  for (const begun of [undefined, { by: 'continued' as const, still: () => true }]) {
+    const other = groupTurnManifest(manifest, { alone: true, begun })
+    expect([other.tools, other.mcp, other.skills, other.extensions]).toEqual([[], [], [], undefined])
+    expect(other.appTools.length > 0).toBe(begun === undefined)
+  }
 })
 
 it.each([[true, true, 1], [false, false, undefined]] as const)("has the owner's servers in its only turn even when they were not read yet, where the owner reads alone: %s", async (alone, holds, waited) => {
@@ -118,7 +124,7 @@ it.each([true, undefined] as const)("has the Group's targets only where the owne
   const { allow } = prepared.policy.tools as { allow: string[] }
   expect(allow.filter((name) => name.startsWith('group_targets'))).toEqual(targets ? ['group_targets_read', 'group_targets_save'] : [])
   expect(prepared.authority.check({ kind: 'app', tool: 'group_targets_save', args: {} }).ok).toBe(targets === true)
-  expect(f.bots.groupTurn(payload.threadId)).toEqual({ groupId: hex('a'), by: hex('b'), activationId: groupTurn().id })
+  expect(f.bots.groupTurn(payload.threadId)).toEqual({ groupId: hex('a'), by: hex('b'), activationId: groupTurn().id, begun: { by: 'owner', still: expect.any(Function) } })
   await finish(f, payload, 'completed', { text: 'ok' })
   expect(f.bots.groupTurn(payload.threadId)).toBeUndefined()
 })

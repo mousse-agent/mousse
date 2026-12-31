@@ -8,6 +8,7 @@ import { BOT_APP_TOOLS, BOT_EXTENSION_PANEL_TOOLS, BOT_AUTOMATION_ENABLE_TOOL, B
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { BOT_MEMORY_TOOLS } from '../../../shared/bots/personal/memory'
 import { BOT_ITEM_TOOLS } from '../../../shared/bots/personal/items'
+import type { GroupTurnBegun } from '../../../shared/groupTurn'
 import { FULL_COMMANDS_TOOL, type NeutralTool } from '../../../shared/harness/tools'
 import type { BindPolicy, HarnessCaps, HarnessError } from '../../../shared/harness/types'
 import { stableStringify } from '../../run/json'
@@ -239,15 +240,20 @@ export interface GroupTurnHolds {
   alone: boolean
   /** That bot's words began the turn, whoever they are for and whoever's name they came under: it holds only what `granted` and `ownTools` give. */
   byBot?: { botId: string; name: string }
-  /** With `byBot`: whether it still is that bot's question and may still be answered. Read again at each call of any tool. */
+  /** Whose words began it, as proven. Absent: not known, so nothing that is only the owner's is there. */
+  begun?: GroupTurnBegun
+  /** Where a bot's words began it: whether that still holds and it may still be answered. Read again at each call of any tool. */
   stands?(): boolean
   /** The owner's MCP tools they gave the bot for this channel (`ChannelTools`). Read again at each call. */
   granted?: { holds(serverId: string, tool: string): boolean }
   /** Mousse's own Group tools for this turn, by name. They need no grant. */
   ownTools?: readonly string[]
 }
-/** Whether the turn has all of the owner's MCP servers, extensions and skills: only for their own words, and alone. */
-export const groupTurnHasAll = ({ alone, byBot }: Pick<GroupTurnHolds, 'alone' | 'byBot'>): boolean => alone && !byBot
+/** Whether the turn holds a bot's words: another bot asks, or the result of work comes back to the bot that gave it. */
+export const groupTurnOfBots = ({ byBot, begun }: Pick<GroupTurnHolds, 'byBot' | 'begun'>): boolean => !!byBot || begun?.by === 'continued'
+/** Whether the turn has all of the owner's MCP servers, extensions and skills: only for their own words, proven, and alone. */
+export const groupTurnHasAll = (turn: Pick<GroupTurnHolds, 'alone' | 'byBot' | 'begun'>): boolean =>
+  turn.alone && turn.begun?.by === 'owner' && !groupTurnOfBots(turn)
 
 const GROUP_WEB: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
 
@@ -263,7 +269,7 @@ export function groupTurnManifest(manifest: BotManifest, turn: GroupTurnHolds): 
   return {
     ...rest,
     tools: [],
-    appTools: turn.byBot ? [] : rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
+    appTools: groupTurnOfBots(turn) ? [] : rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
     mcp: all ? rest.mcp : rest.mcp.filter((pair) => turn.granted?.holds(pair.serverId, pair.tool) === true),
     skills: all ? rest.skills : [],
     ...(all && extensions ? { extensions } : {})
