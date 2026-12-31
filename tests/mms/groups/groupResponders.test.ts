@@ -1842,7 +1842,7 @@ describe.each([['', false], [' and after a restart', true]])('a waiting answer%s
   expect(group.texts()).toEqual([])
 }))
 
-it('gives a bot nothing of other channels while the client can’t guard a post, and never posts what the server can’t guard', async () => {
+it('gives a bot nothing of other channels while the client can’t guard a post, and answers without them where the server can’t', async () => {
   const { botId, asked, responders } = await withTools(async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello'))
   await readsGeneral(botId, responders)
   group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
@@ -1852,16 +1852,37 @@ it('gives a bot nothing of other channels while the client can’t guard a post,
   expect(asked[0]!.given!.text).not.toContain('secret')
   guarded = true
   group.guards = false
+  const given = () => asked.map((one) => [one.text, one.given!.text.includes('secret')])
   group.mention(botId, ME, 'two')
   await settled()
-  responders.wake()
   await settled()
-  expect(group.count('groups.bots.reply')).toBe(2)
-  // Given up, so the next question is answered.
-  group.guards = true
+  // The first answer to it was refused, and is nowhere. The owner still gets one.
+  expect(given()).toEqual([['one', false], ['two', true], ['two', false]])
+  expect(group.texts()).toEqual(['hello', 'hello'])
+  // Known from then on, so nothing is asked twice.
   group.mention(botId, ME, 'three')
   await settled()
-  expect(group.texts()).toEqual(['hello', 'it is secret'])
+  expect(given().slice(3)).toEqual([['three', false]])
+  expect(group.count('groups.bots.reply')).toBe(4)
+  // The server was updated, which ended the connection.
+  group.guards = true
+  group.tell({ groupId: GROUP, reason: 'ended', error: 'unavailable' })
+  responders.wake()
+  await settled()
+  group.mention(botId, ME, 'four')
+  await settled()
+  expect(given().slice(4)).toEqual([['four', true]])
+  expect(group.texts()).toEqual(['hello', 'hello', 'hello', 'it is secret'])
+})
+
+it('answers a question whose refused answer waited over a restart, where the server can’t guard it', async () => {
+  const { asked, restart, online } = await waitingPost()
+  group.guards = false
+  turn = async (question) => (asked.push(question), question.given?.text.includes('secret') ? 'it is secret' : 'hello')
+  await restart()
+  await online()
+  await settled()
+  expect(group.texts()).toEqual(['hello'])
 })
 
 describe('the bot that made the Group', () => {
