@@ -22,7 +22,7 @@ class FakeServer {
   listed = [...OPS, 'groups.features']
   methods = [...OPS]
   bots = new Map([[A, ME], [B, ME], [C, ME], [HERS, ANN]])
-  /** Removed, or off. */
+  /** Their device was revoked, which is for good. The server keeps their limits, and tells nobody of them any more. */
   inactive = new Set<string>()
   sets: { botId: string; mayAsk: string[] }[][] = []
   private done = new Map<string, { input: string; version: string }>()
@@ -47,7 +47,7 @@ class FakeServer {
   }
   private answer(op: string, input: any) {
     if (op === 'groups.features') return { methods: this.methods }
-    if (op === OPS[0]) return { groupId: GROUP, version: String(this.version), bots: Object.entries(this.limits).map(([botId, mayAsk]) => ({ botId, mayAsk })) }
+    if (op === OPS[0]) return { groupId: GROUP, version: String(this.version), bots: Object.entries(this.limits).filter(([botId]) => !this.inactive.has(botId)).map(([botId, mayAsk]) => ({ botId, mayAsk })) }
     const { opId, ...rest } = input
     const kept = this.done.get(opId)
     if (kept) {
@@ -255,15 +255,21 @@ it('widens every bot of one approval, also when it takes several requests', asyn
   expect(server.sets.map((bots) => bots.length)).toEqual([64, 64, 22, 64, 64, 22])
 })
 
-it('sets the others while one bot is off, and that one once it is on again', async () => {
-  server.inactive.add(B)
+it('leaves out a bot that is off for good, sets the others, and does not wait for it', async () => {
   const it = start()
-  await approve(it, { [A]: [B, C], [B]: [A], [C]: [] })
-  // It stays in the lists of the others, so they can ask it when it is back.
-  expect(server.limits).toEqual({ [A]: [B, C], [C]: [] })
-  server.inactive.delete(B)
-  await it.refresh(GROUP)
-  expect(server.limits).toEqual({ [A]: [B, C], [B]: [A], [C]: [] })
+  await approve(it, { [A]: [B, C], [B]: [A], [C]: [A] })
+  // The device of A is revoked, and then its owner takes all the lines away.
+  server.inactive.add(A)
+  await approve(it, { [A]: [], [B]: [], [C]: [] })
+  expect(server.sets.at(-1)!.map(({ botId }) => botId).sort()).toEqual([B, C])
+  expect(it.limits(GROUP)).toEqual({ [B]: [], [C]: [] })
+  expect(it.state(GROUP)).toBeUndefined()
+  // The server's own row stays wide. It starts nobody for a bot that is off, and no bot that was off is ever on again.
+  expect(server.limits[A]).toEqual([B, C])
+  const again = start()
+  await again.refresh(GROUP)
+  expect(server.sets).toHaveLength(2)
+  expect(again.state(GROUP)).toBeUndefined()
 })
 
 it('goes on after a refusal: a bot that was removed as its limit was sent keeps no other one from its own', async () => {
