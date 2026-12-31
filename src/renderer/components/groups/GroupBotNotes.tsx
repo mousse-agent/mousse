@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import type { GroupBotNotesCalls } from '../../../shared/groups'
 import { useBotsStore } from '../../stores/botsStore'
+import { BotFace } from '../bots/face/BotFace'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { RosterAvatar } from './GroupEditors'
 
 type Notes = GroupBotNotesCalls['groups.bots.notes'][1]
 const NO_NOTES: Notes = { bots: [] }
@@ -71,7 +72,7 @@ export function GroupBotNotes({ groupId }: { groupId: string }) {
           <SettingsRow
             key={mousseBotId}
             className="group-bot-row"
-            leading={<RosterAvatar name={name} bot look={bot?.look} />}
+            leading={<BotFace look={bot?.look ?? DEFAULT_BOT_LOOK} state="idle" size={28} view="head" still />}
             title={name}
             description={
               asking

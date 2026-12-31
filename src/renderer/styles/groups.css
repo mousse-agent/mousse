@@ -595,7 +595,6 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 .group-question > .bot-question-settled { padding: 0; }
 .group-question-choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; list-style: disc; }
 .group-question-choices span { display: block; font-size: var(--bot-meta); color: var(--text-secondary); }
-.group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 /* Group channels reuse the bot chat's pill composer (BotComposer + bots.css), full channel width inside the padding. */
 .group-conversation .chat-input-area.group-input-area {
   width: 100%;

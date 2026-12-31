@@ -58,4 +58,3 @@ html[data-theme] .chats-sidebar-search .chats-sidebar-search-input { background:
 .chat-workspace button:focus-visible, .chats-sidebar-content button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
 @media (max-width: 950px) { .chat-conversation-header { padding: 12px; } .chat-transcript { padding: 16px 12px; } }
 @media (max-width: 850px) { .chat-workspace { flex-direction: column; overflow: auto; } .chat-conversation { min-height: 450px; } }
-.chat-network-mentions { display: block; margin-top: 6px; font-size: 11px; color: var(--accent); }
