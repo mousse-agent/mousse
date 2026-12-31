@@ -28,6 +28,8 @@ import type { FollowMode } from "./follow-mode";
  *   chat above it glides up by what the message added; whatever else changes meanwhile still lands in its own frame.
  * - **Pill:** the pill that floats above the composer covers the end of the transcript, so the end stands that much
  *   higher while it shows (`setPillRoom`). The room eases in and out with the view riding it, and is never held.
+ * - **Read:** while the reader takes words from the transcript (`held`), nothing moves. What it missed is made up for
+ *   once they are done (`resume`).
  * - **Close:** a space nothing grew into never stays. While the reader follows the end (the turn
  *   ended, they came back down, they asked for the latest), the part they do not see is dropped and
  *   the rest closes over a quarter of a second. A reader up in the thread keeps their view: the space only shrinks as they scroll away
@@ -85,6 +87,8 @@ export function createEndFollower(options: {
     under: () => HTMLElement[];
   } | null = null;
   let glideFrame = 0;
+  /** The transcript changed size while the reader held it. */
+  let missed = false;
   let glided: HTMLElement[] = [];
   let lastAnchor: {
     row: Element;
@@ -299,6 +303,7 @@ export function createEndFollower(options: {
   };
 
   const landOnEnd = (container: HTMLElement) => {
+    missed = options.mode() === "held";
     if (options.mode() !== "following-end") return;
     let end = container.scrollHeight - container.clientHeight;
     if (glide) {
@@ -415,6 +420,10 @@ export function createEndFollower(options: {
         };
         glideFrame = requestAnimationFrame(step);
       });
+    },
+    /** The reader is done with the words they held the view for. */
+    resume() {
+      if (missed) this.follow();
     },
     /** Whether a sent message is still gliding in. */
     gliding: () => glide !== null,

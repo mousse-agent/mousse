@@ -32,6 +32,7 @@ import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
 import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
+import { watchReading } from "../../../lib/transcriptSelection";
 import { LiveMarkdown } from "./live-markdown";
 import { FirstWordsContext } from "./paced-markdown";
 import { ReplyImageMessage, ReplyPictures, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
@@ -1960,10 +1961,10 @@ export const MessageList = memo(function MessageList({
 
   const dispatchFollow = useCallback((event: FollowEvent) => {
     // The person moved, jumped or sent before the reading position it opens at could be shown: theirs wins.
-    if (event.type !== "scroll" && event.type !== "thread-open") restoreRef.current = null;
+    if (event.type !== "scroll" && event.type !== "thread-open" && event.type !== "reading") restoreRef.current = null;
     const next = reduceFollow(followModeRef.current, event);
     followModeRef.current = next;
-    setIsPinned(next === "following-end");
+    setIsPinned(next !== "free");
     const container = chatContainerRef.current;
     container?.toggleAttribute("data-following-end", next === "following-end");
     const compact = nextComposerCompact(composerCompactRef.current, {
@@ -1978,6 +1979,10 @@ export const MessageList = memo(function MessageList({
     }
   }, []);
   dispatchFollowRef.current = dispatchFollow;
+  const onReading = useCallback((reading: boolean) => {
+    dispatchFollowRef.current?.({ type: "reading", reading });
+    if (!reading) followerRef.current?.resume();
+  }, []);
 
   // What the user just did to the scroll position. Assigned on every render so
   // the listeners attached once with the element always see current callbacks.
@@ -2061,7 +2066,9 @@ export const MessageList = memo(function MessageList({
       el.addEventListener("pointerdown", onPointerDown);
       el.addEventListener("touchmove", onTouchMove, { passive: true });
       document.addEventListener("keydown", onKeyDown);
+      const stopWatching = watchReading(el, onReading);
       containerCleanupRef.current = () => {
+        stopWatching();
         el.removeEventListener("wheel", onWheel);
         el.removeEventListener("pointerdown", onPointerDown);
         el.removeEventListener("touchmove", onTouchMove);
@@ -2183,7 +2190,7 @@ export const MessageList = memo(function MessageList({
   saveReadingPositionRef.current = () => {
     const container = chatContainerRef.current;
     if (!threadId || restoreRef.current || turnCountRef.current === 0 || !container || container.clientHeight === 0) return;
-    if (followModeRef.current === "following-end") {
+    if (followModeRef.current !== "free") {
       openMemory.position = { pinned: true };
       return;
     }

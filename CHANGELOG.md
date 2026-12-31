@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The line that shows what an agent is doing is calmer: each step stays long enough to read, and only the words that change move. "Thinking…" now shimmers, and stays in place until the reply starts.
+- Selecting text while a reply is still being written now takes the word you point at. The page holds still and your selection stays, then it follows the reply again.
+- Double-click inline code to select all of it. In a bot's chat and in Groups that no longer starts a reply.
 - A list item with several paragraphs no longer runs them together on one line.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.

@@ -1,17 +1,19 @@
 import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { motionOff } from '../../lib/motion'
+import { watchReading } from '../../lib/transcriptSelection'
 import { cancelBotNavigation } from './botMessageNavigation'
 import { type Spring, stepSpring } from './spring'
 
 /**
  * The one place a bot chat's transcript is scrolled from. Everything that moves it (new messages and the live reply,
  * the springs that grow a bubble, folds, pictures that load, the reader's own sends, Go to latest, a quote's or a find
- * match's landing) goes through this controller, which is always in one of two modes:
+ * match's landing) goes through this controller, which is always in one of three modes:
  * - `follow`: the end stays in view. A new message, or the composer growing a line, glides it there (`glide`) from what
  *   the reader sees (`hold`) instead of jumping. A new reply taller than the view stops with its first line near the top (`followTo`)
  *   and the chat is then anchored there; the live bubble keeps its element as it becomes the posted reply, so it holds.
  * - `anchored`: a row the reader is looking at (or, inside a row taller than the view, the first direct child of it that
  *   shows) keeps its distance from the transcript's top through every change above or below it.
+ * - `held`: `follow`, while the reader takes words from the chat (`watchReading`): anchored until they are done.
  * A landing (`beginLanding`) holds the chat anchored while it draws and scrolls to a message, and nothing follows the end
  * until it is over; a landing that leaves the chat at its end (or fails there) lets it follow the end again. Any scroll
  * input of the reader's (wheel, touch, the scrollbar, the keyboard) ends a programmatic scroll on its way (Go to
@@ -74,7 +76,7 @@ interface Anchor {
 }
 
 interface State {
-  mode: 'follow' | 'anchored'
+  mode: 'follow' | 'held' | 'anchored'
   anchor?: Anchor
   /** A programmatic scroll on its way: Go to latest's smooth scroll to the end, or a landing. */
   moving?: 'end' | 'landing'
@@ -167,7 +169,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     const s = state.current
     const lane = () => transcript.current
     const sync = () => {
-      setAway(s.mode !== 'follow' && s.moving !== 'end')
+      setAway(s.mode === 'anchored' && s.moving !== 'end')
       setUnseen(s.unseen)
       setLanding(s.moving === 'landing')
     }
@@ -289,20 +291,20 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       if (tall && element.clientHeight !== tall) glide()
       if (s.mode === 'follow' && !s.moving) { if (gliding) hold(element); else followTo(element) }
       // A landing's smooth scroll is left to run: its own scroll events move the anchor with it.
-      else if (s.mode === 'anchored' && !(s.moving === 'landing' && s.smooth)) restore(element)
+      else if (s.mode !== 'follow' && !(s.moving === 'landing' && s.smooth)) restore(element)
       mark(element)
       if (!later) sync()
       else if (!syncing) syncing = requestAnimationFrame(() => { syncing = 0; sync() })
     }
-    /** Where the reader left the chat: at its end it follows, else it is anchored where it shows. */
+    /** Where the reader left the chat: at its end it follows (or is held there), else it is anchored where it shows. */
     const readPlace = (element: HTMLElement) => {
-      if (fromEnd(element) < END_SLACK) {
-        s.mode = 'follow'
+      const atEnd = fromEnd(element) < END_SLACK
+      if (!atEnd) s.mode = 'anchored'
+      else {
         s.unseen = false
-      } else {
-        s.mode = 'anchored'
-        s.anchor = capture(element)
+        if (s.mode !== 'held') s.mode = 'follow'
       }
+      if (s.mode !== 'follow') s.anchor = capture(element)
     }
     const endLandingNow = (cancel: boolean) => {
       if (s.moving !== 'landing') return
@@ -444,9 +446,22 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         sync()
       }
     }
+    const reading = (on: boolean) => {
+      const element = lane()
+      if (!element || s.moving || s.mode !== (on ? 'follow' : 'held')) return
+      if (on) {
+        glideOff()
+        s.anchor = capture(element)
+        s.mode = 'held'
+      } else {
+        s.mode = 'follow'
+        glide()
+        settle()
+      }
+    }
     let findLanding: BotScrollLanding | undefined
     return {
-      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff, reopen,
+      s, lane, sync, settle, write, readPlace, interrupt, handle, foldSettles, endLandingNow, smoothOff, glide, glideOff, reopen, reading,
       onScroll(): { following: boolean; down: boolean } {
         const element = lane()
         if (!element) return { following: s.mode === 'follow' && !s.moving, down: true }
@@ -531,9 +546,9 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     } else if (s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {
       const row = newestReply && element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newestReply)}"]`)
       const article = row ? row.closest<HTMLElement>('article') ?? row : null
-      if (s.mode === 'follow') {
+      if (s.mode !== 'anchored') {
         s.followed = article ?? s.followed
-        controller.glide()
+        if (s.mode === 'follow') controller.glide()
       }
       // A reply the chat stopped at as it streamed, posted now, is the one the reader is looking at: not unseen.
       else if (newestReply && (!article || s.anchor?.element !== article)) s.unseen = true
@@ -576,6 +591,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     element.addEventListener('pointerdown', pointer)
     element.addEventListener('keydown', key)
     element.addEventListener('scrollend', ended)
+    const stopWatching = watchReading(element, controller.reading)
     const sizes = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => controller.settle(true))
     let rows: MutationObserver | undefined
     if (sizes) {
@@ -597,6 +613,7 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       element.removeEventListener('pointerdown', pointer)
       element.removeEventListener('keydown', key)
       element.removeEventListener('scrollend', ended)
+      stopWatching()
       cancelAnimationFrame(s.folding)
       controller.smoothOff()
       controller.glideOff()

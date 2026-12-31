@@ -19,6 +19,7 @@ import { showChatOnly } from "../../../../shared/chatOnly";
 import { parseThreadLink, THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
+import { endInParagraph, KeepSelection, selectSnippet } from "../../../lib/transcriptSelection";
 import {
   hideUnclosedMathFence,
   mayContainMath,
@@ -950,10 +951,13 @@ export const Markdown = memo(function Markdown({ content: written, className, st
         className,
       )}
       onCopy={math ? copyMathAsTex : undefined}
+      onClick={endInParagraph}
+      onDoubleClick={selectSnippet}
       data-streaming={streaming || undefined}
       data-reveal-words={words || undefined}
     >
       <MarkdownSetupContext.Provider value={`${ruled ? `${ruled.setup}:` : ""}${math ? "math" : "plain"}${words ? ":words" : ""}${person ? ":person" : ""}`}>
+      <KeepSelection root={root}>
       <Streamdown
         components={ruled ? ruled[math ? "math" : "plain"] : math ? markdownMathComponents : markdownComponents}
         rehypePlugins={person ? images ? personImageRulePlugins : personPlugins : words ? images ? imageRulePluginsWithWords : threadPluginsWithWords : images ? imageRulePlugins : threadPlugins}
@@ -975,6 +979,7 @@ export const Markdown = memo(function Markdown({ content: written, className, st
       >
         {safeContent}
       </Streamdown>
+      </KeepSelection>
       </MarkdownSetupContext.Provider>
     </div>
   );
