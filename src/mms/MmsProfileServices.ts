@@ -2327,7 +2327,6 @@ export class MmsProfileServices {
       guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
       reporting: (groupId) => this.reportingLines.bounds(groupId),
-      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
