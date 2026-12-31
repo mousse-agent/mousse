@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- When you ask a bot in a Group, it now also sees the channel's latest messages, so you can ask about what was said before.
 - Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
 - In a small window, a chat with many applets no longer keeps restarting them, which used a lot of processor time.
 - Pull requests and issues now open about twice as fast.
