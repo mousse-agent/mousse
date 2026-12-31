@@ -19,6 +19,8 @@ import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
 import { atlas } from './atlas'
 import { responders } from './responders'
 import { schedules } from './schedules'
+import { channelTools } from './channelTools'
+import { openBotSheet } from '../../../src/renderer/components/groups/GroupBotSheet'
 import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
@@ -112,6 +114,20 @@ if (params.has('computers')) {
   sampleBots.state.computers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_studio', name: 'Studio', offline: true }]
   sampleBots.state.providers.set('nod_laptop', [{ id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Claude Opus' }] }])
 }
+// `view=permissions&as=sam&tools=`: the Tools page of Sam's own bot. `on`: two are given. `empty`: none. `changed`: one is
+// another tool now, one is gone. `readers`: somebody else reads the channel since. `refused`: the system's check says no.
+const toolsShown = asked ? params.get('tools') : null
+const sampleTools = channelTools('sam', toolsShown === 'on' ? ['ana', 'sam'] : ['sam'])
+if (toolsShown) {
+  sampleBots.state.bots.set('design', [{ botId: 'scout', name: 'Scout', instanceId: 'claude', model: 'sonnet', instructions: '', allowed: ['sam'], state: 'ready' }])
+  if (toolsShown !== 'empty') sampleTools.give('search_mail', 'read_sheet')
+  if (toolsShown === 'changed') {
+    sampleTools.state.available = sampleTools.state.available.filter(({ tool }) => tool !== 'read_sheet')
+    sampleTools.state.available[0]!.digest = 'mail-search_mail-2'
+  }
+  if (toolsShown === 'readers') sampleTools.state.readerIds = ['ana', 'sam']
+  if (toolsShown === 'refused') sampleTools.state.confirms = false
+}
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -146,6 +162,7 @@ Object.assign(window, {
         if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
         if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
@@ -268,6 +285,8 @@ if (chat) {
   while (!useGroupsStore.getState().connected) await new Promise((resolve) => setTimeout(resolve, 20))
   await open()
 }
+// `page=settings` stops at the bot's Agent settings, where Tools is a line.
+if (toolsShown) openBotSheet({ groupId: 'atlas', botId: 'scout', ...(params.get('page') === 'settings' ? {} : { page: 'tools' as const }) })
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
   for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Agent settings of Release helper']) {
