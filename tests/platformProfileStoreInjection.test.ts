@@ -181,7 +181,7 @@ describe('profile start order (H4)', () => {
       meetings,
       config: { getScheduledSection: () => ({ enabled: true }) },
       pullRequestWatch: { start: () => undefined },
-      threadPullRequests: { start: () => undefined },
+      threadPullRequests: { start: () => { calls.push('pushes') } },
       storagePolicy: { initialize: () => undefined },
       storageCleanup: { start: () => undefined },
       storageUsage: { start: () => undefined },
@@ -225,7 +225,8 @@ describe('profile start order (H4)', () => {
     try {
       const startOwned = (MmsProfileServices.prototype as unknown as { startOwned: (this: typeof service) => Promise<void> }).startOwned
       await startOwned.call(service)
-      expect(calls).toEqual(['recover', 'workers', 'scheduled', 'net'])
+      // Pushes are followed before the first process starts for a thread: one that runs already would not be seen.
+      expect(calls).toEqual(['recover', 'pushes', 'workers', 'scheduled', 'net'])
       expect(meetings.get(meeting.id).state).toBe('interrupted')
       // Boot recovery ran first, so the remote send's live run was not interrupted as a leftover.
       expect(engine.getRun(netRunId)!.status).toBe('running')

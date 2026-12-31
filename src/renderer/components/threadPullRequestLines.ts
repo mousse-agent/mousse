@@ -53,9 +53,9 @@ export function readsLive(entry: Pick<ThreadPullRequestSummary, 'state'>): boole
 
 function checksOf(counts: ThreadPullRequestSummary['checkCounts']): PullRequestLine['checks'] {
   if (!counts?.total) return null
-  const { failed, pending } = counts
+  const { failed, pending, waiting } = counts
   if (failed) return { tone: 'failing', label: `${failed} failed` }
-  if (pending) return { tone: 'pending', label: `${pending} running` }
+  if (pending) return { tone: 'pending', label: waiting >= pending ? 'Waiting for approval' : `${pending} running` }
   return { tone: 'passing', label: 'Checks passed' }
 }
 

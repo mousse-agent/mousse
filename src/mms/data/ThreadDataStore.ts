@@ -1886,18 +1886,17 @@ export class ThreadDataStore extends EventEmitter {
   addPullRequests(id: string, found: ReadonlyArray<PullRequestStanding & Pick<ThreadPullRequestSummary, 'number' | 'nameWithOwner'>>): void {
     const thread = this.getThread(id)
     if (!thread) return
-    const entries = found
-      .filter(({ url }) => !thread.unlinkedPullRequests?.includes(url.toLowerCase()))
-      .map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(pullRequest) }))
+    const entries = found.map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(pullRequest) }))
     if (this.writePullRequests(thread, entries)) this.emit('list-changed', { id })
   }
 
-  /** Writes `entries` into the thread's list; false when it already says so. */
+  /** Writes `entries` into the thread's list, but for what is unlinked there; false when it already says so. */
   private writePullRequests(thread: Thread, entries: readonly ThreadPullRequestSummary[]): boolean {
-    const listed = (before: ThreadPullRequestSummary[]) => entries.reduce(withThreadPullRequest, before)
+    const listed = ({ unlinkedPullRequests }: Thread, before: ThreadPullRequestSummary[]) =>
+      entries.filter(({ url }) => !unlinkedPullRequests?.includes(url.toLowerCase())).reduce(withThreadPullRequest, before)
     const before = threadPullRequestsOf(thread)
-    if (listed(before) === before) return false
-    const updated = this.writeThreadMeta(thread, (base) => ({ ...base, pullRequests: listed(threadPullRequestsOf(base)) }))
+    if (listed(thread, before) === before) return false
+    const updated = this.writeThreadMeta(thread, (base) => ({ ...base, pullRequests: listed(base, threadPullRequestsOf(base)) }))
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     this.patchListCache(updated)
     return true

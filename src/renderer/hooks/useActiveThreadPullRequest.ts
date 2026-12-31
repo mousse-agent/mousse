@@ -47,11 +47,12 @@ export function useActiveThreadPullRequest(threadId: string | null): ActiveThrea
   const ownThreadId = threadId && projectId !== null && threadProjectId === projectId ? threadId : null
   const folderThreadId = pullRequestReadThreadId(ownThreadId, location.workspaceThreadId)
   const link = useAppStore((state) => (ownThreadId ? state.threads.find((thread) => thread.id === ownThreadId)?.pullRequest ?? null : null))
-  // A subagent's are listed on the thread it works for. Compared as text: every change of any thread brings new objects.
+  // A subagent's are listed on the thread it works for, but for those linked to it by hand. Compared as text: every
+  // change of any thread brings new objects.
   const listedText = useAppStore((state) => {
     const own = ownThreadId ? state.threads.find((thread) => thread.id === ownThreadId) : undefined
-    const top = own?.lineage ? state.threads.find((thread) => thread.id === own.lineage!.rootThreadId) ?? own : own
-    return JSON.stringify(top?.pullRequests ?? [])
+    const top = own?.lineage && state.threads.find((thread) => thread.id === own.lineage!.rootThreadId)
+    return JSON.stringify([...own?.pullRequests ?? [], ...(top && top !== own && top.pullRequests) || []])
   })
   const listed = useMemo(() => JSON.parse(listedText) as ThreadPullRequestSummary[], [listedText])
   const branch = git.status?.isRepo ? git.status.branch : null

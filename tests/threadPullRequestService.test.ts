@@ -332,6 +332,12 @@ describe('the pull requests of threads', () => {
     await later(MINUTE)
     expect(listed(mine)).toEqual([[1, 'open']])
     expect(threads.getThread(mine)?.unlinkedPullRequests).toBeUndefined()
+    // Unlinked by another process since this one read the thread.
+    const meta = join(threads.getThreadDir(mine), 'meta.json')
+    const { pullRequest: _link, ...unlinked } = JSON.parse(readFileSync(meta, 'utf8')) as Record<string, unknown>
+    writeFileSync(meta, JSON.stringify({ ...unlinked, pullRequests: [], unlinkedPullRequests: ['https://github.com/acme/app/pull/1'] }))
+    threads.addPullRequests(mine, [{ number: 1, nameWithOwner: 'acme/app', title: 'Pull 1', url: 'https://github.com/acme/app/pull/1', state: 'merged', isDraft: false, checkCounts: { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 } }])
+    expect(threads.threadOnDisk(mine)?.pullRequests).toEqual([])
   })
 
   it('gives a push of a process several threads share to the one that owns the folder, or to nobody', async () => {

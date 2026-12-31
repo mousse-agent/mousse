@@ -190,6 +190,21 @@ it('the card follows the thread\'s list: running checks over an older read, then
   expect(detail).toHaveBeenCalledTimes(2)
 })
 
+it('a subagent\'s card follows the pull request linked to it, and those listed on the thread it works for', async () => {
+  const running = (nameWithOwner: string, passed: number): ThreadPullRequestSummary => ({
+    number: 303, url: `https://github.com/${nameWithOwner}/pull/303`, nameWithOwner, state: 'open', checkCounts: { passed, failed: 0, pending: 8 - passed, waiting: 0, total: 8 }, askedAt: 1_001
+  })
+  const lists = (own: ThreadPullRequestSummary[], top: ThreadPullRequestSummary[]) => act(async () => useAppStore.setState(({ threads: [thread] }) => ({
+    threads: [{ ...thread, lineage: { parentThreadId: 'top', rootThreadId: 'top', relationship: 'subagent' }, pullRequests: own }, { ...thread, id: 'top', pullRequest: undefined, pullRequests: top }]
+  })))
+  inFolder = { ...pull(FOLDER_REPO, 'App change'), askedAt: 1_000 }
+  await show(linkTo(FOLDER_REPO))
+  await lists([running(FOLDER_REPO, 5)], [running(OTHER_REPO, 1)])
+  expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('5 of 8')
+  await lists([], [running(FOLDER_REPO, 6)])
+  expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('6 of 8')
+})
+
 it('a link that can\'t be read says so in the panel on no branch, and Try again reads it', async () => {
   await show(linkTo(FOLDER_REPO), 't1', () => expect(panel().textContent).toContain('not found'))
   expect(panel().textContent).not.toContain('No branch')

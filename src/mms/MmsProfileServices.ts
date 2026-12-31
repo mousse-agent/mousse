@@ -4378,6 +4378,8 @@ export class MmsProfileServices {
     const modesWritten = startupPhase('start.threadModes', () => this.orchestrator.writeExistingThreadModes(this.homeDir))
     if (modesWritten !== null) logInfo('startup', `${modesWritten} threads got the permission mode they ran in`)
     this.requests.assertAccepting()
+    // Before anything runs for a thread: what it starts carries the thread's mark only from now on.
+    startupPhase('start.threadPullRequests', () => this.threadPullRequests.start())
     startupPhase('start.runEngineWorkers', () => this.startRunEngineWorkers())
     // Threads' wake-ups whose time passed while the daemon was off fire now; the rest wait for theirs.
     startupPhase('start.threadWakes', () => this.threadWakes.start())
@@ -4413,8 +4415,6 @@ export class MmsProfileServices {
     this.orchestrator.startPreparedWorkspaceCleanup()
     // Wallpaper images no theme has used for a week go, in the background.
     void this.wallpapers.collect(this.usedWallpaperIds()).catch(() => 0)
-    // Before anything runs for a thread: what it starts carries the thread's mark only from now on.
-    startupPhase('start.threadPullRequests', () => this.threadPullRequests.start())
     await startupPhase('start.workflowRecovery', () => this.platform.workflowRuns.startRecovery())
     this.requests.assertAccepting()
     startupPhase('start.undoRetention', () => this.undoRetention.start())
