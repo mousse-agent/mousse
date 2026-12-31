@@ -103,9 +103,13 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
   none for your own messages, a muted channel (also when muted here while the message is being read), one you already read on any device, or the channel on screen in a focused
   window. **Settings → General → Group messages** switches them all off. A window whose profile had Groups connects to
   them at start, without waiting for Chats to be opened.
+- A channel opens with its messages first (`first` in `src/renderer/stores/groupHistory.ts`). They are asked for before
+  anything else about it and show as soon as everybody who wrote them has a name. Who can read it, what works there,
+  counts, bots and reactions follow. Nothing can be sent or changed there before its details came.
 - The message being read stays in place when others arrive or are removed. New
   messages scroll into view only at the end of the channel, or after sending one
-  from this window.
+  from this window. After the connection was lost the channel is read again, and who had scrolled up stays there: it is
+  read from a little above that message on, page by page, however much came meanwhile.
 - A message shows as formatted text (Markdown): bold, italic, struck out, code, lists,
   quotes, links and tables. Marks nobody means as such stay as typed, such as
   `my_file_v2.pdf`, `5*3*2`, `24. December` and `>5`. Copy gives the words as they were

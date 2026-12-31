@@ -1066,11 +1066,13 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       redirect(target, groups)
     }
     const chat = get().chat
+    // Its messages first: they wait for no answer about who else reads them, or what may be done there.
+    const show = group.discovered ? undefined : chat?.history.first(group, channel.channelId, () => reading, () => !!port.online() && current())
     let readingDetails = true
     // The Group answered and refused only this channel: that is about the channel, not a moment's refusal of the device.
     let channelRefused = false
+    const reading = port['groups.info']({ groupId })
     try {
-      const reading = port['groups.info']({ groupId })
       const [info, detail] = await Promise.all([
         reading,
         port['groups.channels.info']({ groupId, channelId: channel.channelId, shown: true }).catch(async (error) => {
@@ -1106,6 +1108,8 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
         panel === 'invite'
           ? !canInvite(view.group) || (!!before && before.group.myMemberId !== view.group.myMemberId)
           : editor(panel) && !!before && before.group.revision !== view.group.revision
+      // The settings stand in its place: whoever comes back from them reads it as it is then.
+      if (panel !== 'group') show?.(view)
       set({
         target,
         view,

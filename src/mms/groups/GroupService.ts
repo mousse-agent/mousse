@@ -1215,6 +1215,11 @@ export class GroupService {
       delete input.shown
       if (signal) this.shows(signal, { groupId, channelId })
     }
+    // A window opens its messages before anything else is asked about it.
+    if (method === 'groups.open' && signal) {
+      const { groupId, channelId } = input as GroupCalls['groups.open'][0]
+      this.shows(signal, { groupId, channelId })
+    }
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
     const sendCheck =
