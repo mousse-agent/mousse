@@ -156,7 +156,38 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     expect((await seen()).map(({ threadId, branch }) => [threadId, branch])).toEqual([['t1', 'mine']])
   })
 
-  it('tells apart two threads that push from one repository at once: by the name in the command, then by the branch checked out, else not at all', async () => {
+  it('knows which branch a command that names none sent, and to which remote, beside pushes of the same commits from outside', async () => {
+    await run('git', ['init', '-q', '--bare', '-b', 'main', join(root, 'host/acme/fork.git')], { env: base })
+    await inThread(null, app, 'git remote add fork git@github.com:acme/fork.git')
+    const outside = (...args: string[]) => run('git', ['push', '-q', ...args], { cwd: folder, env: base })
+    const folder = await worktree('mine')
+    const pushed = async (command: string) => {
+      told.length = 0
+      await commit('t1', folder, command.replace(/\W+/g, '-'))
+      await nextSecond()
+      await outside('fork', 'HEAD:fork-only')
+      await outside('fork', 'HEAD:mine')
+      const head = await commit('t1', folder, 'more')
+      await outside('-f', 'origin', 'HEAD:origin-only')
+      await inThread('t1', folder, command)
+      return (await seen()).map(({ to, branch, commit: at }) => [to, branch, at === head])
+    }
+    const mine = [['github.com/acme/app', 'mine', true]]
+    expect(await pushed('git push -q -u origin HEAD')).toEqual(mine)
+    // Its upstream says where from here on, also when another branch is checked out right after.
+    expect(await pushed('git push -q && git checkout -q -b next && git commit -q --allow-empty -m next')).toEqual(mine)
+    await inThread('t1', folder, 'git checkout -q mine')
+    expect(await pushed('git push -q origin')).toEqual(mine)
+    expect(await pushed('git push -q --all origin 2>/dev/null; true')).toEqual(mine)
+    // The person's own settings send it elsewhere.
+    await outside('origin', 'mine:renamed')
+    await inThread(null, folder, 'git config push.default upstream && git branch -q -u origin/renamed')
+    expect(await pushed('git push -q origin mine')).toEqual([['github.com/acme/app', 'renamed', true]])
+    expect(await pushed('git push -q')).toEqual([['github.com/acme/app', 'renamed', true]])
+    expect(await pushed('git push -q origin HEAD')).toEqual(mine)
+  }, 60_000)
+
+  it('tells apart two threads that push from one repository at once: by the branch and remote each sends to, else not at all', async () => {
     const [one, two] = [await worktree('one'), await worktree('two')]
     const [first, second] = [await commit('t1', one, 'one'), await commit('t2', two, 'two')]
     const together = async (a: string, b: string) => {
@@ -174,10 +205,16 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     await commit('t1', one, 'more')
     await commit('t2', two, 'more')
     expect((await together('git push -q', 'git push -q origin HEAD')).map(([threadId, branch]) => [threadId, branch])).toEqual([['t1', 'quiet'], ['t2', 'two']])
-    // The same commit checked out in both, and neither says which branch: only the one a command names is known.
+    // The same commit checked out in both.
     const same = await commit('t2', two, 'same')
     await inThread('t1', one, 'git reset -q --hard two')
-    expect(await together('git push -q -f', 'git push -q origin HEAD HEAD:refs/heads/named')).toEqual([['t2', 'named', same]])
+    expect(await together('git push -q -f', 'git push -q origin HEAD HEAD:refs/heads/named')).toEqual([['t2', 'named', same], ['t1', 'quiet', same], ['t2', 'two', same]])
+    // Both to one branch.
+    told.length = 0
+    await nextSecond()
+    await inThread('t1', one, 'git push -q origin HEAD~1:refs/heads/both')
+    await inThread('t2', two, 'git push -q origin HEAD:refs/heads/both')
+    expect(await seen()).toEqual([])
   })
 
   it('goes on in the same place, which running processes have the address of, when something cleaned it up', async () => {
@@ -288,12 +325,13 @@ it('keeps of a command line only the branches it names', () => {
   const events = (...argv: string[]) => ['{"event":"def_repo","worktree":"/app"}', { event: 'start', time: '2026-12-31T00:00:00Z', argv: ['git', ...argv] }, { event: 'cmd_name', name: 'push' }, { event: 'atexit', sid: 'mousse:t1/a', time: '2026-12-31T00:00:01Z' }]
     .map((line) => typeof line === 'string' ? line : JSON.stringify(line)).join('\n')
   const command = gitCommandOf(events('-c', 'http.extraHeader=Authorization: Bearer hunter2', 'push', '--push-option=hunter2', '-o', 'hunter2', 'origin', '+HEAD:refs/heads/one', 'two'))
-  expect(command).toMatchObject({ push: { threadId: 't1', named: new Set(['origin/one', 'origin/two']), open: false } })
-  // What these send is Git's to say.
-  for (const left of [[], ['origin'], ['-u', 'origin', 'HEAD'], ['origin', '@'], ['origin', ':'], ['--all', 'origin'], ['origin', 'refs/heads/*:refs/heads/*']]) {
-    expect(gitCommandOf(events('push', ...left)), left.join(' ')).toMatchObject({ push: { named: new Set(), open: true } })
+  expect(command).toMatchObject({ push: { threadId: 't1', sends: { remote: 'origin', to: ['one'], from: ['two'] } } })
+  expect(JSON.stringify(command)).not.toContain('hunter2')
+  // The branch that is checked out, under its own name or where its settings say.
+  for (const refspec of ['HEAD', '@', '+HEAD']) expect(gitCommandOf(events('push', '-u', 'origin', refspec))).toMatchObject({ push: { sends: { to: [null], from: [] } } })
+  for (const args of [[], ['origin'], ['origin', ':'], ['--all', 'origin'], ['origin', 'refs/heads/*:refs/heads/*']]) {
+    expect(gitCommandOf(events('push', ...args)), args.join(' ')).toMatchObject({ push: { sends: { to: [], from: [null] } } })
   }
-  expect(JSON.stringify(command, (_, value: unknown) => value instanceof Set ? [...value] : value)).not.toContain('hunter2')
 })
 
 it('reads nothing into another command’s events', () => {

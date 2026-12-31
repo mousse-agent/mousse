@@ -163,6 +163,21 @@ describe('GitHubCodeHost shared read cache', () => {
     expect(heard).toEqual([1_000])
   })
 
+  it('serves a kept answer with where the pull request stands by now', async () => {
+    let now = 1_000
+    const node = { number: 3, title: 'Renamed', url: 'https://github.com/a/b/pull/3', state: 'MERGED', isDraft: false, repository: { nameWithOwner: 'a/b' }, statusCheckRollup: null }
+    const run = runner({ api: async () => ok(JSON.stringify({ data: { viewer: { login: 'me' }, l0: node } })) })
+    const host = new GitHubCodeHost(run, () => now)
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ pullRequest: { state: 'open', isDraft: true, title: 'T' } })
+    now = 2_000
+    await host.followPullRequests('github.com', [], ['https://github.com/a/b/pull/3'])
+    now = 3_000
+    let told = 0
+    host.onPullRequests(() => { told++ })
+    expect(await host.lookupPullRequest('/repo')).toMatchObject({ pullRequest: { state: 'merged', isDraft: false, title: 'Renamed', headRefName: 'feature', askedAt: 2_000 } })
+    expect([prListCalls(run).length, told]).toEqual([1, 0])
+  })
+
   it('never says where a pull request stood before what it said already, however late an answer comes', async () => {
     let now = 1_000
     const pull = (state: 'FAILURE' | 'SUCCESS') => ({ number: 3, title: 'T', url: 'https://github.com/a/b/pull/3', state: 'OPEN', isDraft: false, statusCheckRollup: [{ name: 'test', status: 'COMPLETED', conclusion: state }] })

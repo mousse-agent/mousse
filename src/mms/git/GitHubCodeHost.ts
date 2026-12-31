@@ -948,18 +948,22 @@ export class GitHubCodeHost implements CodeHost {
     return () => { this.pullRequestListeners.delete(listener) }
   }
 
-  /** Tells what the host answered, and gives it back: with when it was asked, or standing as the answer to a later question said when that came first. */
+  /** Tells what the host answered to a question asked at `askedAt`, and gives it back; each as the newest heard of it. */
   private heard<T extends PullRequestStanding>(answers: readonly T[], askedAt: number): T[] {
     const pullRequests = answers.map((answer) => {
-      const url = answer.url.toLowerCase()
-      const known = this.standings.get(url)
-      const newest = (known?.askedAt ?? 0) > askedAt ? withStanding(answer, known!) : { ...answer, askedAt }
-      const { title, state, isDraft, checkCounts } = newest
-      remember(this.standings, url, { url: answer.url, title, state, isDraft, checkCounts, askedAt: newest.askedAt })
-      return newest
+      const { url, title, state, isDraft, checkCounts } = answer
+      const key = url.toLowerCase()
+      if (askedAt >= (this.standings.get(key)?.askedAt ?? 0)) remember(this.standings, key, { url, title, state, isDraft, checkCounts, askedAt })
+      return this.newest({ ...answer, askedAt })
     })
     if (pullRequests.length) for (const listener of this.pullRequestListeners) listener(pullRequests)
     return pullRequests
+  }
+
+  /** A pull request as it was read, standing as the newest answer of the host says. */
+  private newest<T extends PullRequestStanding>(pullRequest: T): T {
+    const known = this.standings.get(pullRequest.url.toLowerCase())
+    return known && (known.askedAt ?? 0) > (pullRequest.askedAt ?? 0) ? withStanding(pullRequest, known) : pullRequest
   }
 
   async followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<Array<FoundPullRequest[] | null>> {
@@ -1051,7 +1055,7 @@ export class GitHubCodeHost implements CodeHost {
     } catch (error) {
       return this.lookupFailure(cwd, branch, error)
     }
-    return this.lookups.read(
+    const lookup = await this.lookups.read(
       `${repositoryPrefix(identity)}${branch}`,
       () => this.readLookup(cwd, branch, identity.host),
       {
@@ -1063,6 +1067,8 @@ export class GitHubCodeHost implements CodeHost {
         negative: (lookup) => lookup.state === 'none'
       }
     )
+    if (lookup.state !== 'found') return lookup
+    return { ...lookup, pullRequest: this.newest(lookup.pullRequest), ...(lookup.others ? { others: lookup.others.map((other) => this.newest(other)) } : {}) }
   }
 
   private async readLookup(cwd: string, branch: string, host: string): Promise<GitPullRequestLookup> {
@@ -1135,14 +1141,14 @@ export class GitHubCodeHost implements CodeHost {
     const pullRequest: PullRequestIdentity = { ...identity, number }
     // Without line comments (a watch reads those itself, a page at a time) the read is its own cache entry: one `gh pr view`.
     const withLines = options.lineComments !== false
-    return this.details.read(
+    return this.newest(await this.details.read(
       withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
       () => this.readDetail(cwd, pullRequest, withLines).catch(async (error: unknown) => {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(cwd, identity, number, error)
       }),
       // A failure that asking again would only repeat is kept briefly, so a signed-out or limited host is not hammered.
       { force: options.force, notBefore: options.notBefore, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
-    )
+    ))
   }
 
   async getPullRequestDetailByIdentity(
@@ -1151,13 +1157,13 @@ export class GitHubCodeHost implements CodeHost {
   ): Promise<PullRequestDetail> {
     const pullRequest = await this.readableIdentity(identity)
     const withLines = options.lineComments !== false
-    return this.details.read(
+    return this.newest(await this.details.read(
       withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
       () => this.readDetail(undefined, pullRequest, withLines, true).catch(async (error: unknown) => {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(undefined, pullRequest, pullRequest.number, error)
       }),
       { force: options.force, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
-    )
+    ))
   }
 
   /** The identity as gh's arguments take it, once it can only name a repository there and gh runs. */

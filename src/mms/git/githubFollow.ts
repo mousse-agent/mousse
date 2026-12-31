@@ -51,16 +51,17 @@ function pullRequestsOf(answer: unknown, { commit, at }: PushedBranch): FoundPul
 
 interface Answer {
   data: Fields
-  /** The parts of the request that failed, wholly or somewhere in them: a repository or address GitHub does not have, or does not show. */
-  failed: ReadonlySet<unknown>
+  /** Where it failed, from the part of the request down: a repository GitHub does not have, checks it could not read. */
+  failed: readonly unknown[][]
 }
 
-/** What GitHub answered, also when some of it failed; null when it answered nothing. */
+/** What GitHub answered, also when some of it failed; null when it answered nothing, or does not say what failed. */
 function answered(stdout: unknown): Answer | null {
   try {
     const { data: said, errors } = object(JSON.parse(text(stdout)))
     const data = object(said)
-    return data.viewer ? { data, failed: new Set((Array.isArray(errors) ? errors : []).map((error) => (object(error).path as unknown[] | undefined)?.[0])) } : null
+    const failed = (Array.isArray(errors) ? errors : []).map((error) => object(error).path)
+    return data.viewer && failed.every(Array.isArray) ? { data, failed } : null
   } catch {
     return null
   }
@@ -90,10 +91,12 @@ export async function followGitHubPullRequests(
   }
   if (!answer) throw new Error('GitHub CLI returned an unexpected answer.')
   const { data, failed } = answer
+  // An answer with a part missing is none: checks that could not be read are not a pull request without checks.
   const found = pushes.map((push, index) => {
-    const pulls = pullRequestsOf(data[`p${index}`], push)
-    // None, and part of the answer missing, is not an answer.
-    return pulls?.length || !failed.has(`p${index}`) ? pulls : null
+    const missing = failed.filter(([part]) => part === `p${index}`)
+    const pulls = missing.every(([, field]) => field === 'parent') ? pullRequestsOf(data[`p${index}`], push) : null
+    return pulls?.length || !missing.length ? pulls : null
   })
-  return { found, listed: urls.flatMap((_, index) => foundPullRequest(object(data[`l${index}`]))) }
+  const listed = urls.flatMap((_, index) => failed.some(([part]) => part === `l${index}`) ? [] : foundPullRequest(object(data[`l${index}`])))
+  return { found, listed }
 }

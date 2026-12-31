@@ -18,7 +18,7 @@ import type { PullRequestStanding } from '../src/shared/pullRequests'
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 
-interface Pull { number: number; repo: string; head: string; branch: string; commits: string[]; state: string; closedAt?: string; checks?: Record<string, number> }
+interface Pull { number: number; repo: string; head: string; branch: string; commits: string[]; state: string; closedAt?: string; checks?: Record<string, number>; checksFail?: true }
 
 /** GitHub's answer to the follower's request. */
 class FakeGitHub {
@@ -30,7 +30,7 @@ class FakeGitHub {
   private standing(pull: Pull) {
     return {
       number: pull.number, title: `Pull ${pull.number}`, url: `https://github.com/${pull.repo}/pull/${pull.number}`, state: pull.state, isDraft: false, repository: { nameWithOwner: pull.repo },
-      statusCheckRollup: pull.checks ? { contexts: { checkRunCountsByState: Object.entries(pull.checks).map(([state, count]) => ({ state, count })), statusContextCountsByState: [] } } : null,
+      statusCheckRollup: pull.checks && !pull.checksFail ? { contexts: { checkRunCountsByState: Object.entries(pull.checks).map(([state, count]) => ({ state, count })), statusContextCountsByState: [] } } : null,
       closedAt: pull.closedAt ?? null, headRepository: { nameWithOwner: pull.head }, commits: { nodes: pull.commits.map((oid) => ({ commit: { oid } })) }
     }
   }
@@ -54,9 +54,13 @@ class FakeGitHub {
       ...Object.fromEntries(each('u').map((url, index) => [`l${index}`, this.pulls.map((pull) => this.standing(pull)).find((pull) => pull.url === url) ?? null]))
     }
     // A fork whose parent it does not show: the rest of the repository is there.
-    const errors = each('n').flatMap((name, index) => (name === 'hidden' ? [{ type: 'FORBIDDEN', path: [`p${index}`, 'parent'], message: 'no' }] : []))
+    const errors = [
+      ...each('n').flatMap((name, index) => (name === 'hidden' ? [{ type: 'FORBIDDEN', path: [`p${index}`, 'parent'], message: 'no' }] : [])),
+      ...each('b').flatMap((branch, index) => this.pulls.some((pull) => pull.checksFail && pull.branch === branch) ? [{ path: [`p${index}`, 'pullRequests', 'nodes', 0, 'statusCheckRollup'], message: 'timeout' }] : []),
+      ...each('u').flatMap((url, index) => this.pulls.some((pull) => pull.checksFail && this.standing(pull).url === url) ? [{ path: [`l${index}`, 'statusCheckRollup'], message: 'timeout' }] : [])
+    ]
     const stdout = JSON.stringify({ data, errors })
-    if (missing) throw Object.assign(new Error('failed'), { stdout, stderr: 'gh: Could not resolve to a Repository' })
+    if (missing || errors.length) throw Object.assign(new Error('failed'), { stdout, stderr: 'gh: Could not resolve to a Repository' })
     return { stdout, stderr: '' }
   }
 }
@@ -205,6 +209,26 @@ describe('the pull requests of threads', () => {
     expect(await asks(24 * HOUR)).toBe(0)
 
     expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('does not take checks that could not be read for none: it goes on asking, and lists one only once they are known', async () => {
+    const mine = thread()
+    push(mine, 'one', 'c1')
+    const merged = pull(1, 'one', ['c1'], { state: 'MERGED', checks: { IN_PROGRESS: 1, SUCCESS: 7 } })
+    await later(5_000)
+    merged.checksFail = true
+    push(mine, 'two', 'c2')
+    const second = pull(2, 'two', ['c2'], { checks: { SUCCESS: 1 }, checksFail: true })
+    // The others in the request count.
+    push(mine, 'three', 'c3')
+    pull(3, 'three', ['c3'])
+    await later(MINUTE)
+    expect(listed(mine)).toEqual([[1, 'merged', '7 of 8'], [3, 'open']])
+    merged.checks = { SUCCESS: 8 }
+    delete merged.checksFail
+    delete second.checksFail
+    await later(MINUTE)
+    expect(listed(mine)).toEqual([[1, 'merged', '8 of 8'], [3, 'open'], [2, 'open', '1 of 1']])
   })
 
   it('sees at once what is done to a pull request while someone works on it, and asks less and less about a quiet one', async () => {
