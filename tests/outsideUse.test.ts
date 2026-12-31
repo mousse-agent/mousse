@@ -43,8 +43,6 @@ async function program(cwd: string): Promise<() => Promise<void>> {
   return end
 }
 
-/** Named as the system names it: Linux's `lsof` adds the thread's name, which only `/proc` readings leave out. */
-const NODE_HERE = expect.stringMatching(/^node.* is running in this folder$/)
 /** The way each system is read. `lsof` is macOS's; where it is installed it answers the same on Linux. */
 const ways: NodeJS.Platform[] = [
   ...(process.platform === 'linux' ? ['linux' as const] : []),
@@ -57,6 +55,8 @@ test('on macOS and Linux there is a way to look', () => {
 })
 
 describe.each(ways)('read as on %s', (platform) => {
+  // On Linux Node names its first thread, `node-MainThread` or `MainThread` by its version, and `lsof` tells that name.
+  const NODE_HERE = expect.stringMatching(platform === 'linux' ? /^node is running in this folder$/ : /^(node.*|MainThread) is running in this folder$/)
   test('a program in the folder or below it is named, one beside or above it is not, and it no longer is once it ended', async () => {
     const root = folder(), wt = join(root, 'wt é')
     symlinkSync(wt, join(root, 'link'))
