@@ -828,27 +828,92 @@ html.platform-darwin .overlay-titlebar {
   }
 }
 
-.chat-user-image-carousel {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 8px;
+/* A sent message: at most 80% of the column, at its right. What was sent with the words (pictures, files) stands above
+   their bubble, never in it, and pictures are never narrower than it. */
+.chat-user-message {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: end;
+  gap: 6px;
   width: fit-content;
-  max-width: 100%;
-  min-width: 0;
+  max-width: 80%;
   margin-left: auto;
+}
+.chat-user-message > * {
+  max-width: 100%;
+}
+/* Several pictures, in equal tiles the whole width of the message, however short its words: up to three share it, more
+   scroll sideways with the next one cut, so it shows there are more. The width asks for all there is. */
+.chat-user-pictures {
+  width: 100vw;
+}
+.chat-user-pictures .picture-carousel-track {
+  gap: 8px;
+}
+.chat-user-image {
+  position: relative;
+  display: block;
+  flex: 1 0 0;
+  min-width: 0;
+  height: 120px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--surface-soft);
+  scroll-snap-align: start;
+}
+button.chat-user-image {
+  cursor: pointer;
+}
+.chat-user-pictures.is-scrolling .chat-user-image {
+  flex: 0 0 calc((100% - 16px) / 2.6);
+}
+/* A picture sent alone keeps its own shape, and widens to its bubble when that is wider. */
+.chat-user-image.is-alone {
+  width: 100%;
+  height: 200px;
+}
+.chat-user-image > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: 50% 20%;
+}
+/* Its edge, over the picture: dark pictures side by side stay apart, and from the page. */
+.chat-user-image::after,
+.chat-user-files .chat-video-frame::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 1px solid color-mix(in srgb, var(--text-primary) 24%, transparent);
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* Videos and files sent with a message: the preview is the tile, its name under it. */
+.chat-user-files {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 4px;
   scroll-snap-type: x proximity;
   overscroll-behavior-x: contain;
   scrollbar-width: thin;
 }
-.chat-user-image-carousel > * {
+.chat-user-files > * {
   flex: 0 0 auto;
   scroll-snap-align: start;
 }
+.chat-user-files .chat-video-tile {
+  padding: 0;
+  background: none;
+}
+.chat-user-files .chat-video-frame {
+  border-radius: 12px;
+}
 
-/* A prompt: 12px padding, at most 80% of the column, text at 14px on a 22.75px line. */
+/* A prompt: 12px padding, text at 14px on a 22.75px line. */
 /* A prompt on its way: a small clock where its time shows on hover (the toolbar row under it), gone once it is saved. */
 .chat-user-sending { position: absolute; right: 4px; bottom: 14px; display: inline-flex; color: var(--text-secondary); opacity: .8; pointer-events: none; transition: opacity .12s; }
 [data-prompt-id]:not([data-steered-id]):hover > .chat-user-sending { opacity: 0; }
@@ -913,12 +978,8 @@ html.platform-darwin .overlay-titlebar {
   outline: none;
   background-image: var(--ui-focus-layer);
 }
-.chat-user-bubble .chat-user-image-carousel {
-  margin-left: 0;
-}
 /* "from <computer>" under a turn that a person on another of the user's computers sent. */
 .chat-user-sent-from {
-  max-width: 80%;
   padding-right: 4px;
   overflow: hidden;
   color: var(--text-secondary);
