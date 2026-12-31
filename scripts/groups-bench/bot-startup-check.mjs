@@ -1160,16 +1160,16 @@ async function runSchedulesScenario() {
     desktop = new Desktop({ home: place('mina'), log: log('app-again'), keyring })
     await desktop.start()
     await desktop.enterAgain()
-    await until('it is posted', OPENS_MS + LOOKS_MS, async () => (await about(CLOSED)).posts.length || undefined, 1000)
+    // It waits until the bot listens, at most HOLD_MS of ChannelSchedules.ts, and past that it is posted without an answer.
+    await until('it is posted', OPENS_MS + LOOKS_MS + 120_000, async () => (await about(CLOSED)).posts.length || undefined, 1000)
     await sleep(60_000 + 15_000)
     const now = await about(CLOSED)
     const post = once(now, CLOSED, due)
     must(post.committed >= start, 'it was posted before the app was opened again')
-    must(now.answers.length <= 1, `the bot answered ${now.answers.length} times`)
+    must(now.answers.length === 1, `the bot answered ${now.answers.length} times`)
     const one = await listed()
-    must(one.lastAt === iso(due) && !one.skipped, `the app lists ${JSON.stringify(one)}`)
-    // A bot takes up only what is asked once it listens again, and this can be posted before that. Told, not demanded.
-    return `closed ${due - closed} ms before it was due, posted ${post.committed - start} ms after the app was started; the bot ${now.answers.length ? 'answered it once' : 'did not answer it'}`
+    must(one.lastAt === iso(due) && !one.skipped && !one.lastUnsure, `the app lists ${JSON.stringify(one)}`)
+    return `closed ${due - closed} ms before it was due, posted ${post.committed - start} ms after the app was started, and answered once`
   }, { stops: true })
 
   await check('a paused one posts nothing at its time', async () => {
