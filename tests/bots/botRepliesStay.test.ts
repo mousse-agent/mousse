@@ -6,8 +6,8 @@
  *
  * Inputs: when the owner writes (after a finished answer; in the middle of one; before the first word; twice), when the
  * turn reads it (at once, at a step, only once it ended), what follows (an answer; nothing; the silent marker; a Stop, a
- * Pause, a failure, a restart; words that come after the wait for them), what the words carry (a file, an
- * applet, a card), and what else posts meanwhile (reports, a notice, a reminder at its time) while the owner
+ * Pause, a failure, no internet, a restart; words that come after the wait for them), what the words carry (a file, an
+ * applet, a card, a permission), and what else posts meanwhile (reports, a notice, a reminder at its time) while the owner
  * types, once they sent, for longer than `BOT_UPDATE_HOLD_MS`, and when the turn ends at a card, a Stop or a failure.
  */
 import { writeFileSync } from 'node:fs'
@@ -17,7 +17,8 @@ import type { BotTurnWords } from '../../src/mms/bots/activation/dispatcher'
 import { keepReplyCard } from '../../src/mms/bots/chat/replyCards'
 import { BOT_UPDATE_HOLD_MS, type BotChatMessage } from '../../src/shared/bots/personal/chat'
 import type { ChatMessage } from '../../src/shared/types'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { BOT_OFFLINE_STALL_MS, BOT_OFFLINE_WATCH_MS } from '../../src/mms/bots/activation/BotEngine'
+import { botFixture, chatOf, createBot, finish, flush, scriptedInternet, start, type BotFixture } from './botFixture'
 import { earlierMention, mentionId } from './earlierGroupTurns'
 
 let f: BotFixture
@@ -332,6 +333,43 @@ describe('a turn that is cut short', () => {
     expect(rows('The plan costs ten.')).toHaveLength(1)
   })
 
+  it('a crash after a Stop or a Pause is on record, before its words are handed over, keeps them once', async () => {
+    for (const cut of [() => f.bots.service.chatStop(botId, undefined, 'local'), () => f.bots.pauseBot(botId)]) {
+      const running = await turn((await owner('Plan?')).activationId!)
+      running.says('Checking.')
+      running.begins('Ten')
+      await cut()
+      f.runs.markTerminal(running.payload.runId, 'interrupted', { interruptedBy: 'user' })
+      f.bots.settleRun(running.payload.runId)
+      const kept = chat()
+      expect(kept.slice(-3)).toEqual(['O: Plan?', 'B: Checking. → Plan?', 'B: Ten (cut) → Plan?'])
+      await f.restart({ crashed: true })
+      expect(chat()).toEqual(kept)
+    }
+  })
+
+  it('an answer cut because the internet went stays while it waits, and the rest follows', async () => {
+    const net = scriptedInternet()
+    f.host.internet = net
+    await f.restart()
+    const running = await turn((await owner('Plan?')).activationId!)
+    running.says('The plan costs')
+    net.gone = true
+    f.clock.now += BOT_OFFLINE_STALL_MS
+    f.timers.filter((timer) => timer.ms === BOT_OFFLINE_WATCH_MS).at(-1)!.fn()
+    f.runs.markTerminal(running.payload.runId, 'interrupted', { interruptedBy: 'bot_wall' })
+    f.bots.settleRun(running.payload.runId)
+    f.bots.settle(running.payload, { text: 'The plan costs', written: [{ messageId: 't-1-1', text: 'The plan costs', since: now(), cut: true }] })
+    await flush(12)
+    expect(f.store.activation(running.activationId)).toMatchObject({ status: 'running', offline: true })
+    expect(chat()).toEqual(['O: Plan?', 'B: The plan costs → Plan?'])
+    await net.back()
+    const next = await turn(running.activationId, 2)
+    next.says('Ten in all.')
+    await next.ends()
+    expect(chat()).toEqual(['O: Plan?', 'B: The plan costs → Plan?', 'B: Ten in all. → Plan?'])
+  })
+
   it('a turn that reached its runtime\'s cap keeps what it said, and goes on', async () => {
     const { activationId } = await owner('Tidy my notes')
     const running = await turn(activationId!)
@@ -380,6 +418,37 @@ describe('a turn that is cut short', () => {
 })
 
 describe('what an answer carries stays with it', () => {
+  it.each(['late', 'after a crash'])('words that come %s stand beside the permission card shown without them', async (how) => {
+    const running = await turn((await owner('Tidy my threads')).activationId!)
+    running.says('May I tidy them?')
+    f.bots.raiseWall(running.activationId, { dispatchN: 1, kind: 'gate', permission: { tool: 'threads' }, reason: 'Tidy' })
+    f.runs.markTerminal(running.payload.runId, 'interrupted', { interruptedBy: 'bot_wall' })
+    f.bots.settleRun(running.payload.runId)
+    await flush()
+    f.timers.filter((timer) => timer.ms === 5_000).at(-1)!.fn()
+    await flush()
+    expect(chatOf(f, botId).at(-1)!.ask?.status).toBe('open')
+    expect(rows('May I tidy them?')).toEqual([])
+    if (how === 'late') f.bots.settle(running.payload, { text: 'May I tidy them?', written: [{ messageId: 't-1-1', text: 'May I tidy them?', since: now() }] })
+    for (let start = 0; start < 2; start += 1) await f.restart({ crashed: true })
+    expect(rows('May I tidy them?')).toHaveLength(1)
+    expect(chatOf(f, botId).filter((row) => row.ask)).toHaveLength(1)
+  })
+
+  it('a reply that hands work off is left out only when it says the same line again', async () => {
+    const say = async (first: string, last: string) => {
+      const running = await turn((await owner('Check it')).activationId!)
+      running.says(first)
+      running.steps()
+      f.chips.set(f.store.dispatch(running.activationId, 1)!.clientRequestId, [{ icon: 'think', text: 'started', highlight: 'Check' }])
+      running.says(last)
+      await running.ends()
+      return chat().filter((line) => line.startsWith('B:')).slice(-2).map((line) => line.split(' → ')[0])
+    }
+    expect(await say('On it, checking now.', 'On it, checking.')).toEqual(['B: On it, checking now.'])
+    expect(await say('Balance: +$5.', 'Balance: -$5.')).toEqual(['B: Balance: +$5.', 'B: Balance: -$5.'])
+  })
+
   it('a file and a card go with the reply they were made for', async () => {
     writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
     const { activationId } = await owner('Write a plan')

@@ -412,7 +412,7 @@ export function botStreamSource(services: BotStreamsServices, reader: string, bo
         const botMessageActivationId = payload.threadId === notice?.threadId ? notice.activationId : undefined
         if (!botMessageActivationId && (current?.chat?.fromBot || payload.threadId !== current?.homeThreadId)) return undefined
         const role = typeof message.role === 'string' ? message.role : ''
-        const text = role === 'assistant' && typeof message.content === 'string' ? clipped(liveReplyText(message.content, botMessageActivationId !== undefined)) : undefined
+        const text = role === 'assistant' && typeof message.content === 'string' ? clipped(liveReplyText(message.content, { toBot: botMessageActivationId !== undefined })) : undefined
         // Only its words, or a new step.
         if (text === undefined && !added) return undefined
         const answers = botMessageActivationId ? undefined : writing.answers(message.id) ?? read?.answers

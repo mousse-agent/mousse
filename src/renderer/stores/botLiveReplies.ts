@@ -156,7 +156,7 @@ function noteMessage(bot: BotSummary, message: TurnMessage, from: Pick<BotReplyE
     notifySoon(bot.id)
   }
   if (!isText) return
-  const text = liveReplyText(message.content, toBot)
+  const text = liveReplyText(message.content, { toBot })
   const held = chat.rows[at]
   if (!text) {
     if (drop(chat, (row) => row.key === key)) notify(bot.id)
@@ -182,7 +182,8 @@ function noteMessage(bot: BotSummary, message: TurnMessage, from: Pick<BotReplyE
 export function noteBotRead(botId: string, activationId: string, answers: string): void {
   const chat = chatOf(botId)
   if (chat.read?.activationId === activationId && chat.read.answers === answers) return
-  chat.read = { activationId, answers }
+  // The same turn, seen in the bot's summary already: it is over once the summary no longer names it.
+  chat.read = { activationId, answers, ...(chat.read?.activationId === activationId && chat.read.named ? { named: true as const } : {}) }
   notify(botId)
 }
 

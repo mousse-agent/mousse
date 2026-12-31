@@ -493,6 +493,25 @@ describe('a bot: one turn, one answer', () => {
     expect(target.status().awaiting).toBe(false)
   })
 
+  it('one that reads a second message is over too when it says nothing more', async () => {
+    await target.send('Thanks')
+    reads('run-1')
+    chat('run-1')
+    await target.send('Bye')
+    reads('run-1')
+    chat(null)
+    expect(target.status().awaiting).toBe(false)
+  })
+
+  it('a plain No is heard, though it could begin the line a runtime adds itself', async () => {
+    await target.send('Is it raining?')
+    reads('run-1')
+    chat('run-1')
+    noteThreadMessage('home', assistant('h1', 'run-1', 'No', true))
+    post('run-1', 'No', { streamedAs: 'h1', ...answers(asked()) })
+    expect(heard()).toEqual(['No'])
+  })
+
   it('words the turn never read are answered by the turn they move to', async () => {
     await target.send('Tell me a story')
     reads('run-1')

@@ -101,7 +101,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
           })
         }
         found.push({
-          reply: { botId, turnId, rowId: message.streamedAs ?? message.id, text: liveReplyText(media.text), ...(message.cut ? {} : { final: 'end' as const }) },
+          reply: { botId, turnId, rowId: message.streamedAs ?? message.id, text: liveReplyText(media.text, { whole: true }), ...(message.cut ? {} : { final: 'end' as const }) },
           seq: message.seq, ...(answers !== undefined ? { answers } : {})
         })
       }
@@ -111,7 +111,7 @@ export function createBotVoiceTarget(botId: string): VoiceTarget {
         // Hold back an unfinished Markdown image while streaming so extracting it on completion keeps the live prefix intact.
         const media = replyImages({ id: row.key, author: 'bot', kind: 'text', text: stripIncompleteTrailingImage(row.text) }, remote, botId)
         const entry: AnswerRow = {
-          reply: { botId, turnId: row.activationId, rowId: row.key, text: liveReplyText(media.text), ...(row.whole ? { final: 'end' as const } : {}) },
+          reply: { botId, turnId: row.activationId, rowId: row.key, text: liveReplyText(media.text, { whole: row.whole }), ...(row.whole ? { final: 'end' as const } : {}) },
           seq: Infinity, ...(answers !== undefined ? { answers } : {})
         }
         // Words that wait for their turn's end (an applet) come before the answers to what was said after them.

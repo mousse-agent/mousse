@@ -7244,16 +7244,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`askInternet`), and waits for the internet only if the monitor finds it gone. True when handled; false when the
    * activation does not need the internet, or there is no monitor: the failure is the provider's own and fails as before.
    */
-  private async offlineEnd(row: BotActivationRow, main: BotDispatchRow, error: string | undefined): Promise<boolean> {
+  private async offlineEnd(row: BotActivationRow, main: BotDispatchRow, error: string | undefined, text?: string): Promise<boolean> {
     const internet = this.host.internet
     if (!internet || !this.needsInternet(row)) return false
     if (!row.offline && !internet.offline()) {
       this.askInternet(row, main, error)
       return true
     }
-    // The ended dispatch's own message is not posted: its turn goes on in the continuation.
-    this.drained.delete(`${row.id}:${main.n}`)
-    this.drainedCalls.delete(`${row.id}:${main.n}`)
+    // What the owner's chat turn said is in the chat as it waits. Any other dispatch's own message is not posted: its
+    // turn goes on in the continuation.
+    if (ownerSideTurn(row)) this.postReply(row, main, text, false)
+    else for (const held of [this.drained, this.drainedCalls]) held.delete(`${row.id}:${main.n}`)
     if (internet.offline()) {
       this.enterOffline(row)
       return true
@@ -8669,7 +8670,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
               return
             }
             // Early Resume already answered the ask: respect offline handling if the connection is down.
-            if ((row.offline || couldBeOffline(error)) && await this.offlineEnd(row, main, error)) return
+            if ((row.offline || couldBeOffline(error)) && await this.offlineEnd(row, main, error, text)) return
             const parked = this.recorded(row, () => {
               if (!this.park(row, 'browser_human', ['running'], 'browser_resumed')) return undefined
               return this.store.activation(row.id)!
@@ -8679,7 +8680,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           }
           // Ended while the internet was gone, or unable to reach its provider: the internet monitor decides. Gone, it
           // waits and continues, never a failure; there, the failure is the provider's own.
-          if ((row.offline || (run.status === 'failed' && couldBeOffline(error))) && await this.offlineEnd(row, main, error)) return
+          if ((row.offline || (run.status === 'failed' && couldBeOffline(error))) && await this.offlineEnd(row, main, error, text)) return
           // The turn reached its runtime's cap on model turns: the turn ended, not the work, which goes on while it has room.
           if (run.status === 'failed' && isProviderTurnCap(error)) return this.continueAfterTurnCap(row, main, text)
           return this.failActivation(row, error ?? run.status)
@@ -10955,7 +10956,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const lastId = outcome.messageId ?? (last?.text === text?.trim() ? last?.messageId : undefined)
     const replies = !late && (row.status === 'waiting_grant' || (row.status === 'running' &&
       (run.status === 'completed' || capped || (run.status === 'interrupted' && run.outcome?.interruptedBy === 'bot_wall'))))
-    if (written.length && !(late && this.store.message(`bm_${row.id}_d${dispatch.n}`)?.text.trim())) {
+    if (written.length && !(late && this.replySays(row, dispatch, written))) {
       const untold = late && run.status === 'completed' && last !== undefined && !this.wordsPosted(row.id, last.messageId)
       // A turn that wrote nothing has a row that says so in its thread ("Done."): none of the bot's words.
       this.postWritten(row, dispatch.n, written.filter((words) => replies ? words.messageId !== lastId : words.messageId !== outcome.messageId || Boolean(text?.trim())), true)
@@ -10968,14 +10969,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return text
   }
 
+  /** Whether the reply of `dispatch` has the turn's words. One posted before they came shows a card or a question alone. */
+  private replySays(row: BotActivationRow, dispatch: BotDispatchRow, written: readonly BotTurnWords[]): boolean {
+    const reply = this.store.message(`bm_${row.id}_d${dispatch.n}`)
+    return reply !== undefined && (reply.streamedAs !== undefined || written.some((words) => reply.text.includes(words.text)))
+  }
+
   private recoverWords(row: BotActivationRow, main: BotDispatchRow, run: RunRecord): string | undefined {
     if (row.lane !== 'chat' || !this.host.threadWords || this.dispatchEnded(row, main)) return undefined
     // A note applied after this run started joined it mid-answer. Check that it got an answer as at a live end.
     if (row.status === 'running' && main.startedAt !== null && this.store.get('SELECT 1 FROM bot_work_notes WHERE activation_id = ? AND applied_at > ?', row.id, new Date(main.startedAt).toISOString()))
       this.steeredChats.set(row.id, main.n)
     // A crash between posting the reply and sending the continuation leaves the dispatch running.
-    if (this.store.message(`bm_${row.id}_d${main.n}`)) return ''
+    const reply = this.store.message(`bm_${row.id}_d${main.n}`)
+    if (reply?.streamedAs) return ''
     const written = this.host.threadWords(main.threadId, run.runId)
+    if (reply) {
+      this.settleWords(row, main, run, { written }, true)
+      return ''
+    }
     const last = written.at(-1)
     // A cut row belongs in the chat as it stood, never as the finished reply.
     const text = (run.status === 'completed' || row.status === 'waiting_grant') && !last?.cut ? last?.text ?? '' : undefined
@@ -11009,6 +11021,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // turn that reached its runtime's turn cap: its work goes on, and what it said last is kept (`continueAfterTurnCap`).
     const capped = run.status === 'failed' && isProviderTurnCap(run.outcome?.error)
     const late = dispatch.endedAt !== null && !this.pendingReplies.has(key) && !this.settling.has(row.id) && !this.heldAdvance.has(row.id)
+    // Startup recovers no words of a stopped or paused turn whose end is on record, so they are in the chat before that: a
+    // crash until the executor hands them over loses none. Words with an applet wait for the executor.
+    if (outcome.runOnly && ownerSideTurn(row) && (row.status === 'cancelled' || row.status === 'paused'))
+      this.postWritten(row, dispatch.n, this.host.threadWords?.(dispatch.threadId, run.runId) ?? [])
     const text = this.settleWords(row, dispatch, run, outcome, late)
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
@@ -19011,9 +19027,9 @@ export function workOrder(a: Pick<BotActivationRow, 'status' | 'createdAt' | 'id
   return rank(a) - rank(b) || (a.status === 'queued' && b.status === 'queued' ? runOrder(a, b) : a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))
 }
 
-/** Whether two lines say the same, word for word ("On it, checking the fares now." before a call and again after it). */
+/** Whether two lines say the same ("On it, checking the fares now." before a call, "On it, checking the fares." after it). */
 function sameWords(a: string, b: string): boolean {
-  const words = (line: string) => line.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, ' ').split(/\s+/).filter(Boolean).join(' ').replace(/ now$/, '')
+  const words = (line: string) => line.toLowerCase().replace(/[.,:;!…]+(?=\s|$)/g, '').split(/\s+/).filter(Boolean).join(' ').replace(/ now$/, '')
   return words(a) === words(b)
 }
 
