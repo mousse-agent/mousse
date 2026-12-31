@@ -21,10 +21,12 @@ export type SetupChannel = {
 export type SetupBot = {
   key: SetupKey
   /** A personal bot of this owner that exists already. A plan never makes or copies one. */
-  mousseBotId: string
+  mousseBotId?: string
+  /** Or a new bot of this Group alone, which runs on the owner's computer and account. Exactly one of the two. */
+  make?: { name: string; instanceId: string; model: string }
   /** The channel it is added in: a bot answers in one channel of a Group. */
   channel: SetupKey
-  /** What it is for in this Group, as everyone there reads it. */
+  /** What it is for in this Group, as everyone there reads it. Of a new bot: its instructions. */
   about: string
   /** Who can ask it there. Everyone: whoever reads its channel, also who joins later. */
   askedBy: 'owner' | 'everyone'

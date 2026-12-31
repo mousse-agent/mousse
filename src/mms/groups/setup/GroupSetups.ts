@@ -11,6 +11,7 @@ import { planLines, readPlan, sectionSteps, setupDigest, setupOperation, SetupPl
 import type { GroupSetupSection, SetupNames, SetupStepRun } from './section'
 import { SetupStore, type KeptSetup } from './SetupStore'
 import type { GroupCreators } from '../creator/GroupCreators'
+import type { GroupResponders } from '../bots/GroupResponders'
 
 export interface GroupSetupsDeps {
   profileId: string
@@ -25,6 +26,10 @@ export interface GroupSetupsDeps {
   groups: Pick<GroupService, 'call' | 'watch' | 'unwatch'>
   /** What this person may do in that Group, as their own window would be offered it. */
   permissions: (groupId: string, signal: AbortSignal) => Promise<ResolvedPermissions>
+  /** The models a new Group bot can answer with here, by their names for people. */
+  models: () => { instanceId: string; model: string; label: string }[]
+  /** Makes a Group bot, or finds the one that this very operation made (`GroupResponders.save`, `madeBy`). */
+  responders: Pick<GroupResponders, 'save' | 'madeBy'>
   /** A personal bot of this owner that this computer runs in that Group already. */
   joined: (groupId: string, mousseBotId: string) => { botId: string; channelId: string } | undefined
   sections: readonly GroupSetupSection[]
@@ -82,7 +87,8 @@ export class GroupSetups {
         channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, ...(c.isGeneral ? { general: true as const } : {}) })),
         ...this.linesIn(g.groupId)
       })),
-      bots: this.deps.bots().map(({ id, name }) => ({ mousseBotId: id, name }))
+      bots: this.deps.bots().map(({ id, name }) => ({ mousseBotId: id, name })),
+      models: this.deps.models()
     }
   }
 
@@ -114,7 +120,7 @@ export class GroupSetups {
     const account = this.mine()
     const plan = readPlan(asked, this.deps.sections)
     const own = new Set(this.deps.bots().map((bot) => bot.id))
-    const stranger = plan.bots.find((bot) => !own.has(bot.mousseBotId))
+    const stranger = plan.bots.find((bot) => bot.mousseBotId !== undefined && !own.has(bot.mousseBotId))
     if (stranger) throw new SetupPlanError(`No bot of your owner on this computer has the ID ${stranger.mousseBotId}. group_setup_read lists them.`)
     const found = 'groupId' in plan.group ? await this.existing(plan, plan.group.groupId) : { groupName: plan.group.name, names: {}, there: [] }
     if (this.mine() !== account) throw refusal('stale_revision')
@@ -147,7 +153,7 @@ export class GroupSetups {
         throw new SetupPlanError(`That Group has a channel "${channel.name}" already. Name it by its channelId, or choose another name.`)
     }
     const there = plan.bots.flatMap((bot) => {
-      const at = this.deps.joined(groupId, bot.mousseBotId)
+      const at = bot.mousseBotId === undefined ? undefined : this.deps.joined(groupId, bot.mousseBotId)
       if (!at) return []
       const channel = plan.channels.find((c) => c.key === bot.channel)!
       if (at.channelId !== (channel.general ? info.channels.find((c) => c.isGeneral)?.channelId : channel.channelId))
@@ -318,7 +324,7 @@ export class GroupSetups {
       channel: (key) => kept.names[key] ?? plan.channels.find((c) => c.key === key)?.name ?? unknown(key),
       bot: (key) => {
         const bot = plan.bots.find((b) => b.key === key) ?? unknown(key)
-        const name = bots.get(bot.mousseBotId)
+        const name = bot.make?.name ?? bots.get(bot.mousseBotId!)
         if (name === undefined) throw refusal(SETUP_CHANGED)
         return name
       }
@@ -326,7 +332,11 @@ export class GroupSetups {
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
     // Only the bot that proposed it, when it is in the Group it makes: never one that the plan names for it.
     const creator = this.deps.creators && 'name' in plan.group ? plan.bots.find((bot) => bot.mousseBotId === kept.mousseBotId)?.key : undefined
-    const lines = planLines(shown, kept.groupName, names, this.deps.sections, kept.there, creator)
+    const lines = planLines(shown, kept.groupName, names, this.deps.sections, kept.there, creator, ({ instanceId, model }) => {
+      const known = this.deps.models().find((one) => one.instanceId === instanceId && one.model === model)
+      if (!known) throw new SetupPlanError(`The model ${model} can't be used for a Group bot here now. group_setup_read lists those that can.`)
+      return known.label
+    })
     const steps: Step[] = [
       ...('name' in plan.group ? [{ id: 'group', text: `Make the Group ${kept.groupName}`, run: (run: Run) => this.makeGroup(run) }] : []),
       ...plan.channels.map((channel): Step => ({
@@ -336,8 +346,12 @@ export class GroupSetups {
       })),
       ...plan.bots.map((bot): Step => ({
         id: `bot:${bot.key}`,
-        text: `Add ${names.bot(bot.key)} to #${names.channel(bot.channel)}`,
-        run: (run) => this.addBot(run, bot)
+        text: `${bot.make ? 'Make' : 'Add'} ${names.bot(bot.key)} ${bot.make ? 'in' : 'to'} #${names.channel(bot.channel)}`,
+        run: (run) => (bot.make ? this.makeBot(run, bot, bot.make) : this.addBot(run, bot, bot.mousseBotId!))
+      })),
+      // After it is there: the Group's server keeps who can ask it, and nobody can until then.
+      ...plan.bots.filter((bot) => bot.make).map((bot): Step => ({
+        id: `asked:${bot.key}`, text: `Set who can ask ${names.bot(bot.key)}`, run: (run) => this.letAsk(run, bot)
       })),
       ...(creator ? [{
         id: 'creator', text: `Give ${names.bot(creator)} your say in this Group`,
@@ -409,7 +423,44 @@ export class GroupSetups {
     return undefined
   }
 
-  private async addBot(run: Run, { key, mousseBotId, channel, about, askedBy }: SetupBot): Promise<void> {
+  private async makeBot(run: Run, { key, channel, about, askedBy }: SetupBot, { name, instanceId, model }: NonNullable<SetupBot['make']>): Promise<void> {
+    const { account, made } = run.kept
+    const groupId = this.groupOf(run.kept)!
+    const channelId = made.channels[channel] ?? unknown(channel)
+    const memberId = made.memberId ?? unknown('member')
+    const { botId } = await this.once(run, `bot:${key}`, async (opId) => {
+      const { revision } = await this.deps.groups.call('groups.info', { groupId })
+      return {
+        groupId, channelId, memberId, account, opId, expectedRevision: revision, name, instructions: about, instanceId, model,
+        allowed: [memberId], ...(askedBy === 'everyone' ? { everyone: true as const } : {})
+      }
+    }, async (input) => {
+      try {
+        return await this.deps.responders.save(input, run.still)
+      } catch (error) {
+        // Too old, but the bot is there: it was made first, and something changed on the way. Another operation would make two.
+        if (codeOf(error) === 'stale_revision' && this.deps.responders.madeBy(groupId, input.opId)) throw refusal('uncertain')
+        throw error
+      }
+    })
+    this.note(run, { made: { ...run.kept.made, bots: { ...run.kept.made.bots, [key]: botId } } })
+  }
+
+  private async letAsk(run: Run, { key, askedBy }: SetupBot): Promise<void> {
+    const groupId = this.groupOf(run.kept)!
+    const memberId = run.kept.made.memberId ?? unknown('member')
+    const botId = run.kept.made.bots[key] ?? unknown(key)
+    await this.once(run, `asked:${key}`, async (opId): Promise<GroupPermissionCalls['groups.rights.save'][0]> => {
+      const { version, personal } = await this.handled(run, groupId, 'groups.rights.read', { groupId, botId })
+      if (personal) throw refusal('access_denied')
+      return {
+        groupId, botId, opId, expectedVersion: version, about: '', skills: [],
+        abilities: [{ abilityId: 'answer', version: 1, to: askedBy === 'everyone' ? [{ kind: 'everyone' }] : [{ kind: 'person', memberId }] }]
+      }
+    }, (input) => this.handled(run, groupId, 'groups.rights.save', input))
+  }
+
+  private async addBot(run: Run, { key, channel, about, askedBy }: SetupBot, mousseBotId: string): Promise<void> {
     const groupId = this.groupOf(run.kept)!
     const channelId = run.kept.made.channels[channel] ?? unknown(channel)
     const memberId = run.kept.made.memberId ?? unknown('member')
@@ -475,8 +526,8 @@ export class GroupSetups {
   }
 
   /** One call as the owner's window would make it. Only a read is asked again when the Group changed while it ran. */
-  private async handled<M extends 'groups.personal.list' | 'groups.personal.add'>(run: Run, groupId: string, method: M, input: GroupPermissionCalls[M][0]): Promise<GroupPermissionCalls[M][1]> {
-    for (let left = method === 'groups.personal.list' ? CHANGES : 1; ; left--) {
+  private async handled<M extends 'groups.personal.list' | 'groups.personal.add' | 'groups.rights.read' | 'groups.rights.save'>(run: Run, groupId: string, method: M, input: GroupPermissionCalls[M][0]): Promise<GroupPermissionCalls[M][1]> {
+    for (let left = method === 'groups.personal.list' || method === 'groups.rights.read' ? CHANGES : 1; ; left--) {
       const handlers = await this.deps.permissions(groupId, run.signal)
       if (!run.still()) throw refusal('withdrawn')
       const call = handlers[method] as ((input: GroupPermissionCalls[M][0], signal?: AbortSignal) => Promise<GroupPermissionCalls[M][1]>) | undefined

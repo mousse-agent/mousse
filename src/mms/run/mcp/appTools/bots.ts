@@ -453,9 +453,14 @@ export const BOT_TOOLS: Tool[] = [
       })),
       bots: Type.Array(Type.Object({
         key: Type.String({ description: 'Your own short name for it in this plan.' }),
-        mousseBotId: Type.String({ description: 'Its ID from group_setup_read. A bot joins a Group once, in one channel.' }),
+        mousseBotId: Type.Optional(Type.String({ description: "One of your owner's bots, by its ID from group_setup_read. It joins a Group once, in one channel." })),
+        make: Type.Optional(Type.Object({
+          name: Type.String(),
+          instanceId: Type.String({ description: 'With model: one of the models in group_setup_read.' }),
+          model: Type.String()
+        }, { description: 'Or a new bot of this Group alone, with no memory, files or tools of its own. Exactly one of the two.' })),
         channel: Type.String({ description: 'The key of the channel it answers in.' }),
-        about: Type.String({ description: 'What it is for there. Everyone in the Group can read this, so nothing private.' }),
+        about: Type.String({ description: 'What it is for there; for a new bot, its instructions. Everyone in the Group can read this, so nothing private.' }),
         askedBy: Type.Optional(Type.Union([Type.Literal('owner'), Type.Literal('everyone')], { description: 'Who can ask it: your owner alone (the default), or everyone who reads its channel.' }))
       })),
       sections: Type.Optional(Type.Object({}, { additionalProperties: true, description: 'The other parts, each by its id and written as group_setup_read says.' }))

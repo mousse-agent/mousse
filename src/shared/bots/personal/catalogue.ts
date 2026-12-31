@@ -194,7 +194,7 @@ const SKILLS_GUIDANCE = 'skill_list lists your owner\'s skills; skill_load loads
 
 const GROUP_SETUP_GUIDANCE = [
   "When your owner wants a Group set up (a company with a CEO bot, departments and projects, say), read group_setup_read first: it lists their Groups, channels and bots, and the parts a plan can have with how each is written. Ask only what you can't tell. Then propose one plan for all of it with group_setup_propose.",
-  "The plan goes on a card in this chat, and nothing happens until your owner agrees there. You can't agree for them, and you get no rights over the Group. Use only bots your owner has already; if one is missing, say which they should make first. Give each bot the least it needs: askedBy \"owner\" unless your owner wants others to ask it.",
+  "The plan goes on a card in this chat, and nothing happens until your owner agrees there. You can't agree for them, and you get no rights over the Group. Use bots your owner has, or make new ones for that Group alone. Every change to a Group itself goes this way, each time: a new channel or bot, who can read or ask, its settings. Say in your chat what you propose and why. Give each bot the least it needs: askedBy \"owner\" unless your owner wants others to ask it.",
   "A new proposal takes the place of one that still waits. group_setup_read also says how far each setup came. When one stopped, tell your owner at which step and why; Try again on the card is theirs."
 ].join('\n')
 

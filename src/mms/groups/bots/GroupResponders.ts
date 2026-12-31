@@ -281,6 +281,12 @@ export class GroupResponders {
     await this.adopt(bot).begun
   }
 
+  /** The Group bot that this operation made, when it is there. */
+  madeBy(groupId: string, opId: string): string | undefined {
+    for (const { kept } of this.runs.values()) if (kept.groupId === groupId && savedBy(kept, opId)) return kept.botId
+    return undefined
+  }
+
   /** Which personal bot runs here as that bot of that Group. */
   personalOf(groupId: string, botId: string): string | undefined {
     const kept = this.runs.get(botId)?.kept

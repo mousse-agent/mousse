@@ -126,7 +126,7 @@ export function BotGroupSetupCard({ botId, botName }: { botId: string; botName: 
             </button>
             {!going && setup.digest ? (
               <button type="button" className="composer-question-btn is-primary" disabled={busy} onClick={() => void answer(true)}>
-                {stopped ? 'Try again' : 'Allow and set up'}
+                {stopped ? 'Try again' : 'Allow once'}
               </button>
             ) : null}
           </div>

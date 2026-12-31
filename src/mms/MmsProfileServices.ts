@@ -217,6 +217,7 @@ import { groupPermissionSource } from './groups/runtime/source'
 import { GroupSetups } from './groups/setup/GroupSetups'
 import { GroupCreators } from './groups/creator/GroupCreators'
 import { setupSections } from './groups/setup/sections'
+import { createSettingsSection } from './groups/setup/settingsSection'
 import { createChannelAccessSection } from './groups/access/accessSection'
 import { createCheckinsSection } from './groups/checkins/section'
 import { createReportingSection } from './groups/reporting/reportingSection'
@@ -2447,6 +2448,8 @@ export class MmsProfileServices {
         permissions: (groupId, signal) => permissions.resolve(this.profileId, groupId, signal),
         joined: (groupId, mousseBotId) => this.groupResponders.personalIn(groupId, mousseBotId),
         creators: this.groupCreators,
+        models: () => responderModels(harness).list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
+        responders: this.groupResponders,
         reporting: (groupId) => {
           const named = (botId: string) => this.groupResponders.personalOf(groupId, botId)
           return this.reportingLines.of(groupId)?.seats.map(({ botId, channelId, kind, reportsTo, powers }) => {
@@ -2457,6 +2460,7 @@ export class MmsProfileServices {
           })
         },
         sections: setupSections({
+          settings: createSettingsSection({ groups: this.groups }),
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
           reporting: createReportingSection({ reportingLines: this.reportingLines }),
           targets: createTargetsSection({ targets: this.groupTargets }),

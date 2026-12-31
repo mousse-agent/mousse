@@ -445,7 +445,10 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
   owner's own words began, on the computer that runs it, while that person owns the Group. It gives no other bot any of it,
   reaches nothing outside the Group, and shares no channel's history by itself. **Group settings > Bots** ends it, also offline.
 - A new channel is read by its owner alone, and a bot is asked by its owner alone, unless the card says otherwise.
-- A bot joins with one that exists already. A plan makes no bots, and uses only those of this computer.
+- A bot in it is one its owner has on this computer, or a new one of that Group alone, with a name, instructions and model that
+  the card shows. **Group settings** in a plan say whether members can make channels and invite, and where only admins write.
+- Every such change needs its own **Allow once** in the owner's private chat with the bot, also from the bot that made the
+  Group. There is no lasting yes, and nobody can answer it in the Group. A plan deletes nothing and takes nobody out.
 - Each write is kept before it is sent, closed by the OS vault. After a lost answer or a restart the same one is sent again,
   so nothing is made twice. A step that nobody refused goes on by itself when the Groups can be reached again, five times at
   most. After that, and after a refusal, the card says where it stopped, and **Try again** does only what is left.

@@ -73,18 +73,26 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
 
   const bots = rows(row.bots, 'bots').map((item, at): SetupBot => {
     const where = `bots[${at}]`
-    const { key, mousseBotId, channel, about, askedBy } = fields(item, where, ['key', 'mousseBotId', 'channel', 'about'], ['askedBy'])
+    const { key, mousseBotId, make, channel, about, askedBy } = fields(item, where, ['key', 'channel', 'about'], ['mousseBotId', 'make', 'askedBy'])
+    if ((mousseBotId === undefined) === (make === undefined)) return fail(`${where} is either { "mousseBotId" } for a bot your owner has, or { "make" } for a new one of this Group alone.`)
     if (!isSetupKey(key)) return fail(`${where}.key must be lower case letters, digits and dashes.`)
-    if (typeof mousseBotId !== 'string' || !MOUSSE_BOT.test(mousseBotId)) return fail(`${where}.mousseBotId is not a bot ID from group_setup_read.`)
+    if (mousseBotId !== undefined && (typeof mousseBotId !== 'string' || !MOUSSE_BOT.test(mousseBotId))) return fail(`${where}.mousseBotId is not a bot ID from group_setup_read.`)
     if (!channels.some((c) => c.key === channel)) return fail(`${where}.channel must be the key of a channel in this plan.`)
     if (typeof about !== 'string' || about.length > ABOUT || /[\p{Cs}\p{Cn}\p{Co}\p{Cf}]|[^\P{Cc}\n]/u.test(about.replace(/\u200d/g, '')))
       return fail(`${where}.about must be plain text of at most ${ABOUT} characters.`)
     if (askedBy !== undefined && askedBy !== 'owner' && askedBy !== 'everyone') return fail(`${where}.askedBy is "owner" or "everyone".`)
-    return { key, mousseBotId, channel: channel as string, about: about.trim(), askedBy: askedBy ?? 'owner' }
+    let made: SetupBot['make']
+    if (make !== undefined) {
+      const { name, instanceId, model } = fields(make, `${where}.make`, ['name', 'instanceId', 'model'])
+      if (typeof instanceId !== 'string' || typeof model !== 'string' || !instanceId || !model) return fail(`${where}.make needs an instanceId and a model from group_setup_read.`)
+      made = { name: nameOf(name, `${where}.make.name`), instanceId, model }
+    }
+    return { key, ...(made ? { make: made } : { mousseBotId: mousseBotId as string }), channel: channel as string, about: about.trim(), askedBy: askedBy ?? 'owner' }
   })
   unique(bots, (b) => b.key, 'The bot key')
   // A personal bot is in a Group once, and answers in one channel of it.
   unique(bots, (b) => b.mousseBotId, 'The bot')
+  unique(bots, (b) => b.make?.name.toLowerCase(), 'The new bot')
 
   const parts: Record<string, unknown> = {}
   const base = { group, channels, bots }
@@ -102,7 +110,10 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
 }
 
 /** Everything the owner agrees to, in the order it happens. */
-export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = [], creator?: SetupKey): SetupLines[] {
+/** How a model is called for people. */
+export type ModelName = (route: { instanceId: string; model: string }) => string
+
+export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = [], creator?: SetupKey, model: ModelName = ({ model }) => model): SetupLines[] {
   const fresh = 'name' in plan.group
   const lines: SetupLines[] = [
     { title: 'Group', lines: [{ text: fresh ? `Make the Group “${groupName}” on Mousse Plus. You own it.` : `Change the Group “${groupName}”.` }] },
@@ -123,7 +134,8 @@ export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupN
         { text: `${names.bot(b.key)} is in #${names.channel(b.channel)} already, and stays as it is.` }
       ] : [
         {
-          text: `${names.bot(b.key)} joins #${names.channel(b.channel)} and answers there. ${b.askedBy === 'everyone' ? 'Everyone who reads that channel can ask it, on your model account.' : 'Only you can ask it.'}`,
+          text: b.make ? `${b.make.name}: a new bot of this Group alone. It answers in #${names.channel(b.channel)} with ${model(b.make)}, on your account. ${b.askedBy === 'everyone' ? 'Everyone who reads that channel can ask it.' : 'Only you can ask it.'}`
+            : `${names.bot(b.key)} joins #${names.channel(b.channel)} and answers there. ${b.askedBy === 'everyone' ? 'Everyone who reads that channel can ask it, on your model account.' : 'Only you can ask it.'}`,
           grants: true as const
         },
         ...(b.about ? [{ text: `What it is told it is for there: ${b.about}` }] : [])
