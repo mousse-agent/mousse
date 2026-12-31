@@ -311,6 +311,20 @@ summary for the same time. A message with only that heading, or one that quotes 
 copies the complete format is left out. This only prevents loops: it proves nothing about who wrote a message, and gives
 or takes no right.
 
+**Channels to sum up** in the same dialog names up to 16 other channels, and the summary of them is posted in this one. So
+projects can report to their department, and departments to the CEO's channel:
+
+- Mousse posts it only while everyone who reads this channel may read each of the others: its members, and the owners of
+  bots in it. It reads that from the Group before the model gets a message and again right before the summary goes out.
+  Otherwise nothing is posted and the schedule pauses until you resume it.
+- Each channel has the same share of the limit, and its own place where the next summary goes on.
+- A channel's summary of itself is left out, as its messages are read anyway. One that came up from another channel is
+  read, so what a project reports reaches those above its department. Schedules of yours that would sum each other up in
+  a circle are refused. Those of another member are not seen, so a circle through theirs is not noticed.
+
+A Group setup can make check-ins and these summaries with the rest of the plan (`src/mms/groups/checkins/section.ts`). They
+are ordinary schedules of yours then.
+
 Your right to read and post is checked when it
 starts and again when the summary is written. The words are saved, closed by the OS vault, before they are sent
 (`src/mms/groups/rollups/ScheduledRollups.ts`), so another try sends the same ones and never posts twice.

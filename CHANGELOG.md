@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In Groups, a scheduled summary can now cover other channels, so a team's channel can report to the one above it. It is posted only while everyone who reads it can read those channels too.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
