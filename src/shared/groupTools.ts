@@ -30,6 +30,8 @@ export type GroupToolsChange = ResponderPlace & {
   readers: string
   /** All that the bot has here from now on. Empty takes everything away. */
   tools: { serverId: string; tool: string; digest: string }[]
+  /** Only takes tools away. It needs no check by the system and no connection, and is refused if it would give one. */
+  removing?: true
 }
 
 export type GroupToolsCalls = {
