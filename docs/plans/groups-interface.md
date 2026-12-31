@@ -27,6 +27,9 @@ Decided on 31 December 2026. It carries out "The first release" of [Groups, wher
 | **Delete** | At once, for everybody, no question. The writer's row says "You removed a message" with "Write it again", which puts the words back in the box. Replies stay under "Message removed". Deleted wins over edited. |
 | **Edit** | In place, with "(edited)". Changed on two devices at once: the first to arrive stands, and the other text stays in the box of the device it was written on. |
 | **Reactions** | Several per person. Holding a message on the phone: three and "more". Holding a chip names the people. Polls have votes of their own. |
+| **Faces and pictures** | A bot always has its face, never a letter. A person has the picture of their Mousse ID, or another one they chose for this Group, and a letter only when they have neither. Everybody in the Group sees the same one. |
+| **Names in the words** | A person or bot named in a message is a chip in the sentence itself, with its face and colour, and not a second time under it. |
+| **Profile card** | Press a picture, a name or a chip. A person: picture, name, role, their bots here, and "Message". A bot: face, name, whose it is, who can use it. On my own card I change my picture for this Group, or go back to the main one. |
 | **Direct messages** | A channel with only its two people (or few). Header and box say "Only you and Priya". Listed under the Group's channels. Not the private conversation of today, which the Group's owner reads too; that one keeps naming its readers. |
 | **Saved and reminders** | One thing. A reminder is a saved message with a time, or "when the answer changes". |
 | **Search** | On the device, answers at once, says how far back it has looked, keeps going. Never asked of the server. |
@@ -87,6 +90,8 @@ Reactions already work this way: a version per message, a change clock, live del
 
 **Reactions** keep their table, now one row per person and emoji, written as "this emoji, on or off", and share the channel's clock. **Private replies** keep their own numbers, readers and encryption. Editing and removing there comes with direct messages. **Topic, names and roles** are settings of the channel, not changes.
 
+**Pictures** are put in the Group by the person's own app, small and signed by them. So they work on Mousse Plus and on somebody's own server alike, and showing a message asks nothing of another server. The picture follows the one of the Mousse ID until the person chooses one for this Group. The server keeps only the newest, the list of members names its fingerprint, and a device asks for each picture once and keeps it. Only members can read it, and it goes when it is replaced or when its person leaves. A bot's face is given by its owner's app, as today, also for a personal bot. A bot without one gets a face worked out from its ID, the same on every device.
+
 **Mine** (read places, saved, reminders, drafts, sections, quiet hours) is one private row per person and thing, the same on all their devices, never seen by others. **Passing** (typing, online) goes over the live connection and is never stored. **The device's copy** holds all messages of the channels I read, encrypted at rest, with a word index. It is wiped for a channel the moment the server refuses it.
 
 ### Tests that must exist
@@ -109,16 +114,19 @@ Each is a sequence that broke an earlier version.
 - A change waits longer than the Group keeps messages: refused, and the text is kept.
 - Twelve edits on one unread message: the channel shows that message and one unread.
 - A Group from before the update opens with every message, file, reaction and bot it had.
+- The picture of a Mousse ID changes while the app is closed: every Group has the new one after the next start, except where the person chose another.
+- A picture is replaced, or its person leaves: its bytes can't be read from the Group any more.
+- A message names two bots, where one name begins with the other, and one of them again in code: each chip is the right one, and code stays code.
 
 ## Order
 
 Tracked in [#4499](https://github.com/mousse-agent/mousse/issues/4499). Each step ships to both apps and both kinds of server, with pictures and a run of the bots people already have.
 
-1. **Fast and safe.** [#4483](https://github.com/mousse-agent/mousse/issues/4483). Messages waiting to be sent survive closing the phone app. Every message shows its time. Reactions and files on the phone.
-2. **Replies, edit, delete, Use this answer.** `context-v1` and `change-v1`. Several reactions. People can be mentioned, not only bots.
+1. **Fast and safe.** [#4483](https://github.com/mousse-agent/mousse/issues/4483). Messages waiting to be sent survive closing the phone app. Every message shows its time. Reactions and files on the phone. Bots' faces, names as chips in the words, and the profile card.
+2. **Replies, edit, delete, Use this answer.** `context-v1` and `change-v1`. Several reactions. People can be mentioned, not only bots. Pictures of people, because the servers are updated once.
 3. **Find and catch up.** The device's copy, search, Activity, Saved with reminders, pins, mark as unread, the New line with facts, notifications that follow all this.
 4. **Work with a name on it.** Work block, hand over, sources of a job, "waits for you", Ask your own bot for a draft, links to agents' work.
-5. **People.** Direct messages, status, typing, profile, all channels in the sidebar, the empty Group. Edit and delete in private replies.
+5. **People.** Direct messages, status and local time on the profile card, typing, all channels in the sidebar, the empty Group. Edit and delete in private replies.
 6. **Fun and finish.** Polls, voice notes, forward, link cards, send quietly and at a time, Brief me, own emoji, compare two pictures.
 
 ## What was turned down
