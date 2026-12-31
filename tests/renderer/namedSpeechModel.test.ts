@@ -174,6 +174,24 @@ describe('a request that names the model another computer runs', () => {
     for (const choice of there.choices) expect(choice).not.toHaveBeenCalled()
   })
 
+  it('names a remote clone and still plays it when the host loses catalog access', async () => {
+    await connect()
+    const model = { source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_multilingual_v2' } as const
+    there.deps.onlineModels = async () => [{ ...model, providerLabel: 'ElevenLabs', label: 'Multilingual v2' }]
+    tellVoiceAbility(model.providerId, model.modelId, speaks([{ id: 'clone', name: 'Studio voice' }]))
+    const offer = await fetchRemoteSpeechOptions(STUDIO, 'readAloud', undefined, model)
+    expect(voicesThere(model, offer.modelVoices, offer.modelVoiceLabels)).toEqual([{ id: 'clone', label: 'Studio voice' }])
+    tellVoiceAbility(model.providerId, model.modelId, speaks(['george']))
+    ask('readAloud', { model, label: 'Multilingual v2', voice: 'clone' })
+    const sent: string[] = []
+    there.deps.synthesizeProvider = async ({ text, voice }) => {
+      sent.push(`${voice} ${text}`)
+      return { audio: new Uint8Array([1]), mimeType: 'audio/mpeg' }
+    }
+    await speakOnRemoteComputer(STUDIO, '[laughs] Hello.', speaking(), { retryDelays: [] })
+    expect(sent).toEqual(['clone Hello.'])
+  })
+
   it('uses the voice kept there for a model named without one, or with one it lacks', async () => {
     await connect()
     ask('readAloud', TTS1)

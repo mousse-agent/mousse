@@ -28,6 +28,10 @@ const WORDS: Record<string, string> = {
   xai: 'xAI',
   openai: 'OpenAI',
   mini: 'Mini',
+  tts: 'TTS',
+  stt: 'STT',
+  assemblyai: 'AssemblyAI',
+  spacexai: 'SpaceXAI',
   it: 'IT'
 }
 

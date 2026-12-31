@@ -6,10 +6,15 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Settings opens without waiting for model providers. In Skills & MCP, you can check each server when you need it.
+- Pull requests and issues now open about twice as fast.
 - Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.
+- Settings opens without waiting for model providers. In Skills & MCP, you can check each server when you need it.
 - Mousse's background service now frees the memory of threads you haven't used for a while. Before, some of it stayed in use until a restart.
+- New speech models appear automatically from Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel, and for speaking from ElevenLabs. Press Refresh to check now.
+- ElevenLabs now offers Scribe v3 alongside Scribe v2. We add listening models by hand because ElevenLabs doesn’t say which models transcribe in its list.
+- Listening and Speaking models now show each provider's own logo.
+- With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.

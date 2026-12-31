@@ -75,6 +75,8 @@ export interface ModelPlace {
   offline?: true
   /** Its models are still being read. */
   loading?: true
+  /** How the last read of an online provider's own list went (`VoiceModel.list`). */
+  list?: VoiceModel['list']
 }
 
 /** The choice in use, whether or not it can run now. */
@@ -200,6 +202,13 @@ function throughRows(computer: SpeechComputer, offer: PhoneSpeechOptions, here: 
   }))
 }
 
+/** Why new models of a provider may be missing. */
+function listNote(name: string, list: VoiceModel['list']): string | undefined {
+  if (list === 'denied') return `${name} does not let this key list its models, so new ones do not show here.`
+  if (list === 'failed') return `Could not read the models of ${name}. These are the ones known before.`
+  return undefined
+}
+
 /** Why another computer's models cannot be used, or not all; undefined while it has yet to answer. */
 export function computerNote(computer: SpeechComputer, answer: ComputerAnswer | undefined): string | undefined {
   const { name } = computer
@@ -281,10 +290,16 @@ export function buildCatalogue({ kind, computers, online, here, answers, asked, 
     places.push({ id: computer.node, name: computer.name, kind: 'computer', rows: listed, ...(note ? { note } : {}), ...(computer.online ? {} : { offline: true }), ...(computer.online && !answer ? { loading: true } : {}) })
   }
   for (const row of onlineRows(kind, online ?? [])) {
-    const id = `online:${(row.model as { providerId: string }).providerId}`
+    const { providerId } = row.model as { providerId: string }
+    const id = `online:${providerId}`
     const place = places.find((entry) => entry.id === id)
-    if (place) place.rows.push(row)
-    else places.push({ id, name: row.placeName, kind: 'online', rows: [row] })
+    if (place) {
+      place.rows.push(row)
+      continue
+    }
+    const list = online?.find((model) => model.providerId === providerId)?.list
+    const note = listNote(row.placeName, list)
+    places.push({ id, name: row.placeName, kind: 'online', rows: [row], ...(list ? { list } : {}), ...(note ? { note } : {}) })
   }
 
   const all = places.flatMap((place) => place.rows)
@@ -424,12 +439,20 @@ export async function deleteRow(kind: PhoneSpeechKind, row: ModelRow): Promise<v
 }
 
 /** The voices of a model of another computer: as that computer names them (`modelVoices`), else as they are known here. */
-export function voicesThere(model: PhoneSpeechChoice, named: readonly string[] | undefined): readonly Voice[] {
+export function voicesThere(model: PhoneSpeechChoice, named: readonly string[] | undefined, labels?: readonly string[], saved?: string): readonly Voice[] {
+  if (model.source === 'provider' && model.providerId === 'speech-elevenlabs') {
+    const voices = (named ?? []).map((id, index) => ({ id, label: labels?.[index] || id }))
+    return withSavedVoice(voices, saved)
+  }
   // OpenRouter's list and a server's own are read by the computer that uses them, so only it can say.
   if (!named && model.source === 'provider' && listsItsVoiceModels(model.providerId)) return []
   const known = voiceAbility({ ...model, label: '' } as DictationSelection).speak?.voices ?? []
   if (!named) return known
   return speaks(named).speak!.voices.map((voice) => known.find((entry) => entry.id === voice.id) ?? voice)
+}
+
+function withSavedVoice(voices: readonly Voice[], saved?: string): readonly Voice[] {
+  return saved && !voices.some(({ id }) => id === saved) ? [{ id: saved, label: saved }, ...voices] : voices
 }
 
 export interface VoiceChoice {
@@ -450,10 +473,15 @@ export function useVoiceChoice(): VoiceChoice {
     if (node && asked) store.setRemoteModel(node, 'readAloud', { ...asked, voice })
     else if (!node && selection) store.setVoice(selection, voice)
   }, [node, asked, selection])
-  if (!node) return { voices: selection ? (voiceAbility(selection).speak?.voices ?? []) : [], voice: selection ? voiceFor(preferences, selection) : undefined, setVoice }
+  if (!node) {
+    const voices = selection ? voiceAbility(selection).speak?.voices ?? [] : []
+    const voice = selection ? voiceFor(preferences, selection) : undefined
+    const account = selection?.source === 'provider' && selection.providerId === 'speech-elevenlabs'
+    return { voices: account ? withSavedVoice(voices, voice) : voices, voice, setVoice }
+  }
   if (!asked) return { voices: [], voice: undefined, setVoice }
   const offer = answer?.offer?.takesModel && answer.model === modelKey(asked.model) ? answer.offer : undefined
   // Until that computer has said, the voice picked before is the only one to name.
-  const voices = offer ? voicesThere(asked.model, offer.modelVoices) : asked.voice ? [{ id: asked.voice, label: asked.voice }] : []
+  const voices = offer ? voicesThere(asked.model, offer.modelVoices, offer.modelVoiceLabels, asked.voice ?? offer.voice) : asked.voice ? [{ id: asked.voice, label: asked.voice }] : []
   return { voices, voice: voices.some((voice) => voice.id === asked.voice) ? asked.voice : offer?.voice, setVoice }
 }

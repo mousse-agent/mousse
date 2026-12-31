@@ -120,7 +120,7 @@ export function theirsNow(kind: PhoneSpeechKind, node: string, change: Partial<P
   const { offer, model } = useModelStates.getState().computers[placeKey(kind, node)] ?? {}
   if (!offer) return
   // The voices in an answer about the model this computer asks for are that model's: what `node` uses itself says nothing about them.
-  setComputer(kind, node, { offer: { ...offer, ...change, ...(model ? { voice: offer.voice, modelVoices: offer.modelVoices } : {}) } })
+  setComputer(kind, node, { offer: { ...offer, ...change, ...(model ? { voice: offer.voice, modelVoices: offer.modelVoices, modelVoiceLabels: offer.modelVoiceLabels } : {}) } })
 }
 
 const running = new Map<string, AbortController>()

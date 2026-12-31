@@ -2,7 +2,8 @@ import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } fro
 import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { Modal } from '../components/ui/Modal'
 import { errorText } from '../lib/errorText'
-import { ArrowDown, ArrowUp, Check, Cloud, Download, KeyRound, Laptop, Loader2, Monitor, Plus, RotateCcw, Search, Trash2, X, type IconComponent } from '../lib/icons'
+import { ArrowDown, ArrowUp, Check, Download, KeyRound, Laptop, Loader2, Monitor, Plus, RefreshCw, RotateCcw, Search, Trash2, X } from '../lib/icons'
+import { ProviderIcon } from '../lib/providerIcons'
 import { isSpeechProvider, SPEECH_PROVIDERS, speechUse, type SpeechProviderId } from '../../shared/speechProviders'
 import { SpeechKey } from './SpeechKey'
 import { SPEECH_KINDS } from './speechKinds'
@@ -11,8 +12,6 @@ import { cancelDownload } from './modelStates'
 import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
 import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
 import '../styles/speech.css'
-
-const PLACE_ICONS: Record<ModelPlace['kind'], IconComponent> = { here: Monitor, computer: Laptop, online: Cloud }
 
 const TITLES: Record<PhoneSpeechKind, string> = { dictation: 'Listening models', readAloud: 'Speaking models' }
 
@@ -41,6 +40,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
   const [text, setText] = useState('')
   const [sort, setSort] = useState<ModelSort | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState<readonly string[]>([])
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -79,6 +79,15 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
     else focusRow(Math.min(to, rows.length - 1))
   }
 
+  const refresh = (id: string, name: string): void => {
+    if (refreshing.includes(id)) return
+    setProblem(null)
+    setRefreshing((ids) => [...ids, id])
+    window.mousse.providers.refreshSpeechModels(id)
+      .catch((error: unknown) => setProblem(`Could not refresh the models of ${name}: ${errorText(error)}`))
+      .finally(() => setRefreshing((ids) => ids.filter((entry) => entry !== id)))
+  }
+
   const remove = (row: ModelRow): void => {
     setProblem(null)
     deleteRow(kind, row).catch((error: unknown) => setProblem(`Could not delete ${row.name}: ${errorText(error)}`))
@@ -99,7 +108,7 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
             {title === 'Online' && available.length > 0 && (
               <button type="button" className={editing === 'add' || (editing && !editing.connected) ? 'on' : ''} onClick={() => setEditing('add')}>
                 <Plus size={14} aria-hidden="true" />
-                <span>Connect provider</span>
+                <span className="sp-rail-name">Connect provider</span>
               </button>
             )}
           </div>
@@ -109,7 +118,9 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
         <div className="sp-main sp-connections">
           {available.map((id) => (
             <button key={id} type="button" className="sp-connect" onClick={() => setEditing({ id, connected: false })}>
-              {SPEECH_PROVIDERS[id]}<Plus size={14} aria-hidden="true" />
+              <ProviderIcon providerId={id} size={14} />
+              <span className="sp-connect-name">{SPEECH_PROVIDERS[id]}</span>
+              <Plus size={14} aria-hidden="true" />
             </button>
           ))}
         </div>
@@ -126,7 +137,12 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
           {alert && <p className="sp-note sp-problem" role="alert">{alert}</p>}
           {!find && place.kind === 'online' && (
             <div className="sp-note sp-key-line">
-              {sentTo(kind, place.name)}
+              <span className="sp-sent">{sentTo(kind, place.name)}</span>
+              {place.list && (
+                <button type="button" className="settings-icon-btn" title="Refresh models" aria-label={`Refresh the models of ${place.name}`} aria-busy={refreshing.includes(provider) || undefined} onClick={() => refresh(provider, place.name)}>
+                  <RefreshCw size={14} aria-hidden="true" className={refreshing.includes(provider) ? 'icon-spin' : undefined} />
+                </button>
+              )}
               {isSpeechProvider(provider) && (
                 <button type="button" className="settings-icon-btn" title="Manage speech key" aria-label={`Manage ${place.name} speech key`} onClick={() => setEditing({ id: provider, connected: true })}>
                   <KeyRound size={14} />
@@ -203,11 +219,11 @@ function sectionsOf(kind: PhoneSpeechKind, place: ModelPlace, rows: readonly Mod
 }
 
 function PlaceButton({ place, on, onClick }: { place: ModelPlace; on: boolean; onClick: () => void }) {
-  const Icon = PLACE_ICONS[place.kind]
+  const Icon = place.kind === 'here' ? Monitor : Laptop
   return (
     <button type="button" className={`${on ? 'on' : ''}${place.offline ? ' offline' : ''}`} aria-current={on || undefined} title={place.offline ? `${place.name} (offline)` : place.name} onClick={onClick}>
-      <Icon size={14} aria-hidden="true" />
-      <span>{place.name}</span>
+      {place.kind === 'online' ? <ProviderIcon providerId={place.id.slice('online:'.length)} size={14} /> : <Icon size={14} aria-hidden="true" />}
+      <span className="sp-rail-name">{place.name}</span>
       {place.rows.length > 0 && <span className="sp-n">{place.rows.length}</span>}
     </button>
   )

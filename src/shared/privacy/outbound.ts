@@ -203,12 +203,12 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     kind: 'contacted',
     hosts: [
       'api.cartesia.ai', 'api.deepgram.com', 'api.elevenlabs.io', 'api.groq.com', 'api.inworld.ai',
-      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'stt-rt.soniox.com',
+      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'api.soniox.com', 'stt-rt.soniox.com',
       'api.together.ai', 'ai-gateway.vercel.sh', 'api.grok.com'
     ],
-    when: 'When you use an online listening or speaking model. While ElevenLabs, OpenRouter or Vercel is connected for speech, Mousse also reads what its key has left and used, about once an hour. While OpenRouter is connected, Mousse also checks its public model lists and prices.',
-    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. Model list and usage requests contain no recording or text.',
-    sources: ['src/mms/providers/elevenLabsUsage.ts', 'src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/openRouterVoices.ts']
+    when: 'When you use an online listening or speaking model. While connected, Mousse checks OpenRouter’s public model lists and prices, your ElevenLabs voice list and, once a day or when you press Refresh, the model lists of Cartesia, Deepgram, ElevenLabs, Mistral, Soniox, Together AI and Vercel. About once an hour, Mousse also checks usage and remaining credit for connected ElevenLabs, OpenRouter and Vercel speech keys.',
+    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. List and usage requests contain no recording or text, only your API key for that provider, and none for public OpenRouter lists.',
+    sources: ['src/mms/providers/elevenLabsUsage.ts', 'src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/speechModelLists.ts', 'src/mms/providers/voice/openRouterVoices.ts', 'src/mms/providers/voice/elevenVoices.ts']
   },
   {
     label: 'Bug reports (Mousse and GitHub)',

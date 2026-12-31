@@ -5616,6 +5616,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await ctx.mms.providerAuth.setSpeechKey(providerId, p.apiKey === null ? null : asString(p.apiKey, 'apiKey', 8192), p.replace === true)
       return { ok: true }
     }
+    case 'providers.refreshSpeechModels': {
+      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Refresh speech models on this computer.')
+      await ctx.mms.providerAuth.refreshSpeechModels(asString(isObject(params) ? params.providerId : undefined, 'providerId', 128))
+      return { ok: true }
+    }
     case 'providers.synthesizeSpeech': {
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)

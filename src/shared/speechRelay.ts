@@ -235,6 +235,8 @@ export interface PhoneSpeechOptions {
   warmKeepsListening?: true
   /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
   modelVoices?: string[]
+  /** Display names in modelVoices order when a provider uses opaque ids. */
+  modelVoiceLabels?: string[]
   /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */
   providers: PhoneSpeechProviderModel[]
   /**
