@@ -78,6 +78,8 @@ export const HOLD_MS = 2 * 60_000
 const TRIES = 5
 /** Reads of a Group that changes meanwhile. */
 const READS = 3
+/** What a read of the rights ends with when the Group changed under it. The next one can hold. */
+const CHANGED = new Set<unknown>(['cannot_check', 'unavailable', 'withdrawn', 'stale_generation'])
 
 /**
  * The thread a channel's job names, which no thread ever has. This build never reads it. A build that knows no
@@ -308,7 +310,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
 
   async run({ jobId, channel, at, still }: Parameters<ScheduledChannelRunner['run']>[0]): Promise<ChannelRunResult> {
     const account = this.owner()
-    if (!account) return { kind: 'waiting' }
+    if (!account) return this.waits('no_account')
     if (account !== channel.account) return { kind: 'skipped', reason: 'You were signed in as someone else.' }
     const kept = this.open(channel)
     if (!kept) return { kind: 'skipped', reason: 'Secure storage on this computer could not open it.' }
@@ -316,7 +318,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const { groupId } = channel
     const { channelId, botId } = kept
     const listens = () => (botId ? this.deps.listens?.(groupId, { botId, channelId }) : undefined)
-    if (listens() === 'later' && this.holds(jobId, at)) return { kind: 'waiting' }
+    if (listens() === 'later' && this.holds(jobId, at)) return this.waits('bot_not_listening')
     try {
       const place = { ...kept, groupId }
       const capabilities = await this.deps.groups.capabilities()
@@ -367,13 +369,13 @@ export class ChannelSchedules implements ScheduledChannelRunner {
         return this.done(jobId, { kind: 'skipped', reason: 'Another summary was already made for this time.' })
       }
       // Paused, changed, deleted, signed out or closing: nothing was written, and whoever did that decides what is next.
-      if (code === 'withdrawn') return { kind: 'waiting' }
+      if (code === 'withdrawn' && !live()) return this.waits('withdrawn')
       if (code === 'access_denied' || code === 'not_found') return this.done(jobId, { kind: 'ended', reason: LOST })
       if (code === 'model_unavailable') return this.done(jobId, { kind: 'skipped', reason: NO_MODEL })
       if (code === 'model_failed') return this.done(jobId, { kind: 'skipped', reason: 'Its model did not answer.' })
       if (code === 'unprotected' || code === 'storage_unavailable') return this.done(jobId, { kind: 'skipped', reason: 'Secure storage on this computer was not available.' })
       if (code === 'unsupported' && kept.rollup?.from) return this.done(jobId, { kind: 'skipped', reason: GROUP_NOT_GUARDED })
-      if (GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'stale_revision' || code === 'stale_generation') return this.later(jobId, at)
+      if (GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'withdrawn' || code === 'stale_revision' || code === 'stale_generation') return this.later(jobId, at, code)
       console.warn('[groups] a scheduled message was refused', { code })
       return this.done(jobId, { kind: 'skipped', reason: 'The Group did not take the message.' })
     }
@@ -398,12 +400,18 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     return this.done(jobId, { kind: 'sent', ...(unsure ? { unsure: true as const } : {}) })
   }
 
-  private later(jobId: string, at: string): ChannelRunResult {
+  /** Goes on at the next word that it may, or at its next time. The log has the code alone: nothing of the Group, its people or the words. */
+  private waits(code: string): ChannelRunResult {
+    console.warn('[groups] a schedule waits', { code })
+    return { kind: 'waiting' }
+  }
+
+  private later(jobId: string, at: string, code: unknown): ChannelRunResult {
     const before = this.tried.get(jobId)
     const times = before?.at === at ? before.times + 1 : 1
     if (times >= TRIES) return this.done(jobId, { kind: 'skipped', reason: 'The Group could not be reached.' })
     this.tried.set(jobId, { at, times })
-    return { kind: 'waiting' }
+    return this.waits(typeof code === 'string' ? code : 'unknown')
   }
 
   private done(jobId: string, result: ChannelRunResult): ChannelRunResult {
@@ -439,9 +447,15 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       if (!channel.isGeneral && !channel.botIds.includes(botId)) throw new Refused('ended', 'Its bot is no longer in this channel.')
       if (bot.inactive) throw new Refused('skipped', 'Its bot was inactive.')
       if (channel.adminsOnly) throw new Refused('skipped', 'Only admins can post in this channel.')
-      const authority = await this.deps.rights(groupId)
-      const rights = await authority.call('groups.rights.read', { groupId, botId })
-      if (!authority.still()) continue
+      let rights: Record<string, unknown>
+      try {
+        const authority = await this.deps.rights(groupId)
+        rights = await authority.call('groups.rights.read', { groupId, botId })
+        if (!authority.still()) continue
+      } catch (error) {
+        if (read + 1 < READS && still() && CHANGED.has(codeOf(error))) continue
+        throw error
+      }
       if (rights.groupId !== groupId || rights.botId !== botId || typeof rights.set !== 'boolean') throw refusal('cannot_check')
       if (rights.personal !== true && !rights.set) throw new Refused('skipped', 'Nobody may ask this bot yet.')
       if (!still()) throw refusal('withdrawn')

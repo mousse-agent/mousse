@@ -18,7 +18,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { Desktop } from './desktop.mjs'
-import { NativeDevice } from './device.mjs'
+import { addDevice, NativeDevice } from './device.mjs'
 import { GnomeKeyring } from './keyring.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { ModelStandin } from './model-standin.mjs'
@@ -209,6 +209,24 @@ async function as(groupName, who, act) {
     })
   } finally {
     await device.stop()
+  }
+}
+
+/**
+ * Before the app starts: another device of the owner, `mina-2`, with a key of its own. With a copy of the app's key the
+ * server takes both for one device, and the first thing `mina-2` watches puts its seal key in the place of the app's. From
+ * then until its Group changes the app can't read what its owner's bots may do (`cannot_check`).
+ */
+async function secondDevice(group, appFolder) {
+  server.provision(place('mina-2'), { profileId: id(), groups: [] })
+  const first = new NativeDevice({ binary: client, folder: appFolder })
+  const second = new NativeDevice({ binary: client, folder: place('mina-2') })
+  try {
+    await reads(first)
+    await addDevice({ approver: first, added: second, group })
+  } finally {
+    await first.stop()
+    await second.stop()
   }
 }
 
@@ -1099,14 +1117,9 @@ async function runSchedulesScenario() {
     offerModel()
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key') }
     const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
-    for (const to of [minaGroups, place('mina-2')]) server.provision(to, { profileId: id(), groups: [group], keys: { [group]: 'mina.key' } })
+    server.provision(minaGroups, { profileId: id(), groups: [group], keys: { [group]: 'mina.key' } })
     await server.start()
-    const mina = new NativeDevice({ binary: client, folder: place('mina-2') })
-    try {
-      await reads(mina)
-    } finally {
-      await mina.stop()
-    }
+    await secondDevice(GROUP, minaGroups)
     await desktop.start()
     await desktop.enter()
     await desktop.openChannel(GROUP, 'general')

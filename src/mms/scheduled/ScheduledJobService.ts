@@ -206,6 +206,8 @@ export class ScheduledJobService extends EventEmitter {
   private readonly waitingChannels = new Map<string, number>()
   /** Grows with each change that can let a waiting one run. A run that began before it is not held back after it. */
   private channelChanges = 0
+  /** Channel jobs that wait again though something was said while they ran. They are run once more, as nobody says it twice. */
+  private readonly toldMeanwhile = new Set<string>()
   /** The profile's saved keys, by name; without it a job that names keys runs as if they were stored. */
   private keyStore: { has(name: string): boolean } | null = null
   /** The inbox's record of runs; without it runs are only in each job's history. */
@@ -268,12 +270,13 @@ export class ScheduledJobService extends EventEmitter {
     pause: (id: string): boolean => this.changeChannel(id, () => this.store.pauseJob(id)),
     resume: (id: string, starter: Starter): boolean => this.changeChannel(id, () => this.store.resumeJob(id, starter)),
     remove: (id: string): boolean => this.changeChannel(id, () => this.store.deleteJob(id)),
-    /** A Group may be reachable again: what waited for one is tried once more, now. */
-    ready: (): void => {
+    /** A Group may be reachable again, or that one be read again: what waited for it is tried once more, now. */
+    ready: (groupId?: string): void => {
       this.channelChanges += 1
       if (!this.waitingChannels.size) return
-      this.waitingChannels.clear()
-      this.wake()
+      const waited = [...this.waitingChannels.keys()].filter((id) => groupId === undefined || this.store.getJob(id)?.channel?.groupId === groupId)
+      for (const id of waited) this.waitingChannels.delete(id)
+      if (waited.length) this.wake()
     }
   }
 
@@ -953,6 +956,8 @@ export class ScheduledJobService extends EventEmitter {
       this.lastTickError = error instanceof Error ? error.message : String(error)
     }).finally(() => {
       if (this.inFlight.get(job.id) === tracked) this.inFlight.delete(job.id)
+      // Only now can it be claimed again.
+      if (this.toldMeanwhile.delete(job.id)) this.wake()
     })
     this.inFlight.set(job.id, tracked)
   }
@@ -1095,6 +1100,7 @@ export class ScheduledJobService extends EventEmitter {
       if (this.store.releaseClaim(job.id, token)) this.ownedRunClaims.delete(job.id)
       const next = computeNextRun(job.schedule, at)
       if (changes === this.channelChanges) this.waitingChannels.set(job.id, next ? Date.parse(next) : Infinity)
+      else this.toldMeanwhile.add(job.id)
       return
     }
     const reason = 'reason' in result ? result.reason : undefined
