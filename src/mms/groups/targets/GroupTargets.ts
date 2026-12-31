@@ -100,8 +100,8 @@ export class GroupTargets implements GroupTargetsPort {
     }
     if (already(reader.kept())) return { itemId }
     let still = () => true
+    if (kind === 'target') ownersOwn(turn)
     if (reader.says()) {
-      if (kind === 'target') ownersOwn(turn)
       await this.theirs(groupId, reader.memberId, { botId, channelId: this.deps.home(groupId, botId) })
       still = reader.says
     } else if (botId === by) {
@@ -134,8 +134,8 @@ export class GroupTargets implements GroupTargetsPort {
     const reader = await this.reader(by, groupId, turn)
     const first = reader.find(reader.kept(), itemId)
     let still = () => true
+    if (state === 'dropped' || title !== undefined || due !== undefined) ownersOwn(turn)
     if (reader.says()) {
-      if (state === 'dropped' || title !== undefined || due !== undefined) ownersOwn(turn)
       await this.theirs(groupId, reader.memberId, first)
       still = reader.says
     } else if (first.botId !== by) {
@@ -374,7 +374,10 @@ export class GroupTargets implements GroupTargetsPort {
 
 /** Whether the turn is the owner's, or goes on with what they began. A new way for one to begin gives nothing until it is named here. */
 const forOwner = (turn?: GroupItemTurn) => (turn?.begun?.by === 'owner' || turn?.begun?.by === 'continued') && turn.begun.still() === true
-/** For what can't be undone, as only the latest state of an item is kept, and for a new target: their own words, now. */
-const ownersOwn = (turn?: GroupItemTurn) => { if (turn?.begun?.by !== 'owner') throw refusal('owners_words') }
+/**
+ * For what can't be undone, as only the latest state of an item is kept, and for a new target. A turn that brings a result
+ * never does these, also when its chain is over by now and the bot has only what every bot has.
+ */
+const ownersOwn = (turn?: GroupItemTurn) => { if (turn?.begun?.by === 'continued') throw refusal('owners_words') }
 const isBot = (actor: GroupItemActor, botId: string) => actor !== 'owner' && actor.botId === botId
 const validMeasure = ({ goal, now, unit }: GroupItemMeasure) => isGroupItemNumber(goal) && isGroupItemNumber(now) && isGroupItemUnit(unit)
