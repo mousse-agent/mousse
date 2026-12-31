@@ -14,7 +14,7 @@
         "src/renderer/stores/botsStore.ts"
       ],
       "claimedAt": "2026-12-31T06:31:22.018Z",
-      "expiresAt": "2026-12-31T10:31:22.018Z"
+      "expiresAt": "2026-12-31T13:00:32.835Z"
     },
     {
       "task": "feat/hello-names-its-computer",
