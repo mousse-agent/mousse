@@ -2748,11 +2748,11 @@ export class BotStore {
     ))
   }
 
-  /** Whether a turn that ended well took in job `id`'s notice of run `runId`: a turn that failed or was stopped may not have read it. */
-  replyRead(id: string, runId: string): boolean {
+  /** Whether the bot has job `id`'s notice of run `runId`, or is about to read it: a turn that failed or was stopped may not have. */
+  replyGiven(id: string, runId: string): boolean {
     return Boolean(this.get(
       `SELECT 1 FROM bot_activations WHERE idempotency_key >= ? AND idempotency_key < ? AND json_extract(trigger_json, '$.issued.run') = ?
-         AND (status = 'done' OR (status = 'cancelled' AND end_reason = 'merged')) LIMIT 1`,
+         AND (status NOT IN ('failed', 'cancelled') OR end_reason = 'merged') LIMIT 1`,
       `job:${id}:`, `job:${id};`, runId
     ))
   }

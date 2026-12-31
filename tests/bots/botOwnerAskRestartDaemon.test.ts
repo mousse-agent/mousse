@@ -513,9 +513,11 @@ it('the owner hears each reply of a thread the bot started once: beside its work
   await vi.waitFor(() => expect(heard()).toHaveLength(2), { timeout: 30_000 })
   await say('Once more please')
   await vi.waitFor(() => expect(heard()).toHaveLength(3), { timeout: 30_000 })
-  // Late looks at the thread, as each upkeep pass takes, tell nothing again.
+  // A late look at the thread, as each upkeep pass takes, tells nothing again. A notice is saved as it is made.
+  const notices = () => daemon.store.all("SELECT id FROM bot_activations WHERE idempotency_key LIKE 'job:%'").length
+  const before = notices()
   await bots.maintain()
-  await new Promise((resolve) => setTimeout(resolve, 500))
+  expect(notices()).toBe(before)
   expect(heard()).toEqual(['Heard: Reply one: which color?', 'Heard: Reply two: page A is fixed.', 'Heard: Reply three: checked again.'])
   expect(daemon.store.openJobsOn(threadId!)).toEqual([])
 })

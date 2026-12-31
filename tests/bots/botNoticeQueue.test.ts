@@ -12,8 +12,10 @@
  * turn runs (read at its next step, handed back, or never offered), a fast notice, a batch past the character cap.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { NOTICES_CAME_STEER } from '../../src/mms/bots/activation/BotEngine'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
+import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { notice } from '../../src/shared/mousseContext'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -233,6 +235,44 @@ describe('a thread that replies while its subagents still work', () => {
     await replies('r1', 'Page A is fixed.', 'done')
     const end = noticesOf(jobId!)[1]!
     expect((end.trigger as { input: string }).input.includes('Page A is fixed.')).toBe(repeats)
+  })
+
+  it('an end that comes while the bot reads that reply does not hand it over twice', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.')
+    const { payload, prepared } = await start(f, noticesOf(jobId!)[0]!.id)
+    expect(prepared.prompt).toContain('Page A is fixed.')
+    await replies('r1', 'Page A is fixed.', 'done')
+    expect(prepared.steer!.peek()).toContain('nothing it started still works')
+    expect(prepared.steer!.peek()).not.toContain('Page A is fixed.')
+    await finish(f, payload, 'completed', { text: '[SILENT]' })
+  })
+
+  it('a reply is told while a subagent waits for a person, beside what waits and once', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Half of page A is fixed.', 'needs_input')
+    await replies('r1', 'Half of page A is fixed.', 'needs_input')
+    const inputs = noticesOf(jobId!).map((entry) => (entry.trigger as { input: string }).input)
+    expect(inputs.map((input) => [input.includes('waits for a person'), input.includes('Half of page A is fixed.')]).sort()).toEqual([[false, true], [true, false]])
+    expect(f.store.job(jobId!)!.state).toBe('needs_input')
+  })
+
+  it('a bot whose permissions were taken back is told nothing, and the newest reply once they are back; a deleted one never', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    // Wider than the starter permissions, which need no approval.
+    const entry = f.bots.get(botId)
+    const saved = f.bots.save({ ...entry.draft, permissions: { ...entry.published!.permissions, appTools: [...entry.published!.permissions.appTools, BOT_THREADS_PERMISSION] } }, entry.draftHash)
+    const digest = botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions)
+    f.bots.approve(botId, digest)
+    f.bots.revoke(botId)
+    await replies('r1', 'First.')
+    expect(noticesOf(jobId!)).toEqual([])
+    f.bots.approve(botId, digest)
+    await replies('r1', 'First.')
+    expect(noticesOf(jobId!)).toHaveLength(1)
+    await f.bots.service.delete(botId, 'local')
+    await replies('r2', 'Second.')
+    expect(noticesOf(jobId!)).toHaveLength(1)
   })
 
   it('a subagent that works again after the job ended does not tell the old reply anew', async () => {

@@ -19,12 +19,18 @@ it('is not done until the turn that answers its subagent ended, and gives each t
     { id: 'parent', name: 'Page A', createdByThreadId: 'chat' },
     { id: task.childThreadId, createdByThreadId: 'parent', lineage: { parentThreadId: 'parent', rootThreadId: 'parent', relationship: 'subagent' } }
   ]
+  const asking = new Set<string>()
   const seen = () => jobThreadIn({
-    threads: { listAllThreads: () => threads }, engine: f.engine, asks: () => false,
+    threads: { listAllThreads: () => threads }, engine: f.engine, asks: (id) => asking.has(id),
     recorded: (threadId, runId) => readRunResultText(f.store, threadId, runId)
   }, 'parent')
   f.engine.markTerminal(first.runId, 'completed', undefined, { resultText: 'Which color?' })
   expect(seen()).toMatchObject({ status: 'subagents', runId: first.runId })
+
+  // The subagent waits for a person: the reply is there all the same.
+  asking.add(task.childThreadId)
+  expect(seen()).toMatchObject({ status: 'needs_input', runId: first.runId })
+  asking.clear()
 
   f.finish(task.childRunId, 'Looks good.')
   for (const effect of f.outbox.listForThread('parent')) f.outbox.cancel(effect.effectId, f.now(), 'test')

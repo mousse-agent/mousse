@@ -14233,12 +14233,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * One job's thread stands as `seen`: back to working quietly (a person answered), or a notice turn in the bot's chat
    * when it waits for a person or its turn ended (`deliverJobNotice`), with its result line. A turn that ended while its
-   * subagents still work gives the bot its reply too, once, and the job goes on.
+   * subagents still work or wait for a person gives the bot its reply too (`tellReply`), and the job goes on.
    */
   private stepJob(job: BotJob, seen: JobThreadView): void {
     const step = jobStep(job, jobStateOf(seen.status))
     if (!step) {
-      if (seen.status === 'subagents') this.tellReply(job, seen)
+      if (!BOT_JOB_ENDED.has(job.state)) this.tellReply(job, seen)
       return
     }
     const line = BOT_JOB_ENDED.has(step.state) ? endedLine(seen) : undefined
@@ -14252,16 +14252,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!step.notice) {
       if (!this.store.moveJob(job.id, job.state, step.state)) return
       this.changed({ botId: job.botId })
-      if (seen.status === 'subagents') this.tellReply({ ...job, state: step.state }, seen)
+      this.tellReply({ ...job, state: step.state }, seen)
       return
     }
-    void this.deliverJobNotice(job, step.state, line, seen).catch((error: unknown) => {
+    const waits = step.state === 'needs_input'
+    // What it asks and what it replied are two notices: the first names no run, as it tells of none.
+    void this.deliverJobNotice(job, step.state, line, waits ? { ...seen, runId: undefined, result: undefined } : seen).catch((error: unknown) => {
       console.warn('a bot job\'s notice could not be delivered', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
     })
+    if (waits) this.tellReply({ ...job, state: step.state }, seen)
   }
 
   /**
-   * Gives the bot the reply job `job`'s thread ended its turn on while its subagents still work, once per run. A bot that
+   * Gives the bot the reply job `job`'s thread ended its turn on while its subagents are not done, once per run. A bot that
    * can't take it now is given it on a later look, unless a newer reply took its place: nothing shows in the chat for it.
    */
   private tellReply(job: BotJob, seen: JobThreadView): void {
@@ -14286,7 +14289,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
-    const told = BOT_JOB_ENDED.has(state) && seen.runId !== undefined && this.store.replyRead(job.id, seen.runId)
+    const told = BOT_JOB_ENDED.has(state) && seen.runId !== undefined && this.store.replyGiven(job.id, seen.runId)
     const input = jobNoticeInput(next, state === 'running' || BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(told ? { told } : {}), ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = registry.pausedReason === 'usage_limit'
     if (paused && state === 'running') return
@@ -14304,7 +14307,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (state === 'running') {
         if (this.store.replyTold(job.botId, job.threadId, seen.runId!)) return undefined
         refused = queue()
-        if (refused || !this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
+        if (refused || !this.store.moveJob(job.id, job.state, job.state, { ...(line ? { line } : {}), notice: true })) return undefined
         this.takeReadNotice(this.store.activation(activationId))
         return true
       }

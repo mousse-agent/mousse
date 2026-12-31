@@ -407,10 +407,11 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const listed = exact ? { status: endedAs(exact) } : launchedThreadsIn({ ...profile, threads: { listAllThreads: () => [own, ...below] } }, new Set([creator]))[0]
   if (!listed) return { status: 'idle', ...(title ? { title } : {}) }
   // A subagent that just ended tells the thread, whose next turn answers it: until that turn starts it is not done.
-  if (listed.status === 'subagents' || (listed.status === 'done' && !exact && !thread.archivedAt && nextTurnComes(profile.engine.store, threadId))) {
-    const last = profile.engine.store.latestRun(threadId)
-    return { status: 'subagents', ...(title ? { title } : {}), ...(last?.status === 'completed' ? replyOf(last) : {}) }
-  }
+  const waits = listed.status === 'subagents' || (listed.status === 'done' && !exact && !thread.archivedAt && nextTurnComes(profile.engine.store, threadId))
+  // Its own turn ended while a subagent works, or waits for a person: what it replied is told now.
+  const last = waits || listed.status === 'needs_input' || listed.status === 'on_hold' ? profile.engine.store.latestRun(threadId) : undefined
+  const replied = last?.status === 'completed' ? replyOf(last) : {}
+  if (waits) return { status: 'subagents', ...(title ? { title } : {}), ...replied }
   const ended = listed.status === 'done' || listed.status === 'failed' || listed.status === 'stopped'
   // Only a run that ended: one stranded in the queue (its start ended without starting it) reads as stopped, but it never
   // ran, and a notice issued for it must not be bound to it (`BotIssuedFor`).
@@ -422,7 +423,7 @@ export function jobThreadIn(profile: Parameters<typeof launchedThreadsIn>[0] & {
   const setupFailure = failure ? { reason: failure.reason, ...(failure.detail ? { detail: failure.detail } : {}), retryable: failure.retryable } : undefined
   // Who or what stopped it, as its run's end recorded it: a restart or its launcher's Stop is never the owner's.
   const stoppedBy = listed.status === 'stopped' ? jobStopCauseOf(run) : undefined
-  return { status: listed.status, ...(title ? { title } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? replyOf(run) : {}) }
+  return { status: listed.status, ...(title ? { title } : {}), ...(asks?.length ? { asks } : {}), ...(setupFailure ? { setupFailure } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(run ? replyOf(run) : replied) }
 }
 
 /**
