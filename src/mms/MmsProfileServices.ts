@@ -2222,8 +2222,9 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       codec: createSecretCodec,
       home: (groupId, botId) => this.groupResponders.home(groupId, botId),
-      // Nobody proves here yet whose words began the turn, so each counts as somebody else's.
-      manages: (ask) => this.reportingLines.permit({ ...ask, begun: undefined })
+      // The say of the bot that made the Group is asked for apart, below: here only the lines decide.
+      manages: (ask) => this.reportingLines.permit({ ...ask, begun: undefined }),
+      creator: (groupId, botId) => this.groupCreators.check(groupId, botId)
     })
     this.channelSchedules = new ChannelSchedules({
       groups: this.groups,
