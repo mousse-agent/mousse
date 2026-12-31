@@ -60,7 +60,7 @@ const messageOf = (error: unknown): string => (error instanceof Error ? error.me
 interface Seen {
   state: WakeThreadState
   /** Runs seen ending there, by id: a wake waiting on one of them fires with its outcome. */
-  endedRuns: Map<string, { status: string; endedAt: string }>
+  endedRuns: Map<string, { status: string; endedAt: string; runId?: string }>
 }
 
 export class RemoteWakeThreads {
@@ -142,10 +142,10 @@ export class RemoteWakeThreads {
     const title = ref ? this.deps.describe(ref.node, ref.id).title : undefined
     const named = title ? { title } : {}
     const prior = this.seen.get(threadId)
-    const endedRuns = prior?.endedRuns ?? new Map<string, { status: string; endedAt: string }>()
+    const endedRuns = prior?.endedRuns ?? new Map<string, { status: string; endedAt: string; runId?: string }>()
     let state: WakeThreadState
     if (reply.status === 'finished') {
-      const lastRun = { status: reply.run?.status ?? 'completed', endedAt: new Date(this.now()).toISOString() }
+      const lastRun = { status: reply.run?.status ?? 'completed', endedAt: new Date(this.now()).toISOString(), ...(reply.run?.runId ? { runId: reply.run.runId } : {}) }
       if (reply.run?.runId) endedRuns.set(reply.run.runId, lastRun)
       if (reply.continuedFrom) endedRuns.set(reply.continuedFrom, lastRun)
       // A finished run's answer does not say whether a message waits behind it: the thread counts as busy until the next

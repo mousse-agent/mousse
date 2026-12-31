@@ -2786,25 +2786,28 @@ export class BotStore {
     return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
   }
 
-  /** Job `job`, on another computer, follows run `runId` there from now on: its end is news for the bot. */
-  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: this.now() }))
+  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started: its end is news for the bot. */
+  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: this.now(), by }))
   }
 
-  /** The run `followRemoteRun` kept for the job; undefined for work from before Mousse followed it. */
-  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string } | undefined {
+  /** The run `followRemoteRun` kept for the job, since when, and the turn that started it; undefined for work from before Mousse followed it. */
+  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string } | undefined {
     const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', job.botId, `${REMOTE_WORK_KEY}${job.id}`)?.value
-    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string }
+    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string }
   }
 
   /**
-   * Whether a wake of the bot tells it of thread `threadId`'s work handed on at `since`: one still waits on the thread's
-   * turn `runId` or on its being done, or one set since then fired with what the thread did.
+   * What a wake of the bot has to do with the end of run `runId` of thread `threadId`, handed on at `since`: `waits`, one is
+   * still to tell of it; or what the wake that told of it said. Undefined: none does, as when it was cancelled or gave up.
    */
-  wakeTellsOf(botId: string, threadId: string, runId: string, since: string): boolean {
-    return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status <> 'cancelled' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf).some((wake) =>
-      wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || wake.event.runId === runId)
-      && (wake.fired ? wake.fired.kind === 'thread' && wake.createdAt >= since : wake.status === 'waiting'))
+  wakeOnRun(botId: string, threadId: string, runId: string, since: string): 'waits' | { told: string } | undefined {
+    const wakes = this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status <> 'cancelled' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf)
+      .filter((wake) => wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || wake.event.runId === runId))
+    for (const { fired, dueAt } of wakes)
+      // By the run it saw end. One that names none (the thread was archived, or an older build fired it) counts by its time.
+      if (fired?.kind === 'thread' && (fired.runId ? fired.runId === runId : dueAt >= since)) return { told: fired.status }
+    return wakes.some((wake) => !wake.fired && wake.status === 'waiting') ? 'waits' : undefined
   }
 
   private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {

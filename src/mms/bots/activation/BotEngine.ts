@@ -406,6 +406,9 @@ export class BotFileAccessRefusal extends BotEngineError {
   }
 }
 
+/** Most runs of older work on one computer read at once (`BotEngine.remoteWork`). */
+const OLDER_REMOTE_WORK_AT_ONCE = 2
+
 export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
@@ -14092,10 +14095,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const job = this.store.db.transaction(() => {
         const attached = attach()
         const row = attached && this.store.job(attached.jobId)
-        if (row && !row.endedAt && result.threadId && isQualifiedId(result.threadId) && result.runId) this.store.followRemoteRun(row, result.runId)
+        if (row && !row.endedAt && result.threadId && isQualifiedId(result.threadId) && result.runId) this.store.followRemoteRun(row, result.runId, from)
         return attached
       })
-      this.host.followRemoteWork?.(this.remoteWork())
+      this.syncRemoteWork()
       this.changed({ botId })
       return job
     },
@@ -14252,39 +14255,61 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  /** The bots' open work on other computers whose run there is known: what is followed (`BotEngineHost.followRemoteWork`). */
+  /**
+   * The bots' open work on other computers to follow now (`BotEngineHost.followRemoteWork`): none a wake of the bot still
+   * waits on, which tells of it. Work from before Mousse followed such runs goes a little at a time for each computer.
+   */
   remoteWork(): RemoteWork[] {
+    const older = new Map<string, number>()
     return this.store.openJobs().flatMap((job) => {
-      const work = isQualifiedId(job.threadId) ? this.remoteWorkOf(job) : undefined
-      return work ? [work] : []
+      const work = isQualifiedId(job.threadId) ? this.openRemoteWork(job.id) : undefined
+      if (!work || this.store.remoteRunOf(job)) return work ?? []
+      const node = parseQualifiedId(job.threadId)!.node
+      const count = (older.get(node) ?? 0) + 1
+      older.set(node, count)
+      return count <= OLDER_REMOTE_WORK_AT_ONCE ? work : []
     })
   }
 
-  /** Work `jobId` while it is open and still waits for run `runId`. */
-  openRemoteWork(jobId: string, runId: string): RemoteWork | undefined {
+  /** Work `jobId` as it is followed now, for run `runId` when given: open, and not a wake's to tell of. */
+  openRemoteWork(jobId: string, runId?: string): RemoteWork | undefined {
     const job = this.store.job(jobId)
-    const work = job && !job.endedAt && !this.store.registry(job.botId)?.deletedAt ? this.remoteWorkOf(job) : undefined
-    return work?.runId === runId ? work : undefined
+    if (!job || job.endedAt || this.store.registry(job.botId)?.deletedAt) return undefined
+    const sent = this.store.remoteRunOf(job)
+    const run = sent?.run ?? (job.ownerAsk ? this.ownerAsks.runOn(job.ownerAsk, job.threadId) : undefined)
+    if (!run || (runId !== undefined && runId !== run) || (sent && this.store.wakeOnRun(job.botId, job.threadId, run, sent.at) === 'waits')) return undefined
+    // Read as whoever had this run started: more work for the same ask may come from another of the owner's devices.
+    return { jobId: job.id, threadId: job.threadId, runId: run, starter: this.starterOfId(sent?.by ?? job.activationId) }
   }
 
-  private remoteWorkOf(job: BotJob): RemoteWork | undefined {
-    const runId = this.store.remoteRunOf(job)?.run ?? (job.ownerAsk ? this.ownerAsks.runOn(job.ownerAsk, job.threadId) : undefined)
-    return runId ? { jobId: job.id, threadId: job.threadId, runId, starter: this.starterOfId(job.activationId) } : undefined
+  /** Follows the bots' work on other computers, and ends what a wake told of. */
+  private syncRemoteWork(): void {
+    for (const job of this.store.openJobs()) {
+      const sent = isQualifiedId(job.threadId) ? this.store.remoteRunOf(job) : undefined
+      const wake = sent && this.store.wakeOnRun(job.botId, job.threadId, sent.run, sent.at)
+      if (typeof wake === 'object') this.endQuietly(job, wake.told === 'failed' ? 'failed' : wake.told === 'completed' || wake.told === 'archived' ? 'done' : 'stopped')
+    }
+    this.host.followRemoteWork?.(this.remoteWork())
+  }
+
+  private endQuietly(job: BotJob, state: BotJobState, line?: string): void {
+    if (this.store.moveJob(job.id, job.state, state, line ? { line } : {})) this.changed({ botId: job.botId })
   }
 
   /**
    * The run that did a bot's work on another computer ended there: the bot is told as of a thread here, with what it
-   * replied. Nothing is told, and the job just ends, when a wake of the bot tells it of the same end, or for work handed
-   * on before Mousse followed such runs: its end may be weeks old.
+   * replied. Nothing is told, and the job just ends, when a wake told the bot of the same end, or for work handed on
+   * before Mousse followed such runs: its end may be weeks old. While a wake waits on it, the end is the wake's to tell;
+   * should that be cancelled or give up, the run is followed again (`remoteWork`).
    */
   remoteWorkEnded(work: RemoteWork, end: RemoteWorkEnd): void {
     const job = this.store.job(work.jobId)
     if (!job || !this.openRemoteWork(work.jobId, work.runId)) return
-    const since = this.store.remoteRunOf(job)?.at
+    const sent = this.store.remoteRunOf(job)
     const seen: JobThreadView = { ...end, title: job.title, runId: work.runId, elsewhere: true }
-    if (since !== undefined && !this.store.wakeTellsOf(job.botId, job.threadId, work.runId, since)) return this.stepJob(job, seen)
-    const line = endedLine(seen)
-    if (this.store.moveJob(job.id, job.state, end.status, line ? { line } : {})) this.changed({ botId: job.botId })
+    // The notice comes from whoever had this run started, and is held as their turn was.
+    if (sent && !this.store.wakeOnRun(job.botId, job.threadId, work.runId, sent.at)) return this.stepJob({ ...job, activationId: sent.by }, seen)
+    this.endQuietly(job, end.status, endedLine(seen))
   }
 
   /** Every job not ended looks at its thread: after a restart, and on each upkeep pass, so a missed change is caught. */
@@ -14296,7 +14321,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     for (const threadId of new Set(jobs.map((job) => job.threadId))) this.checkJobs(threadId)
-    this.host.followRemoteWork?.(this.remoteWork())
+    this.syncRemoteWork()
   }
 
   /**
