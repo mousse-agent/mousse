@@ -45,9 +45,10 @@ const open = (more: Partial<ChannelToolsDeps> = {}) => new ChannelTools({
   ...more
 })
 const plain = ({ serverId, tool, digest }: GroupTool) => ({ serverId, tool, digest })
-const change = (more: Partial<GroupToolsChange> = {}): GroupToolsChange => ({
+const base = (more: Partial<GroupToolsChange> = {}): GroupToolsChange => ({
   ...place, account: 'acc', opId: hex(900), expectedVersion: null, readers: readersDigest(readers), tools: [plain(READ)], ...more
 })
+const change = base
 const holds = async (tools: ChannelTools, byBot = true, tool = READ) => (await tools.forTurn(bot, access(), byBot))?.holds(tool.serverId, tool.tool) ?? false
 
 beforeEach(() => {
@@ -294,6 +295,7 @@ it('gives no tool of a setup where somebody else reads the channel, or when the 
 
 it('is read and changed by a local window alone, and giving a tool needs the system’s check', async () => {
   const domains = new DomainHandlerRegistry()
+  const change = (more: Partial<GroupToolsChange> = {}): GroupToolsChange => ({ ...base(), account: 'local', ...more })
   const service = { list: vi.fn(async () => ({}) as never), save: vi.fn(async () => ({ version: 'v' })) }
   registerGroupTools(domains, async () => service)
   const from = (connection: object, more: object = {}) => ({
