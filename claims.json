@@ -138,6 +138,21 @@
       ],
       "claimedAt": "2026-12-31T02:55:04.644Z",
       "expiresAt": "2026-12-31T04:55:04.644Z"
+    },
+    {
+      "task": "storage-saves-survive-power-loss",
+      "session": "pc-0db3bc-8c948b",
+      "machine": "pc-0db3bc",
+      "branch": "mousse/storage-cleanup-backend-implementation",
+      "paths": [
+        "src/mms/lifecycle",
+        "src/mms/worktree",
+        "src/shared/storage.ts",
+        "src/shared/storageReply.ts",
+        "src/renderer/components/storage"
+      ],
+      "claimedAt": "2026-12-31T03:44:43.878Z",
+      "expiresAt": "2026-12-31T05:44:43.878Z"
     }
   ]
 }
