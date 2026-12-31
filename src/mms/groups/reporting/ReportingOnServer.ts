@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { ReportingLimits } from '../../../shared/groupReporting'
 import { refusal } from '../bots/responderWire'
@@ -123,7 +123,7 @@ export class ReportingOnServer {
         return
       }
       const input = { expectedVersion: said.version, bots: bots.slice(0, AT_ONCE) }
-      const opId = createHash('sha256').update(JSON.stringify([account, groupId, input])).digest('hex').slice(0, 32)
+      const opId = randomBytes(16).toString('hex')
       // Kept before it is sent. After a lost answer it is this same one again, never a new one that could undo a removal.
       this.keep({ ...kept, pending: { from: kept.pending?.from ?? {}, sent: { opId, ...input } } })
     }
