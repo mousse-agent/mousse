@@ -230,8 +230,8 @@ html[data-theme='high-contrast'] :is(.extensions-head .settings-seg button.on, .
 }
 
 /* The line between two rows starts at their text, and gives way to the band of light on the one pointed at (specular.css). */
-.extension-rows > * + .extension-row::before,
-.extension-rows > * + * > .extension-row::before {
+.extension-rows > .extension-row:where(:not(:first-child))::before,
+.extension-rows > :where(:not(:first-child)) > .extension-row::before {
   content: '';
   position: absolute;
   top: 0;
@@ -679,7 +679,7 @@ button.extension-picture:focus-visible {
 .extension-features svg { flex: none; margin-top: 1px; color: var(--extension-text-2); }
 .extension-features li > span { min-width: 0; overflow-wrap: anywhere; line-height: 1.45; }
 .extension-features b { display: block; font-size: 13.5px; font-weight: 530; }
-.extension-features b + span { font-size: 12.5px; color: var(--extension-text-4); }
+.extension-features span > span { font-size: 12.5px; color: var(--extension-text-4); }
 
 .extension-examples li,
 .extension-info > div {
@@ -753,7 +753,7 @@ button.extension-picture:focus-visible {
   .extension-page-actions .toggle-switch { margin-left: auto; }
   .extension-features { grid-template-columns: minmax(0, 1fr); }
   .extension-row .extension-bots { display: none; }
-  .extension-row .extension-quiet-btn > svg + span { display: none; }
+  .extension-row .extension-quiet-btn > span:where(:not(:first-child)) { display: none; }
 }
 
 .extension-group-line {

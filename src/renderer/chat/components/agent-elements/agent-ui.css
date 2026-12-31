@@ -359,7 +359,8 @@
 
 /* Long lines wrap unless the block's Wrap toggle is off; then they scroll. Command previews and
    tool output keep one line per line. */
-.an-markdown:not(.an-code-no-header, .an-tool-quiet-output) [data-streamdown="code-block"]:not([data-wrap="off"]) :is(pre, code) {
+.an-markdown:not(.an-code-no-header, .an-tool-quiet-output, .an-code-scroll) [data-streamdown="code-block"]:not([data-wrap="off"]) :is(pre, code),
+.an-code-scroll [data-streamdown="code-block"][data-wrap="on"] :is(pre, code) {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
