@@ -22,7 +22,7 @@ export interface LegacyNet {
 
 const EMPTY: LegacyNet = { devices: [], manifests: [], records: {}, saved: {}, ssh: [] }
 
-/** The old networking's state, read every 5 seconds. A failed read keeps the last one and shows nothing. */
+/** Follow network changes and catch up with external changes on focus. */
 export function useLegacyNet(): LegacyNet & { reload: () => Promise<void> } {
   const [state, setState] = useState<LegacyNet>(EMPTY)
   const generation = useRef(0)
@@ -44,10 +44,12 @@ export function useLegacyNet(): LegacyNet & { reload: () => Promise<void> } {
     alive.current = true
     const refresh = () => void reload().catch(() => undefined)
     refresh()
-    const timer = setInterval(refresh, 5000)
+    const off = window.mousse?.net?.onUpdated?.(refresh)
+    window.addEventListener('focus', refresh)
     return () => {
       alive.current = false
-      clearInterval(timer)
+      off?.()
+      window.removeEventListener('focus', refresh)
     }
   }, [reload])
   return { ...state, reload }

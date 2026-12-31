@@ -37,6 +37,16 @@ describe('Settings, Speech', () => {
     expect(page.querySelector('.settings-item-desc')).toBeNull()
   })
 
+  it('reads one voice list and leaves other computers idle until a menu needs them', async () => {
+    const studio = vi.fn(() => studioOffer())
+    fakes.studio = studio
+    await openPage({ studio: 'open' })
+    expect(studio).not.toHaveBeenCalled()
+    expect(fakes.options).toHaveBeenCalledTimes(1)
+    expect(await openMenu('Speaking')).toContain('Studio')
+    expect(studio).toHaveBeenCalledTimes(1)
+  })
+
   it('lists only models that are ready, by where they run, and picking one picks where it runs', async () => {
     fakes.ready = ['kitten-tts-nano', 'kokoro-82m']
     fakes.online = [SCRIBE]

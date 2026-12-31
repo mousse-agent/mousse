@@ -110,6 +110,28 @@ async function showProjects(projects: Project[], projectId: string, mousse: Reco
   return { host, close }
 }
 
+it('reads models for the selected projects only while choosing a model', async () => {
+  const projects = ['one', 'two'].map((id, order) => ({ id, name: id, path: '/' + id, createdAt: '', order, repositories: [] }))
+  let projectReads = 0
+  const snapshots = async (scope: { kind: string }) => {
+    if (scope.kind === 'project') projectReads++
+    return []
+  }
+  const { host, close } = await showProjects(projects, 'one', { providers: { snapshots } })
+  try {
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(projectReads).toBe(0)
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label^="Default model:"]')!
+    await click(trigger)
+    expect(projectReads).toBe(1)
+    await click(trigger)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(projectReads).toBe(1)
+  } finally {
+    close()
+  }
+})
+
 const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)) })
 const click = (target: Element | null | undefined) => act(async () => { (target as HTMLElement).click() })
 const buttonNamed = (within: ParentNode, text: string) =>

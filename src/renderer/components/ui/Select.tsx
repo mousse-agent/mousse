@@ -28,6 +28,7 @@ export interface SelectOption<T extends string = string> {
 export interface SelectProps<T extends string = string> {
   value: T | '' | undefined | null
   onChange: (value: T) => void
+  onOpenChange?: (open: boolean) => void
   options: readonly SelectOption<T>[]
   disabled?: boolean
   /** Shown when no option matches the value. */
@@ -71,6 +72,7 @@ function optionText<T extends string>(option: SelectOption<T>): string {
 export function Select<T extends string = string>({
   value,
   onChange,
+  onOpenChange,
   options,
   disabled,
   placeholder,
@@ -131,13 +133,15 @@ export function Select<T extends string = string>({
     setQuery('')
     setActive(selectedIndex >= 0 && !options[selectedIndex].disabled ? selectedIndex : enabledIndex(0, 1, ''))
     setOpen(true)
-  }, [disabled, enabledIndex, options, selectedIndex])
+    onOpenChange?.(true)
+  }, [disabled, enabledIndex, options, selectedIndex, onOpenChange])
 
   const close = useCallback(() => {
     setOpen(false)
     setActive(-1)
     setQuery('')
-  }, [])
+    onOpenChange?.(false)
+  }, [onOpenChange])
 
   const commit = useCallback(
     (index: number) => {

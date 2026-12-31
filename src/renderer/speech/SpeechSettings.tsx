@@ -9,6 +9,8 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { useComputers } from '../lib/computers'
 import { Loader2, Mic, Play, Stop, VolumeHigh } from '../lib/icons'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
+import type { VoiceModel } from '../../shared/voiceModels'
+import { useOnlineVoiceModels } from '../speechModels/useOnlineVoiceModels'
 import { sizeText } from '../speechModels/modelColumns'
 import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
 import { speechComputers, switchLanguage, useSpeechCatalogue, useVoiceChoice, type CurrentModel } from '../speechModels/speechCatalogue'
@@ -69,11 +71,12 @@ function Computers({ children }: { children: ReactNode }) {
 
 /** One line per setting. Which model listens and which speaks, then how talking works. */
 function OwnSpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
+  const models = useOnlineVoiceModels()
   return (
     <>
       <SettingsGroup>
-        <Listening />
-        <Speaking />
+        <Listening models={models} />
+        <Speaking models={models} />
       </SettingsGroup>
       <Talking settings={settings} onUpdate={onUpdate} />
     </>
@@ -83,10 +86,11 @@ function OwnSpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
 /** Why the chosen model cannot be used now: the only text a row here has. */
 const reasonOf = (current: CurrentModel | null) => (current?.reason ? <span className="speech-settings-warn">{current.reason}</span> : undefined)
 
-function Listening() {
+function Listening({ models }: { models: VoiceModel[] | null }) {
+  const [open, setOpen] = useState(false)
   const modelId = useId()
   const languageId = useId()
-  const catalogue = useSpeechCatalogue('dictation')
+  const catalogue = useSpeechCatalogue('dictation', models, open)
   const selection = useDictationStore((state) => state.selection)
   const { dictationNode, dictationLanguage } = useSpeechPreferences((state) => state.preferences)
   const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
@@ -96,7 +100,7 @@ function Listening() {
     : DICTATION_LANGUAGE_OPTIONS
   return (
     <>
-      <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect kind="dictation" id={modelId} catalogue={catalogue} />} />
+      <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect onOpenChange={setOpen} kind="dictation" id={modelId} catalogue={catalogue} />} />
       {!dictationNode && supportsDictationLanguage(selection) && (
         <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={languageId} control={<Select id={languageId} className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={languages.value} onChange={setLanguage} options={languageOptions} />} />
       )}
@@ -104,9 +108,10 @@ function Listening() {
   )
 }
 
-function Speaking() {
+function Speaking({ models }: { models: VoiceModel[] | null }) {
+  const [open, setOpen] = useState(false)
   const modelId = useId()
-  const catalogue = useSpeechCatalogue('readAloud')
+  const catalogue = useSpeechCatalogue('readAloud', models, open)
   const { current } = catalogue
   const { voices, voice, setVoice } = useVoiceChoice()
   const speed = useSpeechPreferences((state) => state.preferences.speed)
@@ -125,7 +130,7 @@ function Speaking() {
   const label = status === 'idle' ? 'Play sample' : 'Stop sample'
   return (
     <>
-      <SettingsRow title="Speaking" anchor="speech-read-aloud" leading={<VolumeHigh size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(current)} control={<ModelSelect kind="readAloud" id={modelId} catalogue={catalogue} onPicked={replay} />} />
+      <SettingsRow title="Speaking" anchor="speech-read-aloud" leading={<VolumeHigh size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(current)} control={<ModelSelect onOpenChange={setOpen} kind="readAloud" id={modelId} catalogue={catalogue} onPicked={replay} />} />
       <PackLanguage current={current} />
       {current && (
         <SettingsRow

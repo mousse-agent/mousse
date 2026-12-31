@@ -5,9 +5,17 @@ export type NamedOnlineModel = Pick<VoiceModel, 'providerId' | 'providerLabel' |
 
 /** The online models of the providers set up here that can do `what`; last the ones whose server does not say. */
 export async function onlineVoiceModels(what: keyof VoiceAbility): Promise<VoiceModel[]> {
-  const { voiceModels } = await window.mousse.settings.getOptions()
+  return modelsForVoiceAbility(await readVoiceModels(), what)
+}
+
+export async function readVoiceModels(view?: 'speech'): Promise<VoiceModel[]> {
+  const { voiceModels } = await window.mousse.settings.getOptions(view)
   const models = voiceModels ?? []
   for (const { providerId, modelId, can } of models) tellVoiceAbility(providerId, modelId, can)
+  return models
+}
+
+export function modelsForVoiceAbility(models: readonly VoiceModel[], what: keyof VoiceAbility): VoiceModel[] {
   const offered = models.filter((model) => model.can[what])
   return [...offered.filter((model) => !model.unsaid), ...offered.filter((model) => model.unsaid)]
 }

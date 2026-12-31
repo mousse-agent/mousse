@@ -12,7 +12,7 @@ import { currentSpeechPreferences, useSpeechPreferences, voiceFor, type PickedOn
 import { goneText, speechNode, speechRoute } from '../speech/speechRoute'
 import { askedKey, deleteModel, downloadModel, modelKey, placeKey, useComputerModels, useLocalModels, useModelStates, type ComputerAnswer } from './modelStates'
 import { SPEECH_KINDS, type SpeechSelection } from './speechKinds'
-import { useOnlineVoiceModels } from './useOnlineVoiceModels'
+import { modelsForVoiceAbility } from './onlineVoiceModels'
 import { voiceAbility } from './voiceAbility'
 
 /**
@@ -333,16 +333,19 @@ export const choiceOf = (selection: SpeechSelection): PhoneSpeechChoice =>
   selection.source === 'local' ? { source: 'local', modelId: selection.modelId } : { source: 'provider', providerId: selection.providerId, modelId: selection.modelId }
 
 /** The catalogue of `kind`, read from this computer, its providers and the person's other computers while shown. */
-export function useSpeechCatalogue(kind: PhoneSpeechKind): Catalogue {
+export function useSpeechCatalogue(kind: PhoneSpeechKind, models: VoiceModel[] | null, browsing: boolean): Catalogue {
   const { devices } = useComputers()
   const computers = useMemo(() => speechComputers(devices), [devices])
-  const online = useOnlineVoiceModels(SPEECH_KINDS[kind].what)
+  const online = useMemo(() => models && modelsForVoiceAbility(models, SPEECH_KINDS[kind].what), [kind, models])
   const preferences = useSpeechPreferences((state) => state.preferences)
   const dictation = useDictationStore((state) => state.selection)
   const readAloud = useReadAloudStore((state) => state.selection)
   const { here, computers: answers, asked } = useModelStates()
   useLocalModels(kind)
-  useComputerModels(kind, computers.map(({ node, online: open }) => ({ node, online: open, model: preferences.remoteModels[node]?.[kind]?.model })))
+  // Keep the chosen computer's voice and availability current without contacting every peer.
+  const selected = kind === 'dictation' ? preferences.dictationNode : preferences.readAloudNode
+  useComputerModels(kind, computers.filter(({ node }) => browsing || node === selected)
+    .map(({ node, online }) => ({ node, online, model: preferences.remoteModels[node]?.[kind]?.model })))
   return useMemo(
     () => buildCatalogue({ kind, computers, online, here: here[kind], answers, asked, preferences, selection: kind === 'dictation' ? dictation : readAloud, system: navigator.language.slice(0, 2) }),
     [kind, computers, online, here, answers, asked, preferences, dictation, readAloud]

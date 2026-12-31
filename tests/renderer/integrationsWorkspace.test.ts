@@ -40,6 +40,14 @@ describe('Skills & MCP', () => {
     expect(testMcp.mock.calls.map(([params]: any) => params.installationId)).not.toContain('gmail')
   })
 
+  it('starts no managed server on a visit and tests only the one chosen', async () => {
+    await mount([], [server('one', 'mousse'), server('two', 'mousse')])
+    expect(testMcp).not.toHaveBeenCalled()
+    await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Check connection to two"]')!.click())
+    expect(testMcp).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[data-mcp-card="two"] [role=status]')?.textContent).toContain('Connected')
+  })
+
   it('says it is empty when extensions bring everything', async () => {
     await mount([skill('triage', 'extension')], [server('gmail', 'extension')])
     expect(host.textContent).toContain('No skills yet.')

@@ -6,6 +6,7 @@ import { ArrowDown, ArrowUp, Check, Cloud, Download, KeyRound, Laptop, Loader2, 
 import { isSpeechProvider, SPEECH_PROVIDERS, speechUse, type SpeechProviderId } from '../../shared/speechProviders'
 import { SpeechKey } from './SpeechKey'
 import { SPEECH_KINDS } from './speechKinds'
+import { useOnlineVoiceModels } from './useOnlineVoiceModels'
 import { cancelDownload } from './modelStates'
 import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
 import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
@@ -27,7 +28,8 @@ function sentTo(kind: PhoneSpeechKind, provider: string): string {
  * It is also what a first recording or a first message to read opens, and goes on with that once a model is chosen.
  */
 export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose: () => void }) {
-  const catalogue = useSpeechCatalogue(kind)
+  const online = useOnlineVoiceModels(true)
+  const catalogue = useSpeechCatalogue(kind, online, true)
   const { places, current } = catalogue
   // Opens where the choice runs; until its models are read that place may not be there yet.
   const [chosenPlace, setPlace] = useState<string | null>(null)

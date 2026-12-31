@@ -37,6 +37,7 @@ export const fakes = {
   /** Ready models of this computer; the others are not downloaded. */
   ready: [] as string[],
   online: [] as VoiceModel[],
+  options: vi.fn(async (): Promise<{ llmProviders: never[]; voiceModels: VoiceModel[] }> => ({ llmProviders: [], voiceModels: fakes.online })),
   /** How a download here ends; the test decides when. */
   download: vi.fn((_modelId: string): Promise<LocalModelStatus> => new Promise(() => undefined)),
   cancel: vi.fn(async (_modelId: string) => undefined),
@@ -79,7 +80,7 @@ export function setUpPage(): void {
   // jsdom lays nothing out; the dialog looks for what is on screen.
   Element.prototype.getClientRects = () => [{}] as unknown as DOMRectList
   Object.assign(fakes, { studio: () => studioOffer(), ready: [], online: [] })
-  for (const fake of [fakes.download, fakes.cancel, fakes.remove, update]) fake.mockClear()
+  for (const fake of [fakes.options, fakes.download, fakes.cancel, fakes.remove, update]) fake.mockClear()
   fakes.download.mockImplementation(() => new Promise(() => undefined))
   const listeners = new Set<(status: LocalModelStatus) => void>()
   fakes.status = (status) => listeners.forEach((listener) => listener(status))
@@ -91,7 +92,7 @@ export function setUpPage(): void {
     'platformRequest.request': async (method: string, call: RemoteCall) => (method === 'speech.remote.call' ? fakes.studio(call) : undefined),
     'speech.onRemoteProgress': (listener: typeof fakes.progress) => ((fakes.progress = listener), () => undefined),
     'providers.onSnapshots': (listener: (event: ProviderSnapshotsEvent) => void) => (watching.add(listener), () => watching.delete(listener)),
-    'settings.getOptions': async () => ({ llmProviders: [], voiceModels: fakes.online }),
+    'settings.getOptions': fakes.options,
     ...Object.fromEntries(['dictation', 'readAloud'].flatMap((kind) => [
       [`${kind}.localModels`, list],
       [`${kind}.downloadLocalModel`, fakes.download],
