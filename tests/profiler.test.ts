@@ -377,6 +377,15 @@ describe('the heap summary', () => {
     expect(summary.biggestStrings.length).toBeGreaterThan(0)
     expect(JSON.stringify(summary)).not.toContain('Fix the login page')
 
+    // A buffer over 4 GB keeps its size, and a long text with quotes and brackets moves no name after it.
+    const large = syntheticSnapshot()
+    large.nodes[4 * large.snapshot.meta.node_fields.length + 3] = 5 * 2 ** 30
+    large.strings[4] = `"quoted" [naïve] \\ ${'x'.repeat(100)}`
+    writeFileSync(file, JSON.stringify(large))
+    const read = await analyseHeapSnapshotFile(file, 10)
+    expect(read).toEqual(summarizeHeapSnapshot(large, 10))
+    expect(read.topRetainers.find((entry) => entry.name === 'Map')).toMatchObject({ selfMb: 5120 })
+
     const written: string[] = []
     const result = await takeHeapSummary(dir, 10, { write: (target) => { writeFileSync(target, JSON.stringify(syntheticSnapshot())); written.push(target); return target }, analyse: (target, top) => analyseHeapSnapshotFile(target, top) })
     expect(result.nodes).toBe(5)

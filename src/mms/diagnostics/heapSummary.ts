@@ -219,7 +219,8 @@ export function summarizeHeapSnapshot(snapshot: any, top: number): HeapSummary {
 /**
  * Reads a snapshot file as V8 writes it (its description, then the numbers of `nodes` and `edges`, then `strings`), a
  * piece at a time and the numbers straight into typed arrays: as one string a file would have to stay under about
- * 512 MB, and parsing it takes several times its size. Self-contained, as `summarizeHeapSnapshot`.
+ * 512 MB, and parsing it takes several times its size. Of `strings` it keeps only what can be a class's name, the one
+ * use the summary has for them; thread text is passed over. Self-contained, as `summarizeHeapSnapshot`.
  */
 export function readHeapSnapshotFile(file: string, fs: Pick<typeof import('node:fs'), 'openSync' | 'readSync' | 'closeSync'>): any {
   const fd = fs.openSync(file, 'r')
@@ -246,8 +247,7 @@ export function readHeapSnapshotFile(file: string, fs: Pick<typeof import('node:
       }
       return Buffer.from(bytes).toString('utf8')
     }
-    const numbers = (count: number): Uint32Array => {
-      const list = new Uint32Array(count)
+    const numbers = <T extends Uint32Array | Float64Array>(list: T): T => {
       let filled = 0
       let value = -1
       for (;;) {
@@ -260,17 +260,29 @@ export function readHeapSnapshotFile(file: string, fs: Pick<typeof import('node:
           if (byte < 0) throw new SyntaxError('cut short')
         }
       }
-      if (filled !== count) throw new SyntaxError('not the numbers it promised')
+      if (filled !== list.length) throw new SyntaxError('not the numbers it promised')
       return list
     }
     const { snapshot } = JSON.parse(`${through('"nodes":[')}]}`)
-    const nodes = numbers(snapshot.node_count * snapshot.meta.node_fields.length)
+    // A node's size can pass 4 GB (a buffer).
+    const nodes = numbers(new Float64Array(snapshot.node_count * snapshot.meta.node_fields.length))
     through('"edges":[')
-    const edges = numbers(snapshot.edge_count * snapshot.meta.edge_fields.length)
+    const edges = numbers(new Uint32Array(snapshot.edge_count * snapshot.meta.edge_fields.length))
     through('"strings":[')
-    const rest = [Buffer.from(piece.subarray(at, length))]
-    while ((length = fs.readSync(fd, piece, 0, piece.length, null))) rest.push(Buffer.from(piece.subarray(0, length)))
-    return { snapshot, nodes, edges, strings: JSON.parse(`{"strings":[${Buffer.concat(rest).toString('utf8')}`).strings }
+    const strings: string[] = []
+    for (let byte = next(); byte !== 93; byte = next()) {
+      if (byte < 0) throw new SyntaxError('cut short')
+      if (byte !== 34) continue
+      let name = ''
+      for (let char = next(); char !== 34; char = next()) {
+        if (char < 0) throw new SyntaxError('cut short')
+        if (name.length <= 64) name += String.fromCharCode(char)
+        // An escaped character, which no class name has: the backslash kept above says so.
+        if (char === 92) next()
+      }
+      strings.push(name.length <= 64 ? name : '')
+    }
+    return { snapshot, nodes, edges, strings }
   } finally {
     fs.closeSync(fd)
   }
