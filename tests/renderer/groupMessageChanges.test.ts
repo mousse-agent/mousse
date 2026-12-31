@@ -174,6 +174,24 @@ it('says that a bot named in a change is not asked', async () => {
   expect(words(row('plain'))).toContain('A bot does not answer an edited message.')
 })
 
+it('says once that a bot answered before its question was edited, whichever bot and in however many messages', async () => {
+  const says = (id: string) => row(id).querySelector('.group-row-note')?.textContent
+  const by = (messageId: string, botId: string, to: string) => ({ messageId, memberId: 'sam', botId, text: messageId, question: { messageId: to, version: '0' } }) as SampleMessage
+  await open({
+    bots: [{ botId: 'owl', name: 'Owl', ownerMemberId: 'sam' }, { botId: 'fox', name: 'Fox', ownerMemberId: 'sam' }],
+    messages: [
+      { messageId: 'other', memberId: 'jo', text: '@Owl and when?', mentions: ['owl'] },
+      { messageId: 'mine', memberId: 'jo', text: '@Owl @Fox how many?', mentions: ['owl', 'fox'] },
+      by('fox-1', 'fox', 'mine'), by('owl-0', 'owl', 'other'), by('owl-1', 'owl', 'mine'), by('owl-2', 'owl', 'mine')
+    ]
+  })
+  expect(document.querySelector('.group-row-note')).toBeNull()
+  await editElsewhere('mine', '@Owl @Fox how many sheets?')
+  const note = 'Answered before the question was edited'
+  expect(['fox-1', 'owl-0', 'owl-1', 'owl-2'].map(says)).toEqual([note, undefined, note, undefined])
+  expect(row('owl-2').getAttribute('aria-label')).toContain('answered before the question was edited')
+})
+
 it('brings a message back that could not be removed, and says so', async () => {
   await open({ messages: TALK })
   sample.changing = 'access_denied'

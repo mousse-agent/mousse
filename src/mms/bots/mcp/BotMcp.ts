@@ -615,7 +615,7 @@ export function mcpAskFor(servers: readonly BotMcpServer[], named: { serverId?: 
  */
 export async function callForBot(input: {
   /** `activationId` and `workspace`: where a result's pictures are kept for the owner (`keepToolImages`); absent: nowhere. */
-  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'quickCalls' | 'allows' | 'callRuns' | 'readsOutside' | 'extensionLive' | 'waitingFiles' | 'botId'>>
+  bot: Pick<BotAuthority, 'check' | 'mcpTools' | 'time'> & Partial<Pick<BotAuthority, 'activationId' | 'workspace' | 'holdMcp' | 'mcpHeldNow' | 'beforeMcp' | 'quickCalls' | 'allows' | 'callRuns' | 'readsOutside' | 'extensionLive' | 'waitingFiles' | 'botId'>>
   /** The name the runtime called: the relay's on Claude Code and Codex, the provider name on Pi. */
   name: string
   args: Record<string, unknown>
@@ -645,6 +645,8 @@ export async function callForBot(input: {
   const decided = input.bot.check({ kind: 'mcp', server: target.server, tool: target.tool, serverName: target.serverName, args: input.args })
   if (!decided.ok) return { ...(input.heldAction ? { callState: 'failed' as const } : {}), text: checkMessage(decided), isError: true }
   if (!offered) return { text: `${target.serverName}'s tools are allowed now, but this turn started without them: you get them when it ends.`, isError: true }
+  const instead = await input.bot.beforeMcp?.(offered)
+  if (instead !== undefined) return { text: instead, isError: true }
   const { activationId, workspace } = input.bot
   const asked = { kind: 'mcp' as const, server: target.server, tool: target.tool, serverName: target.serverName, args: input.args }
   let counted = false

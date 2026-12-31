@@ -280,10 +280,11 @@ actions you can use. For settings specific to one channel, open **Channel info**
 
 Everyone in the channel can read the answer, which can be several messages. The selected model runs on the bot owner’s
 account. It receives the bot’s instructions, the message that addressed it with its files, and the channel's latest
-messages before that one (`earlierMessages.ts`: up to 40, or 32 KiB), without tools, personal memory, other files or
-private conversations. These go to that model's provider too. They are read as the bot's owner, who must be in the
-channel, never from another channel, and mark nothing as read. The bot is told when older ones were left out or when they
-could not be read. Only a personal bot that its own owner asks has tools
+messages before that one (`earlierMessages.ts`: up to 40, or 32 KiB), each as it stands now, without tools, personal
+memory, other files or private conversations. Asked in the replies to a message, it gets that message and its replies
+first, then the channel's, and answers there. These go to that model's provider too. They are read as the bot's owner,
+who must be in the channel, never from another channel, and mark nothing as read. The bot is told when older ones were
+left out or when they could not be read. Only a personal bot that its own owner asks has tools
 ([below](#tools-of-a-personal-bot)). The picker lists channel bots. Who can ask it is part of the Group, and the
 Group's server checks it before an answer is posted. A bot can appear in #general even when set up for a
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
@@ -310,6 +311,25 @@ While a Group changes, it can be impossible to tell for a moment whether somebod
 is asked about again for up to 30 seconds. It is answered only with a clear yes now, and only when the bot's permissions are
 still the version that an earlier answer rested on, so an edit made after the question never lets it in. A no ends it at once.
 
+### When a question changes
+
+A bot answers a question once, and only as it stands (`GroupResponders.ts`). Each answer names the version of the words the
+bot read, and the Group's server takes it for no others.
+
+- **Edited while the bot works:** what it wrote is thrown away and it reads the question again, if the new words still
+  name it. The same when an earlier message it was given is edited or removed.
+- **Removed:** nothing more is posted, also of an answer in several messages. After an edit the rest of those still comes.
+- **Edited after the answer:** no bot starts. The answer says "Answered before the question was edited".
+- **Asked by another bot:** all this goes for the message it began with too.
+- **What a bot does outside the Group** (a tool of an MCP server or an extension that doesn't only read): right before each
+  call the Group is asked whether the question still stands. If not, nothing is sent, and after an edit the bot starts
+  again. Once something was done for the words it read, the bot does nothing more after an edit, and the answer is
+  posted, so everyone reads what was done. If the Group can't be asked, nothing is sent.
+- **An answer that was on its way when Mousse was updated** is asked for first. If the Group has it, that was the answer, and
+  only its missing messages follow. If not, the question is answered anew.
+- **A server restored from a backup** numbers questions again from lower on. A bot keeps the `place` the server gave it, not
+  a number, so it hears every question asked since.
+
 ### Tools of a personal bot
 
 When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
@@ -325,9 +345,9 @@ without tools as from any Group bot.
   It can't ask for more there either: no permission card appears for it.
 - **A tool that asks first** works only while the owner is alone in the Group. Its card, with the exact call and where it
   was asked, is in the owner's chat with the bot, and the Group is told only that it waits there. **Send** checks the
-  Group again, and once more right before the call leaves: if someone joined, or the bot or the owner's right to ask it
-  is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool answers is
-  told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
+  Group again, and once more right before the call leaves: if someone joined, the question was edited or removed, or the bot
+  or the owner's right to ask it is gone, nothing is sent and the card says so. If the Group can't be checked, the card stays. What the tool
+  answers is told in the owner's chat, never in the Group. An answer that is cut off takes its card back.
 - **Earlier messages:** while the owner is alone in the Group, the turn gets only the owner's and its own, as it may hold
   private tools that nobody else's words may steer.
 - **Files of the question:** the turn gets them as any Group bot does: pictures its model takes, text files as quoted

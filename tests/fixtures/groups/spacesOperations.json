@@ -1,5 +1,5 @@
 {
-  "commit": "a46e885a0cf2d8eff3887c3b3916294c4729cf67cd1aa25ce6593281ca9531c1",
+  "commit": "31dbe06ae6f9aef61587a33a96f07687ed49ffc25dcc6802e6937f270369124b",
   "operations": [
     "groups.list",
     "groups.info",
@@ -101,6 +101,8 @@
     "groups.bots.approve",
     "groups.bots.remove",
     "groups.bots.look",
+    "groups.picture.read",
+    "groups.picture.set",
     "groups.messages.sent",
     "groups.bots.list",
     "groups.bots.pending",

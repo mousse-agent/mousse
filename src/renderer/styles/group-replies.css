@@ -37,7 +37,7 @@
 
 /* Over a reply that stands in the channel too, and over one that is in the channel, in the replies. */
 .group-reply-to,
-.group-also-in {
+.group-row-note {
   display: flex;
   align-items: center;
   gap: 6px;

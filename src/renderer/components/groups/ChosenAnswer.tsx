@@ -165,6 +165,8 @@ function Leads({ to, children }: { to?: () => void; children: ReactNode }) {
 const LINES = 6
 /** A few more lines than those are not worth a button. */
 const SPARE = 2
+/** Bold words take more room. So what is bold never depends on the room it takes, or the two would change each other in turn. */
+const isBrief = (text: string) => text.length <= 300 && text.split('\n').length <= LINES
 /** The beginning of something long, and all of it when asked for. */
 function Short({ of, children, onSize }: { of: string; children: ReactNode; onSize(): void }) {
   const box = useRef<HTMLDivElement>(null)
@@ -184,7 +186,7 @@ function Short({ of, children, onSize }: { of: string; children: ReactNode; onSi
   useLayoutEffect(() => latest.current(), [long, open])
   return (
     <>
-      <div ref={box} className="group-message-text group-answer-words" dir="auto" data-long={long || undefined} data-short={(long && !open) || undefined}>{children}</div>
+      <div ref={box} className="group-message-text group-answer-words" dir="auto" data-bold={isBrief(of) || undefined} data-short={(long && !open) || undefined}>{children}</div>
       {long && <button type="button" className="group-answer-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Show less' : 'Show more'}</button>}
     </>
   )
@@ -236,7 +238,8 @@ export function answerItems(message: GroupDisplayMessage, answers: RowAnswers | 
 }
 
 /** What a row says of its answer to who does not see it. */
-export function answerWords({ answer }: GroupDisplayMessage, group: People): string | undefined {
+export function answerWords({ answer, question }: GroupDisplayMessage, group: People): string | undefined {
+  if (question?.changed) return 'answered before the question was edited'
   if (answer?.state === 'changed') return 'answer changed'
   return answer?.state === 'chosen' && answer.message ? `answer from ${senderName(answer.message, group)}: ${groupLine(ownWords(answer.message))}` : undefined
 }

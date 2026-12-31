@@ -122,6 +122,9 @@ describe('Groups v1 validation', () => {
       bots: []
     }
     expect(validReply('groups.info', { groupId }, info)).toBe(true)
+    // One phone sets a picture, and the Group must still open here.
+    const pictured = { memberId, name: 'Lee', role: 'member', picture: 'a'.repeat(64), follows: 'b'.repeat(64) }
+    expect(validReply('groups.info', { groupId }, { ...info, members: [pictured] })).toBe(true)
     for (const patch of [
       { role: 'admin' },
       { members: [] },

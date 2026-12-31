@@ -28,12 +28,11 @@
   background: var(--accent);
 }
 .group-answer-words {
-  font-weight: 600;
   color: var(--text-primary);
 }
-/* So many bold lines would be hard to read. */
-.group-answer-words[data-long] {
-  font-weight: inherit;
+/* Many bold lines would be hard to read. */
+.group-answer-words[data-bold] {
+  font-weight: 600;
 }
 .group-answer-words[data-short] {
   max-height: 9em;
