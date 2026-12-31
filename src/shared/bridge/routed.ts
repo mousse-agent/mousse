@@ -1863,6 +1863,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A schedule posts in a Group channel as the person at this computer, through its own Groups client; only a local window may see or change it.'
   },
   {
+    methods: ['groups.handoffs.read', 'groups.handoffs.answer', 'groups.handoffs.remove'],
+    reason: 'Work that bots of this computer give to other channels is kept on it, and a yes to it is its owner\'s; only a local window may see it, answer it or take it away.'
+  },
+  {
     methods: ['quickActions.get', 'quickActions.change'],
     reason: "A window reads and changes its own computer's quick actions; another computer reads them with quickActions.list."
   },

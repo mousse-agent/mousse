@@ -2185,10 +2185,15 @@ export class MmsProfileServices {
       root: join(this.homeDir, 'groups', 'handoffs'),
       profileId: this.profileId,
       owner: groupsOwnerNow,
-      // Nothing crosses a channel until the reporting lines and channel access say so.
-      permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, still: () => false }),
+      // Nothing crosses a channel until the reporting lines and channel access say so. Off altogether for now (`HANDOFFS_ON`).
+      permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, version: 0, still: () => false }),
       mayRead: async () => false,
       runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
+      decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),
+      changed: (groupId) => this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+      }),
       codec: createSecretCodec
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
