@@ -110,7 +110,6 @@ jobs:
           retry sudo apt-get update --error-on=any
           retry sudo apt-get install --yes --no-install-recommends libdbus-1-dev pkg-config xvfb xauth gcc-14 g++-14 meson ninja-build libcap-dev
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
-      - run: npm ci
       # Nightlies get their own icon so they are easy to tell apart from stable.
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
@@ -141,6 +140,9 @@ jobs:
           key: sandbox-helper-sources-${{ hashFiles('scripts/build-sandbox-helpers.mjs') }}
       - uses: ./.github/actions/cache-net-helper
         if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+      # The Groups client takes minutes to compile and needs no packages, so it builds while they install. The
+      # packaging script then finds it built.
+      - run: node scripts/side-by-side.mjs "install=npm ci" "spaces-client=node scripts/build-spaces-client.mjs --require"
       - run: npm run dist:linux:package
       - name: Check the package carries the input helper
         run: test -x "$UNPACKED/resources/input-helper/mousse-input"
@@ -235,7 +237,6 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm version "$env:VERSION" --no-git-tag-version --allow-same-version
-      - run: npm ci
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
         run: Copy-Item resources/nightly/icon.png, resources/nightly/icon.ico resources/
@@ -278,6 +279,9 @@ jobs:
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - uses: ./.github/actions/cache-net-helper
         if: startsWith(matrix.target, 'app-') && github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+      # The Groups client takes minutes to compile and needs no packages, so it builds while they install. The
+      # packaging script then finds it built.
+      - run: node scripts/side-by-side.mjs "install=npm ci" "spaces-client=node scripts/build-spaces-client.mjs --require"
       - run: npm run ${{ startsWith(matrix.target, 'cli-') && 'dist:win:cli:prep' || 'dist:win:prep' }}
       # Setup unpacks the app with the Nsis7z 19.00 plugin, which cannot read 7-Zip's ARM64 filter;
       # the 7-Zip electron-builder packs with picks that filter for arm64 programs, and Setup then
@@ -426,7 +430,6 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm version "$VERSION" --no-git-tag-version --allow-same-version
-      - run: npm ci
       - name: Use the nightly icon
         if: contains(inputs.version, '-nightly.')
         run: cp resources/nightly/icon.png resources/
@@ -446,6 +449,9 @@ jobs:
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
       - uses: ./.github/actions/cache-net-helper
         if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+      # The Groups client takes minutes to compile and needs no packages, so it builds while they install. The
+      # packaging script then finds it built.
+      - run: node scripts/side-by-side.mjs "install=npm ci" "spaces-client=node scripts/build-spaces-client.mjs --require"
       - run: npm run dist:mac:prep
         env:
           NODE_OPTIONS: --max-old-space-size=4096
