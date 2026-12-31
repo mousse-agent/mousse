@@ -343,6 +343,13 @@ export class GroupResponders {
     }
   }
 
+  /** The channel that bot answers in, when this computer runs it in that Group. Throws while its bots are not read yet. */
+  home(groupId: string, botId: string): string | undefined {
+    if (!this.account || this.account !== this.owner()) throw refusal('unavailable')
+    const kept = this.runs.get(botId)?.kept
+    return kept?.groupId === groupId ? kept.channelId : undefined
+  }
+
   /** Whether bots can be set up here now. */
   available(): boolean {
     try {
