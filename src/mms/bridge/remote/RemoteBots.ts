@@ -78,6 +78,7 @@ import {
   isBotTransferId,
   type BotTransferPart
 } from '../../../shared/bots/personal/transfer'
+import { parseSentQuoteSources, sentQuotesOf } from '../../../shared/quoteSources'
 
 /**
  * The personal-bot methods of the user's other devices (phones and other computers): a bot's chat and its files both
@@ -413,6 +414,8 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
       if (p.run !== undefined) ok(p.offers === BOT_OFFERS_REPORTED && isRunToken(p.run))
       // A voice chat's message (version 5).
       if (p.spoken !== undefined) ok(p.spoken === true)
+      // Where its quotes were selected in this chat (version 7).
+      if (p.quotes !== undefined) ok(parseSentQuoteSources(p.quotes, sentQuotesOf(p.text as string).length) !== null)
       break
     }
     // What became of an offer, from the computer it is for (its router, never a window).
@@ -1502,6 +1505,7 @@ export function remoteBotMethods(options: {
           clientRequestId: p.clientRequestId as string,
           ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}),
           ...(p.spoken === true ? { spoken: true as const } : {}),
+          ...(p.quotes !== undefined ? { quotes: parseSentQuoteSources(p.quotes, sentQuotesOf(p.text as string).length) ?? [] } : {}),
           // The device it came from: a message still queued when the device loses the bot is not delivered. One whose
           // router said it takes offered messages: a turn it starts may offer it one (`bot_offer`), carrying back the
           // run token of a message from the window that holds that chat's grant.

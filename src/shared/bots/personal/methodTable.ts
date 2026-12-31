@@ -11,6 +11,9 @@ import { BOT_KEYS, type MethodRefs } from '../../bridge/refDeclarations'
 /** The `bots.chat.send` version from which a bot's computer takes `spoken`; an older one is sent the message without it. */
 export const BOT_SPOKEN_SEND_VERSION = 5
 
+/** The `bots.chat.send` version from which a bot's computer takes `quotes`; an older one is sent the message without them. */
+export const BOT_QUOTES_SEND_VERSION = 7
+
 /** The `bots.chat.stop` version from which a bot's computer takes `activationId`; an older one is sent the Stop without it. */
 export const BOT_CHAT_STOP_TURN_VERSION = 2
 
@@ -128,14 +131,16 @@ export const BOT_METHODS = {
   // `thread.prepare` for a bot's chat: voice chat opened on it, or its last reply was just played.
   'bots.chat.prepare': { remote: { capability: 'chat', mutating: false, required: ['botId'] }, refs: BY_BOT },
   'bots.chat.send': {
-    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken']),
+    local: chat(['botId', 'text', 'attachments', 'clientRequestId', 'replyTo', 'spoken', 'quotes']),
     // `staged`: files another device sent ahead with `bots.stage`, for this bot and from that device alone. 2: `sent`,
     // the files of a send that device opened for this bot's chat (`bots.send.open`), each with its name; never with `staged`.
     // 3: `offers` (`BOT_OFFERS_KEY`), set by the sending computer's router: it takes offered messages (`bot_offer`).
     // 4: `offers: 2`, it also reports what becomes of each; and `run` (`BOT_OFFER_RUN_KEY`), the token of a message sent
     // under its chat grant, which the turn's offers carry back.
     // 5: `spoken`, a voice chat's message: the bot keeps its reply short, to be read aloud (`BOT_SPOKEN_SEND_VERSION`).
-    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run', 'spoken'], BOT_SPOKEN_SEND_VERSION), refs: BY_BOT
+    // 6: a reply answers every question still open on the message (a `questionId` before that).
+    // 7: `quotes`, where the message's quotes were selected (`SentQuoteSource`, `BOT_QUOTES_SEND_VERSION`).
+    remote: chats(['botId', 'text', 'clientRequestId'], ['replyTo', 'staged', 'sent', 'offers', 'run', 'spoken', 'quotes'], BOT_QUOTES_SEND_VERSION), refs: BY_BOT
   },
   // What became of an offered message, from the computer it is for (issue #2490): sent by that computer's router itself,
   // never a window (`fromBot`), and taken only for an offer made for that device.

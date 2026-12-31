@@ -28,6 +28,8 @@ Four rules shape everything:
 
 ## 2. The first release
 
+How messages, finding things, people and work look and behave, and in what order they are built, is decided in [Groups: one design for the whole interface](groups-interface.md).
+
 The first release is complete when all of this works, **on the desktop and on the phone, self-hosted and on Plus, in light and dark.** The only things left for later are optimizations (section 7) and the short list in section 12.
 
 **Groups is in every build of both apps already.** The owner decided on 27 December 2026 ([#4253](https://github.com/mousse-agent/mousse/issues/4253)) to remove the switch that hid it. Finished pieces reach people as they land, and nothing in this list has to be done first. What a person can see and do still depends on their account, their Groups and their channels.
@@ -51,7 +53,7 @@ The first release is complete when all of this works, **on the desktop and on th
 ### Channels and people
 
 - [ ] Public and private channels: make, rename, topic, archive, leave, browse
-- [ ] Private messages between two people, and small groups of people **(default)**
+- [ ] Private messages between two people, and small groups of people, read only by those people **(default)**
 - [ ] Profile, picture, status, who is online, who is typing
 - [ ] Owner, admin and member, with what each may do
 - [ ] Mute, and notification settings for each channel; do not disturb
@@ -551,7 +553,7 @@ The keeper must release deposits only as agreed. Test expired and spent links, a
 
 - **Write locally first.** Save the full intent in the encrypted client store before clearing the composer or connecting. In a new Group, create the local identity, first channel and pending messages together. Reopen to the same work. Retry in order using stable IDs. A scheduled message shares its ID across the person's devices. Resolve uncertain results before repeating outside effects.
 - **One WebSocket per server.** Each attached Group has separate permissions, queues and progress. Resume only the affected Group after a gap. Keep one reconnect loop with increasing, randomized pauses after failures. A signal during an attempt survives until it finishes. No healthy polling. Silence in a quiet Group alone cannot prove a move.
-- **One independently readable row.** Sign the outer version, Group, channel, author, ID, key reference, observed log positions, class and sealed body commitment. Keep text, names, file names, links, quotes, reply roots, reactions and fallback content inside. The server sees identifiers, membership, times, size, addresses and who should be alerted. Retain an unsupported row for a newer app. Isolate a damaged row. Unknown essential authority changes stop dependent writes until the client understands them.
+- **One independently readable row.** Sign the outer version, Group, channel, author, ID, key reference, observed log positions, class and sealed body commitment. Keep text, names, file names, links, quotes and fallback content inside. The server sees identifiers, membership, times, size, addresses, who should be alerted, and which message a reply, a reaction or a change belongs to ([decided 31 December 2026](groups-interface.md#what-is-signed)). Retain an unsupported row for a newer app. Isolate a damaged row. Unknown essential authority changes stop dependent writes until the client understands them.
 - **Content.** Durable events cover messages, edits, removals, reactions, replies, pins, questions, answers, work, reminders and shares. State records cover names, settings, topics, statuses and work cards. Typing and presence expire. A person's private stream holds read positions, drafts, saved items and schedules. Apply section 4's conflict table. Keep original import attribution separate from the importer's signature. Files use resumable encrypted chunks over HTTPS and become visible after completion.
 - **Computers.** Distinguish a person, a Group computer, a personally hosted installation and a write-only program. Each bot has its own identity. Bind every turn, file tool, extension, subprocess, note and result to the Group, bot and channel. A current signed grant is required before starting work, changing settings, acting externally or sending a result. Only the person's own signed instruction starts work on their device. A revocable share carries a reference, with separate keys. Withdrawal stops future release and queued control. A program can post encrypted records using a channel's public delivery key without any reading key.
 - **Notifications.** Send a signed encrypted preview to an opaque address. The phone checks it against a small separate set of current notification keys and a replay record. Never open the chat database from the notification handler. Use generic text when verification or key access fails. Respect lock-screen privacy. The main app synchronizes the actual message.

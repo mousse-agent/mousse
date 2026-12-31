@@ -6,7 +6,7 @@ import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences, type RemoteSpeechModel } from '../../src/renderer/speech/speechPreferences'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
-import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type RemoteCall } from './speechPage'
+import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type, type RemoteCall } from './speechPage'
 
 const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
 const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
@@ -195,6 +195,25 @@ describe('Settings, Speech', () => {
     expect(preferences().readAloudNode).toBe(STUDIO)
     expect(preferences().remoteModels[STUDIO]?.readAloud).toBeUndefined()
     expect(row('Speaking')!.querySelector('.settings-item-desc')).toBeNull()
+  })
+
+  it('keeps a manually chosen ElevenLabs ID until its account name arrives', async () => {
+    const model = { providerId: 'speech-elevenlabs', providerLabel: 'ElevenLabs', modelId: 'eleven_multilingual_v2', label: 'Multilingual v2' }
+    const george = { id: 'george', label: 'George' }
+    fakes.online = [{ ...model, can: { speak: { voices: [george], defaultVoice: george.id } } }]
+    await openPage({ readAloud: { source: 'provider', ...model } })
+    const input = row('Voice ID')!.querySelector('input')!
+    await type(input, 'my_clone')
+    await act(async () => row('Voice ID')!.querySelector('button')!.click())
+    expect(preferences().voices['provider:speech-elevenlabs:eleven_multilingual_v2']).toBe('my_clone')
+    const selected = () => page.querySelector('[aria-label="Voice"]')?.textContent
+    expect(selected()).toBe('my_clone')
+    fakes.online = [{ ...model, can: { speak: { voices: [george, { id: 'my_clone', label: 'Studio clone' }], defaultVoice: george.id } } }]
+    await act(async () => {
+      fakes.providersChanged('new voices')
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(selected()).toBe('Studio clone')
   })
 
   it('picks a voice for the model in use, here and on another computer', async () => {

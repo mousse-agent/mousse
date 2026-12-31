@@ -51,6 +51,7 @@ function isServiceLine(id: string): boolean {
 }
 import type { AppletReference } from '../../../shared/applets'
 import { BOT_USAGE_WINDOW_MS, botContextSummary, turnUsageSummary } from '../activation/turnUsage'
+import type { SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * The Bot UI's view of `bots.db` (Bot Phase 1 §5.1.1, §5.7): the chat rows (`bot_messages`), each
@@ -159,6 +160,8 @@ export interface PostInput {
   since?: string
   /** The owner said it in voice chat. */
   spoken?: true
+  /** The owner's: where its quotes were selected in this chat. */
+  quotes?: readonly SentQuoteSource[]
   /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
   questionId?: string
   /**
@@ -470,6 +473,7 @@ export class BotChatProjection {
         replyTo: input.replyTo ?? null,
         ...(input.spoken ? { spoken: true as const } : {}),
         ...(input.transcriptMessageId ? { streamedAs: input.transcriptMessageId } : {}),
+        ...(input.quotes?.length ? { quotes: [...input.quotes] } : {}),
         ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
       }, place?.seq)
@@ -780,6 +784,7 @@ export class BotChatProjection {
       ...(filesOf(row).length ? { attachments: filesOf(row) } : {}),
       ...(appletsOf(row).length ? { applets: appletsOf(row) } : {}),
       ...(row.replyTo ? { replyTo: this.quoteOf(row.replyTo) } : {}),
+      ...(row.quotes ? { quotes: row.quotes } : {}),
       ...(row.author === 'owner' && row.clientRequestId ? { clientRequestId: row.clientRequestId } : {}),
       ...(row.author === 'bot' && row.ownerReaction ? { reaction: row.ownerReaction.emoji } : {})
     }

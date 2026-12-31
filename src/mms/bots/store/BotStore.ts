@@ -28,6 +28,7 @@ import { fileAccessScopeOf } from '../files/fileAccessScope'
 import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { GroupWords, GroupWordsUnreadable, LOST_WORDS, isProtectedWords, type OpenedWords } from './groupWords'
+import type { SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -634,9 +635,16 @@ CREATE INDEX bot_messages_waiting ON bot_messages(bot_id, seq) WHERE waiting = 1
 `
   },
   {
+    // Where the quotes of an owner's message were selected (`BotMessageRow.quotes`); one from before: not known, so NULL.
+    version: 33,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN quotes_json TEXT;
+`
+  },
+  {
     // A chat turn's words post as they are written, each knowing the thread's row it streamed as (`BotMessageRow.streamedAs`):
     // no reply is kept back as a draft any more.
-    version: 33,
+    version: 34,
     sql: `
 ALTER TABLE bot_messages ADD COLUMN streamed_as TEXT;
 DELETE FROM bot_memory_state WHERE key GLOB 'draft:*';
@@ -810,6 +818,8 @@ export interface BotMessageRow {
   questionId?: string
   /** A bot message's cards (`show_card`, a question's card), as the bot made them (`cards_json`, v8); absent for none. */
   cards?: BotCard[]
+  /** An owner's message: where its quotes were selected in this chat (`quotes_json`, v33); absent for none known. */
+  quotes?: SentQuoteSource[]
   /** Telling class (v10); null means this row is never told. Unused until telling is implemented. */
   tell?: 'now' | 'soon' | 'later' | null
   tellAt?: string | null
@@ -990,6 +1000,7 @@ function messageOf(row: Row): BotMessageRow {
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
     ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
+    ...(json<SentQuoteSource[]>(row.quotes_json)?.length ? { quotes: json<SentQuoteSource[]>(row.quotes_json)! } : {}),
     ...(row.spoken === 1 ? { spoken: true as const } : {}),
     ...(typeof row.streamed_as === 'string' ? { streamedAs: row.streamed_as } : {}),
     ...(typeof row.worked_ms === 'number' ? { workedMs: row.worked_ms } : {})
@@ -1600,7 +1611,13 @@ export class BotStore {
     this.db = new ProfileDatabase({ profileHome: options.profileHome, name: 'bots', ...(options.clock ? { clock: options.clock } : {}), ...(options.fault ? { fault: options.fault } : {}) })
     try {
       this.copyBeforeMigration()
-      this.db.migrate(BOTS_MIGRATIONS)
+      // A preview used v32 for quotes before the waiting list shipped. Run the missing step
+      // as v33 in that database so its saved quotes and migration history stay intact.
+      const preview = this.db.userVersion() === 32 && this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'")
+      const migrations = preview ? BOTS_MIGRATIONS.map((step) =>
+        step.version === 33 ? { ...step, sql: BOTS_MIGRATIONS.find((prior) => prior.version === 32)!.sql } : step
+      ) : BOTS_MIGRATIONS
+      this.db.migrate(migrations)
       this.addMissingColumns()
     } catch (error) {
       this.db.close()
@@ -3133,13 +3150,20 @@ export class BotStore {
     const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId) !== undefined
     if (row.author === 'owner' && !group) seq = this.nextSeq() + PLACES_ABOVE_OWNER
     const inserted = this.run(
-      'INSERT INTO bot_messages(seq, id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken, streamed_as) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      'INSERT INTO bot_messages(seq, id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken, quotes_json, streamed_as) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
       seq, row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
-      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0, row.streamedAs ?? null
+      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0, row.quotes?.length ? JSON.stringify(row.quotes) : null, row.streamedAs ?? null
     ) > 0
     if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), row.text)
     return inserted
+  }
+
+  /** What the bot's own history calls a chat message (`[j12 · …]` in its chat, `memory_read`); undefined when it has no row of it. */
+  messageRef(botId: string, messageId: string): string | undefined {
+    if (!this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'")) return undefined
+    const row = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${messageId}`)
+    return row ? `j${String(row.seq)}` : undefined
   }
 
   // -- The words of chat Groups (`GroupWords`) ---------------------------------------------------
@@ -4000,6 +4024,10 @@ export class BotStore {
    */
   rearmWake(id: string, event: BotWakeEvent, dueAt: string): boolean {
     return this.run("UPDATE bot_reminders SET event_json = ?, due_at = ? WHERE id = ? AND status = 'waiting' AND wake = 1 AND fired_json IS NULL", JSON.stringify(event), dueAt, id) > 0
+  }
+
+  quoteContextForgotten(botId: string, messageId: string): boolean {
+    return !!this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `quote-private:${messageId}`)
   }
 
   messageForgotten(botId: string, messageId: string): boolean {

@@ -1,3 +1,4 @@
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
@@ -14260,7 +14261,8 @@ export class OrchestratorService extends EventEmitter {
   queueAsShown(threadId: string, items: QueuedMessage[]): QueuedMessage[] {
     return this.withQueueWait(threadId, items).map((item) => {
       const origin = this.shownOrigin(item)
-      return origin === item.origin ? item : { ...item, origin }
+      const content = withoutQuoteSourcesNote(item.content)
+      return origin === item.origin && content === item.content ? item : { ...item, origin, content }
     })
   }
 

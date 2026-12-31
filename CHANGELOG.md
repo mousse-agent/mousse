@@ -6,9 +6,16 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
+- In a small window, a chat with many applets no longer keeps restarting them, which used a lot of processor time.
+- Pull requests and issues now open about twice as fast.
 - Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.
 - Mousse's background service now frees the memory of threads you haven't used for a while. Before, some of it stayed in use until a restart.
+- New speech models appear automatically from Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel, and for speaking from ElevenLabs. Press Refresh to check now.
+- ElevenLabs now offers Scribe v3 alongside Scribe v2. We add listening models by hand because ElevenLabs doesn’t say which models transcribe in its list.
+- Listening and Speaking models now show each provider's own logo.
+- With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
@@ -16,17 +23,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Updates from a bot's other work now wait until it has answered you, instead of landing before the answer.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - Type your own answer right under a bot's question. One reply to its message now answers all its questions.
+- The search box in Chats no longer shows a lighter square behind its text.
 - Under a bot's reply you now see just the time it worked, like "47s". Click it to see the steps, as before.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
+- In a bot's chat, sending a message while you are scrolled up now keeps your place, instead of jumping to the end.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - With the info card closed, rest the pointer at the right edge of the window to see it.
 - Adding your bot to a Group now takes a few seconds less.
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
+- When you quote the same words from two places, your agent or bot now knows which place each quote came from. The quotes look the same as before.
 - In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
+- In a bot's chat, the message a reply answers now shows above it as plain words and link names, without stars and web addresses.
 - Opening something on another computer right after the two connect no longer fails once with "offline".
 - Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
 - When a bot in a Group names more bots than one message can ask, the message now says how many were not asked.

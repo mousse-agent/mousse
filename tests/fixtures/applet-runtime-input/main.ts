@@ -4,7 +4,7 @@ import { exitWithParent, keepWindowsOffScreen } from '../fullShellWindow.mjs'
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { AppletRuntimeManager, type AppletRuntimeEvent } from '../../../src/main/applets/AppletRuntimeManager'
-import { hostAppletWebviews } from '../appletWebviews'
+import { hostAppletWebviews, inApplet } from '../appletWebviews'
 
 /**
  * Real applet pages in real webviews, for what only real layout and real input show: how host styles lay out an
@@ -24,7 +24,7 @@ setTimeout(() => app.exit(1), 80000).unref()
 const delay = (ms: number) => new Promise((done) => setTimeout(done, ms))
 /** A page's answer, or `fallback` when it is gone or does not answer within five seconds. */
 const ask = <T>(guest: WebContents, code: string, fallback: T): Promise<T> =>
-  guest.isDestroyed() ? Promise.resolve(fallback) : Promise.race([guest.executeJavaScript(code).catch(() => fallback) as Promise<T>, delay(5000).then(() => fallback)])
+  guest.isDestroyed() ? Promise.resolve(fallback) : Promise.race([inApplet(guest, code).catch(() => fallback) as Promise<T>, delay(5000).then(() => fallback)])
 
 async function main() {
   await app.whenReady()
@@ -47,7 +47,7 @@ async function main() {
       '.row{display:flex;width:300px}#bare{width:200px}'
     )
     await delay(200)
-    evidence.layout = await layout.executeJavaScript(`(()=>{const box=id=>document.getElementById(id).getBoundingClientRect(),style=id=>getComputedStyle(document.getElementById(id));
+    evidence.layout = await inApplet(layout, `(()=>{const box=id=>document.getElementById(id).getBoundingClientRect(),style=id=>getComputedStyle(document.getElementById(id));
       return {row:{left:box('row').left,width:box('row').width,padding:style('row').paddingLeft,justify:style('row').justifyContent,background:style('row').backgroundColor,radius:style('row').borderRadius,border:style('row').borderTopWidth},icon:{left:box('icon').left},
         bare:{left:box('bare').left,width:box('bare').width,display:style('bare').display,justify:style('bare').justifyContent,padding:style('bare').paddingLeft,background:style('bare').backgroundColor},bareLabel:{left:box('bare-label').left,width:box('bare-label').width},
         btn:{display:style('btn').display,justify:style('btn').justifyContent,background:style('btn').backgroundColor}}})()`)
@@ -71,9 +71,9 @@ async function main() {
       '<div id="top" style="height:80px">Body</div><div id="box" style="height:100px;overflow:auto"><div style="height:400px">Inner</div></div><div id="contain" style="height:100px;overflow:auto;overscroll-behavior:contain"><div style="height:400px">Kept</div></div>'
     )
     await delay(300)
-    const centre = (id: string) => wheel.executeJavaScript(`(()=>{const r=document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();return {x:Math.round(r.left+20),y:Math.round(r.top+r.height/2)}})()`) as Promise<{ x: number; y: number }>
+    const centre = (id: string) => inApplet(wheel, `(()=>{const r=document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();return {x:Math.round(r.left+20),y:Math.round(r.top+r.height/2)}})()`) as Promise<{ x: number; y: number }>
     const positions = async () => JSON.stringify([events.length, await window.webContents.executeJavaScript('scrollY'),
-      await wheel.executeJavaScript("[document.getElementById('box').scrollTop,document.getElementById('contain').scrollTop,document.scrollingElement.scrollTop]")])
+      await inApplet(wheel, "[document.getElementById('box').scrollTop,document.getElementById('contain').scrollTop,document.scrollingElement.scrollTop]")])
     // Waits until the reports and every scroll position have stood still for 1.2 s (at most 6 s): on Electron 44 this
     // hidden window draws few frames, so a turn's report can come a second after its wheel event.
     const settle = async () => {
@@ -85,7 +85,7 @@ async function main() {
       }
     }
     const turn = async (id: string, down: boolean, setup = '', modifiers: Array<'control'> = []) => {
-      if (setup) await wheel.executeJavaScript(setup)
+      if (setup) await inApplet(wheel, setup)
       const at = await centre(id)
       await window.webContents.executeJavaScript('scrollTo(0,0)')
       // Each turn is a gesture of its own, as a pause between turns of a real wheel makes it.
@@ -98,7 +98,7 @@ async function main() {
       await settle()
       const reported = events.slice(seen).filter((event) => event.runtimeId === 'wheel' && event.type === 'wheel').map((event) => event.payload as number)
       const hostTop = (await window.webContents.executeJavaScript('scrollY')) as number
-      const scrolled = await wheel.executeJavaScript(`({box:document.getElementById('box').scrollTop,contain:document.getElementById('contain').scrollTop,root:document.scrollingElement.scrollTop})`)
+      const scrolled = await inApplet(wheel, `({box:document.getElementById('box').scrollTop,contain:document.getElementById('contain').scrollTop,root:document.scrollingElement.scrollTop})`)
       return { reported, hostTop, scrolled, zoom: wheel.getZoomFactor() }
     }
     evidence.wheel = {
@@ -127,7 +127,7 @@ async function main() {
     const asked = await mount('asked', '<button id="now">Now</button><button id="later">Later</button>', 'button{display:block;width:200px;height:60px}', `let count=0;const ask=text=>window.mousseApplet.requestConversationInput(text);
       document.getElementById('now').addEventListener('click',()=>{count++;ask('now '+count);ask('again');setTimeout(()=>ask('again'),100)});document.getElementById('later').addEventListener('click',()=>setTimeout(()=>ask('later'),2000))`, { x: 0, y: 400, width: 600, height: 300 })
     await delay(300)
-    const point = async (id: string) => (await asked.executeJavaScript(`(()=>{const r=document.getElementById('${id}').getBoundingClientRect();return [Math.round(r.left+20),Math.round(r.top+20)]})()`)) as [number, number]
+    const point = async (id: string) => (await inApplet(asked, `(()=>{const r=document.getElementById('${id}').getBoundingClientRect();return [Math.round(r.left+20),Math.round(r.top+20)]})()`)) as [number, number]
     await press(asked, ...(await point('now')))
     await press(asked, ...(await point('now')))
     await press(asked, ...(await point('later')))
@@ -137,6 +137,47 @@ async function main() {
       manager.unmount(id)
       await host.remove(id)
     }
+
+    // Out of sight: one page that animates (busy enough to count also where a slow computer draws few frames) and one
+    // that does nothing.
+    const animated = await mount('animated', '<p>Busy</p>', '', 'window.frames_=0;const draw=()=>{frames_++;const end=performance.now()+25;while(performance.now()<end);requestAnimationFrame(draw)};draw()')
+    const still = await mount('still', '<p>Still</p>', '', '', { x: 0, y: 420, width: 400, height: 200 })
+    await delay(500)
+    const inSight = (page: WebContents) => page.executeJavaScript("document.querySelector('iframe').getBoundingClientRect().top<innerHeight") as Promise<boolean>
+    for (const id of ['animated', 'still']) manager.setSight(id, 'away')
+    for (const start = Date.now(); Date.now() - start < 12000 && (await inSight(animated));) await delay(100)
+    await delay(500)
+    const drawn = () => inApplet(animated, 'frames_') as Promise<number>
+    const asleepAt = await drawn()
+    await delay(700)
+    const rest = { animatedInSight: await inSight(animated), stillInSight: await inSight(still), drawnAsleep: (await drawn()) - asleepAt }
+    manager.setSight('animated', 'shown')
+    await delay(700)
+    // A window nobody sees: its applets rest, and a new one may not take their slots.
+    for (const id of ['animated', 'still']) manager.setSight(id, 'covered')
+    await mount('third', '<p>Third</p>')
+    manager.setSight('third', 'covered')
+    let taken = true
+    try { manager.mount({ runtimeId: 'fourth', threadId: 'thread', revisionId: 'rev-fourth', source: { html: '', css: '', js: '' } }) } catch { taken = false }
+    const covered = { animatedInSight: await inSight(animated), slotTaken: taken }
+    manager.setSight('animated', 'shown')
+    await delay(700)
+    evidence.rest = { ...rest, covered, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
+    for (const id of ['animated', 'still', 'third']) {
+      manager.unmount(id)
+      await host.remove(id)
+    }
+
+    // Drawings shown a few at a time: the applet hides one of them and copies another while they wait.
+    const drawing = (id: string) => `<svg id="${id}" width="20" height="20"><clipPath id="clip-${id}"><rect width="20" height="20"/></clipPath><rect width="20" height="20" clip-path="url(#clip-${id})"/></svg>`
+    const staged = await mount('staged', Array.from({ length: 4 }, (_, index) => drawing(`d${index}`)).join(''), '',
+      "addEventListener('DOMContentLoaded',()=>{window.atStart=[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').length;document.getElementById('d3').style.visibility='hidden';const copy=document.getElementById('d2').cloneNode(true);copy.id='copy';document.body.append(copy)})")
+    // They appear by frames, and this off-screen window draws about one a second.
+    const drawings = () => inApplet(staged, "({atStart,hidden:[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').map(node=>node.id),drawings:document.querySelectorAll('svg').length})") as Promise<{ hidden: string[] }>
+    for (const start = Date.now(); Date.now() - start < 20000 && (await drawings()).hidden.length > 1;) await delay(100)
+    evidence.staged = await drawings()
+    manager.unmount('staged')
+    await host.remove('staged')
 
     // Watchdog: a page whose timers never fire (as in a covered window) beside a page stuck in a loop.
     const paused = await mount('paused', '<p>Idle</p>', '', 'window.ticks=0;setInterval(()=>window.ticks++,100)', { x: 0, y: 0, width: 400, height: 200 })
