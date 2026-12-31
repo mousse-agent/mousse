@@ -1,4 +1,4 @@
-import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { UIMessage } from "ai";
 import { useFoldLayout, useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
@@ -11,6 +11,7 @@ import { FileTileMark, MessageFileTile } from "./message-file-tile";
 import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
+import { PictureCarousel } from "../../../components/ui/PictureCarousel";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
 import { GitHubCard } from "../../../components/GitHubQuotes";
@@ -171,6 +172,38 @@ function PromptText({ text, chips }: { text: string; chips: SentChipResolver }) 
   );
 }
 
+/** The most a picture sent alone is tall, and how far a small one is enlarged to fill its place (`.is-alone`). */
+const ALONE_HEIGHT = 200;
+const MOST_ENLARGED = 2;
+
+/** One attached picture of a message: a click opens the preview, and dragged out of the window it drops as a file. */
+function SentPicture({ url, name, place, alone, onOpen }: { url: string; name?: string; place: number; alone: boolean; onOpen?: () => void }) {
+  const [small, setSmall] = useState<CSSProperties>();
+  const label = name ?? `Image ${place}`;
+  const tile = {
+    className: cn("chat-user-image", alone && "is-alone"),
+    style: small,
+    draggable: true,
+    onDragStart: (event: React.DragEvent) => startDragOut(event, { name: label, item: () => imageDragItem(url, name) }),
+  };
+  const image = (
+    <img
+      src={url}
+      alt={label}
+      loading="lazy"
+      decoding="async"
+      draggable={false}
+      onLoad={alone ? ({ currentTarget: { naturalWidth, naturalHeight } }) => {
+        const [width, height] = [naturalWidth * MOST_ENLARGED, naturalHeight * MOST_ENLARGED];
+        if (height && height < ALONE_HEIGHT) setSmall({ height, maxWidth: width });
+      } : undefined}
+    />
+  );
+  return onOpen
+    ? <button type="button" {...tile} aria-label={name ? `Open ${name}` : `Open image ${place}`} title={name} onClick={onOpen}>{image}</button>
+    : <div {...tile}>{image}</div>;
+}
+
 /** Which of `paths`, files of this computer kept with their thread, were removed to free space, and a call that looks at one again. */
 function useRemovedFiles(paths: string[]): [ReadonlySet<string>, (path: string) => Promise<boolean>] {
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
@@ -278,44 +311,18 @@ export const UserMessage = memo(function UserMessage({
     ? <div key={key} className="relative shrink-0">{tile}<FileTileMark label={FILE_REMOVED_LABEL} title={fileRemovedText(name)} /></div>
     : <Fragment key={key}>{tile}</Fragment>);
 
-  const content = (
+  const pictures = images.map(({ url, name }, i) => (
+    <SentPicture key={i} url={url} name={name} place={i + 1} alone={images.length === 1} onOpen={enableImagePreview ? () => openImage(i) : undefined} />
+  ));
+  // What was sent with the words stands above their bubble, never in it.
+  const media = (
     <>
-      {images.length > 0 && <div className="chat-user-image-carousel" role="region" aria-label="Attached images" tabIndex={0}>
-        {images.map(({ url, name }, i) => {
-          const label = name ?? `Image ${i + 1}`;
-          const image = (
-            <img
-              src={url}
-              alt={label}
-              loading="lazy"
-              decoding="async"
-              draggable={false}
-              className="block h-[120px] w-[184px] object-cover rounded-an-message-inner"
-            />
-          );
-          // Dragged out of the window, the tile drops the image as a file under its name.
-          const dragImage = (event: React.DragEvent) => startDragOut(event, { name: name ?? label, item: () => imageDragItem(url, name) });
-          const tileClass = "chat-user-image h-[132px] w-[196px] shrink-0 p-1.5 bg-an-foreground/4 rounded-an-message";
-          return enableImagePreview ? (
-            <button
-              key={i}
-              type="button"
-              className={cn(tileClass, "cursor-pointer")}
-              aria-label={name ? `Open ${name}` : `Open image ${i + 1}`}
-              title={name}
-              onClick={() => openImage(i)}
-              draggable
-              onDragStart={dragImage}
-            >
-              {image}
-            </button>
-          ) : (
-            <div key={i} className={tileClass} draggable onDragStart={dragImage}>
-              {image}
-            </div>
-          );
-        })}
-      </div>}
+      {images.length === 1 && pictures}
+      {images.length > 1 && (
+        <div className={cn("chat-user-pictures", images.length === 2 && "is-pair", images.length > 3 && "is-scrolling")}>
+          <PictureCarousel count={images.length} label="Attached images">{pictures}</PictureCarousel>
+        </div>
+      )}
       {enableImagePreview && !gallery && lightboxImages.length > 0 && (
         <ImageLightbox
           open={lightboxIndex !== null}
@@ -325,34 +332,36 @@ export const UserMessage = memo(function UserMessage({
         />
       )}
       {(videos.size > 0 || otherFiles.length > 0) && (
-        <div className="chat-user-image-carousel" role="region" aria-label="Attached files" tabIndex={0}>
-          {[...videos.values()].map((video) => {
-            const attached = files.some(({ path }) => path === video.path);
-            const opened = selectedVideo?.path === video.path;
-            const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
-            return marked(JSON.stringify([threadId, video.path]), video.path, video.filename, (
-              <MessageVideoTile
-                video={video}
-                threadId={threadId}
-                thumbnailScope={thumbnailScope}
-                onOpen={() => openFile(video.path)}
-                onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
-              />
-            ));
-          })}
-          {otherFiles.map((file, i) => {
-            const path = file.path;
-            return marked(`${file.filename}-${i}`, path, file.filename, (
-              <MessageFileTile
-                name={file.filename}
-                path={path}
-                // Only a thread of this computer names files here: another computer's paths are read there, never here.
-                local={Boolean(path) && local}
-                onOpen={path ? () => openFile(path) : undefined}
-                onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
-              />
-            ));
-          })}
+        <div className="chat-user-files">
+          <PictureCarousel count={videos.size + otherFiles.length} label="Attached files">
+            {[...videos.values()].map((video) => {
+              const attached = files.some(({ path }) => path === video.path);
+              const opened = selectedVideo?.path === video.path;
+              const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
+              return marked(JSON.stringify([threadId, video.path]), video.path, video.filename, (
+                <MessageVideoTile
+                  video={video}
+                  threadId={threadId}
+                  thumbnailScope={thumbnailScope}
+                  onOpen={() => openFile(video.path)}
+                  onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
+                />
+              ));
+            })}
+            {otherFiles.map((file, i) => {
+              const path = file.path;
+              return marked(`${file.filename}-${i}`, path, file.filename, (
+                <MessageFileTile
+                  name={file.filename}
+                  path={path}
+                  // Only a thread of this computer names files here: another computer's paths are read there, never here.
+                  local={Boolean(path) && local}
+                  onOpen={path ? () => openFile(path) : undefined}
+                  onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
+                />
+              ));
+            })}
+          </PictureCarousel>
         </div>
       )}
       {selectedVideo && (
@@ -372,6 +381,11 @@ export const UserMessage = memo(function UserMessage({
           onClose={() => setAttachedPath(null)}
         />
       )}
+    </>
+  );
+
+  const said = (
+    <>
       {pills.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
           {pills.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
@@ -397,18 +411,19 @@ export const UserMessage = memo(function UserMessage({
 
   if (agent) {
     const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
-    return <AgentMessageRow messageId={message.id} origin={agent} preview={what} className={className}>{content}</AgentMessageRow>;
+    return <AgentMessageRow messageId={message.id} origin={agent} preview={what} className={className}>{media}{said}</AgentMessageRow>;
   }
 
   if (byAutomation) {
     const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
-    return <AutomationPromptRow messageId={message.id} preview={what} className={className}>{content}</AutomationPromptRow>;
+    return <AutomationPromptRow messageId={message.id} preview={what} className={className}>{media}{said}</AutomationPromptRow>;
   }
 
   return (
-    <div className={cn("flex flex-col items-end gap-1", className)}>
-      <div data-mousse="user-message" className="chat-user-bubble max-w-[80%] p-3 rounded-an-message bg-an-user-message-bg text-an-user-message-text">
-      {content}
+    <div className={cn("chat-user-message", className)}>
+      {media}
+      {(words || card || references.length > 0) && <div data-mousse="user-message" className="chat-user-bubble p-3 rounded-an-message bg-an-user-message-bg text-an-user-message-text">
+      {said}
       {text && foldable && (
         <button
           type="button"
@@ -423,7 +438,7 @@ export const UserMessage = memo(function UserMessage({
           {expanded ? "Show less" : "Show full message"}
         </button>
       )}
-      </div>
+      </div>}
       {sentFrom && (
         <span className="chat-user-sent-from">
           from {sentFrom.device}

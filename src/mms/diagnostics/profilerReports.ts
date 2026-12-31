@@ -168,7 +168,7 @@ export function windowBreakdownReport(detail: AppWindowDetail | null, sample: Me
     })),
     views: viewSummary(detail.views),
     estimates:
-      "imagesDecodedMbEstimated and canvasMbEstimated assume 4 bytes a pixel. imageCacheMb, the JS heap, Blink and the resource cache are measured. browserTabs counts the window's in-app browser processes. A cache's kbEstimated is an estimate of the heap its entries hold; limitKb is its budget."
+      "imagesDecodedMbEstimated and canvasMbEstimated assume 4 bytes a pixel. imageCacheMb, the JS heap, Blink and the resource cache are measured. views.browser lists every loaded in-app browser tab, on screen or not, and browserTabs counts those the window shows now; a tab whose page was unloaded has no process and is in neither. A cache's kbEstimated is an estimate of the heap its entries hold; limitKb is its budget."
   }
 }
 

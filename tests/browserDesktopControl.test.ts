@@ -107,7 +107,7 @@ describe('desktop takeover and hand-back', () => {
     const pending = w.agent.act(w.caller, 'tab', { kind: 'type', text: 'secret' }, w.signal)
     await new Promise((resolve) => setTimeout(resolve, 5))
     const taken = await w.desk('take', w.epoch())
-    expect(taken.control).toMatchObject({ tabId: 'tab', holder: 'person', lease: LEASE })
+    expect(taken.control).toMatchObject({ tabId: 'tab', holder: 'person', lease: LEASE, interrupted: true })
     await expect(pending).rejects.toMatchObject({ code: 'person' })
     expect(w.cancels).toHaveLength(1)
     w.unhold()
@@ -115,6 +115,9 @@ describe('desktop takeover and hand-back', () => {
     expect(w.controlsOf('tab').at(-1)).toMatchObject({ holder: 'person', lease: LEASE })
     await expect(w.agent.act(w.caller, 'tab', { kind: 'key', key: 'Enter' }, w.signal)).rejects.toMatchObject({ code: 'observe_first' })
     expect((await w.agent.observe(w.caller, 'tab', { mayAct: true, signal: w.signal })).actionable).toBe(false)
+    w.agent.runEnded('run-1')
+    expect(w.controlsOf('tab').at(-1)).toMatchObject({ holder: 'person', lease: LEASE })
+    expect(w.controlsOf('tab').at(-1)).not.toHaveProperty('interrupted')
   })
 
   it('a surface that goes away leaves the run paused until a person hands it back; the run\'s end frees the tab', async () => {

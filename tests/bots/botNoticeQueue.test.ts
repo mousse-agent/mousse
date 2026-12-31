@@ -14,6 +14,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { NOTICES_CAME_STEER } from '../../src/mms/bots/activation/BotEngine'
+import { chatRowAnsweredElsewhere } from '../../src/mms/bots/activation/unattended'
+import { isNoticeAgain } from '../../src/mms/bots/store/BotStore'
 import type { JobThreadView } from '../../src/mms/bots/jobs'
 import { BOT_THREADS_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import { notice } from '../../src/shared/mousseContext'
@@ -237,7 +239,7 @@ describe('a thread that replies while its subagents still work', () => {
     expect(running()).toEqual([])
     await replies('r1', 'Page A is fixed.', 'done')
     const end = noticesOf(jobId!).at(-1)!
-    expect(end.idempotencyKey).not.toContain(':again')
+    expect(isNoticeAgain(end)).toBe(false)
     expect((end.trigger as { input: string }).input.includes('Page A is fixed.')).toBe(repeats)
   })
 
@@ -248,10 +250,10 @@ describe('a thread that replies while its subagents still work', () => {
     const { payload } = await start(f, first.id)
     await replies('r2', 'I chose blue.')
     await finish(f, payload, 'failed')
-    const again = noticesOf(jobId!).find((entry) => entry.idempotencyKey.endsWith(':again1'))!
+    const again = noticesOf(jobId!).find((entry) => isNoticeAgain(entry))!
     expect(again).toMatchObject({ provenance: first.provenance, readOutside: first.readOutside, grantDigest: first.grantDigest })
     // Every mark of the first goes with it: what it was issued for, whose it is, and any limit it was under.
-    expect({ ...again.trigger, input: '' }).toEqual({ ...first.trigger, input: '' })
+    expect(again.trigger).toEqual({ ...first.trigger, noticeAgain: { of: first.id, tries: 1 } })
     const text = prompt(running()[0]!.id)
     expect(text).toContain('Which color?')
     expect(text).toContain('Your turn that was given this failed.')
@@ -362,5 +364,206 @@ describe('a thread that replies while its subagents still work', () => {
     f.store.db.transaction(() => f.store.setPaused(botId, null))
     await replies('r2', 'Second.')
     expect(noticesOf(jobId!).map((notice) => (notice.trigger as { input: string }).input.includes('Second.'))).toEqual([true])
+  })
+})
+
+describe('a wake-up or a thread\'s message whose turn fails', () => {
+  /** What starts the turn: its first turn, running, and words only its input has. */
+  const starts = {
+    'a wake-up on a thread': async () => {
+      f.host.wakeThread = () => ({ state: 'running', title: 'Page A' })
+      await f.bots.service.chatSend({ botId, text: 'Tell me when page A is done', clientRequestId: 'w1' })
+      const owner = running()[0]!
+      const { payload } = await start(f, owner.id)
+      await f.bots.tools.wakes!.add(botId, owner.id, { brief: 'Look at page A.', event: { kind: 'thread', threadId: 't1' } })
+      await finish(f, payload, 'completed', { text: 'I will.' })
+      f.host.wakeThread = () => ({ state: 'idle', title: 'Page A', lastRun: { status: 'completed' } })
+      f.bots.threadRunEnded('t1')
+      await flush()
+      for (const timer of f.timers.splice(0)) timer.fn()
+      await flush()
+      return 'Look at page A.'
+    },
+    'a message from a thread': async () => {
+      await f.bots.threadMessage(botId, 't1', { message: 'Which color?', title: 'Page A', requestKey: 'q1' })
+      await flush()
+      return 'Which color?'
+    }
+  }
+  const fails = async () => {
+    const { payload } = await start(f, running()[0]!.id)
+    await finish(f, payload, 'failed')
+    f.clock.now += 1_000
+  }
+  const kinds = Object.keys(starts) as Array<keyof typeof starts>
+
+  it.each(kinds)('%s is given once more, as the turn it was, and a second failure ends it', async (kind) => {
+    const words = await starts[kind]()
+    // The threads the turn may act on.
+    const scopeOf = (id: string) => [...(f.bots as unknown as { assignedOwnerWork(botId: string, id: string): { threads: Set<string> } }).assignedOwnerWork(botId, id).threads]
+    const first = running()[0]!
+    const scope = scopeOf(first.id)
+    await fails()
+    const again = running()[0]!
+    expect(again.id).not.toBe(first.id)
+    expect(prompt(again.id)).toContain(words)
+    expect(prompt(again.id)).toContain('Your turn that was given this failed.')
+    expect(again.trigger).toEqual({ ...first.trigger, noticeAgain: { of: first.id, tries: 1 } })
+    expect([again.provenance, again.readOutside, again.grantDigest, scopeOf(again.id)]).toEqual([first.provenance, first.readOutside, first.grantDigest, scope])
+    // A thread's message is that turn's to answer now: a turn of the owner's beside it does not take it for unanswered.
+    if (kind === 'a message from a thread') {
+      const said = `bm_wake_threadmsg_t1_${first.id}`
+      expect(f.store.message(said)).toBeDefined()
+      expect(chatRowAnsweredElsewhere(f.store, botId, 'act_other', { activationId: null, sourceKey: `bm:${said}` })).toBe(true)
+    }
+    await fails()
+    expect([...running(), ...queued()]).toEqual([])
+  })
+
+  it('is told what the failed turn had called, and does not set its follow-up twice', async () => {
+    await starts['a wake-up on a thread']()
+    const turn = running()[0]!
+    const { payload } = await start(f, turn.id)
+    const now = new Date(f.clock.now).toISOString()
+    const call = (tool: string, idempotent: boolean) => {
+      const invocationId = `${payload.runId}:${tool}`
+      f.runs.tools.start({ invocationId, runId: payload.runId, attemptId: 'a1', tool, argsDigest: 'd', now, idempotent })
+      f.runs.tools.commit(invocationId, now)
+    }
+    call('mcp__mousse__thread_send', false)
+    call('mcp__mousse__thread_read', true)
+    const followUp = { brief: 'Check again in ten minutes.' }
+    const inTen = () => new Date(f.clock.now + 600_000).toISOString()
+    const set = await f.bots.tools.wakes!.add(botId, turn.id, { ...followUp, dueAt: inTen() })
+    await finish(f, payload, 'failed')
+    f.clock.now += 1_000
+    const again = running()[0]!
+    expect(prompt(again.id)).toContain('do only what is left: thread_send.')
+    await start(f, again.id)
+    await expect(f.bots.tools.wakes!.add(botId, again.id, { ...followUp, dueAt: inTen() })).rejects.toMatchObject({ code: 'wake_pending' })
+    // Another follow-up is its own.
+    await f.bots.tools.wakes!.add(botId, again.id, { brief: 'Tell them about page B.', dueAt: inTen() })
+    expect(f.store.waitingReminders(botId).map((wake) => wake.id)).toContain(set.wakeId)
+    expect(f.store.waitingReminders(botId)).toHaveLength(2)
+  })
+
+  it('a follow-up set before is known when another notice leads the turn, and only when that notice\'s own turn set it', async () => {
+    const brief = 'Check page A.'
+    const inMinutes = (minutes: number) => new Date(f.clock.now + minutes * 60_000).toISOString()
+    const setIn = (from: string, minutes: number, text = brief) => f.bots.tools.wakes!.add(botId, from, { brief: text, dueAt: inMinutes(minutes) })
+    await starts['a message from a thread']()
+    const first = running()[0]!
+    const { payload } = await start(f, first.id)
+    await setIn(first.id, 10)
+    // The owner's turn beside it sets one with the words the notice's turn uses later.
+    await f.bots.service.chatSend({ botId, text: 'Look at page B in an hour', clientRequestId: 'o1' })
+    const owner = f.store.activationByKey('chat:o1')!
+    const ownerTurn = await start(f, owner.id)
+    await setIn(owner.id, 60, 'Check page B.')
+    await finish(f, ownerTurn.payload, 'completed', { text: 'I will.' })
+    // Another message waits: it leads the next turn, which takes the failed one in.
+    f.clock.now += 1_000
+    await f.bots.threadMessage(botId, 't2', { message: 'Done with B.', title: 'Page B', requestKey: 'q2' })
+    await finish(f, payload, 'failed')
+    const lead = running()[0]!
+    expect(lead.idempotencyKey).toBe('threadmsg:t2:q2')
+    expect(prompt(lead.id)).toContain('Which color?')
+    const next = await start(f, lead.id)
+    f.clock.now += 1_000
+    await expect(setIn(lead.id, 10)).rejects.toMatchObject({ code: 'wake_pending' })
+    await setIn(lead.id, 10, 'Check page B.')
+    expect(f.store.waitingReminders(botId)).toHaveLength(3)
+    // Nothing of it is kept once the notice was read.
+    await finish(f, next.payload, 'completed', { text: '[SILENT]' })
+    expect(f.store.all("SELECT key FROM bot_memory_state WHERE key LIKE 'wake-set:%'")).toEqual([])
+  })
+
+  it('a follow-up is known by each notice its turn read, also one read midway that outlives the first', async () => {
+    const setIn = (from: string, minutes: number) => f.bots.tools.wakes!.add(botId, from, { brief: 'Check both pages.', dueAt: new Date(f.clock.now + minutes * 60_000).toISOString() })
+    const kept = () => f.store.all("SELECT key FROM bot_memory_state WHERE key LIKE 'wake-set:%'").length
+    await starts['a message from a thread']()
+    await fails()
+    // Its last try reads another message midway, sets the follow-up, and fails too.
+    const last = running()[0]!
+    const { payload, prepared } = await start(f, last.id)
+    await f.bots.threadMessage(botId, 't2', { message: 'Done with B.', title: 'Page B', requestKey: 'q2' })
+    const taken = prepared.steer!.take()!
+    prepared.steer!.accepted(taken.token)
+    await setIn(last.id, 10)
+    // The same words at another time, in one turn, are two follow-ups it means.
+    await setIn(last.id, 20)
+    await finish(f, payload, 'failed')
+    const alone = running()[0]!
+    expect(alone.idempotencyKey).toBe('threadmsg:t2:q2')
+    const next = await start(f, alone.id)
+    f.clock.now += 1_000
+    await expect(setIn(alone.id, 10)).rejects.toMatchObject({ code: 'wake_pending' })
+    expect(f.store.waitingReminders(botId)).toHaveLength(2)
+    expect(kept()).toBe(2)
+    await finish(f, next.payload, 'completed', { text: '[SILENT]' })
+    expect(kept()).toBe(0)
+  })
+
+  it('a thread\'s new message is never taken for an earlier one given again, whatever request it names', async () => {
+    await starts['a message from a thread']()
+    const first = running()[0]!
+    await fails()
+    const again = running()[0]!
+    for (const requestKey of ['q1:again', 'q1:again1', again.idempotencyKey.slice('threadmsg:t1:'.length) + 'x'])
+      expect(await f.bots.threadMessage(botId, 't1', { message: `New: ${requestKey}`, title: 'Page A', requestKey })).toMatchObject({ replayed: false })
+    expect(queued().filter((turn) => !isNoticeAgain(turn))).toHaveLength(3)
+    expect(f.store.noticeTurnsAgain(first.id)).toEqual([again.id])
+    // The same request again is the same message still.
+    expect(await f.bots.threadMessage(botId, 't1', { message: 'Which color?', title: 'Page A', requestKey: 'q1' })).toMatchObject({ replayed: true })
+  })
+
+  it.each(kinds)('%s the owner stopped is not given again', async (kind) => {
+    await starts[kind]()
+    const turn = running()[0]!
+    await start(f, turn.id)
+    await f.bots.stopChat(botId, turn.id, 'local')
+    await flush()
+    expect(row(turn.id).status).toBe('cancelled')
+    expect([...running(), ...queued()]).toEqual([])
+  })
+
+  it('a retry an older build queued still leaves the owner\'s message to Resume', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await threadEnds('t1', 'Page A is fixed.')
+    const limit = { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } }
+    const notice = await start(f, running()[0]!.id)
+    await f.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'o1' })
+    const owner = await start(f, f.store.activationByKey('chat:o1')!.id)
+    await finish(f, owner.payload, 'failed', limit)
+    await finish(f, notice.payload, 'failed', limit)
+    // As the build before saved it: marked in its key alone.
+    f.store.run("UPDATE bot_activations SET idempotency_key = ?, trigger_json = json_remove(trigger_json, '$.noticeAgain') WHERE id = ?", `job:${jobId}:act_old:again1`, queued()[0]!.id)
+    f.limited.clear()
+    await f.bots.resumeBot(botId)
+    await flush()
+    expect(running().map((turn) => prompt(turn.id).includes('Are you there?'))).toEqual(expect.arrayContaining([true, false]))
+    expect(running()).toHaveLength(2)
+  })
+
+  it.each(kinds.flatMap((kind) => [[kind, 'before'], [kind, 'after']] as const))('%s at a usage limit, the owner\'s message meeting it %s: Resume brings each once', async (kind, order) => {
+    const words = await starts[kind]()
+    const limit = { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } }
+    const notice = await start(f, running()[0]!.id)
+    // Both run side by side, and either may meet the limit first.
+    await f.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'o1' })
+    const owner = await start(f, f.store.activationByKey('chat:o1')!.id)
+    for (const { payload } of order === 'before' ? [owner, notice] : [notice, owner]) {
+      await finish(f, payload, 'failed', limit)
+      f.clock.now += 1_000
+    }
+    expect(f.store.activationByKey('chat:o1')).toMatchObject({ status: 'failed', endReason: 'usage_limit' })
+    expect(running()).toEqual([])
+    f.limited.clear()
+    await f.bots.resumeBot(botId)
+    await flush()
+    const texts = running().map((turn) => prompt(turn.id))
+    expect(texts.filter((text) => text.includes(words) && text.includes('Your turn that was given this failed.'))).toHaveLength(1)
+    expect(texts.filter((text) => text.endsWith('\n\nAre you there?'))).toHaveLength(1)
+    expect(texts).toHaveLength(2)
   })
 })

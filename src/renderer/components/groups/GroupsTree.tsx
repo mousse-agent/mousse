@@ -4,7 +4,7 @@ import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
 import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/groupCreations'
-import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
+import { canApprove, canCreate, isBehind, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { ChatAvatar } from '../chats/ChatAvatar'
 import { Collapse } from '../ui/Collapse'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -88,6 +88,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     requests,
     approvals,
     loadRequests,
+    behind,
     chat
   } = useGroupsStore()
   const pending = useGroupCreations((s) => s.items)
@@ -124,7 +125,8 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
       <GroupDeparture />
       {!filtering && <NeedsYourOk groups={listed} />}
       {filteredGroups.map(({ group, channels }) => {
-        const { groupId, name, discovered, unreachable } = group
+        const { groupId, name, discovered } = group
+        const unreachable = group.unreachable ?? behind.get(groupId)
         // Only offered, or never read here: nothing to unfold.
         const bare = !group.channels.length
         const unfolded = !bare && (filtering || expanded.has(groupId))
@@ -142,7 +144,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 aria-label={
                   (discovered ? 'Open ' : bare ? 'Group settings for ' : unfolded ? 'Collapse ' : 'Expand ') +
                   name +
-                  (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '')
+                  (unreachable ? (isBehind(unreachable) ? ', ' : ', not reachable right now: ') + unreachableWords(unreachable) : '')
                 }
                 onClick={() => (bare ? void open(groupId, undefined, discovered ? undefined : 'group') : toggle(groupId))}
               >

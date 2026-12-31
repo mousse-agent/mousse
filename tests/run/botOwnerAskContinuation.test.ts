@@ -120,7 +120,8 @@ async function world() {
     let call = 0
     return async (tool: string, args: Record<string, unknown>) => {
       const result = await registry.call(tool, args, request({ threadId: payload.threadId, runId: payload.runId, toolCallId: `${payload.runId}:${++call}` }))
-      return { ...result, data: result.isError ? undefined : JSON.parse(result.text) as Record<string, unknown> }
+      // A thread's answer comes framed as data from that thread, not as JSON.
+      return { ...result, data: result.isError || result.text.startsWith('[What thread') ? undefined : JSON.parse(result.text) as Record<string, unknown> }
     }
   }
   /** A turn of the owner's message (from device `from`, when given), its words journaled as the chat does. */
@@ -398,6 +399,108 @@ describe('continuing an owner ask (issue #2541)', () => {
     // An older wake whose ask was not replaced since still carries it on.
     const turn = await w.wakeFires(kept.dueAt)
     expect((await turn.call('thread_send', { threadId: auth.threadId, content: 'How is the rename going?' })).data).toMatchObject({ ask: auth.ask, continued: true })
+  })
+
+  it.each([
+    ['while its subagent works', 'in the same turn', 'subagents'],
+    ['while its subagent works', 'after that turn failed', 'subagents'],
+    ['while its subagent waits for a person', 'in the same turn', 'needs_input'],
+    ['while its subagent is on hold', 'in the same turn', 'on_hold'],
+    ['with nothing more to come', 'in the same turn', undefined]
+  ] as const)('a reply the bot reads with thread_wait %s, the end %s', async (_name, when, status) => {
+    const goesOn = status !== undefined
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    const { runs } = w.f
+    const jobThread = w.f.host.jobThread!
+    let task: string | undefined
+    // As in production (`jobThreadIn`): the turn ended, and a subagent of the thread still works.
+    w.f.host.jobThread = (id, run) => {
+      const seen = jobThread(id, run)
+      return seen?.status === 'done' && task && runs.delegations.get(task)?.status === 'running' ? { ...seen, status: status! } : seen
+    }
+    const reader = await w.ownerTurn('How is it going?')
+    if (goesOn) {
+      const child = await runs.dispatch({ kind: 'send', starter: 'local', threadId: 'child', clientRequestId: 'child-1', source: 'delegation' })
+      if (child.status !== 'accepted') throw new Error('child refused')
+      runs.delegations.createLineage({ threadId: 'child', parentThreadId: threadId, parentRunId: firstRun, relationship: 'subagent' })
+      task = runs.delegations.create({ parentRunId: firstRun, parentThreadId: threadId, childThreadId: 'child', childRunId: child.runId, prompt: 'Review it', wake: 'settled_only' }).delegationId
+    }
+    w.end(firstRun, 'completed')
+    const read = await reader.call('thread_wait', { threadId, runId: firstRun, timeoutMs: 1 })
+    expect(read.text).toContain('finished')
+    expect.soft(read.text.includes('not finished')).toBe(goesOn)
+    await w.jobEnded(threadId)
+    const notices = () => w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith(`job:${jobId}:`))
+    // One tells of the reply; one more, that a person is waited for, runs whatever was read.
+    const ofReply = () => notices().filter((row) => (row.trigger as { issued?: { run?: string } }).issued?.run === firstRun)
+    expect(ofReply()).toHaveLength(1)
+    expect(notices()).toHaveLength(status === 'needs_input' || status === 'on_hold' ? 2 : 1)
+    await finish(w.f, reader.turn.payload, when === 'after that turn failed' ? 'failed' : 'completed', { text: 'A reviewer looks at it.' })
+    await flush()
+    // The reply it read is told again only when the turn that read it came to nothing.
+    expect(ofReply()[0]!.status === 'cancelled').toBe(when === 'in the same turn')
+    if (goesOn) {
+      expect(w.f.store.job(jobId)?.endedAt).toBeFalsy()
+      // The subagent ends, and the thread has nothing to add.
+      runs.delegations.publish(runs.delegations.get(task!)!, { runStatus: 'completed', text: 'Fine.' } as never)
+      await w.jobEnded(threadId)
+      const end = notices().filter((row) => (row.trigger as { input: string }).input.includes('nothing it started still works'))
+      expect(end).toHaveLength(1)
+      expect(end[0]!.status).not.toBe('cancelled')
+    }
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)[0]!.state).toBe('done')
+  })
+
+  it('a reply whose end was told already is not told again, though another person\'s subagent works in the thread', async () => {
+    const w = await world()
+    const { threadId, firstRun, jobId } = await launched(w)
+    const { runs } = w.f
+    const reader = await w.ownerTurn('How is it going?')
+    w.end(firstRun, 'completed')
+    await w.jobEnded(threadId)
+    // The end waits behind the owner's turn. Meanwhile a person writes there, and their turn starts a subagent.
+    const other = await w.runOn(threadId, 'person-1', { source: 'gui' })
+    const child = await runs.dispatch({ kind: 'send', starter: 'local', threadId: 'child', clientRequestId: 'child-1', source: 'delegation' })
+    if (child.status !== 'accepted') throw new Error('child refused')
+    runs.delegations.createLineage({ threadId: 'child', parentThreadId: threadId, parentRunId: other.runId, relationship: 'subagent' })
+    runs.delegations.create({ parentRunId: other.runId, parentThreadId: threadId, childThreadId: 'child', childRunId: child.runId, prompt: 'Theirs', wake: 'settled_only' })
+    w.end(other.runId, 'completed')
+    const read = await reader.call('thread_wait', { threadId, runId: firstRun, timeoutMs: 1 })
+    expect(read.text).toContain('finished')
+    expect(read.text).not.toContain('not finished')
+    await finish(w.f, reader.turn.payload, 'completed', { text: 'It is done.' })
+    await flush()
+    const notices = w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith(`job:${jobId}:`))
+    expect(notices.map((row) => [row.status, row.endReason])).toEqual([['cancelled', 'merged']])
+  })
+
+  it('a wake on the run whose reply was read goes with that turn, and the end of the work still comes', async () => {
+    const w = await world()
+    const { threadId, firstRun, jobId } = await launched(w)
+    const jobThread = w.f.host.jobThread!
+    let works = true
+    w.f.host.jobThread = (id, run) => {
+      const seen = jobThread(id, run)
+      return seen?.status === 'done' && works ? { ...seen, status: 'subagents' } : seen
+    }
+    w.f.host.wakeThread = () => ({ state: 'running', title: 'Login', runId: firstRun })
+    const reader = await w.ownerTurn('Tell me when its turn ends.')
+    await w.f.bots.tools.wakes!.add(w.botId, reader.id, { brief: 'Look at it.', event: { kind: 'thread', threadId, on: 'turn' } })
+    w.end(firstRun, 'completed')
+    expect((await reader.call('thread_wait', { threadId, runId: firstRun, timeoutMs: 1 })).text).toContain('not finished')
+    w.f.host.wakeThread = () => ({ state: 'idle', title: 'Login', lastRun: { status: 'completed' } })
+    await w.jobEnded(threadId)
+    for (const timer of w.f.timers.splice(0)) timer.fn()
+    await flush()
+    await finish(w.f, reader.turn.payload, 'completed', { text: 'A reviewer looks at it.' })
+    await flush()
+    const rows = (key: string) => w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith(key)).map((row) => row.status)
+    expect(rows('wake:')).toEqual(['cancelled'])
+    expect(rows(`job:${jobId}:`)).toEqual(['cancelled'])
+    works = false
+    await w.jobEnded(threadId)
+    expect(rows(`job:${jobId}:`).filter((status) => status !== 'cancelled')).toHaveLength(1)
   })
 
   it('a notice of a run that finished never recovers a later run of its ask that a restart cut off', async () => {

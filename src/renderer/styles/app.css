@@ -6553,15 +6553,15 @@ html[data-theme='high-contrast'] .composer-question-option.selected {
 }
 
 /* Copy, Details, Undo and Read aloud under a message: the focus fill, full strength while focused. */
-.chat-message-toolbar button:focus-visible,
-.chat-user-image:focus-visible {
+.chat-message-toolbar button:focus-visible {
   outline: none;
   opacity: 1;
   background-image: var(--ui-focus-layer);
 }
 
-/* An attached image is a button; the global button reset would drop its tile fill. */
-button.chat-user-image { background: color-mix(in oklab, var(--color-an-foreground) 4%, transparent); }
+/* A sent picture fills its button, so focus shows on the picture, as on a bot's. */
+.chat-user-image:focus-visible { outline: none; }
+.chat-user-image:focus-visible > img { opacity: 0.82; }
 
 .assistant-response-metadata {
   position: absolute;

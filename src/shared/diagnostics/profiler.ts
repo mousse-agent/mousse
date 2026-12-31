@@ -70,7 +70,7 @@ export interface WindowCounters {
   /** The canvases' backing stores, estimated at 4 bytes a pixel. */
   canvasMbEstimated: number
   webglContexts: number
-  /** In-app browser processes this window shows (tabs that share a process count once). */
+  /** In-app browser processes this window shows now (tabs that share a process count once); the loaded tabs off screen are in `views`. */
   browserTabs: number
   jsHeapUsedMb: number
   jsHeapTotalMb: number

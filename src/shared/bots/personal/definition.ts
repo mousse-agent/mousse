@@ -310,6 +310,8 @@ export interface BotIssuedFor {
   attempt?: string
   run?: string
   recover?: true
+  /** It tells what `run` replied while the thread's work goes on, not that the work ended. */
+  goesOn?: true
 }
 
 /**
@@ -337,9 +339,10 @@ export type BotActivationTrigger = { starter: Starter; nextStarter?: Starter } &
    * the owner's own bots (`BotOwnerBotMark`), never the model: while that still holds (`BotEngine.ownerBotTrusted`,
    * read again each time the turn is read), the turn runs as its owner's own message. `relayNews`: news from a bot this
    * bot messaged (`botnews:`): its own turn that sent the message, when known, and how far that exchange had come.
-   * `again`: it answers what an ended turn left unanswered (`BotTurnAgain`).
+   * `again`: it answers what an ended turn left unanswered (`BotTurnAgain`). `noticeAgain`: a notice given again, as the
+   * turn that read it failed: the turn it was first given to, and which time this is.
    */
-  | { kind: 'manual'; input: string; again?: BotTurnAgain; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor }
+  | { kind: 'manual'; input: string; again?: BotTurnAgain; owner?: BotOwnerTurn; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; fast?: true; threadsReadOnly?: 'not_owner'; spoken?: true; issued?: BotIssuedFor; noticeAgain?: { of: string; tries: number } }
   | { kind: 'schedule'; input: string; scheduleId: string; occurrenceAt: string; missed?: ScheduledMissedRuns; removedTelling?: { tellMe: TellMe }; completed?: { why: string; name: string; tellMe?: TellMe; removed?: true } }
   /**
    * Work the chat handed off (`work_start`) or a reminder started (docs/plans/bot-always-free.md): a run beside the

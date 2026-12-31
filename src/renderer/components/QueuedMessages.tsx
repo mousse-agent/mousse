@@ -366,7 +366,7 @@ export function QueuedMessages({ queue, senders }: { queue: ThreadQueue; senders
     updateDragOrder(ids)
     event.dataTransfer.effectAllowed = 'move'
     event.dataTransfer.setData('text/plain', id)
-    const bubble = event.currentTarget.querySelector('.chat-user-bubble')
+    const bubble = event.currentTarget.querySelector('.chat-user-message')
     if (bubble instanceof HTMLElement) event.dataTransfer.setDragImage(bubble, Math.max(bubble.offsetWidth - 24, 0), 16)
   }
   const onDragOverItem = (event: DragEvent<HTMLDivElement>, overId: string) => {
