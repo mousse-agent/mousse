@@ -389,7 +389,7 @@ export class ChannelHandoffs {
       const chain = begun && !begun.parent ? begun.chain ?? this.beganBy(question) : undefined
       const proof = await this.creatorFor(begun, question)
       if (proof) this.creators.set(handOf(question), { proof, ...(chain ? { chain } : {}) })
-      const named = this.targets(kept, question, !!proof).map(({ botId }) => ({ botId, name: nameOf(info, botId) }))
+      const named = this.targets(kept, question, proof && info).map(({ botId }) => ({ botId, name: nameOf(info, botId) }))
       if (proof) return creatorNote(named, begun?.chain && ROUNDS - begun.chain.round + 1)
       // It gave this work itself, and what it may do without another word of its owner is over.
       return !begun && !question.fromBot && question.memberId === question.ownerId && this.resultFor(question) ? WAIT_NOTE : handoffNote(named)
@@ -428,7 +428,7 @@ export class ChannelHandoffs {
       // Without what is kept nothing is given away, and the answer says so.
     }
     const routed = kept ? this.targets(kept, question) : []
-    const any = kept && creator ? this.targets(kept, question, true) : []
+    const any = kept && creator ? this.targets(kept, question, info) : []
     const said = takeLines(reply, (to, words) => {
       const name = nameOf(info, to)
       const own = isGroupMessageText(words) ? any.find((one) => one.botId === to) : undefined
@@ -1086,13 +1086,14 @@ export class ChannelHandoffs {
     return { path: [...hand.path, botId], parent: item.id, began: hand.began }
   }
 
-  /** `any`: all of the owner's bots in other channels, for the bot that made the Group. Else those it has a route to. */
-  private targets(kept: KeptHandoffs, question: HandoffQuestion, any = false): HandoffSeat[] {
+  /** `any`: all of the owner's bots in other channels, as the Group lists them now, for the bot that made it. Else those it has a route to. */
+  private targets(kept: KeptHandoffs, question: HandoffQuestion, any?: Names): HandoffSeat[] {
     const begun = this.on() ? this.begun(kept, question) : undefined
     // What another bot said is no question to write work from: only the bot itself says what comes next.
     if (!begun || begun.path.length >= MOST_BOTS || (begun.chain && !any)) return []
     const seats = any
-      ? (this.deps.bots?.(kept.groupId) ?? []).filter(({ channelId }) => channelId !== question.channelId)
+      ? (this.deps.bots?.(kept.groupId) ?? []).filter(({ botId, channelId }) => channelId !== question.channelId &&
+          any.bots.some((bot) => bot.botId === botId && bot.ownerMemberId === question.ownerId && !bot.inactive))
       : kept.routes.filter(({ from }) => same(from, question)).map(({ to }) => to)
     return seats.filter((to) => !begun.path.includes(to.botId) && this.deps.runsHere(kept.groupId, to) !== 'no').map(({ botId, channelId }) => ({ botId, channelId }))
   }
