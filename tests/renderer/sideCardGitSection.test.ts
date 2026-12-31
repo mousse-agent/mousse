@@ -2,8 +2,8 @@
 /**
  * The side card's Git section, mounted: the branch name always opens something (the branch list, or why the
  * branch stays fixed), the section collapses from its heading and keeps that choice across threads, and the
- * thread's pull requests list the newest first with the rest behind "Show N more", and an open one merges or closes
- * after a confirmation. With nothing to commit, the commit popover opens with amend off and nothing turns it on but
+ * thread's pull requests list the newest first with the rest behind "Show N more", each says how far its checks are, and
+ * an open one merges or closes after a confirmation. With nothing to commit, the commit popover opens with amend off and nothing turns it on but
  * the user.
  */
 import { act, createElement } from 'react'
@@ -154,6 +154,23 @@ describe('merging and closing from a pull request row', () => {
     await click(confirmIn(dialog('Merge #12')))
     expect(merge.mock.calls.map((call) => call[3])).toEqual(['rebase', 'rebase'])
     expect(mergeMethod).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['how many finished while they run', { state: 'open', checks: 'pending', checkCounts: { passed: 5, failed: 0, pending: 3, waiting: 0, total: 8 } }, 'pending', '5 of 8', '5 of 8 checks finished', '63 100'],
+    ['how many failed, also while others run', { state: 'open', checks: 'failing', checkCounts: { passed: 4, failed: 1, pending: 3, waiting: 0, total: 8 } }, 'failing', '1 failed', '1 check failed', undefined],
+    ['only a check mark once all passed', { state: 'open', checks: 'passing', checkCounts: { passed: 8, failed: 0, pending: 0, waiting: 0, total: 8 } }, 'passing', '', 'Checks passed', undefined],
+    ['those that still run after the merge', { state: 'merged', checks: 'pending', checkCounts: { passed: 5, failed: 0, pending: 3, waiting: 0, total: 8 } }, 'pending', '5 of 8', '5 of 8 checks finished', '63 100'],
+    ['nothing once they ended after the merge', { state: 'merged', checks: 'passing', checkCounts: { passed: 8, failed: 0, pending: 0, waiting: 0, total: 8 } }, undefined, undefined, undefined, undefined],
+    ['nothing when there are none', { state: 'open', checks: 'none', checkCounts: { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 } }, undefined, undefined, undefined, undefined]
+  ] as const)('shows of the checks %s', async (_name, standing, tone, text, tooltip, ring) => {
+    await mount({ pullRequest: { state: 'found', pullRequest: info(standing) }, pullRequestDetail: detail(standing) })
+    const checks = host.querySelector<HTMLElement>('.side-card-git-pr-checks')
+    expect(checks?.dataset.checks).toBe(tone)
+    expect(checks?.textContent).toBe(text)
+    expect(checks?.querySelector('[stroke-dasharray]')?.getAttribute('stroke-dasharray')).toBe(ring)
+    if (tooltip) expect(host.innerHTML).toContain(tooltip)
+    if (standing.state === 'merged') expect(host.querySelector('.side-card-git-pr-meta')?.textContent).toMatch(/^#12Merged/)
   })
 
   it('puts the row\'s buttons back on Cancel, merging nothing', async () => {

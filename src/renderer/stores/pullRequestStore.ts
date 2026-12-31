@@ -2,6 +2,8 @@ import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  asListed,
+  checkStateOf,
   parseRepositoryPage,
   pullRequestIdentityKey,
   sameLinkedPullRequest,
@@ -17,6 +19,7 @@ import {
   type PullRequestRef,
   type PullRequestScope,
   type ThreadPullRequestLink,
+  type ThreadPullRequestSummary,
   type ViewedPullRequest
 } from '../../shared/pullRequests'
 import type { IssueDetail, IssueLabel } from '../../shared/issues'
@@ -51,6 +54,8 @@ export interface PullRequestEntry {
 /** What the host last said about one pull request or issue; `error` is the host's message when the last read failed (the previous detail stays). */
 export interface ReadEntry<T> {
   detail: T | null
+  /** When the host was asked for `detail`, by the clock of the computer that asked (`GitPullRequestInfo.askedAt`); a pull request's only. */
+  askedAt?: number
   error: string | null
   /** Why the last read failed, when the daemon said (`unauthenticated`, `not-found`, …). */
   errorReason?: string | null
@@ -247,11 +252,11 @@ function readEntry<T>(detail: T): ReadEntry<T> {
 }
 
 /** A pull request that was read. When its line comments failed, the ones read before stay in it. */
-function pullRequestEntry(detail: PullRequestDetail, previous: PullRequestDetailEntry | undefined): PullRequestDetailEntry {
-  if (!detail.lineCommentsError || !previous?.detail) return readEntry(detail)
+function pullRequestEntry({ askedAt, ...detail }: PullRequestDetail, previous: PullRequestDetailEntry | undefined): PullRequestDetailEntry {
+  if (!detail.lineCommentsError || !previous?.detail) return { ...readEntry(detail), askedAt }
   const ids = new Set(detail.comments.map((comment) => comment.id))
   const earlier = previous.detail.comments.filter((comment) => comment.path !== null && !ids.has(comment.id))
-  return readEntry({ ...detail, comments: [...detail.comments, ...earlier], commentsTruncated: previous.detail.commentsTruncated })
+  return { ...readEntry({ ...detail, comments: [...detail.comments, ...earlier], commentsTruncated: previous.detail.commentsTruncated }), askedAt }
 }
 
 /** A failed read: the host's own message, with what was read before it. Its age advances, so it is not retried at once. */
@@ -259,6 +264,7 @@ function failedEntry<T>(error: unknown, previous: ReadEntry<T> | undefined): Rea
   const message = ipcErrorLine(error).replace(/^[A-Za-z]*Error:\s*/, '')
   return {
     detail: previous?.detail ?? null,
+    askedAt: previous?.askedAt,
     error: message || 'GitHub could not be read.',
     errorReason: failureReason(error),
     resetAt: failureResetAt(error),
@@ -676,11 +682,15 @@ export interface LinkedElsewhere {
   detail: PullRequestDetail
 }
 
+/** What the thread's list last said, by thread, folder and branch: the first of the surfaces open there reads for all. */
+const heardNews = new Map<string, string>()
+
 /**
  * The pull request of a thread's folder. A pull request the thread is linked to is read by its number there, and counts
  * only when the answer is of the repository the link names; otherwise the link is read by that repository (`elsewhere`).
  * A thread with no link of the folder's repository finds its pull request by its branch, and an open one found that way
- * is read in full too. Everything shares the store's flights and its 60 s age.
+ * is read in full too. Everything shares the store's flights and its 60 s age. Where the thread's list heard later how a
+ * pull request stands, that is shown, and it is read again.
  */
 export function useThreadPullRequest(input: {
   path: string | null
@@ -693,8 +703,10 @@ export function useThreadPullRequest(input: {
   link?: ThreadPullRequestLink | null
   /** The linked thread when it is on another computer: a link to another repository is read there first. */
   remoteThreadId?: string | null
+  /** The pull requests of the thread, as its row in the list has them. */
+  listed: readonly ThreadPullRequestSummary[]
 }): ThreadPullRequestView {
-  const { path, branch, projectId = null, threadId = null, tracked = true } = input
+  const { path, branch, projectId = null, threadId = null, tracked = true, listed } = input
   const link = input.link ?? null
   const ownKey = path && link ? pullRequestDetailKey(path, link.number) : null
   const ownEntry = useGitPullRequestStore((state) => (ownKey ? state.details[ownKey] ?? null : null))
@@ -706,10 +718,28 @@ export function useThreadPullRequest(input: {
     : null
   const viewedEntry = useViewedPullRequestDetail(viewed)
   const byBranch = link === null || viewed !== null
-  const lookup = usePullRequest(path, byBranch ? branch : null, projectId, threadId, tracked)
-  const foundEntry = usePullRequestDetail(path, byBranch ? openFoundNumber(lookup) : null, projectId, threadId)
+  const read = usePullRequest(path, byBranch ? branch : null, projectId, threadId, tracked)
+  const lookup = useMemo((): GitPullRequestLookup | null => read?.state === 'found'
+    ? { ...read, pullRequest: asListed(read.pullRequest, listed), ...(read.others ? { others: read.others.map((other) => asListed(other, listed)) } : {}) }
+    : read, [read, listed])
+  const foundEntry = usePullRequestDetail(path, byBranch ? openFoundNumber(read) : null, projectId, threadId)
+  const detail = useListedDetail(byBranch ? foundEntry : ownEntry, listed)
+  const elsewhere = useListedDetail(viewedEntry, listed)
+
+  const news = listed.map(({ url, state, isDraft, checkCounts }) => [url, state, isDraft, checkCounts && checkStateOf(checkCounts)].join(' ')).join('\n')
+  const shownNumber = detail?.number ?? null
+  useEffect(() => {
+    if (!path || !branch) return
+    const place = `${threadId ?? ''} ${pullRequestKey(path, branch)}`
+    const before = heardNews.get(place)
+    heardNews.set(place, news)
+    if (before === undefined || before === news) return
+    const scope = { force: true, ...(projectId ? { projectId } : {}), ...(threadId ? { threadId } : {}) }
+    void refreshPullRequest(path, branch, scope)
+    if (shownNumber !== null) void refreshPullRequestDetail(path, shownNumber, scope)
+  }, [path, branch, projectId, threadId, news, shownNumber])
+
   if (!byBranch) {
-    const detail = ownEntry?.detail ?? null
     return {
       lookup: detail ? { state: 'found', pullRequest: detail } : null,
       detail,
@@ -721,14 +751,17 @@ export function useThreadPullRequest(input: {
   }
   return {
     lookup,
-    detail: foundEntry?.detail ?? null,
+    detail,
     // A link that could not be read says why, until the branch's own pull request has been read.
     detailError: foundEntry ? foundEntry.error : viewedEntry?.error ?? null,
     linked: false,
-    elsewhere: viewed && viewedEntry?.detail ? { viewed, detail: viewedEntry.detail } : null,
+    elsewhere: viewed && elsewhere ? { viewed, detail: elsewhere } : null,
     unread: viewedEntry && !viewedEntry.detail && viewedEntry.error !== null ? viewed : null
   }
 }
+
+const useListedDetail = (entry: PullRequestDetailEntry | null, listed: readonly ThreadPullRequestSummary[]): PullRequestDetail | null =>
+  useMemo(() => entry?.detail ? asListed(entry.detail, listed, entry.askedAt) : null, [entry, listed])
 
 /** The number of the open pull request a lookup found; a merged or closed one is not read in full. */
 export function openFoundNumber(lookup: GitPullRequestLookup | null): number | null {

@@ -5,6 +5,7 @@
  *
  * Inputs: the link's repository (the folder's, in another case too, or another one), what the folder's repository has
  * under that number (nothing, or an open pull request ready to merge), and where the thread is (here, another computer).
+ * The state and checks shown are the newer of what the card read and what the thread's list, which the service keeps right, heard.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -17,7 +18,7 @@ import { forgetThreadLocations } from '../../src/renderer/hooks/useActiveProject
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { openThreadPullRequest, useGitPullRequestStore } from '../../src/renderer/stores/pullRequestStore'
 import { useGitStatusStore } from '../../src/renderer/stores/gitStatusStore'
-import type { PullRequestDetail, PullRequestIdentity, ThreadPullRequestLink } from '../../src/shared/pullRequests'
+import type { PullRequestDetail, PullRequestIdentity, ThreadPullRequestLink, ThreadPullRequestSummary } from '../../src/shared/pullRequests'
 import { plainPullRequest } from '../fixtures/pullRequestFacts'
 import type { GitStatusSnapshot, Thread } from '../../src/shared/types'
 import { qualifyId } from '../../src/shared/threadRef'
@@ -156,6 +157,52 @@ it.each([
   expect(view).not.toHaveBeenCalled()
   // Its tab is named by it, also after the app starts again.
   expect(useAppStore.getState().openPullRequests).toMatchObject([{ number: 303, title: 'App change' }])
+})
+
+it('the card follows the thread\'s list: running checks over an older read, then the merge, and reads the pull request again', async () => {
+  const listed = (standing: Partial<ThreadPullRequestSummary>) => act(async () => {
+    const entry = { number: 303, url: `https://github.com/${FOLDER_REPO}/pull/303`, nameWithOwner: FOLDER_REPO, ...standing }
+    useAppStore.setState((state) => ({ threads: state.threads.map((thread) => ({ ...thread, pullRequests: [entry] })) }))
+  })
+  inFolder = { ...pull(FOLDER_REPO, 'App change'), askedAt: 1_000 }
+  branch = 'feature'
+  await show(linkTo(FOLDER_REPO))
+  expect(card().querySelector('.side-card-git-pr-checks')?.getAttribute('data-checks')).toBe('passing')
+  // Heard before that read: a list that was not written since.
+  await listed({ state: 'closed', askedAt: 999 })
+  await settle()
+  expect(card().querySelector('.side-card-git-pr-checks')?.getAttribute('data-checks')).toBe('passing')
+  expect(card().querySelector('.side-card-git-pr-merge')).not.toBeNull()
+  const detail = vi.spyOn(window.mousse.pullRequests, 'detail')
+  await listed({ state: 'open', checkCounts: { passed: 5, failed: 0, pending: 3, waiting: 0, total: 8 }, askedAt: 1_001 })
+  expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('5 of 8')
+  await settle()
+  expect(detail).toHaveBeenCalledTimes(1)
+  // One more check done is the list's to say; nothing else about it changed.
+  await listed({ state: 'open', checkCounts: { passed: 6, failed: 0, pending: 2, waiting: 0, total: 8 }, askedAt: 1_002 })
+  await settle()
+  expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('6 of 8')
+  expect(detail).toHaveBeenCalledTimes(1)
+  await listed({ state: 'merged', askedAt: 1_003 })
+  expect(card().querySelector('.side-card-git-pr-meta')?.textContent).toMatch(/^#303Merged/)
+  expect(card().querySelector('.side-card-git-pr-merge')).toBeNull()
+  await settle()
+  expect(detail).toHaveBeenCalledTimes(2)
+})
+
+it('a subagent\'s card follows the pull request linked to it, and those listed on the thread it works for', async () => {
+  const running = (nameWithOwner: string, passed: number): ThreadPullRequestSummary => ({
+    number: 303, url: `https://github.com/${nameWithOwner}/pull/303`, nameWithOwner, state: 'open', checkCounts: { passed, failed: 0, pending: 8 - passed, waiting: 0, total: 8 }, askedAt: 1_001
+  })
+  const lists = (own: ThreadPullRequestSummary[], top: ThreadPullRequestSummary[]) => act(async () => useAppStore.setState(({ threads: [thread] }) => ({
+    threads: [{ ...thread, lineage: { parentThreadId: 'top', rootThreadId: 'top', relationship: 'subagent' }, pullRequests: own }, { ...thread, id: 'top', pullRequest: undefined, pullRequests: top }]
+  })))
+  inFolder = { ...pull(FOLDER_REPO, 'App change'), askedAt: 1_000 }
+  await show(linkTo(FOLDER_REPO))
+  await lists([running(FOLDER_REPO, 5)], [running(OTHER_REPO, 1)])
+  expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('5 of 8')
+  await lists([], [running(FOLDER_REPO, 6)])
+  expect(card().querySelector('.side-card-git-pr-checks')?.textContent).toBe('6 of 8')
 })
 
 it('a link that can\'t be read says so in the panel on no branch, and Try again reads it', async () => {

@@ -1,5 +1,7 @@
-import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
+import { plainFsPromises } from '../data/plainFs'
+
+const { lstat, readdir } = plainFsPromises
 
 /**
  * Ignored content in a thread's worktree, as storage cleanup judges it before retiring the worktree.
@@ -32,8 +34,8 @@ export function parseIgnoredListing(stdout: string): string[] {
   return parents.size ? entries.filter((entry) => !entry.endsWith('/') || !parents.has(entry)) : entries
 }
 
-/** What a look at ignored entries found: their size, or why a kept copy cannot take them. */
-export type IgnoredMeasure = { files: number; bytes: number } | { tooLarge: true; files: number; bytes: number } | { refused: string }
+/** What a look at ignored entries found: their size, or why a kept copy cannot take them (`at`: the file that was too much). */
+export type IgnoredMeasure = { files: number; bytes: number } | { tooLarge: true; at: string; files: number; bytes: number } | { refused: string }
 
 /**
  * Counts the files and bytes under the ignored `entries` of `root` from `lstat`, without reading any file, and stops as
@@ -56,7 +58,7 @@ export async function measureIgnoredAsync(root: string, entries: readonly string
     if (!stat.isFile() && !stat.isSymbolicLink()) return { refused: `${rel} is not a file or a link` }
     if (stat.isFile() && stat.nlink > 1) return { refused: `${rel} has other hard links` }
     files += 1; bytes += stat.size
-    if (files > limits.files || bytes > limits.bytes) return { tooLarge: true, files, bytes }
+    if (files > limits.files || bytes > limits.bytes) return { tooLarge: true, at: rel, files, bytes }
   }
   return { files, bytes }
 }

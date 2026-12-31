@@ -13,7 +13,7 @@ import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
 import { pageHidden, type NotKept, type ProfileChat, type ShownHistory } from '../../stores/profileGroups'
-import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { BEHIND, GROUPS_BUSY, isBehind, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
@@ -25,6 +25,7 @@ import type { ComposerKeyHint } from '../PastedKeyHint'
 import { showToast } from '../ui/Toast'
 import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
 import { GroupBotFace, PersonFace } from './GroupFace'
+import { Who } from './GroupWho'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
@@ -231,12 +232,16 @@ function GroupMessageRow({
       data-row={rowKey}
     >
       <div className="group-row-side">
-        {!starts ? time : message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
+        {!starts ? time : (
+          <Who id={message.botId ?? message.memberId} group={group} face>
+            {message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
+          </Who>
+        )}
       </div>
       <div className="group-row-body">
         {starts && (
           <div className="group-row-by">
-            <strong>{isOwn ? 'You' : sender}</strong>
+            <strong><Who id={message.botId ?? message.memberId} group={group}>{isOwn ? 'You' : sender}</Who></strong>
             {isBot && <span className="group-row-bot">Bot</span>}
             {time}
           </div>
@@ -347,7 +352,8 @@ const TRANSIENT_OPEN_ERRORS = new Set([
   'pass_expired',
   'pass_invalid',
   'storage_unavailable',
-  'trust_failed'
+  'trust_failed',
+  'update_required'
 ])
 
 function openErrorMessage(code?: string): string {
@@ -358,6 +364,7 @@ function openErrorMessage(code?: string): string {
   if (code === 'offline' || code === 'disconnected') return 'You are offline. Reconnect to load messages.'
   if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')
     return 'Could not confirm access to this Group right now.'
+  if (isBehind(code)) return BEHIND[code]
   return 'Could not load messages.'
 }
 
@@ -686,6 +693,7 @@ function wordsOf(row: HTMLElement): HTMLElement {
   return words?.hasChildNodes() ? words : (row.querySelector<HTMLElement>('.group-files') ?? row)
 }
 
+const NOBODY = { members: [], bots: [] }
 type TranscriptChannel = { groupId: string; channelId: string; name: string; myMemberId: string }
 
 /**
@@ -697,6 +705,7 @@ export function GroupTranscript({
   chatKey,
   channel,
   history,
+  people = NOBODY,
   mentionsOf,
   busy,
   empty,
@@ -715,6 +724,8 @@ export function GroupTranscript({
   chatKey: string
   channel: TranscriptChannel
   history: ShownHistory | undefined
+  /** Who is in the Group, for the words written here before the messages were read. */
+  people?: Pick<GroupInfo, 'members' | 'bots'>
   mentionsOf?: (message: GroupDisplayMessage) => readonly string[] | undefined
   busy?: boolean
   empty?: boolean
@@ -735,6 +746,7 @@ export function GroupTranscript({
   const log = useRef<HTMLDivElement>(null)
   const place = useRef(chat.place())
   const messages = history?.messages
+  const { members, bots } = history ?? people
   const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
   const written = useStore(chat.outbox.store, (s) => s.written)
   const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
@@ -856,7 +868,7 @@ export function GroupTranscript({
                 chatKey={chatKey}
                 groupId={channel.groupId}
                 channelId={channel.channelId}
-                group={{ myMemberId: channel.myMemberId, members: history?.members ?? [], bots: history?.bots ?? [] }}
+                group={{ myMemberId: channel.myMemberId, members, bots }}
                 message={message}
                 mentions={carried ?? mentionsOf?.(message)}
                 starts={place.starts}
@@ -871,7 +883,7 @@ export function GroupTranscript({
                 drafts={drafts}
                 files={files}
                 onSize={onSize}
-                onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members: history?.members ?? [], bots: history?.bots ?? [] })?.messageId)}
+                onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members, bots })?.messageId)}
               />
             </Fragment>
           )
@@ -974,6 +986,7 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
+  const behind = useGroupsStore((s) => s.behind.get(group.groupId))
   const notLive = useGroupsStore((s) => live !== 'on' && !!s.notLive.get(group.groupId)?.has(channel.channelId))
   const liveMentions = useStore(chat.store, (s) => s.liveMentions.get(id))
   // Only the message the mentions were verified against: a sequence alone may name another message.
@@ -1118,6 +1131,7 @@ export function GroupConversation({
         chatKey={id}
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history && { ...history, members: group.members, bots: group.bots }}
+        people={group}
         mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
         onReply={canPost ? handleReply : undefined}
@@ -1138,7 +1152,7 @@ export function GroupConversation({
             </button>
           )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
-          {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
+          {live === 'reconnecting' && status === 'ready' && <span role="status">{behind ? BEHIND[behind] : 'Reconnecting…'}</span>}
           {live === 'off' && notLive && status === 'ready' && (
             <span role="status">Not live: this Group's server needs an update. New messages show when you come back to this window.</span>
           )}

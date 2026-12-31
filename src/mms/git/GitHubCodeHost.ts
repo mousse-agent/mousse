@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
   pullRequestIdentityKey,
+  withStanding,
   type CreatePullRequestInput,
   type GitPullRequestInfo,
   type GitPullRequestLookup,
@@ -19,6 +20,7 @@ import {
   type PullRequestMergeMethod,
   type PullRequestReview,
   type PullRequestReviewVerdict,
+  type PullRequestStanding,
   type RepositoryIdentity
 } from '../../shared/pullRequests'
 import type { HostReference, IssueDetail } from '../../shared/issues'
@@ -27,10 +29,11 @@ import { UNCHECKED_ASSOCIATION } from '../../shared/pullRequestSeed'
 import { GITHUB_CAMO_ORIGIN, GITHUB_SIGNED_ORIGIN, attachmentAddress, htmlImageAttribute, safeWebUrl } from '../../shared/pullRequestText'
 import { COMMIT_SHA, type PullRequestCommits, type PullRequestFileContent, type PullRequestFiles } from '../../shared/pullRequestFiles'
 import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
-import type { CodeHost, LinkSubject, LinkSubjectQuery } from './CodeHost'
+import type { CodeHost, FoundPullRequest, LinkSubject, LinkSubjectQuery, PushedBranch } from './CodeHost'
 import { applyGitHubChange, gitHubLabels, gitHubReviewRequests, PullRequestChangeError, readGitHubChoices } from './githubChanges'
 import { actionsJob, ranForCommit, readGitHubCheckLog } from './githubChecks'
 import type { FileDiffText } from './pullRequestGuide'
+import { followGitHubPullRequests } from './githubFollow'
 import { readGitHubList } from './githubLists'
 import { checkItemState, ISSUE_REASONS, parseMergeState, parseReviewDecision, summarizeCheckRollup, upper } from './githubStates'
 import { readPageActivity, REMARK_CODE_JQ, remarkCode, RemarkSends } from './githubRemarks'
@@ -816,7 +819,8 @@ class ReadCache<T> {
   private readonly values = new Map<string, { at: number; from: number; ttlMs: number; result: { value: T } | { error: unknown } }>()
   private readonly flights = new Map<string, { promise: Promise<T>; from: number }>()
 
-  constructor(private readonly ttlMs: number, private readonly clock: () => number) {}
+  /** `heard` gets each value the host answered with, once, with when the read that gave it started; the value it returns is the answer. */
+  constructor(private readonly ttlMs: number, private readonly clock: () => number, private readonly heard: (value: T, askedAt: number) => T = (value) => value) {}
 
   /**
    * `cacheable` decides whether a value is kept; `shortLived` keeps one only briefly (a failure
@@ -852,7 +856,8 @@ class ReadCache<T> {
     // A read that was invalidated, or overtaken by a later one, while it ran describes the state before it.
     const current = () => this.flights.get(key)?.promise === started
     const started: Promise<T> = load().then(
-      (value) => {
+      (answer) => {
+        const value = this.heard(answer, from)
         if (current()) {
           this.flights.delete(key)
           if (!options.cacheable || options.cacheable(value)) {
@@ -910,22 +915,69 @@ export class GitHubCodeHost implements CodeHost {
   private readonly tabLists: ReadCache<RepositoryListRead>
   private readonly viewers: ReadCache<string>
   private readonly linkSubjects: ReadCache<LinkSubject | null>
+  private readonly pullRequestListeners = new Set<(standings: readonly PullRequestStanding[]) => void>()
+  /** The newest the host said of a pull request, by address. */
+  private readonly standings = new Map<string, PullRequestStanding>()
 
   constructor(
     private readonly runExecutable: ExecutableRunner = gitHubRunner,
     private readonly clock: () => number = Date.now
   ) {
     this.identities = new ReadCache(IDENTITY_TTL_MS, clock)
-    this.lookups = new ReadCache(LOOKUP_TTL_MS, clock)
-    this.details = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.lookups = new ReadCache(LOOKUP_TTL_MS, clock, (lookup, askedAt) => {
+      if (lookup.state !== 'found') return lookup
+      const [pullRequest, ...others] = this.heard([lookup.pullRequest, ...(lookup.others ?? [])], askedAt)
+      return { ...lookup, pullRequest, ...(lookup.others ? { others } : {}) }
+    })
+    this.details = new ReadCache(LOOKUP_TTL_MS, clock, (detail, askedAt) => this.heard([detail], askedAt)[0])
     this.issues = new ReadCache(LOOKUP_TTL_MS, clock)
     this.choices = new ReadCache(LOOKUP_TTL_MS, clock)
     this.fileLists = new ReadCache(LOOKUP_TTL_MS, clock)
     this.commitPages = new ReadCache(LOOKUP_TTL_MS, clock)
     this.lists = new ReadCache(LOOKUP_TTL_MS, clock)
-    this.tabLists = new ReadCache(LOOKUP_TTL_MS, clock)
+    this.tabLists = new ReadCache(LOOKUP_TTL_MS, clock, (list, askedAt) => {
+      this.heard(Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')), askedAt)
+      return list
+    })
     this.viewers = new ReadCache(IDENTITY_TTL_MS, clock)
     this.linkSubjects = new ReadCache(LOOKUP_TTL_MS, clock)
+  }
+
+  onPullRequests(listener: (standings: readonly PullRequestStanding[]) => void): () => void {
+    this.pullRequestListeners.add(listener)
+    return () => { this.pullRequestListeners.delete(listener) }
+  }
+
+  /** Tells what the host answered to a question asked at `askedAt`, and gives it back; each as the newest heard of it. */
+  private heard<T extends PullRequestStanding>(answers: readonly T[], askedAt: number): T[] {
+    const pullRequests = answers.map((answer) => {
+      const { url, title, state, isDraft, checkCounts } = answer
+      const key = url.toLowerCase()
+      if (askedAt >= (this.standings.get(key)?.askedAt ?? 0)) remember(this.standings, key, { url, title, state, isDraft, checkCounts, askedAt })
+      return this.newest({ ...answer, askedAt })
+    })
+    if (pullRequests.length) for (const listener of this.pullRequestListeners) listener(pullRequests)
+    return pullRequests
+  }
+
+  /** A pull request as it was read, standing as the newest answer of the host says. */
+  private newest<T extends PullRequestStanding>(pullRequest: T): T {
+    const known = this.standings.get(pullRequest.url.toLowerCase())
+    return known && (known.askedAt ?? 0) > (pullRequest.askedAt ?? 0) ? withStanding(pullRequest, known) : pullRequest
+  }
+
+  async followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<Array<FoundPullRequest[] | null>> {
+    const probe = await this.probeGh()
+    if (!probe.ok) throw new PullRequestReadError(probe.message, probe.reason)
+    const askedAt = this.clock()
+    try {
+      const { found, listed } = await followGitHubPullRequests(this.runExecutable, host, pushes, urls)
+      const newest = new Map(this.heard([...found.flatMap((pulls) => pulls ?? []), ...listed], askedAt).map((pull) => [pull.url, pull]))
+      return found.map((pulls) => pulls && pulls.map(({ url }) => newest.get(url)!))
+    } catch (error) {
+      rethrowGitPolicyError(error)
+      throw await this.detailFailure(undefined, null, 0, error)
+    }
   }
 
   /**
@@ -1003,7 +1055,7 @@ export class GitHubCodeHost implements CodeHost {
     } catch (error) {
       return this.lookupFailure(cwd, branch, error)
     }
-    return this.lookups.read(
+    const lookup = await this.lookups.read(
       `${repositoryPrefix(identity)}${branch}`,
       () => this.readLookup(cwd, branch, identity.host),
       {
@@ -1015,6 +1067,8 @@ export class GitHubCodeHost implements CodeHost {
         negative: (lookup) => lookup.state === 'none'
       }
     )
+    if (lookup.state !== 'found') return lookup
+    return { ...lookup, pullRequest: this.newest(lookup.pullRequest), ...(lookup.others ? { others: lookup.others.map((other) => this.newest(other)) } : {}) }
   }
 
   private async readLookup(cwd: string, branch: string, host: string): Promise<GitPullRequestLookup> {
@@ -1087,14 +1141,14 @@ export class GitHubCodeHost implements CodeHost {
     const pullRequest: PullRequestIdentity = { ...identity, number }
     // Without line comments (a watch reads those itself, a page at a time) the read is its own cache entry: one `gh pr view`.
     const withLines = options.lineComments !== false
-    return this.details.read(
+    return this.newest(await this.details.read(
       withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
       () => this.readDetail(cwd, pullRequest, withLines).catch(async (error: unknown) => {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(cwd, identity, number, error)
       }),
       // A failure that asking again would only repeat is kept briefly, so a signed-out or limited host is not hammered.
       { force: options.force, notBefore: options.notBefore, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
-    )
+    ))
   }
 
   async getPullRequestDetailByIdentity(
@@ -1103,13 +1157,13 @@ export class GitHubCodeHost implements CodeHost {
   ): Promise<PullRequestDetail> {
     const pullRequest = await this.readableIdentity(identity)
     const withLines = options.lineComments !== false
-    return this.details.read(
+    return this.newest(await this.details.read(
       withLines ? pullRequestIdentityKey(pullRequest) : `${pullRequestIdentityKey(pullRequest)}\u0000view`,
       () => this.readDetail(undefined, pullRequest, withLines, true).catch(async (error: unknown) => {
         throw error instanceof PullRequestReadError ? error : await this.detailFailure(undefined, pullRequest, pullRequest.number, error)
       }),
       { force: options.force, cacheable: (detail) => !detail.lineCommentsError, cacheError: isLastingReadError }
-    )
+    ))
   }
 
   /** The identity as gh's arguments take it, once it can only name a repository there and gh runs. */
@@ -1495,10 +1549,12 @@ export class GitHubCodeHost implements CodeHost {
     }
 
     // The pull request exists even when it cannot be read back, so a failed read must not look like a failed create.
+    const askedAt = this.clock()
     const readBack = await this.runExecutable('gh', ['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS], { cwd })
       .then((result) => parsePullRequestJson(result.stdout))
       .catch(() => null)
-    return readBack ?? {
+    if (readBack) return this.heard([readBack], askedAt)[0]
+    return {
       number,
       title,
       url,
@@ -1554,10 +1610,11 @@ export class GitHubCodeHost implements CodeHost {
     } finally {
       if (identity) this.forgetReads(identity)
     }
+    const askedAt = this.clock()
     const { stdout } = await this.runExecutable('gh', ['pr', 'view', String(number), '--json', PULL_REQUEST_FIELDS], { cwd })
     const pullRequest = parsePullRequestJson(stdout)
     if (!pullRequest) throw new Error('GitHub CLI returned an unexpected pull request response.')
-    return pullRequest
+    return this.heard([pullRequest], askedAt)[0]
   }
 
   async listBaseBranches(cwd: string): Promise<PullRequestBaseBranches> {

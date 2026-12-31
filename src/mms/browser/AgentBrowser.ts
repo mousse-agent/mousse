@@ -445,7 +445,9 @@ export class AgentBrowser {
   private async look(caller: AgentBrowserCaller, run: RunState, tabId: string | undefined, options: { mayAct: boolean; maySeeImages?: boolean; signal: AbortSignal }): Promise<AgentObservation> {
     const { signal } = options
     const maySeeImages = options.maySeeImages !== false
-    const tab = await this.resolve(caller, tabId, signal)
+    let tab = await this.resolve(caller, tabId, signal)
+    // Its page is a new document once it is back: what is seen and claimed below is of that one.
+    if (await this.load(tab, { callerThreadId: caller.threadId, signal })) tab = await this.resolve(caller, tab.id, signal)
     this.live(caller, run, signal)
     run.at = tab.id
     run.seen.delete(tab.id)
@@ -743,6 +745,24 @@ export class AgentBrowser {
   }
 
   /**
+   * A run of `threadId` began: the page it would start from loads again if it was unloaded, so it is there by the time the
+   * agent looks. Its other pages wait until they are looked at.
+   */
+  async runStarted(threadId: string): Promise<void> {
+    if (!this.targets.size || !this.host.attached) return
+    const tabs = await this.host.visibleTabs(threadId)
+    const tab = tabs.find((entry) => entry.id === this.current({ threadId }, tabs))
+    if (tab) await this.load(tab, { callerThreadId: threadId })
+  }
+
+  /** Loads the tab's page again if it was unloaded; whether it did. A page that cannot be read shows why when looked at. */
+  private async load(tab: BrowserHostLiveTab, options: { callerThreadId: string; signal?: AbortSignal }): Promise<boolean> {
+    if (!tab.unloaded) return false
+    await this.host.readPage(tab.threadId, tab.id, options).catch(() => undefined)
+    return true
+  }
+
+  /**
    * The run is over: it gives back every tab it claimed, except tabs parked on an open human ask, and closes what the runs
    * before it left once it browsed itself.
    */
@@ -848,7 +868,7 @@ export class AgentBrowser {
   }
 
   /** The caller's current tab: its target, or in a bot's shared browser the one last worked in or used there. */
-  private current(caller: AgentBrowserCaller, tabs: readonly BrowserHostLiveTab[]): string | undefined {
+  private current(caller: Pick<AgentBrowserCaller, 'threadId'>, tabs: readonly BrowserHostLiveTab[]): string | undefined {
     return this.targets.get(caller.threadId) ?? this.latestTarget(tabs)
   }
 

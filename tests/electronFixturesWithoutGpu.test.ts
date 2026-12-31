@@ -45,6 +45,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/main.ts',
   'tests/fixtures/native-tabs/phoneView.ts',
   'tests/fixtures/native-tabs/takeover.ts',
+  'tests/fixtures/native-tabs/unload.ts',
   'tests/fixtures/preload-isolation-electron.ts',
   'tests/fixtures/profile-footer/main.ts',
   'tests/fixtures/profile-isolation/profile-production-main.ts',
@@ -114,7 +115,7 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/renderer/mermaid-size-electron.test.ts': [{ starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts in a temporary folder' }],
   'tests/windowZoom-electron.test.ts': [{ starts: 'tests/fixtures/window-zoom/main.ts', how: 'esbuild bundle of tests/fixtures/window-zoom/main.ts in a temporary folder' }],
   'tests/nativeTabs-electron.test.ts': [
-    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, phoneView.ts, firstPicture.ts, focus.ts or guards.ts in a temporary folder' },
+    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, phoneView.ts, firstPicture.ts, focus.ts, guards.ts or unload.ts in a temporary folder' },
     { starts: 'tests/fixtures/native-tabs/input.ts', how: 'esbuild bundle for native input and focus checks' },
     { starts: 'tests/fixtures/native-tabs/composer.ts', how: 'esbuild bundle on a private Xvfb display' },
     { starts: 'tests/fixtures/native-tabs/takeover.ts', how: 'esbuild bundle on a private Xvfb display' },
@@ -148,7 +149,7 @@ const LAUNCHES_WITHOUT_IT: Record<string, string> = {
 
 const READY_EVENT_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
 
-// The scans below read every test file several times; each file and string is parsed once.
+// The scans below read test files several times; each file and string is parsed once.
 const parsed = new Map<string, ts.SourceFile>()
 
 function parse(source: string, fileName: string): ts.SourceFile {
@@ -372,6 +373,14 @@ function preloadRequire(call: ts.CallExpression): boolean {
   })
 }
 
+/**
+ * False when no rule here can find anything in a file, so it need not be parsed: it never names `electron`, holds no
+ * escape that could spell it, and loads no module by a call.
+ */
+function mayReachElectron(source: string): boolean {
+  return /e\\?l\\?e\\?c\\?t\\?r\\?o\\?n|\\[ux0-9\r\n]|\bimport\s*[(/]|[rR]equire\b/.test(source)
+}
+
 const REPO_ROOT = process.cwd()
 
 /** A path made only of string literals: `'a'`, or `resolve(...)`/`join(...)` (bare or `path.`) of literals, from the repository root. */
@@ -568,7 +577,12 @@ describe('finding Electron apps', () => {
 })
 
 describe('how a file may reach electron', () => {
-  const problems = (source: string, options: { preload?: boolean } = {}) => electronAccessProblems(source, 'a.ts', options)
+  const problems = (source: string, options: { preload?: boolean } = {}) => {
+    const found = electronAccessProblems(source, 'a.ts', options)
+    // A file the scans below skip has none.
+    if (found.length) expect(mayReachElectron(source), source).toBe(true)
+    return found
+  }
 
   it('allows static imports, and the binary path handed to a call', () => {
     expect(problems("import { app, BrowserWindow, session } from 'electron'\napp.whenReady()")).toEqual([])
@@ -584,6 +598,15 @@ describe('how a file may reach electron', () => {
     expect(problems("const electron = createRequire(import.meta.url)('electron') as string")).toEqual([expect.stringMatching(/require\(\)/)])
     expect(problems("const { app } = runtimeRequire('electron')")).toEqual([expect.stringMatching(/require\(\)/)])
     expect(problems("import app = require('electron')")).toEqual([expect.stringMatching(/import = require/)])
+  })
+
+  it('refuses electron spelled with escapes, or loaded by a call with a comment in it', () => {
+    expect(problems("export * from '\\u0065lectron'")).toHaveLength(1)
+    expect(problems("export * from '\\x65lectron'")).toHaveLength(1)
+    expect(problems("export * from 'ele\\ctron'")).toHaveLength(1)
+    expect(problems("export * from 'elec\\\ntron'")).toHaveLength(1)
+    expect(problems('await import /* here */ (name)')).toHaveLength(1)
+    expect(problems('await import // here\n(name)')).toHaveLength(1)
   })
 
   it('refuses re-exports, namespace and bare imports, and aliases of the module', () => {
@@ -648,17 +671,18 @@ describe('what a launch of the Electron binary starts', () => {
   })
 })
 
-// These scans parse every test file in the repository, so they get more time than one unit test.
+// These scans parse every test file that may reach Electron, so they get more time than one unit test.
 describe('Electron apps the tests start', { timeout: 60_000 }, () => {
   const tests = join(process.cwd(), 'tests')
   const sources = readdirSync(tests, { recursive: true, encoding: 'utf8' })
     .filter((path) => /\.(?:[cm]?[jt]s|tsx)$/.test(path))
     .map((path) => ({ path: relative(process.cwd(), join(tests, path)).replaceAll('\\', '/'), text: readFileSync(join(tests, path), 'utf8') }))
     .filter(({ path }) => path !== 'tests/electronFixturesWithoutGpu.test.ts')
+  const reaching = sources.filter(({ text }) => mayReachElectron(text))
 
   it('are all listed entry points or shared modules, and none is written into a string', () => {
     const found: string[] = []
-    for (const { path, text } of sources) {
+    for (const { path, text } of reaching) {
       if (usesElectronApp(text, path)) found.push(path)
       for (const { line, text: embedded } of embeddedSources(parse(text, path))) {
         if (usesElectronApp(embedded, 'embedded.ts')) found.push(`${path} (string at line ${line})`)
@@ -669,7 +693,7 @@ describe('Electron apps the tests start', { timeout: 60_000 }, () => {
 
   it('reach electron only in the ways the rules allow, in files and in code written into strings', () => {
     const problems: string[] = []
-    for (const { path, text } of sources) {
+    for (const { path, text } of reaching) {
       for (const problem of electronAccessProblems(text, path, { preload: PRELOAD_SCRIPTS.includes(path) })) problems.push(`${path} ${problem}`)
       for (const { line, text: embedded } of embeddedSources(parse(text, path))) {
         for (const problem of electronAccessProblems(embedded, 'embedded.ts')) problems.push(`${path} (string at line ${line}) ${problem}`)
@@ -679,18 +703,18 @@ describe('Electron apps the tests start', { timeout: 60_000 }, () => {
   })
 
   it('are started only through launches of listed entry points, under tests/fixtures as anywhere', () => {
-    const sites = sources.flatMap(({ path, text }) => launchSites(text, path).map((site) => ({ path, ...site })))
+    const sites = reaching.flatMap(({ path, text }) => launchSites(text, path).map((site) => ({ path, ...site })))
     expect(sites.length).toBeGreaterThanOrEqual(15)
-    const problems = sources.flatMap(({ path, text }) => launchProblems(text, path, COMPUTED_LAUNCHES))
+    const problems = reaching.flatMap(({ path, text }) => launchProblems(text, path, COMPUTED_LAUNCHES))
     expect(problems).toEqual([])
-    // Every file in the list still exists, and every audited launch starts a listed entry point.
-    const paths = new Set(sources.map(({ path }) => path))
+    // Every file in the list still reaches electron, and every audited launch starts a listed entry point.
+    const paths = new Set(reaching.map(({ path }) => path))
     expect(Object.keys(COMPUTED_LAUNCHES).filter((path) => !paths.has(path))).toEqual([])
     expect(Object.values(COMPUTED_LAUNCHES).flat().map(({ starts }) => starts).filter((starts) => !ENTRY_POINTS.includes(starts))).toEqual([])
   })
 
   it('never reach the desktop of whoever runs the tests', () => {
-    const problems = sources.filter(({ path }) => !LAUNCHES_WITHOUT_IT[path])
+    const problems = reaching.filter(({ path }) => !LAUNCHES_WITHOUT_IT[path])
       .flatMap(({ path, text }) => launchSites(text, path).filter(({ onDesktop }) => onDesktop).map(({ line }) => `${path}:${line} starts Electron without OFF_THE_DESKTOP`))
     expect(problems).toEqual([])
     // Too late to count there, see OFF_THE_DESKTOP.

@@ -1,5 +1,6 @@
 import { useId, useRef, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react'
-import { Shuffle } from 'lucide-react'
+// Its own file: the package's index makes every build read all of its icons.
+import Shuffle from 'lucide-react/dist/esm/icons/shuffle.mjs'
 import {
   BOT_ACCESSORIES,
   BOT_ACCESSORY_LABELS,

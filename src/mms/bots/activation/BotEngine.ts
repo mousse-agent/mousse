@@ -187,7 +187,7 @@ import { stopCost } from '../../run/tools/idempotency'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkChat, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import type { BotSessionStamp } from '../memory/sessionGeneration'
-import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
+import { MERGED_END_REASON, deriveBotProvenance, isNoticeAgain, wakeIdOfKey, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
 import { SEVERAL_MESSAGES } from '../../groups/bots/replyMessages'
@@ -3283,12 +3283,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * owner's turn (`ownerChatTurn`), then any other that is not a notice (a question's default, a tap). The notices' side:
    * a notice at once, with nothing to wait for (`fastNotice`, a thread the bot started waits on it, first; then the
    * oldest). Those that come while its turn runs reach it at its next step (`steerNext`), or go as one batch next. What
-   * the bot itself waited for waits for the owner's turn that ran when it came (`waitsForOwnerTurn`).
+   * the bot itself waited for waits for the owner's turn that ran when it came (`waitsForOwnerTurn`). A notice given again
+   * after a failed turn (`isNoticeAgain`) waits until no usage limit holds the bot.
    */
   private nextChat(botId: string, side: ChatSide): BotActivationRow | undefined {
     // A held call's result turn waits for Resume while the bot is paused (Resume pumps the chat again).
     const paused = Boolean(this.store.registry(botId)?.pausedReason)
-    const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result') && !this.groupTurnHeld(row))
+    const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result') && !(isNoticeAgain(row) && !this.usageResumable(row)) && !this.groupTurnHeld(row))
     // A message from the owner's own bot reads as the owner's message but runs on the notices' side (`chatSideOf`).
     if (side === 'owner') return queued.find((row) => ownerChatTurn(row) && !unattendedChatTurn(row)) ?? queued.find((row) => !unattendedChatTurn(row))
     // A notice a turn already took in or was offered (a notice turn's batch, or its next step) is answered there, never twice.
@@ -3414,7 +3415,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private resultOf(row: BotActivationRow): string | undefined {
     if (fastNotice(row)) return undefined
     if (row.idempotencyKey.startsWith('job:')) return row.trigger.kind === 'manual' ? row.trigger.issued?.run : undefined
-    const wake = row.idempotencyKey.startsWith('wake:') ? this.store.reminder(row.idempotencyKey.slice('wake:'.length)) : undefined
+    const wakeId = wakeIdOfKey(row.idempotencyKey)
+    const wake = wakeId ? this.store.reminder(wakeId) : undefined
     return wake?.event?.kind === 'watcher' ? wake.id : wake?.event?.kind === 'thread' ? wake.event.runId : undefined
   }
 
@@ -12392,13 +12394,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * How `job` itself stands on its thread, which stands as `seen`: by the last run proven to be its own, so a thread that
    * has gone on to other work neither hides that run's end nor lends it another's. Undefined when nothing says which run
    * is the job's (its send is not confirmed): it stays as it is until something does. A job with no saved ask that an
-   * older build tied to no run goes by the last run that is nobody else's.
+   * older build tied to no run goes by the last run that is nobody else's. A follow-up opened while only the thread's
+   * subagents worked has no run either: until one comes it goes by the thread as a whole, never by a run that ended before it.
    */
-  private jobSeen(job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk' | 'threadId'>, seen: JobThreadView, work: ThreadWork | undefined): JobThreadView | undefined {
+  private jobSeen(job: Pick<BotJob, 'id' | 'botId' | 'ownerAsk' | 'threadId'> & Partial<Pick<BotJob, 'activationId' | 'createdAt'>>, seen: JobThreadView, work: ThreadWork | undefined): JobThreadView | undefined {
     if (!work || seen.status === 'gone') return seen
     const untied = !job.ownerAsk && !this.store.jobBindings(job).length
-    const last = [...work.runs].reverse().find((run) => (untied ? work.owners(run.runId)?.length === 0 : work.owns(run.runId, job)))
-    if (!last) return undefined
+    const followUp = untied && job.activationId === ''
+    const last = [...work.runs].reverse().find((run) => (untied ? work.owners(run.runId)?.length === 0 && !(followUp && run.completedAt && job.createdAt && run.completedAt < job.createdAt) : work.owns(run.runId, job)))
+    if (!last) return followUp ? seen : undefined
     const others = this.othersWork(work, job)
     if (last.status === 'queued') return others ? { status: 'queued', ...(seen.title ? { title: seen.title } : {}) } : seen
     if (!TERMINAL_RUN_STATUSES.has(last.status)) return seen
@@ -12631,7 +12635,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (tracked && attempt) bind({ ask: tracked, attempt })
         if (this.store.openJobOn(botId, threadId) || tracked) scope.threads.add(threadId)
       } else if (key.startsWith('wake:')) {
-        const wake = this.store.reminder(key.slice(5))
+        const wake = this.store.reminder(wakeIdOfKey(key)!)
         if (wake?.botId !== botId) continue
         if (wake.event?.kind === 'thread') scope.threads.add(wake.event.threadId)
         for (const binding of ownerAskBindingsOf(wake.ownerAsks)) {
@@ -12908,7 +12912,28 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * holds, else the text it was queued with (for another bot's message, that message as information).
    */
   private turnInput(row: BotActivationRow): string {
-    return this.ownerBotOf(row)?.input ?? row.trigger.input
+    const input = this.ownerBotOf(row)?.input ?? row.trigger.input
+    const again = row.trigger.kind === 'manual' ? row.trigger.noticeAgain : undefined
+    return again ? `${input}\n\n${this.failedTriesText(row, again.of)}` : input
+  }
+
+  /**
+   * What a notice given again says of the turns that failed with it: the calls they made that may have changed something,
+   * by the call ledger and not by the model's memory, so the bot checks those instead of doing them twice.
+   */
+  private failedTriesText(row: BotActivationRow, first: string): string {
+    const calls = new Map<string, number>()
+    const runs = this.host.runs()
+    for (const id of [first, ...this.store.noticeTurnsAgain(first)].filter((id) => id !== row.id))
+      for (const dispatch of this.store.dispatches(id))
+        for (const call of dispatch.runId && runs ? runs.tools.listForRun(dispatch.runId) : []) {
+          const name = mousseServerToolOf(call.tool)?.tool ?? call.tool
+          if (!call.idempotent && call.status !== 'failed') calls.set(name, (calls.get(name) ?? 0) + 1)
+        }
+    const kind = row.idempotencyKey.startsWith('wake:') ? 'bot_wake' : row.idempotencyKey.startsWith('job:') ? 'job_update' : 'thread_message'
+    return mousseNotice({ kind, reply: 'if-needed' }, [`Your turn that was given this failed. ${calls.size
+      ? `It had already called these; check what each did, and do only what is left: ${[...calls].map(([tool, n]) => n > 1 ? `${tool} ×${n}` : tool).join(', ')}.`
+      : 'It had changed nothing yet.'} Don't say again what you already said.`])
   }
 
   /**
@@ -14230,18 +14255,46 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * One job's thread stands as `seen`: back to working quietly (a person answered), or a notice turn in the bot's chat
-   * when it waits for a person or its turn ended (`deliverJobNotice`), with its result line.
+   * when it waits for a person or its turn ended (`deliverJobNotice`), with its result line. A turn that ended while its
+   * subagents still work or wait for a person gives the bot its reply too (`tellReply`), and the job goes on.
    */
   private stepJob(job: BotJob, seen: JobThreadView): void {
     const step = jobStep(job, jobStateOf(seen.status))
-    if (!step) return
-    const line = BOT_JOB_ENDED.has(step.state) ? endedLine(seen) : undefined
-    if (!step.notice) {
-      if (this.store.moveJob(job.id, job.state, step.state)) this.changed({ botId: job.botId })
+    if (!step) {
+      if (!BOT_JOB_ENDED.has(job.state)) this.tellReply(job, seen)
       return
     }
-    void this.deliverJobNotice(job, step.state, line, seen).catch((error: unknown) => {
+    const line = BOT_JOB_ENDED.has(step.state) ? endedLine(seen) : undefined
+    // A follow-up that ends on a reply another job's notice told has nothing new to say.
+    const old = job.activationId === '' && !job.ownerAsk && line !== undefined && seen.runId !== undefined
+      && !this.store.noticeIssuedFor(job.id, seen.runId) && this.store.replyTold(job.botId, job.threadId, seen.runId)
+    if (old) {
+      if (this.store.moveJob(job.id, job.state, step.state, { line })) this.changed({ botId: job.botId })
+      return
+    }
+    if (!step.notice) {
+      if (!this.store.moveJob(job.id, job.state, step.state)) return
+      this.changed({ botId: job.botId })
+      this.tellReply({ ...job, state: step.state }, seen)
+      return
+    }
+    const waits = step.state === 'needs_input'
+    // What it asks and what it replied are two notices: the first names no run, as it tells of none.
+    void this.deliverJobNotice(job, step.state, line, waits ? { ...seen, runId: undefined, result: undefined } : seen).catch((error: unknown) => {
       console.warn('a bot job\'s notice could not be delivered', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
+    })
+    if (waits) this.tellReply({ ...job, state: step.state }, seen)
+  }
+
+  /**
+   * Gives the bot the reply job `job`'s thread ended its turn on while its subagents are not done, once per run. A bot that
+   * can't take it now is given it on a later look, unless a newer reply took its place: nothing shows in the chat for it.
+   */
+  private tellReply(job: BotJob, seen: JobThreadView): void {
+    const { runId, result } = seen
+    if (!runId || !result?.trim() || this.store.replyTold(job.botId, job.threadId, runId)) return
+    void this.deliverJobNotice(job, 'running', endedLine(seen), seen).catch((error: unknown) => {
+      console.warn('a bot job\'s reply could not be delivered', { jobId: job.id, error: error instanceof Error ? error.message : String(error) })
     })
   }
 
@@ -14259,8 +14312,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
-    const input = jobNoticeInput(next, BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
+    const told = BOT_JOB_ENDED.has(state) && seen.runId !== undefined && this.store.replyGiven(job.id, seen.runId)
+    const input = jobNoticeInput(next, state === 'running' || BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(told ? { told } : {}), ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = registry.pausedReason === 'usage_limit'
+    if (paused && state === 'running') return
     const activationId = newActivationId()
     // What the notice is issued for, fixed now (`BotIssuedFor`): its ask's attempt, the run that ended, and whether a
     // restart cut that run off. Its turn acts on that and nothing its ask or thread takes on since.
@@ -14269,11 +14324,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const issued: BotIssuedFor | undefined = job.ownerAsk || seen.runId
       ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}) }
       : undefined
+    const queue = () => this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, { starter: this.threadStarter(seen.runId, job), ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
     let refused: BotEngineError | undefined
     const started = this.store.db.transaction(() => {
+      if (state === 'running') {
+        if (this.store.replyTold(job.botId, job.threadId, seen.runId!)) return undefined
+        refused = queue()
+        if (refused || !this.store.moveJob(job.id, job.state, job.state, { ...(line ? { line } : {}), notice: true })) return undefined
+        this.takeReadNotice(this.store.activation(activationId))
+        return true
+      }
       if (!this.store.moveJob(job.id, job.state, state, { ...(line ? { line } : {}), notice: true })) return undefined
       // A thread that waits on a person is fast: its turn starts before other notices that wait.
-      if (!paused) refused = this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, { starter: this.threadStarter(seen.runId, job), ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
+      if (!paused) refused = queue()
       // Nothing shows in the chat: the notice is the bot's to act on, and only what it says reaches the owner.
       if (!paused && !refused) {
         this.takeReadNotice(this.store.activation(activationId))
@@ -14657,7 +14720,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The chat turn Resume answers again: the newest one, when a usage limit ended it and nothing in the chat lane runs
-   * or waits. A Group's turns count for neither: what is said there stays there. None when the bot can't
+   * or waits, but for a notice that waits to be given again (`isNoticeAgain`), which runs beside it. A Group's turns count for neither: what is said there stays there. None when the bot can't
    * run now (its approval, its thread in the trash): Resume still clears the pause.
    * Its key keeps the owner's start (`chat:`, `answer:`), as `chat:after:` does, so the retry still holds the owner's
    * threads and memory (`threadsActOf`, `memoryLaneOf`). A start that may act without the owner (a wake, a thread's
@@ -14665,7 +14728,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * could. Any other start (another bot's message) is `resume:` alone, which acts as that message's turn could.
    */
   private chatToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
-    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !this.groupTurnHeld(row))) return undefined
+    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !this.groupTurnHeld(row) && !isNoticeAgain(row))) return undefined
     const row = this.store.newestOwnChatTurn(botId)
     if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
     return this.chatRetryOf(botId, row)
@@ -16319,7 +16382,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row) return undefined
     if (row.trigger.kind === 'work') return row.trigger.replyTo
     const wake = row.idempotencyKey.startsWith(`${RESUME_KEY_PREFIX}wake:`) ? row.idempotencyKey.slice(RESUME_KEY_PREFIX.length + 5)
-      : row.idempotencyKey.startsWith('wake:') ? row.idempotencyKey.slice(5) : undefined
+      : wakeIdOfKey(row.idempotencyKey)
     return wake ? this.store.reminder(wake)?.replyTo ?? undefined : undefined
   }
 
@@ -16487,9 +16550,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // The turn that sets it may have ended while its event was read (a thread on another computer is read there): a
       // reset or Stop then cancelled its wakes, and this one is not set after it.
       if (!workWait && setting && ENDED_ACTIVATION_STATUSES.has(this.store.activation(from)?.status ?? setting.status)) throw new BotEngineError('invalid_params', 'This turn has ended. Nothing was set.')
-      if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks)
+      if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks, setting)
       this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ownerBegan: this.ownerBegan(from), starter: this.starterOfId(from), webhookRooted: setting !== undefined && this.webhookRooted(setting), ...(workWait ? { workId: from } : {}) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
+      if (!workWait && setting && noticeClass(setting) === 'acting') this.store.wakeSetBy(setting.id, wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
     else this.armDue()
@@ -16535,12 +16599,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** A matching pending wake already covers this wait, including a wake held by an older build. */
-  private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string, createdAt: string, ownerAsks?: OwnerAskBinding[]): void {
+  private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string, createdAt: string, ownerAsks?: OwnerAskBinding[], setting?: BotActivationRow): void {
     const key = pendingWakeKey(brief, event, dueAt, createdAt)
+    // One a failed turn of a notice this turn reads again already set (`failedTriesText`): the same words and event,
+    // whatever the time, which moved on. Only by what set it: the same words from another turn are another wake.
+    const untimed = pendingWakeKey(brief, event, '', '')
+    const earlier = new Set(setting && noticeClass(setting) === 'acting' ? this.store.wakesSetBefore(setting.id) : [])
+    const setBefore = (wake: BotReminderRow) => earlier.has(wake.id) && pendingWakeKey(wake.text, wake.event, '', '') === untimed
     const askKey = (bindings: unknown) => ownerAskBindingsOf(bindings).map((binding) => JSON.stringify(binding)).sort().join('\n')
     const asks = askKey(ownerAsks)
     const pending = this.store.waitingReminders(botId).find((wake) => wake.wake && !wake.workId && !wake.fired &&
-      pendingWakeKey(wake.text, wake.event, wake.dueAt, wake.createdAt) === key && askKey(wake.ownerAsks) === asks)
+      (pendingWakeKey(wake.text, wake.event, wake.dueAt, wake.createdAt) === key || setBefore(wake)) && askKey(wake.ownerAsks) === asks)
     if (pending) throw new BotEngineError('wake_pending', `This same ${event?.kind === 'watcher' ? 'background command' : 'wake-up'} is already pending (${pending.id}).`)
     if (this.store.heldChainSteps(botId).some((hold) => {
       if (hold.kind !== 'wake') return false
@@ -17047,8 +17116,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (row.trigger.kind === 'manual' && row.trigger.fromBot) return Math.max(1, row.trigger.fromBot.chain)
     // News from a bot it messaged is the next step of that exchange.
     if (row.trigger.kind === 'manual' && row.trigger.relayNews) return Math.max(1, row.trigger.relayNews.chain)
-    if (!row.idempotencyKey.startsWith('wake:')) return 0
-    return this.store.reminder(row.idempotencyKey.slice('wake:'.length))?.chain ?? 1
+    const wakeId = wakeIdOfKey(row.idempotencyKey)
+    return wakeId ? this.store.reminder(wakeId)?.chain ?? 1 : 0
   }
 
   // -- Messages between the owner's bots (`bot_list`, `bot_send`) ---------------------------------------------------
@@ -17124,7 +17193,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       } else if (turn.trigger.kind === 'manual' && turn.trigger.relayNews) {
         exchange = Math.max(exchange, 1, turn.trigger.relayNews.chain)
       } else if (turn.idempotencyKey.startsWith('wake:')) {
-        const wake = this.store.reminder(turn.idempotencyKey.slice('wake:'.length))
+        const wake = this.store.reminder(wakeIdOfKey(turn.idempotencyKey)!)
         if (wake && renewedAt <= wake.createdAt) exchange = Math.max(exchange, wake.exchange)
       } else {
         const asked = /^question:(.+):default$/.exec(turn.idempotencyKey)?.[1]
@@ -17982,7 +18051,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const seen = new Set<string>()
     for (let key = row.idempotencyKey; ; ) {
       if (key.startsWith('wake:')) {
-        const wake = this.store.reminder(key.slice('wake:'.length))
+        const wake = this.store.reminder(wakeIdOfKey(key)!)
         return wake?.botId === row.botId && wake.event?.kind === 'watcher' ? wake : undefined
       }
       if (!key.startsWith(retryPrefix)) return undefined

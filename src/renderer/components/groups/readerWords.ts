@@ -10,7 +10,8 @@ export function because({ why, botId }: GroupReader, bots: GroupAudience['bots']
   if (why === 'runs_computer') return bot ? `runs ${bot}’s computer` : 'runs a bot’s computer'
   return why === 'group_owner' ? 'Group owner' : ''
 }
-const list = (names: string[]) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
+/** "Ana, Ben and Cem". */
+export const list = (names: string[]) => (names.length < 2 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
 
 /** The others who read it. Those who did not have to be chosen come last, with why: a person may not expect them. */
 function people({ readers, bots }: GroupAudience, me: string) {

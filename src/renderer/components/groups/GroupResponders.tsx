@@ -13,7 +13,7 @@ import { openBotSheet } from './GroupBotSheet'
 import { useChannelAudience } from './GroupAudience'
 import { CHECKING, readerWords } from './readerWords'
 import { GroupBotWizard } from './GroupBotWizard'
-import { GroupBotFace } from './GroupFace'
+import { whoRow } from './GroupFace'
 import { GroupFact, GroupPane } from './GroupPane'
 import { sameNames } from './sameNames'
 import { canAddBot, INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
@@ -103,8 +103,7 @@ export function GroupBots({
           <SettingsRow
             key={b.botId}
             className={b.inactive ? 'is-inactive' : undefined}
-            leading={<GroupBotFace bot={b} />}
-            title={b.name}
+            {...whoRow(group, b)}
             description={
               about.length
                 ? about.map((part, i) => (

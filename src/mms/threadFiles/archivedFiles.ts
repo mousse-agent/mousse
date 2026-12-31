@@ -70,7 +70,7 @@ async function removable(threads: Threads): Promise<KeptFile[]> {
 
 const idOf = ({ info }: KeptFile): string => `${info.dev}:${info.ino}`
 
-/** The space of `files`, one with several names once, as Disk usage counts it (`measureTree`). */
+/** The space of `files`, one with several names once, as Disk usage counts files (`measureTree`), without the folders they are in. */
 function sizeOf(files: readonly KeptFile[]): ArchivedThreadFiles {
   const once = new Map(files.map((file) => [idOf(file), file.info]))
   const bytes = [...once.values()].reduce((sum, info) => sum + Number(process.platform === 'win32' ? info.size : info.blocks * 512n), 0)

@@ -33,8 +33,9 @@ const { useBotsStore, setBotsClient } = await import('../../src/renderer/stores/
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>
 let profile = 0
+// A name in a list or a message opens the card of who it is: it is never the control that a test means.
 const find = (label: string) =>
-  [...document.body.querySelectorAll('button')].find(
+  [...document.body.querySelectorAll<HTMLButtonElement>('button:not(.group-who)')].find(
     (b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label
   )
 const button = (label: string) => {
@@ -1134,6 +1135,47 @@ it('watches again with backoff after a watch drops, reads nothing until it is ba
       await vi.advanceTimersByTimeAsync(35000)
     })
     expect(open.mock.calls.length).toBe(opensAfterReconnect)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('says by itself in the open channel and on the row that Mousse is too old for the Group, and keeps what is written', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, open, push, send } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    await wait(20)
+    const said = () => [host.querySelector('.group-history-actions')?.textContent, host.querySelector('section[aria-label="Atlas"] .group-off')?.textContent]
+    const base = request.getMockImplementation()!
+    const opening = open.getMockImplementation()!
+    const old = async () => {
+      throw Object.assign(new Error(), { code: 'update_required' })
+    }
+    request.mockImplementation((async (...call: Parameters<typeof base>) => ((call[0] as string) === 'groups.watch' ? old() : base(...call))) as typeof base)
+    open.mockImplementation(old)
+    send.mockImplementation(old)
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    expect(said()).toEqual(['Reconnecting…', undefined])
+    const { chat, view } = useGroupsStore.getState()
+    await act(async () => chat!.outbox.add(chat!.key(view!), { groupId: 'atlas', channelId: 'design', clientMessageId: 'waits', text: 'Written meanwhile', mentions: [] }))
+    await wait(2100)
+    const words = ['This Group needs a newer version of Mousse.', 'Update Mousse']
+    expect(said()).toEqual(words)
+    await wait(20 * 60_000)
+    expect(said()).toEqual(words)
+    expect(host.textContent).toContain('Notes for design')
+    expect(host.textContent).toContain('Written meanwhile')
+    expect(host.textContent).not.toMatch(/not have been sent|Not sent/)
+    await act(async () => void chat!.outbox.park())
+    // The server went back to the version from before.
+    request.mockImplementation(base)
+    open.mockImplementation(opening)
+    await wait(31_000)
+    expect(said()).toEqual([undefined, undefined])
   } finally {
     vi.useRealTimers()
   }
