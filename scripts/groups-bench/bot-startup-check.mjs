@@ -224,6 +224,17 @@ async function as(groupName, who, act) {
   }
 }
 
+/** Every message of a channel. `groups.open` gives only the newest page, from which older ones drop out as new ones come. */
+async function wholeChannel(ask, channelId) {
+  let { messages } = await ask('groups.open', { channelId, includeMeta: true })
+  const all = [...messages]
+  while (messages.length && messages[0].sequence !== '1') {
+    ;({ messages } = await ask('groups.history', { channelId, before: messages[0].sequence, includeMeta: true }))
+    all.unshift(...messages)
+  }
+  return all
+}
+
 /**
  * Before the app starts: another device of the owner, `mina-2`, with a key of its own. With a copy of the app's key the
  * server takes both for one device, and the first thing `mina-2` watches puts its seal key in the place of the app's. From
@@ -614,7 +625,7 @@ async function runDefaultScenario() {
       must(JSON.stringify(kept?.mayAsk) === JSON.stringify(mayAsk), `the server keeps ${JSON.stringify(kept)}`)
       return version
     }
-    const fromOther = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === asking.other).length)
+    const fromOther = () => as(GROUP, 'jo', async ({ ask }) => (await wholeChannel(ask, designId)).filter((m) => m.botId === asking.other).length)
     let after = (await as(GROUP, 'jo', ({ ask }) => ask('groups.bots.mentions', { botId: plain, bots: true }))).head
     /** Jo asks the plain bot, which tags the other one in its answer. How often that one was started. */
     const round = async (words) => {
@@ -1090,13 +1101,7 @@ async function runSchedulesScenario() {
   const onServer = () => as(GROUP, 'mina-2', async ({ ask, channel }) => {
     const channelId = channel('general')
     const { myMemberId } = await ask('groups.info')
-    let { messages } = await ask('groups.open', { channelId, includeMeta: true })
-    const all = [...messages]
-    while (messages.length && messages[0].sequence !== '1') {
-      ;({ messages } = await ask('groups.history', { channelId, before: messages[0].sequence, includeMeta: true }))
-      all.unshift(...messages)
-    }
-    return { myMemberId, all }
+    return { myMemberId, all: await wholeChannel(ask, channelId) }
   })
   /** What people posted with these words, and the bot's answers to exactly that question. */
   const about = async (words) => {
