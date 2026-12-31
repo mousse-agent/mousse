@@ -507,8 +507,10 @@ export class ChannelHandoffs {
       this.edit(groupId, (kept) => {
         const now = this.now()
         const held = kept.hands.find((hand) => hand.state === 'held' && hand.messageId === messageId && hand.from.botId === botId)
-        if (held && whole && held.answer === answerOf(posted)) held.state = 'open', delete held.answer
-        else if (held) kept.hands = kept.hands.filter((hand) => hand !== held)
+        if (held && whole && held.answer === answerOf(posted)) {
+          held.state = 'open'
+          delete held.answer
+        } else if (held) kept.hands = kept.hands.filter((hand) => hand !== held)
         const result = posted.length ? { text: posted.join('\n\n') } : { why: 'it did not answer' }
         for (const hand of kept.hands) {
           for (const item of hand.items) {
