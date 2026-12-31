@@ -43,6 +43,19 @@
       "expiresAt": "2026-12-31T04:30:16.777Z"
     },
     {
+      "task": "mousse/feat-vercel-ai-gateway-provider",
+      "session": "pc-0db3bc-3beb1f",
+      "machine": "pc-0db3bc",
+      "branch": "mousse/feat-vercel-ai-gateway-provider",
+      "paths": [
+        "src/mms/providers/vercelGateway.ts",
+        "src/mms/providers/apiSpend.ts",
+        "src/renderer/components/SubscriptionUsagePage.tsx"
+      ],
+      "claimedAt": "2026-12-31T03:08:58.413Z",
+      "expiresAt": "2026-12-31T05:08:58.413Z"
+    },
+    {
       "task": "mousse/settings-presents-not-holds-state",
       "session": "pc-0db3bc-928ef2",
       "machine": "pc-0db3bc",
