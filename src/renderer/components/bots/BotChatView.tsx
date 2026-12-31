@@ -51,6 +51,7 @@ import { botWebOriginalUrl, remoteBotOriginalUrl, remoteBotPictureId, remoteBotP
 import { webPictureUrl } from '../../lib/webPictures'
 import { BotComposer } from './BotComposer'
 import { BotActionCard } from './BotActionCard'
+import { BotGroupSetupCard } from './BotGroupSetupCard'
 import { botFileAskTitle, useBotFileAccess } from '../../stores/botFileAccessStore'
 import { BotReminderReplies } from './BotReminderReplies'
 import { onBotMessageRequest, takeBotMessage } from '../../lib/botMessageLink'
@@ -1968,6 +1969,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
           {!!bot.threads?.length && <BotThreadApprovals key={bot.id} botId={bot.id} threads={bot.threads} />}
           <BotSecretRequests homeThreadId={bot.homeThreadId} botName={bot.name} {...(remote ? { elsewhere: { botId: bot.id, ...(bot.lives ? { computer: bot.lives.name } : {}) } } : {})} />
           {!remote && <ComputerUseSetupCard threadId={bot.homeThreadId} wrap={(card) => <NeedsYouItem itemKey="computer-use" line="Computer use to set up">{card}</NeedsYouItem>} />}
+          {/* A whole Group that it proposed to set up, on this computer: its owner's one answer, then how far it came. */}
+          {!remote && <BotGroupSetupCard botId={bot.id} botName={bot.name} />}
           {/* Answered here for a bot on another computer too: that computer takes it as this person's (#2045). */}
           <BotChainHoldNotice botId={bot.id} botName={bot.name} hold={bot.chainHold} />
           <BotNeedsYouSlot />

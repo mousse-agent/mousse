@@ -42,7 +42,7 @@ const QUESTIONS: Kind<ChannelSchedule, ChannelScheduleChange> = {
 const ROLLUPS: Kind<RollupSchedule, RollupScheduleChange> = {
   list: (place) => request('groups.rollups.schedules', place),
   save: (change) => request('groups.rollups.schedule', change),
-  same: (a, b) => a.instanceId === b.instanceId && a.model === b.model && sameTime(a, b)
+  same: (a, b) => a.instanceId === b.instanceId && a.model === b.model && String(a.from ?? '') === String(b.from ?? '') && sameTime(a, b)
 }
 export const useChannelSchedules = (view: GroupView) => useSchedules(view, QUESTIONS)
 export const useRollupSchedules = (view: GroupView) => useSchedules(view, ROLLUPS)

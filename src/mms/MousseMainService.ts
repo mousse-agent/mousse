@@ -5,6 +5,8 @@ import { registerResponders } from './groups/bots/registerResponders'
 import { registerAccess } from './groups/access/registerAccess'
 import { registerRollups } from './groups/rollups/registerRollups'
 import { registerSchedules } from './groups/schedules/registerSchedules'
+import { registerSetups } from './groups/setup/registerSetups'
+import { registerReporting } from './groups/reporting/registerReporting'
 import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { registerGroupComputerMethods } from './groups/registerComputerGroups'
 import { groupPermissionSource } from './groups/runtime/source'
@@ -336,7 +338,9 @@ export class MousseMainService extends MmsProfileServices {
       const { channelRollups, channelSchedules } = await profile(profileId)
       return { rollups: channelRollups, schedules: channelSchedules }
     })
+    registerSetups(this.domains, async (profileId) => (await profile(profileId)).groupSetups, largeGroupReplies)
     registerSchedules(this.domains, async (profileId) => (await profile(profileId)).channelSchedules)
+    registerReporting(this.domains, async (profileId) => (await profile(profileId)).reportingLines)
     registerAccess(this.domains, async (profileId) => (await profile(profileId)).channelReads)
     registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)

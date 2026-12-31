@@ -285,6 +285,8 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
     case 'profiler_sample_now':
     case 'profiler_watch': return { kind: 'profiler', icon: 'read', live: "checking Mousse's memory" }
     // Mousse's look ("change how Mousse looks"): reading the themes, and changing them.
+    case 'group_setup_read': return { kind: 'group_setup_look', icon: 'read', live: 'looking at your Groups' }
+    case 'group_setup_propose': return { kind: 'group_setup', icon: 'edit', live: 'planning a Group' }
     case 'theme_read': return { kind: 'themes_look', icon: 'read', live: 'looking at your themes' }
     case 'theme_set': return { kind: 'theme', icon: 'edit', live: 'changing how Mousse looks' }
     case 'voice_settings_read': return { kind: 'voice_look', icon: 'read', live: 'looking at voice settings' }

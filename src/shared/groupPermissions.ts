@@ -381,12 +381,12 @@ export const GROUP_PERMISSION_METHODS = [
 
 /** Only a direct action in the local app may authorize these changes. */
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
-  'groups.server.trust',
+  'groups.server.trust', 'groups.setup.approve',
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.add', 'groups.phone.review.confirm', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.requests.confirm', 'groups.requests.mine',
   'groups.tools.signIn', 'groups.tools.remove'
-] satisfies (GroupPermissionMethod | 'groups.server.trust')[])
+] satisfies (GroupPermissionMethod | 'groups.server.trust' | 'groups.setup.approve')[])
 
 /**
  * Whether one of these changes needs the system's own check (Touch ID, Windows Hello) beside the press in Mousse. A plain

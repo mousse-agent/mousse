@@ -434,6 +434,12 @@ const api = {
       ipcRenderer.on('groups:bots', handler)
       return () => ipcRenderer.removeListener('groups:bots', handler)
     },
+    /** A Group setup that this bot proposed, or how far it came, changed: read it again (`groups.setup.list`). */
+    onGroupSetupChanged: (cb: (change: { mousseBotId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:setup', handler)
+      return () => ipcRenderer.removeListener('groups:setup', handler)
+    },
     /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
     onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)

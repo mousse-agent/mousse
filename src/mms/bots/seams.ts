@@ -267,6 +267,14 @@ export interface BotToolHost {
      */
     offer?(botId: string, from: string, input: { message: string; to?: string; requestKey?: string }): { offerId: string; computer: string; replayed?: true }
   }
+  /**
+   * Group setups (`groupSetup.ts`): what a plan may name, and a plan put before the owner. A refusal's words are for the
+   * bot. Absent: no Groups here.
+   */
+  groupSetups?: {
+    read(botId: string): Promise<unknown>
+    propose(botId: string, plan: unknown): Promise<{ setupId: string }>
+  }
   /** One-off reminders: said at a time, or work started then. Wakes are listed and cancelled with them. */
   reminders: {
     /** The turn's next message shows it as a card (`card`). */
