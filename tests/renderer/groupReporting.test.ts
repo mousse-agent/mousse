@@ -7,13 +7,13 @@ import { GroupReporting } from '../../src/renderer/components/groups/GroupReport
 import type { GroupReportingCalls, ReportingLines } from '../../src/shared/groupReporting'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const [GROUP, OTHER, CEO, DESIGN] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(32)) as [string, string, string, string]
-const bots = [{ botId: CEO, name: 'Nova', ownerMemberId: 'me', online: true }, { botId: DESIGN, name: 'Iris', ownerMemberId: 'me', online: true }]
+const [GROUP, OTHER, LEAD, DESIGN] = ['a', 'b', 'c', 'd'].map((c) => c.repeat(32)) as [string, string, string, string]
+const bots = [{ botId: LEAD, name: 'Nova', ownerMemberId: 'me', online: true }, { botId: DESIGN, name: 'Iris', ownerMemberId: 'me', online: true }]
 const lines = (version: number): ReportingLines => ({
   groupId: GROUP, memberId: 'me', version,
   seats: [
-    { botId: DESIGN, channelId: 'x', reportsTo: CEO, powers: ['tools'] },
-    { botId: CEO, channelId: 'y', powers: ['delegate'] }
+    { botId: DESIGN, channelId: 'x', reportsTo: LEAD, powers: ['tools'] },
+    { botId: LEAD, channelId: 'y', powers: ['delegate'] }
   ]
 })
 

@@ -144,9 +144,9 @@ export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupN
   if (creator) {
     const name = names.bot(creator)
     lines.push({
-      title: 'Your say in this Group',
+      title: 'The bot that makes this Group',
       lines: [
-        { text: `${name} makes this Group for you and has your say inside it, when you ask it something. It reads every channel you can read, also later ones.`, grants: true },
+        { text: `${name} makes this Group for you, and can act for you inside it when you ask it something. It reads every channel you can read, also later ones.`, grants: true },
         { text: `It decides which of your bots gets work, and what it tells in which channel. That can be something from a channel that people there can’t read. It doesn’t ask you each time.`, grants: true },
         { text: `It gets nothing outside this Group, and your other bots get none of this. You stay in charge and can end it in Group settings.` }
       ]

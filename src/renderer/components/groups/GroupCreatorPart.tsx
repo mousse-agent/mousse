@@ -54,11 +54,11 @@ export function GroupCreatorPart({ groupId, bots }: { groupId: string; bots: Gro
   return (
     <SettingsGroup
       className="group-bots"
-      title="Has your say in this Group"
+      title="Bot that made this Group"
       action={
         <div className="group-bot-actions">
           {asking ? <button type="button" className="settings-btn" disabled={busy} onClick={() => setAsking(false)}>Keep</button> : null}
-          <button type="button" className="settings-btn danger" disabled={busy} aria-label={asking ? undefined : `End ${name}'s say in this Group`}
+          <button type="button" className="settings-btn danger" disabled={busy} aria-label={asking ? undefined : `End what ${name} may do as the bot that made this Group`}
             onClick={() => (asking ? void end() : setAsking(true))}>
             {asking ? 'End it' : 'End'}
           </button>
@@ -70,7 +70,7 @@ export function GroupCreatorPart({ groupId, bots }: { groupId: string; bots: Gro
         title={name}
         description={!creator ? 'No bot has it until it can be read again.'
           : asking ? 'It stays in the Group, and can then do only what your other bots can. What it already told stays.'
-            : 'It made this Group for you. When you ask it something, it reads every channel you can read, gives your bots work and decides what to tell where.'}
+            : 'When you ask it something, it can read every channel you can read, give your bots work and decide what to tell where.'}
       />
       {alert && <p className="group-bot-alert" role="alert">{alert}</p>}
     </SettingsGroup>

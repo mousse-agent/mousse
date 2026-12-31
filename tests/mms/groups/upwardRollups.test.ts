@@ -20,7 +20,7 @@ import { ScheduledJobService } from '../../../src/mms/scheduled/ScheduledJobServ
 import { ScheduledJobStore } from '../../../src/mms/scheduled/ScheduledJobStore'
 import type { RollupScheduleChange } from '../../../src/shared/groupRollups'
 import { osVault } from './sealedFolder'
-import { ANN, BO, BOT, CEO, DAY, DESIGN, FakeGroup, GROUP, hex, ME, no, OP, SITE } from './upwardGroup'
+import { ANN, BO, BOT, LEAD, DAY, DESIGN, FakeGroup, GROUP, hex, ME, no, OP, SITE } from './upwardGroup'
 
 let home: string, group: FakeGroup, now: number, mayRead: ChannelSchedulesDeps['mayRead']
 let read: [string | undefined, string][][], write: () => string
@@ -28,11 +28,11 @@ let scheduler: ScheduledJobService, schedules: ChannelSchedules
 const vault = osVault()
 
 const change = (more: Partial<RollupScheduleChange> = {}): RollupScheduleChange => ({
-  groupId: GROUP, channelId: CEO, memberId: ME, account: 'local', opId: OP, instanceId: 'pi', model: 'chat', from: [DESIGN, SITE],
+  groupId: GROUP, channelId: LEAD, memberId: ME, account: 'local', opId: OP, instanceId: 'pi', model: 'chat', from: [DESIGN, SITE],
   when: { days: [0, 1, 2, 3, 4, 5, 6], time: '09:00', timeZone: 'UTC' }, ...more
 })
 const only = async () => {
-  const { schedules: all } = await schedules.listRollups({ groupId: GROUP, channelId: CEO, memberId: ME })
+  const { schedules: all } = await schedules.listRollups({ groupId: GROUP, channelId: LEAD, memberId: ME })
   expect(all).toHaveLength(1)
   return all[0]!
 }
@@ -123,9 +123,9 @@ describe('what goes up', () => {
     for (const one of Object.values(group.channels)) one.memberIds = [ME, ANN, BO]
     await schedules.saveRollup(change({ channelId: DESIGN, from: [SITE] }))
     await schedules.saveRollup(change({ from: [DESIGN] }))
-    await expect(schedules.saveRollup(change({ channelId: SITE, from: [CEO], opId: hex(31) }))).rejects.toThrow(/without end/)
+    await expect(schedules.saveRollup(change({ channelId: SITE, from: [LEAD], opId: hex(31) }))).rejects.toThrow(/without end/)
     expect(scheduler.channels.list()).toHaveLength(2)
-    for (const from of [[CEO], [], [DESIGN, DESIGN]]) expect(validRollupScheduleInput('groups.rollups.schedule', change({ from }))).toBe(false)
+    for (const from of [[LEAD], [], [DESIGN, DESIGN]]) expect(validRollupScheduleInput('groups.rollups.schedule', change({ from }))).toBe(false)
     expect(validRollupScheduleInput('groups.rollups.schedule', change())).toBe(true)
   })
 })
@@ -133,7 +133,7 @@ describe('what goes up', () => {
 describe('who may read it', () => {
   const closed: [string, () => void][] = [
     ['a reader is not in a channel below', () => { group.channels[DESIGN]!.memberIds = [ME] }],
-    ['a bot’s owner is not in a channel below', () => { group.channels[CEO]!.botIds = [BOT] }],
+    ['a bot’s owner is not in a channel below', () => { group.channels[LEAD]!.botIds = [BOT] }],
     ['its owner lost a channel below', () => { group.channels[DESIGN]!.memberIds = [ANN] }]
   ]
   it.each(closed)('gives nothing to a model or the channel when %s, and pauses', async (_, close) => {
@@ -145,7 +145,7 @@ describe('who may read it', () => {
     const { paused, pausedReason } = await only()
     expect(paused).toBe(true)
     // The scheduler's file is not sealed.
-    expect(pausedReason).not.toMatch(/design|site|ceo/)
+    expect(pausedReason).not.toMatch(/design|site|lead/)
   })
 
   it.each(closed)('posts nothing when %s while it is written', async (_, close) => {
@@ -163,7 +163,7 @@ describe('who may read it', () => {
 
   it('refuses to make one, and to resume one, that not everyone may read', async () => {
     const { id } = await schedules.saveRollup(change())
-    const at = { groupId: GROUP, channelId: CEO, memberId: ME, account: 'local', id }
+    const at = { groupId: GROUP, channelId: LEAD, memberId: ME, account: 'local', id }
     await schedules.pause({ ...at, paused: true })
     group.channels[SITE]!.memberIds = [ME]
     await expect(schedules.pause({ ...at, paused: false })).rejects.toMatchObject({ code: 'schedule_refused' })
@@ -264,7 +264,7 @@ describe('the Group changes between the last check and the send', () => {
 
   it('gives nothing to somebody who joined the upper channel then, and pauses', async () => {
     await due()
-    beforeSend(() => group.channels[CEO]!.memberIds.push(BO))
+    beforeSend(() => group.channels[LEAD]!.memberIds.push(BO))
     await scheduler.tickNow()
     expect(group.posts).toEqual([])
     expect((await only()).paused).toBe(true)

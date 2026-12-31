@@ -13,17 +13,17 @@ import type { GroupWatchEvent } from '../../../src/shared/groups'
 import { osVault } from './sealedFolder'
 
 /**
- * A CEO bot that reads the private #design gives work to #growth, through the real ledger, channel reads, responders and
+ * A bot that reads the private #design gives work to #growth, through the real ledger, channel reads, responders and
  * tasks. What #design holds is in nothing that #growth, its bot, its tasks or a retry gets. The Group is a class in this
  * file, and a stand-in is the model: no real message, account or model is used.
  */
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const [GROUP, ME, ANN, DAN] = [1, 10, 11, 12].map(hex) as [string, string, string, string]
-const CEO = { botId: hex(20), channelId: hex(30) }
+const LEAD = { botId: hex(20), channelId: hex(30) }
 const GROWTH = { botId: hex(21), channelId: hex(31) }
 const DESIGN = { botId: hex(22), channelId: hex(32) }
-const ALL = [CEO, GROWTH, DESIGN]
-const names = new Map([[CEO.botId, 'CEO'], [GROWTH.botId, 'Growth'], [DESIGN.botId, 'Design'], [CEO.channelId, 'ceo'], [GROWTH.channelId, 'growth'], [DESIGN.channelId, 'design']])
+const ALL = [LEAD, GROWTH, DESIGN]
+const names = new Map([[LEAD.botId, 'LEAD'], [GROWTH.botId, 'Growth'], [DESIGN.botId, 'Design'], [LEAD.channelId, 'lead'], [GROWTH.channelId, 'growth'], [DESIGN.channelId, 'design']])
 const MARKER = 'PURPLE-FALCON'
 /** In a question of the owner. */
 const PRIVATE = 'ORANGE-OTTER'
@@ -38,7 +38,7 @@ class FakeGroup {
   /** What the owner of the bots is in it. */
   role = 'owner'
   members = new Map([[ME, 'Me'], [ANN, 'Ann'], [DAN, 'Dan']])
-  readers = new Map([[CEO.channelId, [ME]], [GROWTH.channelId, [ME, ANN]], [DESIGN.channelId, [ME, DAN]]])
+  readers = new Map([[LEAD.channelId, [ME]], [GROWTH.channelId, [ME, ANN]], [DESIGN.channelId, [ME, DAN]]])
   rows: Row[] = []
   private readonly sent = new Map<string, Row>()
   private readonly primed = new Set<string>()
@@ -132,11 +132,11 @@ const vault = osVault()
 let model: { name: string; given: string; writing: boolean }[]
 const ledger = () => new HandoffStore(join(home, 'handoffs'), 'p1', () => vault).load('acc', GROUP)
 
-/** What the CEO answers to a result, where that is not the end. */
+/** What the lead bot answers to a result, where that is not the end. */
 let next: string | undefined
 /** The owner's schedule, while it runs. */
 let runs: boolean
-/** The CEO is careless: it says all it read, also in the work it gives. */
+/** The lead bot is careless: it says all it read, also in the work it gives. */
 function reply(name: string, prompt: string, writing: boolean): string {
   if (writing) return 'Plan the spring campaign'
   if (name === 'Growth') return 'The campaign is planned'
@@ -201,15 +201,15 @@ function stop() {
   handoffs.stop()
   responders.stop()
 }
-/** The CEO may read #design. `also`: people the card named, who may learn of it only through the CEO. */
+/** The lead bot may read #design. `also`: people the card named, who may learn of it only through the lead bot. */
 const letRead = (also: { memberId: string; name: string }[] = []) => reads.approve({
-  account: 'acc', groupId: GROUP, memberId: ME, ...CEO, channelIds: [DESIGN.channelId], also, opId: hex(80)
+  account: 'acc', groupId: GROUP, memberId: ME, ...LEAD, channelIds: [DESIGN.channelId], also, opId: hex(80)
 }, () => true)
-const route = () => handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(81) }, { from: CEO, to: GROWTH }, () => true)
-/** Ann of #growth reads #ceo too, so what is asked there is nothing new to anybody in #growth. */
-const openCeo = () => group.change(CEO.channelId, [ME, ANN])
+const route = () => handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(81) }, { from: LEAD, to: GROWTH }, () => true)
+/** Ann of #growth reads #lead too, so what is asked there is nothing new to anybody in #growth. */
+const openLead = () => group.change(LEAD.channelId, [ME, ANN])
 const ask = async (text = 'Have Growth plan the spring campaign') => {
-  group.write(CEO.channelId, `@CEO ${text}`, [CEO.botId])
+  group.write(LEAD.channelId, `@LEAD ${text}`, [LEAD.botId])
   await settled()
   await handoffs.kick(GROUP)
   await settled()
@@ -243,26 +243,26 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-it('gives #growth its work, and nothing of what the CEO read in #design', async () => {
-  openCeo()
+it('gives #growth its work, and nothing of what the lead bot read in #design', async () => {
+  openLead()
   await letRead([{ memberId: ANN, name: 'Ann' }])
   await route()
   await ask()
   // It did read it, and said it in its own channel.
-  expect(group.in(CEO.channelId).join()).toContain(MARKER)
+  expect(group.in(LEAD.channelId).join()).toContain(MARKER)
   const [writing] = model.filter((one) => one.writing)
   expect(writing!.given).toContain('Have Growth plan the spring campaign')
   expect(writing!.given).toContain('Last spring we sent mails')
   expect(writing!.given).not.toContain('Sealed words')
   expect(group.in(GROWTH.channelId).join()).toContain('Plan the spring campaign')
-  const back = group.in(CEO.channelId).filter((text) => text.includes('Handoff result'))
+  const back = group.in(LEAD.channelId).filter((text) => text.includes('Handoff result'))
   expect(back).toEqual([expect.stringContaining('The campaign is planned')])
   expect(back.join()).not.toContain(MARKER)
   expect(await reached()).not.toContain(MARKER)
 })
 
 it('keeps it so through a lost connection and a restart, and sends the work once', async () => {
-  openCeo()
+  openLead()
   await letRead([{ memberId: ANN, name: 'Ann' }])
   await route()
   group.before = (op) => { if (op === 'groups.send') throw no('offline') }
@@ -282,11 +282,11 @@ it('keeps it so through a lost connection and a restart, and sends the work once
 /** Nothing was given to #growth, and nothing of it is left. */
 const refused = async (why: string) => {
   expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
-  expect(group.in(CEO.channelId).join()).toContain(why)
+  expect(group.in(LEAD.channelId).join()).toContain(why)
   expect(await reached()).not.toContain(MARKER)
 }
 
-it('refuses while somebody in #growth may not learn what the CEO reads', async () => {
+it('refuses while somebody in #growth may not learn what the lead bot reads', async () => {
   await letRead()
   await route()
   await ask()
@@ -301,11 +301,11 @@ it('leaves no trace of a private question, also after a retry and a restart', as
   await ask(`Have Growth plan the campaign for ${PRIVATE}`)
   await handoffs.kick(GROUP)
   // It was asked, and the answer said it where it was asked.
-  expect(group.in(CEO.channelId).slice(0, 2)).toEqual([expect.stringContaining(PRIVATE), expect.stringContaining(PRIVATE)])
+  expect(group.in(LEAD.channelId).slice(0, 2)).toEqual([expect.stringContaining(PRIVATE), expect.stringContaining(PRIVATE)])
   const none = async () => {
     expect(await reached()).not.toContain(PRIVATE)
     expect(model.some((one) => one.writing)).toBe(false)
-    expect(group.in(CEO.channelId).slice(2).join()).not.toContain(PRIVATE)
+    expect(group.in(LEAD.channelId).slice(2).join()).not.toContain(PRIVATE)
   }
   await none()
   group.before = () => undefined
@@ -331,7 +331,7 @@ it.each<[string, () => unknown]>([
   ['somebody joined #growth who may not', () => group.change(GROWTH.channelId, [ME, ANN, DAN])],
   ['the owner took the route away', () => handoffs.remove({ groupId: GROUP, account: 'acc', id: hex(81) })]
 ])('drops work that was written before %s', async (_, change) => {
-  openCeo()
+  openLead()
   await route()
   group.before = (op) => { if (op === 'groups.send') throw no('offline') }
   await ask()
@@ -345,31 +345,31 @@ it.each<[string, () => unknown]>([
   expect(JSON.stringify(ledger())).not.toContain('Plan the spring campaign')
 })
 
-/** An approved setup made this Group, and the CEO proposed it. */
-const madeByCeo = () => creators.give({ account: 'acc', groupId: GROUP, memberId: ME, ...CEO, mousseBotId: 'CEO', opId: hex(82) }, () => true)
+/** An approved setup made this Group, and the lead bot proposed it. */
+const madeByLead = () => creators.give({ account: 'acc', groupId: GROUP, memberId: ME, ...LEAD, mousseBotId: 'LEAD', opId: hex(82) }, () => true)
 
 it('lets the bot that made the Group tell #growth what it chose to, and nothing it did not', async () => {
   group.write(DESIGN.channelId, `Nobody may know of ${UNTOLD}`)
   await letRead()
-  madeByCeo()
+  madeByLead()
   // Ann reads #growth alone, there is no route, and nobody is asked.
   await ask()
-  expect(JSON.stringify(model.filter((one) => one.name === 'CEO'))).toContain(UNTOLD)
+  expect(JSON.stringify(model.filter((one) => one.name === 'LEAD'))).toContain(UNTOLD)
   const [, work] = group.in(GROWTH.channelId)
   expect(work).toContain(`Use ${MARKER}`)
   expect(work).not.toMatch(/I know|Have Growth plan/)
   expect(model.some((one) => one.writing)).toBe(false)
-  const back = group.in(CEO.channelId).filter((text) => text.includes('Handoff result'))
+  const back = group.in(LEAD.channelId).filter((text) => text.includes('Handoff result'))
   expect(back).toEqual([expect.stringContaining('The campaign is planned')])
   expect(JSON.stringify([await reached(), back])).not.toContain(UNTOLD)
 })
 
 it.each<[string, () => void]>([
-  ['its owner ended it', () => creators.end({ groupId: GROUP, account: 'acc', botId: CEO.botId })],
+  ['its owner ended it', () => creators.end({ groupId: GROUP, account: 'acc', botId: LEAD.botId })],
   ['its owner gave the Group to somebody else', () => { group.role = 'admin' }]
 ])('sends none of its words once %s between the answer and the send, also after a restart', async (_, end) => {
   await letRead()
-  madeByCeo()
+  madeByLead()
   group.before = (op) => { if (op === 'groups.send') throw no('offline') }
   await ask()
   expect(JSON.stringify(ledger())).toContain(`Use ${MARKER}`)
@@ -383,7 +383,7 @@ it.each<[string, () => void]>([
 })
 
 it.each([true, false])('goes from a check-in over a result to a second bot with no word of the owner in between (schedule still runs: %s)', async (still) => {
-  madeByCeo()
+  madeByLead()
   next = `Growth is ready.\n[HAND OFF <@${DESIGN.botId}>]\nDraw the poster\n[END HAND OFF]`
   // The schedule is paused while Growth works.
   group.before = (op, input) => { if (!still && op === 'groups.bots.reply' && input.botId === GROWTH.botId) runs = false }
@@ -394,28 +394,28 @@ it.each([true, false])('goes from a check-in over a result to a second bot with 
   expect(group.in(GROWTH.channelId).join()).toContain('The campaign is planned')
   const poster = group.in(DESIGN.channelId).filter((text) => text.includes('Draw the poster'))
   expect(poster).toHaveLength(still ? 1 : 0)
-  if (still) expect(group.in(CEO.channelId).join()).toContain('All is done')
+  if (still) expect(group.in(LEAD.channelId).join()).toContain('All is done')
 })
 
 it('ends that say with its owner’s word: the strict rules hold again at once, also after a restart', async () => {
   await letRead()
-  madeByCeo()
-  creators.end({ groupId: GROUP, account: 'acc', botId: CEO.botId })
+  madeByLead()
+  creators.end({ groupId: GROUP, account: 'acc', botId: LEAD.botId })
   await route()
   await ask()
   await refused('not everyone there may read all that the bot reads')
   stop()
   await start()
   // The setup step that gave it runs again, and brings nothing back.
-  madeByCeo()
+  madeByLead()
   await ask()
   await refused('not everyone there may read all that the bot reads')
 })
 
 it('gives work on with no trace of a read that was taken away', async () => {
   await letRead()
-  reads.revoke({ groupId: GROUP, account: 'acc', botId: CEO.botId, channelId: DESIGN.channelId })
-  openCeo()
+  reads.revoke({ groupId: GROUP, account: 'acc', botId: LEAD.botId, channelId: DESIGN.channelId })
+  openLead()
   await route()
   await ask()
   expect(group.in(GROWTH.channelId).join()).toContain('Plan the spring campaign')

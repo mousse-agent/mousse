@@ -21,14 +21,14 @@ import { osVault } from './sealedFolder'
  */
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const [GROUP, ME, ANN] = [1, 10, 11].map(hex) as [string, string, string]
-const [CEO, DESIGN, SALES, SITE, SHOP] = [20, 21, 22, 23, 24].map(hex) as [string, string, string, string, string]
+const [LEAD, DESIGN, SALES, SITE, SHOP] = [20, 21, 22, 23, 24].map(hex) as [string, string, string, string, string]
 const channelOf = (botId: string) => hex(parseInt(botId, 16) + 100)
 const no = (code: string) => new DomainRpcError(code, code)
 
 class FakeGroup {
   revision = '5'
   channelRevision?: string
-  owners = new Map([CEO, DESIGN, SALES, SITE, SHOP].map((id) => [id, ME]))
+  owners = new Map([LEAD, DESIGN, SALES, SITE, SHOP].map((id) => [id, ME]))
   inactive = new Set<string>()
   /** Bots that were taken out of their channel. */
   out = new Set<string>()
@@ -48,11 +48,11 @@ class FakeGroup {
 
 const seat = (botId: string, reportsTo?: string, powers: ReportingSeat['powers'] = 'inherit'): ReportingSeat =>
   ({ botId, channelId: channelOf(botId), ...(reportsTo ? { reportsTo } : {}), powers })
-/** The CEO may do all but hand off. Design gave up its tools. */
+/** The lead bot may do all but hand off. Design gave up its tools. */
 const seats = (): ReportingSeat[] => [
-  seat(CEO, undefined, ['delegate', 'schedule', 'tools']),
-  seat(DESIGN, CEO, ['delegate', 'handoff', 'schedule']),
-  seat(SALES, CEO),
+  seat(LEAD, undefined, ['delegate', 'schedule', 'tools']),
+  seat(DESIGN, LEAD, ['delegate', 'handoff', 'schedule']),
+  seat(SALES, LEAD),
   seat(SITE, DESIGN, ['tools', 'schedule']),
   seat(SHOP, DESIGN)
 ]
@@ -60,7 +60,7 @@ const seats = (): ReportingSeat[] => [
 let root: string, group: FakeGroup, account: string | undefined, vault: ReturnType<typeof osVault>, protectedNow: { protected: boolean }
 let changed: string[]
 const start = () => new ReportingLines({
-  groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, here: () => [CEO, SHOP], changed: (groupId) => changed.push(groupId)
+  groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, here: () => [LEAD, SHOP], changed: (groupId) => changed.push(groupId)
 })
 const change = (more: Partial<ReportingChange> = {}): ReportingChange =>
   ({ groupId: GROUP, memberId: ME, account: 'acc1', opId: 'op-1', expectedVersion: 0, seats: seats(), ...more })
@@ -83,29 +83,29 @@ afterEach(() => {
 })
 
 it.each<[string, ReportingSeat[]]>([
-  ['a manager that is not in the lines', [seat(DESIGN, CEO)]],
-  ['a bot that inherits from nobody', [seat(CEO)]],
-  ['a circle, and so nobody who reports to the owner', [seat(CEO, DESIGN, []), seat(DESIGN, CEO)]],
-  ['a bot that reports to itself', [seat(CEO, undefined, []), seat(DESIGN, DESIGN)]],
-  ['a bot with two places', [seat(CEO, undefined, []), seat(DESIGN, CEO), seat(DESIGN, CEO)]],
-  ['two bots under each other, beside one that reports to the owner', [seat(CEO, undefined, []), seat(DESIGN, SALES), seat(SALES, DESIGN)]]
+  ['a manager that is not in the lines', [seat(DESIGN, LEAD)]],
+  ['a bot that inherits from nobody', [seat(LEAD)]],
+  ['a circle, and so nobody who reports to the owner', [seat(LEAD, DESIGN, []), seat(DESIGN, LEAD)]],
+  ['a bot that reports to itself', [seat(LEAD, undefined, []), seat(DESIGN, DESIGN)]],
+  ['a bot with two places', [seat(LEAD, undefined, []), seat(DESIGN, LEAD), seat(DESIGN, LEAD)]],
+  ['two bots under each other, beside one that reports to the owner', [seat(LEAD, undefined, []), seat(DESIGN, SALES), seat(SALES, DESIGN)]]
 ])('refuses %s', async (_, wrong) => {
   expect(validSeats(wrong)).toBe(false)
   await expect(start().save(change({ seats: wrong }), yes)).rejects.toMatchObject({ code: 'invalid_params' })
 })
 
 it('takes any line that ends at its owner: two bots that report to them, and one of four levels', async () => {
-  const deep = [seat(CEO, undefined, ['delegate']), seat(DESIGN, CEO), seat(SITE, DESIGN), seat(SHOP, SITE), seat(SALES, undefined, ['tools'])]
+  const deep = [seat(LEAD, undefined, ['delegate']), seat(DESIGN, LEAD), seat(SITE, DESIGN), seat(SHOP, SITE), seat(SALES, undefined, ['tools'])]
   const lines = start()
   await lines.save(change({ seats: deep }), yes)
   expect((await lines.permit({ groupId: GROUP, by: SITE, power: 'delegate', to: SHOP })).decision).toEqual({ do: 'go' })
   // Each has its own list from the owner, and nothing of the other one's.
   expect((await lines.permit({ groupId: GROUP, by: SALES, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'not_in_line' })
-  expect((await lines.permit({ groupId: GROUP, by: CEO, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
+  expect((await lines.permit({ groupId: GROUP, by: LEAD, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
 })
 
 it('opens lines and copies that an earlier build kept, without the kind of a bot and a power that is gone', async () => {
-  const old = seats().map((one, n) => ({ ...one, kind: n ? 'department' : 'ceo', powers: one.powers === 'inherit' ? one.powers : [...one.powers, 'targets'] }))
+  const old = seats().map((one, n) => ({ ...one, kind: n ? 'department' : 'lead', powers: one.powers === 'inherit' ? one.powers : [...one.powers, 'targets'] }))
   const whose = { v: 1 as const, profile: 'p1', account: 'acc1', groupId: GROUP }
   const store = new ReportingStore(root, 'p1', () => vault)
   store.save({ ...whose, memberId: ME, version: 3, seats: old, opId: 'old', request: 'old' } as never)
@@ -113,7 +113,7 @@ it('opens lines and copies that an earlier build kept, without the kind of a bot
   const lines = start()
   expect(lines.of(GROUP)).toMatchObject({ version: 3 })
   expect(lines.of(GROUP)!.seats).toEqual(seats())
-  expect(await mayDirect(lines, GROUP, CEO, DESIGN)).toBe(true)
+  expect(await mayDirect(lines, GROUP, LEAD, DESIGN)).toBe(true)
   expect(() => lines.bounds(GROUP)).not.toThrow()
   // It can be changed as any other.
   await lines.save(change({ opId: 'op-2', expectedVersion: 3, seats: seats().slice(0, 2) }), yes)
@@ -122,13 +122,13 @@ it('opens lines and copies that an earlier build kept, without the kind of a bot
 
 describe('a decision', () => {
   it.each<[string, ReportingAsk, object]>([
-    ['a direct report gets work', { by: CEO, power: 'delegate', to: DESIGN }, { do: 'go' }],
-    ['a report further down goes through its manager', { by: CEO, power: 'delegate', to: SITE }, { do: 'refuse', code: 'not_in_line' }],
-    ['nobody directs its manager', { by: DESIGN, power: 'delegate', to: CEO }, { do: 'refuse', code: 'not_in_line' }],
+    ['a direct report gets work', { by: LEAD, power: 'delegate', to: DESIGN }, { do: 'go' }],
+    ['a report further down goes through its manager', { by: LEAD, power: 'delegate', to: SITE }, { do: 'refuse', code: 'not_in_line' }],
+    ['nobody directs its manager', { by: DESIGN, power: 'delegate', to: LEAD }, { do: 'refuse', code: 'not_in_line' }],
     ['a bot that reports to another manager is not its own', { by: SALES, power: 'delegate', to: SITE }, { do: 'refuse', code: 'not_in_line' }],
     ['a bot without a place has no authority', { by: hex(99), power: 'schedule' }, { do: 'refuse', code: 'no_seat' }],
     ['a power the owner never gave goes to the owner, also when the seat lists it', { by: DESIGN, power: 'handoff', to: SALES }, { do: 'escalate', to: 'owner' }],
-    ['a power its manager gave up goes past it to the CEO, also when the seat lists it', { by: SITE, power: 'tools' }, { do: 'escalate', to: CEO }],
+    ['a power its manager gave up goes past it to the lead bot, also when the seat lists it', { by: SITE, power: 'tools' }, { do: 'escalate', to: LEAD }],
     ['a power all of them have', { by: SITE, power: 'schedule' }, { do: 'go' }]
   ])('%s', async (_, ask, decision) => {
     const lines = start()
@@ -139,7 +139,7 @@ describe('a decision', () => {
   it('goes past a manager that is paused, and gives no work to a bot that lost its channel', async () => {
     const lines = start()
     await lines.save(change(), yes)
-    group.inactive.add(CEO)
+    group.inactive.add(LEAD)
     group.out.add(SHOP)
     expect((await lines.permit({ groupId: GROUP, by: SITE, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
     expect((await lines.permit({ groupId: GROUP, by: DESIGN, power: 'delegate', to: SHOP })).decision).toEqual({ do: 'refuse', code: 'away' })
@@ -150,27 +150,27 @@ describe('a decision', () => {
     const lines = start()
     await lines.save(change(), yes)
     group.channelRevision = '4'
-    await expect(mayDirect(lines, GROUP, CEO, DESIGN)).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(mayDirect(lines, GROUP, LEAD, DESIGN)).rejects.toMatchObject({ code: 'cannot_check' })
     group.before = () => { throw no('offline') }
-    await expect(mayDirect(lines, GROUP, CEO, DESIGN)).rejects.toMatchObject({ code: 'offline' })
+    await expect(mayDirect(lines, GROUP, LEAD, DESIGN)).rejects.toMatchObject({ code: 'offline' })
   })
 
   it('ends when the owner changes the lines, during the check and after it', async () => {
     const lines = start()
     await lines.save(change(), yes)
-    const permit = await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    const permit = await lines.permit({ groupId: GROUP, by: LEAD, power: 'delegate', to: DESIGN })
     expect(permit.still()).toBe(true)
     let open!: () => void
     const wait = new Promise<void>((resolve) => (open = resolve))
     group.before = () => wait
-    const late = lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    const late = lines.permit({ groupId: GROUP, by: LEAD, power: 'delegate', to: DESIGN })
     // Taking the lines away needs nothing from the Group, so it works offline too.
     await lines.save(change({ opId: 'op-2', expectedVersion: 1, seats: [] }), yes)
     open()
     await expect(late).rejects.toMatchObject({ code: 'stale_revision' })
     expect(permit.still()).toBe(false)
     expect(lines.of(GROUP)).toBeUndefined()
-    expect(await mayDirect(lines, GROUP, CEO, DESIGN)).toBe(false)
+    expect(await mayDirect(lines, GROUP, LEAD, DESIGN)).toBe(false)
     expect(changed).toEqual([GROUP, GROUP])
   })
 })
@@ -230,7 +230,7 @@ describe('the owner’s window', () => {
   it('takes the lines away offline, for good, and only those it showed', async () => {
     const lines = start()
     await lines.save(change(), yes)
-    const permit = await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    const permit = await lines.permit({ groupId: GROUP, by: LEAD, power: 'delegate', to: DESIGN })
     group.before = () => { throw no('offline') }
     expect(lines.shown(GROUP)).toMatchObject({ account: 'acc1', lines: { version: 1, seats: seats() } })
     expect(() => lines.remove({ groupId: GROUP, account: 'acc2', version: 1 })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
@@ -264,7 +264,7 @@ describe('the owner’s window', () => {
     expect(() => lines.remove({ groupId: GROUP, account: 'acc1' })).toThrow(expect.objectContaining({ code: 'unprotected' }))
     protectedNow.protected = true
     lines.remove({ groupId: GROUP, account: 'acc1' })
-    expect(start().shown(GROUP)).toEqual({ account: 'acc1', held: [CEO, SHOP] })
+    expect(start().shown(GROUP)).toEqual({ account: 'acc1', held: [LEAD, SHOP] })
   })
 
   it('is the only one that can ask', async () => {
@@ -282,25 +282,25 @@ describe('the owner’s window', () => {
     await expect(domains.dispatch(context(), 'groups.reporting.remove', { ...remove, seats: [] })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(lines.version(GROUP)).toBe(1)
     await expect(domains.dispatch(context(), 'groups.reporting.remove', remove)).resolves.toEqual({})
-    await expect(domains.dispatch(context(), 'groups.reporting.read', { groupId: GROUP })).resolves.toEqual({ account: 'acc1', held: expect.arrayContaining([CEO]) })
+    await expect(domains.dispatch(context(), 'groups.reporting.read', { groupId: GROUP })).resolves.toEqual({ account: 'acc1', held: expect.arrayContaining([LEAD]) })
   })
 })
 
 it('is narrowed by what the server holds a bot to, and never widened by it', async () => {
-  let limits: Record<string, string[]> = { [CEO]: [DESIGN, SITE], [SALES]: [CEO, SHOP] }
+  let limits: Record<string, string[]> = { [LEAD]: [DESIGN, SITE], [SALES]: [LEAD, SHOP] }
   const lines = new ReportingLines({
     groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, here: () => [],
     server: { limits: () => limits, state: () => 'waiting', reset: () => undefined }
   })
   // Before any line was set here: another of the owner's computers did.
-  expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([DESIGN, SITE])
+  expect([...lines.bounds(GROUP)!.mayAsk(LEAD)!]).toEqual([DESIGN, SITE])
   await lines.save(change(), yes)
-  expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([DESIGN])
-  expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([CEO])
-  expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([CEO, SITE, SHOP])
+  expect([...lines.bounds(GROUP)!.mayAsk(LEAD)!]).toEqual([DESIGN])
+  expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([LEAD])
+  expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([LEAD, SITE, SHOP])
   const { version } = lines.bounds(GROUP)!
-  limits = { ...limits, [CEO]: [] }
-  expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([])
+  limits = { ...limits, [LEAD]: [] }
+  expect([...lines.bounds(GROUP)!.mayAsk(LEAD)!]).toEqual([])
   expect(lines.bounds(GROUP)!.version).not.toBe(version)
   expect((await lines.permit({ groupId: GROUP, by: SALES, power: 'delegate', to: SHOP })).decision).toMatchObject({ do: 'refuse' })
 })
@@ -312,7 +312,7 @@ it('gives a bot its place back, and holds one that a change leaves out', async (
   expect(lines.of(GROUP)!.held).toEqual([SALES, SITE, SHOP])
   await lines.save(change({ opId: 'op-3', expectedVersion: 2 }), yes)
   expect(lines.of(GROUP)).not.toHaveProperty('held')
-  expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([CEO])
+  expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([LEAD])
 })
 
 describe('lines set on another of the owner’s computers', () => {
@@ -323,11 +323,11 @@ describe('lines set on another of the owner’s computers', () => {
     expect(lines.bounds(GROUP)).toBeUndefined()
     lines.learned('acc1', GROUP, 'studio', far())
     const bounds = start().bounds(GROUP)!
-    // The far CEO may give out work, and the owner never approved that here.
-    expect([...bounds.mayAsk(CEO)!]).toEqual([])
-    expect([...bounds.mayAsk(DESIGN)!]).toEqual([CEO])
+    // The far lead bot may give out work, and the owner never approved that here.
+    expect([...bounds.mayAsk(LEAD)!]).toEqual([])
+    expect([...bounds.mayAsk(DESIGN)!]).toEqual([LEAD])
     expect(bounds.mayAsk(hex(99))).toBeUndefined()
-    expect((await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'no_seat' })
+    expect((await lines.permit({ groupId: GROUP, by: LEAD, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'no_seat' })
     expect(lines.shown(GROUP)).toEqual({ account: 'acc1', elsewhere: true })
   })
 
@@ -338,7 +338,7 @@ describe('lines set on another of the owner’s computers', () => {
     expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
     lines.learned('acc1', GROUP, 'attic', far())
     expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
-    for (const wrong of [undefined, {}, { seats: [seat(DESIGN, CEO)], held: [] }, { seats: [], held: ['x'] }])
+    for (const wrong of [undefined, {}, { seats: [seat(DESIGN, LEAD)], held: [] }, { seats: [], held: ['x'] }])
       expect(() => lines.learned('acc1', GROUP, 'studio', wrong)).toThrow(expect.objectContaining({ code: 'cannot_check' }))
     expect(() => lines.learned('acc2', GROUP, 'studio', far())).toThrow(expect.objectContaining({ code: 'cannot_check' }))
     // Nothing new was said, so nobody is told again.
@@ -352,7 +352,7 @@ describe('lines set on another of the owner’s computers', () => {
     lines.learned('acc1', GROUP, 'studio', far())
     expect(lines.told(GROUP)).toEqual({ seats: [], held: [] })
     await lines.save(change(), yes)
-    expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([DESIGN, SALES])
+    expect([...lines.bounds(GROUP)!.mayAsk(LEAD)!]).toEqual([DESIGN, SALES])
     lines.remove({ groupId: GROUP, account: 'acc1', version: 1 })
     expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
     expect(lines.told(GROUP).held).toContain(DESIGN)
@@ -372,10 +372,10 @@ describe('the part of a setup', () => {
   const plan = {
     group: { groupId: GROUP },
     channels: [{ key: 'top', name: 'top' }, { key: 'design', name: 'design' }],
-    bots: [{ key: 'ceo', mousseBotId: 'x', channel: 'top', about: '' }, { key: 'dept', mousseBotId: 'y', channel: 'design', about: '' }]
+    bots: [{ key: 'lead', mousseBotId: 'x', channel: 'top', about: '' }, { key: 'dept', mousseBotId: 'y', channel: 'design', about: '' }]
   }
-  const part = { seats: [{ bot: 'ceo', powers: ['delegate'] }, { bot: 'dept', reportsTo: 'ceo', powers: ['delegate', 'tools'] }] }
-  const ids: Record<string, string> = { ceo: CEO, dept: DESIGN, top: channelOf(CEO), design: channelOf(DESIGN) }
+  const part = { seats: [{ bot: 'lead', powers: ['delegate'] }, { bot: 'dept', reportsTo: 'lead', powers: ['delegate', 'tools'] }] }
+  const ids: Record<string, string> = { lead: LEAD, dept: DESIGN, top: channelOf(LEAD), design: channelOf(DESIGN) }
   const names = { channel: (key: string) => key, bot: (key: string) => key }
   const at = (more: Partial<SetupStepRun> = {}): SetupStepRun => ({
     account: 'acc1', groupId: GROUP, memberId: ME, channelId: (key) => ids[key]!, botId: (key) => ids[key]!,
@@ -391,7 +391,7 @@ describe('the part of a setup', () => {
     // The lower one asked for tools, which its manager does not have.
     expect(granted.join()).not.toContain('tools')
     await section.steps(read, names)[0]!.run(at())
-    expect(await mayDirect(lines, GROUP, CEO, DESIGN)).toBe(true)
+    expect(await mayDirect(lines, GROUP, LEAD, DESIGN)).toBe(true)
     expect((await lines.permit({ groupId: GROUP, by: DESIGN, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
   })
 
@@ -435,11 +435,11 @@ describe('the part of a setup', () => {
 
   it.each([
     [{ seats: [{ bot: 'other', powers: [] }] }],
-    [{ seats: [{ bot: 'ceo', powers: ['everything'] }] }],
-    [{ seats: [{ bot: 'ceo', powers: [], owner: true }] }],
+    [{ seats: [{ bot: 'lead', powers: ['everything'] }] }],
+    [{ seats: [{ bot: 'lead', powers: [], owner: true }] }],
     [{ seats: [] }],
-    [{ seats: [{ bot: 'ceo', kind: 'ceo', powers: [] }] }],
-    [{ seats: [{ bot: 'ceo', powers: ['targets'] }] }]
+    [{ seats: [{ bot: 'lead', kind: 'lead', powers: [] }] }],
+    [{ seats: [{ bot: 'lead', powers: ['targets'] }] }]
   ])('refuses a part it does not know: %j', (wrong) => {
     expect(() => createReportingSection({ reportingLines: start() }).read(wrong, plan)).toThrow()
   })

@@ -863,7 +863,7 @@ async function runSplitReplyScenario() {
 
 async function runGroupSetupScenario() {
   const GROUP = 'Harbour Bakery'
-  const [CEO, DESIGN, SITE] = ['Nova', 'Iris', 'Otto']
+  const [LEAD, DESIGN, SITE] = ['Nova', 'Iris', 'Otto']
   const CHANNELS = ['leadership', 'design-team', 'new-website']
   const bots = {}
   let minaGroups, siteEntry, before
@@ -879,11 +879,11 @@ async function runGroupSetupScenario() {
     }
     return { groupId: group.groupId, all: info.channels.length, channels: channels.sort((a, b) => CHANNELS.indexOf(a.name) - CHANNELS.indexOf(b.name)), bots: info.bots.map(({ botId, name }) => ({ botId, name })) }
   })
-  const setup = async () => (await desktop.request('groups.setup.list', { mousseBotId: bots[CEO] })).setups[0]
+  const setup = async () => (await desktop.request('groups.setup.list', { mousseBotId: bots[LEAD] })).setups[0]
   const told = (one) => JSON.stringify(one && { state: one.state, steps: one.steps.map(({ id, state, reason }) => [id, state, reason]) })
   const card = () => desktop.js(`document.querySelector('.group-setup-card')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
   const openChat = async () => {
-    const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(CEO)}) && x.checkVisibility())`
+    const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(LEAD)}) && x.checkVisibility())`
     await until('the bot is listed', 30_000, async () => (await desktop.js(`!!${row}`)) || undefined)
     await desktop.js(`${row}.click()`)
   }
@@ -918,11 +918,11 @@ async function runGroupSetupScenario() {
     const own = await connectModel('moonshotai-cn')
     must(own.instanceId !== pick.instanceId, 'both model entries are the same one')
     siteEntry = own.instanceId
-    for (const [name, description, talk] of [[CEO, 'Leads the bakery.', pick], [DESIGN, 'Does the design.', pick], [SITE, 'Builds the website.', own]]) {
+    for (const [name, description, talk] of [[LEAD, 'Leads the bakery.', pick], [DESIGN, 'Does the design.', pick], [SITE, 'Builds the website.', own]]) {
       const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name, description, clientRequestId: id(), slots: { talk } })
       bots[name] = bot.id
     }
-    await until('the bot posts its first private message', 45_000, async () => (await desktop.request('bots.chat.list', { botId: bots[CEO], limit: 20 })).messages.some((m) => m.author === 'bot') || undefined)
+    await until('the bot posts its first private message', 45_000, async () => (await desktop.request('bots.chat.list', { botId: bots[LEAD], limit: 20 })).messages.some((m) => m.author === 'bot') || undefined)
   }, { stops: true })
 
   await check('a bot proposes the whole plan with its own tool, and nothing is made by that', async () => {
@@ -930,25 +930,25 @@ async function runGroupSetupScenario() {
       group: { groupId },
       channels: [{ key: 'lead', name: CHANNELS[0] }, { key: 'design', name: CHANNELS[1] }, { key: 'site', name: CHANNELS[2] }],
       bots: [
-        { key: 'ceo', mousseBotId: bots[CEO], channel: 'lead', about: 'Runs the bakery with its departments.' },
-        { key: 'dept', mousseBotId: bots[DESIGN], channel: 'design', about: 'Looks after everything people see.' },
-        { key: 'project', mousseBotId: bots[SITE], channel: 'site', about: 'Builds the new website.' }
+        { key: 'lead', mousseBotId: bots[LEAD], channel: 'lead', about: 'Runs the bakery.' },
+        { key: 'design', mousseBotId: bots[DESIGN], channel: 'design', about: 'Looks after everything people see.' },
+        { key: 'site', mousseBotId: bots[SITE], channel: 'site', about: 'Builds the new website.' }
       ],
       sections: { reporting: { seats: [
-        { bot: 'ceo', kind: 'ceo', powers: ['delegate', 'targets', 'schedule'] },
-        { bot: 'dept', kind: 'department', reportsTo: 'ceo' },
+        { bot: 'lead', powers: ['delegate', 'schedule'] },
+        { bot: 'design', reportsTo: 'lead' },
         // More than its managers have: the card and the lines must both leave the tools out.
-        { bot: 'project', kind: 'project', reportsTo: 'dept', powers: ['schedule', 'tools'] }
+        { bot: 'site', reportsTo: 'design', powers: ['schedule', 'tools'] }
       ] } }
     } }
     await openChat()
-    await desktop.request('bots.chat.send', { botId: bots[CEO], text: `Please set up our company. ${SETUP_TRIGGER}`, clientRequestId: id() })
+    await desktop.request('bots.chat.send', { botId: bots[LEAD], text: `Please set up our Group. ${SETUP_TRIGGER}`, clientRequestId: id() })
     const one = await until('the plan waits for its owner', 60_000, async () => (await setup()) ?? undefined).catch((error) => {
       throw new Failed(`${error.message}; the tool answered ${setupSaid}; the model was offered ${JSON.stringify(model.offered ?? [])}`)
     })
     must(one.state === 'proposed', `the setup is ${told(one)}`)
     const words = await until('the card is in the chat', 20_000, async () => (await card()) || undefined)
-    for (const part of [GROUP, ...CHANNELS, CEO, DESIGN, SITE, 'Who reports to whom']) must(words.includes(part), `the card does not say "${part}": ${words}`)
+    for (const part of [GROUP, ...CHANNELS, LEAD, DESIGN, SITE, 'Who reports to whom']) must(words.includes(part), `the card does not say "${part}": ${words}`)
     const lines = one.lines.find(({ title }) => title === 'Who reports to whom').lines
     must(lines.length === 3 && lines.every(({ grants }) => grants), `the card has the reporting lines ${JSON.stringify(lines)}`)
     must(!lines[2].text.includes('tools'), `the card gives a bot more than its manager has: ${lines[2].text}`)
@@ -979,10 +979,10 @@ async function runGroupSetupScenario() {
       throw new Failed(`${error.message}; it is ${told(await setup())}`)
     })
     const at = one.steps.find(({ state }) => state === 'refused')
-    must(at?.id === 'bot:project' && at.reason === 'bot_cannot_answer', `it stopped with ${told(one)}`)
+    must(at?.id === 'bot:site' && at.reason === 'bot_cannot_answer', `it stopped with ${told(one)}`)
     must(one.steps.find(({ id }) => id === 'reporting:lines')?.state === 'waiting', 'the reporting lines were set before every bot was there')
     half = await onServer()
-    must(half.all === before.all + 3 && JSON.stringify(half.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [CEO]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], []]]), `the server has ${JSON.stringify(half)}`)
+    must(half.all === before.all + 3 && JSON.stringify(half.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [LEAD]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], []]]), `the server has ${JSON.stringify(half)}`)
     must(half.channels.every(({ people }) => people === 1), 'somebody but the owner was let into a new channel')
     await until('the card says why', 15_000, async () => /model can’t answer in Groups/.test(await card()) || undefined)
     must(await desktop.has('Try again'), 'the card offers no Try again')
@@ -1010,7 +1010,7 @@ async function runGroupSetupScenario() {
     })
     must(one.steps.every(({ state }) => state === 'done'), `it is ${told(one)}`)
     const whole = await onServer()
-    must(JSON.stringify(whole.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [CEO]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], [SITE]]]), `the server has ${JSON.stringify(whole)}`)
+    must(JSON.stringify(whole.channels.map(({ name, bots }) => [name, bots])) === JSON.stringify([[CHANNELS[0], [LEAD]], [CHANNELS[1], [DESIGN]], [CHANNELS[2], [SITE]]]), `the server has ${JSON.stringify(whole)}`)
     must(whole.all === half.all && JSON.stringify(whole.channels.map(({ channelId }) => channelId)) === JSON.stringify(half.channels.map(({ channelId }) => channelId)), 'a channel was made twice, or anew')
     must(whole.bots.length === half.bots.length + 1 && half.bots.every(({ botId }) => whole.bots.some((bot) => bot.botId === botId)), `a bot was added twice, or anew: ${JSON.stringify(whole.bots)}`)
     assertKeyringAccepted()
@@ -1044,12 +1044,12 @@ async function runGroupSetupScenario() {
     const ids = await inGroup()
     const { lines, unreadable } = await desktop.request('groups.reporting.read', { groupId })
     must(lines && !unreadable, 'the app has no reporting lines')
-    const seats = lines.seats.map(({ botId, kind, reportsTo, powers }) => [botId, kind, reportsTo ?? null, powers])
-    const wanted = [[ids[CEO], 'ceo', null, ['delegate', 'targets', 'schedule']], [ids[DESIGN], 'department', ids[CEO], 'inherit'], [ids[SITE], 'project', ids[DESIGN], ['schedule', 'tools']]]
+    const seats = lines.seats.map(({ botId, reportsTo, powers }) => [botId, reportsTo ?? null, powers])
+    const wanted = [[ids[LEAD], null, ['delegate', 'schedule']], [ids[DESIGN], ids[LEAD], 'inherit'], [ids[SITE], ids[DESIGN], ['schedule', 'tools']]]
     must(JSON.stringify(seats) === JSON.stringify(wanted), `the app has ${JSON.stringify(seats)}, expected ${JSON.stringify(wanted)}`)
     await openBots()
     await picture('setup-5-settings')
-    return holds(ids, { [CEO]: [DESIGN], [DESIGN]: [CEO, SITE].sort(), [SITE]: [DESIGN] })
+    return holds(ids, { [LEAD]: [DESIGN], [DESIGN]: [LEAD, SITE].sort(), [SITE]: [DESIGN] })
   }, { stops: true })
 
   await check('taken away in Group settings, the lines are gone, every bot stays, and none may ask another', async () => {
@@ -1061,7 +1061,7 @@ async function runGroupSetupScenario() {
     must(JSON.stringify(await inGroup()) === JSON.stringify(ids), 'taking the lines away changed the bots of the Group')
     await until('the settings say it', 15_000, async () => ((await desktop.has('Remove who reports to whom')) ? undefined : true))
     await picture('setup-6-removed')
-    return holds(ids, { [CEO]: [], [DESIGN]: [], [SITE]: [] })
+    return holds(ids, { [LEAD]: [], [DESIGN]: [], [SITE]: [] })
   })
   console.log('not checked here: making a new Group in a setup goes through Mousse Plus, which this run never reaches. Only tests/mms/groups/groupSetups.test.ts covers it.')
 }

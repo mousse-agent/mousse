@@ -12,11 +12,11 @@ const when = { days: [1, 2, 3, 4, 5], time: '09:00', timeZone: 'UTC' }
 const model = { instanceId: 'pi', model: 'chat' }
 const plan = {
   group: { name: 'Company' },
-  channels: [{ key: 'ceo', name: 'ceo' }, { key: 'design', name: 'design' }, { key: 'site', name: 'site' }],
+  channels: [{ key: 'lead', name: 'lead' }, { key: 'design', name: 'design' }, { key: 'site', name: 'site' }],
   bots: [{ key: 'lead', mousseBotId: 'bot-1', channel: 'design', about: 'Leads design' }]
 }
 const checkin = { key: 'morning', bot: 'lead', text: ' What is blocked? ', when }
-const rollup = { key: 'up', from: ['design', 'site'], to: 'ceo', model, when: { ...when, time: '10:00' } }
+const rollup = { key: 'up', from: ['design', 'site'], to: 'lead', model, when: { ...when, time: '10:00' } }
 const names = { channel: (key: string) => key, bot: () => 'Dora' }
 
 function section(answer: (still?: () => boolean) => unknown = () => ({ id: 'x' })) {
@@ -37,7 +37,7 @@ it('shows every repeated post as something the owner grants, with its channels, 
   const shown = lines(read({ checkins: [checkin], rollups: [rollup] }, plan), names)
   expect(shown.every((line) => line.grants)).toBe(true)
   for (const part of ['Monday to Friday', '09:00', 'UTC', 'Dora', '#design', 'your message', '“What is blocked?”']) expect(shown[0]!.text).toContain(part)
-  for (const part of ['10:00', '#design, #site', 'in #ceo', 'Chat model']) expect(shown[1]!.text).toContain(part)
+  for (const part of ['10:00', '#design, #site', 'in #lead', 'Chat model']) expect(shown[1]!.text).toContain(part)
 })
 
 it('schedules exactly that, and a repeated step is the same request', async () => {
@@ -49,7 +49,7 @@ it('schedules exactly that, and a repeated step is the same request', async () =
   const place = { groupId: 'g', memberId: 'm', account: 'local' }
   expect(saved[0]).toEqual({ ...place, channelId: 'id-design', opId: 'op1', botId: 'id-lead', text: 'What is blocked?', when })
   expect(saved[1]).toEqual(saved[0])
-  expect(saved[2]).toEqual({ ...place, channelId: 'id-ceo', opId: 'op2', from: ['id-design', 'id-site'], ...model, when: rollup.when })
+  expect(saved[2]).toEqual({ ...place, channelId: 'id-lead', opId: 'op2', from: ['id-design', 'id-site'], ...model, when: rollup.when })
 })
 
 it.each([['withdrawn', 'cannot_check'], ['unprotected', 'cannot_check'], ['offline', 'offline'], ['schedule_refused', 'schedule_refused']])(
@@ -76,8 +76,8 @@ describe('a plan that is refused, with what to fix', () => {
     ['a channel that is not in the plan', { rollups: [{ ...rollup, from: ['sales'] }] }, /"sales"/],
     ['no channel to sum up', { rollups: [{ ...rollup, from: [] }] }, /1 to 16/],
     ['a model that can’t be used', { rollups: [{ ...rollup, model: { ...model, model: 'gone' } }] }, /model/],
-    ['a channel that sums up itself', { rollups: [{ ...rollup, from: ['ceo'] }] }, /circle/],
-    ['a circle', { rollups: [rollup, { ...rollup, key: 'down', from: ['ceo'], to: 'site' }] }, /circle/]
+    ['a channel that sums up itself', { rollups: [{ ...rollup, from: ['lead'] }] }, /circle/],
+    ['a circle', { rollups: [rollup, { ...rollup, key: 'down', from: ['lead'], to: 'site' }] }, /circle/]
   ])('%s', (_, part, words) => {
     expect(() => section().read(part, plan)).toThrow(words)
   })

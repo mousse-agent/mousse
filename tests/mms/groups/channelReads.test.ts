@@ -18,7 +18,7 @@ import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { osVault } from './sealedFolder'
 
 const id = (c: string) => c.repeat(32)
-const [GROUP, HQ, DESIGN, GROWTH, ME, ANN, BO, CEO, OTHER] = ['a', 'b', 'c', 'd', '1', '2', '3', 'e', 'f'].map(id)
+const [GROUP, HQ, DESIGN, GROWTH, ME, ANN, BO, LEAD, OTHER] = ['a', 'b', 'c', 'd', '1', '2', '3', 'e', 'f'].map(id)
 const no = (code: string) => new DomainRpcError(code, code)
 type Row = { memberId: string; botId?: string; text: string }
 
@@ -33,9 +33,9 @@ function world() {
     revision: 5,
     me: ME,
     members: new Map([[ME, 'Me'], [ANN, 'Ann'], [BO, 'Bo']]),
-    bots: new Map([[CEO, { owner: ME, inactive: false }]]),
+    bots: new Map([[LEAD, { owner: ME, inactive: false }]]),
     channels: new Map([
-      [HQ, { name: 'hq', memberIds: [ME], botIds: [CEO] }],
+      [HQ, { name: 'hq', memberIds: [ME], botIds: [LEAD] }],
       [DESIGN, { name: 'design', memberIds: [ME, ANN], botIds: [] as string[] }],
       [GROWTH, { name: 'growth', memberIds: [ME, BO], botIds: [] as string[] }]
     ]),
@@ -83,7 +83,7 @@ function world() {
 
 const open = () => new ChannelReads({ groups: at.groups, owner: () => account, root: join(root, 'access'), codec: () => vault, changed })
 const approval = (more: Partial<ReadApproval> = {}): ReadApproval => ({
-  account: 'local', groupId: GROUP, memberId: ME, botId: CEO, channelId: HQ, channelIds: [DESIGN, GROWTH], also: [], opId: 'op-1', ...more
+  account: 'local', groupId: GROUP, memberId: ME, botId: LEAD, channelId: HQ, channelIds: [DESIGN, GROWTH], also: [], opId: 'op-1', ...more
 })
 const yes = () => true
 const approved = async (more?: Partial<ReadApproval>) => {
@@ -91,7 +91,7 @@ const approved = async (more?: Partial<ReadApproval>) => {
   await reads.approve(approval(more), yes)
   return reads
 }
-const words = (reads: ChannelReads) => reads.words(GROUP, CEO, String(at.revision), yes)
+const words = (reads: ChannelReads) => reads.words(GROUP, LEAD, String(at.revision), yes)
 
 beforeEach(() => {
   root = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'reads-'))
@@ -105,14 +105,14 @@ afterEach(() => rmSync(root, { recursive: true, force: true }))
 describe('Which channels a bot may read', () => {
   it('its own, and others only once its owner approved each', async () => {
     const reads = open()
-    expect(await reads.mayRead(GROUP, CEO, HQ)).toBe(true)
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
+    expect(await reads.mayRead(GROUP, LEAD, HQ)).toBe(true)
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(false)
     expect(await words(reads)).toBeUndefined()
     await reads.approve(approval({ channelIds: [DESIGN] }), yes)
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(true)
-    expect(await reads.mayRead(GROUP, CEO, GROWTH)).toBe(false)
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(true)
+    expect(await reads.mayRead(GROUP, LEAD, GROWTH)).toBe(false)
     expect(await reads.mayRead(GROUP, OTHER, DESIGN)).toBe(false)
-    expect(await reads.readable(GROUP, CEO)).toEqual([DESIGN])
+    expect(await reads.readable(GROUP, LEAD)).toEqual([DESIGN])
   })
 
   it.each<[string, () => void]>([
@@ -124,9 +124,9 @@ describe('Which channels a bot may read', () => {
       at.channels.get(HQ)!.botIds.push(OTHER)
     }],
     ['the bot leaves its channel', () => { at.channels.get(HQ)!.botIds = [] }],
-    ['the bot is removed', () => { at.bots.delete(CEO) }],
-    ['the bot is inactive', () => { at.bots.get(CEO)!.inactive = true }],
-    ['the bot is someone else’s', () => { at.bots.get(CEO)!.owner = ANN }],
+    ['the bot is removed', () => { at.bots.delete(LEAD) }],
+    ['the bot is inactive', () => { at.bots.get(LEAD)!.inactive = true }],
+    ['the bot is someone else’s', () => { at.bots.get(LEAD)!.owner = ANN }],
     ['this person joined again as another member', () => {
       at.me = ANN
       at.channels.get(HQ)!.memberIds.push(ANN)
@@ -135,8 +135,8 @@ describe('Which channels a bot may read', () => {
     const reads = await approved({ channelIds: [DESIGN] })
     happens()
     at.revision++
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
-    expect(await reads.readable(GROUP, CEO)).toEqual([])
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(false)
+    expect(await reads.readable(GROUP, LEAD)).toEqual([])
     const given = await words(reads).catch((error) => error.code)
     expect(JSON.stringify(given ?? '')).not.toContain('logo')
   })
@@ -145,10 +145,10 @@ describe('Which channels a bot may read', () => {
     at.channels.get(HQ)!.memberIds.push(ANN, BO)
     const reads = open()
     await expect(reads.approve(approval({ channelIds: [DESIGN] }), yes)).rejects.toMatchObject({ code: 'access_denied', message: 'Bo is in #hq and can’t read #design.' })
-    expect(reads.pin(GROUP, CEO)).toBeUndefined()
+    expect(reads.pin(GROUP, LEAD)).toBeUndefined()
     // Named for one channel, not for another one approved before or after.
     await reads.approve(approval({ channelIds: [DESIGN], also: [{ memberId: BO, name: 'Bo' }] }), yes)
-    expect(await reads.readable(GROUP, CEO)).toEqual([DESIGN])
+    expect(await reads.readable(GROUP, LEAD)).toEqual([DESIGN])
     await expect(reads.approve(approval({ channelIds: [GROWTH], opId: 'op-2' }), yes)).rejects.toMatchObject({ code: 'access_denied' })
   })
 
@@ -164,47 +164,47 @@ describe('Which channels a bot may read', () => {
   it.each(['groups.info', 'groups.channels.info'])('is not known, and never yes, while %s fails or the Group keeps changing', async (method) => {
     const reads = await approved()
     at.before = (asked) => { if (asked === method) throw no('offline') }
-    await expect(reads.mayRead(GROUP, CEO, DESIGN)).rejects.toMatchObject({ code: 'offline' })
+    await expect(reads.mayRead(GROUP, LEAD, DESIGN)).rejects.toMatchObject({ code: 'offline' })
     at.before = (asked) => { if (asked === 'groups.channels.info') at.revision++ }
-    await expect(reads.mayRead(GROUP, CEO, DESIGN)).rejects.toMatchObject({ code: 'cannot_check' })
+    await expect(reads.mayRead(GROUP, LEAD, DESIGN)).rejects.toMatchObject({ code: 'cannot_check' })
   })
 
   it('is asked for the account that approved it only', async () => {
     const reads = await approved()
     account = 'someone'
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(false)
     expect(reads.list(GROUP)).toEqual({ account: 'someone', bots: [] })
     account = undefined
-    await expect(reads.mayRead(GROUP, CEO, DESIGN)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(reads.mayRead(GROUP, LEAD, DESIGN)).rejects.toMatchObject({ code: 'unavailable' })
   })
 })
 
 describe('Approving and taking away', () => {
   it('a repeated approval never brings back what its owner took away, also after a restart', async () => {
     const reads = await approved()
-    const before = reads.pin(GROUP, CEO)
-    reads.revoke({ groupId: GROUP, account: 'local', botId: CEO, channelId: DESIGN })
-    expect(reads.pin(GROUP, CEO)).not.toBe(before)
+    const before = reads.pin(GROUP, LEAD)
+    reads.revoke({ groupId: GROUP, account: 'local', botId: LEAD, channelId: DESIGN })
+    expect(reads.pin(GROUP, LEAD)).not.toBe(before)
     expect(changed).toHaveBeenLastCalledWith(GROUP)
     for (const now of [reads, open()]) {
       await now.approve(approval(), yes)
-      expect(await now.readable(GROUP, CEO)).toEqual([GROWTH])
+      expect(await now.readable(GROUP, LEAD)).toEqual([GROWTH])
     }
     await expect(open().approve(approval({ channelIds: [DESIGN] }), yes)).rejects.toMatchObject({ code: 'id_conflict' })
     // A new card does, and is not taken for the first one.
     await reads.approve(approval({ opId: 'op-2' }), yes)
-    expect(await reads.readable(GROUP, CEO)).toEqual([DESIGN, GROWTH])
-    expect(reads.pin(GROUP, CEO)).not.toBe(before)
+    expect(await reads.readable(GROUP, LEAD)).toEqual([DESIGN, GROWTH])
+    expect(reads.pin(GROUP, LEAD)).not.toBe(before)
   })
 
   it('adds to what was approved for the same channel, and starts over when the bot answers in another', async () => {
     const reads = await approved({ channelIds: [DESIGN] })
     await reads.approve(approval({ channelIds: [GROWTH], opId: 'op-2' }), yes)
-    expect(await reads.readable(GROUP, CEO)).toEqual([DESIGN, GROWTH])
-    at.channels.get(GROWTH)!.botIds.push(CEO)
+    expect(await reads.readable(GROUP, LEAD)).toEqual([DESIGN, GROWTH])
+    at.channels.get(GROWTH)!.botIds.push(LEAD)
     at.channels.get(GROWTH)!.memberIds = [ME]
     await reads.approve(approval({ channelId: GROWTH, channelIds: [HQ], opId: 'op-3' }), yes)
-    expect(await reads.readable(GROUP, CEO)).toEqual([HQ])
+    expect(await reads.readable(GROUP, LEAD)).toEqual([HQ])
   })
 
   it('writes nothing when the yes ended while the Group was read, or the Group could not be read', async () => {
@@ -222,11 +222,11 @@ describe('Approving and taking away', () => {
 
   it('stops at once also when that can’t be saved, and says so', async () => {
     const reads = await approved({ channelIds: [DESIGN] })
-    const ask = { groupId: GROUP, account: 'local', botId: CEO, channelId: DESIGN }
+    const ask = { groupId: GROUP, account: 'local', botId: LEAD, channelId: DESIGN }
     vault.osProtected = () => false
     expect(() => reads.revoke(ask)).toThrow(expect.objectContaining({ code: 'unprotected' }))
     expect(changed).toHaveBeenCalledTimes(2)
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(false)
     expect(() => reads.revoke({ ...ask, account: 'other' })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
   })
 
@@ -237,13 +237,13 @@ describe('Approving and taking away', () => {
     expect(readFileSync(join(folder, file!)).toString('latin1')).not.toContain(DESIGN)
     vault = osVault('someone else')
     const reads = open()
-    await expect(reads.mayRead(GROUP, CEO, DESIGN)).rejects.toMatchObject({ code: 'storage_unavailable' })
-    expect(() => reads.pin(GROUP, CEO)).toThrow(expect.objectContaining({ code: 'storage_unavailable' }))
+    await expect(reads.mayRead(GROUP, LEAD, DESIGN)).rejects.toMatchObject({ code: 'storage_unavailable' })
+    expect(() => reads.pin(GROUP, LEAD)).toThrow(expect.objectContaining({ code: 'storage_unavailable' }))
     await expect(reads.approve(approval({ opId: 'op-2' }), yes)).rejects.toMatchObject({ code: 'storage_unavailable' })
     // Leaving the Group needs no vault.
     reads.left(GROUP)
     expect(readdirSync(folder)).toEqual([])
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(false)
   })
 })
 
@@ -256,7 +256,7 @@ describe('What a bot is given of other channels', () => {
       { channel: 'design', messages: 1 }, { from: 'Ann', text: 'logo is ready' },
       { channel: 'growth', messages: 1 }, { from: 'Me', text: 'my own note' }
     ])
-    reads.revoke({ groupId: GROUP, account: 'local', botId: CEO, channelId: DESIGN })
+    reads.revoke({ groupId: GROUP, account: 'local', botId: LEAD, channelId: DESIGN })
     expect(await words(reads)).toMatchObject({ carries: true, others: false })
     at.rows.clear()
     // Without a message its name is told still, and so is that a channel can't be read.
@@ -288,25 +288,25 @@ describe('What a bot is given of other channels', () => {
 
   it('and they go into another channel only if everyone there may read all of them', async () => {
     const reads = open()
-    expect(await reads.mayCarry(GROUP, CEO, GROWTH)).toBe(true)
+    expect(await reads.mayCarry(GROUP, LEAD, GROWTH)).toBe(true)
     await reads.approve(approval({ channelIds: [DESIGN] }), yes)
     // Bo reads #growth and not #design.
-    expect(await reads.mayCarry(GROUP, CEO, GROWTH)).toBe(false)
-    expect(await reads.mayCarry(GROUP, CEO, DESIGN)).toBe(true)
+    expect(await reads.mayCarry(GROUP, LEAD, GROWTH)).toBe(false)
+    expect(await reads.mayCarry(GROUP, LEAD, DESIGN)).toBe(true)
     at.channels.get(DESIGN)!.memberIds.push(BO)
-    expect(await reads.mayCarry(GROUP, CEO, GROWTH)).toBe(true)
+    expect(await reads.mayCarry(GROUP, LEAD, GROWTH)).toBe(true)
     at.before = () => { throw no('offline') }
-    await expect(reads.mayCarry(GROUP, CEO, GROWTH)).rejects.toMatchObject({ code: 'offline' })
+    await expect(reads.mayCarry(GROUP, LEAD, GROWTH)).rejects.toMatchObject({ code: 'offline' })
   })
 
   it('nothing at all when the Group or the approval changes while it reads', async () => {
     const reads = await approved()
-    await expect(reads.words(GROUP, CEO, '4', yes)).rejects.toMatchObject({ code: 'withdrawn' })
+    await expect(reads.words(GROUP, LEAD, '4', yes)).rejects.toMatchObject({ code: 'withdrawn' })
     expect(at.asked).not.toContain('groups.history')
     const asked = String(at.revision)
     at.after = (method) => { if (method === 'groups.history') at.revision = 6 }
-    await expect(reads.words(GROUP, CEO, asked, yes)).rejects.toMatchObject({ code: 'withdrawn' })
-    at.after = (method) => { if (method === 'groups.history') reads.revoke({ groupId: GROUP, account: 'local', botId: CEO, channelId: GROWTH }) }
+    await expect(reads.words(GROUP, LEAD, asked, yes)).rejects.toMatchObject({ code: 'withdrawn' })
+    at.after = (method) => { if (method === 'groups.history') reads.revoke({ groupId: GROUP, account: 'local', botId: LEAD, channelId: GROWTH }) }
     await expect(words(reads)).rejects.toMatchObject({ code: 'withdrawn' })
   })
 })
@@ -314,7 +314,7 @@ describe('What a bot is given of other channels', () => {
 describe('The bot that made the Group, asked by its owner', () => {
   const as = (still = yes) => ({ memberId: ME, channelId: HQ, still })
   const given = async (reads: ChannelReads, still?: () => boolean) =>
-    (await reads.words(GROUP, CEO, String(at.revision), yes, as(still)))!.text.split('\n').slice(1).map((line) => JSON.parse(line).channel).filter(Boolean)
+    (await reads.words(GROUP, LEAD, String(at.revision), yes, as(still)))!.text.split('\n').slice(1).map((line) => JSON.parse(line).channel).filter(Boolean)
 
   it('reads each channel its owner can at that moment, also one made later, whoever reads its own', async () => {
     const reads = open()
@@ -324,13 +324,13 @@ describe('The bot that made the Group, asked by its owner', () => {
     at.channels.set(OTHER, { name: 'legal', memberIds: [ME], botIds: [] })
     at.channels.get(GROWTH)!.memberIds = [BO]
     at.revision++
-    const words = await reads.words(GROUP, CEO, String(at.revision), yes, as())
+    const words = await reads.words(GROUP, LEAD, String(at.revision), yes, as())
     expect(words!.text).toContain('"legal"')
     expect(words!.text).not.toContain('growth')
     expect(words).toMatchObject({ carries: true, others: true })
     // It is not kept, so the next question of anyone else has nothing of it.
-    expect(await reads.words(GROUP, CEO, String(at.revision), yes)).toBeUndefined()
-    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
+    expect(await reads.words(GROUP, LEAD, String(at.revision), yes)).toBeUndefined()
+    expect(await reads.mayRead(GROUP, LEAD, DESIGN)).toBe(false)
   })
 
   it('gets nothing once that ended, before a read or during one, or when the Group moved on', async () => {
@@ -349,18 +349,18 @@ describe('The part of a setup plan', () => {
   const plan: Pick<GroupSetupPlan, 'group' | 'channels' | 'bots'> = {
     group: { groupId: GROUP },
     channels: [{ key: 'hq', name: 'hq' }, { key: 'design', name: 'design' }, { key: 'growth', name: 'growth' }],
-    bots: [{ key: 'ceo', mousseBotId: 'local', channel: 'hq', about: 'Leads' }]
+    bots: [{ key: 'lead', mousseBotId: 'local', channel: 'hq', about: 'Leads' }]
   }
   const names = { channel: (key: string) => key, bot: () => 'Ada' }
   const ids: Record<string, string> = { hq: HQ, design: DESIGN, growth: GROWTH }
   const run = (more: Partial<SetupStepRun> = {}): SetupStepRun => ({
-    account: 'local', groupId: GROUP, memberId: ME, channelId: (key) => ids[key]!, botId: () => CEO,
+    account: 'local', groupId: GROUP, memberId: ME, channelId: (key) => ids[key]!, botId: () => LEAD,
     opId: id('7'), signal: new AbortController().signal, still: yes, ...more
   })
   const ann = { memberId: ANN, name: 'Ann' }
 
   it('writes "all" out as the channels of this plan, and names every right it gives', () => {
-    const part = section().read({ people: [{ channel: 'growth', ...ann }], reads: [{ bot: 'ceo', channels: 'all', also: [ann] }] }, plan)
+    const part = section().read({ people: [{ channel: 'growth', ...ann }], reads: [{ bot: 'lead', channels: 'all', also: [ann] }] }, plan)
     expect(part.reads[0]!.channels).toEqual(['design', 'growth'])
     const grants = section().lines(part, names).filter((line) => line.grants).map((line) => line.text)
     expect(grants).toEqual([
@@ -372,13 +372,13 @@ describe('The part of a setup plan', () => {
 
   it.each<[string, unknown, Partial<typeof plan>?]>([
     ['an unknown field', { everyone: true }],
-    ['a channel that is not in the plan', { reads: [{ bot: 'ceo', channels: ['legal'] }] }],
+    ['a channel that is not in the plan', { reads: [{ bot: 'lead', channels: ['legal'] }] }],
     ['a bot that is not in the plan', { reads: [{ bot: 'cfo', channels: 'all' }] }],
-    ['no channel', { reads: [{ bot: 'ceo', channels: [] }] }],
-    ['the bot’s own channel', { reads: [{ bot: 'ceo', channels: ['hq'] }] }],
-    ['a bot twice', { reads: [{ bot: 'ceo', channels: ['design'] }, { bot: 'ceo', channels: ['growth'] }] }],
+    ['no channel', { reads: [{ bot: 'lead', channels: [] }] }],
+    ['the bot’s own channel', { reads: [{ bot: 'lead', channels: ['hq'] }] }],
+    ['a bot twice', { reads: [{ bot: 'lead', channels: ['design'] }, { bot: 'lead', channels: ['growth'] }] }],
     ['a name with a line break', { people: [{ channel: 'hq', memberId: ANN, name: 'Ann\nBo' }] }],
-    ['someone new to the bot’s channel who would learn of a closed one', { people: [{ channel: 'hq', ...ann }], reads: [{ bot: 'ceo', channels: ['design'] }] }],
+    ['someone new to the bot’s channel who would learn of a closed one', { people: [{ channel: 'hq', ...ann }], reads: [{ bot: 'lead', channels: ['design'] }] }],
     ['people in a Group that is not made yet', { people: [{ channel: 'hq', ...ann }] }, { group: { name: 'New' } }]
   ])('refuses %s', (_, part, more) => {
     expect(() => section().read(part, { ...plan, ...more })).toThrow(Error)
@@ -394,7 +394,7 @@ describe('The part of a setup plan', () => {
     }
     at.after = (method) => { if (method === 'groups.channels.update') throw no('timeout') }
     await expect(step!.run(run())).rejects.toMatchObject({ code: 'timeout' })
-    expect(at.channels.get(HQ)).toMatchObject({ memberIds: [ME, ANN], botIds: [CEO] })
+    expect(at.channels.get(HQ)).toMatchObject({ memberIds: [ME, ANN], botIds: [LEAD] })
     at.after = () => {}
     const { revision } = at
     await step!.run(run())
@@ -413,9 +413,9 @@ describe('The part of a setup plan', () => {
   it('lets the bot read what the card says', async () => {
     const reads = open()
     const own = section(reads)
-    const [step] = own.steps(own.read({ reads: [{ bot: 'ceo', channels: 'all' }] }, plan), names)
+    const [step] = own.steps(own.read({ reads: [{ bot: 'lead', channels: 'all' }] }, plan), names)
     await step!.run(run())
-    expect(await reads.readable(GROUP, CEO)).toEqual([DESIGN, GROWTH])
+    expect(await reads.readable(GROUP, LEAD)).toEqual([DESIGN, GROWTH])
   })
 })
 
@@ -427,7 +427,7 @@ it('only a live local window sees or ends them', async () => {
   const context = (overrides: Partial<DomainConnectionContext> = {}) => ({
     connection: { id: 'local', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 }, ...overrides }
   }) as HandlerContext
-  const end = { groupId: GROUP, account: 'local', botId: CEO, channelId: DESIGN }
+  const end = { groupId: GROUP, account: 'local', botId: LEAD, channelId: DESIGN }
   for (const from of [
     context({ clientType: 'cli' }), context({ bridgeCaller: { node: 'other', user: 'one' } }), { ...context(), routedAgent: true } as HandlerContext
   ]) {

@@ -12,13 +12,13 @@ export function sampleSetup(state: 'ask' | 'stopped'): GroupSetup {
       { title: 'Channels', lines: ['exec', 'design', 'growth'].map((name) => ({ text: `#${name}: new. Only you read it, unless this card says otherwise.` })) },
       { title: 'Bots', lines: [
         { text: 'Atlas joins #exec and answers there. Only you can ask it.', grants: true },
-        { text: 'What it is told it is for there: Keeps the company on its targets.' },
+        { text: 'What it is told it is for there: Keeps the launch on track.' },
         { text: 'Iris joins #design and answers there. Only you can ask it.', grants: true },
         { text: 'What it is told it is for there: Leads design.' }
       ] },
       { title: 'Who reports to whom', lines: [
-        { text: 'CEO: Atlas reports to you. Without asking you, it may give tasks to the bots that report to it.', grants: true },
-        { text: 'Department: Iris reports to Atlas. It does nothing without asking.' }
+        { text: 'Atlas reports to you. Without asking you, it may give work to the bots that report to it.', grants: true },
+        { text: 'Iris reports to Atlas. It does nothing without asking.' }
       ] }
     ],
     steps: [

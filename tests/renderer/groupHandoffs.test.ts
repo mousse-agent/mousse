@@ -7,9 +7,9 @@ import { GroupHandoffs } from '../../src/renderer/components/groups/GroupHandoff
 import type { GroupHandoffCalls } from '../../src/shared/groupHandoffs'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-const [GROUP, OTHER, CEO, DESIGN, ROUTE, WORK, DIGEST] = ['a', 'b', 'c', 'd', 'e', 'f', '1'].map((c) => c.repeat(32)) as [string, string, string, string, string, string, string]
-const bots = [{ botId: CEO, name: 'Nova', ownerMemberId: 'me', online: true }, { botId: DESIGN, name: 'Iris', ownerMemberId: 'me', online: true }]
-const between = { from: { botId: CEO, channelId: 'x' }, to: { botId: DESIGN, channelId: 'y' } }
+const [GROUP, OTHER, LEAD, DESIGN, ROUTE, WORK, DIGEST] = ['a', 'b', 'c', 'd', 'e', 'f', '1'].map((c) => c.repeat(32)) as [string, string, string, string, string, string, string]
+const bots = [{ botId: LEAD, name: 'Nova', ownerMemberId: 'me', online: true }, { botId: DESIGN, name: 'Iris', ownerMemberId: 'me', online: true }]
+const between = { from: { botId: LEAD, channelId: 'x' }, to: { botId: DESIGN, channelId: 'y' } }
 type Shown = GroupHandoffCalls['groups.handoffs.read'][1]
 const full = (): Shown => ({ account: 'mine', routes: [{ id: ROUTE, ...between }], requests: [{ id: WORK, digest: DIGEST, ...between, text: 'Draw the logo', askedAt: 1 }] })
 

@@ -15,34 +15,34 @@ import { osVault } from './sealedFolder'
  * a repeated setup step, a restart, another account and a file that can't be read.
  */
 const hex = (n: number) => n.toString(16).padStart(32, '0')
-const [GROUP, OTHER, ME, CEO, DESIGN] = [1, 2, 10, 20, 21].map(hex) as [string, string, string, string, string]
+const [GROUP, OTHER, ME, LEAD, DESIGN] = [1, 2, 10, 20, 21].map(hex) as [string, string, string, string, string]
 const vault = osVault()
 let root: string, account: string | undefined, info: any, personal: string | undefined, during: () => void, creators: GroupCreators
 
 const start = () => (creators = new GroupCreators({
   profileId: 'p1', root, codec: () => vault, owner: () => account, changed: () => undefined,
-  personal: (_group, botId) => (botId === CEO ? personal : 'design'),
+  personal: (_group, botId) => (botId === LEAD ? personal : 'design'),
   groups: { call: async () => { const now = structuredClone(info); during(); return now } }
 }))
-const step = { account: 'acc', groupId: GROUP, memberId: ME, botId: CEO, mousseBotId: 'ceo', opId: 'step' }
+const step = { account: 'acc', groupId: GROUP, memberId: ME, botId: LEAD, mousseBotId: 'lead', opId: 'step' }
 const yes = () => true
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'mousse-creators-'))
   account = 'acc'
-  personal = 'ceo'
+  personal = 'lead'
   during = () => undefined
-  info = { groupId: GROUP, role: 'owner', myMemberId: ME, bots: [CEO, DESIGN].map((botId) => ({ botId, ownerMemberId: ME })) }
+  info = { groupId: GROUP, role: 'owner', myMemberId: ME, bots: [LEAD, DESIGN].map((botId) => ({ botId, ownerMemberId: ME })) }
   start()
 })
 afterEach(() => rmSync(root, { recursive: true, force: true }))
 
 it('is the bot that made the Group, also after a restart, and no other bot or Group', async () => {
   creators.give(step, yes)
-  expect((await start().check(GROUP, CEO))!.still()).toBe(true)
+  expect((await start().check(GROUP, LEAD))!.still()).toBe(true)
   expect(await creators.check(GROUP, DESIGN)).toBeUndefined()
   info.groupId = OTHER
-  expect(await creators.check(OTHER, CEO)).toBeUndefined()
+  expect(await creators.check(OTHER, LEAD)).toBeUndefined()
 })
 
 it.each([
@@ -56,18 +56,18 @@ it.each([
 ])('has no say once %s', async (_why, change) => {
   creators.give(step, yes)
   change()
-  expect(await creators.check(GROUP, CEO)).toBeUndefined()
+  expect(await creators.check(GROUP, LEAD)).toBeUndefined()
 })
 
 it('ends at once, for a check under way and one that was a yes, and a repeated step does not bring it back', async () => {
   creators.give(step, yes)
-  const proof = (await creators.check(GROUP, CEO))!
-  during = () => { during = () => undefined; creators.end({ groupId: GROUP, account: 'acc', botId: CEO }) }
-  expect(await creators.check(GROUP, CEO)).toBeUndefined()
+  const proof = (await creators.check(GROUP, LEAD))!
+  during = () => { during = () => undefined; creators.end({ groupId: GROUP, account: 'acc', botId: LEAD }) }
+  expect(await creators.check(GROUP, LEAD)).toBeUndefined()
   expect(proof.still()).toBe(false)
   start().give(step, yes)
   expect(() => creators.give({ ...step, opId: 'another' }, yes)).toThrow()
-  expect(await creators.check(GROUP, CEO)).toBeUndefined()
+  expect(await creators.check(GROUP, LEAD)).toBeUndefined()
   expect(creators.shown(GROUP)).toEqual({ account: 'acc' })
 })
 
@@ -77,18 +77,18 @@ it('is given only while the owner’s yes stands, and only ended by who saw it',
   expect(readdirSync(root)).toEqual([])
   creators.give(step, yes)
   expect(() => creators.end({ groupId: GROUP, account: 'acc', botId: DESIGN })).toThrow()
-  expect(() => creators.end({ groupId: GROUP, account: 'other', botId: CEO })).toThrow()
-  expect(creators.shown(GROUP).creator?.botId).toBe(CEO)
+  expect(() => creators.end({ groupId: GROUP, account: 'other', botId: LEAD })).toThrow()
+  expect(creators.shown(GROUP).creator?.botId).toBe(LEAD)
 })
 
 it('is nobody while it can’t be read, and can be ended for good even then', async () => {
   creators.give(step, yes)
   writeFileSync(join(root, readdirSync(root)[0]!), 'damaged')
-  await expect(creators.check(GROUP, CEO)).rejects.toMatchObject({ code: 'storage_unavailable' })
+  await expect(creators.check(GROUP, LEAD)).rejects.toMatchObject({ code: 'storage_unavailable' })
   expect(creators.shown(GROUP)).toEqual({ account: 'acc', unreadable: true })
   creators.end({ groupId: GROUP, account: 'acc' })
   expect(() => creators.give(step, yes)).toThrow()
-  expect(await creators.check(GROUP, CEO)).toBeUndefined()
+  expect(await creators.check(GROUP, LEAD)).toBeUndefined()
 })
 
 it('is seen and ended by a local window alone', async () => {
@@ -98,7 +98,7 @@ it('is seen and ended by a local window alone', async () => {
   const context = (connection: Record<string, unknown> = {}, more = {}) => ({
     connection: { clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'p1', epoch: 1 }, ...connection }, ...more
   }) as unknown as HandlerContext
-  const input = { groupId: GROUP, account: 'acc', botId: CEO }
+  const input = { groupId: GROUP, account: 'acc', botId: LEAD }
   for (const other of [context({ clientType: 'cli' }), context({ bridgeCaller: { node: 'n' } }), context({}, { routedAgent: true })])
     await expect(domains.dispatch(other, 'groups.creator.end', input)).rejects.toMatchObject({ code: 'access_denied' })
   await domains.dispatch(context(), 'groups.creator.end', input)

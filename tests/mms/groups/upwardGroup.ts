@@ -1,17 +1,17 @@
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 
 export const hex = (n: number) => n.toString(16).padStart(32, '0')
-export const [GROUP, CEO, DESIGN, SITE, ME, ANN, BO, BOT, OP] = [1, 2, 3, 4, 10, 11, 12, 20, 30].map(hex) as [string, string, string, string, string, string, string, string, string]
+export const [GROUP, LEAD, DESIGN, SITE, ME, ANN, BO, BOT, OP] = [1, 2, 3, 4, 10, 11, 12, 20, 30].map(hex) as [string, string, string, string, string, string, string, string, string]
 export const DAY = 24 * 60 * 60_000
 export const no = (code: string) => new DomainRpcError(code, code)
 type Said = { messageId: string; memberId: string; text: string }
 
-/** Three channels of one Group: `ceo` above, `design` and `site` below. Nothing in it is real. */
+/** Three channels of one Group: `lead` above, `design` and `site` below. Nothing in it is real. */
 export class FakeGroup {
   revision = 5
   bots: { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: true }[] = [{ botId: BOT, name: 'Helper', ownerMemberId: BO, online: true }]
   channels: Record<string, { name: string; memberIds: string[]; botIds: string[]; log: Said[] }> = {
-    [CEO]: { name: 'ceo', memberIds: [ME, ANN], botIds: [], log: [] },
+    [LEAD]: { name: 'lead', memberIds: [ME, ANN], botIds: [], log: [] },
     [DESIGN]: { name: 'design', memberIds: [ME, ANN], botIds: [], log: [] },
     [SITE]: { name: 'site', memberIds: [ME, ANN, BO], botIds: [], log: [] }
   }
@@ -25,7 +25,7 @@ export class FakeGroup {
   }
   /** What the schedules posted in the upper channel. */
   get posts() {
-    return this.channels[CEO]!.log.filter((one) => one.memberId === ME).map((one) => one.text)
+    return this.channels[LEAD]!.log.filter((one) => one.memberId === ME).map((one) => one.text)
   }
   offers = ['groups.send.recoverable', 'groups.send.guarded']
   async capabilities() {

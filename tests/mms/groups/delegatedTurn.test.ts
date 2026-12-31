@@ -12,7 +12,7 @@ import { getDefaultSettings } from '../../../src/shared/settings'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from '../../bots/botFixture'
 
 const hex = (c: string) => c.repeat(32)
-const CEO = { botId: hex('c'), name: 'CEO' }
+const LEAD = { botId: hex('c'), name: 'LEAD' }
 let f: BotFixture
 afterEach(() => f.close())
 
@@ -56,8 +56,8 @@ async function setup() {
     const messageId = String(++asks).padStart(32, '0')
     const answer = f.bots.answerInGroup({
       botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, text: 'Do it', name: 'Design', instructions: '', alone: true,
-      byBot: CEO, stands: () => question.stands, granted: { holds: (serverId, tool) => granted.has(`${serverId}::${tool}`) },
-      place: 'Studio · #design · asked by CEO', ...more
+      byBot: LEAD, stands: () => question.stands, granted: { holds: (serverId, tool) => granted.has(`${serverId}::${tool}`) },
+      place: 'Studio · #design · asked by LEAD', ...more
     }, new AbortController().signal)
     answer.catch(() => undefined)
     await flush()
@@ -76,7 +76,7 @@ it('uses a tool its owner gave it, and is told which bot asks', async () => {
   const turn = await t.ask()
   expect((await turn.call('read')).isError).not.toBe(true)
   expect(t.sent).toEqual(['mail_read'])
-  expect(turn.prepared.instructions).toContain('"CEO"')
+  expect(turn.prepared.instructions).toContain('"LEAD"')
   expect(turn.prepared.instructions).not.toContain('Your owner wrote the message')
 })
 
@@ -97,13 +97,13 @@ it("holds no MCP tool, skill, extension or web that is only its owner's, though 
   const whole = {
     tools: ['shell', 'web_search'], appTools: ['web_fetch'], mcp: [{ serverId: 'mail', tool: 'read' }, { serverId: 'mail', tool: 'secret' }], skills: ['mine'], extensions: ['calendar']
   } as unknown as BotManifest
-  const lent = groupTurnManifest(whole, { alone: true, byBot: CEO, granted: { holds: (_server, tool) => tool === 'read' } })
+  const lent = groupTurnManifest(whole, { alone: true, byBot: LEAD, granted: { holds: (_server, tool) => tool === 'read' } })
   expect([lent.tools, lent.appTools, lent.mcp, lent.skills, lent.extensions]).toEqual([[], [], [{ serverId: 'mail', tool: 'read' }], [], undefined])
 })
 
 it('never gets a tool from the grant that the bot itself does not have', () => {
   const none = { tools: [], appTools: [], mcp: [], skills: [] } as unknown as BotManifest
-  expect(groupTurnManifest(none, { alone: true, byBot: CEO, granted: { holds: () => true } }).mcp).toEqual([])
+  expect(groupTurnManifest(none, { alone: true, byBot: LEAD, granted: { holds: () => true } }).mcp).toEqual([])
 })
 
 it('sends nothing once the grant is gone: before the turn, between two calls, and right before one leaves', async () => {
@@ -142,11 +142,11 @@ it('puts a tool that asks first on a card that names the bot, and checks that bo
   const turn = await t.ask()
   expect(await turn.call('send')).toMatchObject({ text: BOT_GROUP_HELD_TEXT })
   await turn.end()
-  expect(t.cards()).toMatchObject([{ status: 'open', askedIn: 'Studio · #design · asked by CEO' }])
+  expect(t.cards()).toMatchObject([{ status: 'open', askedIn: 'Studio · #design · asked by LEAD' }])
   await f.restart()
   t.group.alone = false
   await expect(t.tap()).rejects.toMatchObject({ code: 'bot_action_group_changed' })
-  expect(t.group.asked.at(-1)).toEqual({ byBot: CEO.botId, serverId: 'mail', tool: 'send' })
+  expect(t.group.asked.at(-1)).toEqual({ byBot: LEAD.botId, serverId: 'mail', tool: 'send' })
   expect(t.sent).toEqual([])
 })
 

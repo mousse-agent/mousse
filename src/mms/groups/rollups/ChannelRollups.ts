@@ -40,7 +40,7 @@ export const CONTROL = /^\[mousse:transfer:(offer|accept):v1\] /
 const leftOut = ({ botId, text }: GroupPage['messages'][number]) => CONTROL.test(text) || (!botId && isScheduledSummary(text))
 /**
  * For another channel, only a channel's summary of itself is left out, as its messages are read anyway. One that came up
- * from a channel below stays, so what a project reports reaches those its department reports to.
+ * from a channel below stays, so what the lowest channel reports reaches the highest.
  */
 const leftOutAcross = (name: string) => ({ botId, text }: GroupPage['messages'][number]) =>
   CONTROL.test(text) || (!botId && isSummaryOf(text, name))
