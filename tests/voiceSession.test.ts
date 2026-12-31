@@ -1516,10 +1516,31 @@ describe('speech that began over a reply that then went quiet', () => {
     await vi.waitFor(() => expect(s.snapshot.state).toBe('hearing'), { timeout: 2_000 })
     frames(25, 0)
     await vi.waitFor(() => expect(sentWords()).toEqual(['First question.', 'Not that one.']), { timeout: 1_500 })
-    // The reply it was said over does not play again.
+    // The reply it was said over does not play again: no new voice, and nothing more for the old one.
     const speakers = mocks.startStreamingSpeaker.mock.calls.length
+    const given = appendAudio.mock.calls.length
     chat.reply('Let me look at that right now. More of it.', 'reply-1')
     expect(mocks.startStreamingSpeaker.mock.calls.length).toBe(speakers)
+    expect(appendAudio.mock.calls.length).toBe(given)
+  })
+
+  it.each(['quiet', 'ended'] as const)('only stops the reply on a bare "Stop" said over it, also once it went quiet (%s first)', async (order) => {
+    const s = await askFirst()
+    await replyPlays(s)
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('Stop.')
+    frames(5, 0.9)
+    if (order === 'quiet') {
+      audio.onIdle?.()
+      await vi.waitFor(() => expect(s.snapshot.state).toBe('hearing'), { timeout: 2_000 })
+    } else s.interrupt()
+    frames(25, 0)
+    await turned()
+    await vi.waitFor(() => expect(mocks.transcribeLocalSamples).toHaveBeenCalledTimes(2))
+    await turned()
+    expect(sentWords()).toEqual(['First question.'])
+    const given = appendAudio.mock.calls.length
+    chat.reply('Let me look at that right now. More of it.', 'reply-1')
+    expect(appendAudio.mock.calls.length).toBe(given)
   })
 
   it('still drops a sound too short to be speech that began over the reply (the speakers\' own echo)', async () => {
