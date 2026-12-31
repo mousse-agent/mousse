@@ -15,6 +15,7 @@ import type { GroupWatchEvent } from '../../../src/shared/groups'
 import { reportingBounds, type ReportingLines, type ReportingPower } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
 import { ChannelReads } from '../../../src/mms/groups/access/ChannelReads'
+import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
 import { ChannelHandoffs } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
 import { ChannelTools, readersDigest } from '../../../src/mms/groups/tools/ChannelTools'
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
@@ -38,6 +39,7 @@ type Row = { cursor: string; channelId: string; messageId: string; memberId: str
 /** A Group's server and the client in front of it, with the rules of mousse-spaces 62fa867f that a bot meets. */
 class FakeGroup {
   revision = 5
+  role = 'owner'
   rightsSet = true
   allowed: boolean | undefined = true
   // Server grants are independent of the runner's saved preferences.
@@ -127,7 +129,8 @@ class FakeGroup {
       case 'groups.info':
         return {
           groupId: GROUP, revision: String(this.revision), myMemberId: ME,
-          members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })),
+          members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })), role: this.role,
+          channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0 }, { channelId: HELP, name: 'help', isGeneral: false, unread: 0 }],
           bots: [...this.bots].map(([botId, name]) => ({
             botId, name, ownerMemberId: ME, online: true, ...(input.includeLook && this.looks.has(botId) ? { look: this.looks.get(botId) } : {})
           }))
@@ -277,6 +280,7 @@ let handoffs: GroupRespondersDeps['handoffs']
 let reporting: ReportingLines | undefined
 let reads: ChannelReads | undefined
 let guarded: boolean
+let creators: GroupRespondersDeps['creators']
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -296,6 +300,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     tools: channelTools,
     ownTools: () => ownTools,
     guarded: async () => guarded,
+    creators: { check: async (groupId, botId) => creators?.check(groupId, botId) },
     turnPictures: (_settings, images) => images.every((image) => image.mimeType === 'image/png'),
     route: id => id === 'local' ? offers[0] : undefined,
     root,
@@ -346,6 +351,7 @@ beforeEach(() => {
   channelTools = undefined
   ownTools = []
   guarded = true
+  creators = undefined
   mostAsked = 32
   handoffs = ledger()
   reporting = undefined
@@ -1701,6 +1707,127 @@ it('gives a bot nothing of other channels while the client can’t guard a post,
   group.mention(botId, ME, 'three')
   await settled()
   expect(group.texts()).toEqual(['hello', 'it is secret'])
+})
+
+describe('the bot that made the Group', () => {
+  let made: GroupCreators
+  /** Helper answers in #help and made this Group. #general says a secret, and nobody approved a read of it. */
+  async function maker(answer: Parameters<typeof withTools>[0] = async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello')) {
+    const { botId, asked, responders } = await withTools(answer)
+    reads = new ChannelReads({ groups: group.service, owner: () => account, root: join(root, '..', 'access'), codec: () => vault })
+    ;(responders as unknown as { deps: GroupRespondersDeps }).deps.reads = reads
+    const start = () => (creators = made = new GroupCreators({
+      profileId: 'p1', root: join(root, '..', 'creators'), codec: () => vault, owner: () => account, groups: group.service as never,
+      personal: (_groupId, id) => (id === botId ? 'local' : undefined),
+      changed: (groupId) => { for (const one of running) one.permissionsChanged(groupId) }
+    }))
+    start().give({ account: 'acc1', groupId: GROUP, memberId: ME, botId, mousseBotId: 'local', opId: 'made' }, () => true)
+    await settled()
+    group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
+    const end = () => made.end({ groupId: GROUP, account: 'acc1', botId })
+    const restart = async () => {
+      responders.stop()
+      start()
+      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+      await settled()
+    }
+    return { botId, asked, end, restart }
+  }
+  const online = async () => {
+    group.before = () => undefined
+    for (const one of running) one.wake()
+    await settled()
+  }
+
+  it("reads what its owner can for their own question, without the owner's tools, and posts at the revision it was checked at", async () => {
+    const { botId, asked } = await maker()
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(asked[0]!.given!.text).toContain('secret')
+    expect(asked[0]!.alone).toBe(false)
+    expect(group.texts()).toEqual(['it is secret'])
+    expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)).toEqual([String(group.revision)])
+  })
+
+  it.each<[string, (botId: string) => unknown]>([
+    ['Ann asks', (botId) => group.mention(botId, ANN, 'q')],
+    ['another bot of its owner asks', async (botId) => {
+      group.asks = true
+      group.bots.set(hex(405), 'Beta')
+      group.help.botIds.push(hex(405))
+      group.changed()
+      await settled()
+      group.mention(botId, ME, 'q', HELP, { from: hex(405), askerId: ME })
+    }],
+    ["the words under its owner's name are a bot's", (botId) => {
+      handoffs!.originOf = () => ({ kind: 'delegated', origin: { botId, channelId: HELP }, to: { botId, channelId: HELP }, record: {} as never })
+      group.mention(botId, ME, 'q')
+    }],
+    ["it is not known whose words are under its owner's name", (botId) => {
+      handoffs!.originOf = () => ({ kind: 'unknown' })
+      group.mention(botId, ME, 'q')
+    }],
+    ['its owner no longer owns the Group', (botId) => {
+      group.role = 'admin'
+      group.mention(botId, ME, 'q')
+    }],
+    ['whether it made the Group can not be told', (botId) => {
+      creators = { check: async () => { throw no('storage_unavailable') } }
+      group.mention(botId, ME, 'q')
+    }],
+    ['another bot made the Group', (botId) => {
+      creators = { check: async (groupId, id) => (id === botId ? undefined : made.check(groupId, id)) }
+      group.mention(botId, ME, 'q')
+    }]
+  ])('gets nothing of other channels when %s, and still answers', async (_, asks) => {
+    const { botId, asked } = await maker()
+    think = async (text) => (text.includes('secret') ? 'it is secret' : 'hello')
+    await asks(botId)
+    await settled()
+    expect(JSON.stringify([asked.map(({ given }) => given), requests.map(({ text }) => text)])).not.toContain('secret')
+    expect(group.texts()).toEqual(['hello'])
+  })
+
+  it('drops the answer it writes when its owner ends that, and answers the next question without it', async () => {
+    let first = true
+    const { botId, asked, end } = await maker(async ({ given }, signal) => {
+      if (!first) return given?.text.includes('secret') ? 'it is secret' : 'hello'
+      first = false
+      return new Promise((resolve) => signal.addEventListener('abort', () => resolve('it is secret')))
+    })
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(asked[0]!.given!.text).toContain('secret')
+    end()
+    await settled()
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(group.texts()).toEqual(['hello'])
+  })
+
+  it.each([[true, false], [true, true], [false, false], [false, true]])('posts a waiting answer only while it stands (ended: %s, restarted: %s)', async (ended, restarted) => {
+    const { botId, end, restart } = await maker()
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    group.mention(botId, ME, 'q')
+    await settled()
+    if (ended) end()
+    if (restarted) await restart()
+    await online()
+    expect(group.texts()).toEqual(ended ? [] : ['it is secret'])
+  })
+
+  it('keeps a waiting answer while it can not be told, and posts it once it can', async () => {
+    const { botId } = await maker()
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    group.mention(botId, ME, 'q')
+    await settled()
+    creators = { check: async () => { throw no('storage_unavailable') } }
+    await online()
+    expect(group.texts()).toEqual([])
+    creators = made
+    await online()
+    expect(group.texts()).toEqual(['it is secret'])
+  })
 })
 
 it('answers without another channel that can’t be read, and says so to the model', async () => {
