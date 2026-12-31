@@ -55,18 +55,6 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
-    },
-    {
-      "task": "groups-list-retries-itself",
-      "session": "pc-0db3bc-d5c6d5",
-      "machine": "pc-0db3bc",
-      "branch": "groups-list-retries-itself",
-      "paths": [
-        "src/renderer/stores/groupsStore.ts",
-        "tests/renderer/groups.test.ts"
-      ],
-      "claimedAt": "2026-12-31T14:36:50.711Z",
-      "expiresAt": "2026-12-31T16:36:50.711Z"
     }
   ]
 }
