@@ -1,0 +1,302 @@
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ChannelReads } from '../../../src/mms/groups/access/ChannelReads'
+import { GroupResponders, type GroupRespondersDeps } from '../../../src/mms/groups/bots/GroupResponders'
+import { ChannelHandoffs } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
+import { HandoffStore } from '../../../src/mms/groups/handoffs/handoffStore'
+import { WRITING } from '../../../src/mms/groups/handoffs/words'
+import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import type { GroupWatchEvent } from '../../../src/shared/groups'
+import { osVault } from './sealedFolder'
+
+/**
+ * A CEO bot that reads the private #design gives work to #growth, through the real ledger, channel reads, responders and
+ * tasks. What #design holds is in nothing that #growth, its bot, its tasks or a retry gets. The Group is a class in this
+ * file, and a stand-in is the model: no real message, account or model is used.
+ */
+const hex = (n: number) => n.toString(16).padStart(32, '0')
+const [GROUP, ME, ANN, DAN] = [1, 10, 11, 12].map(hex) as [string, string, string, string]
+const CEO = { botId: hex(20), channelId: hex(30) }
+const GROWTH = { botId: hex(21), channelId: hex(31) }
+const DESIGN = { botId: hex(22), channelId: hex(32) }
+const ALL = [CEO, GROWTH, DESIGN]
+const names = new Map([[CEO.botId, 'CEO'], [GROWTH.botId, 'Growth'], [DESIGN.botId, 'Design'], [CEO.channelId, 'ceo'], [GROWTH.channelId, 'growth'], [DESIGN.channelId, 'design']])
+const MARKER = 'PURPLE-FALCON'
+const no = (code: string) => new DomainRpcError(code, code)
+const settled = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve)) }
+
+type Row = { channelId: string; messageId: string; sequence: string; memberId: string; botId?: string; text: string; mentions: string[] }
+class FakeGroup {
+  revision = 5
+  members = new Map([[ME, 'Me'], [ANN, 'Ann'], [DAN, 'Dan']])
+  readers = new Map([[CEO.channelId, [ME]], [GROWTH.channelId, [ME, ANN]], [DESIGN.channelId, [ME, DAN]]])
+  rows: Row[] = []
+  private readonly sent = new Map<string, Row>()
+  private readonly primed = new Set<string>()
+  private readonly windows = new Map<string, (event: GroupWatchEvent) => void>()
+  before: (op: string, input: any) => unknown = () => undefined
+
+  write(channelId: string, text: string, mentions: string[] = [], botId?: string): Row {
+    const n = this.rows.length + 1
+    const row = { channelId, messageId: hex(1000 + n), sequence: String(n), memberId: ME, text, mentions, ...(botId ? { botId } : {}) }
+    this.rows.push(row)
+    for (const deliver of [...this.windows.values()]) deliver({ groupId: GROUP, channelId, reason: 'message', head: String(n), mentions, messageId: row.messageId })
+    return row
+  }
+  change(channelId: string, readers: string[]) {
+    this.readers.set(channelId, readers)
+    this.revision++
+    for (const deliver of [...this.windows.values()]) deliver({ groupId: GROUP, reason: 'revision', revision: String(this.revision) })
+  }
+  in = (channelId: string) => this.rows.filter((row) => row.channelId === channelId).map((row) => row.text)
+
+  private async run(op: string, input: any, still?: () => boolean): Promise<unknown> {
+    await this.before(op, input)
+    if (still && !still()) throw no('withdrawn')
+    return structuredClone(this.answer(op, input))
+  }
+  private once(id: string, input: any, make: () => Row): Row {
+    const old = this.sent.get(id)
+    if (old) return old
+    if (input.expectedRevision !== undefined && input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+    const row = make()
+    this.sent.set(id, row)
+    return row
+  }
+  private answer(op: string, input: any): unknown {
+    switch (op) {
+      case 'groups.list': return { groups: [{ groupId: GROUP, myMemberId: ME }] }
+      case 'groups.info': return {
+        groupId: GROUP, revision: String(this.revision), myMemberId: ME,
+        members: [...this.members].map(([memberId, name]) => ({ memberId, name, role: memberId === ME ? 'owner' : 'member' })),
+        bots: ALL.map(({ botId }) => ({ botId, name: names.get(botId), ownerMemberId: ME, online: true }))
+      }
+      case 'groups.channels.info': return {
+        groupId: GROUP, channelId: input.channelId, revision: String(this.revision), name: names.get(input.channelId), isGeneral: false, muted: false, unread: 0,
+        canManage: true, adminsOnly: false, memberIds: this.readers.get(input.channelId), botIds: ALL.filter((one) => one.channelId === input.channelId).map((one) => one.botId)
+      }
+      case 'groups.history': {
+        const messages = this.rows.filter((row) => row.channelId === input.channelId && BigInt(row.sequence) < BigInt(input.before)).slice(-12)
+          .map(({ channelId: _, mentions: _mentions, ...row }) => row)
+        return { groupId: GROUP, channelId: input.channelId, head: String(this.rows.length), messages }
+      }
+      case 'groups.bots.list': return { groupId: GROUP, bots: ALL.map(({ botId }) => ({ botId, name: names.get(botId) })) }
+      case 'groups.bots.mentions': {
+        const page = { groupId: GROUP, botId: input.botId, start: '0', head: String(this.rows.length), mentions: [] as unknown[] }
+        if (!this.primed.has(input.botId)) return this.primed.add(input.botId), page
+        page.mentions = this.rows.filter((row) => !row.botId && row.mentions.includes(input.botId) && BigInt(row.sequence) > BigInt(input.after ?? '0')).slice(0, 12)
+          .map(({ channelId, messageId, sequence, memberId, text }) => ({ cursor: sequence, channelId, messageId, sequence, memberId, text, allowed: true }))
+        return page
+      }
+      case 'groups.bots.reply.status': {
+        const row = this.sent.get(input.opId)
+        if (!row) throw no('unknown_operation')
+        return { state: 'committed', messageId: row.messageId, sequence: row.sequence }
+      }
+      case 'groups.bots.reply': {
+        const { messageId, sequence } = this.once(input.opId, input, () => this.write(input.channelId, input.text, [], input.botId))
+        return { messageId, sequence }
+      }
+      case 'groups.send': {
+        const { messageId, sequence } = this.once(input.clientMessageId, input, () => this.write(input.channelId, input.text, input.mentions))
+        return { groupId: GROUP, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId, sequence }
+      }
+    }
+    throw no('unsupported')
+  }
+  readonly service = {
+    call: (method: string, input: any, _signal?: unknown, _chat?: boolean, guard?: { still(): boolean }) => this.run(method, input, guard?.still),
+    managed: (op: string, input: any, guard?: { still(): boolean }) => this.run(op, input, guard?.still),
+    capabilities: async () => ['groups.send.recoverable', 'groups.send.guarded'],
+    watch: async (input: { channelIds: string[] }, connection: string, deliver: (event: GroupWatchEvent) => void) => {
+      this.windows.set(connection, deliver)
+      return { groupId: GROUP, channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })) }
+    },
+    unwatch: (_groupId: string, connection: string) => void this.windows.delete(connection)
+  }
+}
+
+let home: string, group: FakeGroup
+let responders: GroupResponders, handoffs: ChannelHandoffs, reads: ChannelReads, targets: GroupTargets
+const vault = osVault()
+/** Every request to a model: whose, and all it was given. */
+let model: { name: string; given: string; writing: boolean }[]
+const ledger = () => new HandoffStore(join(home, 'handoffs'), 'p1', () => vault).load('acc', GROUP)
+const tasks = async () => (await targets.list(GROWTH.botId, { groupId: GROUP })).items
+
+/** The CEO is careless: it says all it read, also in the work it gives. */
+function reply(name: string, prompt: string, writing: boolean): string {
+  if (writing) return 'Plan the spring campaign'
+  if (name === 'Growth') return 'The campaign is planned'
+  if (prompt.includes('Handoff result')) return 'Growth is done'
+  const secret = prompt.includes(MARKER) ? MARKER : 'nothing'
+  return `Design has ${secret}.\n[HAND OFF <@${GROWTH.botId}>]\nUse ${secret} of design\n[END HAND OFF]`
+}
+
+async function start() {
+  const service = group.service as never
+  const owner = () => 'acc'
+  const codec = () => vault
+  reads = new ChannelReads({ groups: service, owner, root: join(home, 'access'), codec, changed: (groupId) => responders.permissionsChanged(groupId) })
+  targets = new GroupTargets({
+    groups: service, root: join(home, 'targets'), profileId: 'p1', owner, codec, home: (groupId, botId) => responders.home(groupId, botId),
+    manages: async () => ({ decision: { do: 'go' }, still: () => true })
+  })
+  handoffs = new ChannelHandoffs({
+    on: true, groups: service, root: join(home, 'handoffs'), profileId: 'p1', owner, codec,
+    permit: async () => ({ decision: { do: 'go' }, version: 1, still: () => true }),
+    mayRead: ({ groupId, botId, channelId }) => reads.mayRead(groupId, botId, channelId),
+    mayCarry: ({ groupId, botId, channelId }) => reads.mayCarry(groupId, botId, channelId),
+    runsHere: (groupId, seat) => responders.listensAt(groupId, seat),
+    write: (groupId, botId, prompt, signal) => responders.write(groupId, botId, prompt, signal),
+    tasks: () => targets
+  })
+  const session = { mode: 'checked' as const, still: () => true, call: async () => ({}) }
+  const deps: GroupRespondersDeps = {
+    groups: service, root: join(home, 'responders'), profileId: 'p1', owner, codec, reads, handoffs,
+    rights: async () => session, guarded: async () => true, asks: async () => false,
+    route: () => ({ instanceId: 'claude', model: 'small' }),
+    personal: async ({ mousseBotId }) => ({ pin: 'p', instructions: `Sealed words of ${mousseBotId}`, version: 1 }),
+    models: {
+      list: () => [{ instanceId: 'claude', model: 'small', label: 'Small' }],
+      reply: async ({ name, instructions }, text) => {
+        const writing = instructions === WRITING
+        model.push({ name, given: `${instructions}\n${text}`, writing })
+        return reply(name, text, writing)
+      }
+    }
+  }
+  responders = new GroupResponders(deps)
+  responders.start()
+  for (const { botId, channelId } of ALL) {
+    const name = names.get(botId)!
+    await responders.admitted({
+      groupId: GROUP, channelId, memberId: ME, botId, mousseBotId: name, opId: `add-${name}`, owner: 'owner', epoch: 'device',
+      admission: { owner: ME, name, about: '', skills: [], grants: [] }
+    } as never)
+  }
+  await settled()
+  handoffs.start()
+  await settled()
+}
+function stop() {
+  handoffs.stop()
+  responders.stop()
+}
+/** The CEO may read #design. `also`: people the card named, who may learn of it only through the CEO. */
+const letRead = (also: { memberId: string; name: string }[] = []) => reads.approve({
+  account: 'acc', groupId: GROUP, memberId: ME, ...CEO, channelIds: [DESIGN.channelId], also, opId: hex(80)
+}, () => true)
+const route = (asks = true) => handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(81) }, { from: CEO, to: GROWTH, ...(asks ? { asks: true as const } : {}) }, () => true)
+const ask = async () => {
+  group.write(CEO.channelId, '@CEO Have Growth plan the spring campaign', [CEO.botId])
+  await settled()
+  await handoffs.kick(GROUP)
+  await settled()
+}
+/** All that #growth, its bot, its tasks, the ledger and the isolated run ever got. */
+const reached = async () => JSON.stringify([group.in(GROWTH.channelId), await tasks(), ledger(), model.filter((one) => one.writing || one.name === 'Growth')])
+
+beforeEach(async () => {
+  home = mkdtempSync(join(tmpdir(), 'handoff-isolation-'))
+  group = new FakeGroup()
+  model = []
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  group.write(DESIGN.channelId, `The new look is ${MARKER}`)
+  group.write(GROWTH.channelId, 'Last spring we sent mails')
+  await start()
+  await targets.setUp({ account: 'acc', groupId: GROUP, memberId: ME, opId: 'setup', items: [], views: [] }, () => true)
+})
+afterEach(() => {
+  stop()
+  rmSync(home, { recursive: true, force: true })
+  vi.restoreAllMocks()
+})
+
+it('gives #growth its work, and nothing of what the CEO read in #design', async () => {
+  await letRead([{ memberId: ANN, name: 'Ann' }])
+  await route()
+  await ask()
+  // It did read it, and said it in its own channel.
+  expect(group.in(CEO.channelId).join()).toContain(MARKER)
+  const [writing] = model.filter((one) => one.writing)
+  expect(writing!.given).toContain('Have Growth plan the spring campaign')
+  expect(writing!.given).toContain('Last spring we sent mails')
+  expect(writing!.given).not.toContain('Sealed words')
+  expect(group.in(GROWTH.channelId).join()).toContain('Plan the spring campaign')
+  expect(await tasks()).toMatchObject([{ title: 'Plan the spring campaign', state: 'done' }])
+  const back = group.in(CEO.channelId).filter((text) => text.includes('Handoff result'))
+  expect(back).toEqual([expect.stringContaining('The campaign is planned')])
+  expect(back.join()).not.toContain(MARKER)
+  expect(await reached()).not.toContain(MARKER)
+})
+
+it('keeps it so through a lost connection and a restart, and sends the work once', async () => {
+  await letRead([{ memberId: ANN, name: 'Ann' }])
+  await route()
+  group.before = (op) => { if (op === 'groups.send') throw no('offline') }
+  await ask()
+  expect(JSON.stringify(ledger())).toContain('Plan the spring campaign')
+  expect(await reached()).not.toContain(MARKER)
+  stop()
+  group.before = () => undefined
+  await start()
+  await handoffs.kick(GROUP)
+  await settled()
+  expect(group.in(GROWTH.channelId).filter((text) => text.includes('Plan the spring campaign'))).toHaveLength(1)
+  expect(model.filter((one) => one.writing)).toHaveLength(1)
+  expect(await reached()).not.toContain(MARKER)
+})
+
+/** Nothing was given to #growth, and nothing of it is left. */
+const refused = async (why: string) => {
+  expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
+  expect(group.in(CEO.channelId).join()).toContain(why)
+  expect(await reached()).not.toContain(MARKER)
+}
+
+it('refuses while somebody in #growth may not learn what the CEO reads', async () => {
+  await letRead()
+  await route()
+  await ask()
+  await refused('not everyone there may read all that the bot reads')
+  expect(await tasks()).toEqual([])
+})
+
+it('refuses a question asked where #growth can not read it', async () => {
+  await route(false)
+  await ask()
+  await refused('not everyone there may read the question')
+  expect(model.some((one) => one.writing)).toBe(false)
+})
+
+it.each<[string, () => unknown]>([
+  ['somebody joined #growth who may not', () => group.change(GROWTH.channelId, [ME, ANN, DAN])],
+  ['the owner took the route away', () => handoffs.remove({ groupId: GROUP, account: 'acc', id: hex(81) })]
+])('drops work that was written before %s', async (_, change) => {
+  // Everyone in #growth can read where the question is asked, so no line of the card is needed for its words.
+  group.change(CEO.channelId, [ME, ANN])
+  await route(false)
+  group.before = (op) => { if (op === 'groups.send') throw no('offline') }
+  await ask()
+  expect(JSON.stringify(ledger())).toContain('Plan the spring campaign')
+  change()
+  group.before = () => undefined
+  await settled()
+  await handoffs.kick(GROUP)
+  await settled()
+  expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
+  expect(JSON.stringify(ledger()?.hands)).not.toContain('Plan the spring campaign')
+})
+
+it('gives work on with no trace of a read that was taken away', async () => {
+  await letRead()
+  reads.revoke({ groupId: GROUP, account: 'acc', botId: CEO.botId, channelId: DESIGN.channelId })
+  await route()
+  await ask()
+  expect(group.in(GROWTH.channelId).join()).toContain('Plan the spring campaign')
+  expect(JSON.stringify(model)).not.toContain(MARKER)
+})
