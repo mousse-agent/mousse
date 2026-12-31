@@ -46,15 +46,16 @@ import {
 } from './mcpOwnedWork'
 import { OwnedStdioClientTransport } from './ownedStdioTransport'
 import {
-  assertCommandInsidePackage,
   assertExtensionRemoteUrlAllowed,
   buildExtensionChildEnv,
   createExtensionFetch,
   extensionSecretHeaderNames,
   ExtensionTransportError,
   resolveExtensionServerEnv,
+  resolveExtensionStdioCommand,
   type ExtensionMcpCaller,
-  type ExtensionMcpLaunchResolver
+  type ExtensionMcpLaunchResolver,
+  type ExtensionStdioRuntime
 } from './extensionTransport'
 import { logWarn } from '../../log/diag'
 
@@ -66,6 +67,17 @@ const EXTENSION_REQUEST_TIMEOUT_MS = 30_000
 const SERVER_TOOLS_TIMEOUT_MS = 20_000
 /** After a call to a stdio server timed out: how long a ping may take before the server counts as stuck and restarts. */
 const PING_TIMEOUT_MS = 5_000
+const DEFAULT_CONNECT_BACKOFF_BASE_MS = 500
+const DEFAULT_EXTENSION_CRASH_THRESHOLD = 3
+const DEFAULT_EXTENSION_CRASH_WINDOW_MS = 60_000
+
+export interface ExtensionServerFailure {
+  extensionId: string
+  installationId: string
+  generation: number
+  code: 'crash_loop'
+  message: string
+}
 
 export interface InjectedMcpClient {
   listTools(options?: { signal?: AbortSignal; cursor?: string }): Promise<{
@@ -211,6 +223,14 @@ export interface McpManagerDependencies {
   now?: () => number
   /** How long the ping after a timed-out stdio call may take (default 5 s). */
   pingTimeoutMs?: number
+  /** Base delay for `connectWithBackoff` (default 500 ms). */
+  connectBackoffBaseMs?: number
+  /** Consecutive/windowed crashes before an extension stdio server trips its circuit breaker (default 3). */
+  extensionCrashThreshold?: number
+  /** Rolling window for counting extension stdio crashes (default 60 s). */
+  extensionCrashWindowMs?: number
+  /** Runtime override for launching JS extension stdio commands (tests). */
+  extensionStdioRuntime?: ExtensionStdioRuntime
   /** Launch data of `source: 'extension'` servers (`ExtensionIntegrationBridge`); without it they never start. */
   extensionLaunch?: ExtensionMcpLaunchResolver
   /**
@@ -218,6 +238,8 @@ export interface McpManagerDependencies {
    * accounts its server was given (`accountSetKey`).
    */
   onExtensionPanelEvent?: (extensionId: string, params: unknown, accounts: string) => void
+  /** Notified when an extension stdio server trips its crash-loop circuit breaker. */
+  onExtensionServerFailed?: (failure: ExtensionServerFailure) => void | Promise<void>
 }
 
 /** The accounts an extension's server is given, read when asked: undefined for every account. */
@@ -248,13 +270,21 @@ export class McpManager {
   private static readonly DISCOVERY_TTL_MS = 30_000
   private readonly clientFactory?: McpClientFactory
   private readonly oauthCallbackPort?: number
+  private readonly now: () => number
   private readonly pingTimeoutMs: number
+  private readonly connectBackoffBaseMs: number
+  private readonly extensionCrashThreshold: number
+  private readonly extensionCrashWindowMs: number
+  private readonly extensionStdioRuntime?: ExtensionStdioRuntime
   private readonly owned = new McpOwnedWork()
   private drain: Promise<void> | null = null
   private drainFinished = false
   private readonly discoveryListeners = new Set<() => void>()
+  private readonly extensionCrashHistory = new Map<string, number[]>()
+  private readonly trippedExtensionServers = new Map<string, { code: 'crash_loop'; message: string }>()
   private extensionLaunch?: ExtensionMcpLaunchResolver
   private extensionPanelEvent?: McpManagerDependencies['onExtensionPanelEvent']
+  private extensionFailureHandler?: McpManagerDependencies['onExtensionServerFailed']
   private extensionCallerResolver?: (actor: IntegrationActor) => ExtensionMcpCaller | undefined
   private extensionSessionResolver?: (lookup: ExtensionSessionLookup) => ExtensionMcpSession | undefined
 
@@ -268,9 +298,15 @@ export class McpManager {
   ) {
     this.clientFactory = deps.clientFactory
     this.oauthCallbackPort = deps.oauthCallbackPort
+    this.now = deps.now ?? Date.now
     this.pingTimeoutMs = deps.pingTimeoutMs ?? PING_TIMEOUT_MS
+    this.connectBackoffBaseMs = deps.connectBackoffBaseMs ?? DEFAULT_CONNECT_BACKOFF_BASE_MS
+    this.extensionCrashThreshold = Math.max(1, deps.extensionCrashThreshold ?? DEFAULT_EXTENSION_CRASH_THRESHOLD)
+    this.extensionCrashWindowMs = Math.max(1, deps.extensionCrashWindowMs ?? DEFAULT_EXTENSION_CRASH_WINDOW_MS)
+    this.extensionStdioRuntime = deps.extensionStdioRuntime
     this.extensionLaunch = deps.extensionLaunch
     this.extensionPanelEvent = deps.onExtensionPanelEvent
+    this.extensionFailureHandler = deps.onExtensionServerFailed
   }
 
   private get context(): IntegrationRuntimeContext { return this.registry.context }
@@ -320,6 +356,57 @@ export class McpManager {
     this.extensionLaunch = resolver
   }
 
+  /** Wires who records a crash-looping extension as `failed` (`ExtensionInstallerService.markFailed`). */
+  setExtensionFailureHandler(handler: McpManagerDependencies['onExtensionServerFailed']): void {
+    this.extensionFailureHandler = handler
+  }
+
+  private clearExtensionCrashState(extensionIds: readonly string[]): void {
+    const matches = (installationId: string): boolean => {
+      if (extensionIds.length === 0) return installationId.startsWith('ext:')
+      return extensionIds.some((extensionId) => installationId.startsWith(`ext:${extensionId}:`))
+    }
+    for (const id of [...this.extensionCrashHistory.keys()]) {
+      if (matches(id)) this.extensionCrashHistory.delete(id)
+    }
+    for (const id of [...this.trippedExtensionServers.keys()]) {
+      if (matches(id)) this.trippedExtensionServers.delete(id)
+    }
+  }
+
+  private recordExtensionCrash(server: McpServerConfig, reason: string): { code: 'crash_loop'; message: string } | undefined {
+    if (server.source !== 'extension' || server.transport !== 'stdio' || this.owned.stopping) return undefined
+    const installationId = mcpInstallationId(server)
+    const existing = this.trippedExtensionServers.get(installationId)
+    if (existing) return existing
+    if (this.extensionLaunch && !this.extensionLaunch.resolveLaunch(server)) return undefined
+
+    const now = this.now()
+    const cutoff = now - this.extensionCrashWindowMs
+    const recent = (this.extensionCrashHistory.get(installationId) ?? []).filter((at) => at > cutoff)
+    recent.push(now)
+    this.extensionCrashHistory.set(installationId, recent)
+    if (recent.length < this.extensionCrashThreshold) return undefined
+
+    const detail = redactSensitiveText(reason).replace(/\s+/g, ' ').trim().slice(0, 200)
+    const message = detail
+      ? `Extension server crashed repeatedly and was stopped (${detail}).`
+      : 'Extension server crashed repeatedly and was stopped.'
+    const tripped = { code: 'crash_loop' as const, message }
+    this.trippedExtensionServers.set(installationId, tripped)
+
+    const extensionId = extensionIdOfServer(server)
+    const generation = (server as { extensionGeneration?: unknown }).extensionGeneration
+    if (extensionId && typeof generation === 'number' && this.extensionFailureHandler) {
+      void Promise.resolve(
+        this.extensionFailureHandler({ extensionId, installationId, generation, code: 'crash_loop', message })
+      ).catch((error) => {
+        logWarn('McpManager', `could not mark extension ${extensionId} failed: ${redactSensitiveText(formatError(error))}`)
+      })
+    }
+    return tripped
+  }
+
   /**
    * Closes every connection (and waits out every connect in progress) of the given extensions' servers, so their stdio
    * processes have exited before an update, disable or uninstall continues. An empty list closes every extension's.
@@ -338,6 +425,7 @@ export class McpManager {
       await Promise.all([...this.connecting.values()].map((pending) => pending.catch(() => undefined)))
       await close()
     } finally {
+      this.clearExtensionCrashState(extensionIds)
       this.invalidateDiscoveryCache()
     }
   }
@@ -983,6 +1071,8 @@ export class McpManager {
         if (connection) await this.closeConnected(connection)
       }))
     } finally {
+      this.extensionCrashHistory.delete(serverId)
+      this.trippedExtensionServers.delete(serverId)
       this.invalidateDiscoveryCache()
     }
   }
@@ -1021,6 +1111,8 @@ export class McpManager {
 
   private async drainOwned(): Promise<void> {
     this.invalidateDiscoveryCache()
+    this.extensionCrashHistory.clear()
+    this.trippedExtensionServers.clear()
     const errors: unknown[] = []
     const closeKnown = async (): Promise<void> => {
       const pending: Promise<void>[] = []
@@ -1066,6 +1158,9 @@ export class McpManager {
   private evictClosed(connection: ConnectedServer): void {
     if (connection.closing || this.connections.get(connection.key) !== connection) return
     this.connections.delete(connection.key)
+    if (connection.config.source === 'extension' && connection.config.transport === 'stdio' && !this.owned.stopping) {
+      this.recordExtensionCrash(connection.config, connection.stderr.at(-1)?.trim() || 'process exited unexpectedly')
+    }
     const work = this.performClose(connection).catch(() => {
       // Already closed: whatever its transport says, nothing is left to retry.
       connection.releaseLifetime?.()
@@ -1211,6 +1306,10 @@ export class McpManager {
     accounts: () => Accounts = () => undefined
   ): Promise<ConnectedServer> {
     if (signal?.aborted) throw abortFrom(signal.reason)
+    if (server.source === 'extension') {
+      const tripped = this.trippedExtensionServers.get(mcpInstallationId(server))
+      if (tripped) throw new ExtensionTransportError('crash_loop', tripped.message)
+    }
     let given = accounts()
     const keyOf = () => `${buildConnectionKey(server, this.context.profileId, projectPath)}::${accountSetKey(given)}`
     let key = keyOf()
@@ -1284,7 +1383,18 @@ export class McpManager {
         if (err instanceof TypeError) throw err
         const classified = classifyTransportError(err)
         if (
+          server.source === 'extension' &&
+          server.transport === 'stdio' &&
+          !(err instanceof ExtensionTransportError) &&
+          classified.category !== 'cancelled' &&
+          !this.owned.stopping
+        ) {
+          const tripped = this.recordExtensionCrash(server, formatError(err))
+          if (tripped) throw new ExtensionTransportError('crash_loop', tripped.message)
+        }
+        if (
           isUnauthorizedError(err) ||
+          err instanceof ExtensionTransportError ||
           classified.category === 'cancelled' ||
           classified.category === 'missing-executable' ||
           classified.category === 'unreachable' ||
@@ -1293,7 +1403,8 @@ export class McpManager {
           throw err
         }
         lastError = err
-        const delayMs = 500 * 2 ** attempt + Math.floor(Math.random() * 100)
+        const jitter = this.connectBackoffBaseMs > 0 ? Math.floor(Math.random() * Math.min(100, this.connectBackoffBaseMs)) : 0
+        const delayMs = this.connectBackoffBaseMs * 2 ** attempt + jitter
         await abortableDelay(delayMs, combined)
       }
     }
@@ -1516,12 +1627,18 @@ export class McpManager {
     }
     if (launch.transport === 'stdio') {
       if (!launch.command) throw new Error(`MCP server ${server.name} is missing a command.`)
-      const command = assertCommandInsidePackage(launch.command, launch.extensionRoot)
-      const { env } = buildExtensionChildEnv(launch.env, ctx)
+      const { env: baseEnv } = buildExtensionChildEnv(launch.env, ctx)
+      const resolved = resolveExtensionStdioCommand(
+        launch.command,
+        launch.args ?? [],
+        baseEnv,
+        launch.extensionRoot,
+        this.extensionStdioRuntime
+      )
       const transport = new OwnedStdioClientTransport({
-        command,
-        args: launch.args ?? [],
-        env,
+        command: resolved.command,
+        args: resolved.args,
+        env: resolved.env,
         exactEnv: true,
         cwd: launch.extensionRoot,
         signal: abort
