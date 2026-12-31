@@ -781,7 +781,9 @@ describe('a bot whose computer is offline', () => {
     expect(transcript().textContent).toContain('Three new invoices.')
     expect(box()).toBeNull()
     // Nothing can be sent, so no message, the owner's included, offers a reply.
-    expect([...transcript().querySelectorAll('button')].map((button) => button.getAttribute('aria-label') ?? button.textContent)).not.toContain('Reply')
+    await click(button('Message actions', transcript()))
+    expect([...document.querySelectorAll('.row-menu button')].map((button) => button.textContent)).toEqual(['Copy', 'Read aloud'])
+    expect(transcript().querySelector('[data-reply-action]')).toBeNull()
     expect(host.querySelector('.bot-away-note')?.textContent).toBe('Laptop is offline')
     expect(transcript().querySelector('.bot-typing, .bot-turn-typing')).toBeNull()
     expect(transcript().querySelector('.bot-question-replies')).toBeNull()
@@ -1031,8 +1033,8 @@ describe('what it keeps on its own computer, done from here', () => {
 
   it('takes the owner’s reaction on a reply, by its qualified id', async () => {
     await open(remote(), [message(1, { id: 'r1', text: 'Sorted the inbox.' })])
-    await click(button('Add reaction', transcript()))
-    const pick = [...transcript().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((element) => element.getAttribute('aria-label')?.startsWith('React '))!
+    await click(button('Message actions', transcript()))
+    const pick = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((element) => element.getAttribute('aria-label')?.startsWith('React '))!
     await click(pick)
     expect(fake.calls).toContainEqual(['react', 'n_laptop:b_inbox', 'r1', pick.textContent])
   })

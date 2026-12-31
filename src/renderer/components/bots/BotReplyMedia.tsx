@@ -261,15 +261,10 @@ function Carousel({ images, menuOpen = false, children }: { images: readonly Rep
   </div>
 }
 
-/**
- * A reply's pictures, above its words: one alone, or several in a carousel. `onMenuOpen`: a picture's menu opened or
- * closed, so what sits beside the bubble steps aside for it.
- */
-export function BotReplyMedia({ images, pictures, onMenuOpen }: { images: readonly ReplyImage[]; pictures?: BotChatMessage['pictures']; onMenuOpen?: (open: boolean) => void }) {
+/** A reply's pictures, above its words: one alone, or several in a carousel. */
+export function BotReplyMedia({ images, pictures }: { images: readonly ReplyImage[]; pictures?: BotChatMessage['pictures'] }) {
   const [menu, setMenu] = useState<MenuAt | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
-  const menuOpen = menu !== null
-  useEffect(() => { onMenuOpen?.(menuOpen) }, [menuOpen, onMenuOpen])
   if (!images.length) return null
   // What the message says each picture is, by the file's path here or its place on the bot's computer.
   const infoOf = (image: ReplyImage) => asPictureInfo(pictures?.[image.remote ?? image.place ?? image.path ?? ''])
@@ -278,7 +273,7 @@ export function BotReplyMedia({ images, pictures, onMenuOpen }: { images: readon
     : image.web ? <WebPicture key={image.key} image={image} web={image.web} images={images} single={images.length === 1} onMenu={setMenu} />
     : <Picture key={image.key} image={image} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />)
   return <div className="bot-reply-media">
-    {images.length === 1 ? shown : <Carousel images={images} menuOpen={menuOpen}>{shown}</Carousel>}
+    {images.length === 1 ? shown : <Carousel images={images} menuOpen={menu !== null}>{shown}</Carousel>}
     {menu && <PictureMenu at={menu} onOpen={menu.open} onClose={closeMenu} />}
   </div>
 }
