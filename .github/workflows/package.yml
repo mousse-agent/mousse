@@ -138,8 +138,14 @@ jobs:
         with:
           path: native/sandbox-helpers/target/downloads
           key: sandbox-helper-sources-${{ hashFiles('scripts/build-sandbox-helpers.mjs') }}
-      - uses: ./.github/actions/cache-net-helper
+      - uses: ./.github/actions/cache-rust-helper
         if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+        with:
+          helper: net-helper
+      - uses: ./.github/actions/cache-rust-helper
+        if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+        with:
+          helper: spaces-client
       # The Groups client takes minutes to compile and needs no packages, so it builds while they install. The
       # packaging script then finds it built.
       - run: node scripts/side-by-side.mjs "install=npm ci" "spaces-client=node scripts/build-spaces-client.mjs --require"
@@ -277,8 +283,14 @@ jobs:
           path: native/voice-engine/target
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      - uses: ./.github/actions/cache-net-helper
+      - uses: ./.github/actions/cache-rust-helper
         if: startsWith(matrix.target, 'app-') && github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+        with:
+          helper: net-helper
+      - uses: ./.github/actions/cache-rust-helper
+        if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+        with:
+          helper: spaces-client
       # The Groups client takes minutes to compile and needs no packages, so it builds while they install. The
       # packaging script then finds it built.
       - run: node scripts/side-by-side.mjs "install=npm ci" "spaces-client=node scripts/build-spaces-client.mjs --require"
@@ -447,8 +459,14 @@ jobs:
             native/voice-engine/target
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      - uses: ./.github/actions/cache-net-helper
+      - uses: ./.github/actions/cache-rust-helper
         if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+        with:
+          helper: net-helper
+      - uses: ./.github/actions/cache-rust-helper
+        if: github.ref == 'refs/heads/master' && contains(inputs.version, '-nightly.')
+        with:
+          helper: spaces-client
       # The Groups client takes minutes to compile and needs no packages, so it builds while they install. The
       # packaging script then finds it built.
       - run: node scripts/side-by-side.mjs "install=npm ci" "spaces-client=node scripts/build-spaces-client.mjs --require"

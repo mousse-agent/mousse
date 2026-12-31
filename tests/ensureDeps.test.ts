@@ -250,7 +250,7 @@ describe('owned dependency setup', () => {
   it('orders npm version before npm ci in every packaging workflow job', () => {
     const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'package.yml'), 'utf8')
     const versions = [...workflow.matchAll(/^\s*- run: npm version .*/gm)]
-    const installs = [...workflow.matchAll(/^\s*- run: npm ci$/gm)]
+    const installs = [...workflow.matchAll(/^\s*- run: .*\bnpm ci\b/gm)]
     expect(versions).toHaveLength(3)
     expect(installs).toHaveLength(3)
     for (let i = 0; i < 3; i++) expect(versions[i].index!).toBeLessThan(installs[i].index!)
