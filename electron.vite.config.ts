@@ -101,6 +101,8 @@ const config = defineConfig({
             }
           }
         ],
+        // By default the bundler removes dead code last, which prints the code again and undoes compactMainPlugin.
+        output: { minify: false },
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
           cli: resolve(__dirname, 'src/main/cli.ts'),
@@ -161,7 +163,8 @@ const config = defineConfig({
       // too, and nothing restyles when a chunk arrives.
       cssCodeSplit: false,
       // electron-vite defaults to unminified output, including production renderer builds.
-      minify: 'esbuild',
+      minify: 'oxc',
+      cssMinify: 'esbuild',
       rollupOptions: {
         plugins: [asciiSourcePlugin()],
         input: {
