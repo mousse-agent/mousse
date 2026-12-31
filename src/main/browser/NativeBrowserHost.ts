@@ -197,6 +197,10 @@ export class NativeBrowserHost {
     this.registry ??= this.deps.createTabs({
       popup: (openerId, id, { background }) => this.popup(openerId, id, background),
       mayOpenPage: (openerId) => this.mayOpenPage(openerId),
+      mayUnload: (id) => {
+        const control = this.controls.get(id)
+        return !control || (!control.asks && (control.holder === 'idle' || control.holder === 'person'))
+      },
       changed: (id) => this.push(this.registry?.ownerOf(id)),
       pageRefused: (openerId) => this.notice(this.registry?.ownerOf(openerId), 'error', 'Too many tabs are open here. Close some to open more.'),
       blocked: (id) => {
@@ -288,7 +292,7 @@ export class NativeBrowserHost {
     },
     captureFrame: async ({ threadId, tabId, observe }, { profileId, signal }) => {
       const registry = this.requireScopedTab(profileId, threadId, tabId, signal)
-      if (observe) {
+      if (observe || registry.unloaded(tabId)) {
         await registry.waitForContent(tabId, signal)
         signal.throwIfAborted()
       }
@@ -376,7 +380,8 @@ export class NativeBrowserHost {
     return {
       ...tab, ...(pendingUrl ? { pendingUrl } : {}), threadId, documentVersion: registry.documentVersion(tab.id),
       openedBy: this.openedBy.get(tab.id) ?? 'person', pageCount: registry.pageCount(tab.id),
-      ...(registry.onScreen(tab.id) ? { onScreen: true as const } : {})
+      ...(registry.onScreen(tab.id) ? { onScreen: true as const } : {}),
+      ...(registry.unloaded(tab.id) ? { unloaded: true as const } : {})
     }
   }
 
@@ -431,7 +436,10 @@ export class NativeBrowserHost {
     this.controls.set(control.tabId, { ...control, profileId })
     // Control changed hands (another holder, or another desktop surface): a button the one before pressed and never let
     // go is released now, before the new holder acts, so the page never keeps it held.
-    if (!before || before.holder !== control.holder || before.lease !== control.lease) void this.registry?.letGo(control.tabId).catch(() => undefined)
+    if (!before || before.holder !== control.holder || before.lease !== control.lease) {
+      this.registry?.usedNow(control.tabId)
+      void this.registry?.letGo(control.tabId).catch(() => undefined)
+    }
     this.syncLock(control.tabId)
     this.push(owner)
   }

@@ -91,6 +91,8 @@ export interface BrowserHostLiveTab extends NativeBrowserTab {
   pageCount: number
   /** The tab is on screen in this computer's window. */
   onScreen?: true
+  /** Its page was unloaded to save memory: it loads again once it is read, captured or shown. */
+  unloaded?: true
 }
 
 export type BrowserTabOpener = 'agent' | 'person'
@@ -723,7 +725,8 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
       'pendingUrl',
       'openedBy',
       'pageCount',
-      'onScreen'
+      'onScreen',
+      'unloaded'
     ])
   ) {
     return null
@@ -753,6 +756,7 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
   if (value.openerId !== undefined && !isValidBrowserTabId(value.openerId)) return null
   if (!isValidLocalThreadId(value.threadId)) return null
   if (!isTabOpener(value.openedBy) || !isPositiveInt(value.pageCount) || (value.onScreen !== undefined && value.onScreen !== true) ||
+    (value.unloaded !== undefined && value.unloaded !== true) ||
     (value.tied !== undefined && value.tied !== true)) return null
   return {
     id: value.id,
@@ -768,7 +772,8 @@ export function parseBrowserHostLiveTab(value: unknown): BrowserHostLiveTab | nu
     threadId: value.threadId,
     openedBy: value.openedBy,
     pageCount: value.pageCount,
-    ...(value.onScreen ? { onScreen: true as const } : {})
+    ...(value.onScreen ? { onScreen: true as const } : {}),
+    ...(value.unloaded ? { unloaded: true as const } : {})
   }
 }
 

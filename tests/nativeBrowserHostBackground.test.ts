@@ -48,6 +48,8 @@ function setup(answer: BrowserThreadFacts | null | 'deleting', control?: NativeB
     dispose: () => undefined,
     setLocked: () => undefined,
     onScreen: () => false,
+    unloaded: () => false,
+    usedNow: () => undefined,
     letGo: async () => undefined,
     go: async (id: string, action: string) => went.push(`${id} ${action}`) > 0
   }
