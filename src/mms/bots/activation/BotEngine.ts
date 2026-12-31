@@ -3394,8 +3394,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!row || !result || this.noticesTaken(row.botId).has(row.id)) return
     // A job's notice may tell the end of the work; a wake tells only that this run ended, which that turn read.
     const replies = !row.idempotencyKey.startsWith('job:') || (row.trigger.kind === 'manual' && row.trigger.issued?.goesOn === true)
+    const endedRun = row.trigger.kind === 'manual' ? row.trigger.issued?.endedRun : undefined
+    const ids = [result, ...(endedRun ? [endedRun] : [])]
     for (const [readerId, read] of this.resultsRead) {
-      const reader = read.has(result) || (replies && read.has(replyOnly(result))) ? this.store.activation(readerId) : undefined
+      const reader = ids.some((id) => read.has(id) || (replies && read.has(replyOnly(id)))) ? this.store.activation(readerId) : undefined
       if (!reader || reader.botId !== row.botId || reader.status === 'failed' || reader.status === 'cancelled') continue
       if (reader.status === 'done') this.store.moveActivation(row.id, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       else this.store.addMergedNotices(readerId, [row.id])
@@ -14334,7 +14336,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!job || !this.openRemoteWork(work.jobId, work.runId)) return
     const sent = this.store.remoteRunOf(job)
     const { endedRunId, more, nextRunIds = [], askedAt, ...ended } = end
-    const seen: JobThreadView = { ...ended, title: job.title, runId: work.runId, ...(more === undefined ? { elsewhere: true as const } : {}) }
+    const seen: JobThreadView = { ...ended, title: job.title, runId: work.runId, ...(endedRunId ? { endedRunId } : {}), ...(more === undefined ? { elsewhere: true as const } : {}) }
     const wake = sent && this.store.wakeOnRun(job.botId, job.threadId, [work.runId, ...(endedRunId ? [endedRunId] : [])], sent.at)
     if (wake === 'waits') return
     // It goes on there: the bot is given this reply, as of a thread here, and the work waits for the thread's next run.
@@ -14439,7 +14441,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const attempt = job.ownerAsk ? this.ownerAsks.currentAttempt(job.ownerAsk) : undefined
     const restartCut = state === 'stopped' && seen.stoppedBy !== undefined && RESTART_STOP_CAUSES.has(seen.stoppedBy)
     const issued: BotIssuedFor | undefined = job.ownerAsk || seen.runId
-      ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}), ...(state === 'running' ? { goesOn: true as const } : {}) }
+      ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(seen.endedRunId ? { endedRun: seen.endedRunId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}), ...(state === 'running' ? { goesOn: true as const } : {}) }
       : undefined
     const queue = () => this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, { starter: this.threadStarter(seen.runId, job), ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
     let refused: BotEngineError | undefined

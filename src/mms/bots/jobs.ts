@@ -30,6 +30,8 @@ export interface JobThreadView {
   elsewhere?: true
   /** Once its turn ended: the run it ended with, which a notice of that end is issued for. */
   runId?: string
+  /** The run that ended for `runId`, when a pause or restart elsewhere had handed that on: a bot may have read it by this id. */
+  endedRunId?: string
 }
 
 

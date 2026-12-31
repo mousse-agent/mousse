@@ -225,11 +225,15 @@ const admission = { ...channel, ...op, ...rights(true), mousseBotId: token, snap
 const admissionOptions = { privateAnswers: holders }
 
 // Keep proposed phone inputs separate from local window permissions. memberId
-// is a claim to compare with the authenticated Group binding, never authority.
+// names the Group: it is the owner's on each of their devices, and a groupId
+// holds on one device only. It is a claim to compare with the authenticated
+// Group binding, never authority.
+const phoneGroup = { memberId: id }
+const { groupId: _ownGroup, ...phoneAdmission } = admission
 const phoneInputs = {
-  'groups.phone.personal.list': exact({ ...group, memberId: id }),
-  'groups.phone.personal.add': exact({ ...admission, memberId: id }, admissionOptions),
-  'groups.phone.personal.status': exact({ ...group, ...op, memberId: id })
+  'groups.phone.personal.list': exact(phoneGroup),
+  'groups.phone.personal.add': exact({ ...phoneAdmission, ...phoneGroup }, admissionOptions),
+  'groups.phone.personal.status': exact({ ...phoneGroup, ...op })
 }
 
 export function validPhoneProposal(method: string, value: unknown): boolean {

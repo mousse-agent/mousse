@@ -117,7 +117,7 @@ async function fixture(own = false, privateNotes = false) {
   const status = () => live.phone(new PhoneReviews(), {
     caller: { node, user: 'owner', starter: node, fullControl: true }, agent: false, phone: 'Phone',
     lifetime: signal, evidence: () => device
-  }, 'groups.phone.personal.status', { groupId, memberId, opId: runner.opId },
+  }, 'groups.phone.personal.status', { memberId, opId: runner.opId },
   async () => ({ groupId, version: 7, roles: [], canEdit: false }))
   return { live, status, resumed, state, device, identity, signal }
 }

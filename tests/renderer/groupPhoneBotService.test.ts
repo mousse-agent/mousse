@@ -99,6 +99,7 @@ beforeEach(async () => {
   })
 })
 afterEach(async () => {
+  vi.unstubAllGlobals()
   stop()
   await act(async () => {
     openBotSheet(undefined)
@@ -142,6 +143,9 @@ it('gives a yes to the one that is open, also when two phones asked under the sa
 
 it('says that a request ran out only once the journal kept it, and offers no yes before', async () => {
   const mine = phone('Sam’s phone')
+  // A timer can go off a moment before its time by the clock, when the service still says that the request is open.
+  const wait = globalThis.setTimeout
+  vi.stubGlobal('setTimeout', (then: () => void, ms = 0) => wait(then, ms > 1000 ? ms - 5 : ms))
   mine.its.expires = Date.now() + 1500
   await mine.ask()
   await open()

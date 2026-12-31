@@ -730,6 +730,19 @@ describe('continuing an owner ask (issue #2541)', () => {
       expect(notices()).toHaveLength(1)
     })
 
+    it('set on a run that carried the work\'s own on, and fired for the one that carried that on, nothing is told twice', async () => {
+      const { w, threadId, owner, jobId, notices, followed } = await onTheMac()
+      const [work] = followed()
+      setWake(w, threadId)
+      w.f.store.run("UPDATE bot_reminders SET event_json = ? WHERE id = 'rem_w'", JSON.stringify({ kind: 'thread', threadId, runId: 'carried-on' }))
+      await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+      fires(w, { kind: 'thread', threadId, status: 'completed', runId: 'carried-on-again' })
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, endedRunId: 'carried-on-again' })
+      await flush()
+      expect(notices()).toEqual([])
+      expect(w.f.store.job(jobId)?.state).toBe('done')
+    })
+
     it.each([
       ['the newer run', 'remote-run-2', 0],
       ['the earlier run, late', 'remote-run-1', 1]
@@ -894,6 +907,20 @@ describe('continuing an owner ask (issue #2541)', () => {
     const [last] = notices().filter((input) => input.includes('the one you were given before'))
     expect(last).toContain('can\'t see from here whether its subagents still work there')
     expect(last).not.toContain('nothing it started still works')
+  })
+
+  it.each(['before', 'after'] as const)('the bot read the run that carried its work on, by that run\'s id, %s the notice came: it is not told again', async (when) => {
+    const { w, owner, notices, followed } = await onTheMac()
+    const [work] = followed()
+    const read = () => w.f.bots.resultRead(w.botId, owner.id, { runId: 'carried-on' })
+    if (when === 'before') read()
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Built.', endedRunId: 'carried-on' })
+    await flush()
+    if (when === 'after') read()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is built.' })
+    await flush()
+    expect(notices()).toHaveLength(1)
+    expect(w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith('job:')).map((row) => [row.status, row.endReason])).toEqual([['cancelled', 'merged']])
   })
 
   it('work from before Mousse followed it ends quietly; followed again after a restart, newer work is still told', async () => {
