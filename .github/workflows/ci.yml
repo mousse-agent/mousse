@@ -112,7 +112,7 @@ jobs:
               tests/netEngine/startOverRoutes.test.ts
               tests/net/bridge/routed/connectWait.test.ts
           - part: using
-            tests: $(ls tests/netEngine/checks/*.test.ts | grep -v /sshAddApp)
+            tests: $(find tests/netEngine/checks -name '*.test.ts' ! -name sshAddApp.test.ts)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,7 +127,8 @@ jobs:
           echo "engine=$(cat native/net-helper/ENGINE_COMMIT)" >> "$GITHUB_OUTPUT"
           if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
             native/net-helper src/mms/netEngine src/shared/netEngine src/mms/net src/shared/net src/mms/bridge \
-            tests/netEngine tests/net/bridge/routed .github/workflows/ci.yml; then
+            src/shared/bridge src/cli/commands/netEngineSsh.ts tests/netEngine tests/net/bridge/routed \
+            .github/workflows/ci.yml; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "Nothing that networking uses changed."

@@ -705,8 +705,8 @@ describe('Electron apps the tests start', { timeout: 60_000 }, () => {
     expect(sites.length).toBeGreaterThanOrEqual(15)
     const problems = reaching.flatMap(({ path, text }) => launchProblems(text, path, COMPUTED_LAUNCHES))
     expect(problems).toEqual([])
-    // Every file in the list still exists, and every audited launch starts a listed entry point.
-    const paths = new Set(sources.map(({ path }) => path))
+    // Every file in the list still reaches electron, and every audited launch starts a listed entry point.
+    const paths = new Set(reaching.map(({ path }) => path))
     expect(Object.keys(COMPUTED_LAUNCHES).filter((path) => !paths.has(path))).toEqual([])
     expect(Object.values(COMPUTED_LAUNCHES).flat().map(({ starts }) => starts).filter((starts) => !ENTRY_POINTS.includes(starts))).toEqual([])
   })

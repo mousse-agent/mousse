@@ -31,6 +31,16 @@ runs:
         rustup default 1.96.0
         node scripts/build-sshd-helper.mjs --require
         node scripts/build-bot-runner.mjs --require
+    # The tests see the same packages with a saved copy and without: all the lines that start with ! go, except what
+    # the lines below them name.
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        list=.github/actions/install-windows-tests/paths.txt
+        mkdir "$RUNNER_TEMP/kept"
+        cp -r --parents $(grep '^node_modules/.*/' "$list") "$RUNNER_TEMP/kept"
+        rm -rf $(sed -n 's/^!//p' "$list")
+        cp -r "$RUNNER_TEMP/kept/node_modules" .
     - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
