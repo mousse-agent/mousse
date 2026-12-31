@@ -560,8 +560,11 @@ export interface BotMemoryAdmin {
   /** Quiet upkeep; calls canTidy only after finding duplicates, before any write. */
   tidyDuplicates?(botId: string, canTidy?: () => boolean): number
   list(botId: string, history?: boolean): BotMemoryListing
-  /** Puts dots for each password the bot's memory keeps in a text shown outside its chat (a notification, the bot list). */
-  hiding(botId: string): (text: string) => string
+  /**
+   * Puts dots for each password the bot's memory keeps in a text shown outside its chat (a notification, the bot list).
+   * `short`: also for those under four characters, which a text may hold by chance.
+   */
+  hiding(botId: string, options?: { short?: boolean }): (text: string) => string
   /** What the password entry `id` keeps now is for, in the entry's own words, never the password. Undefined when it keeps none now. */
   passwordFor(botId: string, id: string): string | undefined
   forget(botId: string, id: string): BotMemoryForgetResult

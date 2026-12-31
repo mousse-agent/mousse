@@ -454,7 +454,7 @@ const api = {
   applets: {
     get: input => invoke('applets:get', input),
     mount: input => invoke('applets:mount', input),
-    visible: input => invoke('applets:visible', input),
+    sight: input => invoke('applets:sight', input),
     appearance: input => invoke('applets:appearance', input),
     unmount: input => invoke('applets:unmount', input),
     export: input => invoke('applets:export', input),

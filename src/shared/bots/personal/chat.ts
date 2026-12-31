@@ -8,6 +8,7 @@ import type { BotLane, BuiltInBot } from './definition'
 import type { BotFileAsk } from './fileAccess'
 import type { BotServerAsk } from './localServers'
 import type { BotPresence } from './presence'
+import type { SentQuoteSource } from '../../quoteSources'
 
 export type { BotChatQuestion } from './questions'
 export type { BotChatCard } from './cards'
@@ -209,6 +210,8 @@ export interface BotChatMessage {
   applets?: BotChatApplet[]
   /** The message this one answers, as a short quote: a bot's reply to the owner's message, or the owner's reply to the bot's. */
   replyTo?: BotChatQuote
+  /** The owner's message: where its quotes were selected in this chat, for those known. Absent from older services. */
+  quotes?: SentQuoteSource[]
   /** The owner's message: the request id it was sent with, which matches it to the bubble shown while it was on its way. */
   clientRequestId?: string
   /** A bot's message: the owner's reaction on it, an emoji (`bots.chat.react`). */

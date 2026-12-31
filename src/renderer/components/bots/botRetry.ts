@@ -1,4 +1,5 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
+import { MAX_QUOTE_SOURCES, sentQuotesOf, type SentQuoteSource } from '../../../shared/quoteSources'
 import { MAX_BOT_CHAT_ATTACHMENTS, MAX_BOT_CHAT_TEXT, type BotChatAttachment } from '../../../shared/bots/personal/methods'
 
 /**
@@ -9,6 +10,7 @@ export interface BotRetry {
   text: string
   attachments: Array<BotChatAttachment & { remote?: string }>
   replyTo?: string
+  quotes?: SentQuoteSource[]
 }
 
 /**
@@ -29,5 +31,15 @@ export function botRetryOf(messages: readonly BotChatMessage[], failed: BotChatM
     .map(({ name, path, remote }) => ({ name, path, ...(remote ? { remote } : {}) }))
   if (!text && !attachments.length) return null
   const replyTo = asked[0]!.replyTo?.id
-  return { text, attachments, ...(replyTo ? { replyTo } : {}) }
+  // Each message's quotes are counted on from those of the messages before it. One a length limit cut has other words
+  // than its place, or none.
+  const sent = sentQuotesOf(text)
+  let counted = 0
+  const quotes = asked.flatMap((message) => {
+    const from = counted
+    const said = sentQuotesOf(message.text)
+    counted += said.length
+    return (message.quotes ?? []).flatMap((source) => (said[source.quote] !== undefined && sent[source.quote + from] === said[source.quote] ? [{ ...source, quote: source.quote + from }] : []))
+  }).slice(0, MAX_QUOTE_SOURCES)
+  return { text, attachments, ...(replyTo ? { replyTo } : {}), ...(quotes.length ? { quotes } : {}) }
 }
