@@ -101,7 +101,7 @@
         "src/shared/bridge/routed.ts"
       ],
       "claimedAt": "2026-12-31T02:55:04.644Z",
-      "expiresAt": "2026-12-31T04:55:04.644Z"
+      "expiresAt": "2026-12-31T06:09:01.313Z"
     },
     {
       "task": "storage-saves-survive-power-loss",
