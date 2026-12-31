@@ -1420,6 +1420,9 @@ const LISTED_MESSAGE = `(waiting = 1 AND EXISTS (SELECT 1 FROM bot_questions ask
  */
 const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND NOT ${LISTED_MESSAGE} AND ${NOT_OF_GROUP}`
 
+/** The chat rows with nothing in them (`BotStore.emptyStoppedShort`): the chat has them, and draws none. */
+const EMPTIED_MESSAGE = "(author = 'bot' AND kind = 'text' AND text = '' AND chips_json = '[]' AND cards_json IS NULL AND attachments_json IS NULL AND ask_id IS NULL)"
+
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
   return kind === 'notice' && id.startsWith(WAKE_LINE_PREFIX)
@@ -2230,8 +2233,21 @@ export class BotStore {
   /** The newest message of chat turn `activationId` that says it stopped short: its error line, or words it was cut off in. */
   stoppedShort(botId: string, activationId: string): BotMessageRow | undefined {
     const cut = `bm_${activationId}${CUT_WORDS_MARK}`
-    const row = this.get("SELECT * FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'bot' AND (kind = 'error' OR substr(id, 1, ?) = ?) ORDER BY seq DESC LIMIT 1", botId, activationId, cut.length, cut)
+    const row = this.get("SELECT * FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'bot' AND (kind = 'error' OR (substr(id, 1, ?) = ? AND text != '')) ORDER BY seq DESC LIMIT 1", botId, activationId, cut.length, cut)
     return row ? this.messageOf(row) : undefined
+  }
+
+  /**
+   * What chat turn `activationId` stopped short on (`stoppedShort`) makes room for the answer that takes its place. Each
+   * row stays with nothing in it, which no chat draws, so every copy of the chat lets go of it too. Their ids.
+   */
+  emptyStoppedShort(botId: string, activationId: string): string[] {
+    const ids: string[] = []
+    for (let row = this.stoppedShort(botId, activationId); row; row = this.stoppedShort(botId, activationId)) {
+      this.run("UPDATE bot_messages SET kind = 'text', text = '', error_json = NULL, attachments_json = NULL, owner_reaction = NULL, owner_reaction_at = NULL WHERE id = ?", row.id)
+      ids.push(row.id)
+    }
+    return ids
   }
 
   /**
@@ -3539,7 +3555,7 @@ export class BotStore {
   }
 
   lastMessage(botId: string): BotMessageRow | undefined {
-    const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
+    const row = this.get(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} AND NOT ${EMPTIED_MESSAGE} ORDER BY seq DESC LIMIT 1`, botId)
     return row ? this.messageOf(row) : undefined
   }
 
@@ -3551,7 +3567,7 @@ export class BotStore {
 
   /** The bot's messages after the owner's read marker, with those only its list has (`LISTED_MESSAGE`). */
   unread(botId: string, readSeq: number): number {
-    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND (${SHOWN_MESSAGE} OR (${LISTED_MESSAGE} AND held IS NULL))`, botId, readSeq)?.n ?? 0)
+    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND NOT ${EMPTIED_MESSAGE} AND (${SHOWN_MESSAGE} OR (${LISTED_MESSAGE} AND held IS NULL))`, botId, readSeq)?.n ?? 0)
   }
 
   /** The 30-day purge: every row of a bot's asks, activations (with their dispatches, counts and spend), grants and context generations. */

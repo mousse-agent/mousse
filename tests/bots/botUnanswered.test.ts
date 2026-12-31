@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NOT_DELIVERED_TEXT } from '../../src/mms/bots/chat/BotChatService'
 import type { BotOwnerTurn } from '../../src/shared/bots/personal/definition'
+import { chatRows } from '../../src/renderer/components/bots/botChatShape'
 import { botFixture, chatOf, createBot, finish, flush, PI, runDispatch, start, type BotFixture } from './botFixture'
 
 const CLAUDE = { instanceId: 'claude:main', model: 'claude-x' }
@@ -52,6 +53,8 @@ const prompt = (id: string) => f.store.dispatch(id, 1)!.prompt.text
 const count = (text: string, part: string) => text.split(part).length - 1
 const errors = () => chatOf(f, botId).filter((row) => row.kind === 'error')
 const mine = () => chatOf(f, botId).filter((row) => row.author === 'owner')
+/** What the chat draws, in words. */
+const shown = () => chatRows(chatOf(f, botId), 'Penny').rows.map((row) => (row.kind === 'message' ? row.message.error?.text ?? row.message.text : row.text))
 const summary = () => f.bots.chat.summary(f.bots.published(botId))
 const retry = (from?: BotOwnerTurn) => f.bots.service.chatRetry(botId, from).then(() => flush())
 
@@ -279,6 +282,8 @@ describe('Retry', () => {
     await Promise.all([retry(), retry()])
     await retry()
     const turn = only()
+    // The line that it failed goes: the answer comes in its place.
+    expect(shown().at(-1)).toBe('What does it cost?')
     expect(summary().retry).toBeUndefined()
     expect(mine().map((row) => [row.id, row.activationId])).toEqual([[message.id, turn.id]])
     expect(count(prompt(turn.id), 'What does it cost?')).toBe(1)
@@ -374,7 +379,7 @@ describe('Retry', () => {
     await retry()
     const input = prompt(only().id)
     expect(input).toContain(before.input)
-    expect(input).toContain('What you wrote then is in the chat and stays there')
+    expect(input).toContain('What you finished writing then is in the chat and stays there')
   })
 
   it('is a turn of the device it was pressed on, with its chat\'s grant only for messages that all came with it', async () => {
@@ -411,21 +416,30 @@ describe('Stop', () => {
     expect(prompt(turn.id)).toContain('The owner stopped you before you had answered this')
   })
 
-  it('offers Retry on the words it cut off, also when they come after Retry was pressed', async () => {
-    const since = () => at(0)
+  it('its Retry\'s answer takes the place of the words it was cut off in, also when they come after Retry was pressed', async () => {
     for (const late of [false, true]) {
       const message = await owner(`Plan ${late}`)
       const { payload } = await start(f, message.activationId!)
+      const since = at(0)
       await f.bots.service.chatStop(botId, undefined, 'local')
       if (late) await retry()
       f.runs.markTerminal(payload.runId, 'interrupted', { interruptedBy: 'user' })
-      f.bots.settle(payload, { text: 'Day one', written: [{ messageId: `w-${late}`, text: 'Day one', since: since(), cut: true }] })
+      f.bots.settle(payload, { text: 'Day one', written: [{ messageId: `said-${late}`, text: 'Let me look.', since }, { messageId: `w-${late}`, text: 'Day one', since, cut: true }] })
       await flush()
-      const cut = chatOf(f, botId).filter((row) => row.cut).at(-1)!
-      expect(cut).toMatchObject({ text: 'Day one', activationId: message.activationId })
-      expect(summary().retry).toEqual(late ? undefined : { messageId: cut.id })
-      if (!late) await retry()
-      await runDispatch(f, only().id, 1, { text: 'Day one, the park.' })
+      if (!late) {
+        const cut = chatOf(f, botId).filter((row) => row.cut).at(-1)!
+        expect(cut).toMatchObject({ text: 'Day one', activationId: message.activationId })
+        expect(summary().retry).toEqual({ messageId: cut.id })
+        await retry()
+      }
+      expect(summary().retry).toBeUndefined()
+      const turn = only()
+      if (!late) expect(prompt(turn.id)).toContain('gone from the chat: write that answer whole')
+      // What it had finished writing stays.
+      expect(shown().slice(-2)).toEqual([`Plan ${late}`, 'Let me look.'])
+      expect(summary().last).toMatchObject({ text: 'Let me look.' })
+      await runDispatch(f, turn.id, 1, { text: 'Day one, the park.' })
+      expect(shown().slice(-3)).toEqual([`Plan ${late}`, 'Let me look.', 'Day one, the park.'])
     }
   })
 })

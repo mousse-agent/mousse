@@ -314,12 +314,14 @@ export interface BotIssuedFor {
 
 /**
  * Why a chat turn tries again what another one ended without answering: that turn's end reason, whether it had begun (what
- * it wrote is in the chat, and what it did is done), and the chat's line of the usage limit that holds it, which a turn
- * that meets the limit again keeps up to date instead of adding another.
+ * it wrote is in the chat, and what it did is done), whether the owner pressed Retry (what it was cut off in left the chat,
+ * so this answer is written whole), and the chat's line of the usage limit that holds it, which a turn that meets the
+ * limit again keeps up to date instead of adding another.
  */
 export interface BotTurnAgain {
   reason: string
   began?: true
+  whole?: true
   limitLine?: string
 }
 

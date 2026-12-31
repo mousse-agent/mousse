@@ -4971,8 +4971,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Its chat was cleared as it ended: the message it answered is gone, and so is its answer. One that moved to the turn
     // that answers it again is still there.
     if (ENDED_ACTIVATION_STATUSES.has(now.status) && ownerChatTurn(row) && !this.ownerMessageOf(row.id) && !this.store.ownerWroteBy(row.botId, now.endedAt)) return
+    // The owner pressed Retry before its last words came: the new answer has their place.
+    const retried = now.endReason === 'stopped' && ownerChatTurn(row) && !this.ownerMessageOf(row.id)
     for (const words of written) {
-      if (this.wordsPosted(row.id, words.messageId)) continue
+      if ((words.cut && retried) || this.wordsPosted(row.id, words.messageId)) continue
       // What to call the owner is asked after the turn's last reply (`postReply`).
       const text = readSilentReply(readAskComplete(takeNameQuestion(withoutRuntimePlaceholder(words.text).text).text).text).text.trim()
       if (!text) continue
@@ -14790,7 +14792,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * One new chat turn answers the messages of `left` (newest first): they move to it, so nothing is sent or shown twice,
-   * and the turns that ended without answering them hold none any more. `by`: who pressed Retry, whose turn it then is.
+   * and the turns that ended without answering them hold none any more. `by`: who pressed Retry, whose turn it then is, and
+   * whose new answer takes the place of what the old one was cut off in, or of the line that it failed.
    */
   private answerAgainInTx(botId: string, left: readonly UnansweredTurn[], by?: { owner?: BotOwnerTurn }): { id: string; refused?: BotEngineError } {
     const id = newActivationId()
@@ -14811,15 +14814,16 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const refused = this.queueChatInTx(botId, key, messages.map((row) => this.service.inputOf(row, id)).join('\n\n'), id, owner, {
       starter: by || !newest ? starterOfOwner(by?.owner) : newest.trigger.starter,
       ...(messages.every((row) => row.spoken) ? { spoken: true } : {}),
-      ...(failed[0] ? { again: this.againOf(began ?? failed[0], Boolean(began)) } : {})
+      ...(failed[0] ? { again: { ...this.againOf(began ?? failed[0], Boolean(began)), ...(by ? { whole: true as const } : {}) } } : {})
     })
     if (refused) return { id, refused }
+    const emptied = by ? left.flatMap((each) => this.store.emptyStoppedShort(botId, each.id)) : []
     this.store.moveOwnerMessages(botId, id, messages.map((row) => row.id))
     // Joined, and never read: they are the new turn's request.
     this.store.applyWorkNotes(turns.flatMap((turn) => this.store.pendingWorkNotes(turn.id).map((note) => note.id)))
     // What reached a turn from outside reached the one that goes on from it.
     if (failed.some((turn) => turn.readOutside !== false)) this.store.markReadOutside(id)
-    this.store.db.afterCommit(() => { for (const row of messages) this.chat.republish(row.id) })
+    this.store.db.afterCommit(() => { for (const each of [...emptied, ...messages.map((row) => row.id)]) this.chat.republish(each) })
     return { id }
   }
 
@@ -19558,11 +19562,12 @@ const stoppedAtLimit = ({ turn }: UnansweredTurn): boolean => turn?.endReason ==
 const ownerRequest = (row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean => row.lane === 'chat' && /^(?:chat|answer):/.test(row.idempotencyKey)
 
 /** What a turn that tries an ended one again is told before the messages it answers (`BotTurnAgain`). */
-function againLine({ reason, began }: BotTurnAgain): string {
+function againLine({ reason, began, whole }: BotTurnAgain): string {
   const why = reason === 'usage_limit' ? 'A usage limit kept you from answering this until now.'
     : reason === 'stopped' ? 'The owner stopped you before you had answered this, and now wants the answer after all.'
       : 'You failed before you had answered this, and are asked again.'
-  return `[Mousse] ${why}${began ? ' What you wrote then is in the chat and stays there, and what you did is done: leave out what you already answered, check before you do anything a second time, and go on without repeating yourself.' : ''}`
+  if (!began) return `[Mousse] ${why}`
+  return `[Mousse] ${why} What you ${whole ? 'finished writing' : 'wrote'} then is in the chat and stays there, and what you did is done: leave out what you already answered, check before you do anything a second time, and go on without repeating yourself.${whole ? ' The words you were cut off in are gone from the chat: write that answer whole, from its start.' : ''}`
 }
 
 /** Whether the activation is a turn of its owner's side of the chat, whose words they can read as it writes them. */

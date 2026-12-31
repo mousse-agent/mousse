@@ -275,7 +275,7 @@ html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--sur
 .bot-bubble > .bot-reply-quote { margin: 0 0 6px; max-width: 100%; }
 .bot-bubble-ask { display: flex; align-items: center; gap: 7px; margin: 6px 0 0; font-size: var(--bot-text); line-height: 1.5; }
 .bot-bubble-ask > svg { flex: none; color: var(--accent); }
-.bot-bubble .bot-error, .bot-bubble .bot-message-files { margin-top: 8px; }
+.bot-bubble > :not(.bot-message-corner) + .bot-error, .bot-bubble .bot-message-files { margin-top: 8px; }
 /* "Worked for 32s ›": quiet, as under a thread's prompt, a step dimmer than the time; the chevron turns while the steps
    show. Never a fill: not the app's focus fill (a square grey box), not on hover or after a click. Hover only lightens
    the words; keyboard focus alone brightens them and underlines them, which takes no room. Never a ring: keyboard focus
@@ -716,10 +716,11 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 .bot-ghost-button { border-radius: 8px; padding: 8px 13px; font-size: 12px; font-weight: 500; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
 .bot-ghost-button:disabled, .ask-card .chat-primary-button:disabled { opacity: .5; }
 
-/* Something went wrong: one red line and one way out. */
-.bot-error { display: flex; align-items: center; gap: 10px; margin-top: 10px; max-width: 520px; padding: 10px 14px; border-radius: 10px; background: color-mix(in srgb, var(--error, #e79090) 12%, transparent); color: var(--error, #e79090); font-size: var(--bot-meta, 12.5px); }
+/* Something went wrong: one red line and one way out, straight on its bubble. */
+.bot-error { display: flex; align-items: center; gap: 10px; max-width: 520px; padding: 2px 0; color: var(--error, #e79090); font-size: var(--bot-meta, 12.5px); line-height: 1.5; }
+.bot-error > svg { flex: none; }
 .bot-error span { flex: 1; }
-.bot-error.is-settled { background: color-mix(in srgb, var(--text-secondary) 8%, transparent); color: var(--text-secondary); }
+.bot-error.is-settled { color: var(--text-secondary); }
 .bot-error button { color: var(--text-primary); font-weight: 500; font-size: 12px; padding: 6px 10px; border-radius: 7px; background: color-mix(in srgb, var(--text-secondary) 14%, transparent); }
 .bot-paused-line { margin: 16px 0 0; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); }
 .bot-paused-line button { color: var(--accent); font-weight: 500; }
