@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - On macOS, stopping an extension or MCP server now cleanly ends it and its child processes. Extensions now run without a separate Node install, and one that crashes repeatedly is paused and shown as failed until you turn it back on.
+- Questions from an agent or bot now keep their line breaks instead of running paragraphs and numbered points together on one line.
 - When a Group needs a newer version of Mousse, its row and the open channel now say so. A message you just sent waits for the update instead of being given up.
 - A bot no longer loses a wake-up, or what a thread told it, when its model fails just then: it gets it once more. After a usage limit, Resume answers your last message again even when such an update waits.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
