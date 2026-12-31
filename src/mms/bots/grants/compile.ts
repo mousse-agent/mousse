@@ -107,9 +107,9 @@ export interface CompileInput {
   allSkills?: boolean
   /**
    * A turn that answers its owner's mention in a chat Group (`BotEngine.answerInGroup`): it holds only `groupTurnManifest`
-   * of the grant, whatever `botTools` says, as others read the answer. `alone`: only the owner reads that channel.
+   * of the grant and its `ownTools`, whatever `botTools` says, as others read the answer.
    */
-  inGroup?: { alone: boolean }
+  inGroup?: GroupTurnHolds
   /**
    * The bot tools the thread gets beside its grant (6c-2): `permission_ask` on every bot thread, and
    * `consult` on the activation thread of a bot with context threads. `memory`: the five
@@ -232,22 +232,41 @@ export function systemTempDirs(): string[] {
   return [...new Set(candidates.map(real))]
 }
 
+/**
+ * What a turn in a chat Group may hold (`BotEngine.answerInGroup`). `alone`: only the owner reads that channel.
+ */
+export interface GroupTurnHolds {
+  alone: boolean
+  /** That bot's words began the turn, whoever they are for and whoever's name they came under: it holds only what `granted` and `ownTools` give. */
+  byBot?: { botId: string; name: string }
+  /** With `byBot`: whether it still is that bot's question and may still be answered. Read again at each call of any tool. */
+  stands?(): boolean
+  /** The owner's MCP tools they gave the bot for this channel (`ChannelTools`). Read again at each call. */
+  granted?: { holds(serverId: string, tool: string): boolean }
+  /** Mousse's own Group tools for this turn, by name. They need no grant. */
+  ownTools?: readonly string[]
+}
+/** Whether the turn has all of the owner's MCP servers, extensions and skills: only for their own words, and alone. */
+export const groupTurnHasAll = ({ alone, byBot }: Pick<GroupTurnHolds, 'alone' | 'byBot'>): boolean => alone && !byBot
+
 const GROUP_WEB: ReadonlySet<string> = new Set(['web_search', 'web_fetch'])
 
 /**
  * What a turn in a chat Group keeps of a grant (`CompileInput.inGroup`): the web, as Mousse's own tools, and, while only
- * the owner reads the channel, their MCP servers, connected extensions and skills, whose results can be private. Never
- * the bot's memory, files, chats and threads, nor what runs on the computer.
+ * the owner reads the channel, their MCP servers, connected extensions and skills, whose results can be private. Otherwise
+ * only the MCP tools that the owner gave it for this channel, and no web when a bot's words began the turn. Never the
+ * bot's memory, files, chats and threads, nor what runs on the computer.
  */
-export function groupTurnManifest(manifest: BotManifest, { alone }: { alone: boolean }): BotManifest {
+export function groupTurnManifest(manifest: BotManifest, turn: GroupTurnHolds): BotManifest {
   const { extensions, ...rest } = frontDeskManifest(manifest)
+  const all = groupTurnHasAll(turn)
   return {
     ...rest,
     tools: [],
-    appTools: rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
-    mcp: alone ? rest.mcp : [],
-    skills: alone ? rest.skills : [],
-    ...(alone && extensions ? { extensions } : {})
+    appTools: turn.byBot ? [] : rest.appTools.filter((tool) => GROUP_WEB.has(tool)),
+    mcp: all ? rest.mcp : rest.mcp.filter((pair) => turn.granted?.holds(pair.serverId, pair.tool) === true),
+    skills: all ? rest.skills : [],
+    ...(all && extensions ? { extensions } : {})
   }
 }
 
@@ -304,7 +323,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
   const quickActions = own?.owner === true
   // Every skill, unless the owner switched skills off for the bot; a thread narrowed to some skills has just those.
   const narrowSkills = input.thread.narrow?.skills
-  const skillsHere = input.allSkills === true && (!input.inGroup || input.inGroup.alone)
+  const skillsHere = input.allSkills === true && (!input.inGroup || groupTurnHasAll(input.inGroup))
   const allSkills = skillsHere && !narrowSkills
   const skills = [...new Set([...manifest.skills, ...(skillsHere && narrowSkills ? narrowSkills : [])])].sort()
   // Connected extensions (opt-in): already narrowed by the revision and the thread (`narrowManifest` only removes).
@@ -344,7 +363,7 @@ export function compileBotThread(input: CompileInput): CompileResult {
     ...(own?.memory ? BOT_FILE_TOOLS : []),
     // What runs in its folders, on every turn (chat, work, consults and subagents alike), so it reuses a running server
     // instead of starting another: it only reads.
-    ...(input.inGroup ? [] : [BOT_RUNNING_TOOL]),
+    ...(input.inGroup ? input.inGroup.ownTools ?? [] : [BOT_RUNNING_TOOL]),
     ...(own?.frontDesk ? BOT_WORK_TOOLS.filter((tool) => tool !== 'watch_start' || own.watcherStart === true) : []),
     ...(own?.frontDesk ? [BOT_OWNER_NAME_TOOL] : []),
     ...(own?.viewAttachments ? [BOT_CHAT_ATTACHMENT_TOOL] : []),
