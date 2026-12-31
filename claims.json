@@ -130,6 +130,21 @@
       ],
       "claimedAt": "2026-12-31T03:44:43.878Z",
       "expiresAt": "2026-12-31T08:51:35.616Z"
+    },
+    {
+      "task": "thread-pull-requests",
+      "session": "pc-0db3bc-95de6a",
+      "machine": "pc-0db3bc",
+      "branch": "thread-pull-requests",
+      "paths": [
+        "src/mms/git",
+        "src/shared/pullRequests.ts",
+        "src/mms/data/ThreadDataStore.ts",
+        "src/renderer/components/sideCard",
+        "src/renderer/components/ThreadRowExtras.tsx"
+      ],
+      "claimedAt": "2026-12-31T06:28:35.643Z",
+      "expiresAt": "2026-12-31T08:28:35.643Z"
     }
   ]
 }
