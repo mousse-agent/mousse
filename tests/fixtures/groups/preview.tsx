@@ -16,15 +16,20 @@ import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
+import type { BotReads } from '../../../src/shared/groupAccess'
 import { atlas } from './atlas'
 import { responders } from './responders'
 import { schedules } from './schedules'
+import { channelTools } from './channelTools'
+import { openBotSheet } from '../../../src/renderer/components/groups/GroupBotSheet'
 import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
 import { permissionLog, permissions, type Person } from './permissions'
 import { enableJoin, exampleInvite } from './join'
+import { sampleSetup } from './setup'
+import { BotGroupSetupCard } from '../../../src/renderer/components/bots/BotGroupSetupCard'
 
 const params = new URLSearchParams(location.search)
 const mode = params.get('view') ?? 'channel'
@@ -112,6 +117,20 @@ if (params.has('computers')) {
   sampleBots.state.computers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_studio', name: 'Studio', offline: true }]
   sampleBots.state.providers.set('nod_laptop', [{ id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Claude Opus' }] }])
 }
+// `view=permissions&as=sam&tools=`: the Tools page of Sam's own bot. `on`: two are given. `empty`: none. `changed`: one is
+// another tool now, one is gone. `readers`: somebody else reads the channel since. `refused`: the system's check says no.
+const toolsShown = asked ? params.get('tools') : null
+const sampleTools = channelTools('sam', toolsShown === 'on' ? ['ana', 'sam'] : ['sam'])
+if (toolsShown) {
+  sampleBots.state.bots.set('design', [{ botId: 'scout', name: 'Scout', instanceId: 'claude', model: 'sonnet', instructions: '', allowed: ['sam'], state: 'ready' }])
+  if (toolsShown !== 'empty') sampleTools.give('search_mail', 'read_sheet')
+  if (toolsShown === 'changed') {
+    sampleTools.state.available = sampleTools.state.available.filter(({ tool }) => tool !== 'read_sheet')
+    sampleTools.state.available[0]!.digest = 'mail-search_mail-2'
+  }
+  if (toolsShown === 'readers') sampleTools.state.readerIds = ['ana', 'sam']
+  if (toolsShown === 'refused') sampleTools.state.confirms = false
+}
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -136,6 +155,11 @@ if (mode.startsWith('bot')) {
     for (let i = 0; i < 40; i++)
       api.group.members.push({ memberId: (i * 7919 + 4096).toString(16).padStart(8, 'a'), name: i % 9 ? 'Person ' + i : 'Sam', role: 'member' })
 }
+// `view=bots&reads=1`: a bot of this channel that reads another one, and one elsewhere that reads this one.
+let crossReads: BotReads[] | undefined = params.has('reads') ? [
+  { botId: 'bot-0', channelId: 'general', reads: [{ channelId: 'design', also: ['sam'] }] },
+  { botId: 'bot-1', channelId: 'design', reads: [{ channelId: 'general', also: [] }] }
+] : undefined
 Object.assign(window, {
   sampleChat: chat,
   samplePermissions: asked,
@@ -146,10 +170,19 @@ Object.assign(window, {
         if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method === 'groups.access.list' && crossReads) return structuredClone({ account: 'account-mina', bots: crossReads })
+        if (method === 'groups.access.revoke' && crossReads) {
+          const { botId, channelId } = input as { botId: string; channelId: string }
+          crossReads = crossReads.map((bot) => bot.botId === botId ? { ...bot, reads: bot.reads.filter((read) => read.channelId !== channelId) } : bot)
+          return {}
+        }
+        if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
         if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
+        if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
+        if (method === 'groups.setup.list') return { setups: mode === 'setup' ? [sampleSetup(params.get('state') === 'stopped' ? 'stopped' : 'ask')] : [] }
         if (method === 'groups.reporting.read') return params.has('reporting') ? sampleReporting(params.get('reporting')) : {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
@@ -278,7 +311,9 @@ createRoot(document.getElementById('root')!).render(
       <ChatsSidebar />
     </div>
     {chat && <SampleChat />}
-    {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
+    {/* `view=setup`: the card for a whole Group, alone. `state=stopped`: halfway, at a refusal. */}
+    {mode === 'setup' ? <main style={{ flex: 1, padding: 32, maxWidth: 760 }}><BotGroupSetupCard botId="atlas" botName="Atlas" /></main>
+      : replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
     <ChatDialogsHost />
   </div>
 )
@@ -287,6 +322,8 @@ if (chat) {
   while (!useGroupsStore.getState().connected) await new Promise((resolve) => setTimeout(resolve, 20))
   await open()
 }
+// `page=settings` stops at the bot's Agent settings, where Tools is a line.
+if (toolsShown) openBotSheet({ groupId: 'atlas', botId: 'scout', ...(params.get('page') === 'settings' ? {} : { page: 'tools' as const }) })
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
   for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Agent settings of Release helper']) {

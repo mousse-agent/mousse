@@ -247,6 +247,33 @@ ask any number of bots where the Group takes that, and 32 elsewhere. The bot is 
 tags more ends with how many were not asked. Which bots it asks is kept with the answer, so a retry never sends another list;
 only when the server refuses that many (`update_required`) and the client keeps nothing of it does the message go again with the first 32.
 
+#### Work between channels
+
+This is off (`HANDOFFS_ON` in `src/mms/groups/handoffs/ChannelHandoffs.ts`) until its hosted security tests pass. While it
+is off no setup offers it and nothing is posted, also of what was kept.
+
+A bot can give work to a bot in another channel, on the routes its owner agreed to in a Group setup. It writes the work
+in a block of its answer. Mousse posts only those words in the other channel and brings the answer back. Both messages go
+out under the owner's name, and say first which bot wrote them and that the owner did not. Only a question of the owner,
+or a schedule of theirs, can begin it. Work never returns to a bot it went through and passes three bots at most.
+
+- **Where it comes from** is kept, sealed, before the message is sent: the bots, the route, the owner's message it began
+  with, the reporting lines and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
+  only looks like it is unknown, and neither has the owner's authority: not their tools, not other bots, not what the bot
+  reads in other channels.
+- **Checked again** before each post: the route, the reporting lines, both bots' places and channels, and in the Group
+  itself that nobody joined since (`groups.send.guarded`). A Group or client that can't promise that gets nothing.
+- **Where the lines want a yes,** the manager they name is asked in private, without tools or a message in a channel. If it
+  gives no plain answer, or the lines name the owner, it waits in **Group settings > Bots > Work between channels** for a day.
+  One yes sends that work once, under those lines only.
+- **One shared task** stands for each piece of work, where the owner approved tasks. It is there before the message, is done
+  when the answer went back and blocked when none came. A bot that may not give the task gives no work either. The task
+  never holds the answer.
+- **Routes** are removed one at a time in the same settings, also offline. Work under way on it ends and no result is shown.
+- **Not answered:** a bot that says nothing for an hour, or was asked before Mousse restarted. The first channel is told.
+- **Both bots must run on this computer.** Another computer has no record of where the message comes from, and an older
+  Mousse there would take it for the owner's own.
+
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
 The bot can catch up on mentions made while Mousse was closed. A personal bot can't: each start of Mousse is a new
@@ -262,7 +289,8 @@ still the version that an earlier answer rested on, so an edit made after the qu
 
 When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
 (`BotEngine.answerInGroup`) and can use tools. Nobody else's question gets there: other people get the same answer
-without tools as from any Group bot.
+without tools as from any Group bot. A question from another bot of the same owner gets there only with tools given for it,
+as below.
 
 | Who is in the Group | What the bot can use |
 |---|---|
@@ -289,6 +317,24 @@ without tools as from any Group bot.
 - **When an answer is cut off** within the same login, the question is asked once more with the web alone, as the first try
   may have acted already. After a restart of Mousse it is dropped.
 
+#### Tools for a channel
+
+The owner can give a bot single MCP tools for its channel (`ChannelTools`), in the bot's **Agent settings > Tools** or by
+approving a Group setup. It then has them when another of the owner's bots asks it for the owner, and while other people read
+the channel. Nothing is given by default, no bot can give one, and none is more than the bot has in the owner's own chat.
+
+- **What ends one:** the owner removes it, the tool is not the one the owner saw (its server's settings, its inputs or whether
+  it says that it only reads), or other people read the channel. This is read again before each call, and right before it leaves.
+- **When a bot asks**, the turn has only these tools: no web, skill or extension, and nothing else of the owner's. Who reports
+  to whom must allow it too (`permit` with `tools`). While that is missing or can't be read, it has none.
+- **Whose words it was asked in** decides, not whose account carried them. The Group says it of a bot's mention, and the ledger
+  of handoffs of a message under the owner's name (`originOf`). Only a message known as the owner's own gets the owner's turn.
+  One whose origin is not proven gets no tool at all. This is kept with the question, so it holds after a restart.
+- **A tool that asks first** names the asking bot on its card. **Send** checks that bot and the grant again.
+- Other people's earlier messages are left out of a turn that has such a tool. A second try after a cut-off has none.
+
+They are sealed by the OS vault in `groups/tools`. Leaving the Group deletes them.
+
 ### Several messages in one answer
 
 A bot separates messages with a line `[NEXT MESSAGE]` (`replyMessages.ts`), at most 10. Each is a reply to the same
@@ -310,6 +356,30 @@ They know one by its whole format (`summaryFormat.ts`): the heading with its tim
 summary for the same time. A message with only that heading, or one that quotes a summary, is read like any other. One that
 copies the complete format is left out. This only prevents loops: it proves nothing about who wrote a message, and gives
 or takes no right.
+
+**Channels to sum up** in the same dialog names up to 16 other channels, and the summary of them is posted in this one. So
+projects can report to their department, and departments to the CEO's channel:
+
+- Mousse posts it only while everyone who reads this channel may read each of the others: its members, and the owners of
+  bots in it. It reads that from the Group before the model gets a message and again right before the summary goes out.
+  Otherwise nothing is posted and the schedule pauses until you resume it.
+- The Group's server takes the summary only while the Group is as it was at that last check (`expectedRevision`). When it
+  changed, nothing was posted, and Mousse checks again and sends the same words, a few times at once. After that the
+  summary waits like one whose Group can't be reached: until the list of Groups or the account changes, Mousse starts
+  again, or its next time comes. A change inside a Group alone does not wake it. Where the client or the server can't
+  promise this, no other channel is read and that time is skipped.
+- It also tells the targets and tasks of those channels: what changed since the last summary, and what is still blocked.
+  Mousse writes that part, not the model. It is read with the rights of your bots that answer in this channel, so it holds
+  only what a setup's card let them tell there. Without such a bot or view the summary has messages alone. It is read
+  right before each try to send. Words of an earlier try that tell of something the bot may not read any more are never
+  sent again. When the tasks can't be read, the summary says so (`rollupTasks.ts`).
+- Each channel has the same share of the limit, and its own place where the next summary goes on.
+- A channel's summary of itself is left out, as its messages are read anyway. One that came up from another channel is
+  read, so what a project reports reaches those above its department. Schedules of yours that would sum each other up in
+  a circle are refused. Those of another member are not seen, so a circle through theirs is not noticed.
+
+A Group setup can make check-ins and these summaries with the rest of the plan (`src/mms/groups/checkins/section.ts`). They
+are ordinary schedules of yours then.
 
 Your right to read and post is checked when it
 starts and again when the summary is written. The words are saved, closed by the OS vault, before they are sent
@@ -336,6 +406,23 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
 - The message's ID comes from the schedule and the time it was due, so a restart or a lost answer never posts it twice.
 - A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
 - Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
+
+### A whole Group from one card
+
+A personal bot can plan a whole Group in its private chat: a new Group on Mousse Plus or one that exists, its channels, the
+bots that join, and the parts below. It only proposes (`group_setup_propose`). Its owner reads everything on one card there
+and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups.ts`).
+
+- The yes covers exactly what the card showed: the plan, each line, the account. When a bot, a Group or a tool changed since,
+  the card has to be read again.
+- Mousse makes the changes as the owner, through the calls their own window uses. The bot gets no right over the Group.
+- A new channel is read by its owner alone, and a bot is asked by its owner alone, unless the card says otherwise.
+- A bot joins with one that exists already. A plan makes no bots, and uses only those of this computer.
+- Each write is kept before it is sent, closed by the OS vault. After a lost answer or a restart the same one is sent again,
+  so nothing is made twice. A step that nobody refused goes on by itself when the Groups can be reached again, five times at
+  most. After that, and after a refusal, the card says where it stopped, and **Try again** does only what is left.
+- **Stop here** takes nothing back: what was made stays, and is changed or removed in the Group as usual.
+- Work that a bot hands to another channel is not part of a plan yet (`SECTIONS_OFF` in `src/mms/groups/setup/sections.ts`).
 
 ### Reporting lines
 
@@ -371,6 +458,55 @@ remove them there, also offline.
   A change is sent until the server confirmed it. One that comes from an old state can only narrow. The page says while
   the server doesn't have it yet, or is too old for it: then bots on computers that never read the lines are not held.
 - A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
+
+### Bots that read other channels
+
+A bot answers in one channel, and the Group's server lets it read only that one. Its owner can let it read other channels
+too, by approving a Group setup's card that names each of them (`src/mms/groups/access`). A bot can only propose that.
+
+- It is no right in the Group. The computer that runs the bot reads those channels as its owner, so the bot never gets
+  what its owner can't read at that moment. Only that computer knows of it.
+- With each question a person asks, the bot gets the newest messages of those channels (24 of each, 48 KiB in all). What another
+  bot asks gets none.
+- Everyone in the bot's own channel reads its answers. So each of them, and the owner of each bot there, must read the
+  other channel too, or be named on the card. When someone else joins, the bot can't read that channel any more until the owner
+  approves it again. Answers it gave before stay readable to people who join later.
+- The Group is read again at one revision before the messages are read, and once more after. An answer with words of other
+  channels goes out only with the same approval, and names that revision (`expectedRevision`): the Group's server takes it only
+  while it is still there, so nobody who joins as it is posted gets it. Otherwise it is dropped, also after a restart. While the
+  Groups client can't do that (`groups.bots.reply.guarded`), the bot is given nothing of other channels. When only the server
+  can't, the answer is not posted.
+- An answer that was given other people's or bots' messages runs without the owner's connected tools and skills, also when the
+  owner is alone in the Group.
+- Private conversations and private replies are in no channel's history, so they are never part of it.
+- **Channel info > Reads across channels** lists them, and **Stop** ends one, also offline. A setup that runs again after
+  that does not bring it back, also after a restart. Leaving the Group deletes them. They are kept closed by the OS vault, for one account
+  and Group each. When they can't be opened, the bots that have some don't answer.
+### Targets and tasks
+
+Your bots in a Group can share targets and tasks: a company target, the department targets under it and their project
+tasks (`src/mms/groups/targets/GroupTargets.ts`). They begin with a Group setup that you approve on its card. Each has one
+bot, a state (open, working, blocked, done or dropped), and may have a note, a day, a count to reach and the item it serves.
+
+**They are kept only on this computer**, closed by the OS vault. The Group's server, its other members and your other
+computers don't have them. People in a channel read only what a bot says there. A bot that another computer runs has none.
+
+| A bot | May |
+|---|---|
+| In its own channel | Read the targets and tasks of every bot of yours there |
+| For another channel | Read them only when your card said so. It can then tell them to everyone in its own channel |
+| Its own | Change the state, note and count, and add tasks for itself. Not its targets, nor the title or day it was given |
+| Those of a bot with the same manager | Add a task, when it may pass work on. It can't change it afterwards |
+| Those of a bot that reports to it | Add tasks and targets, as far as the reporting lines you approved let it. To change one it must be able to read it |
+
+- No bot can let itself or another one read more: only your approved card does.
+- The bot's place, yours in each channel and the account are read again at each call, and the reporting line once more right
+  before a change is kept. A target the bot may not read sounds the same as one that is not there.
+- A change names the revision it was made for. An older one is refused, so two bots never overwrite each other, and the same
+  change sent again after a lost answer is made once.
+- A setup saves all of its targets in one write. One that was stopped left none of them, and can be tried again.
+- Nothing is asked on a timer: `GroupTargets.onChange` tells of each change, and `list` with `after` gives what changed
+  while Mousse was closed. Leaving or deleting the Group deletes them.
 
 ### Earlier personal bots
 

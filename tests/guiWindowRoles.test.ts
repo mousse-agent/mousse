@@ -756,6 +756,83 @@ describe('a message in a Group', () => {
     expect(changed).toEqual([params])
   })
 
+  describe("a tool given to a bot in a channel", () => {
+    const method = 'groups.channelTools.save'
+    const gives = { ...at, botId: 'c'.repeat(32), tools: [{ serverId: 'mail', tool: 'read', digest: 'd'.repeat(64) }] }
+    let saved: unknown[]
+    const save = (params: object = gives, from = main) => invoke('platform:request', from, { method, params })
+    beforeEach(() => {
+      saved = []
+      main.focused = true
+      groupConsent.mockClear()
+      // The Groups client does not know of these tools: they are kept by Mousse.
+      request.mockImplementation(async (op, input): Promise<any> => {
+        if (op === 'groups.capabilities') return { capabilities: [] }
+        if (op === method) saved.push(input)
+        return { version: 'v1' }
+      })
+    })
+
+    it('is sent once the system confirmed it, exactly as it was asked for', async () => {
+      groupConsent.mockResolvedValueOnce(true)
+      await expect(save()).resolves.toMatchObject({ ok: true, value: { version: 'v1' } })
+      expect(groupConsent).toHaveBeenCalledTimes(1)
+      expect(saved).toEqual([gives])
+    })
+
+    it('is not sent when the check is refused, cancelled or fails, and a repeat asks again', async () => {
+      groupConsent.mockResolvedValueOnce(false)
+      await expect(save()).resolves.toMatchObject({ ok: false, error: { code: 'not_confirmed' } })
+      groupConsent.mockRejectedValueOnce(new Error('no answer'))
+      await expect(save()).resolves.toMatchObject({ ok: false })
+      expect(saved).toEqual([])
+      groupConsent.mockResolvedValueOnce(true)
+      await expect(save()).resolves.toMatchObject({ ok: true })
+      expect(groupConsent).toHaveBeenCalledTimes(3)
+    })
+
+    it('is not sent from a window behind another, one that lost focus during the check, or the pill', async () => {
+      main.focused = false
+      await expect(save()).resolves.toMatchObject({ ok: false, error: { code: 'not_confirmed' } })
+      expect(groupConsent).not.toHaveBeenCalled()
+      main.focused = true
+      groupConsent.mockImplementationOnce(async () => { main.focused = false; return true })
+      await expect(save()).resolves.toMatchObject({ ok: false, error: { code: 'not_confirmed' } })
+      main.focused = pill.focused = true
+      await expect(save(gives, pill)).resolves.toMatchObject({ ok: false, error: { code: 'access_denied' } })
+      expect(saved).toEqual([])
+    })
+
+    it('is not sent when the window closed during the check', async () => {
+      groupConsent.mockImplementationOnce(async () => { main.destroyed = true; return true })
+      await expect(save()).resolves.toMatchObject({ ok: false })
+      expect(saved).toEqual([])
+    })
+
+    it('tells the window when what it was made for is not there any more', async () => {
+      groupConsent.mockResolvedValueOnce(true)
+      request.mockImplementation(async (op): Promise<any> => {
+        if (op === method) throw new MmsProtocolError('stale_revision', 'Changed')
+        return { capabilities: [] }
+      })
+      await expect(save()).resolves.toMatchObject({ ok: false, error: { code: 'stale_revision' } })
+    })
+
+    it('is taken away without the check, and only a plain yes to that counts', async () => {
+      const removes = { ...gives, tools: [], removing: true }
+      await expect(save(removes)).resolves.toMatchObject({ ok: true })
+      expect(groupConsent).not.toHaveBeenCalled()
+      for (const removing of ['true', 1, false]) await expect(save({ ...gives, removing })).resolves.toMatchObject({ ok: false })
+      expect(groupConsent).toHaveBeenCalledTimes(3)
+      expect(saved).toEqual([removes])
+    })
+
+    it('needs a press in the window', async () => {
+      await expect(platformApi.request(method, gives as never)).rejects.toMatchObject({ code: 'not_confirmed' })
+      expect(electron.preloadInvoke).not.toHaveBeenCalled()
+    })
+  })
+
   it.each<[string, object, boolean]>([
     ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'once' }, true],
     ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'today' }, true],

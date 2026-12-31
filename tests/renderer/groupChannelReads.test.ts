@@ -1,0 +1,181 @@
+// @vitest-environment jsdom
+/**
+ * Channel info's list of bots that read across channels, over the service that keeps them. What must not go wrong unseen: a
+ * Stop that did not hold (offline, after a restart, when it can't be saved), a read that ended and still shows, or a new
+ * approval that does not.
+ */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createElement } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ChannelReads } from '../../src/mms/groups/access/ChannelReads'
+import type { GroupAccessCalls } from '../../src/shared/groupAccess'
+import { atlas } from '../fixtures/groups/atlas'
+import { osVault } from '../mms/groups/sealedFolder'
+import { act } from './testAct'
+
+vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+const { GroupWorkspace } = await import('../../src/renderer/components/groups/GroupWorkspace')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
+
+;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+const before = (window as { mousse?: unknown }).mousse
+
+/** The sample Group names things by words, the service by the IDs a Group has. */
+const idOf = (name: string) => Buffer.from(name).toString('hex').padEnd(32, '0')
+const toIds = <T,>(value: T): T => JSON.parse(JSON.stringify(value), (key, one) =>
+  typeof one === 'string' && /Id$/.test(key) ? idOf(one) : Array.isArray(one) && /Ids$/.test(key) ? one.map(idOf) : one) as T
+const toNames = <T,>(value: T): T => JSON.parse(JSON.stringify(value).replace(/"([a-f0-9]{32})"/g, (_, id: string) =>
+  JSON.stringify(Buffer.from(id.replace(/(00)+$/, ''), 'hex').toString()))) as T
+
+let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>, folder: string
+let vault: ReturnType<typeof osVault>
+let service: ChannelReads
+let online: boolean
+let profile = 0
+/** Holds the answer to the next list back. */
+let hold: Promise<void> | undefined
+
+const start = () => (service = new ChannelReads({
+  owner: () => 'local', root: join(folder, 'access'), codec: () => vault,
+  groups: {
+    call: async (method: 'groups.info' | 'groups.channels.info', input: { groupId: string; channelId: string }) => {
+      if (!online) throw Object.assign(new Error(), { code: 'offline' })
+      return toIds(await api[method](toNames(input) as never))
+    }
+  } as never
+}))
+/** Notes answers in #general, which Mina and Jo read, as they do #design. */
+const approve = (opId: string) => service.approve({
+  account: 'local', groupId: idOf('atlas'), memberId: idOf('mina'), botId: idOf('notes'), channelId: idOf('general'), channelIds: [idOf('design')], also: [], opId
+}, () => true)
+
+const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
+const row = () => host.textContent!.includes('Reads across channels')
+const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Stop Notes reading #design"]')
+const stop = async () => {
+  await act(async () => button()!.click())
+  await settle()
+}
+async function open(channel = 'general') {
+  await act(async () => {
+    const id = 'reads-' + ++profile
+    useGroupsStore.getState().activate(id)
+    await useGroupsStore.getState().connect(id, api)
+    await useGroupsStore.getState().open('atlas', channel, 'channel')
+    root.render(createElement(GroupWorkspace))
+  })
+  await settle()
+}
+const reopen = async (channel?: string) => {
+  act(() => root.unmount())
+  root = createRoot(host)
+  await open(channel)
+}
+
+beforeEach(async () => {
+  api = atlas()
+  // Everyone in #general reads #design.
+  api.group.members = api.group.members.filter((one) => one.memberId !== 'sam')
+  folder = mkdtempSync(join(process.env.TMPDIR ?? tmpdir(), 'channel-info-'))
+  vault = osVault()
+  online = true
+  hold = undefined
+  start()
+  await approve('one')
+  ;(window as { mousse?: unknown }).mousse = {
+    platformRequest: {
+      request: async (method: string, input: never) => {
+        if (method === 'groups.access.list') {
+          const answer = toNames(service.list(idOf((input as { groupId: string }).groupId)))
+          const wait = hold
+          hold = undefined
+          await wait
+          return answer
+        }
+        if (method === 'groups.access.revoke') return service.revoke(toIds(input as GroupAccessCalls['groups.access.revoke'][0]))
+        throw Object.assign(new Error(), { code: 'method_not_available' })
+      }
+    },
+    chats: { onGroupsChanged: () => () => undefined }
+  }
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+})
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  useGroupsStore.getState().activate(null)
+  ;(window as { mousse?: unknown }).mousse = before
+  rmSync(folder, { recursive: true, force: true })
+})
+
+it('shows a read in both channels, and Stop ends it offline and for good after a restart', async () => {
+  await open('design')
+  expect(host.textContent).toContain('Reads this channel for #general')
+  await reopen('general')
+  expect(host.textContent).toContain('Reads #design')
+  online = false
+  api.online = () => false
+  await act(async () => useGroupsStore.setState({ online: false }))
+  await settle()
+  expect(button()!.disabled).toBe(false)
+  await stop()
+  expect(row()).toBe(false)
+  start()
+  online = true
+  api.online = () => true
+  // The setup that gave it runs again, and gives nothing back.
+  await approve('one')
+  await reopen()
+  expect(row()).toBe(false)
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+})
+
+it('says when a Stop could not be saved, though it holds already', async () => {
+  await open()
+  vault.osProtected = () => false
+  await stop()
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t save that')
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+})
+
+it('shows a new approval after a Stop, and stops that one too', async () => {
+  await open()
+  await stop()
+  await approve('two')
+  await reopen()
+  expect(button()).not.toBeNull()
+  await stop()
+  expect(row()).toBe(false)
+})
+
+it('never lets an earlier answer show what was stopped since', async () => {
+  await open()
+  let go = () => {}
+  hold = new Promise((resolve) => (go = resolve))
+  // The Group changed, so the list is read again, and that answer is late.
+  api.group.revision = '9007199254740994'
+  await act(async () => useGroupsStore.getState().refresh())
+  await settle()
+  if (button()) await stop()
+  else service.revoke({ groupId: idOf('atlas'), account: 'local', botId: idOf('notes'), channelId: idOf('design') })
+  go()
+  await settle()
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+  expect(row()).toBe(false)
+})
+
+it('keeps a read whose bot left the Group in the list, so that it can still be ended', async () => {
+  api.group.bots = api.group.bots.filter((bot) => bot.botId !== 'notes')
+  await open()
+  const former = host.querySelector<HTMLButtonElement>('[aria-label="Stop former bot reading #design"]')
+  expect(host.textContent).toContain('Former bot')
+  await act(async () => former!.click())
+  await settle()
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+  expect(row()).toBe(false)
+})

@@ -381,20 +381,22 @@ export const GROUP_PERMISSION_METHODS = [
 
 /** Only a direct action in the local app may authorize these changes. */
 export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
-  'groups.server.trust',
+  'groups.server.trust', 'groups.setup.approve',
   'groups.roles.save', 'groups.roles.remove', 'groups.rights.save', 'groups.rights.agree',
   'groups.personal.add', 'groups.phone.review.confirm', 'groups.approvals.decide', 'groups.approvals.revise', 'groups.approvals.end',
   'groups.requests.confirm', 'groups.requests.mine',
-  'groups.tools.signIn', 'groups.tools.remove'
-] satisfies (GroupPermissionMethod | 'groups.server.trust')[])
+  'groups.tools.signIn', 'groups.tools.remove', 'groups.channelTools.save'
+] satisfies (GroupPermissionMethod | 'groups.server.trust' | 'groups.setup.approve' | 'groups.channelTools.save')[])
 
 /**
  * Whether one of these changes needs the system's own check (Touch ID, Windows Hello) beside the press in Mousse. A plain
  * no, or an end, gives nobody anything. Whatever is not exactly that needs it.
  */
 export function needsSystemConsent(method: string, params: unknown): boolean {
-  const { decision, yes } = (params ?? {}) as { decision?: unknown; yes?: unknown }
+  const { decision, yes, removing } = (params ?? {}) as { decision?: unknown; yes?: unknown; removing?: unknown }
   if (method === 'groups.approvals.end') return false
+  // The service refuses one that says so and would still give a tool.
+  if (method === 'groups.channelTools.save') return removing !== true
   if (method === 'groups.approvals.decide') return decision !== 'reject'
   if (method === 'groups.requests.confirm' || method === 'groups.rights.agree') return yes !== false
   return GROUP_CONSENT_METHODS.has(method)

@@ -82,7 +82,7 @@ jobs:
       - run: npm ci
       - run: >-
           npx vitest run --maxWorkers=2
-          tests/mms/groups/ tests/cronClockChanges.test.ts tests/renderer/groupSchedules.test.ts tests/renderer/groupResponders.test.ts tests/guiWindowRoles.test.ts tests/groupConsent.test.ts
+          tests/mms/groups/ tests/cronClockChanges.test.ts tests/renderer/groupSchedules.test.ts tests/renderer/groupChannelReads.test.ts tests/renderer/groupResponders.test.ts tests/guiWindowRoles.test.ts tests/groupConsent.test.ts
           tests/renderer/groupAudience.test.ts tests/renderer/newBotDialog.test.ts
           tests/groupsBench.test.ts tests/groupsBenchJoint.test.ts tests/groupsBenchJointFresh.test.ts
           tests/extensions/trustAndInstaller.test.ts tests/extensions/manifestAndSafety.test.ts
@@ -165,6 +165,10 @@ jobs:
           done
           sudo chown root:root node_modules/electron/dist/chrome-sandbox
           sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+      # For a person to look at, in the artifact below. Another view is one more line in SHOTS.
+      - name: Take pictures of the Group controls
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: timeout --kill-after=10s 4m node scripts/groups-bench/preview-shots.mjs --out "$RUNNER_TEMP/groups-live/pictures"
       - name: Use them together
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |

@@ -1,0 +1,426 @@
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { GroupSetups, type GroupSetupsDeps } from '../../../src/mms/groups/setup/GroupSetups'
+import { registerSetups } from '../../../src/mms/groups/setup/registerSetups'
+import { LargeReplies } from '../../../src/mms/groups/largeReplies'
+import type { GroupSetupSection } from '../../../src/mms/groups/setup/section'
+import { SECTIONS_OFF, setupSections } from '../../../src/mms/groups/setup/sections'
+import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import type { HandlerContext } from '../../../src/mms/protocol/handlers'
+import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { GROUP_CONSENT_METHODS, needsSystemConsent } from '../../../src/shared/groupPermissions'
+import { osVault } from './sealedFolder'
+
+/**
+ * A setup makes exactly what its owner agreed to, once. Inputs: a lost answer at every write, a restart, a Group that
+ * changes meanwhile, a refusal, another sign-in, a no while it runs, and a plan that is not what the card showed. The
+ * Group is a class in this file: no real Group, bot or message exists.
+ */
+const hex = (n: number) => n.toString(16).padStart(32, '0')
+const [GROUP, GENERAL, ME] = [1, 2, 10].map(hex) as [string, string, string]
+const no = (code: string) => new DomainRpcError(code, code)
+
+class FakeWorld {
+  account: string | undefined = 'acc'
+  exists = false
+  revision = 5
+  me = ME
+  name = 'Acme'
+  channels = [{ channelId: GENERAL, name: 'general', isGeneral: true, memberIds: [ME], botIds: [] as string[] }]
+  bots: { botId: string; mousseBotId: string; channelId: string; to: unknown }[] = []
+  /** What each operation ID did, as the client keeps it. */
+  ops = new Map<string, { input: string; answer: unknown }>()
+  writes: string[] = []
+  watched: string[] = []
+  before: (method: string) => unknown = () => undefined
+  /** After the Group did it: a throw here loses the answer. */
+  after: (method: string) => unknown = () => undefined
+
+  private once(method: string, opId: string, input: unknown, make: () => unknown) {
+    const kept = this.ops.get(opId)
+    const text = JSON.stringify(input)
+    if (kept) {
+      if (kept.input !== text) throw no('id_conflict')
+      return kept.answer
+    }
+    const answer = make()
+    this.ops.set(opId, { input: text, answer })
+    this.writes.push(method)
+    return answer
+  }
+  hosted = {
+    state: async () => ({ displayName: 'Ana' }),
+    create: async (input: any) => {
+      await this.before('groups.create')
+      const answer = this.once('groups.create', input.opId, input, () => {
+        this.exists = true
+        this.name = input.name
+        return { state: 'created', groupId: GROUP, channelId: GENERAL }
+      })
+      await this.after('groups.create')
+      return answer as any
+    },
+    status: async () => ({ state: 'failed', errorCode: 'not_found' }) as any
+  }
+  groups = {
+    watch: async ({ groupId }: { groupId: string }) => {
+      await this.before('groups.watch')
+      this.watched.push(groupId)
+      return { groupId, channels: [] }
+    },
+    unwatch: () => undefined,
+    call: async (method: string, input: any): Promise<any> => {
+      await this.before(method)
+      const answer = this.answer(method, input)
+      await this.after(method)
+      return answer
+    }
+  }
+  private answer(method: string, input: any) {
+    if (method === 'groups.list') return { groups: [] }
+    if (!this.exists) throw no('not_found')
+    if (method === 'groups.info') return { groupId: GROUP, name: this.name, revision: String(this.revision), myMemberId: this.me, role: 'owner', membersCanAddChannels: true, channels: this.channels, members: [], bots: this.bots }
+    if (method === 'groups.channels.info') return this.channels.find((c) => c.channelId === input.channelId)
+    if (method === 'groups.commands.status') {
+      const kept = this.ops.get(input.opId)
+      if (!kept) throw no('not_found')
+      return { opId: input.opId, state: 'committed', result: kept.answer }
+    }
+    if (method === 'groups.channels.create')
+      return this.once(method, input.opId, input, () => {
+        if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+        this.revision++
+        const channelId = hex(100 + this.channels.length)
+        this.channels.push({ channelId, name: input.name, isGeneral: false, memberIds: input.memberIds, botIds: [] })
+        return { channelId, revision: String(this.revision) }
+      })
+    throw no('unsupported')
+  }
+  permissions = async () => ({
+    'groups.personal.list': async () => {
+      await this.before('groups.personal.list')
+      return {
+        snapshotId: `snap-${this.revision}`, rolesVersion: 1,
+        bots: ['ceo', 'design'].map((id) => ({ mousseBotId: id, name: id, about: '', joined: this.bots.some((b) => b.mousseBotId === id) })),
+        template: { abilities: [{ abilityId: 'answer', version: 1, to: [] }] }
+      }
+    },
+    'groups.personal.add': async (input: any) => {
+      await this.before('groups.personal.add')
+      const answer = this.once('groups.personal.add', input.opId, input, () => {
+        if (input.snapshotId !== `snap-${this.revision}`) throw no('stale_revision')
+        this.revision++
+        const botId = hex(200 + this.bots.length)
+        this.bots.push({ botId, mousseBotId: input.mousseBotId, channelId: input.channelId, to: input.abilities[0].to })
+        return { botId }
+      })
+      await this.after('groups.personal.add')
+      return answer
+    }
+  }) as any
+}
+
+const plan = (more: Record<string, unknown> = {}) => ({
+  group: { name: 'Acme' },
+  channels: [{ key: 'exec', name: 'exec' }, { key: 'design', name: 'design' }],
+  bots: [
+    { key: 'ceo', mousseBotId: 'ceo', channel: 'exec', about: 'Runs the company.' },
+    { key: 'design', mousseBotId: 'design', channel: 'design', about: 'Draws.' }
+  ],
+  ...more
+})
+
+let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSection[], names: Record<string, string>
+const open: GroupSetups[] = []
+const vault = osVault()
+
+/** Mousse as it starts over what is on this disk. */
+function start(): GroupSetups {
+  setups = new GroupSetups({
+    profileId: 'p1', root, codec: () => vault, owner: () => world.account,
+    bots: () => Object.entries(names).map(([id, name]) => ({ id, name })),
+    hosted: world.hosted, groups: world.groups as never, permissions: world.permissions,
+    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, changed: () => undefined
+  } satisfies GroupSetupsDeps)
+  open.push(setups)
+  return setups
+}
+const one = () => setups.list('ceo')[0]!
+/** Until nothing runs: `stop` waits for a run, but ends it, so its state is watched instead. */
+async function settled() {
+  for (let left = 500; left; left--) {
+    await new Promise((resolve) => setImmediate(resolve))
+    const { state, steps } = one()
+    if (state !== 'running' || steps.some((step) => step.state === 'uncertain')) return one()
+  }
+  throw new Error('the setup did not settle')
+}
+async function agree() {
+  const { setupId, digest } = one()
+  await setups.approve({ setupId, digest })
+  return settled()
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'mousse-setups-'))
+  world = new FakeWorld()
+  sections = []
+  names = { ceo: 'Atlas', design: 'Iris' }
+  start()
+})
+afterEach(async () => {
+  await Promise.all(open.splice(0).map((s) => s.stop(true)))
+  rmSync(root, { recursive: true, force: true })
+})
+
+describe('proposing', () => {
+  it('makes nothing, and shows all of it', async () => {
+    const shown = await setups.propose('ceo', plan())
+    expect(world.writes).toEqual([])
+    expect(shown.state).toBe('proposed')
+    const words = shown.lines.flatMap((part) => part.lines.map((line) => line.text)).join('\n')
+    for (const word of ['Acme', '#exec', '#design', 'Atlas', 'Iris', 'Only you can ask it', 'Runs the company.']) expect(words).toContain(word)
+    expect(shown.lines.find((part) => part.title === 'Bots')!.lines.filter((line) => line.grants)).toHaveLength(2)
+  })
+
+  it.each([
+    ['somebody else’s bot', plan({ bots: [{ key: 'x', mousseBotId: 'stranger', channel: 'exec', about: '' }] })],
+    ['a bot in no channel of the plan', plan({ bots: [{ key: 'x', mousseBotId: 'ceo', channel: 'nowhere', about: '' }] })],
+    ['the same bot twice', plan({ bots: ['a', 'b'].map((key) => ({ key, mousseBotId: 'ceo', channel: 'exec', about: '' })) })],
+    ['a field the card would not show', { ...plan(), admins: ['ceo'] }],
+    ['a name that turns the line around', plan({ group: { name: 'Ac\u202eme' } })],
+    ['a part that is off', plan({ sections: { handoffs: { routes: [] } } })]
+  ])('refuses %s', async (_what, asked) => {
+    await expect(setups.propose('ceo', asked)).rejects.toThrow()
+    expect(setups.list('ceo')).toEqual([])
+  })
+
+  it('shows the real names of an existing Group, not the bot’s word for them', async () => {
+    world.exists = true
+    world.name = 'Family'
+    const shown = await setups.propose('ceo', plan({ group: { groupId: GROUP }, channels: [{ key: 'exec', name: 'harmless', channelId: GENERAL }], bots: [] }))
+    expect(shown.groupName).toBe('Family')
+    expect(JSON.stringify(shown.lines)).toContain('#general')
+    expect(JSON.stringify(shown.lines)).not.toContain('harmless')
+  })
+
+  it('says that a bot is there already, gives it nothing, and refuses to move it', async () => {
+    world.exists = true
+    world.bots.push({ botId: hex(300), mousseBotId: 'ceo', channelId: GENERAL, to: [] })
+    const there = { key: 'ceo', mousseBotId: 'ceo', channel: 'all', about: '' }
+    const channels = [{ key: 'all', name: 'general', general: true }, { key: 'exec', name: 'exec' }]
+    const shown = await setups.propose('ceo', plan({ group: { groupId: GROUP }, channels, bots: [there] }))
+    expect(shown.lines.find((part) => part.title === 'Bots')!.lines).toEqual([{ text: 'Atlas is in #general already, and stays as it is.' }])
+    expect((await agree()).state).toBe('done')
+    expect(world.writes).toEqual(['groups.channels.create'])
+    await expect(setups.propose('ceo', plan({ group: { groupId: GROUP }, channels: channels.slice(0, 1).concat({ key: 'new', name: 'new' }), bots: [{ ...there, channel: 'new' }] }))).rejects.toThrow('another channel')
+  })
+
+  it('takes the place of the one that waits', async () => {
+    await setups.propose('ceo', plan())
+    const { setupId } = await setups.propose('ceo', plan({ group: { name: 'Other' } }))
+    expect(setups.list('ceo').map((s) => s.setupId)).toEqual([setupId])
+    expect(readdirSync(root)).toHaveLength(1)
+  })
+})
+
+describe('the owner’s yes', () => {
+  it('makes the Group, its channels for the owner alone, and the bots the owner alone can ask', async () => {
+    await setups.propose('ceo', plan())
+    expect((await agree()).state).toBe('done')
+    expect(world.writes).toEqual(['groups.create', 'groups.channels.create', 'groups.channels.create', 'groups.personal.add', 'groups.personal.add'])
+    expect(world.channels.slice(1).map((c) => c.memberIds)).toEqual([[ME], [ME]])
+    expect(world.bots.map((b) => [b.mousseBotId, world.channels.find((c) => c.channelId === b.channelId)!.name])).toEqual([['ceo', 'exec'], ['design', 'design']])
+    expect(world.bots.map((b) => b.to)).toEqual([[{ kind: 'person', memberId: ME }], [{ kind: 'person', memberId: ME }]])
+  })
+
+  it('counts only for what was shown', async () => {
+    const { setupId } = await setups.propose('ceo', plan())
+    await expect(setups.approve({ setupId, digest: '0'.repeat(64) })).rejects.toMatchObject({ code: 'setup_changed' })
+    const { digest } = one()
+    names.ceo = 'Somebody else'
+    await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'setup_changed' })
+    expect(world.writes).toEqual([])
+  })
+
+  it('counts only for the account it was given in', async () => {
+    const { setupId, digest } = await setups.propose('ceo', plan())
+    world.account = 'other'
+    await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'not_found' })
+    expect(setups.list('ceo')).toEqual([])
+  })
+
+  it('needs another look when an existing Group was renamed meanwhile', async () => {
+    world.exists = true
+    const { setupId, digest } = await setups.propose('ceo', plan({ group: { groupId: GROUP } }))
+    world.name = 'Renamed'
+    await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'setup_changed' })
+    expect(one()).toMatchObject({ groupName: 'Renamed', state: 'proposed' })
+  })
+})
+
+describe('what goes wrong on the way', () => {
+  it.each(['groups.create', 'groups.channels.create', 'groups.personal.add'])('makes nothing twice when the answer to %s is lost, also over a restart', async (method) => {
+    await setups.propose('ceo', plan())
+    let lose = true
+    world.after = (m) => { if (m === method && lose) { lose = false; throw no('unavailable') } }
+    expect((await agree()).steps.some((step) => step.state === 'uncertain')).toBe(true)
+    await setups.stop(true)
+    start().ready()
+    expect((await settled()).state).toBe('done')
+    expect(world.writes.filter((m) => m === 'groups.create')).toHaveLength(1)
+    expect(world.channels.map((c) => c.name)).toEqual(['general', 'exec', 'design'])
+    expect(world.bots.map((b) => b.mousseBotId)).toEqual(['ceo', 'design'])
+  })
+
+  it('goes on when the Group changes between reading and writing', async () => {
+    await setups.propose('ceo', plan())
+    let changes = 2
+    world.before = (m) => { if ((m === 'groups.channels.create' || m === 'groups.personal.add') && changes-- > 0) world.revision++ }
+    expect((await agree()).state).toBe('done')
+    expect(world.channels).toHaveLength(3)
+    expect(world.bots).toHaveLength(2)
+  })
+
+  it('stops at a refusal, keeps what was made, and goes on from there when its owner tries again', async () => {
+    await setups.propose('ceo', plan())
+    world.before = (m) => { if (m === 'groups.personal.add') throw no('access_denied') }
+    const stopped = await agree()
+    expect(stopped.state).toBe('stopped')
+    expect(stopped.steps.map((s) => s.state)).toEqual(['done', 'done', 'done', 'refused', 'waiting'])
+    // Word that the Groups may work again changes nothing about a no.
+    setups.ready()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(world.bots).toEqual([])
+    world.before = () => undefined
+    expect((await agree()).state).toBe('done')
+    expect(world.writes.filter((m) => m === 'groups.channels.create')).toHaveLength(2)
+  })
+
+  it('stops by itself after a few tries, and never on a timer', async () => {
+    await setups.propose('ceo', plan())
+    let asked = 0
+    world.before = (m) => { if (m === 'groups.create') { asked++; throw no('unavailable') } }
+    await agree()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(asked).toBe(1)
+    for (let n = 0; n < 9; n++) {
+      setups.ready()
+      await new Promise((resolve) => setTimeout(resolve, 5))
+    }
+    expect(asked).toBe(5)
+    expect(one().state).toBe('stopped')
+  })
+
+  it.each([['another sign-in', () => { world.account = 'other' }], ['its owner’s no', () => { setups.end(one().setupId) }]])('does nothing more after %s', async (_what, happen) => {
+    await setups.propose('ceo', plan())
+    world.after = (m) => { if (m === 'groups.create') happen() }
+    const { setupId, digest } = one()
+    await setups.approve({ setupId, digest })
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(world.writes).toEqual(['groups.create'])
+    world.account = 'acc'
+    world.after = () => undefined
+    // What was made before the no is still told truthfully.
+    if (one().state === 'ended') expect(one()).toMatchObject({ groupId: GROUP })
+    else {
+      setups.ready()
+      expect((await settled()).state).toBe('done')
+      expect(world.writes.filter((m) => m === 'groups.create')).toHaveLength(1)
+    }
+  })
+
+  it('never goes on in a Group where its owner is somebody else by now', async () => {
+    await setups.propose('ceo', plan())
+    let fail = true
+    world.before = (m) => { if (m === 'groups.personal.add' && fail) { fail = false; throw no('unavailable') } }
+    await agree()
+    world.me = hex(77)
+    setups.ready()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(one().state).toBe('stopped')
+    expect(world.bots).toEqual([])
+  })
+
+  it('makes nothing without the OS vault', async () => {
+    const bare = new GroupSetups({
+      profileId: 'p1', root, codec: () => osVault('me', { protected: false }), owner: () => 'acc', bots: () => [{ id: 'ceo', name: 'Atlas' }, { id: 'design', name: 'Iris' }],
+      hosted: world.hosted, groups: world.groups as never, permissions: world.permissions, joined: () => undefined, sections: [], changed: () => undefined
+    })
+    await expect(bare.propose('ceo', plan())).rejects.toMatchObject({ code: 'unprotected' })
+    expect(readdirSync(root)).toEqual([])
+  })
+})
+
+describe('the other parts', () => {
+  const part = (id: string, ran: string[], fail?: () => unknown): GroupSetupSection<{ words: string }> => ({
+    id, title: id, schema: {},
+    read: (value) => {
+      const words = (value as { words?: unknown }).words
+      if (typeof words !== 'string') throw new Error('words must be text')
+      return { words }
+    },
+    lines: ({ words }, at) => [{ text: `${at.bot('ceo')}: ${words}`, grants: true }],
+    steps: () => [{ id: 'only', text: id, run: async (at) => {
+      await fail?.()
+      ran.push(`${id} ${at.botId('ceo') === world.bots[0]!.botId} ${at.channelId('exec') === world.channels[1]!.channelId} ${at.memberId === ME} ${at.opId}`)
+    } }]
+  })
+
+  it('run after the bots, in order, with real IDs, and the same operation ID when repeated', async () => {
+    const ran: string[] = [], ids: string[] = []
+    let lose = true
+    const late = part('checkins', ran)
+    const steps = late.steps
+    late.steps = (value, at) => steps(value, at).map((step) => ({ ...step, run: async (run) => {
+      ids.push(run.opId)
+      if (lose) { lose = false; throw no('cannot_check') }
+      await step.run(run)
+    } }))
+    sections = setupSections({ checkins: late, access: part('access', ran) })
+    start()
+    await setups.propose('ceo', plan({ sections: { checkins: { words: 'daily' }, access: { words: 'all' } } }))
+    await agree()
+    setups.ready()
+    expect((await settled()).state).toBe('done')
+    expect(ran.map((line) => line.split(' ').slice(0, 4).join(' '))).toEqual(['access true true true', 'checkins true true true'])
+    expect(new Set(ids).size).toBe(1)
+    expect(ids).toHaveLength(2)
+  })
+
+  it('leave handoffs out while they are off', () => {
+    expect(SECTIONS_OFF.has('handoffs')).toBe(true)
+    expect(setupSections({ handoffs: part('handoffs', []) })).toEqual([])
+    expect(setupSections({ handoffs: part('handoffs', []) }, new Set())).toHaveLength(1)
+  })
+})
+
+describe('who can answer', () => {
+  it('needs the system’s check for a yes, and none for a no', () => {
+    expect(GROUP_CONSENT_METHODS.has('groups.setup.approve')).toBe(true)
+    expect(needsSystemConsent('groups.setup.approve', {})).toBe(true)
+    expect(needsSystemConsent('groups.setup.end', {})).toBe(false)
+  })
+
+  const context = (connection: Record<string, unknown> = {}, more: Record<string, unknown> = {}) => ({
+    connection: { id: 'w', capabilities: new Set([CHAT_CAPABILITY]), clientType: 'gui', binding: { profileId: 'p1', epoch: 1 }, ...connection }, ...more
+  }) as unknown as HandlerContext
+
+  it.each([
+    ['a command line', context({ clientType: 'cli' })],
+    ['another computer', context({ bridgeCaller: { node: 'n' } })],
+    ['an agent’s thread', context({}, { routedAgent: {} })]
+  ])('refuses %s', async (_who, other) => {
+    const domains = new DomainHandlerRegistry()
+    registerSetups(domains, async () => setups, new LargeReplies())
+    const { setupId, digest } = await setups.propose('ceo', plan())
+    for (const [method, params] of [['list', { mousseBotId: 'ceo' }], ['approve', { setupId, digest }], ['end', { setupId }]] as const)
+      await expect(domains.dispatch(other, 'groups.setup.' + method, params)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(one().state).toBe('proposed')
+    await expect(domains.dispatch(context(), 'groups.setup.approve', { setupId })).rejects.toMatchObject({ code: 'invalid_params' })
+    await domains.dispatch(context(), 'groups.setup.end', { setupId })
+    expect(one().state).toBe('ended')
+  })
+})

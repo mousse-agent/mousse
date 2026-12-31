@@ -4,7 +4,7 @@ import type { GroupInfo } from '../../../shared/groups'
 import type { ResponderCalls, ResponderModel } from '../../../shared/groupResponders'
 import { wireBotLook, type KnownBotLook } from '../../../shared/bots/personal/look'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { BookOpen, Palette, Pause, Play, Settings, ShieldCheck, Trash2 } from '../../lib/icons'
+import { BookOpen, Palette, Pause, Play, Settings, ShieldCheck, Trash2, Wrench } from '../../lib/icons'
 import { useBotsStore } from '../../stores/botsStore'
 import { useGroupPermissions, useGroupRead, useOffered } from '../../stores/groupPermissions'
 import { offers, removableBots, useGroupsStore, type GroupView } from '../../stores/groupsStore'
@@ -17,6 +17,7 @@ import { PanelTabStrip } from '../PanelTabStrip'
 import { Modal } from '../ui/Modal'
 import { GroupBotAccess, openBotSheet, useBotSheet, type BotPage } from './GroupBotSheet'
 import { useBotElsewhere } from './useBotElsewhere'
+import { GroupBotTools } from './GroupBotTools'
 import { RIGHTS_STATUS, STATES } from './GroupResponders'
 import { RemoveFromGroup } from './GroupSettings'
 import { groupBotLook } from './groupBotLooks'
@@ -55,6 +56,11 @@ function useAccessSummary(groupId: string, botId: string, offered: boolean): { t
 /** Read again each time the list comes back, so it has what was just saved. */
 function AccessRow({ groupId, botId, onOpen }: { groupId: string; botId: string; onOpen: () => void }) {
   return <NavRow icon={ShieldCheck} hue={3} title="Can use" page="use" summary={useAccessSummary(groupId, botId, true).text} onOpen={onOpen} />
+}
+
+/** Only a personal bot has its owner's tools to give. */
+function ToolsRow({ groupId, botId, onOpen }: { groupId: string; botId: string; onOpen: () => void }) {
+  return useAccessSummary(groupId, botId, true).personal ? <NavRow icon={Wrench} hue={2} title="Tools" page="tools" onOpen={onOpen} /> : null
 }
 
 /** Why a bot of this person has nothing to set here, now or at all. */
@@ -192,6 +198,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
 
   let body
   if (page === 'use' && access) body = <GroupBotAccess view={view} botId={bot.botId} onClose={() => go()} />
+  else if (page === 'tools' && here) body = <GroupBotTools view={view} bot={bot} onBack={() => go()} />
   else if (page === 'prompt' && shown)
     body = (
       <AboutPage id="prompt" title="Instructions" onBack={() => go()}>
@@ -310,6 +317,7 @@ function AgentSettings({ view, bot, page }: { view: GroupView; bot: GroupBot; pa
         <nav className="bot-about-group bot-about-nav" aria-label={`${bot.name}'s settings`}>
           {shown && <NavRow icon={BookOpen} hue={5} title="Instructions" page="prompt" summary={shown.instructions ? undefined : 'None'} onOpen={() => go('prompt')} />}
           {access && <AccessRow groupId={groupId} botId={bot.botId} onOpen={() => go('use')} />}
+          {access && here && <ToolsRow groupId={groupId} botId={bot.botId} onOpen={() => go('tools')} />}
           {shown?.model && <NavRow icon={Palette} hue={1} title="Appearance" onOpen={() => setLooking(true)} />}
         </nav>
       </div>

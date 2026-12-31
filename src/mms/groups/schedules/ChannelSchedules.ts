@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { CHANNEL_SCHEDULE_REFUSED, type ChannelSchedule, type ChannelScheduleCalls, type ChannelScheduleChange, type SchedulePlace, type ScheduleTime } from '../../../shared/groupSchedules'
 import type { ResponderModel } from '../../../shared/groupResponders'
 import type { RollupCalls, RollupSchedule, RollupScheduleChange } from '../../../shared/groupRollups'
-import { GROUP_SEND_PASSING, isGroupMessageText } from '../../../shared/groups'
+import { GROUP_SEND_PASSING, isGroupMessageText, type ChannelInfo, type GroupInfo } from '../../../shared/groups'
 import { parseSimpleCron } from '../../../shared/scheduleLabel'
 import type { JobSchedule, ScheduledJob, ScheduledJobChannel } from '../../../shared/types'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -10,7 +10,8 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
 import { computeNextRun } from '../../scheduled/computeNextRun'
 import type { ChannelRunResult, ScheduledChannelRunner, ScheduledJobService } from '../../scheduled/ScheduledJobService'
 import type { GroupService } from '../GroupService'
-import type { ScheduledRollups } from '../rollups/ScheduledRollups'
+import type { RollupNames, ScheduledRollups } from '../rollups/ScheduledRollups'
+import { withoutMentions } from '../rollups/withoutMentions'
 
 export interface ChannelSchedulesDeps {
   groups: Pick<GroupService, 'call' | 'capabilities'>
@@ -23,19 +24,28 @@ export interface ChannelSchedulesDeps {
     call(method: 'groups.rights.read', input: Record<string, unknown>): Promise<Record<string, unknown>>
   }>
   /** Writes what a schedule without a bot posts. */
-  rollups?: Pick<ScheduledRollups, 'offers' | 'words' | 'sent' | 'forget' | 'stop'>
+  rollups?: Pick<ScheduledRollups, 'offers' | 'name' | 'words' | 'ready' | 'cut' | 'sent' | 'forget' | 'stop'>
+  /**
+   * Whether somebody who is not in a channel may read it all the same, by a right the owner gave. Without it, or while it
+   * can't tell, only a channel's own people may.
+   */
+  mayRead?: (at: { groupId: string; channelId: string; memberId: string }) => Promise<boolean>
   codec?: () => SecretCodec
 }
 
 /** What the OS vault keeps closed (`ScheduledJobChannel.sealed`). */
-type Kept = { v: 1; channelId: string; memberId: string } & (Asks | Posts)
+type Kept = { v: 1 | 2; channelId: string; memberId: string } & (Asks | Posts)
 /** Asks a bot. */
 type Asks = { botId: string; text: string; rollup?: undefined }
-/** Posts a rollup of the channel, which mentions nobody. */
-type Posts = { rollup: ResponderModel; botId?: undefined; text?: undefined }
-type Asked = SchedulePlace & { botId?: string }
+/**
+ * Posts a rollup, which mentions nobody: of the channel, or of the others in `from`. The latter is kept as `v: 2`: a build
+ * that knows no `from` can't open it and posts nothing, instead of a summary of the wrong channel.
+ */
+type Posts = { rollup: ResponderModel & { from?: string[] }; botId?: undefined; text?: undefined }
+type Asked = SchedulePlace & { botId?: string; rollup?: { from?: string[] } }
 /** The names a message uses, as the Group has them now. */
-type Names = { channel: string; owner: string; bot: string }
+/** `revision`: the Group's, at which all of it was checked. */
+type Names = RollupNames & { bot: string; revision: string }
 
 const refusal = (code: string) => new DomainRpcError(code, 'Group request could not be completed')
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
@@ -50,6 +60,12 @@ class Refused extends DomainRpcError {
 
 const NO_MODEL = 'Its model can’t be used on this computer now.'
 const LOST = 'You can no longer post in this channel.'
+const LOST_SOURCE = 'You can no longer read a channel it sums up.'
+/** Why a run ended is kept outside the vault, so it never names a channel. */
+const NOT_FOR_ALL = 'Not everyone who reads this channel can read every channel it sums up.'
+const NOT_GUARDED = 'Summaries of other channels need an update of Mousse.'
+const GROUP_NOT_GUARDED = 'This Group’s server can’t take summaries of other channels yet.'
+const LOOP = 'These channels would sum each other up without end.'
 /** How often one occurrence is tried again after its Group could not be reached. */
 const TRIES = 5
 /** Reads of a Group that changes meanwhile. */
@@ -80,7 +96,7 @@ export const scheduledMessage = (botName: string, text: string) => `@${botName} 
  * The schedules of Group channels, kept as jobs of the one scheduler (`ScheduledJobService.channels`).
  *
  * - A run posts its owner's own message in that one channel, which mentions one bot of theirs, or is a rollup of the
- *   channel (`ScheduledRollups`) and mentions nobody. It gives nobody a right:
+ *   channel, or of others for its readers (`ScheduledRollups`), and mentions nobody. It gives nobody a right:
  *   the Group's server takes the message, and the bot its question, only as if the owner had typed it.
  * - The account, the owner's and the bot's place in the channel, and whether the Group lets the bot answer are read again
  *   at each run. One that is lost pauses the schedule, and only its owner resumes it.
@@ -131,28 +147,47 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     })
   }
 
-  /** Makes a schedule, or changes one. A paused one stays paused. */
-  async save(change: ChannelScheduleChange): Promise<{ id: string }> {
+  /** Makes a schedule, or changes one. A paused one stays paused. `wanted`: whether the owner's yes to it still holds. */
+  async save(change: ChannelScheduleChange, wanted: () => boolean = () => true): Promise<{ id: string }> {
     const { account, botId, text } = change
     this.mine(account)
-    const { bot } = await this.checked(change, () => this.owner() === account)
+    const { bot } = await this.checked(change, () => this.owner() === account && wanted())
     if (!isGroupMessageText(scheduledMessage(bot, text))) throw refusal('invalid_params')
     return this.keep(change, { botId, text })
   }
 
   /** The same for a schedule that posts a rollup. */
-  async saveRollup(change: RollupScheduleChange): Promise<{ id: string }> {
-    const { account, instanceId, model } = change
+  async saveRollup(change: RollupScheduleChange, wanted: () => boolean = () => true): Promise<{ id: string }> {
+    const { account, instanceId, model, from, ...rest } = change
     this.mine(account)
     if (!this.deps.rollups?.offers({ instanceId, model })) throw new Refused('skipped', NO_MODEL)
-    await this.checked(change, () => this.owner() === account)
-    return this.keep(change, { rollup: { instanceId, model } })
+    const rollup = { instanceId, model, ...(from ? { from } : {}) }
+    await this.checked({ ...change, rollup }, () => this.owner() === account && wanted())
+    if (from && this.loops(change, from)) throw new Refused('skipped', LOOP)
+    return this.keep({ ...rest, account }, { rollup })
+  }
+
+  /** The name for people of a model that can write a rollup here now. */
+  modelName(route: ResponderModel): string | undefined {
+    return this.deps.rollups?.name(route)
+  }
+
+  /** Whether what is posted in this channel would come back to it through this account's other schedules. */
+  private loops({ account, groupId, channelId, change }: RollupScheduleChange, from: string[]): boolean {
+    const goesTo = new Map<string, string[]>()
+    for (const job of this.jobsOf(account, groupId)) {
+      const kept = job.id === change?.id ? undefined : this.open(job.channel)
+      for (const source of kept?.rollup?.from ?? []) goesTo.set(source, [...(goesTo.get(source) ?? []), kept!.channelId])
+    }
+    const reached = new Set([channelId])
+    for (const channel of reached) for (const next of goesTo.get(channel) ?? []) reached.add(next)
+    return from.some((source) => reached.has(source))
   }
 
   private keep({ groupId, channelId, memberId, account, when, ...change }: Omit<ChannelScheduleChange, 'botId' | 'text'>, what: Asks | Posts): { id: string } {
     // Another account can have signed in while the Group was read.
     this.mine(account)
-    const channel: ScheduledJobChannel = { groupId, account, sealed: this.seal({ v: 1, channelId, memberId, ...what }) }
+    const channel: ScheduledJobChannel = { groupId, account, sealed: this.seal({ v: what.rollup?.from ? 2 : 1, channelId, memberId, ...what }) }
     const schedule = scheduleOf(when)
     if (!change.change) {
       const id = `channel-${digest(account, groupId, channelId, memberId, change.opId).slice(0, 32)}`
@@ -222,26 +257,44 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     const { channelId, botId } = kept
     try {
       const place = { ...kept, groupId }
-      const text = await this.words(jobId, at, place, account, await this.checked(place, live), live)
-      if (text === undefined) return this.done(jobId, { kind: 'nothing' })
-      // Writing a rollup takes a while: whether it may be posted is read again now that it is there.
-      if (kept.rollup) await this.checked(place, live)
-      if (!isGroupMessageText(text)) return { kind: 'ended', reason: 'Its message is too long now.' }
-      const recoverable = (await this.deps.groups.capabilities()).includes('groups.send.recoverable')
+      const capabilities = await this.deps.groups.capabilities()
+      const from = kept.rollup?.from
+      // What was read elsewhere may reach only those who were checked. Without that promise nothing is read at all.
+      if (from && !capabilities.includes('groups.send.guarded')) throw new Refused('skipped', NOT_GUARDED)
+      const names = await this.checked(place, live)
+      const words = await this.words(jobId, at, place, account, names, live)
+      if ('nothing' in words) return this.done(jobId, { kind: 'nothing' })
+      const recoverable = capabilities.includes('groups.send.recoverable')
       // After an account change the Groups are sent to only by who listed them since.
       const { signal } = new AbortController()
       await this.deps.groups.call('groups.list', {}, signal, true, { still: live })
-      await this.deps.groups.call('groups.send', {
-        groupId, channelId, clientMessageId: digest('channel-schedule', jobId, at).slice(0, 32), text, mentions: botId ? [botId] : [],
-        ...(recoverable ? { createdAt: Date.parse(at) } : {})
-      }, signal, true, { still: live })
-      return this.posted(jobId, at, kept)
+      for (let left = READS; ; left--) {
+        const ready = 'text' in words ? words : await this.deps.rollups!.ready(jobId, at, { groupId, channelId, from: from! }, names)
+        if ('nothing' in ready) return this.done(jobId, { kind: 'nothing' })
+        const { text } = ready
+        if (!isGroupMessageText(text)) return this.done(jobId, { kind: 'ended', reason: 'Its message is too long now.' })
+        // Writing a rollup takes a while: whether it may be posted is read again now that it is there, right before it goes out.
+        const now = kept.rollup ? await this.checked(place, live) : names
+        try {
+          await this.deps.groups.call('groups.send', {
+            groupId, channelId, clientMessageId: digest('channel-schedule', jobId, at).slice(0, 32), text, mentions: botId ? [botId] : [],
+            ...(recoverable ? { createdAt: Date.parse(at) } : {}),
+            ...(from ? { expectedRevision: now.revision } : {})
+          }, signal, true, { still: live })
+          return this.posted(jobId, at, kept)
+        } catch (error) {
+          // The Group changed after it was checked, and took nothing. All of it is checked again, for the same message.
+          if (!from || codeOf(error) !== 'stale_revision' || left <= 1) throw error
+        }
+      }
     } catch (error) {
       if (error instanceof Refused) return this.done(jobId, { kind: error.kind, reason: error.message })
       const code = codeOf(error)
       if (code === 'id_conflict') {
         // An earlier try of this occurrence arrived, with the words the schedule or its bot's name had then.
         if (!kept.rollup) return this.posted(jobId, at, kept)
+        // The same draft, sent before something in it could not be told any more.
+        if (this.deps.rollups?.cut(jobId, at)) return this.posted(jobId, at, kept, true)
         // A rollup is sent again with its saved words, so these are others: the saved ones were lost. Which messages the
         // earlier one covered is not known, and nothing says that these were taken. The next one covers them.
         return this.done(jobId, { kind: 'skipped', reason: 'Another summary was already made for this time.' })
@@ -252,25 +305,25 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       if (code === 'model_unavailable') return this.done(jobId, { kind: 'skipped', reason: NO_MODEL })
       if (code === 'model_failed') return this.done(jobId, { kind: 'skipped', reason: 'Its model did not answer.' })
       if (code === 'unprotected' || code === 'storage_unavailable') return this.done(jobId, { kind: 'skipped', reason: 'Secure storage on this computer was not available.' })
-      if (GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'stale_generation') return this.later(jobId, at)
+      if (code === 'unsupported' && kept.rollup?.from) return this.done(jobId, { kind: 'skipped', reason: GROUP_NOT_GUARDED })
+      if (GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'stale_revision' || code === 'stale_generation') return this.later(jobId, at)
       console.warn('[groups] a scheduled message was refused', { code })
       return this.done(jobId, { kind: 'skipped', reason: 'The Group did not take the message.' })
     }
   }
 
   /** What this run posts, if anything. Whether it may, and that it posts once, is decided around it. */
-  private async words(jobId: string, at: string, place: Kept & { groupId: string }, account: string, names: Names, still: () => boolean): Promise<string | undefined> {
-    if (!place.rollup) return scheduledMessage(names.bot, place.text)
+  private async words(jobId: string, at: string, place: Kept & { groupId: string }, account: string, names: Names, still: () => boolean): ReturnType<ScheduledRollups['words']> {
+    if (!place.rollup) return { text: scheduledMessage(names.bot, place.text) }
     const { groupId, channelId, memberId, rollup } = place
     const { rollups } = this.deps
     if (!rollups) throw refusal('model_unavailable')
-    const words = await rollups.words(jobId, at, { groupId, channelId, memberId, account, ...rollup }, names, still)
-    return 'text' in words ? words.text : undefined
+    return rollups.words(jobId, at, { groupId, channelId, memberId, account, ...rollup }, names, still)
   }
 
-  private posted(jobId: string, at: string, kept: Kept): ChannelRunResult {
+  private posted(jobId: string, at: string, kept: Kept, earlier = false): ChannelRunResult {
     try {
-      if (kept.rollup) this.deps.rollups?.sent(jobId, at)
+      if (kept.rollup) this.deps.rollups?.sent(jobId, at, earlier)
     } catch {
       // The next one covers the same messages again.
       console.warn('[groups] how far a rollup came could not be saved')
@@ -295,18 +348,23 @@ export class ChannelSchedules implements ScheduledChannelRunner {
    * Whether the owner can post in this channel now, and ask this bot there, read from the Group. The bot's answer is not
    * decided here: it checks each question itself.
    */
-  private async checked({ groupId, channelId, memberId, botId }: Asked, still: () => boolean): Promise<Names> {
+  private async checked({ groupId, channelId, memberId, botId, rollup }: Asked, still: () => boolean): Promise<Names> {
     const { groups } = this.deps
     for (let read = 0; read < READS; read++) {
       const info = await groups.call('groups.info', { groupId }, undefined, false, { still })
       const channel = await groups.call('groups.channels.info', { groupId, channelId }, undefined, false, { still })
       if (info.revision !== channel.revision) continue
       if (info.myMemberId !== memberId || !channel.memberIds.includes(memberId)) throw new Refused('ended', LOST)
-      const names = { channel: channel.name, owner: info.members.find((one) => one.memberId === memberId)?.name ?? 'its sender' }
+      const names = {
+        channel: channel.name, owner: info.members.find((one) => one.memberId === memberId)?.name ?? 'its sender',
+        sources: {}, quiet: (text: string) => withoutMentions(text, info), revision: info.revision
+      }
       if (botId === undefined) {
         if (channel.adminsOnly && info.role === 'member') throw new Refused('skipped', 'Only admins can post in this channel.')
+        const sources = rollup?.from ? await this.readable(info, channel, rollup.from, still) : {}
+        if (!sources) continue
         if (!still()) throw refusal('withdrawn')
-        return { ...names, bot: '' }
+        return { ...names, sources, bot: '' }
       }
       const bot = info.bots.find((one) => one.botId === botId)
       if (!bot || bot.ownerMemberId !== memberId) throw new Refused('ended', 'Its bot is no longer in this Group.')
@@ -322,6 +380,35 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       return { ...names, bot: bot.name }
     }
     throw refusal('unavailable')
+  }
+
+  /**
+   * Throws unless everyone who reads `channel` may read each of `from` too, as may the owner of a bot in it, on whose
+   * computer that bot reads. Gives the names of `from`, or nothing when the Group changed meanwhile, so that it is read again.
+   */
+  private async readable(info: GroupInfo, channel: ChannelInfo, from: string[], still: () => boolean): Promise<Record<string, string> | undefined> {
+    const { groupId } = info
+    const ownerOf = new Map(info.bots.filter((bot) => !bot.inactive).map((bot) => [bot.botId, bot.ownerMemberId]))
+    const owners = channel.botIds.map((botId) => ownerOf.get(botId)).filter((one) => one !== undefined)
+    const readers = new Set([...channel.memberIds, ...owners])
+    const names: Record<string, string> = {}
+    for (const channelId of from) {
+      const source = await this.deps.groups.call('groups.channels.info', { groupId, channelId }, undefined, false, { still }).catch((error: unknown) => {
+        if (codeOf(error) === 'access_denied' || codeOf(error) === 'not_found') throw new Refused('ended', LOST_SOURCE)
+        throw error
+      })
+      if (source.revision !== info.revision) return undefined
+      names[channelId] = source.name
+      // The owner reads it as its member: a right to read it does not make this computer able to.
+      if (!source.memberIds.includes(info.myMemberId)) throw new Refused('ended', LOST_SOURCE)
+      const inside = new Set(source.memberIds)
+      for (const memberId of readers) {
+        if (inside.has(memberId)) continue
+        const allowed = await this.deps.mayRead?.({ groupId, channelId, memberId }).catch(() => false)
+        if (allowed !== true) throw new Refused('ended', NOT_FOR_ALL)
+      }
+    }
+    return names
   }
 
   // ---------- what is kept ----------
@@ -373,7 +460,9 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     try {
       const kept = JSON.parse(this.vault()?.decrypt(Buffer.from(channel.sealed, 'base64')) ?? 'null') as Kept | null
       const what = kept?.rollup ? [kept.rollup.instanceId, kept.rollup.model] : [kept?.botId, kept?.text]
-      return kept?.v === 1 && [kept.channelId, kept.memberId, ...what].every((part) => typeof part === 'string') ? kept : undefined
+      const from = kept?.rollup?.from
+      if (from !== undefined && !(Array.isArray(from) && from.length)) return undefined
+      return kept?.v === (from ? 2 : 1) && [kept.channelId, kept.memberId, ...what, ...(from ?? [])].every((part) => typeof part === 'string') ? kept : undefined
     } catch {
       return undefined
     }
