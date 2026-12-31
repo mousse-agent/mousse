@@ -1063,6 +1063,7 @@ export function ChangesPanel() {
           state={footer}
           path={folderId}
           scope={gitScope}
+          threadId={ownThreadId}
           commits={git.commits}
           model={model}
           running={running}

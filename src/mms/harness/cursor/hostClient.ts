@@ -92,7 +92,8 @@ export function cursorHostEnv(base: NodeJS.ProcessEnv, extra: NodeJS.ProcessEnv 
 /** Starts the host entry with this process's runtime (Electron as Node, or Node). */
 export function spawnCursorHost(env: InstanceEnv, script: string, extra: NodeJS.ProcessEnv = {}): CursorHostTransport {
   const child = spawnHarness({ ...env, env: cursorHostEnv(env.env, extra) }, 'cursor-host', process.execPath, [script], {
-    stdio: ['pipe', 'pipe', 'pipe']
+    stdio: ['pipe', 'pipe', 'pipe'],
+    gitThread: null
   }) as ChildProcessWithoutNullStreams
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
   let stderrTail = ''

@@ -1,21 +1,11 @@
 import { useRef, useState, type ComponentProps } from 'react'
-import type { BotLook } from '../../../shared/bots/personal/look'
 import { Search, X } from '../../lib/icons'
 import { useGroupsStore, validName, type GroupView } from '../../stores/groupsStore'
 import { useGroupRead, useOffered } from '../../stores/groupPermissions'
-import { BotFace } from '../bots/face/BotFace'
-import { ChatAvatar } from '../chats/ChatAvatar'
 import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { readerWords } from './readerWords'
-import { parseWireBotLook } from './groupBotLooks'
-
-export function RosterAvatar({ name, bot = false, look }: { name: string; bot?: boolean; look?: BotLook }) {
-  if (bot && look) {
-    return <BotFace look={look} state="idle" size={28} view="head" still />
-  }
-  return <ChatAvatar name={name} />
-}
+import { GroupBotFace, PersonFace } from './GroupFace'
 
 export function SearchField({
   title,
@@ -58,7 +48,7 @@ export function SearchField({
   )
 }
 
-type Choice = { id: string; name: string; detail?: string; look?: BotLook; inactive?: boolean }
+type Choice = { id: string; name: string; detail?: string; look?: string; inactive?: boolean }
 
 export function Picker({
   title,
@@ -95,7 +85,7 @@ export function Picker({
           key={id}
           className={inactive ? 'is-inactive' : undefined}
           title={name + (id === locked ? ' (you)' : '')}
-          leading={<RosterAvatar name={name} bot={title === 'Bots'} look={look} />}
+          leading={title === 'Bots' ? <GroupBotFace bot={{ botId: id, look }} /> : <PersonFace person={{ memberId: id, name }} />}
           description={detail}
           control={
             <Switch
@@ -129,7 +119,7 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
       id: b.botId,
       name: b.name,
       detail: b.inactive ? 'Inactive' : undefined,
-      look: parseWireBotLook(b.look),
+      look: b.look,
       inactive: !!b.inactive
     }))
   const removed = creating

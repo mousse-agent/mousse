@@ -7,6 +7,7 @@ import {
   formatShare,
   groupMachineUsage,
   machineUsageParts,
+  measuredSnapshot,
   oldestMeasuredAt,
   offlineUsage,
   openTarget,
@@ -30,7 +31,7 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { showToast } from '../ui/Toast'
-import { StorageDonut, sliceColor } from './StorageDonut'
+import { StorageTreemap, sliceColor } from './StorageTreemap'
 
 const GROUP_OPTIONS: ReadonlyArray<{ value: UsageGroupBy; label: string }> = [
   { value: 'project', label: 'By project' },
@@ -76,7 +77,8 @@ export function StorageUsageView(props: StorageUsageViewProps) {
   const groups = results ? groupMachineUsage(results, by) : []
   const total = groups.reduce((sum, group) => sum + group.bytes, 0)
   const unavailable = (results ?? []).flatMap((result) => result.status === 'unavailable' ? [result] : [])
-  const answered = (results ?? []).some((result) => result.status === 'ready')
+  const unmeasured = (results ?? []).filter((result) => result.status === 'ready' && !measuredSnapshot(result))
+  const measured = (results ?? []).some((result) => measuredSnapshot(result))
   const notes = results ? usageNotes(results, now) : []
   const oldest = results ? oldestMeasuredAt(results) : undefined
   const showMachine = (results?.length ?? 0) > 1
@@ -120,22 +122,22 @@ export function StorageUsageView(props: StorageUsageViewProps) {
     </span>}
   >
     <div className="storage-usage-toolbar">
-      {answered && <StorageDonut groups={groups} />}
       <div className="storage-usage-head">
         <div className="storage-usage-summary">
           {!results && <DelayedLoader size="small" label="Measuring disk usage" data-testid="storage-usage-loading" />}
-          {results && !answered && <span className="settings-muted" data-testid="storage-usage-none">No usage to show.</span>}
-          {answered && <p className="storage-usage-total" data-testid="storage-usage-total">
+          {results && !measured && <span className="settings-muted" data-testid="storage-usage-none">{unmeasured.length ? 'Not measured yet' : 'No usage to show.'}</span>}
+          {measured && <p className="storage-usage-total" data-testid="storage-usage-total">
             {partialTotal ? 'At least ' : ''}<strong>{formatBytes(total)}</strong><span className="settings-muted"> in total</span>
           </p>}
         </div>
         <div className="storage-usage-filters">
-          {machines.length > 0 && <Select ariaLabel="Computer" size="small" data-testid="storage-machine-select" value={machine} onChange={props.onMachine} options={machineOptions} />}
-          <Select ariaLabel="Group by" size="small" data-testid="storage-groupby-select" value={by} onChange={(value) => props.onBy(value as UsageGroupBy)} options={GROUP_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
+          {machines.length > 0 && <Select variant="quiet" ariaLabel="Computer" size="small" data-testid="storage-machine-select" value={machine} onChange={props.onMachine} options={machineOptions} />}
+          <Select variant="quiet" ariaLabel="Group by" size="small" data-testid="storage-groupby-select" value={by} onChange={(value) => props.onBy(value as UsageGroupBy)} options={GROUP_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
         </div>
       </div>
     </div>
-    {answered && <table className="storage-table" data-testid="storage-usage-table">
+    {measured && <StorageTreemap groups={groups} />}
+    {measured && <div className="storage-table-scroll"><table className="storage-table" data-testid="storage-usage-table">
       <caption className="sr-only">Disk usage by {NAME_HEADER[by].toLowerCase()}</caption>
       <thead>
         <tr>
@@ -184,9 +186,14 @@ export function StorageUsageView(props: StorageUsageViewProps) {
         </tr>)}
         </Fragment>)}
       </tbody>
-    </table>}
+    </table></div>}
     {notes.length > 0 && <ul className="storage-notes" data-testid="storage-usage-notes">
       {notes.map((note) => <li key={note.kind} className="settings-muted" data-note={note.kind}>{note.text}</li>)}
+    </ul>}
+    {measured && unmeasured.length > 0 && <ul className="storage-unavailable" data-testid="storage-usage-unmeasured">
+      {unmeasured.map((result) => <li key={result.machine.node} className="settings-muted">
+        <strong>{result.machine.name}</strong>: Not measured yet
+      </li>)}
     </ul>}
     {unavailable.length > 0 && <ul className="storage-unavailable" data-testid="storage-usage-unavailable">
       {unavailable.map((result) => <li key={result.machine.node} className="settings-muted">

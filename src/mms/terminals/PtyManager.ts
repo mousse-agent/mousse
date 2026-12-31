@@ -10,6 +10,7 @@ import { WorkerHandle } from './WorkerHandle'
 import { countLineBreaks } from './terminalText'
 import { terminalOwnerBot } from '../../shared/bots/personal/terminal'
 import type { PtyOutput } from '../../shared/types'
+import { threadGitEnv } from '../git/threadPushes'
 import { readProcessTable } from '../running/snapshot'
 import {
   ProcessLifecycleController,
@@ -235,7 +236,7 @@ export class PtyManager extends EventEmitter {
     const ptyId = uuidv4()
     const threadId = options.threadId ?? '__unbound__'
     const resolvedCwd = resolve(cwd || process.env.HOME || process.cwd())
-    const env = terminalEnvironment()
+    const env = { ...terminalEnvironment(), ...(options.threadId ? threadGitEnv(options.threadId) : {}) }
     const { shell, args } = personShell(env)
     const { cols = 120, rows = 30, screen = HERE } = options
     const instance = this.spawnPty(shell, args, { name: 'xterm-256color', cols, rows, cwd: resolvedCwd, env })

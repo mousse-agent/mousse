@@ -32,7 +32,7 @@ const MAX_DATE_MS = 8.64e15
  */
 const BROWSER_CACHE_FOLDERS: ReadonlyArray<readonly string[]> = [['Cache'], ['Code Cache'], ['GPUCache'], ['DawnWebGPUCache'], ['DawnGraphiteCache'], ['Service Worker', 'CacheStorage']]
 /** The cache file's layout; a version that reads another starts a new pass rather than show figures measured otherwise. */
-const CACHE_SCHEMA = 3
+const CACHE_SCHEMA = 4
 
 export interface StorageUsageDeps {
   store: ResourceLifecycleStore
@@ -341,13 +341,13 @@ export class StorageUsageService {
   }
 
   /**
-   * The cached snapshot. With nothing cached yet, or when `refresh` is set, it scans first: one more
-   * scan of the pass under way, or a new pass when the last one is complete. Otherwise it never
-   * touches the disk.
+   * The cached snapshot, whatever it holds: opening Settings starts no scan, and with nothing measured
+   * yet it says so (no `measuredAt`). With `refresh` it scans first: one more scan of the pass under
+   * way, or a new pass when the last one is complete.
    */
   async measure(options: { refresh?: boolean } = {}): Promise<StorageUsageSnapshot> {
     this.load()
-    if (options.refresh || !this.results.size) {
+    if (options.refresh) {
       await this.scan()
       this.continueInBackground()
     }
@@ -393,14 +393,14 @@ export class StorageUsageService {
         ...(result.partial ? { partial: true as const } : {})
       }
     })
-    let oldest = this.now()
-    if (results.length) { oldest = Infinity; for (const result of results) if (result.measuredAt < oldest) oldest = result.measuredAt }
+    let oldest = Infinity
+    for (const result of results) if (result.measuredAt < oldest) oldest = result.measuredAt
     const current = this.generation?.number ?? this.generationNumber
     return fitUsage(
       attributed,
       { project: (id) => projects.get(id)?.name ?? '', thread: (id) => threads.get(id)?.name ?? '' },
       {
-        measuredAt: new Date(oldest).toISOString(),
+        ...(results.length ? { measuredAt: new Date(oldest).toISOString() } : {}),
         durationMs: this.durationMs,
         partial: !this.isComplete() || results.some((result) => result.partial || result.generation < current)
       }
@@ -498,6 +498,8 @@ export class StorageUsageService {
           generation.cursor += 1
         }
         generation.complete = generation.cursor >= generation.roots.length
+        // Only roots still to be measured need the hard links counted; a big profile has hundreds of thousands.
+        if (generation.complete) generation.seen.clear()
       }
       this.durationMs = Math.max(0, this.now() - started)
       this.persist()

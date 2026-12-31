@@ -1328,7 +1328,8 @@ export class PiRpcEngine implements ProviderAdapter {
           exit: (exit) => this.closed(thread, exit)
         },
         // A bot's process is supervised from its start: one that cannot be is killed at once.
-        ...(bot && onBotProcess ? { onProcess: (pid: number) => onBotProcess(pid, bot.threadId) } : {})
+        ...(bot && onBotProcess ? { onProcess: (pid: number) => onBotProcess(pid, bot.threadId) } : {}),
+        ...(!bot && thread.owner ? { gitThread: thread.owner } : {})
       })
     } catch (error) {
       registration.close()

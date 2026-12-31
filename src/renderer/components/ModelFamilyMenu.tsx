@@ -478,12 +478,14 @@ function ProfileModelFamilyMenu({
     setHighlightIndex(Math.max(0, selectedIndex))
   }, [filteredEntries, isEntrySelected])
 
+  const empty = providers.length === 0 && !unavailableProviders?.length
   useEffect(() => {
+    if (empty) return
     const frame = window.requestAnimationFrame(() => {
       searchInputRef.current?.focus({ preventScroll: true })
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [])
+  }, [empty])
 
   const syncPanelPosition = useCallback(() => {
     const shell = localShellRef.current
@@ -666,7 +668,6 @@ function ProfileModelFamilyMenu({
     syncPanelPosition()
   }
 
-  const empty = providers.length === 0 && !unavailableProviders?.length
   if (empty && !runFooter) {
     return <>{emptyState}</>
   }

@@ -47,35 +47,103 @@
   font-size: var(--settings-fs-small);
 }
 
-/* The donut on the left; beside it the total, with the grouping (and the computer, when there is
-   a choice) under it. Kept to the donut's height so Cleanup stays on the first screen. */
 .storage-usage-toolbar {
+  padding: var(--space-8) 0;
+}
+
+.storage-usage-head,
+.storage-filters {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-16);
-  padding: var(--settings-row-y) 0 var(--space-8);
-}
-
-.storage-donut {
-  flex: 0 0 auto;
-}
-
-.storage-donut-track,
-.storage-donut-arc {
-  fill: none;
-}
-
-.storage-donut-track {
-  stroke: var(--ui-line);
-}
-
-.storage-usage-head {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: flex-start;
+  justify-content: space-between;
   gap: var(--space-8);
-  min-width: 0;
+}
+
+.storage-settings .ui-select.quiet,
+.storage-settings .storage-link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  width: auto;
+  padding: 0;
+  min-height: var(--settings-control-h);
+  font: inherit;
+  font-size: var(--settings-fs-small);
+  color: var(--text-secondary);
+  border: none;
+  background: none;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.storage-settings :is(.ui-select.quiet, .storage-link):is(:hover, :focus-visible, .open):not(:disabled) {
+  color: var(--text-primary);
+  background: none;
+}
+
+.storage-settings :is(.ui-select.quiet, .storage-link):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.storage-map {
+  position: relative;
+  height: 132px;
+  margin: var(--space-4) -2px var(--space-8);
+}
+
+.storage-tile {
+  position: absolute;
+  container-type: size;
+  overflow: hidden;
+}
+
+.storage-tile > div {
+  position: absolute;
+  inset: 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  border-radius: var(--ui-control-radius);
+  background: linear-gradient(90deg, transparent, var(--ui-glint), transparent) top center / 65% 1px no-repeat,
+    var(--ui-sheen), linear-gradient(165deg, color-mix(in srgb, var(--tile) 43%, var(--surface-base)), color-mix(in srgb, var(--tile) 21%, var(--surface-base)));
+  box-shadow: var(--ui-specular);
+}
+
+.storage-tile :is(strong, span) {
+  margin-inline: var(--space-8);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--settings-fs-small);
+}
+
+.storage-tile span { margin-bottom: var(--space-8); }
+@container (width < 70px) or (height < 54px) {
+  .storage-tile strong { display: none; }
+}
+@container (width < 56px) or (height < 32px) {
+  .storage-tile span { display: none; }
+}
+
+.storage-table-scroll,
+.storage-spare-list {
+  max-height: 180px;
+  overflow: auto;
+}
+
+.storage-spare-list summary {
+  color: var(--text-secondary);
+  font-size: var(--settings-fs-small);
+  cursor: pointer;
+}
+
+.storage-table thead {
+  position: sticky;
+  top: 0;
+  background: var(--surface-base);
+  z-index: 1;
 }
 
 .storage-usage-summary {
@@ -247,9 +315,20 @@
   font: inherit;
 }
 
-/* Cleanup: the worktree list's states sit close under Cleanup, as its parts. */
-.storage-settings .settings-group.storage-state-group {
-  padding-top: var(--space-16);
+.storage-manager .modal-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.storage-manager .modal-body > :not(.storage-results) { flex-shrink: 0; }
+.storage-filters { margin-block: var(--space-8); }
+.storage-filters .settings-search { flex: 1 1 160px; max-width: 260px; }
+.storage-results {
+  height: 360px;
+  min-height: 72px;
+  overflow: auto;
+  overscroll-behavior: contain;
 }
 
 .storage-row-actions {

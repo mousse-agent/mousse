@@ -1231,7 +1231,7 @@ export class AcpSessions {
    * Opens a connection to the agent. `onAuthUrl` receives sign-in links; without it a link means the sign-in is gone.
    * `cwd`: a one-shot's own folder, where its process starts.
    */
-  launch(purpose: AcpPurpose, onAuthUrl?: (url: string) => void, bot?: true, cwd?: string): AcpProcess {
+  launch(purpose: AcpPurpose, onAuthUrl?: (url: string) => void, bot?: true, cwd?: string, threadId?: string): AcpProcess {
     const { label, questions, quirks } = this.options
     if (this.stopped) throw new Error(`${label} provider is stopped`)
     let active: AcpProcess | undefined
@@ -1428,6 +1428,7 @@ export class AcpSessions {
       purpose,
       ...(bot ? { bot } : {}),
       ...(cwd ? { cwd } : {}),
+      ...(threadId ? { threadId } : {}),
       handlers: attended(handlers, {
         begin: () => {
           if (!active) return
@@ -1812,7 +1813,7 @@ export class AcpSessions {
     }
     let freshProcess = !active
     if (!active) await this.options.beforeLaunch?.('turn')
-    active ??= this.launch('turn', undefined, input.botAuthority ? true : undefined)
+    active ??= this.launch('turn', undefined, input.botAuthority ? true : undefined, undefined, input.threadId)
     let current = active
     const adopt = (next: AcpProcess) => {
       next.threadId = input.threadId
@@ -2289,7 +2290,7 @@ export class AcpSessions {
                 saved = undefined
                 this.options.notice?.(input.threadId, `${label} did not reopen this chat's session in time, so the chat history was handed to a new session.`)
                 await this.options.beforeLaunch?.('turn')
-                adopt(this.launch('turn', undefined, input.botAuthority ? true : undefined))
+                adopt(this.launch('turn', undefined, input.botAuthority ? true : undefined, undefined, input.threadId))
                 freshProcess = true
                 continue
               }

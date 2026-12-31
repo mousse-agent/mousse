@@ -1,13 +1,16 @@
-import { Component, isValidElement, memo, type ReactNode } from 'react'
-import type { Nodes, Parent, Root, RootContent } from 'mdast'
+import { Component, createContext, isValidElement, memo, useContext, useMemo, type ReactNode } from 'react'
+import type { Nodes, Parent, PhrasingContent, Root, RootContent } from 'mdast'
 import { defaultRemarkPlugins, type Components } from 'streamdown'
+import { groupNames, splitNames, type GroupNames } from '../../../shared/groupNames'
 import { groupLine, groupMarkdown, TURNS } from '../../../shared/groupWords'
+import type { GroupInfo } from '../../../shared/groups'
 import { Markdown, plainMarkdown, restoreMousseHref } from '../../chat/components/agent-elements/markdown'
 import { threadLinkLabel } from '../../chat/components/agent-elements/link-label-view'
 import { useLinkClick } from '../../hooks/useLinkClick'
 import { classifyLink } from '../../utils/chatLinks'
 import { WithSentQuotes } from '../QuotePill'
 import { ThreadChip } from '../ThreadChip'
+import { GroupChip } from './GroupFace'
 
 /**
  * A Group's messages come from other people and their bots, so their Markdown draws less than a thread's: words, lists,
@@ -18,6 +21,9 @@ import { ThreadChip } from '../ThreadChip'
 const DEEPEST = 40
 
 const words = (value: string) => ({ type: 'text', value }) as const
+/** Where a link goes that stands for words which may name somebody. Only the message knows whom (`Names`), and its Markdown is read without it. */
+const NAMES = '/__mousse_names__'
+const mayName = (value: string): PhrasingContent => (value.includes('@') ? { type: 'link', url: NAMES, children: [words(value)] } : words(value))
 const isSite = (address: string) => classifyLink(address).kind === 'web'
 
 /** How many characters a mark takes, where this one is a name, a path, a sum or "about" and not a mark. */
@@ -57,7 +63,7 @@ const asTyped = () => (tree: Root, file: { value: unknown }) => {
           if (parent.type === 'paragraph' && lines.replace(/\n[ \t]+/g, '\n') === node.value)
             node.value = lines.replace(/\n[ \t]+/g, (room) => room.replace(/\t/g, '    ').replace(/ /g, '\u00a0'))
           node.value = node.value.replace('¯_(', '¯\\_(')
-          return [node]
+          return [inLink ? node : mayName(node.value)]
         }
         case 'break':
           return [words('\n')]
@@ -69,16 +75,18 @@ const asTyped = () => (tree: Root, file: { value: unknown }) => {
           return inLink ? [words(node.alt || node.identifier)] : [{ ...node, type: 'linkReference', children: [words(node.alt || node.identifier)] }]
         case 'footnoteReference':
           return [words(written(node))]
+        // A line such as `[note]: tomorrow` would show nothing: it is words, and still the address of what refers to it.
+        case 'definition':
+        case 'footnoteDefinition': {
+          const line = { type: 'paragraph' as const, children: [mayName(written(node).replace(TURNS, ''))] }
+          return node.type === 'definition' ? [node, line] : [line]
+        }
         default:
           return [node]
       }
     })
   }
   tree.children = read(tree) as RootContent[]
-  // A line such as `[note]: tomorrow` would show nothing: it is words.
-  tree.children = tree.children.map((node) =>
-    node.type === 'footnoteDefinition' || node.type === 'definition' ? { type: 'paragraph', children: [words(written(node).replace(TURNS, ''))] } : node
-  )
 }
 
 function textOf(node: ReactNode): string {
@@ -93,9 +101,34 @@ function isAddress(text: string, { href, host, username }: URL): boolean {
   return !username && text.toLowerCase().includes(host) && same(text) === same(href)
 }
 
+type Group = Pick<GroupInfo, 'members' | 'bots'>
+const NamesContext = createContext<{ names: GroupNames; group: Group } | undefined>(undefined)
+
+/** Words, with the chip of each bot and person that the message names in place of their `@name`. */
+function Names({ children }: { children?: ReactNode }) {
+  const named = useContext(NamesContext)
+  if (!named) return <>{children}</>
+  return splitNames(textOf(children), named.names).map((piece, i) => (typeof piece === 'string' ? piece : <GroupChip key={i} id={piece.id} group={named.group} />))
+}
+
+/** A message's words with whom it names. One whose name is not in them comes after them. */
+function Named({ text, ids, group: { members, bots }, children }: { text: string; ids: readonly string[]; group: Group; children: ReactNode }) {
+  const named = useMemo(() => {
+    const names = groupNames(text, ids, [...bots.map((b) => ({ id: b.botId, name: b.name })), ...members.map((m) => ({ id: m.memberId, name: m.name }))])
+    return names && { names, group: { members, bots } }
+  }, [text, ids, members, bots])
+  return (
+    <NamesContext value={named}>
+      {children}
+      {!!named?.names.after.length && <span className="group-names-after">{named.names.after.map((id) => <GroupChip key={id} id={id} group={named.group} />)}</span>}
+    </NamesContext>
+  )
+}
+
 /** A link to a website, with where it goes after its words. Any other one does nothing here: only its words show. */
 function GroupLink({ href, children }: { href?: string; children?: ReactNode }) {
   const follow = useLinkClick()
+  if (href === NAMES) return <Names>{children}</Names>
   const route = classifyLink(href ?? '')
   if (route.kind !== 'web') return <>{children}</>
   const url = new URL(route.url)
@@ -141,11 +174,21 @@ const Words = memo(function Words({ text, own }: { text: string; own: boolean })
 /** What may be a mark, an address or a paragraph. Most messages have none and are their own words, which cost nothing to read. */
 const MARKED = /[*_~`[\]<>|#&\\@\u202a-\u202e\u2066-\u2069]|:\/\/|www\.|\n[ \t]*\n|^[ \t]*(?:[-+=]|\d+[.)])|^[ \t]/im
 
-/** What a message says. In a person's, each quote it answers is a pill; `onShowQuote` shows where it is from. */
-export function GroupMessageText({ text, by, onShowQuote }: { text: string; by: 'me' | 'person' | 'bot'; onShowQuote?: (quote: string) => void }) {
+type Said = { text: string; by: 'me' | 'person' | 'bot'; onShowQuote?: (quote: string) => void }
+
+function Said({ text, by, onShowQuote }: Said) {
   if (!MARKED.test(text)) return text
   const marked = groupMarkdown(text)
-  if (marked === undefined) return text.replace(TURNS, '')
+  if (marked === undefined) return <Names>{text.replace(TURNS, '')}</Names>
   const draw = (part: string) => <Words text={part} own={by === 'me'} />
   return by === 'bot' ? draw(marked) : <WithSentQuotes text={marked} render={draw} words={groupLine} onShowQuote={onShowQuote} />
+}
+
+/**
+ * What a message says, with the bots and people it names (`named`, by ID) as chips. In a person's, each quote it answers
+ * is a pill; `onShowQuote` shows where it is from.
+ */
+export function GroupMessageText({ named, group, ...said }: Said & { named?: readonly string[]; group: Group }) {
+  const words = <Said {...said} />
+  return named?.length ? <Named text={said.text} ids={named} group={group}>{words}</Named> : words
 }

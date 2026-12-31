@@ -88,6 +88,8 @@ export function groupLine(text: string, maxChars = PREVIEW_SOURCE_CHARS): string
     .replace(/^([ \t]*\d{1,9})(?=[.)]\s)/gm, '$1\\')
     .replace(/!\[([^\]]*)\]\((?:[^()]|\([^()]*\))*\)/g, '$1')
     .replace('¯\\_(', '¯\\\\\\_(')
+    // grid[0][1]
+    .replace(/(?<=\])\[(?=[^\]]*\](?!\())/g, '\\[')
     .replace(/(?<=\/)(?:\*+(?=[./])|_+)|(?<!\w)__\w+__(?!\w)/g, (mark) => mark.replace(/[*_]/g, '\\$&'))
   return (markdownWords(marked, { maxChars }) || text.replace(/\s+/g, ' ').trim()).replace(TURNS, '')
 }

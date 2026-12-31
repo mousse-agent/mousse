@@ -363,7 +363,7 @@ export class LineEditStatsStore extends EventEmitter {
     return Number(result.changes ?? 0)
   }
 
-  getUsageSnapshot(): UsageStatsSnapshot {
+  getUsageSnapshot(view: 'full' | 'summary' = 'full'): UsageStatsSnapshot {
     if (!this.db && !existsSync(this.dbPath) && !existsSync(this.legacyJsonPath)) {
       return {
         turns: [],
@@ -374,7 +374,8 @@ export class LineEditStatsStore extends EventEmitter {
         rollups: []
       }
     }
-    const turnRows = this.statement(`
+    // Activity filters the permanent rollups. Only detailed consumers need retained turns.
+    const turnRows = view === 'summary' ? [] : this.statement(`
       SELECT timestamp, provider, model, input, output, cache_read, cache_write
       FROM usage_turns
       ORDER BY id ASC

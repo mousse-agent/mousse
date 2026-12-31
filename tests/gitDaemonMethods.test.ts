@@ -7,6 +7,7 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import type { HarnessGateway } from '../src/mms/harness/gateway'
 import { LocalMmsClient } from '../src/mms/protocol/client'
 import { MmsProtocolServer } from '../src/mms/protocol/server'
+import { threadPushes } from '../src/mms/git/threadPushes'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { parseEnvelope } from '../src/mms/protocol/validators'
@@ -263,6 +264,26 @@ describe('Git mutations through the daemon', () => {
       expect(promptOf(ask, 1)).not.toContain('UNTRACKED CONTENT')
     })
   })
+
+  it('tells what Push sent of the thread it was pressed in, when that works in the pushed folder', async () => {
+    const scope = await projectScope()
+    withRemote()
+    const [here, elsewhere] = [mms.threads.createThread('here', scope.projectId).id, mms.threads.createThread('elsewhere').id]
+    const made = vi.spyOn(threadPushes, 'made').mockResolvedValue()
+    const push = async (from: object) => {
+      write(f.repo, 'sent.txt', JSON.stringify([from, made.mock.calls.length])); git(f.repo, 'add', '.'); git(f.repo, 'commit', '-qm', 'sent')
+      made.mockClear()
+      await client.request('git.push', { ...scope, ...from })
+      return made.mock.calls.map(([threadId, , pushed]) => [threadId, pushed])
+    }
+    const sent = await push({ originThreadId: here })
+    expect(sent).toEqual([[here, { remote: 'origin', branch: branchOf(f.repo), commit: git(f.repo, 'rev-parse', 'HEAD') }]])
+    expect(await push({})).toEqual([])
+    expect(await push({ originThreadId: elsewhere })).toEqual([])
+    // Nothing new to send.
+    await client.request('git.push', { ...scope, originThreadId: here })
+    expect(made).not.toHaveBeenCalled()
+  }, 30_000)
 
   describe('long Git actions', () => {
     describe('live output and cancel', () => {

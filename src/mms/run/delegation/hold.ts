@@ -204,6 +204,17 @@ export function childBusyInputs(store: RunStore, threadId: string, options: { co
   return { runningOutboundDelegation, unconsumedInbox, inFlightEffects, providerBackgroundWork, threadBackgroundWork, unreadSteers }
 }
 
+/**
+ * Whether thread `threadId`, whose turn ended, is about to run again by itself: a subagent of it still works, or what one
+ * told it waits to start its next turn. Read in the moment between a subagent's end and the turn that answers it, so that
+ * moment never reads as the thread being done. Background work is left out, as it may go on for days, and so is an effect
+ * in flight: the one that started a turn is still open as that turn ends.
+ */
+export function nextTurnComes(store: RunStore, threadId: string): boolean {
+  const inputs = childBusyInputs(store, threadId)
+  return inputs.runningOutboundDelegation || inputs.unconsumedInbox
+}
+
 /** The causes `inputs` hold, in `SubagentHoldReason` order. A live run is not one: its status says so. */
 export function holdReasonsOf(inputs: ChildBusyInputs): SubagentHoldReason[] {
   const reasons: SubagentHoldReason[] = []

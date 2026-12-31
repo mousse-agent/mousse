@@ -1,4 +1,6 @@
-:root {
+/* Without weight (`:where`), so a theme and the bridge in styles/global.css win in any order: the build also puts this
+   file after them. */
+:where(:root) {
   /* Geometry — all radii derive from --an-border-radius */
   --an-border-radius: 16px;
   --an-message-border-radius: var(--an-border-radius);

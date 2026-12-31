@@ -1305,7 +1305,8 @@ export class ThreadWorkspaceManager {
 
   /**
    * `onNotice` gets what the thread should be told about the restore, once it has finished: files a rebuild from the turn
-   * snapshot moved aside (`movedFilesNotice`). A failure to deliver it leaves the restore done.
+   * snapshot moved aside (`movedFilesNotice`), or where something else that was at the path is now. A failure to deliver
+   * it leaves the restore done.
    */
   async restore(projectPath: string, signal?: AbortSignal, heldThreadLease?: ThreadLeaseHandle, onNotice?: (notice: { id: string; text: string }) => unknown): Promise<ThreadWorkspaceMetadata> {
     // The project folder is the person's own: there is no worktree to bring back.
@@ -1323,6 +1324,9 @@ export class ThreadWorkspaceManager {
       if (latest && !latest.rebuilding && latest.generation === current.generation && latest.worktreePath === current.worktreePath) return initial
     }
 
+    const notify = async (text: string): Promise<void> => {
+      try { await onNotice?.({ id: `worktree-restore-${randomUUID()}`, text }) } catch (error) { console.warn('restore notice could not be delivered', { threadId: current.threadId, error: error instanceof Error ? error.message : String(error) }) }
+    }
     let threadLease: ThreadLeaseHandle | undefined
     let repositoryLease: RepositoryLeaseHandle | undefined
     try {
@@ -1353,6 +1357,7 @@ export class ThreadWorkspaceManager {
         atomicWriteJsonSync(this.workspacePath, { ...metadata, rebuilding: true })
         const { rebuilding: _rebuilding, ...next } = { ...metadata, generation: (metadata.generation ?? 0) + 1 }
         let restored: ThreadWorkspaceMetadata | undefined
+        let movedAside: string | undefined
         // The workspace record is published before the list says live and the save is dropped (`beforeLive`).
         const publish = async (): Promise<void> => {
           restored = await this.verify(next)
@@ -1366,7 +1371,8 @@ export class ThreadWorkspaceManager {
             if (metadata.untrusted) await addUntrustedWorktree(repository.gitTopLevel, target, metadata.worktreePath, checkoutPlan)
             else await addWorktree({ cwd: repository.gitTopLevel, worktreePath: metadata.worktreePath, add: target, plan: checkoutPlan, prefix: LONG_PATHS })
           },
-          beforeLive: publish
+          beforeLive: publish,
+          movedAside: (to) => { movedAside = to }
         })
         // A sweep stopped before its rename left the worktree where it was: nothing came back, and it is published as it is.
         if (!restored) await publish()
@@ -1374,6 +1380,7 @@ export class ThreadWorkspaceManager {
         await this.recordInWorktreeList(restored.threadId, restored.worktreePath, restored.repositoryId, restored.branch)
         this.finishProvisionRecovery(restored)
         noteThreadBranchChanged(restored.threadId)
+        if (movedAside) await notify(`Something else was at this worktree's path. It is now at ${movedAside}.`)
         return restored
       }
       const verified = await this.verify(metadata)
@@ -1423,9 +1430,7 @@ export class ThreadWorkspaceManager {
       else await addRestoredCheckout(['--detach', metadata.worktreePath, head])
       const moved = retained ? await moveFilesToSnapshotAsync(metadata.worktreePath, await git(metadata.worktreePath, ['rev-parse', 'HEAD^{tree}']), retained, { owner: this.threadDirectory, action: 'Restoring the worktree' }) : {}
       const movedNotice = movedFilesNotice(moved)
-      if (movedNotice) {
-        try { await onNotice?.({ id: `worktree-restore-${randomUUID()}`, text: movedNotice }) } catch (error) { console.warn('restore notice could not be delivered', { threadId: metadata.threadId, error: error instanceof Error ? error.message : String(error) }) }
-      }
+      if (movedNotice) await notify(movedNotice)
       const restored = await this.verify(next)
       if (restored.lifecycle !== 'ready') throw new Error('Restored task workspace failed verification')
       atomicWriteJsonSync(this.workspacePath, restored)

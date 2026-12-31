@@ -18,15 +18,16 @@ export interface StorageRuleCopy {
 
 export const STORAGE_RULE_COPY: Record<StorageRuleId, StorageRuleCopy> = {
   trim: {
-    title: 'Trim dependency folders of unused worktrees',
+    title: 'Trim unused dependencies over',
     line: 'The worktree stays; the next build installs them again.',
-    deletes: 'node_modules, and out, dist, build or target next to their package.json or Cargo.toml, when Git ignores all of the folder and nothing is using the worktree.',
-    never: 'tracked files, other ignored files, or anything through a link or on another drive.'
+    deletes: 'node_modules, build output and other folders an install or a build makes again, once those of all worktrees together take more than this: from the worktrees unused longest first, and only where Git ignores all of the folder and nothing is using the worktree.',
+    never: 'tracked files, other ignored files, or anything through a link or on another drive.',
+    note: 'Files they share with folders elsewhere do not count, because deleting them frees nothing.'
   },
   subagents: {
     title: 'Subagent worktrees',
-    line: 'Trimmed, then saved and removed, after this long unused.',
-    deletes: 'a subagent’s dependency folders once its worktree has been unused this long, then the worktree folder itself after saving its files. It comes back if the subagent is used again.'
+    line: 'Saved and removed after this long unused.',
+    deletes: 'the folder of a subagent’s worktree unused this long, after saving its files. It comes back if the subagent is used again.'
   },
   remove: {
     title: 'Remove unused worktrees after',
@@ -37,7 +38,7 @@ export const STORAGE_RULE_COPY: Record<StorageRuleId, StorageRuleCopy> = {
   lowDisk: {
     title: 'When a worktree drive has less than',
     line: 'Trim the least recently used worktrees until it has more free.',
-    deletes: 'the same dependency folders as trimming, from the worktrees on that drive used longest ago, one at a time until the drive has this much free. Only worktrees unused for an hour and not in use.',
+    deletes: 'the same folders as trimming, from the worktrees on that drive used longest ago, one at a time until the drive has this much free. Only worktrees unused for an hour and not in use.',
     never: 'a worktree’s own files: nothing is saved or removed early.'
   }
 }
@@ -84,7 +85,7 @@ export const SPARE_COPY = {
 export const EXTRA_TRIM_COPY = {
   title: 'Extra folders to trim',
   line: "Folder names trimmed in this project's worktrees, when Git ignores the whole folder.",
-  placeholder: '.venv, .gradle',
+  placeholder: 'coverage, .cache',
   invalid: 'Enter up to 16 folder names, separated by commas, without slashes.'
 }
 

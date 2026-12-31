@@ -4,7 +4,7 @@ import { Eye, Lock } from '../../lib/icons'
 import { useGroupPermissions, useGroupRead } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { RosterAvatar } from './GroupEditors'
+import { whoRow } from './GroupFace'
 import { because, CANT_CHECK, CHECKING, readerWords } from './readerWords'
 
 const never = () => () => {}
@@ -98,7 +98,7 @@ export function PrivateReaders({ audience, me, children }: { audience: GroupAudi
 }
 
 /** Every reader, with why. */
-export function ReaderRows({ audience, me, title = 'Who can read' }: { audience: GroupAudience; me: string; title?: string }) {
+export function ReaderRows({ audience, group, title = 'Who can read' }: { audience: GroupAudience; group: GroupView['group']; title?: string }) {
   return (
     <SettingsGroup
       title={`${title} · ${audience.readers.length}`}
@@ -107,8 +107,7 @@ export function ReaderRows({ audience, me, title = 'Who can read' }: { audience:
       {audience.readers.map((reader) => (
         <SettingsRow
           key={reader.memberId}
-          leading={<RosterAvatar name={reader.name} />}
-          title={reader.name + (reader.memberId === me ? ' (you)' : '')}
+          {...whoRow(group, reader, reader.name + (reader.memberId === group.myMemberId ? ' (you)' : ''))}
           control={<span className="group-reader-why">{because(reader, audience.bots)}</span>}
         />
       ))}

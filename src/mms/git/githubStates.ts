@@ -1,5 +1,5 @@
 import type { IssueStateReason } from '../../shared/issues'
-import type { GitPullRequestInfo, PullRequestCheck, PullRequestCheckState, PullRequestMergeState, PullRequestReviewDecision } from '../../shared/pullRequests'
+import { checkStateOf, type GitPullRequestInfo, type PullRequestCheck, type PullRequestCheckState, type PullRequestMergeState, type PullRequestReviewDecision } from '../../shared/pullRequests'
 
 /** GitHub's words for where checks, reviews, merges and issues stand, in the ones the app uses. */
 
@@ -32,14 +32,7 @@ export function summarizeCheckRollup(rollup: unknown): PullRequestCheckSummary {
     } else if ((upper(status) && upper(status) !== 'COMPLETED') || PENDING_STATES.has(upper(state))) counts.pending++
     else counts.passed++
   }
-  const checks: PullRequestCheckState = counts.failed > 0
-    ? 'failing'
-    : counts.pending > 0
-      ? 'pending'
-      : counts.total > 0
-        ? 'passing'
-        : 'none'
-  return { checks, checkCounts: counts }
+  return { checks: checkStateOf(counts), checkCounts: counts }
 }
 
 /** The state one check shows. Skipped and neutral runs are neither passing nor failing, so they are named apart. */

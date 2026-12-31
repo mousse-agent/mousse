@@ -79,7 +79,7 @@ export function ComputerUseSettings({ settings, onUpdate }: { settings: MousseSe
   }, [client])
 
   // Looks again whenever the chosen driver changes.
-  useEffect(() => { void load(true) }, [load, access.computerDriver])
+  useEffect(() => { void load(false) }, [load, access.computerDriver])
   // Mousse's own update of the driver started, ended or failed.
   useEffect(() => window.mousse?.computerUse?.onDriverChanged?.(() => void load(false)), [load])
 

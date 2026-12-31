@@ -120,6 +120,7 @@ import { harnessAppError } from '../../../../shared/harness/types'
 import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import { QUESTIONS_REFUSED_MESSAGE } from '../../acp/permissions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { threadGitEnv } from '../../../git/threadPushes'
 import { removeCodexRollouts, SESSION_ID } from '../../sessionFiles'
 import { holdsHead, withTurn, withTurnEnd, type SessionHead } from '../../sessionHead'
 
@@ -4438,6 +4439,8 @@ export class CodexProviderService {
       ...botOverrides,
       ...(botSandbox ? codexBotSandboxConfig(botSandbox) : {}),
       ...botEnvironment,
+      // Key by key: the owner's own variables stay, but for a trace of Git set in Codex's settings, which this replaces.
+      ...(input.bot ? {} : Object.fromEntries(Object.entries(threadGitEnv(input.threadId)).map(([name, value]) => [`shell_environment_policy.set.${name}`, value]))),
       ...codexMcpConfigOverrides(input.mcp)
     } as ThreadConfig
     // A bot's turn without the web has Codex's hosted web search off too, whatever the owner's Codex config says.
