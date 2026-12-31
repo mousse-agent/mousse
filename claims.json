@@ -58,6 +58,19 @@
       "expiresAt": "2026-12-31T06:53:01.456Z"
     },
     {
+      "task": "groups-faces-and-chips",
+      "session": "pc-0db3bc-0c0f7f",
+      "machine": "pc-0db3bc",
+      "branch": "groups-faces-and-chips",
+      "paths": [
+        "src/renderer/components/groups",
+        "src/mms/groups/bots/GroupResponders.ts",
+        "src/shared"
+      ],
+      "claimedAt": "2026-12-31T07:57:22.724Z",
+      "expiresAt": "2026-12-31T09:57:22.724Z"
+    },
+    {
       "task": "groups-formatted-messages",
       "session": "pc-0db3bc-fbd471",
       "machine": "pc-0db3bc",
