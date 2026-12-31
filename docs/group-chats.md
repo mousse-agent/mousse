@@ -425,6 +425,7 @@ remove them there, also offline.
   the computer where the owner approved it. So an old copy, or a computer that is off, gives nothing. Not covered: a bot
   on a computer that never could read them, when it asks a bot that runs on yet another such one; and Groups on your own server.
 - A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
+
 ### Bots that read other channels
 
 A bot answers in one channel, and the Group's server lets it read only that one. Its owner can let it read other channels
