@@ -40,7 +40,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Under a bot's reply you now see just the time it worked, like "47s". Click it and the steps open below it, one after the other on a small timeline.
 - Pasting or dropping a picture in a Group that can't take files yet now tells you why, instead of doing nothing. The Attach button also comes back by itself after a failed check.
 - Reply to a message in a Group and your reply now stands under that message, in a panel beside the channel. The message shows who replied and how many replies are new. Tick "Also in" to show your reply in the channel too.
-- A Group whose server is too old for this version of Mousse now says "Needs an update" instead of "Not reachable", and opens by itself once its server is updated.
+- A Group whose server is too old for this version of Mousse now says "Needs an update" instead of "Not reachable".
 - A channel in a Group keeps itself up to date while you look at another one, so it is current the moment you open it again.
 - You can now put more than one reaction on a message in a Group.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
