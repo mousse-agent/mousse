@@ -11,9 +11,12 @@ on:
       - 'src/mms/groups/**'
       - 'src/shared/group*.ts'
       - 'src/renderer/components/groups/**'
+      - 'src/renderer/stores/groupFiles.ts'
       - 'src/renderer/stores/serverTrust.ts'
       - 'src/renderer/stores/chatGroupJoin.ts'
       - 'src/renderer/stores/serverGroupCreation.ts'
+      - 'tests/renderer/groupFiles.test.ts'
+      - 'tests/renderer/groupComposerFiles.test.ts'
       - 'tests/renderer/serverTrust.test.ts'
       - 'tests/renderer/hostedGroupCreation.test.ts'
       - 'tests/renderer/groupsWorkspace.test.ts'
@@ -91,6 +94,7 @@ jobs:
           tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerResponderCalls.test.ts
           tests/net/bridge/routed/computerGroupVersion.test.ts
           tests/renderer/groupRemoteBotAdd.test.ts tests/renderer/groupBotsElsewhere.test.ts
+          tests/renderer/groupFiles.test.ts tests/renderer/groupComposerFiles.test.ts
   live:
     if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && (inputs.bot_startup || inputs.account_devices))
     name: App, server and clients
@@ -184,7 +188,7 @@ jobs:
           # What can go wrong with files. Alone, as it measures how fast the app answers.
           check files || failed=1
           if grep -q SKIPPED "$RUNNER_TEMP/groups-live/files.txt"; then
-            echo '::warning title=Files were not checked::This Groups client and server offer no files, so files-check.mjs checked nothing.'
+            echo '::warning title=Files were not checked::This Groups client and server offer no files, so files-check.mjs checked only that a picture is refused.'
           fi
           exit "$failed"
       - name: Say what held
