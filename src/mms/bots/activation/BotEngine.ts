@@ -3345,7 +3345,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * when it fails or is stopped. The notice may come a moment after the read: `takeReadNotice` finds it then. A reply read
    * while the bot's work there goes on (`workGoesOn`, or `goesOn` as another computer said; returned) takes in the notice of that reply only: its end is news.
    */
-  resultRead(botId: string, activationId: string, result: { watcherId: string } | { runId: string; goesOn?: true }): boolean {
+  resultRead(botId: string, activationId: string, result: { watcherId: string } | { runId: string; goesOn?: true; threadId?: string }): boolean {
     const reader = this.store.activation(activationId)
     if (!reader || reader.botId !== botId || reader.lane !== 'chat' || ENDED_ACTIVATION_STATUSES.has(reader.status)) return false
     const goesOn = 'runId' in result && (result.goesOn === true || this.workGoesOn(botId, result.runId))
@@ -3359,7 +3359,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if ('runId' in result && result.goesOn) {
       for (const job of this.store.openJobs()) {
         const sent = job.botId === botId ? this.store.remoteRunOf(job) : undefined
-        if (sent?.run === result.runId && !sent.goesOn) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOn: true })
+        if (!sent || sent.goesOn) continue
+        if (sent.run === result.runId) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOn: true })
+        // Read by another run's id, which may have carried the work's own on: known once that one's end is told (`endedRunId`).
+        else if (job.threadId === result.threadId) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOnAs: result.runId })
       }
     }
     for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) this.takeReadNotice(row)
@@ -14356,7 +14359,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     // A wake on that run told of its reply; the end of work that went on after it is still news.
-    if (sent && (!wake || (sent.goesOn && !wake.settled))) return this.stepJob(this.asSent(job), seen)
+    const wentOn = sent?.goesOn || (endedRunId !== undefined && sent?.goesOnAs === endedRunId)
+    if (sent && (!wake || (wentOn && !wake.settled))) return this.stepJob(this.asSent(job), seen)
     this.endQuietly(job, end.status, endedLine(seen))
   }
 

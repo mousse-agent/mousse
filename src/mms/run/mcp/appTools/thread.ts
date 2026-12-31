@@ -2265,7 +2265,7 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       const endedRun = result.continuedFrom ?? result.run.runId
       // This turn has the answer now: the notice of the same end goes with it.
       // While the work goes on there by itself (`RemoteWorkRuns` follows it), its end is still to come.
-      if (owner) bots?.()?.host.resultRead?.(owner.botId, owner.activationId, { runId: endedRun, ...(remoteGoesOn(result) ? { goesOn: true as const } : {}) })
+      if (owner) bots?.()?.host.resultRead?.(owner.botId, owner.activationId, { runId: endedRun, ...(remoteGoesOn(result) ? { goesOn: true as const, threadId } : {}) })
       if (!remoteGoesOn(result)) owner?.policy.remoteEnded(owner.botId, threadId, endedRun, status, stoppedBy)
     }
     const needsInputCovered = result.status === 'needs_input' && mayNotify && result.run?.runId
