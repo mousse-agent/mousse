@@ -72,7 +72,7 @@ A new `ThreadResidency` (in `src/mms/orchestrator/ThreadResidency.ts`) owns last
 1. Skip the thread if `warming > 0`, if `releasableNow` is false, or if the thread is the bound session.
 2. **Make sure disk has everything.** If a persist timer is pending, clear it and persist now. That write was owed anyway. Otherwise ask `ThreadDbStore.unsaved(dir, change)`, a new dry run of `plan()`. If it reports changes, save them and count `residency.unsavedAtRelease`. Never save unconditionally: every save moves `updatedAt` and sends `threads.touched` (#819), which would reorder the sidebar. A failed save throws and leaves the thread loaded.
    Built: a thread that never saved a model context gets one rebuilt from its transcript at every load (`migrateLegacyContext`). That context is not owed when it equals the rebuild, so loading such a thread and letting it idle writes nothing. The memory test found this: without it every such thread saved at release.
-3. Drop: set `session.released = true`, `sessions.delete(threadId)`, `ThreadDbStore.forget(dir)`, clear `measured` if it is this thread. Keep `ThreadRuntime`, `turnStates`, MCP state and the provider registry. Emit nothing.
+3. Drop: `session.release()` (cuts the handle its async work holds, so timers and processes a turn started do not keep the thread), `sessions.delete(threadId)`, `ThreadDbStore.forget(dir)`, clear `measured` if it is this thread. Keep `ThreadRuntime`, `turnStates`, MCP state and the provider registry. Emit nothing.
 
 **Reload.**
 
