@@ -1,3 +1,4 @@
+import { groupLine } from '../../shared/groupWords'
 import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupPage, GroupWatchEvent } from '../../shared/groups'
 
 /** A new Group message, as the system notification says it. */
@@ -152,7 +153,7 @@ export class GroupAlerts<Window> {
       groupId,
       channelId,
       title: `${line(group.name, MAX_NAME)} · ${line(channel.name, MAX_NAME)}`,
-      body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(message.text, MAX_TEXT)}`
+      body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(groupLine(message.text), MAX_TEXT)}`
     }
   }
 }
