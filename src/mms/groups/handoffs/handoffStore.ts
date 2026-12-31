@@ -90,6 +90,8 @@ export type Hand = {
   from: HandoffSeat
   /** The question it was given away in. Neither its words nor those of the answer are kept. */
   messageId: string
+  /** While `held`: the digest of the answer that gave it away, as people read it. Only when that very one is posted does it open. */
+  answer?: string
   /** The bots the work went through, this one last. */
   path: string[]
   began: { messageId: string }
