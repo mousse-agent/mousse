@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 import { BotFileMenu } from './botFileMenu'
 import { ChevronLeft, ChevronRight, Download, FolderOpen, Image as ImageIcon } from '../../lib/icons'
 import { asPictureInfo, pictureBox, type PictureInfo } from '../../../shared/pictureInfo'
