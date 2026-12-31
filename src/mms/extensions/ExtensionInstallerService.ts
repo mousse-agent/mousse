@@ -631,7 +631,6 @@ export class ExtensionInstallerService {
     assertExtensionId(extensionId)
     return this.store.withExtensionLock(extensionId, undefined, async (current) => {
       if (!current || current.generation !== expectedGeneration || !isRecordRunning(current)) return undefined
-      await this.fenceAndTeardown(current, 'failed')
       const record: InstalledExtensionRecord = {
         ...current,
         generation: current.generation + 1,
@@ -640,6 +639,7 @@ export class ExtensionInstallerService {
         updatedAt: this.now().toISOString()
       }
       try {
+        await this.fenceAndTeardown(current, 'failed')
         await this.store.publishRecord(record.extensionId, record)
       } catch (error) {
         if (isRecordRunning(current)) this.activeGenerations.set(current.extensionId, current.generation)

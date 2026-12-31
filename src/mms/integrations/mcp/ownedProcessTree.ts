@@ -384,10 +384,13 @@ export async function terminateOwnedStdioTree(
   }
 
   let descendants: OwnedProcessIdentity[] = []
-  if (!alreadyExited && isOwnedPid(pid)) {
-    descendants = await snapshotOwnedProcessTree(pid)
+  try {
+    if (!alreadyExited && isOwnedPid(pid)) {
+      descendants = await snapshotOwnedProcessTree(pid)
+    }
+  } finally {
+    onAfterSnapshot?.()
   }
-  onAfterSnapshot?.()
 
   if (!alreadyExited && child.exitCode === null && child.signalCode === null) {
     try {
