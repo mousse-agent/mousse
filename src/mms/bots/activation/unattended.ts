@@ -41,8 +41,8 @@ export function noticeClass(row: Pick<BotActivationRow, 'lane' | 'idempotencyKey
 
 /**
  * Whether a turn speaks of its bot's own accord: a wake-up's or a thread's notice or message (`noticeClass`), or work
- * such a turn started. Its owner waits for no answer from it, so what it asks waits for them (`BotChatProjection.post`)
- * and what it says shows as one quiet line (`BotChatMessage.aside`). `turn` reads the turn that started work.
+ * such a turn started. Its owner waits for no answer from it, so what it asks waits for them (`BotChatProjection.post`,
+ * `BotChatMessage.aside`). `turn` reads the turn that started work.
  */
 export function ownAccord(row: BotActivationRow, turn: (id: string) => BotActivationRow | undefined): boolean {
   const start = row.lane === 'run' && row.trigger.kind === 'work' ? turn(row.trigger.from) : row

@@ -571,7 +571,7 @@ export class BotChatProjection {
     return next.id
   }
 
-  /** The last message of the conversation: the bot's quiet lines are none of it, however many came since. */
+  /** The last message of the conversation: what the bot said of its own accord is none of it, however much came since. */
   private lastTalk(botId: string): BotChatMessage | undefined {
     for (let beforeSeq: number | undefined; ;) {
       const page = this.store.messages(botId, { limit: 50, ...(beforeSeq === undefined ? {} : { beforeSeq }) })
@@ -683,23 +683,6 @@ export class BotChatProjection {
     return activation?.lane === 'chat' && !hiddenChatActivity(activation)
   }
 
-  /**
-   * Whether a bot's message is what a schedule or a reminder its owner set brought (`BotChatMessage.scheduled`): a
-   * scheduled run's words, the report of work such a run or reminder started, the reminder itself, or a schedule's own
-   * line.
-   */
-  private scheduledRow(row: BotMessageRow, reminder: { wake?: boolean; ownerSet?: boolean | null } | undefined): boolean {
-    const ownerReminder = (one: { wake?: boolean; ownerSet?: boolean | null }) => !one.wake && one.ownerSet !== false
-    if (reminder) return ownerReminder(reminder)
-    if (row.id.startsWith('bm_schedule_') || row.id.startsWith('bm_page_') || row.id.includes('_sched_')) return true
-    const activation = row.activationId ? this.store.activation(row.activationId) : undefined
-    if (activation?.trigger.kind === 'schedule') return true
-    if (activation?.trigger.kind !== 'work') return false
-    const from = activation.trigger.from
-    const started = this.store.reminder(from)
-    return started ? ownerReminder(started) : this.store.activation(from)?.trigger.kind === 'schedule'
-  }
-
   /** A lightweight row-kind check for telling priority; no card or message reads. */
   isActionMessage(row: Pick<BotMessageRow, 'id'>): boolean {
     return row.id.startsWith('bm_action_')
@@ -760,7 +743,6 @@ export class BotChatProjection {
       ...(typeof sentAction?.ran_at === 'string' ? { actionSentAt: sentAction.ran_at } : {}),
       ...(action ? { action } : {}),
       ...(expiredRun?.trigger.kind === 'schedule' ? { expiredActionSchedule: expiredRun.trigger.scheduleId } : {}),
-      ...(row.author === 'bot' && this.scheduledRow(row, reminder) ? { scheduled: true as const } : {}),
       ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
       ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
       ...(row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),

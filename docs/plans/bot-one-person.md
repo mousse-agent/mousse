@@ -61,7 +61,7 @@ The window and the phone report whether the owner is here and reading, typing, o
 
 - While the owner types, and until their message has its answer, no update they haven't seen posts: job reports, notices and wake-ups wait. The reply to their own message, which they watched stream, posts at once, and so does anything that needs them. The hold ends 10 seconds after the last typing signal when no message comes, and after two minutes at most, so a closed laptop or a long answer never holds a bot forever. Held messages post right after the answer.
 - What the owner read stays. Every finished text of the bot's turn is a message, in the place it was read, also when the owner writes meanwhile; the next answer follows it and never replaces it.
-- What the bot says or asks of its own accord follows [`bot-asks-one-thing.md`](bot-asks-one-thing.md): updates are quiet lines, and questions wait above the message box and come up one at a time. Output of schedules is never folded: the owner asked for it.
+- What the bot says or asks of its own accord follows [`bot-asks-one-thing.md`](bot-asks-one-thing.md): updates are messages like any other, and questions wait above the message box and come up one at a time.
 
 ### One honest internet monitor
 
