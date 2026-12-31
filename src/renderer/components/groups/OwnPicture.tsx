@@ -62,7 +62,7 @@ export function useOwnPicture({ group: { groupId } }: GroupView, chat: ProfileCh
   return {
     size: `${back} ${problem}`,
     actions: (
-      <>
+      <div className="group-card-picture">
         <input
           ref={file}
           type="file"
@@ -93,7 +93,7 @@ export function useOwnPicture({ group: { groupId } }: GroupView, chat: ProfileCh
           </button>
         )}
         {problem && <p role="alert">{problem}</p>}
-      </>
+      </div>
     )
   }
 }

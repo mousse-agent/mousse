@@ -9,6 +9,8 @@ export type OwnPicture = { url: string | null; main: boolean; revision?: string 
 
 /** Asked for together. The service reads those it does not have one after the other. */
 const AT_ONCE = 4
+/** So far out of sight a face is asked for already, so that it is there when somebody scrolls. */
+const CLOSE = '400px'
 /** Those read last stay for as long as the window. */
 const KEPT = 1_000
 
@@ -25,11 +27,14 @@ export function createGroupPictures(call: Call) {
   }))
   /** What each person's face showed last, until their new picture is there. */
   const last = new Map<string, string>()
-  /** The faces on the page that wait for a picture. `turn`: those that came last are asked for first, from the top. */
-  const wanted = new Map<string, { of: PictureOf; faces: number; turn: number; state?: 'asked' | 'failed' }>()
-  let turn = 0
-  let turning = false
+  /** The faces on the page without their picture. */
+  const wanted = new Map<Element, PictureOf>()
+  /** Those of them that are in sight or close to it, and since when: what somebody looks at now is asked for first. */
+  const near = new Map<Element, number>()
+  const asked = new Map<string, 'waits' | 'failed'>()
+  let looks = 0
   let asking = 0
+  let watch: IntersectionObserver | undefined
   let choices: Promise<unknown> = Promise.resolve()
 
   function put(pictures: Record<string, string>) {
@@ -47,19 +52,29 @@ export function createGroupPictures(call: Call) {
 
   function next() {
     while (asking < AT_ONCE) {
-      const waiting = [...wanted.values()].filter((one) => !one.state)
-      const one = waiting.reduce((first, one) => (one.turn > first.turn ? one : first), waiting[0]!)
-      if (!one) return
-      const { of } = one
-      one.state = 'asked'
+      const { urls } = store.getState()
+      let first: { of: PictureOf; since: number } | undefined
+      for (const [face, since] of near) {
+        const of = wanted.get(face)!
+        if (!asked.has(of.picture) && !urls.has(of.picture) && since > (first?.since ?? 0)) first = { of, since }
+      }
+      if (!first) return
+      const { of } = first
+      asked.set(of.picture, 'waits')
       asking++
       void call('groups.pictures.read', of)
-        .then(({ data }) => put({ [of.picture]: data }), () => (one.state = 'failed'))
+        .then(({ data }) => (put({ [of.picture]: data }), asked.delete(of.picture)), () => asked.set(of.picture, 'failed'))
         .finally(() => {
           asking--
           next()
         })
     }
+  }
+  function look(faces: IntersectionObserverEntry[]) {
+    looks++
+    for (const { target, isIntersecting } of faces) if (isIntersecting && wanted.has(target)) near.set(target, looks)
+      else near.delete(target)
+    next()
   }
 
   return {
@@ -71,28 +86,20 @@ export function createGroupPictures(call: Call) {
       else last.set(groupId + memberId, url)
     },
     before: (groupId: string, memberId: string) => last.get(groupId + memberId),
-    /** A face on the page needs this picture. Returns what to call when it does not any more. */
-    want(of: PictureOf): () => void {
-      const { picture } = of
-      const one = wanted.get(picture) ?? { of, faces: 0, turn }
-      if (!turning) {
-        turning = true
-        turn++
-        queueMicrotask(() => {
-          turning = false
-          next()
-        })
-      }
-      one.faces++
-      one.turn = turn
-      wanted.set(picture, one)
+    /** This face on the page needs a picture, once it is seen. Returns what to call when it does not any more. */
+    want(of: PictureOf, face: Element): () => void {
+      watch ??= new IntersectionObserver(look, { scrollMargin: CLOSE } as IntersectionObserverInit)
+      wanted.set(face, of)
+      watch.observe(face)
       return () => {
-        if (!--one.faces) wanted.delete(picture)
+        watch!.unobserve(face)
+        wanted.delete(face)
+        near.delete(face)
       }
     },
     /** The Groups were listed again: what could not be read before may be there now. */
     again() {
-      for (const one of wanted.values()) if (one.state === 'failed') delete one.state
+      for (const [picture, how] of asked) if (how === 'failed') asked.delete(picture)
       next()
     },
     async readMain() {

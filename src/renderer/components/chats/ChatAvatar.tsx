@@ -1,14 +1,14 @@
-import { useState } from 'react'
+import { useState, type Ref } from 'react'
 import '../../styles/chats.css'
 
 /** The class of a name's colour (`--chat-hue`), the same for that name everywhere. */
 export const chatColour = (name: string) => `chat-color-${[...name].reduce((value, char) => value + char.charCodeAt(0), 0) % 5}`
 
 /** A person's or a Group's circle: their picture, or else the first letter in the colour of the name. */
-export function ChatAvatar({ name, picture }: { name: string; picture?: string }) {
+export function ChatAvatar({ name, picture, ref }: { name: string; picture?: string; ref?: Ref<HTMLSpanElement> }) {
   const [since] = useState(() => performance.now())
   return (
-    <span className={`chat-avatar ${chatColour(name)}`} aria-hidden="true">
+    <span ref={ref} className={`chat-avatar ${chatColour(name)}`} aria-hidden="true">
       {[...name][0]?.toUpperCase()}
       {picture && <Picture url={picture} since={since} />}
     </span>

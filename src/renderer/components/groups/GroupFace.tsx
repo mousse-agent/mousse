@@ -11,7 +11,7 @@ import '../../styles/group-names.css'
 
 /** A person, wherever a Group draws one: their picture, or their letter where they have none. */
 export function PersonFace({ person: { memberId, name }, group }: { person: { memberId: string; name: string }; group: Omit<GroupPeople, 'bots'> }) {
-  return <ChatAvatar name={name} picture={useFacePicture(memberId, group)} />
+  return <ChatAvatar name={name} {...useFacePicture(memberId, group)} />
 }
 
 /** A bot, wherever a Group draws one: always a face, never a letter. */

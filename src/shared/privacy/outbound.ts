@@ -246,9 +246,9 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Mousse ID',
     kind: 'contacted',
     hosts: ['api.mousse.work'],
-    when: 'When you sign in to Mousse ID under Settings, Devices, and while you stay signed in: the networking helper asks Mousse ID for your plan and hosted relay access. MOUSSE_NET_PLUS_URL=off turns it off.',
+    when: 'When you sign in to Mousse ID under Settings, Devices, and while you stay signed in: the networking helper asks Mousse ID for your plan and hosted relay access. If you chose a picture there and are in a Group, Mousse also loads that picture and puts it into your Groups. MOUSSE_NET_PLUS_URL=off turns it off.',
     sends: 'your Mousse ID sign-in and requests for your plan and hosted relay access; never your threads, messages or files.',
-    sources: ['src/mms/netEngine/plusAddress.ts']
+    sources: ['src/mms/netEngine/plusAddress.ts', 'src/mms/groups/pictures/mousseIdPicture.ts']
   },
   {
     label: 'Links and names Mousse never connects to',

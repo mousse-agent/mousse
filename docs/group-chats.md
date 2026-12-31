@@ -228,6 +228,31 @@ the face, in its colour. Change a letter of it and it is only a word.
 The names go beside the words as IDs (`mentions`, `people`, `everyone`), so a name can change later. The code is in
 `src/renderer/components/groups/useGroupMentions.tsx` and `groupMentions.ts`.
 
+### Pictures of people
+
+A person with a picture has it wherever Groups show them, and everybody in the Group sees the same one. Without one it is
+their letter in its colour.
+
+- **The picture of your Mousse ID** is in every Group by itself, also after you change it. Whoever never chose one there
+  has none here: the coloured swirl Mousse ID shows then says nothing.
+- **Another one for one Group:** press your own picture or name there, then **Another picture for this Group**. Mousse takes
+  the middle square of the file you choose, at most 256 pixels wide. It stays when the Mousse ID gets a new picture.
+  **Back to my main picture** follows the Mousse ID again. Without a Mousse ID picture it says **Remove picture**.
+- It shows at once, and the picture from before is back if the Group doesn't take it. The card says why.
+- A Group whose server is from before pictures shows letters, and your card there offers nothing.
+
+How it works (`src/mms/groups/pictures/`):
+
+- Each device sees to it that the Groups have the Mousse ID's picture. In a Group, your own row says whose Mousse ID the
+  picture there follows (`follows`), and nothing when you chose it for that Group. A device changes a picture only from
+  what the Group and Mousse ID say at that moment, never because the Group's picture changed. So two devices don't undo
+  each other's work, and one that was off for long brings no old picture back.
+- `groups.info` names each picture by the SHA-256 of its bytes. Mousse asks for one when a face comes into sight, once,
+  and after everything else the Groups client is asked: a message waits for one picture at most.
+- Pictures are kept in the profile's `groups/pictures` folder, encrypted like the messages. The 40 people who wrote last in
+  a channel come with its kept messages, so it opens with faces. One goes when nobody in your Groups has it any more, with
+  its Group, and with the account. Without an OS vault they are in memory only.
+
 ### Reacting
 
 **Add reaction** on a message has six emoji and every other one behind **+**. You can put on as many as you like. Press one

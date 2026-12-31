@@ -31,6 +31,8 @@ export const CACHED_MESSAGES = 240
 const CACHED_REPLIES = 8
 /** So many pictures of people come with a channel: of those who wrote last. */
 const FACES = 40
+/** And not many more once they are this large, so the messages don't wait for them. */
+const FACES_BYTES = 1024 * 1024
 /** Live changes of a channel go to disk together. One that is lost comes again, from the place kept with the messages. */
 const WRITE_MS = 1_000
 const LOCAL = 'local'
@@ -131,6 +133,7 @@ export class GroupMessageCache {
     const of = new Map(members.map((m) => [m.memberId, m.picture]))
     const found: Record<string, string> = {}
     let left = FACES
+    let bytes = FACES_BYTES
     for (const message of [...groupList(copy)].reverse())
       for (const { memberId, botId } of [message, ...(message.replies?.writers ?? [])]) {
         const picture = botId === undefined ? of.get(memberId) : undefined
@@ -138,7 +141,7 @@ export class GroupMessageCache {
         const data = picture && this.pictures.get(groupId, picture)
         if (!data) continue
         found[picture] = data
-        if (!--left) return found
+        if (!--left || (bytes -= data.length) < 0) return found
       }
     return left < FACES ? found : undefined
   }

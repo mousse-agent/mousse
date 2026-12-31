@@ -48,6 +48,28 @@ const openCard = async (id = 'mine') => {
   await click(row(id).querySelector('.group-row-side button'))
   await settle()
 }
+/** Whether a face can be seen. */
+let inSight: (face: Element) => boolean
+let looking: Set<{ look(): void }>
+/** Somebody scrolled. */
+const scrolled = () => act(async () => looking.forEach((one) => one.look()))
+beforeEach(() => {
+  inSight = () => true
+  looking = new Set()
+  vi.stubGlobal('IntersectionObserver', class {
+    private readonly of = new Set<Element>()
+    constructor(private readonly tell: (seen: object[]) => void) {}
+    observe(element: Element) {
+      looking.add(this)
+      this.of.add(element)
+      queueMicrotask(() => this.look())
+    }
+    unobserve(element: Element) { this.of.delete(element) }
+    disconnect() { this.of.clear() }
+    look() { if (this.of.size) this.tell([...this.of].map((target) => ({ target, isIntersecting: inSight(target) }))) }
+  })
+})
+afterEach(() => vi.unstubAllGlobals())
 const CAT = 'Y2F0', DOG = 'ZG9n', ME = 'bWU='
 
 it('shows letters until the pictures are there, and asks once for each, never for who has none', async () => {
@@ -60,6 +82,17 @@ it('shows letters until the pictures are there, and asks once for each, never fo
   expect(sample.pictures.asked).toEqual(['p:' + CAT])
   // The letter could be read already, so the picture comes softly.
   expect(row('one').querySelector('.chat-avatar img')!.className).toBe('is-late')
+})
+
+it('asks for a face only once it is in sight, and first for what somebody looks at now', async () => {
+  inSight = (face) => !!row('one')?.contains(face)
+  await open({ messages: TALK.map(({ people: _, ...m }) => m), prepare: () => give({ sam: CAT, lee: DOG, jo: ME }) })
+  await until(() => expect(faces()).toEqual([CAT, 'L', 'J']))
+  expect(sample.pictures.asked).toEqual(['p:' + CAT])
+  inSight = (face) => !row('two').contains(face)
+  await scrolled()
+  await until(() => expect(faces()).toEqual([CAT, 'L', ME]))
+  expect(sample.pictures.asked).toEqual(['p:' + CAT, 'p:' + ME])
 })
 
 it('has the pictures this computer keeps in the first frame with the messages', async () => {
@@ -157,8 +190,6 @@ it('offers nothing where the client or the server is from before pictures', asyn
   expect(actions()).toEqual([])
 })
 
-beforeEach(() => vi.stubGlobal('IntersectionObserver', class { observe() {} disconnect() {} }))
-afterEach(() => vi.unstubAllGlobals())
 /** The person chooses a file of this size. Gives what was cut out of it, and how large it became. */
 async function pick(width: number, height: number, data = CAT, why?: Error) {
   const drawn: number[][] = []
