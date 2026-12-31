@@ -1833,7 +1833,9 @@ export class MmsProtocolServer {
     if (!PROTOCOL_CONNECTION_EVENT_TYPES.includes(type)) {
       return Promise.reject(new DomainRpcError('invalid_params', 'Unsupported connection event'))
     }
-    if (session.connectionEventPending >= 8) {
+    // Group changes can come many at once, and losing one makes the window start its Groups over: the writer bounds them.
+    const paced = type !== 'groups.watch'
+    if (paced && session.connectionEventPending >= 8) {
       return Promise.reject(
         new DomainRpcError('resource_limit', 'Too many pending display frames')
       )
@@ -1853,16 +1855,16 @@ export class MmsProtocolServer {
     } catch (error) {
       return Promise.reject(error)
     }
-    session.connectionEventPending++
+    if (paced) session.connectionEventPending++
     const combined = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
     const operation = session.writer.enqueue(frame.length, () => [frame], combined, () => {
       if (!valid()) throw new DomainRpcError('connection_closed', 'Display profile binding changed')
     }, { flush: true })
     if (!operation) {
-      session.connectionEventPending--
+      if (paced) session.connectionEventPending--
       return Promise.reject(new DomainRpcError('connection_closed', 'Display write backlog exceeded'))
     }
-    return operation.finally(() => { session.connectionEventPending-- })
+    return paced ? operation.finally(() => { session.connectionEventPending-- }) : operation
   }
 
   /** Best-effort write that never disconnects solely for backpressure (shutdown path). */
