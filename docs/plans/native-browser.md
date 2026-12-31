@@ -56,9 +56,11 @@ In an isolated Linux desktop, the MMS agent browser opened a second local page w
 
 The Electron restart fixture verified a persistent test preference and isolation from a separate thread. The Gmail probe reached password entry but could not confirm inbox readiness. Real sign-in and restart remain open. No account data belongs in the fixture.
 
-### Native tabs keep Electron's own User-Agent
+### Native tabs announce plain Chrome, except on `accounts.google.com`
 
-Native tabs, and the app as a whole, report Electron's default User-Agent (`… mousse/<version> Chrome/<full version> Electron/<version> …`). Do not set `app.userAgentFallback` or a tab session's User-Agent to a plain Chrome identity. In an A/B on the built app with a real Google account (two fresh threads, fresh partitions, the same steps, typing the email on `accounts.google.com`), the Chrome identity (`Chrome/152.0.0.0`) was answered with `/v3/signin/rejected` ("This browser or app may not be secure"), while Electron's default went on to the next step. Under Electron's User-Agent a full password sign-in succeeded and the session survived restarts. `tests/nativeBrowserUserAgent.test.ts` holds this.
+Native tab sessions report Chrome's reduced User-Agent (`Mozilla/5.0 (...) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/<major>.0.0.0 Safari/537.36`, with no `mousse/...` or `Electron/...` token) and Chromium's own low-entropy client hints (`Sec-CH-UA`, `Sec-CH-UA-Mobile`, `Sec-CH-UA-Platform`) on trustworthy origins where Electron omits them on navigations (`src/main/browser/browserIdentity.ts`). Sites that block unknown product tokens or `Electron/` (such as WhatsApp Web and Microsoft Teams) then work normally.
+
+Outgoing requests to `accounts.google.com` keep Electron's original default User-Agent without injected client hints, and `app.userAgentFallback` stays untouched. In an A/B on the built app with a real Google account (two fresh threads, fresh partitions, the same steps, typing the email on `accounts.google.com`), plain Chrome (`Chrome/152.0.0.0`) routed to `GlifWebSignIn` and was answered with `/v3/signin/rejected` ("This browser or app may not be secure"), while Electron's default routed to `WebLiteSignIn` and completed a full password sign-in whose session survived restarts. `tests/nativeBrowserUserAgent.test.ts` and `tests/fixtures/native-tabs/guards.ts` hold this.
 
 ### Typing into a frame of another site
 
