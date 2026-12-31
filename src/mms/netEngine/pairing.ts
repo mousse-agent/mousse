@@ -962,16 +962,19 @@ export class EnginePairing {
    * `join` at the helper, asked again when that computer's older pairing got in its way. `path_replaced`: the helper
    * keeps one connection for each device, and its own try to reach that device again takes the join's place. Refused
    * there, that try is not repeated. `grant_revoked`: removed here a moment ago, that computer had not ended the older
-   * pairing when the join came, let it in on that one, and ended it then. An answer lost with the connection may be a
-   * pairing made: `already` is that one.
+   * pairing when the join came, let it in on that one, and ended it then. An answer lost with a replaced connection may
+   * be a pairing made: `already` is that one.
    */
   private async askJoin(fields: Record<string, unknown>, wanted: () => boolean): Promise<Record<string, unknown>> {
+    let lost = false
     for (let tries = 1; ; tries += 1) {
       try {
         const answer = await this.helper().request('join', fields, engineLimits().joinDeadlineMs)
-        return tries > 1 ? { ...answer, already: false } : answer
+        return lost ? { ...answer, already: false } : answer
       } catch (error) {
-        if (!OLDER_IN_THE_WAY.has(helperCode(error) ?? '') || tries >= JOIN_TRIES || this.stopped || this.crashed || !wanted()) throw error
+        const code = helperCode(error) ?? ''
+        if (!OLDER_IN_THE_WAY.has(code) || tries >= JOIN_TRIES || this.stopped || this.crashed || !wanted()) throw error
+        if (code === 'path_replaced') lost = true
       }
     }
   }
