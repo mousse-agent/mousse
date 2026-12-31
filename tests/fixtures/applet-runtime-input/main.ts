@@ -146,10 +146,12 @@ async function main() {
     const inSight = (page: WebContents) => page.executeJavaScript("document.querySelector('iframe').getBoundingClientRect().top<innerHeight") as Promise<boolean>
     for (const id of ['animated', 'still']) manager.setSight(id, 'away')
     for (const start = Date.now(); Date.now() - start < 12000 && (await inSight(animated));) await delay(100)
-    await delay(500)
+    // Its drawing stops with the page's next frame, and an off-screen window may draw only one a second. So that one may
+    // still come, and then none for longer than the next would take.
+    await delay(1500)
     const drawn = () => inApplet(animated, 'frames_') as Promise<number>
     const asleepAt = await drawn()
-    await delay(700)
+    await delay(2000)
     const rest = { animatedInSight: await inSight(animated), stillInSight: await inSight(still), drawnAsleep: (await drawn()) - asleepAt }
     manager.setSight('animated', 'shown')
     await delay(700)
