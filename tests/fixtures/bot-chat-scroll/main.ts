@@ -196,9 +196,13 @@ async function main() {
     await settle()
 
     // The owner types a message and presses Enter `up` px above the chat's end; the bot types, then answers.
-    const sendFrom = async (up: number, seq: number) => {
+    const sendFrom = async (up: number, seq: number, grown = 0) => {
+      await execute(`qa.tall(${760 - grown})`)
+      await settle()
       const at = await view()
       await execute(`qa.scroll(${at.top + at.fromEnd - up})`)
+      await settle()
+      await execute('qa.tall(760)')
       await settle()
       const row = (await execute<{ id: string; top: number }>('qa.anchor()'))
       const place = () => execute<number | null>(`qa.topOf(${JSON.stringify(row.id)})`)
@@ -214,17 +218,18 @@ async function main() {
       const typing = { place: await place(), view: await view() }
       await execute(`qa.reply(${seq + 1})`)
       await until(`Boolean(document.querySelector('[data-message-id="m${seq + 1}"]'))`, 'the answer was drawn')
-      await delay(400)
-      await settle()
+      await execute('qa.rest()')
       return { before: row.top, sent, typing, answered: { place: await place(), view: await view() } }
     }
     const sentScrolledUp = await sendFrom(700, 172)
     const sentNearEnd = await sendFrom(30, 174)
+    // Scrolled up, then the chat grew taller, which left its end 30 px away.
+    const sentAsItGrew = await sendFrom(90, 176, 60)
 
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, boxed, sentScrolledUp, sentNearEnd, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, boxed, sentScrolledUp, sentNearEnd, sentAsItGrew, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

@@ -132,6 +132,17 @@ const qa = {
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
   reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  /** The whole chat, no taller than `px` (it fills the window, 760). */
+  tall: (px: number) => { document.querySelector<HTMLElement>('.chat-workspace')!.style.maxHeight = `${px}px` },
+  /** Until nothing has moved the chat for 20 frames. */
+  rest: async () => {
+    for (let still = 0, was = ''; still < 20;) {
+      await frame()
+      const now = `${transcript().scrollTop} ${transcript().scrollHeight}`
+      still = now === was ? still + 1 : 0
+      was = now
+    }
+  },
   /**
    * A new reply arrives at the end, or a message of the owner's as the bot types: where the message above it is on each
    * frame until the chat has come to rest.

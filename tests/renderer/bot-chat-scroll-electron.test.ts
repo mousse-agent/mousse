@@ -33,7 +33,7 @@ type SentFrom = { before: number; sent: Sent; typing: Sent; answered: Sent }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; sentScrolledUp: SentFrom; sentNearEnd: SentFrom; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; sentScrolledUp: SentFrom; sentNearEnd: SentFrom; sentAsItGrew: SentFrom; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -160,8 +160,8 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     }
     expect(up.sent.view.jump, all).toBe('Go to latest')
     expect(up.answered.view.jump, all).toBe('New message')
-    // Sent from near the end: the chat goes to it, and follows the answer.
-    for (const at of [evidence.sentNearEnd.sent, evidence.sentNearEnd.typing, evidence.sentNearEnd.answered]) {
+    // Sent from near the end, also when the chat grew there: the chat goes to it, and follows the answer.
+    for (const at of [evidence.sentNearEnd, evidence.sentAsItGrew].flatMap(({ sent, typing, answered }) => [sent, typing, answered])) {
       expect(at.view.fromEnd, all).toBeLessThan(2)
       expect(at.view.jump, all).toBeNull()
     }
