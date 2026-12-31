@@ -122,5 +122,6 @@
   { "file": "tests/secrets/secretRequestNoLeak.test.ts", "test": "masks the file's contents read back by a subagent's thread of it, in its messages, events and saved data", "issue": 4257, "how": "EPERM removing its temporary folder at cleanup, on master 8837d95f12 too", "platform": "win32" },
   { "file": "tests/secrets/secretRequestNoLeak.test.ts", "test": "keeps a copy for a Claude Code turn, and removes it before a turn on another runtime runs", "issue": 4257, "how": "EPERM removing its temporary folder at cleanup, on master 8837d95f12 too", "platform": "win32" },
   { "file": "tests/secrets/secretRequestNoLeak.test.ts", "test": "refuses to start a turn on another runtime when a copy cannot be removed, and runs nothing", "issue": 4257, "how": "EPERM removing its temporary folder at cleanup, on master 8837d95f12 too", "platform": "win32" },
-  { "file": "tests/secrets/threadAncestors.test.ts", "test": "names every thread above a subagent, without reading a thread the lists hold", "issue": 4257, "how": "EPERM removing its temporary folder at cleanup, on master 8837d95f12 too", "platform": "win32" }
+  { "file": "tests/secrets/threadAncestors.test.ts", "test": "names every thread above a subagent, without reading a thread the lists hold", "issue": 4257, "how": "EPERM removing its temporary folder at cleanup, on master 8837d95f12 too", "platform": "win32" },
+  { "file": "tests/scheduledTurn.test.ts", "issue": 4561, "how": "EPERM as the temporary folder is removed, in about half of the tests, on master a41818a160 too", "platform": "win32" }
 ]
