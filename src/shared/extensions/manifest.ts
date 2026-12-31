@@ -305,6 +305,7 @@ const manifestSchema: AnySchema = {
                   id: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
                   name: text(80),
                   description: text(2000, 0),
+                  private: { type: 'boolean' },
                   transport: { const: 'stdio' },
                   command: {
                     anyOf: [
@@ -328,6 +329,7 @@ const manifestSchema: AnySchema = {
                   id: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
                   name: text(80),
                   description: text(2000, 0),
+                  private: { type: 'boolean' },
                   transport: { enum: ['http', 'sse'] },
                   url: text(2048),
                   headers: stringMap
@@ -415,6 +417,23 @@ const manifestSchema: AnySchema = {
                   }
                 }
               }
+            }
+          }
+        },
+        searchProviders: {
+          type: 'array',
+          maxItems: 16,
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            required: ['id', 'server', 'protocolVersion'],
+            properties: {
+              id: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
+              name: text(80),
+              server: idString(EXTENSION_CONTRIBUTION_ID_PATTERN),
+              protocolVersion: { const: 1 },
+              local: { type: 'boolean' },
+              destinations: { type: 'array', maxItems: 16, uniqueItems: true, items: text(2048) }
             }
           }
         }
@@ -811,6 +830,37 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
     for (const host of capabilities.connectHosts ?? []) need(`${where}/capabilities/connectHosts`, `network:${host}`, `connecting to '${host}'`)
   })
 
+  const serverIds = new Set(servers.map(server => server.id))
+  const searchProviders = contributes.searchProviders ?? []
+  for (const id of duplicates(searchProviders.map(provider => provider.id))) errors.push(`/contributes/searchProviders: id '${id}' is declared twice`)
+  searchProviders.forEach((provider, index) => {
+    const where = `/contributes/searchProviders/${index}`
+    if (!serverIds.has(provider.server)) {
+      errors.push(`${where}/server: '${provider.server}' does not name a declared MCP server`)
+    }
+    provider.destinations?.forEach((destination, destIndex) => {
+      const destWhere = `${where}/destinations/${destIndex}`
+      let parsed: URL
+      try {
+        parsed = new URL(destination)
+      } catch {
+        errors.push(`${destWhere}: '${destination}' is not a valid URL`)
+        return
+      }
+      if (parsed.username || parsed.password) {
+        errors.push(`${destWhere}: '${destination}' must not carry credentials`)
+        return
+      }
+      const isLoopbackHttp =
+        provider.local === true &&
+        parsed.protocol === 'http:' &&
+        (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+      if (parsed.protocol !== 'https:' && !isLoopbackHttp) {
+        errors.push(`${destWhere}: '${destination}' must use https:${provider.local ? ' (or http: on loopback for a local provider)' : ''}`)
+      }
+    })
+  })
+
   return errors
 }
 
@@ -928,6 +978,12 @@ export function deriveEffectiveAuthority(manifest: ExtensionManifest): Effective
       connectHosts
     }
   })
+  for (const provider of contributes.searchProviders ?? []) {
+    for (const destination of provider.destinations ?? []) {
+      const { url } = parseHttpsUrl(destination)
+      if (url) remoteOrigins.push(url.origin)
+    }
+  }
   return {
     permissions: sortedUnique<ExtensionPermission>(manifest.permissions),
     localCommands: localCommands.sort((a, b) => byString(a.serverId, b.serverId) || byString(a.target, b.target)),

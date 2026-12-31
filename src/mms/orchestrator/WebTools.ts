@@ -3,9 +3,29 @@ import { fetchPublic, isPublicAddress, NonPublicAddressError } from './publicAdd
 import type { Tool } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
 import type { CredentialStore } from '@earendil-works/pi-ai'
+import { formatExtensionSearchResults } from '../../shared/extensions/search'
+import type { ExtensionSearchDispatchResult, ExtensionSearchTarget, WebSearchCallerContext } from '../extensions/ExtensionSearchService'
 
 export type WebProvider = 'exa' | 'parallel'
 export interface WebToolResult { text: string; isError?: boolean }
+
+export interface WebSearchExtensionRoute {
+  /** Selected extension search provider, if any (inactive by default until provider selection ships). */
+  selectedProvider(): ExtensionSearchTarget | undefined
+  /** Dispatches a caller-scoped private search to the selected extension provider. */
+  search(
+    input: {
+      target: ExtensionSearchTarget
+      query: string
+      numResults: number
+      maxChars: number
+      type?: 'auto' | 'fast' | 'deep'
+      livecrawl?: 'fallback' | 'preferred'
+    },
+    caller: WebSearchCallerContext | undefined,
+    signal?: AbortSignal
+  ): Promise<ExtensionSearchDispatchResult>
+}
 
 const MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 const EXA_MCP_URL = 'https://mcp.exa.ai/mcp'
@@ -120,12 +140,22 @@ function withAbort(deadline: AbortSignal, abort: AbortSignal | undefined): Abort
 }
 
 export class WebTools {
+  private extensionRoute?: WebSearchExtensionRoute
+
   constructor(
     private readonly credentials: CredentialStore,
     private readonly fetchImpl: typeof fetch = fetch,
     /** Opens a page the model names: only at a public address (`fetchPublic`). */
-    private readonly fetchPage: typeof fetch = fetchImpl === fetch ? fetchPublic : fetchImpl
-  ) {}
+    private readonly fetchPage: typeof fetch = fetchImpl === fetch ? fetchPublic : fetchImpl,
+    extensionRoute?: WebSearchExtensionRoute
+  ) {
+    this.extensionRoute = extensionRoute
+  }
+
+  /** Wires the extension search router once extension services are ready. */
+  setExtensionSearchRoute(route: WebSearchExtensionRoute | undefined): void {
+    this.extensionRoute = route
+  }
 
   getToolDefinitions(): Tool[] {
     return [
@@ -156,10 +186,15 @@ export class WebTools {
   isWebTool(name: string): boolean { return name === 'web_search' || name === 'web_fetch' }
 
   /** `signal` (the caller's turn or request) aborts the request on top of its own timeout. */
-  async execute(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<WebToolResult> {
+  async execute(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    caller?: WebSearchCallerContext
+  ): Promise<WebToolResult> {
     try {
       if (name === 'web_fetch') return await this.webFetch(args, signal)
-      if (name === 'web_search') return await this.webSearch(args, signal)
+      if (name === 'web_search') return await this.webSearch(args, signal, caller)
       return { text: `Unknown web tool: ${name}`, isError: true }
     } catch (error) {
       // `fetch` says only that it failed, and keeps why as the cause.
@@ -179,18 +214,75 @@ export class WebTools {
     return { provider: 'exa', key: await this.key('exa') }
   }
 
-  private async webSearch(args: Record<string, unknown>, abort?: AbortSignal): Promise<WebToolResult> {
+  /** Strictly keyless built-in web search: never reads saved credentials and tries each free endpoint at most once. */
+  async searchKeyless(
+    query: string,
+    args: Record<string, unknown>,
+    abort?: AbortSignal,
+    deadlineAt?: number
+  ): Promise<WebToolResult> {
+    const first = await this.searchWith({ provider: 'exa' }, query, args, abort, deadlineAt)
+    if (!first.isError || abort?.aborted) return first
+    const other = await this.searchWith({ provider: 'parallel' }, query, args, abort, deadlineAt).catch(() => undefined)
+    return other && !other.isError ? other : first
+  }
+
+  private async webSearch(
+    args: Record<string, unknown>,
+    abort?: AbortSignal,
+    caller?: WebSearchCallerContext
+  ): Promise<WebToolResult> {
     const query = String(args.query ?? '').trim()
     if (!query) return { text: 'query is required', isError: true }
+
+    // Shared Groups can only use permitted keyless web search (never extensions or private keys).
+    if (caller?.bot?.sharedGroup === true) {
+      const refusal = caller.bot.stillHolds?.('web_search')
+      if (refusal) return { text: refusal, isError: true }
+      return this.searchKeyless(query, args, abort, caller.deadlineAt)
+    }
+
+    const selected = this.extensionRoute?.selectedProvider()
+    if (selected && this.extensionRoute) {
+      const numResults = Math.max(1, Math.min(20, Number(args.numResults) || 8))
+      const maxChars = Math.max(1000, Math.min(50_000, Number(args.contextMaxCharacters) || DEFAULT_SEARCH_CHARS))
+      const type = args.type === 'auto' || args.type === 'fast' || args.type === 'deep' ? args.type : undefined
+      const livecrawl = args.livecrawl === 'fallback' || args.livecrawl === 'preferred' ? args.livecrawl : undefined
+      const dispatched = await this.extensionRoute.search(
+        { target: selected, query, numResults, maxChars, ...(type ? { type } : {}), ...(livecrawl ? { livecrawl } : {}) },
+        caller,
+        abort
+      )
+      if (dispatched.status === 'cancelled') {
+        return { text: dispatched.message, isError: true }
+      }
+      if (dispatched.status === 'denied') {
+        if (dispatched.reason === 'web_permission_denied') {
+          return { text: dispatched.refusal ?? 'Web search is not permitted for this turn.', isError: true }
+        }
+        return this.searchKeyless(query, args, abort, caller?.deadlineAt)
+      }
+      if (dispatched.outcome.status === 'ok') {
+        return { text: formatExtensionSearchResults(dispatched.outcome.results, maxChars) }
+      }
+      return { text: dispatched.outcome.message, isError: true }
+    }
+
     const first = await this.resolveProvider(args.provider)
-    const found = await this.searchWith(first, query, args, abort)
+    const found = await this.searchWith(first, query, args, abort, caller?.deadlineAt)
     // Exa without a key soon answers that its free limit is used up. A caller that named no provider gets the other's results.
-    if (!found.isError || first.provider !== 'exa' || args.provider === 'exa') return found
-    const other = await this.searchWith({ provider: 'parallel', key: await this.key('parallel') }, query, args, abort).catch(() => undefined)
+    if (!found.isError || first.provider !== 'exa' || args.provider === 'exa' || abort?.aborted) return found
+    const other = await this.searchWith({ provider: 'parallel', key: await this.key('parallel') }, query, args, abort, caller?.deadlineAt).catch(() => undefined)
     return other && !other.isError ? other : found
   }
 
-  private async searchWith({ provider, key }: { provider: WebProvider; key?: string }, query: string, args: Record<string, unknown>, abort?: AbortSignal): Promise<WebToolResult> {
+  private async searchWith(
+    { provider, key }: { provider: WebProvider; key?: string },
+    query: string,
+    args: Record<string, unknown>,
+    abort?: AbortSignal,
+    deadlineAt?: number
+  ): Promise<WebToolResult> {
     const numResults = Math.max(1, Math.min(20, Number(args.numResults) || 8))
     const maxChars = Math.max(1000, Math.min(50_000, Number(args.contextMaxCharacters) || DEFAULT_SEARCH_CHARS))
     const endpoint = provider === 'exa' ? EXA_MCP_URL : PARALLEL_MCP_URL
@@ -201,10 +293,11 @@ export class WebTools {
     const parameters = provider === 'exa'
       ? { query, type: args.type ?? 'auto', numResults, livecrawl: args.livecrawl ?? 'fallback', contextMaxCharacters: maxChars }
       : { objective: query, search_queries: [query] }
+    const remainingMs = deadlineAt !== undefined ? Math.max(1, Math.min(25_000, Math.floor(deadlineAt - Date.now()))) : 25_000
     const response = await this.fetchImpl(endpoint, {
       method: 'POST', headers,
       body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: parameters } }),
-      signal: withAbort(AbortSignal.timeout(25_000), abort)
+      signal: withAbort(AbortSignal.timeout(remainingMs), abort)
     })
     const body = await this.readBounded(response)
     if (!response.ok) return { text: `${provider} search failed (${response.status}): ${body}`, isError: true }

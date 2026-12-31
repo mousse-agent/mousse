@@ -36,6 +36,20 @@ export interface ExtensionConnectionSubject {
   botId?: string
 }
 
+/** One active search provider projected from an installed extension's `contributes.searchProviders`. */
+export interface ExtensionSearchProviderDescriptor {
+  extensionId: string
+  extensionName: string
+  generation: number
+  providerId: string
+  name: string
+  serverId: string
+  installationId: string
+  protocolVersion: 1
+  local: boolean
+  destinations: string[]
+}
+
 export interface ExtensionIntegrationBridgeOptions {
   store: ExtensionStateStore
   /** The installer's fence: only the active generation of an extension may serve. */
@@ -96,6 +110,11 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
    */
   setBotExtensionChecker(checker: BotExtensionChecker | undefined): void {
     this.botChecker = checker
+  }
+
+  /** Resolves a project folder path to its stable project id, when the host wired a resolver. */
+  resolveProjectId(projectPath: string): string | undefined {
+    return this.options.resolveProjectId?.(projectPath)
   }
 
   /** Active records only: running status and the installer's current generation. */
@@ -253,11 +272,58 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
           extensionRoot: this.store.blobDir(record.sha256),
           allowedSecretSlots: secretSlots(record),
           allowedConnectHosts: allowedHosts(record),
-          extensionGeneration: record.generation
+          extensionGeneration: record.generation,
+          ...(server.private ? { privateOnly: true } : {})
         })
       }
     }
     return servers
+  }
+
+  /** Active search providers declared in `contributes.searchProviders` whose backing server is launchable. */
+  listSearchProviders(): ExtensionSearchProviderDescriptor[] {
+    const providers: ExtensionSearchProviderDescriptor[] = []
+    for (const record of this.activeRecords()) {
+      for (const provider of record.manifest.contributes?.searchProviders ?? []) {
+        const server = record.manifest.contributes?.mcpServers?.find((item) => item.id === provider.server)
+        if (!server || !this.launchFor(record, server)) continue
+        providers.push({
+          extensionId: record.extensionId,
+          extensionName: record.manifest.name,
+          generation: record.generation,
+          providerId: provider.id,
+          name: provider.name ?? record.manifest.name,
+          serverId: server.id,
+          installationId: `ext:${record.extensionId}:${server.id}`,
+          protocolVersion: provider.protocolVersion,
+          local: provider.local === true,
+          destinations: [...(provider.destinations ?? [])]
+        })
+      }
+    }
+    return providers
+  }
+
+  /** Resolves one active search provider by extension id and provider id, or undefined if inactive/missing. */
+  resolveSearchProvider(extensionId: string, providerId: string): ExtensionSearchProviderDescriptor | undefined {
+    const record = this.activeRecord(extensionId)
+    if (!record) return undefined
+    const provider = record.manifest.contributes?.searchProviders?.find((item) => item.id === providerId)
+    if (!provider) return undefined
+    const server = record.manifest.contributes?.mcpServers?.find((item) => item.id === provider.server)
+    if (!server || !this.launchFor(record, server)) return undefined
+    return {
+      extensionId: record.extensionId,
+      extensionName: record.manifest.name,
+      generation: record.generation,
+      providerId: provider.id,
+      name: provider.name ?? record.manifest.name,
+      serverId: server.id,
+      installationId: `ext:${record.extensionId}:${server.id}`,
+      protocolVersion: provider.protocolVersion,
+      local: provider.local === true,
+      destinations: [...(provider.destinations ?? [])]
+    }
   }
 
   /** The launch MMS trusts: rebuilt from the active installed record, never from the config passed in. */
