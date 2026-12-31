@@ -1,0 +1,58 @@
+/* The card of a whole Group setup, in the chat of the bot that proposed it. The card itself is `.cu-setup-card`. */
+
+.group-setup-lines {
+  max-height: min(46vh, 420px);
+  margin-top: var(--space-8);
+  overflow-y: auto;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.group-setup-lines section + section { margin-top: var(--space-12); }
+
+.group-setup-lines h4 {
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.group-setup-lines ul,
+.group-setup-steps {
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.group-setup-lines li {
+  padding: 2px 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+/* What lets somebody do more than before is read first. */
+.group-setup-lines li.is-grant { color: var(--text-primary); }
+
+.group-setup-steps li {
+  display: flex;
+  gap: var(--space-8);
+  padding: 2px 0;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  line-height: 18px;
+}
+
+.group-setup-steps li > svg,
+.group-setup-gap {
+  flex: none;
+  width: 13px;
+  margin-top: 3px;
+}
+
+.group-setup-steps li.is-done > svg { color: var(--success); }
+.group-setup-steps li.is-uncertain > svg,
+.group-setup-steps li.is-refused > svg { color: var(--warning); }
+.group-setup-steps li.is-running { color: var(--text-primary); }
+.group-setup-steps small { display: block; font-size: 12px; }
