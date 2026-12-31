@@ -245,6 +245,13 @@ export class GroupResponders {
     await this.adopt(bot).begun
   }
 
+  /** Where a personal bot of the signed-in owner is in that Group, when this computer runs it there. */
+  personalIn(groupId: string, mousseBotId: string): { botId: string; channelId: string } | undefined {
+    for (const { kept } of this.runs.values())
+      if (kept.groupId === groupId && kept.personal?.mousseBotId === mousseBotId) return { botId: kept.botId, channelId: kept.channelId }
+    return undefined
+  }
+
   /** At startup, and after a link changed. */
   start(): void {
     this.release()

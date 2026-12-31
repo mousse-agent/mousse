@@ -1,0 +1,508 @@
+import { randomBytes } from 'node:crypto'
+import { SETUP_CHANGED, type GroupSetup, type GroupSetupPlan, type SetupBot, type SetupChannel, type SetupStep } from '../../../shared/groupSetup'
+import type { GroupPermissionCalls } from '../../../shared/groupPermissions'
+import { GROUP_SEND_PASSING, type CreationResult, type GroupCreateRequest } from '../../../shared/groups'
+import { DomainRpcError } from '../../protocol/domainRegistry'
+import type { SecretCodec } from '../../providers/secretCodec'
+import { refusal } from '../bots/responderWire'
+import type { GroupService } from '../GroupService'
+import type { ResolvedPermissions } from '../registerPermissions'
+import { planLines, readPlan, sectionSteps, setupDigest, setupOperation, SetupPlanError } from './plan'
+import type { GroupSetupSection, SetupNames, SetupStepRun } from './section'
+import { SetupStore, type KeptSetup } from './SetupStore'
+
+export interface GroupSetupsDeps {
+  profileId: string
+  /** A folder of its own. */
+  root: string
+  codec: () => SecretCodec
+  /** Whose Groups the client holds now. Undefined while that can't be told. */
+  owner: () => string | undefined
+  /** This profile's own personal bots, by the ID it knows them by. */
+  bots: () => { id: string; name: string }[]
+  hosted: { state(): Promise<{ displayName: string }>; create(request: GroupCreateRequest): Promise<CreationResult>; status(opId: string): Promise<CreationResult> }
+  groups: Pick<GroupService, 'call' | 'watch' | 'unwatch'>
+  /** What this person may do in that Group, as their own window would be offered it. */
+  permissions: (groupId: string, signal: AbortSignal) => Promise<ResolvedPermissions>
+  /** A personal bot of this owner that this computer runs in that Group already. */
+  joined: (groupId: string, mousseBotId: string) => { botId: string; channelId: string } | undefined
+  sections: readonly GroupSetupSection[]
+  /** A card or its progress changed. */
+  changed: (mousseBotId: string) => void
+  now?: () => number
+}
+
+/** How often a step is tried again by itself, each time only after word that the Groups may work again. */
+const TRIES = 5
+/** Finished setups kept for each bot, so its owner can still read what was done. */
+const KEEP = 5
+/** Reads and writes of a Group that changes meanwhile. */
+const CHANGES = 4
+
+type Step = { id: string; text: string; run(at: Run): Promise<void> }
+type Reading = { plan: GroupSetupPlan; names: SetupNames; lines: GroupSetup['lines']; steps: Step[]; digest: string }
+type Run = { kept: KeptSetup; signal: AbortSignal; still(): boolean }
+
+const codeOf = (error: unknown): unknown => (error as { code?: unknown } | null)?.code
+const passing = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'cannot_check' || code === 'withdrawn' || code === 'stale_generation'
+
+/**
+ * Whole Group setups that a personal bot proposes and its owner agrees to once (`shared/groupSetup.ts`).
+ *
+ * - A bot can only propose. What runs is the plan its owner's yes covers (`setupDigest`), as the owner, through the same
+ *   calls their own window makes. A plan, account, name or line that is another one by then needs another yes.
+ * - Every write is kept before it is sent, with its operation ID. After a lost answer or a restart the same one is sent
+ *   again, so nothing is made twice.
+ * - A step that nobody refused goes on by itself when there is word that the Groups may work again, `TRIES` times. After
+ *   that, and after a refusal, it stops, says at what, and only its owner goes on. What was made stays.
+ */
+export class GroupSetups {
+  private readonly store: SetupStore
+  private readonly runs = new Map<string, { over: AbortController; done: Promise<void> }>()
+  private stopping = false
+
+  constructor(private readonly deps: GroupSetupsDeps) {
+    this.store = new SetupStore(deps.root, deps.profileId, deps.codec)
+  }
+
+  // ---------- the bot ----------
+
+  /** What a plan may name: the owner's Groups, their channels, and their bots. */
+  async options(): Promise<{ groups: { groupId: string; name: string; channels: { channelId: string; name: string; general?: true }[] }[]; bots: { mousseBotId: string; name: string }[] }> {
+    this.mine()
+    const { groups } = await this.deps.groups.call('groups.list', {})
+    return {
+      groups: groups.filter((g) => !g.discovered && !g.unreachable && (g.role !== 'member' || g.membersCanAddChannels)).map((g) => ({
+        groupId: g.groupId, name: g.name,
+        channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, ...(c.isGeneral ? { general: true as const } : {}) }))
+      })),
+      bots: this.deps.bots().map(({ id, name }) => ({ mousseBotId: id, name }))
+    }
+  }
+
+  /** Puts a plan before the bot's owner. It takes the place of one of this bot's that still waits for an answer. */
+  async propose(mousseBotId: string, asked: unknown): Promise<GroupSetup> {
+    const account = this.mine()
+    const plan = readPlan(asked, this.deps.sections)
+    const own = new Set(this.deps.bots().map((bot) => bot.id))
+    const stranger = plan.bots.find((bot) => !own.has(bot.mousseBotId))
+    if (stranger) throw new SetupPlanError(`No bot of your owner on this computer has the ID ${stranger.mousseBotId}. group_setup_read lists them.`)
+    const found = 'groupId' in plan.group ? await this.existing(plan, plan.group.groupId) : { groupName: plan.group.name, names: {} }
+    if (this.mine() !== account) throw refusal('stale_revision')
+    const kept: KeptSetup = {
+      v: 1, profile: this.deps.profileId, account, setupId: randomBytes(16).toString('hex'), mousseBotId, asked: structuredClone(asked), ...found,
+      createdAt: this.deps.now?.() ?? Date.now(), state: 'proposed', made: { channels: {}, bots: {} }, done: [], sent: {}, tries: 0
+    }
+    // A part that can't be written on the card is the bot's to fix.
+    this.read(kept)
+    const shown = this.show(kept)
+    this.store.save(kept)
+    const before = this.store.load(account).filter((one) => one.mousseBotId === mousseBotId && one.setupId !== kept.setupId)
+    const over = before.filter((one) => one.state === 'done' || one.state === 'ended').sort((a, b) => b.createdAt - a.createdAt).slice(KEEP)
+    for (const one of [...before.filter((one) => one.state === 'proposed'), ...over]) this.store.delete(one.setupId)
+    this.deps.changed(mousseBotId)
+    return shown
+  }
+
+  /** The Group's own names for what a plan says is there already: a bot's word for them could mislead its owner. */
+  private async existing(plan: GroupSetupPlan, groupId: string): Promise<Pick<KeptSetup, 'groupName' | 'names'>> {
+    const info = await this.deps.groups.call('groups.info', { groupId })
+    if (info.role === 'member' && !info.membersCanAddChannels && plan.channels.some((c) => !c.channelId && !c.general))
+      throw new SetupPlanError('Your owner may not make channels in that Group.')
+    const names: Record<string, string> = {}
+    for (const channel of plan.channels) {
+      const there = channel.general ? info.channels.find((c) => c.isGeneral) : channel.channelId ? info.channels.find((c) => c.channelId === channel.channelId) : undefined
+      if (there) names[channel.key] = there.name
+      else if (channel.channelId || channel.general) throw new SetupPlanError(`The channel "${channel.key}" is not in that Group. group_setup_read lists them.`)
+      else if (info.channels.some((c) => c.name.toLowerCase() === channel.name.toLowerCase()))
+        throw new SetupPlanError(`That Group has a channel "${channel.name}" already. Name it by its channelId, or choose another name.`)
+    }
+    return { groupName: info.name, names }
+  }
+
+  // ---------- its owner's window ----------
+
+  list(mousseBotId: string): GroupSetup[] {
+    return this.store.load(this.mine()).filter((kept) => kept.mousseBotId === mousseBotId)
+      .sort((a, b) => b.createdAt - a.createdAt).map((kept) => this.show(kept))
+  }
+
+  /** The owner's yes. It answers at once: how far it came is told with `changed`. */
+  async approve({ setupId, digest }: { setupId: string; digest: string }): Promise<GroupSetup> {
+    const account = this.mine()
+    const kept = this.find(account, setupId)
+    if (kept.state === 'running' && this.runs.has(setupId)) return this.show(kept)
+    if (kept.state === 'done' || kept.state === 'ended') throw refusal('not_found')
+    const { plan, digest: now } = this.read(kept)
+    if (now !== digest) throw refusal(SETUP_CHANGED)
+    // Renamed since the card was drawn: its owner agreed to another name.
+    if ('groupId' in plan.group && !kept.approved) {
+      const { groupName, names } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
+        throw error instanceof SetupPlanError ? refusal(SETUP_CHANGED) : error
+      })
+      if (groupName !== kept.groupName || Object.entries(names).some(([key, name]) => kept.names[key] !== name)) {
+        this.keep({ ...kept, groupName, names })
+        throw refusal(SETUP_CHANGED)
+      }
+    }
+    // Said no to, or taken by another plan, while the Group was read.
+    const current = this.find(this.mine(), setupId)
+    if (current.state !== kept.state || this.mine() !== account) throw refusal('stale_revision')
+    const next: KeptSetup = { ...current, state: 'running', approved: digest, tries: 0 }
+    delete next.stopped
+    this.keep(next)
+    this.start(next)
+    return this.show(next)
+  }
+
+  /** The owner's no, or their end of one that stopped. Nothing that was made is taken back. */
+  end(setupId: string): GroupSetup {
+    const kept = this.find(this.mine(), setupId)
+    if (kept.state === 'done') return this.show(kept)
+    this.runs.get(setupId)?.over.abort()
+    const next: KeptSetup = { ...this.find(kept.account, setupId), state: 'ended', sent: {} }
+    this.keep(next)
+    return this.show(next)
+  }
+
+  // ---------- while Mousse runs ----------
+
+  /** Mousse started, or the Groups may work again: what its owner agreed to goes on. */
+  ready(): void {
+    const account = this.deps.owner()
+    if (this.stopping || account === undefined) return
+    let waiting: KeptSetup[]
+    try {
+      waiting = this.store.load(account).filter((kept) => kept.state === 'running')
+    } catch {
+      // The keyring can be locked for a while after a start: at the next word.
+      return
+    }
+    for (const kept of waiting) if (!this.runs.has(kept.setupId)) this.start(kept)
+  }
+
+  /** The profile left or deleted that Group: nothing more is done in it. */
+  left(groupId: string): void {
+    const account = this.deps.owner()
+    if (account === undefined) return
+    try {
+      for (const kept of this.store.load(account))
+        if (this.groupOf(kept) === groupId && kept.state !== 'done' && kept.state !== 'ended') this.end(kept.setupId)
+    } catch (error) {
+      console.warn('[groups] the setups of a Group that was left could not be ended', { code: codeOf(error) })
+    }
+  }
+
+  /** Another sign-in, or Mousse closes. What was agreed to is kept for the account it is of. */
+  async stop(closing = false): Promise<void> {
+    this.stopping ||= closing
+    const runs = [...this.runs.values()]
+    for (const run of runs) run.over.abort()
+    await Promise.all(runs.map((run) => run.done))
+  }
+
+  private start(kept: KeptSetup): void {
+    if (this.stopping) return
+    const over = new AbortController()
+    const { setupId, account } = kept
+    const still = () => !over.signal.aborted && !this.stopping && this.deps.owner() === account
+    const run = { over, done: Promise.resolve() }
+    this.runs.set(setupId, run)
+    run.done = this.go({ kept, signal: over.signal, still }).catch((error: unknown) => {
+      // The disk did not take how far it came. The kept writes make it safe to go on from what is there.
+      console.warn('[groups] a setup paused', { code: codeOf(error) })
+    }).finally(() => {
+      if (this.runs.get(setupId) === run) this.runs.delete(setupId)
+      this.deps.changed(kept.mousseBotId)
+    })
+  }
+
+  private async go(run: Run): Promise<void> {
+    let reading: Reading
+    try {
+      reading = this.read(run.kept)
+      if (reading.digest !== run.kept.approved) throw refusal(SETUP_CHANGED)
+    } catch (error) {
+      // Another version of Mousse, or a renamed bot: its owner reads the card again.
+      if (run.still()) this.note(run, { state: 'stopped', stopped: { step: '', code: String(codeOf(error) ?? SETUP_CHANGED), passing: false } })
+      return
+    }
+    let watching: string | undefined
+    const connection = `setup:${run.kept.setupId}`
+    try {
+      for (const step of reading.steps) {
+        if (run.kept.done.includes(step.id)) continue
+        if (!run.still()) return
+        const groupId = this.groupOf(run.kept)
+        try {
+          // Who may do what in a Group is only told on a live connection to it.
+          if (groupId && watching !== groupId) {
+            const info = await this.deps.groups.call('groups.info', { groupId })
+            await this.deps.groups.watch({ groupId, channelIds: [info.channels.find((c) => c.isGeneral)?.channelId ?? info.channels[0]!.channelId] }, connection, (event) => {
+              if (event.reason === 'ended') watching = undefined
+            }, run.signal)
+            watching = groupId
+            if (run.kept.made.memberId !== info.myMemberId) {
+              // Somebody else's place there: what was made so far is not this person's to go on with.
+              if (run.kept.made.memberId) throw refusal('access_denied')
+              this.note(run, { made: { ...run.kept.made, memberId: info.myMemberId } })
+            }
+          }
+          if (!run.still()) return
+          await step.run(run)
+        } catch (error) {
+          if (!run.still()) return
+          const code = codeOf(error)
+          const later = passing(code)
+          const tries = run.kept.tries + 1
+          console.warn('[groups] a setup step did not finish', { step: step.id.split(':')[0], code, tries })
+          this.note(run, {
+            tries, stopped: { step: step.id, code: typeof code === 'string' ? code : 'unavailable', passing: later },
+            state: later && tries < TRIES ? 'running' : 'stopped'
+          })
+          return
+        }
+        const { [step.id]: _, ...sent } = run.kept.sent
+        this.note(run, { done: [...run.kept.done, step.id], sent, tries: 0, stopped: undefined })
+      }
+      if (run.still()) this.note(run, { state: 'done', sent: {} })
+    } finally {
+      const groupId = this.groupOf(run.kept)
+      if (groupId) this.deps.groups.unwatch(groupId, connection)
+    }
+  }
+
+  // ---------- what a setup does ----------
+
+  private read(kept: KeptSetup): Reading {
+    const plan = readPlan(kept.asked, this.deps.sections)
+    const bots = new Map(this.deps.bots().map((bot) => [bot.id, bot.name]))
+    const names: SetupNames = {
+      channel: (key) => kept.names[key] ?? plan.channels.find((c) => c.key === key)?.name ?? unknown(key),
+      bot: (key) => {
+        const bot = plan.bots.find((b) => b.key === key) ?? unknown(key)
+        const name = bots.get(bot.mousseBotId)
+        if (name === undefined) throw refusal(SETUP_CHANGED)
+        return name
+      }
+    }
+    const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
+    const lines = planLines(shown, kept.groupName, names, this.deps.sections)
+    const steps: Step[] = [
+      ...('name' in plan.group ? [{ id: 'group', text: `Make the Group ${kept.groupName}`, run: (run: Run) => this.makeGroup(run) }] : []),
+      ...plan.channels.map((channel): Step => ({
+        id: `channel:${channel.key}`,
+        text: channel.channelId || channel.general ? `Find #${names.channel(channel.key)}` : `Make #${channel.name}`,
+        run: (run) => this.makeChannel(run, channel)
+      })),
+      ...plan.bots.map((bot): Step => ({
+        id: `bot:${bot.key}`,
+        text: `Add ${names.bot(bot.key)} to #${names.channel(bot.channel)}`,
+        run: (run) => this.addBot(run, bot)
+      })),
+      ...sectionSteps(plan, names, this.deps.sections).map((step): Step => ({ ...step, run: (run) => step.run(this.place(run, step.id)) }))
+    ]
+    return { plan, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }
+  }
+
+  private place(run: Run, stepId: string): SetupStepRun {
+    const { account, setupId, made } = run.kept
+    return {
+      account, groupId: this.groupOf(run.kept) ?? unknown('group'), memberId: made.memberId ?? unknown('member'),
+      channelId: (key) => made.channels[key] ?? unknown(key),
+      botId: (key) => made.bots[key] ?? unknown(key),
+      opId: setupOperation(setupId, stepId), signal: run.signal, still: run.still
+    }
+  }
+
+  private async makeGroup(run: Run): Promise<void> {
+    const { displayName } = await this.deps.hosted.state()
+    let opId = ''
+    const made = await this.once(run, 'group', async (id) => ({ opId: id, target: 'hosted' as const, name: run.kept.groupName, displayName }), (request) => {
+      opId = request.opId
+      return this.deps.hosted.create(request)
+    })
+    if (made.state === 'created') {
+      this.note(run, { made: { ...run.kept.made, groupId: made.groupId } })
+      return
+    }
+    // It can be there: the same operation finds out.
+    if (made.state !== 'failed') throw refusal('uncertain')
+    // Over for good, with no Group: when its owner tries again, it is a new operation. Any other refusal keeps this one.
+    const settled = await this.deps.hosted.status(opId)
+    if (settled.state === 'failed' && settled.errorCode !== 'not_found') this.renew(run, 'group')
+    throw refusal(made.errorCode ?? 'unavailable')
+  }
+
+  private async makeChannel(run: Run, { key, name, channelId, general }: SetupChannel): Promise<void> {
+    const groupId = this.groupOf(run.kept)!
+    if (channelId || general) {
+      const info = await this.deps.groups.call('groups.info', { groupId })
+      const there = info.channels.find((c) => (general ? c.isGeneral : c.channelId === channelId))
+      if (!there) throw refusal('not_found')
+      this.note(run, { made: { ...run.kept.made, channels: { ...run.kept.made.channels, [key]: there.channelId } } })
+      return
+    }
+    // The owner alone: `access` lets in exactly the people on the card.
+    const made = await this.once(run, `channel:${key}`, async (opId) => {
+      const { revision, myMemberId } = await this.deps.groups.call('groups.info', { groupId })
+      return { groupId, opId, expectedRevision: revision, name, memberIds: [myMemberId], botIds: [] as string[] }
+    }, async (input, again) => (again && await this.committed(groupId, input.opId)) || this.deps.groups.call('groups.channels.create', input, run.signal, false, { still: run.still }))
+    this.note(run, { made: { ...run.kept.made, channels: { ...run.kept.made.channels, [key]: made.channelId } } })
+  }
+
+  /** The channel that this operation made, when its answer was lost. */
+  private async committed(groupId: string, opId: string): Promise<{ channelId: string } | undefined> {
+    try {
+      const { state, result } = await this.deps.groups.call('groups.commands.status', { groupId, opId })
+      if (state === 'committed' && 'channelId' in result && typeof result.channelId === 'string') return { channelId: result.channelId }
+    } catch (error) {
+      // Not known there: it was never made. The client compares the operation again when it is sent.
+      if (passing(codeOf(error))) throw error
+    }
+    return undefined
+  }
+
+  private async addBot(run: Run, { key, mousseBotId, channel, about, askedBy }: SetupBot): Promise<void> {
+    const groupId = this.groupOf(run.kept)!
+    const channelId = run.kept.made.channels[channel] ?? unknown(channel)
+    const memberId = run.kept.made.memberId ?? unknown('member')
+    const keepBot = (botId: string) => this.note(run, { made: { ...run.kept.made, bots: { ...run.kept.made.bots, [key]: botId } } })
+    // A write under way decides first: the bot it added is there because of it.
+    if (!run.kept.sent[`bot:${key}`]) {
+      const there = this.deps.joined(groupId, mousseBotId)
+      if (there && there.channelId !== channelId) throw refusal('bot_elsewhere')
+      if (there) return keepBot(there.botId)
+    }
+    const added = await this.once(run, `bot:${key}`, async (opId): Promise<GroupPermissionCalls['groups.personal.add'][0]> => {
+      const { snapshotId, bots, template } = await this.handled(run, groupId, 'groups.personal.list', { groupId })
+      const bot = bots.find((one) => one.mousseBotId === mousseBotId)
+      const answer = template.abilities.find((ability) => ability.abilityId === 'answer')
+      if (!bot || !answer) throw refusal('not_available')
+      if (bot.joined) throw refusal('bot_elsewhere')
+      if (bot.answers === false) throw refusal('bot_cannot_answer')
+      return {
+        groupId, channelId, mousseBotId, snapshotId, opId, about, skills: [],
+        // Its owner is named too, so that the card's words and the Group's rights are the same ones.
+        abilities: [{ abilityId: 'answer', version: answer.version, to: askedBy === 'everyone' ? [{ kind: 'everyone' }] : [{ kind: 'person', memberId }] }]
+      }
+    }, (input) => this.handled(run, groupId, 'groups.personal.add', input))
+    if (added.placed === false) {
+      // It is in the Group. Whether it came into its channel is read, never sent again.
+      if (added.placement === 'refused') throw refusal('bot_not_placed')
+      const info = await this.deps.groups.call('groups.channels.info', { groupId, channelId })
+      if (!info.botIds.includes(added.botId)) throw refusal('uncertain')
+    }
+    keepBot(added.botId)
+  }
+
+  /**
+   * Sends one write, which is kept first. The same one goes out again until it is answered; only a word that it was too
+   * old, so that nothing came of it, makes a new one.
+   */
+  private async once<I, O>(run: Run, stepId: string, build: (opId: string) => Promise<I>, send: (input: I, again: boolean) => Promise<O>): Promise<O> {
+    for (let left = CHANGES; left; left--) {
+      let sent = run.kept.sent[stepId]
+      const again = sent?.input !== undefined
+      if (!sent || sent.input === undefined) {
+        const attempt = sent?.attempt ?? 0
+        sent = { attempt, input: await build(setupOperation(run.kept.setupId, stepId, attempt)) }
+        if (!run.still()) throw refusal('withdrawn')
+        this.note(run, { sent: { ...run.kept.sent, [stepId]: sent } })
+      }
+      if (!run.still()) throw refusal('withdrawn')
+      try {
+        return await send(sent.input as I, again)
+      } catch (error) {
+        if (codeOf(error) !== 'stale_revision') throw error
+        this.renew(run, stepId)
+      }
+    }
+    // It changes all the time: later.
+    throw refusal('busy')
+  }
+
+  /** Nothing came of the write that was sent, for certain: the next one is another operation. */
+  private renew(run: Run, stepId: string): void {
+    const attempt = (run.kept.sent[stepId]?.attempt ?? 0) + 1
+    this.note(run, { sent: { ...run.kept.sent, [stepId]: { attempt, input: undefined } } })
+  }
+
+  /** One call as the owner's window would make it. Only a read is asked again when the Group changed while it ran. */
+  private async handled<M extends 'groups.personal.list' | 'groups.personal.add'>(run: Run, groupId: string, method: M, input: GroupPermissionCalls[M][0]): Promise<GroupPermissionCalls[M][1]> {
+    for (let left = method === 'groups.personal.list' ? CHANGES : 1; ; left--) {
+      const handlers = await this.deps.permissions(groupId, run.signal)
+      if (!run.still()) throw refusal('withdrawn')
+      const call = handlers[method] as ((input: GroupPermissionCalls[M][0], signal?: AbortSignal) => Promise<GroupPermissionCalls[M][1]>) | undefined
+      try {
+        if (!call) throw refusal(handlers.still?.() === false || handlers.readRenewal?.error ? 'cannot_check' : 'not_available')
+        return await call(input, run.signal)
+      } catch (error) {
+        if (left <= 1 || !(error instanceof DomainRpcError) || !['cannot_check', 'unavailable', 'withdrawn'].includes(error.code)) throw error
+      }
+    }
+  }
+
+  // ---------- what is kept ----------
+
+  private mine(): string {
+    const account = this.deps.owner()
+    if (account === undefined) throw refusal('unavailable')
+    return account
+  }
+
+  private find(account: string, setupId: string): KeptSetup {
+    const kept = this.store.load(account).find((one) => one.setupId === setupId)
+    if (!kept) throw refusal('not_found')
+    return kept
+  }
+
+  private groupOf(kept: KeptSetup): string | undefined {
+    const asked = (kept.asked as { group?: { groupId?: unknown } } | null)?.group?.groupId
+    return typeof asked === 'string' ? asked : kept.made.groupId
+  }
+
+  private keep(kept: KeptSetup): void {
+    this.store.save(kept)
+    this.deps.changed(kept.mousseBotId)
+  }
+
+  private note(run: Run, change: Partial<KeptSetup>): void {
+    const next = { ...run.kept, ...change }
+    // Its owner ended it, or signed out, while this was on its way: what was made is still true, the rest is theirs.
+    if (run.signal.aborted) next.state = this.find(run.kept.account, run.kept.setupId).state
+    if (next.stopped === undefined) delete next.stopped
+    this.keep(next)
+    run.kept = next
+  }
+
+  private show(kept: KeptSetup): GroupSetup {
+    const { setupId, mousseBotId, groupName, createdAt, stopped } = kept
+    const groupId = this.groupOf(kept)
+    const base = {
+      setupId, mousseBotId, groupName, createdAt, ...(groupId ? { groupId } : {}),
+      botName: this.deps.bots().find((bot) => bot.id === mousseBotId)?.name ?? ''
+    }
+    let reading: Reading
+    try {
+      reading = this.read(kept)
+    } catch (error) {
+      if (!(error instanceof SetupPlanError) && !(error instanceof DomainRpcError)) console.warn('[groups] a setup can not be shown')
+      // It names a bot that is gone, or this Mousse reads the plan another way: nobody can say yes to it.
+      return { ...base, state: kept.state === 'proposed' ? 'ended' : kept.state, digest: '', lines: [], steps: [] }
+    }
+    const steps = reading.steps.map(({ id, text }): SetupStep => {
+      if (kept.done.includes(id)) return { id, text, state: 'done' }
+      if (stopped?.step === id) return { id, text, state: stopped.passing ? 'uncertain' : 'refused', reason: stopped.code }
+      return { id, text, state: 'waiting' }
+    })
+    const next = steps.find((step) => step.state === 'waiting')
+    if (next && kept.state === 'running' && !stopped) next.state = 'running'
+    return { ...base, state: kept.state, digest: reading.digest, lines: reading.lines, steps }
+  }
+}
+
+function unknown(key: string): never {
+  throw new SetupPlanError(`The plan has nothing called "${key}".`)
+}
+
