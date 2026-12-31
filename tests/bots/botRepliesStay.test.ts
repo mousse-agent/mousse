@@ -12,7 +12,7 @@
  */
 import { writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotTurnWords } from '../../src/mms/bots/activation/dispatcher'
 import { keepReplyCard } from '../../src/mms/bots/chat/replyCards'
 import { BOT_UPDATE_HOLD_MS, type BotChatMessage } from '../../src/shared/bots/personal/chat'
@@ -58,6 +58,8 @@ async function turn(activationId: string, n = 1) {
   const written: Array<BotTurnWords & { open?: true }> = []
   let id = 0
   const closed = () => written.filter((words) => !words.open).map(({ open: _open, ...words }) => words)
+  const saved = () => written.map(({ open, ...words }) => ({ ...words, ...(open ? { cut: true as const } : {}) }))
+  f.host.threadWords = (threadId, runId) => payload.threadId === threadId && payload.runId === runId ? saved() : []
   return {
     payload, prepared, activationId,
     /** A finished text. */
@@ -88,7 +90,7 @@ async function turn(activationId: string, n = 1) {
     /** The run ends, on its last text; cut there when it did not finish it. */
     async ends(status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; unanswered?: boolean; by?: 'user' } = {}) {
       f.clock.now += 1_000
-      const all = written.map(({ open, ...words }) => ({ ...words, ...(open ? { cut: true as const } : {}) }))
+      const all = saved()
       const last = all.at(-1)
       await finish(f, payload, status, {
         ...(status === 'completed' ? { text: options.text ?? last?.text ?? '', ...(last && options.text === undefined ? { messageId: last.messageId } : {}) } : { outcome: options.by ? { interruptedBy: options.by } : { error: 'boom' } }),
@@ -256,6 +258,45 @@ describe('a turn that is cut short', () => {
     expect(chat()).toEqual(kept)
   })
 
+  it.each(['completed', 'stopped', 'failed', 'streaming', 'read'] as const)('a crash before handover keeps the transcript once (%s)', async (end) => {
+    const running = await turn((await owner('Plan?')).activationId!)
+    running.says('Checking.')
+    running.steps()
+    if (end === 'streaming' || end === 'stopped') running.begins('Ten')
+    else running.says('Ten.')
+    if (end === 'read') {
+      await owner('Roof?')
+      running.reads()
+      await flush()
+    }
+    if (end === 'stopped') await f.bots.service.chatStop(botId, undefined, 'local')
+    else if (end !== 'streaming') f.runs.markTerminal(running.payload.runId, end === 'failed' ? 'failed' : 'completed')
+    await f.restart({ crashed: true })
+    if (end === 'read') {
+      const next = await turn(running.activationId, 2)
+      next.says('Five.')
+      await next.ends()
+    }
+    const expected = ['O: Plan?', 'B: Checking. → Plan?', end === 'streaming' || end === 'stopped' ? 'B: Ten (cut) → Plan?' : 'B: Ten. → Plan?',
+      ...(end === 'read' ? ['O: Roof?', 'B: Five. → Roof?'] : [])]
+    expect(chat()).toEqual(expected)
+    await f.restart({ crashed: true })
+    expect(chat()).toEqual(expected)
+  })
+
+  it.each(['resume', 'restart'])('a failed chat write shows the error and retries the saved reply on %s', async (how) => {
+    const running = await turn((await owner('Plan?')).activationId!)
+    running.says('Ten.')
+    vi.spyOn(f.store, 'insertMessage').mockImplementationOnce(() => { throw new Error('disk full') })
+    await running.ends()
+    expect(chat()).toEqual(['O: Plan?'])
+    expect(f.bots.service.summary(botId).error).toBeDefined()
+    if (how === 'resume') await f.bots.resumeBot(botId)
+    else await f.restart({ crashed: true })
+    expect(chat()).toEqual(['O: Plan?', 'B: Ten. → Plan?'])
+    expect(f.store.activation(running.activationId)?.status).toBe('done')
+  })
+
   it('a Pause keeps what it wrote', async () => {
     const running = await turn((await owner('What does the plan cost?')).activationId!)
     running.says('The plan costs ten.')
@@ -284,10 +325,14 @@ describe('a turn that is cut short', () => {
     running.says('Day one: the park.')
     await owner('and a quiz')
     const { token } = running.prepared.steer!.take()!
+    f.bots.chat.post({ botId, author: 'bot', kind: 'run_report', text: 'Update' })
     await f.bots.service.chatClear(botId, 'local')
     running.prepared.steer!.accepted(token, [{ messageId: 't-1-1', text: 'Day one: the park.', since: now() }])
     await running.ends('interrupted', { by: 'user' })
     expect(chatOf(f, botId)).toEqual([])
+    await f.restart({ crashed: true })
+    expect(chatOf(f, botId)).toEqual([])
+    expect(f.store.heldMessages(botId)).toEqual([])
   })
 
   it('words that come after the wait for them ran out still post, once', async () => {
@@ -396,6 +441,17 @@ describe('updates come after the answer', () => {
     await flush()
     expect(f.store.openAsks(botId)).toHaveLength(1)
     expect(from('Tidy my threads').at(-1)).toBe(PRICES)
+  })
+
+  it('a crash at a wall keeps the permission on the answer and releases the report after it', async () => {
+    const running = await turn((await owner('Tidy my threads')).activationId!)
+    running.says('May I?')
+    f.bots.chat.post({ botId, author: 'bot', kind: 'run_report', text: PRICES })
+    f.bots.raiseWall(running.activationId, { dispatchN: 1, kind: 'gate', permission: { tool: 'threads' }, reason: 'Tidy' })
+    await f.restart({ crashed: true })
+    expect(chatOf(f, botId).slice(1).map((row) => [row.text, row.ask?.status])).toEqual([
+      ['Tidy my threads', undefined], ['May I?', 'open'], [PRICES, undefined]
+    ])
   })
 
   it('a long answer holds them no longer than BOT_UPDATE_HOLD_MS, also while the owner types on', async () => {
