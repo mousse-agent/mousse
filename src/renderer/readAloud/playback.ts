@@ -54,8 +54,10 @@ export class PauseGate {
 
 export interface SpeakOptions {
   signal: AbortSignal
-  /** Called once when audio starts coming out of the speakers. */
+  /** Audio starts coming out of the speakers: at the start, and after each `onIdle`. */
   onPlaying: () => void
+  /** All the audio there is so far has been played; more may come. */
+  onIdle?: () => void
   /** Voice name for the model; the model's default when undefined. */
   voice: string | undefined
   /** Read for each piece of audio, so a change in Settings applies from the next piece. */
@@ -367,6 +369,8 @@ export class AudioQueuePlayer {
         this.stopRaf()
         this.timeline.length = 0
         this.emitCue(null)
+        this.started = false
+        this.options.onIdle?.()
       }
       onDrain?.()
     }
@@ -494,7 +498,10 @@ export async function playClipStream(
     }
     if (signal.aborted) return
     playing = play(output)
-    void playing.catch(playbackFailed)
+    void playing.then(() => {
+      started = false
+      if (!signal.aborted) options.onIdle?.()
+    }, playbackFailed)
   }
   try {
     await Promise.race([produce(queueClip, signal).then(() => playing), failed, aborted])

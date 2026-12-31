@@ -274,7 +274,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-you-bubble[data-time-inline] > .bot-bubble-time { position: absolute; right: 13px; bottom: 5px; margin: 0; }
 :is(.bot-bubble, .bot-you-bubble) [data-time-room]::after { content: ''; display: inline-block; width: var(--bot-time-room, 0px); height: 1px; }
 @media (prefers-reduced-motion: reduce) { .bot-bubble-time { transition: none; } }
-/* A reply its turn stopped before finishing: muted, with "Stopped" where a time would be (this window only). */
+/* A reply its turn stopped before finishing: muted, with "Stopped" where a time would be. */
 .bot-cut-reply .bot-bubble .bot-markdown { opacity: .7; }
 .bot-cut-mark { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--text-secondary); }
 .bot-bubble > .bot-reply-quote { margin: 0 0 6px; max-width: 100%; }

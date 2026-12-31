@@ -628,7 +628,6 @@ async function playRemoteSegments(
     return (output = { context, node: meter.analyser })
   }
   const onStart = (): void => {
-    if (started) return
     started = true
     options.onPlaying()
   }
@@ -685,6 +684,7 @@ async function playRemoteSegments(
               clipPlaying = false
               if (options.signal.aborted) credit()
             })
+            if (!options.signal.aborted) options.onIdle?.()
           } catch (error) {
             playError ??= error
             console.warn('[read aloud] a clip could not be played; skipping it', error)

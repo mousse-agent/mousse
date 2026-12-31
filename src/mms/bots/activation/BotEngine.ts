@@ -920,6 +920,8 @@ interface LiveDispatch {
   botMessageSource?: { botId: string; threadId: string }
   /** Whether this turn keeps its activity out of the chat. */
   outOfSight?: true
+  /** The owner's message its chat turn read last (`noteRead`): what it writes from here on answers it. */
+  answers?: string
   controller: AbortController
   timer: { clear(): void } | undefined
   /**
@@ -4654,6 +4656,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(hiddenChatActivity(row) ? { outOfSight: true as const } : {})
     })
     this.liveRuns.set(payload.runId, row.id)
+    this.noteRead(row)
     this.watchDispatch(row.id, dispatch.n)
     const authority = this.authorityFor({
       row, mainN: dispatch.n, session: dispatch.session, role: 'activation', permissions: compiled.permissions, grantDigest: grant.digest, startedWith: effective,
@@ -4868,6 +4871,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         } catch (error) {
           console.warn('a note the work read could not be marked read', { activationId: row.id, error: error instanceof Error ? error.message : String(error) })
         }
+        this.noteRead(row)
         this.changed({ botId: row.botId, activationId: row.id })
       },
       handedBack: (token) => {
@@ -11141,8 +11145,17 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Every event carries the activation's status as it is now: an event without one clears it.
     const status = this.liveStatuses.get(event.activationId)
     // A turn out of sight (a wake-up, a thread's notice) shows no chip and no status line in any window.
-    if (this.live.get(event.activationId)?.outOfSight) return
-    try { this.events.emit('activity', { ...event, ...(status ? { status } : {}) }) } catch { /* a listener never stops a call */ }
+    const live = this.live.get(event.activationId)
+    if (live?.outOfSight) return
+    try { this.events.emit('activity', { ...event, ...(status ? { status } : {}), ...(live?.answers ? { answers: live.answers } : {}) }) } catch { /* a listener never stops a call */ }
+  }
+
+  /** The owner's chat turn read what they wrote, as it began or in a steer: the windows hear which before any word after it. */
+  private noteRead(row: BotActivationRow): void {
+    const live = this.live.get(row.id)
+    if (!live || !ownerSideTurn(row)) return
+    live.answers = this.answeredOwnerMessageOf(row.id)
+    this.publishActivity({ botId: row.botId, activationId: row.id, chip: this.liveChips.get(row.id)?.chip ?? null })
   }
 
   /** Identify the producing activation even if the window has not refreshed its bot summary yet. */

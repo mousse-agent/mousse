@@ -544,7 +544,7 @@ describe('transitionReadAloud (explicit playback state machine)', () => {
 
 describe('AudioQueuePlayer & trimSilence', () => {
   it('schedules clips back-to-back with pauseAfter gaps and stops all sources on dispose', () => {
-    const scheduled: Array<{ start: number; stop: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = []
+    const scheduled: Array<{ start: number; stop: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; end: () => void }> = []
     let closed = false
     vi.stubGlobal('AudioContext', class {
       currentTime = 0
@@ -560,7 +560,7 @@ describe('AudioQueuePlayer & trimSilence', () => {
           connect: () => undefined,
           disconnect: vi.fn(),
           stop: vi.fn(),
-          start: (at: number) => scheduled.push({ start: at, stop: node.stop, disconnect: node.disconnect })
+          start: (at: number) => scheduled.push({ start: at, stop: node.stop, disconnect: node.disconnect, end: () => (node.onended as (() => void) | null)?.() })
         }
         return node
       }
@@ -568,9 +568,11 @@ describe('AudioQueuePlayer & trimSilence', () => {
     try {
       const controller = new AbortController()
       const onPlaying = vi.fn()
+      const onIdle = vi.fn()
       const player = new AudioQueuePlayer({
         signal: controller.signal,
         onPlaying,
+        onIdle,
         voice: undefined,
         speed: () => 1,
         pause: new PauseGate(),
@@ -583,10 +585,18 @@ describe('AudioQueuePlayer & trimSilence', () => {
       expect(scheduled).toHaveLength(2)
       expect(scheduled[1]!.start - scheduled[0]!.start).toBeCloseTo(1.25, 3)
 
+      // Idle only once both are over; more audio then plays anew.
+      scheduled[0]!.end()
+      expect(onIdle).not.toHaveBeenCalled()
+      scheduled[1]!.end()
+      expect(onIdle).toHaveBeenCalledTimes(1)
+      player.enqueue(clip, 24_000, 0)
+      expect(onPlaying).toHaveBeenCalledTimes(2)
+
       player.dispose()
       expect(closed).toBe(true)
       expect(player.activeCount).toBe(0)
-      for (const s of scheduled) {
+      for (const s of scheduled.slice(2)) {
         expect(s.stop).toHaveBeenCalledTimes(1)
         expect(s.disconnect).toHaveBeenCalledTimes(1)
       }

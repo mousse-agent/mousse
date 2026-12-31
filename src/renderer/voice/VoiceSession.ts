@@ -9,7 +9,7 @@ import { MissingSpeech } from '../dictation/missingSpeech'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
 import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { hasSpeechAttachments, unmentionedAttachmentReferences, type SpeechAttachments } from '../readAloud/speechText'
+import { hasSpeechAttachments, markdownToSpeechSentences, unmentionedAttachmentReferences, type SpeechAttachments } from '../readAloud/speechText'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
 import { currentSpeechPreferences, takeSettingsSpeed, voiceFor } from '../speech/speechPreferences'
@@ -62,6 +62,8 @@ const HELD_UNDECIDED_MS = 10_000
  * A message written to its end needs no wait (`finishRow`).
  */
 const LINE_WHOLE_MS = 1_000
+/** A reply with no sound for this long is no longer being said: its next words are still written or made into speech. */
+const SILENT_MS = 500
 
 /** Said aloud, once each time, when an answer cannot come by itself. */
 const CARD_NOTICE = "There's a question waiting on your screen."
@@ -152,6 +154,7 @@ export class VoiceSession {
   private early: StreamingSpeaker | undefined
   private lineTimer: ReturnType<typeof setTimeout> | undefined
   private heldTimer: ReturnType<typeof setTimeout> | undefined
+  private silentTimer: ReturnType<typeof setTimeout> | undefined
   /** When the last utterance ended. */
   private saidAt = 0
   /** The replies given to the voice whose hearing is not settled: heard to the end, or the agent told (`settleHeard`). */
@@ -320,7 +323,7 @@ export class VoiceSession {
       this.unsubscribers.push(this.target.onStatus(() => this.followStatus()))
       this.unsubscribers.push(useReadAloudStore.subscribe((now, before) => { if (now.status !== before.status) this.syncWait() }))
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
-      const offFinal = this.target.onRowFinal?.((rowId) => this.finishRow(rowId))
+      const offFinal = this.target.onRowFinal?.((rowId, final) => this.finishRow(rowId, final))
       if (offFinal) this.unsubscribers.push(offFinal)
       this.unsubscribers.push(this.target.onTurnEnd((turnId, error, attachments) => this.finishReply(turnId, error, attachments)))
       const unsubscribeAsk = window.mousse?.speech?.onVoiceAsk?.((value) => {
@@ -417,6 +420,7 @@ export class VoiceSession {
     this.notices = []
     this.notice?.abort()
     clearTimeout(this.lineTimer)
+    clearTimeout(this.silentTimer)
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
     for (const speaker of this.draining.keys()) speaker.abort()
     this.draining.clear()
@@ -545,7 +549,7 @@ export class VoiceSession {
   /**
    * Tells the agent what was not heard of the replies that stopped now, once for each. `next`: words are about to be
    * sent. Whatever the reply still writes before the agent reads them is not read aloud either, even if nothing of it
-   * is known here. `waited`: they were said while earlier words waited for their note, which told all but a reply that
+   * is known here, or its turn just ended and its words are still on their way (`unanswered`). `waited`: they were said while earlier words waited for their note, which told all but a reply that
    * came since. Returns the note on its way, if there was anything to tell.
    */
   private noteUnheard(next = false, waited = false): Promise<void> | undefined {
@@ -554,7 +558,7 @@ export class VoiceSession {
     // Nothing sounds while words are undecided: a reply let go by a refusal is still one the note said was not heard.
     if (waited && (!replies.length || this.toldBeforeRefusal)) return undefined
     const writing = this.reply !== undefined && replies.includes(this.reply)
-    const rest = !this.toldRest && (writing || (next && this.target.status().awaiting))
+    const rest = !this.toldRest && (writing || (next && (this.target.status().awaiting || this.unanswered)))
     if (rest) this.toldRest = true
     return this.tellHeard(replies, rest)
   }
@@ -700,11 +704,12 @@ export class VoiceSession {
 
   /**
    * Makes the quiet waiting sound from when the person has said something until the reply is heard, they speak again, or
-   * it is their turn. A message they have read aloud meanwhile is heard without it.
+   * it is their turn. A message they have read aloud meanwhile is heard without it, and a reply paused under what they said
+   * waits in silence.
    */
   private syncWait(): void {
     const { card, stalled } = this.status
-    const waits = this.voice.processingCues && !this.closed && !this.endAfterReply && !this.turn.hearing && !card && !stalled &&
+    const waits = this.voice.processingCues && !this.closed && !this.endAfterReply && !this.turn.hearing && !this.turn.held && !card && !stalled &&
       !this.notice && useReadAloudStore.getState().status !== 'playing' && (this.turn.undecided || (this.turn.waiting && this.unanswered))
     if (waits) this.stopWaitingSound ??= playWaitingSound(this.waitContext ??= new AudioContext())
     else {
@@ -899,14 +904,21 @@ export class VoiceSession {
     // Read from the whole row, not from what is new: a `chat-only` block may have opened before a tool ended the speaker.
     const spoken = withoutChatOnly(update.text)
     const given = reply.given.get(update.rowId) ?? ''
-    if (!spoken.startsWith(given)) {
-      this.rewriteRow(reply, update.rowId, spoken)
-      return
+    if (spoken.startsWith(given)) this.speakRow(reply, update, spoken, spoken.slice(given.length))
+    else if (!this.rewriteRow(reply, update.rowId, spoken) && update.final === 'end') {
+      // As it was posted it reads otherwise than as it was written: what was not said yet of it is said now.
+      const said = new Set(reply.stretches.flatMap((speaker) => speaker.heard()).map(({ text }) => text))
+      const added = markdownToSpeechSentences(spoken).filter((sentence) => !sentence.synthetic && !said.has(sentence.displayText ?? sentence.text))
+      this.speakRow(reply, update, spoken, added.map(({ text }) => text).join(' '))
     }
-    const delta = spoken.slice(given.length)
+  }
+
+  /** Gives the voice `delta`, what row `update` says beyond what it was given; `spoken` is then all of it. */
+  private speakRow(reply: Reply, update: VoiceReply, spoken: string, delta: string): void {
+    const given = reply.given.get(update.rowId) ?? ''
     if (!delta) return
     if (spoken.trim()) reply.lastProse = spoken
-    const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.sourceTurnId ?? update.turnId}` : `message:${update.rowId}`
+    const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.rowId}` : `message:${update.rowId}`
     const rowChanged = reply.activeRowId !== undefined && reply.activeRowId !== update.rowId
     if (!reply.speaker || rowChanged) reply.givenBefore = given
     if (!reply.speaker) {
@@ -927,10 +939,10 @@ export class VoiceSession {
   /**
    * A row no longer begins with what the voice was given of it (it was corrected, or moved into a part only the chat
    * shows). What the voice was not given yet of its old words is dropped, and it goes on with the new ones. When those do
-   * not begin with what was said, or another row is read by now, the row says nothing more.
+   * not begin with what was said, or another row is read by now, the row says nothing more, and this is false.
    */
-  private rewriteRow(reply: Reply, rowId: string, spoken: string): void {
-    if (!reply.speaker || reply.activeRowId !== rowId) return
+  private rewriteRow(reply: Reply, rowId: string, spoken: string): boolean {
+    if (!reply.speaker || reply.activeRowId !== rowId) return false
     const rest = spoken.startsWith(reply.givenBefore) ? spoken.slice(reply.givenBefore.length) : ''
     const goesOn = reply.speaker.rewrite(rest) && spoken.startsWith(reply.givenBefore)
     if (goesOn) {
@@ -939,6 +951,7 @@ export class VoiceSession {
     }
     if (goesOn && rest.trim()) this.awaitLine()
     else this.finishStretch()
+    return goesOn
   }
 
   private awaitLine(): void {
@@ -948,12 +961,13 @@ export class VoiceSession {
 
   /**
    * A message written to its end says its last sentence now, with no wait for more of it. One closed in the middle of a
-   * sentence may go on in the next message, so it still waits for that; so does one whose words the voice was not given.
+   * sentence may go on in the next message, so it still waits for that, unless it is the `end`; so does one whose words
+   * the voice was not given.
    */
-  private finishRow(rowId: string): void {
+  private finishRow(rowId: string, final: true | 'end'): void {
     const { reply } = this
     if (this.closed || !reply || reply.activeRowId !== rowId) return
-    if (reply.given.get(rowId) === withoutChatOnly(reply.rows.get(rowId) ?? '') && reply.speaker?.whole()) this.finishStretch()
+    if (reply.given.get(rowId) === withoutChatOnly(reply.rows.get(rowId) ?? '') && (final === 'end' || reply.speaker?.whole())) this.finishStretch()
   }
 
   /** The first sound of `speaker`. */
@@ -965,12 +979,21 @@ export class VoiceSession {
       return
     }
     this.audible = speaker
+    clearTimeout(this.silentTimer)
     this.unanswered = false
     // Sound heard as the reply becomes audible pauses it until the sound's words decide.
     if (this.turn.held) this.overReply ||= this.turn.hearing
     this.syncHeld()
     this.syncInput()
     this.publish()
+  }
+
+  /** `speaker` makes no sound now: it is over, or its next words are still to come. */
+  private hush(speaker: StreamingSpeaker): void {
+    if (this.audible !== speaker) return
+    clearTimeout(this.silentTimer)
+    this.audible = undefined
+    this.turn.apply({ type: 'quiet', awaiting: this.owed })
   }
 
   private openReplySpeaker(
@@ -989,6 +1012,15 @@ export class VoiceSession {
       ...(after ? { after } : {}),
       onPlaying: () => {
         if (!this.closed && speaker && this.draining.has(speaker)) this.sound(speaker)
+      },
+      onIdle: () => {
+        if (!speaker || this.audible !== speaker) return
+        clearTimeout(this.silentTimer)
+        this.silentTimer = setTimeout(() => {
+          this.hush(speaker)
+          this.syncInput()
+          this.publish()
+        }, SILENT_MS)
       },
       onError: (message) => {
         this.error = message
@@ -1012,10 +1044,7 @@ export class VoiceSession {
     void speaker.done.finally(() => {
       // Stopped where read aloud is stopped: what waits behind it is not heard either.
       if (this.draining.delete(speaker) && speaker.signal.aborted) this.silence()
-      if (this.audible === speaker) {
-        this.audible = undefined
-        this.turn.apply({ type: 'quiet', awaiting: this.owed })
-      }
+      this.hush(speaker)
       if (this.closed) return
       this.settleHeard()
       this.settleWait()
@@ -1028,7 +1057,10 @@ export class VoiceSession {
 
   private finishReply(turnId: string, error?: string, attachments?: SpeechAttachments): void {
     if (this.closed) return
-    if (error) this.error = error
+    if (error) {
+      this.error = error
+      this.unanswered = false
+    }
     const reply = this.reply?.turnId === turnId ? this.reply : undefined
     const refText = !reply?.suppressed && hasSpeechAttachments(attachments)
       ? unmentionedAttachmentReferences(reply?.lastProse ?? '', attachments, 'chat')
@@ -1041,8 +1073,7 @@ export class VoiceSession {
         const conversation = this.target.conversation()
         const threadId = conversation && 'threadId' in conversation ? conversation.threadId : null
         const botId = conversation && 'botId' in conversation ? conversation.botId : undefined
-        const highlightKey = botId ? `bot-voice:${botId}:${turnId}` : undefined
-        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId, highlightKey)
+        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId, reply?.activeHighlightKey)
         if (speaker) {
           speaker.append(refText, 'synthetic')
           speaker.finish()

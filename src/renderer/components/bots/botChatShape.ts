@@ -10,6 +10,7 @@ import type { TaggableBot } from '../../lib/composerBotChips'
 import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
+import type { BotLiveRow } from '../../stores/botLiveReplies'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -57,19 +58,20 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
 }
 
 /**
- * One row of the transcript: a message, or a quiet centred line between messages. `of`: the message a line stands in
- * for (an answer the owner tapped), so a reply to it, or a quote of it, finds it there.
+ * One row of the transcript: a message, or a quiet centred line between messages. `sending`: the owner's message is on its
+ * way. `live`: words of a running turn not posted yet, by the key they are drawn under (`withLive`). `of`: the message a
+ * line stands in for (an answer the owner tapped), so a reply to it, or a quote of it, finds it there.
  */
 export type BotChatRow =
-  | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
+  | { kind: 'message'; message: BotChatMessage; sending?: true; live?: string }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
 
-/** A row of this window only: a `/` command's line, or (`cut`) the words of a reply its turn stopped before finishing. */
-export interface BotWindowLine { id: string; at: string; text: string; error?: true; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
+/** A row of this window only: a `/` command's line. */
+export interface BotWindowLine { id: string; at: string; text: string; error?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
 
 /**
- * `rows` with this window's own lines (`notes`, oldest first: the owner's `/` commands, replies cut off) among them by
- * time: each before the first row that came after it, the newest at the end.
+ * `rows` with this window's own lines (`notes`, oldest first: the owner's `/` commands) among them by time: each
+ * before the first row that came after it, the newest at the end.
  */
 export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindowLine[]): BotChatRow[] {
   if (!notes.length) return rows as BotChatRow[]
@@ -84,9 +86,28 @@ export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindow
   return merged
 }
 
-const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
-  ? { kind: 'system', id: note.id, at: note.at, text: note.text, cut: true }
-  : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+const noteRow = (note: BotWindowLine): BotChatRow => ({ kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+
+/**
+ * `rows` with the words of running turns that are not posted yet, each where its message will stand (`BotStore.placeAbove`):
+ * above the first message its owner sent after its words began, else at the end. `quoteOf`: what it answers, as its
+ * message will quote it.
+ */
+export function withLive(rows: BotChatRow[], live: readonly BotLiveRow[], quoteOf: (id: string) => BotChatMessage['replyTo']): BotChatRow[] {
+  if (!live.length) return rows
+  const merged = [...rows]
+  for (const { key, activationId, answers, since, seenAt } of live) {
+    const replyTo = answers === undefined ? undefined : quoteOf(answers)
+    const row: BotChatRow = {
+      kind: 'message', live: key,
+      message: { id: `live:${key}`, seq: -1, at: new Date(Number.isNaN(since) ? seenAt : since).toISOString(), author: 'bot', kind: 'text', text: '', chips: [], activationId, ...(replyTo ? { replyTo } : {}) }
+    }
+    const next = merged.findIndex((other) => (other.kind === 'system' ? other.of !== undefined && Date.parse(other.at) > since
+      : other.message.author === 'owner' && Date.parse(other.message.at) > (other.sending ? seenAt : since)))
+    merged.splice(next < 0 ? merged.length : next, 0, row)
+  }
+  return merged
+}
 
 /** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
 export interface BotExchangeSender { name: string; botId?: string; computer?: string; threadId?: string }

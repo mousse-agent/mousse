@@ -471,9 +471,10 @@ export interface BotsPersonalV2EventData {
   'bots.message': { botId: string; message: BotChatMessage }
   /**
    * The live chip of a working activation; null clears it. `status`: what the bot said it is doing now, its latest line
-   * before a step ("Checking prices at Indian stores now"); absent when it said none. Absent from older services.
+   * before a step ("Checking prices at Indian stores now"); absent when it said none. `answers`: the owner's message its
+   * chat turn has read last, told as the turn begins and as it takes in another, before any word written after it.
    */
-  'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
+  'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string; answers?: string }
 }
 
 /**
@@ -544,10 +545,10 @@ export interface BotsElsewhereApi {
 }
 
 /**
- * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): the reply's
- * text so far (`text`, assistant rows only), or a new message or step in its thread (`added`) that ends the reply
- * shown, and when that message was made (`timestamp`, that computer's clock; absent from an older one). Display only,
- * never stored; the posted message replaces it.
+ * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): one text of the
+ * turn so far (`text`, assistant rows only) or a step of it, by its thread's row (`messageId`), and when that row began
+ * (`timestamp`, that computer's clock). `answers`: the owner's message the turn had read by then. Display only, never
+ * stored: the message posted from it takes its place (`BotChatMessage.streamedAs`).
  */
 export interface BotReplyEvent {
   botId: string
@@ -559,4 +560,5 @@ export interface BotReplyEvent {
   text?: string
   added: boolean
   timestamp?: string
+  answers?: string
 }

@@ -121,6 +121,19 @@ describe('every answer stays where it was read', () => {
     expect(chat()).toHaveLength(5)
   })
 
+  it('says which message the turn read as it begins and at each steer, before any word after it', async () => {
+    const read: Array<string | undefined> = []
+    f.bots.events.on('activity', (event: { answers?: string }) => read.push(event.answers))
+    const plan = await owner('What does the plan cost?')
+    const running = await turn(plan.activationId!)
+    expect(new Set(read)).toEqual(new Set([plan.id]))
+    const roof = await owner('And the roof?')
+    // Saved, not read yet: what it writes still answers the first.
+    expect(read.at(-1)).toBe(plan.id)
+    running.reads()
+    expect(read.at(-1)).toBe(roof.id)
+  })
+
   it('three messages in a row: each answer stays under the one it answered', async () => {
     const running = await turn((await owner('Flats near the park?')).activationId!)
     running.says('Three flats.')

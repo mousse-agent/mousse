@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, BotSummary } from '../src/shared/bots/personal/chat'
 import type { ChatMessage, QueuedMessage } from '../src/shared/types'
-import { clearBotLiveReplies, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
+import { clearBotLiveReplies, noteBotRead, noteThreadMessage } from '../src/renderer/stores/botLiveReplies'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { setBotsClient, useBotsStore } from '../src/renderer/stores/botsStore'
 import { applyStreamedUpdates, clearAllLiveText } from '../src/renderer/stores/liveTextStore'
@@ -54,11 +54,12 @@ it.each(['idle', 'bot-message'] as const)('matches an owner’s voice reply to t
   // Refused words wait in the composer, after what is written there.
   expect(useBotsStore.getState().drafts.bot).toBe('Keep my typed draft\nUnsent speech')
 
+  noteBotRead('bot', 'run', service.chats.bot![0]!.id)
   useBotsStore.setState({ bots: [{ ...idle, chat: { activationId: 'run' } }] })
-  noteThreadMessage('home', assistant('home-reply', 'run', 'Here is', true), false)
+  noteThreadMessage('home', assistant('home-reply', 'run', 'Here is', true))
   await vi.waitFor(() => expect(replies.texts()).toEqual(['Here is']))
   const [sent] = service.chats.bot
-  const answered = message(sent.seq + 1, { id: 'posted', activationId: 'run', author: 'bot', kind: 'text', text: 'Here is my answer.' })
+  const answered = message(sent.seq + 1, { id: 'posted', activationId: 'run', author: 'bot', kind: 'text', text: 'Here is my answer.', streamedAs: 'home-reply', replyTo: { id: sent.id, author: 'owner', text: '' } })
   useBotsStore.setState({
     bots: [next === 'idle' ? idle : { ...idle, chat: { activationId: 'act_notice', fromBot: true, threadId: 'notices' } }],
     live: { bot: { activationId: 'run' } }
@@ -90,7 +91,7 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   const queueFailure = message(spoken.seq + 2, { id: 'schedule-queue', kind: 'error', error: { ...error, lane: 'run' } })
   useBotsStore.setState({ chats: { bot: { ...cache, messages: [spoken, workFailure, queueFailure] } } })
   expect(ended).not.toHaveBeenCalled()
-  const reply = message(spoken.seq + 3, { id: 'answer', kind: 'text', activationId: 'chat', text: 'Here is my answer.' })
+  const reply = message(spoken.seq + 3, { id: 'answer', kind: 'text', activationId: 'chat', text: 'Here is my answer.', replyTo: { id: spoken.id, author: 'owner', text: '' } })
   useBotsStore.setState({
     bots: [{ ...bot, chat: undefined }],
     chats: { bot: { ...cache, messages: [spoken, workFailure, queueFailure, reply] } }
@@ -99,38 +100,43 @@ it('keeps the spoken turn open when unrelated bot work fails', async () => {
   stop()
 })
 
-it('a bot\'s tool, sent as the service sends it, ends the words before it, and a subagent\'s does not', async () => {
+it('a bot\'s step ends the words before it, and a subagent\'s does not', async () => {
   const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
   setBotsClient(fakeBots({ bots: [bot] }).client)
   useBotsStore.setState({ profileId: 'profile', bots: [bot] })
-  const replies = read(createBotVoiceTarget('bot'))
+  const target = createBotVoiceTarget('bot')
+  const replies = read(target)
+  const whole = vi.fn()
+  target.onRowFinal!(whole)
   const tool = (id: string, more: Partial<ChatMessage> = {}): ChatMessage => ({ id, role: 'system', kind: 'tool_call', content: '', timestamp: AT, ...more })
-  noteThreadMessage('home', assistant('home-reply', 'chat', 'Looking now.', true), false)
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Looking now.', true))
   await vi.waitFor(() => expect(replies.texts()).toEqual(['Looking now.']))
-  noteThreadMessage('home', tool('theirs', { activity: { parentId: 'subagent' } as never }), true)
-  noteThreadMessage('home', tool('own'), true)
-  expect(replies.events.slice(1)).toEqual([expect.objectContaining({ rowId: 'own', kind: 'tool' })])
+  noteThreadMessage('home', tool('theirs', { activity: { parentId: 'subagent' } as never }))
+  await new Promise((resolve) => setTimeout(resolve, 40))
+  expect(whole).not.toHaveBeenCalled()
+  noteThreadMessage('home', tool('own'))
+  await vi.waitFor(() => expect(whole).toHaveBeenCalled())
+  expect(whole.mock.calls).toEqual([['home-reply', 'end']])
   replies.stop()
 })
 
-it('a line the bot said before a step is heard once: posted as its own message, it is still the words that were streaming', async () => {
+it('each text is heard once: posted as its own message, also after the next one began, it is still the words that were streaming', async () => {
   const bot = summary('bot', { homeThreadId: 'home', chat: { activationId: 'chat' }, work: [] })
   setBotsClient(fakeBots({ bots: [bot] }).client)
   const show = (...messages: BotChatMessage[]) => useBotsStore.setState({ chats: { bot: { messages, hasMore: false, loadingOlder: false, loaded: true, stale: false, open: [] } } })
   useBotsStore.setState({ profileId: 'profile', bots: [bot] })
   const replies = read(createBotVoiceTarget('bot'))
-  noteThreadMessage('home', assistant('line', 'chat', 'Looking now.', true), false)
+  noteThreadMessage('home', assistant('line', 'chat', 'Looking now.', true))
   await vi.waitFor(() => expect(replies.texts()).toEqual(['Looking now.']))
-  const said = message(1, { id: 'said', author: 'bot', activationId: 'chat', text: 'Looking now.' })
-  show(said)
-  noteThreadMessage('home', { id: 'step', role: 'system', kind: 'tool_call', content: '', timestamp: AT }, true)
-  noteThreadMessage('home', assistant('answer', 'chat', 'Two are overdue.', true), false)
+  const said = message(1, { id: 'said', author: 'bot', activationId: 'chat', text: 'Looking now.', streamedAs: 'line' })
+  noteThreadMessage('home', { id: 'step', role: 'system', kind: 'tool_call', content: '', timestamp: AT })
+  noteThreadMessage('home', assistant('answer', 'chat', 'Two are overdue.', true))
   await vi.waitFor(() => expect(replies.texts()).toContain('Two are overdue.'))
+  show(said)
   useBotsStore.setState({ bots: [{ ...bot, chat: undefined }] })
-  show(said, message(2, { id: 'posted', author: 'bot', activationId: 'chat', text: 'Two are overdue.' }))
-  // Each row keeps its place: the same words again under the same row are nothing new to say.
-  const spoken = replies.events.filter((event): event is VoiceReply => typeof event !== 'string' && event.kind !== 'tool')
-  expect([...new Map(spoken.map((row) => [row.rowId, row.text]))]).toEqual([['line', 'Looking now.'], ['answer', 'Two are overdue.']])
+  show(said, message(2, { id: 'posted', author: 'bot', activationId: 'chat', text: 'Two are overdue.', streamedAs: 'answer' }))
+  const spoken = replies.events.filter((event): event is VoiceReply => typeof event !== 'string')
+  expect(spoken.map((row) => [row.rowId, row.text])).toEqual([['line', 'Looking now.'], ['answer', 'Two are overdue.']])
   expect(replies.texts().at(-1)).toBe('end chat')
   replies.stop()
 })
@@ -146,16 +152,17 @@ it('emits bot turn attachments on turn end without double-counting extracted loc
   const stopEnd = target.onTurnEnd(ended)
   const stopReply = target.onReply(replied)
 
-  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.', true), false)
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.', true))
   await vi.waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ rowId: 'home-reply', text: 'Look at this.' })))
 
-  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.', true), false)
+  noteThreadMessage('home', assistant('home-reply', 'chat', 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.', true))
   await vi.waitFor(() => expect(replied).toHaveBeenCalledWith(expect.objectContaining({ rowId: 'home-reply', text: 'Look at this.\n\nHere are the details.' })))
 
   const reply = message(1, {
     id: 'answer',
     author: 'bot',
     kind: 'text',
+    streamedAs: 'home-reply',
     activationId: 'chat',
     text: 'Look at this.\n\n![shot](file:///tmp/shot.png)\n\nHere are the details.',
     applets: [{ reference: { appletId: 'a1', revisionId: 'r1', sourceHash: 'h', title: 'Calc', description: 'calc' } }] as never
@@ -423,10 +430,13 @@ describe('a bot: one turn, one answer', () => {
     put([...rows(), message((rows().at(-1)?.seq ?? 0) + 1, { id: `p${rows().length}`, author: 'bot', kind: 'text', activationId, text, ...more })])
   /** The bot's reply as its home thread writes it, shown at the next frame. */
   const writes = async (id: string, turn: string, text: string) => {
-    noteThreadMessage('home', assistant(id, turn, text, true), false)
+    noteThreadMessage('home', assistant(id, turn, text, true))
     await new Promise((resolve) => setTimeout(resolve, 40))
   }
-  const reads = (text: string) => noteThreadMessage('home', { id: `s-${text}`, role: 'user', content: `The owner added:\n${text}`, timestamp: AT }, true)
+  /** The owner's newest message, or one before it (`back`). */
+  const asked = (back = 0) => rows().filter((row) => row.author === 'owner').at(-1 - back)!.id
+  const reads = (turn: string) => noteBotRead('bot', turn, asked())
+  const answers = (id: string) => ({ replyTo: { id, author: 'owner' as const, text: '' } })
   const heard = () => replies.texts().filter((text) => !text.startsWith('end'))
 
   beforeEach(() => {
@@ -441,35 +451,61 @@ describe('a bot: one turn, one answer', () => {
   })
   afterEach(() => replies.stop())
 
-  it('words that join the running turn are answered by what it writes after it read them', async () => {
+  it('words that join the running turn are answered by what it writes after it read them, from its first words', async () => {
     await target.send('Tell me a story')
+    reads('run-1')
     chat('run-1')
     await writes('h1', 'run-1', 'Once upon a time')
     expect(heard()).toEqual(['Once upon a time'])
     await target.send('Make it short')
-    await writes('h1', 'run-1', 'Once upon a time there was a')
     await writes('h1', 'run-1', 'Once upon a time there was a mouse.')
+    post('run-1', 'Once upon a time there was a mouse.', { streamedAs: 'h1', ...answers(asked(1)) })
     expect(heard()).toEqual(['Once upon a time'])
 
-    reads('Make it short')
-    await writes('h2', 'run-1', 'A mouse sang.')
-    post('run-1', 'A mouse sang.')
+    reads('run-1')
+    await writes('h2', 'run-1', 'A mouse')
+    expect(heard()).toEqual(['Once upon a time', 'A mouse'])
+    post('run-1', 'A mouse sang.', { streamedAs: 'h2', ...answers(asked()) })
     chat(null)
-    expect(heard()).toEqual(['Once upon a time', 'A mouse sang.'])
+    expect(heard()).toEqual(['Once upon a time', 'A mouse', 'A mouse sang.'])
+    expect(target.status().awaiting).toBe(false)
+  })
+
+  it('an answer to what was said before, posted late, is never heard as the new one', async () => {
+    await target.send('Tell me a story')
+    reads('run-1')
+    chat('run-1')
+    const first = asked()
+    await target.send('Make it short')
+    reads('run-1')
+    post('run-1', 'Once upon a time there was a mouse.', answers(first))
+    expect(heard()).toEqual([])
+    post('run-1', 'A mouse sang.', answers(asked()))
+    expect(heard()).toEqual(['A mouse sang.'])
+  })
+
+  it('a turn that read the words and says nothing leaves nothing awaited', async () => {
+    await target.send('Thanks')
+    reads('run-1')
+    chat('run-1')
+    expect(target.status().awaiting).toBe(true)
+    chat(null)
     expect(target.status().awaiting).toBe(false)
   })
 
   it('words the turn never read are answered by the turn they move to', async () => {
     await target.send('Tell me a story')
+    reads('run-1')
     chat('run-1')
     await writes('h1', 'run-1', 'Once upon')
     await target.send('Make it short')
-    post('run-1', 'Once upon a time there was a mouse.')
+    post('run-1', 'Once upon a time there was a mouse.', { streamedAs: 'h1', ...answers(asked(1)) })
     chat(null)
     expect(heard()).toEqual(['Once upon'])
     expect(target.status().awaiting).toBe(true)
+    reads('run-2')
     chat('run-2')
-    post('run-2', 'A mouse sang.')
+    post('run-2', 'A mouse sang.', answers(asked()))
     chat(null)
     expect(heard()).toEqual(['Once upon', 'A mouse sang.'])
   })
@@ -489,8 +525,9 @@ describe('a bot: one turn, one answer', () => {
     expect(heard()).toEqual(['Which flat?'])
 
     put(rows().map(({ waitsForAnswer: _, ...row }) => row))
+    reads('run-held')
     chat('run-held')
-    post('run-held', 'There is parking.')
+    post('run-held', 'There is parking.', answers(asked()))
     chat(null)
     expect(heard()).toEqual(['Which flat?', 'There is parking.'])
   })

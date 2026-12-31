@@ -630,14 +630,14 @@ describe('its reply as it is written', () => {
     await frame()
     expect(transcript().textContent).not.toContain('Not mine.')
     // Its message posted: the live words go, and the message shows once.
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1' })))
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1', streamedAs: 'r1' })))
     await frame()
     expect(live()).toBeNull()
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 
   it('the next turn types, never showing the reply before it again when that reply\'s words come late', async () => {
-    const posted = message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1', at: '2026-11-07T09:00:05.000Z' })
+    const posted = message(2, { id: 'bm_act1_s_r1', text: 'Three invoices are overdue.', activationId: 'act1', at: '2026-11-07T09:00:05.000Z' })
     await open(remote({ state: 'working', chat: { activationId: 'act2' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort the inbox.' }), posted, message(3, { id: 'o3', author: 'owner', text: 'And the spam?' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Three invoices are overdue.\n\n', added: false, timestamp: '2026-11-07T09:00:00.000Z' }))
     await frame()
@@ -646,7 +646,7 @@ describe('its reply as it is written', () => {
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 
-  it('stays when the turn takes a step, never going back to the dots, until the turn’s next words take its place', async () => {
+  it('stays when the turn takes a step, never going back to the dots, and the turn’s next words come under it', async () => {
     await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort it.' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
     await frame()
@@ -657,8 +657,7 @@ describe('its reply as it is written', () => {
     expect(transcript().querySelector('.bot-typing')).toBeNull()
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r2', role: 'assistant', text: 'Two invoices are overdue. ', added: false }))
     await frame()
-    expect(live()?.textContent).toContain('Two invoices are overdue.')
-    expect(live()?.textContent).not.toContain('Looking now.')
+    expect([...transcript().querySelectorAll('.bot-turn-reply')].map((node) => node.textContent)).toEqual(['Looking now.', 'Two invoices are overdue.'])
   })
 
   it('what it said before a step stays as a message of its own, and what it writes next comes under it', async () => {
@@ -671,7 +670,7 @@ describe('its reply as it is written', () => {
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
     await frame()
     const line = live()!.closest('article')
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Looking now.', activationId: 'act1', replyTo })))
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Looking now.', activationId: 'act1', replyTo, streamedAs: 'r1' })))
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 's1', role: 'assistant', kind: 'tool_call', added: true }))
     await frame()
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r2', role: 'assistant', text: 'Two are overdue: [list.md](list.md) ', added: false }))
@@ -682,7 +681,7 @@ describe('its reply as it is written', () => {
     expect(times()).toEqual([true, false, false])
     const reply = articles()[2]
     fake.bots = [local, remote({ state: 'idle' })]
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'Two are overdue: list.md', activationId: 'act1', replyTo })))
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'Two are overdue: list.md', activationId: 'act1', replyTo, streamedAs: 'r2' })))
     await act(async () => fake.emit.remote())
     await settle()
     expect(texts()).toEqual(['Sort it.', 'Looking now.', 'Two are overdue: list.md'])
@@ -702,7 +701,7 @@ describe('its reply as it is written', () => {
     expect(written!.contains(quote())).toBe(true)
     const words = quote()!.textContent
     expect(words).toContain('Sort it.')
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'All sorted.', activationId: 'act1', replyTo: { id: 'o1', author: 'owner', text: 'Sort it.' } })))
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'All sorted.', activationId: 'act1', streamedAs: 'r1', replyTo: { id: 'o1', author: 'owner', text: 'Sort it.' } })))
     await frame()
     expect(live()).toBeNull()
     expect(quote()!.closest('article')).toBe(written)
@@ -712,15 +711,15 @@ describe('its reply as it is written', () => {
   it('its words stay above what the owner sends after them, and only the dots go on at the end', async () => {
     /** The chat's words and the typing bubble, top to bottom. */
     const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
-    const say = (messageId: string, text: string) => act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId, role: 'assistant', text, added: false }))
+    const say = (messageId: string, text: string) => act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId, role: 'assistant', text, added: false, timestamp: messageId === 'r1' ? '2026-11-07T09:00:05.000Z' : '2026-11-07T09:00:20.000Z' }))
     const wrote = (seq: number, text: string) => act(async () => fake.emit.message('n_laptop:b_inbox', message(seq, { id: `o${seq}`, author: 'owner', text })))
     await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Find a flight.', at: '2026-11-07T09:00:00.000Z' })])
     await say('r1', 'Looking now. ')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.'])
     const bubble = live()!.closest('article')
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'o2', author: 'owner', text: 'Before noon.', at: '2026-11-07T09:00:10.000Z' })))
-    await wrote(3, 'And cheap.')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(12, { id: 'o2', author: 'owner', text: 'Before noon.', at: '2026-11-07T09:00:10.000Z' })))
+    await wrote(23, 'And cheap.')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
     // What it says it is doing is those words: the dots don't say them again.
@@ -732,14 +731,19 @@ describe('its reply as it is written', () => {
     expect(transcript().querySelector('[data-message-id="o1"] .bot-bubble-time')).not.toBeNull()
     // The same bubble, not one drawn again.
     expect(live()!.closest('article')).toBe(bubble)
+    // Posted, they stay where they were read, in the bubble they were written in.
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(4, { id: 'b1', text: 'Looking now.', activationId: 'act1', streamedAs: 'r1' })))
+    await frame()
+    expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
+    expect(transcript().querySelector('[data-message-id="b1"]')).toBe(bubble)
     // The turn's next words are written at the end, and its message lands there.
     await say('r2', 'One leaves at nine. ')
     await frame()
-    expect(order()).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(4, { id: 'b4', text: 'One leaves at nine.', activationId: 'act1' })))
+    expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(24, { id: 'b4', text: 'One leaves at nine.', activationId: 'act1', streamedAs: 'r2' })))
     await frame()
     expect(live()).toBeNull()
-    expect(order().slice(0, 4)).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+    expect(order().slice(0, 5)).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
   })
 
   it('keeps one typing bubble at the end when the owner sends before the reply has shown a word', async () => {

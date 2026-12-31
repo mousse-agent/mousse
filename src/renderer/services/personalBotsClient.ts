@@ -315,7 +315,7 @@ export interface PersonalBotsEvents {
   /** The usage of the provider a bot of another computer talks on, while this window shows its chat. */
   onUsage?(cb: (event: BotTalkUsageEvent) => void): () => void
   onMessage?(cb: (event: BotsPersonalV2EventData['bots.message']) => void): () => void
-  onActivity?(cb: (event: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void): () => void
+  onActivity?(cb: (event: BotsPersonalV2EventData['bots.activity']) => void): () => void
   /** A composer file's path on this computer (see `attachmentPath`). */
   attachmentPath?(file: File): Promise<string>
 }

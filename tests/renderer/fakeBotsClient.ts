@@ -92,12 +92,12 @@ export interface FakeBots {
     usage(event: BotTalkUsageEvent): void
     message(botId: string, message: BotChatMessage): void
     /** `status`: what the activation said it is doing now; absent clears it. */
-    activity(botId: string, chip: BotChip | null, activationId?: string, status?: string): void
+    activity(botId: string, chip: BotChip | null, activationId?: string, status?: string, answers?: string): void
   }
 }
 
 export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, BotChatMessage[]>; details?: Record<string, BotDetail>; memory?: Record<string, BotMemoryEntry[]>; marks?: BotMarksByRef } = {}): FakeBots {
-  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
+  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string; answers?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
   const fake: FakeBots = {
     bots: [...(initial.bots ?? [])],
     chats: { ...(initial.chats ?? {}) },
@@ -133,7 +133,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       reply: (event) => { for (const cb of listeners.reply) cb(event) },
       usage: (event) => { for (const cb of listeners.usage) cb(event) },
       message: (botId, row) => { for (const cb of listeners.message) cb({ botId, message: row }) },
-      activity: (botId, chip, activationId = 'act1', status) => { for (const cb of listeners.activity) cb({ botId, activationId, chip, ...(status ? { status } : {}) }) }
+      activity: (botId, chip, activationId = 'act1', status, answers) => { for (const cb of listeners.activity) cb({ botId, activationId, chip, ...(status ? { status } : {}), ...(answers ? { answers } : {}) }) }
     }
   }
   const find = (botId: string) => {

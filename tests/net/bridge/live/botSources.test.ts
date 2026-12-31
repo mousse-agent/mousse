@@ -90,23 +90,25 @@ it("tells a bot's chat that its secret cards changed, never what was asked, and 
 })
 
 /** A bot that writes its reply: its chat as a reader follows it. */
-function writingBot(phone: boolean) {
+function writingBot() {
   const orchestrator = new EventEmitter()
-  const summary = { id: BOT, name: 'Penny', state: 'working', homeThreadId: 'home' }
+  const events = new EventEmitter()
+  const summary = { id: BOT, name: 'Penny', state: 'working', homeThreadId: 'home', chat: { activationId: 'run' } }
   const source = botStreamSource({
     personalBots: {
       service: { list: () => ({ bots: [summary] }), summary: () => summary, chatList: () => ({ botId: BOT, messages: [], hasMore: false }) },
       liveActivity: () => undefined,
       feedTelling: () => ({ readSeq: 0 }),
-      events: new EventEmitter()
+      events
     },
-    botReach: { canReach: () => true, hiddenFor: () => undefined, isPhone: () => phone },
+    botReach: { canReach: () => true, hiddenFor: () => undefined, isPhone: () => true, onChange: () => () => {} },
     orchestrator
   } as unknown as BotStreamsServices, READER, BOT)
   const view = new LiveView(source)
   const said = (event: string, message: object): void => void orchestrator.emit(event, { threadId: 'home', message })
   let at: LivePosition | undefined
   return {
+    has: (event: string, data: object) => void events.emit(event, { botId: BOT, ...data }),
     writes: (id: string, content: string) => said('thread-message-updated', { id, role: 'assistant', content }),
     calls: (id: string) => said('thread-message', { id, role: 'system', kind: 'tool_call', content: '' }),
     /** The bot's words the reader is sent now. */
@@ -115,37 +117,45 @@ function writingBot(phone: boolean) {
       at = batch.at
       return ('changes' in batch ? batch.changes : []).flatMap(({ type, data }) => (type === 'bots.reply' ? (data as { text?: string }).text ?? [] : []))
     },
-    /** The reply being written, as a reader that comes in now is sent it. */
-    writing: () => (source.full() as { replies: Array<{ text?: string }> }).replies.map(({ text }) => text),
+    /** What is being written and answers what, as a reader that comes in now is sent it. */
+    writing: () => (source.full() as { replies: Array<{ text?: string; answers?: string }> }).replies.map(({ text, answers }) => [text, answers]),
     close: () => view.close()
   }
 }
 
 it.each([
-  ['a phone gets only what the bot says', true, ['Adding it now.', '']],
-  ['a computer gets the words as they are, and reads the marks itself', false, ['Adding it now.\n[[ask-name]] What should I call you?', '[SILENT]']]
-])('while a bot writes, %s', async (_who, phone, shown) => {
-  const bot = writingBot(phone)
+  ['its marks', 'Adding it now.\n[[ask-name]] What should I call you?', 'Adding it now.'],
+  ['the runtime\'s line', 'Adding it now.\n\nNo response requested.', 'Adding it now.\n\n'],
+  ['an applet\'s source', 'Adding it now.\n```mousse-applet\n<p>', 'Adding it now.\n']
+])('while a bot writes, a device gets only what it says, not %s', async (_what, written, shown) => {
+  const bot = writingBot()
   await bot.read()
-  bot.writes('line', 'Adding it now.\n[[ask-name]] What should I call you?')
-  const words = await bot.read()
-  bot.writes('end', '[SILENT]')
-  expect([...words, ...(await bot.read())]).toEqual(shown)
+  bot.writes('line', written)
+  expect(await bot.read()).toEqual([shown])
   bot.close()
 })
 
-it('a phone that comes in once a reply turned out silent gets none of its words', async () => {
-  const bot = writingBot(true)
+it('a device that comes in while a turn writes gets each of its texts not posted yet, and which message it answers', async () => {
+  const bot = writingBot()
   await bot.read()
-  bot.writes('end', 'Nothing new.')
-  expect(bot.writing()).toEqual(['Nothing new.'])
-  bot.writes('end', 'Nothing new. [SILENT]')
-  expect(bot.writing()).toEqual([])
+  bot.has('activity', { activationId: 'run', chip: null, answers: 'o1' })
+  bot.writes('first', 'Here it is.')
+  bot.has('activity', { activationId: 'run', chip: null, answers: 'o2' })
+  bot.writes('second', 'And the rest.')
+  // Other work ends, and its report comes: neither says anything of these.
+  bot.has('activity', { activationId: 'work', chip: null })
+  bot.has('message', { message: { id: 'report', seq: 1, author: 'bot', kind: 'run_report', text: 'Done.', chips: [], at: '' } })
+  expect(bot.writing()).toEqual([['Here it is.', 'o1'], ['And the rest.', 'o2']])
+  bot.has('message', { message: { id: 'b1', seq: 2, author: 'bot', kind: 'text', text: 'Here it is.', chips: [], at: '', streamedAs: 'first' } })
+  bot.writes('first', 'Here it is.')
+  expect(bot.writing()).toEqual([['And the rest.', 'o2']])
+  // A reader that was away is not sent the posted text again.
+  expect(await bot.read()).toEqual(['And the rest.', ''])
   bot.close()
 })
 
 it('a line written just before a tool call reaches the reader to its end', async () => {
-  const bot = writingBot(true)
+  const bot = writingBot()
   await bot.read()
   bot.writes('line', 'Adding')
   expect(await bot.read()).toEqual(['Adding'])
