@@ -22,6 +22,8 @@ class FakeServer {
   listed = [...OPS, 'groups.features']
   methods = [...OPS]
   bots = new Map([[A, ME], [B, ME], [C, ME], [HERS, ANN]])
+  /** Removed, or off. */
+  inactive = new Set<string>()
   sets: { botId: string; mayAsk: string[] }[][] = []
   private done = new Map<string, { input: string; version: string }>()
   before: (op: string) => unknown = () => undefined
@@ -35,7 +37,7 @@ class FakeServer {
   }
   readonly groups = {
     listed: async () => this.listed,
-    call: async () => ({ groupId: GROUP, myMemberId: ME, bots: [...this.bots].map(([botId, ownerMemberId]) => ({ botId, ownerMemberId })) }),
+    call: async () => ({ groupId: GROUP, myMemberId: ME, bots: [...this.bots].map(([botId, ownerMemberId]) => ({ botId, ownerMemberId, ...(this.inactive.has(botId) ? { inactive: true } : {}) })) }),
     managed: async (op: string, input: any) => {
       await this.before(op)
       const answer = structuredClone(this.answer(op, input))
@@ -53,8 +55,9 @@ class FakeServer {
       return { groupId: GROUP, version: kept.version }
     }
     if (input.expectedVersion !== String(this.version)) throw no('stale_revision')
-    if (input.bots.length > 64) throw no('limit')
-    if (input.bots.some((bot: { botId: string }) => this.bots.get(bot.botId) !== ME)) throw no('access_denied')
+    // One signed command of 16 KiB.
+    if (input.bots.length > 64 || input.bots.reduce((sum: number, bot: { mayAsk: string[] }) => sum + 1 + bot.mayAsk.length, 0) > 900) throw no('limit')
+    if (input.bots.some((bot: { botId: string }) => this.bots.get(bot.botId) !== ME || this.inactive.has(bot.botId))) throw no('access_denied')
     this.sets.push(input.bots)
     this.elsewhere(Object.fromEntries(input.bots.map((bot: { botId: string; mayAsk: string[] }) => [bot.botId, bot.mayAsk])))
     this.done.set(opId, { input: JSON.stringify(rest), version: String(this.version) })
@@ -250,6 +253,41 @@ it('widens every bot of one approval, also when it takes several requests', asyn
   await approve(it, all([A]))
   expect(server.limits).toEqual(all([A]))
   expect(server.sets.map((bots) => bots.length)).toEqual([64, 64, 22, 64, 64, 22])
+})
+
+it('sets the others while one bot is off, and that one once it is on again', async () => {
+  server.inactive.add(B)
+  const it = start()
+  await approve(it, { [A]: [B, C], [B]: [A], [C]: [] })
+  // It stays in the lists of the others, so they can ask it when it is back.
+  expect(server.limits).toEqual({ [A]: [B, C], [C]: [] })
+  server.inactive.delete(B)
+  await it.refresh(GROUP)
+  expect(server.limits).toEqual({ [A]: [B, C], [B]: [A], [C]: [] })
+})
+
+it('goes on after a refusal: a bot that was removed as its limit was sent keeps no other one from its own', async () => {
+  const it = start()
+  server.before = (op) => { if (op === OPS[1]) server.inactive.add(B) }
+  await approve(it, { [A]: [C], [B]: [A] })
+  await it.refresh(GROUP)
+  expect(server.limits).toEqual({ [A]: [C] })
+  expect(it.state(GROUP)).toBeUndefined()
+})
+
+it('tells long lists in requests that each fit, and all others when one list never does', async () => {
+  const many = Array.from({ length: 700 }, (_, i) => hex(1000 + i))
+  for (const bot of many) server.bots.set(bot, ME)
+  const it = start()
+  await approve(it, { [A]: many, [B]: many, [C]: many.slice(0, 5) })
+  expect(server.limits[A]).toHaveLength(700)
+  expect(server.limits[B]).toHaveLength(700)
+  expect(server.limits[C]).toHaveLength(5)
+  const more = Array.from({ length: 1000 }, (_, i) => hex(3000 + i))
+  for (const bot of more) server.bots.set(bot, ME)
+  await approve(it, { [A]: more, [B]: [], [C]: [] })
+  expect([server.limits[B], server.limits[C]]).toEqual([[], []])
+  expect(it.state(GROUP)).toBe('waiting')
 })
 
 it('keeps nothing of an answer for another sign-in, or one it does not know', async () => {

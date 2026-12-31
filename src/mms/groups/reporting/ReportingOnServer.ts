@@ -26,8 +26,11 @@ const READ = 'groups.bots.limits.read'
 const SET = 'groups.bots.limits.set'
 /** Changes by the owner's other computers that come between a read and its write. */
 const TRIES = 4
-/** As many bots as one request takes. */
+/** As many bots as one request takes, and as many IDs in all: it is one signed command of 16 KiB. */
 const AT_ONCE = 64
+const IDS_AT_ONCE = 800
+/** The server took nothing of the request, and never will. */
+const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'limit'])
 type Sent = NonNullable<NonNullable<KeptOnServer['pending']>['sent']>
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const sorted = (ids: readonly string[]) => [...new Set(ids)].sort()
@@ -125,7 +128,8 @@ export class ReportingOnServer {
     const still = () => this.deps.owner() === account
     if (!(await this.offered(account, groupId, still))) return
     // One more for each request it takes, and never without end.
-    let left = TRIES + Math.ceil(Object.keys(this.deps.wanted(groupId).limits).length / AT_ONCE)
+    const all = Object.values(this.deps.wanted(groupId).limits)
+    let left = TRIES + Math.ceil(all.length / AT_ONCE) + Math.ceil(all.reduce((sum, may) => sum + may.length + 1, 0) / (IDS_AT_ONCE / 2))
     for (; left; left--) {
       const { version } = this.deps.wanted(groupId)
       const sent = this.of(account, groupId)?.pending?.sent
@@ -142,7 +146,9 @@ export class ReportingOnServer {
         if (pending || (rest.done ?? 0) !== version) this.keep({ ...rest, done: version })
         return
       }
-      const input = { expectedVersion: said.version, bots: bots.slice(0, AT_ONCE) }
+      const input = { expectedVersion: said.version, bots: fitting(bots) }
+      // Everything else is with the server. This one bot may ask more others than a request can name.
+      if (!input.bots.length) throw refusal('limit')
       const opId = randomBytes(16).toString('hex')
       // Kept before it is sent. After a lost answer it is this same one again, never a new one that could undo a removal.
       this.keep({ ...kept, pending: { from: kept.pending?.from ?? {}, sent: { opId, ...input } } })
@@ -160,7 +166,8 @@ export class ReportingOnServer {
     const info = await this.deps.groups.call('groups.info', { groupId })
     if (!still()) throw refusal('withdrawn')
     const there = new Set(info.bots.map(({ botId }) => botId))
-    const own = new Set(info.bots.filter(({ ownerMemberId }) => ownerMemberId === info.myMemberId).map(({ botId }) => botId))
+    // One that was removed or is off would have the whole request refused. When it is on again, its limit is missing.
+    const own = new Set(info.bots.filter(({ ownerMemberId, inactive }) => ownerMemberId === info.myMemberId && !inactive).map(({ botId }) => botId))
     return open.flatMap(([botId, all]) => {
       if (!own.has(botId) || botId === creator) return []
       const now = limits[botId]
@@ -171,7 +178,10 @@ export class ReportingOnServer {
     })
   }
 
-  /** True: it is done. False: it was never done, and never will be. */
+  /**
+   * True: it is done, or was refused: what the owner approved for these bots is used up either way, so from here on they can
+   * only be narrowed. False: it was too old, so it was never done and can be worked out anew.
+   */
   private async set(groupId: string, sent: Sent, still: () => boolean): Promise<boolean> {
     try {
       const answer = await this.deps.groups.managed(SET, { groupId, ...sent }, { still })
@@ -179,6 +189,10 @@ export class ReportingOnServer {
       return true
     } catch (error) {
       if (codeOf(error) === 'stale_revision') return false
+      if (still() && REFUSED.has(codeOf(error))) {
+        console.warn('[groups] the server refused the limits of some bots', { code: codeOf(error) })
+        return true
+      }
       throw error
     }
   }
@@ -250,4 +264,9 @@ export class ReportingOnServer {
   }
 }
 
+/** The first of them that go in one request, the ones with the fewest IDs before the others. */
+function fitting(bots: Sent['bots']): Sent['bots'] {
+  let ids = 0
+  return [...bots].sort((a, b) => a.mayAsk.length - b.mayAsk.length).slice(0, AT_ONCE).filter(({ mayAsk }) => (ids += mayAsk.length + 1) <= IDS_AT_ONCE)
+}
 const keyOf = (account: string, groupId: string) => JSON.stringify([account, groupId])
