@@ -77,7 +77,7 @@ export const CHAT_REPLY_WAIT_MS = 5_000
  * (`ChatSide`): without this, a notice turn that starts while the owner's turn runs reads the owner's message as
  * unanswered and acts on it too, and the other way round.
  */
-export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now' | 'spokenWaitsFor'>, botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
+export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'activationByKey' | 'noticeTurnsAgain' | 'dispatch' | 'lastMainDispatch' | 'message' | 'now' | 'spokenWaitsFor'>, botId: string, readerId: string, row: { activationId?: string | null; sourceKey: string }): boolean {
   const id = turnOfRow(store, row)
   if (!id || id === readerId) return false
   // Said while a question was open: its own turn, not queued yet, reads it.
@@ -90,11 +90,14 @@ export function chatRowAnsweredElsewhere(store: Pick<BotStore, 'activation' | 'a
 const chatRowId = (row: { sourceKey: string }): string => row.sourceKey.startsWith('bm:') ? row.sourceKey.slice(3) : ''
 
 /** The turn a chat row belongs to: the one that wrote it, or for a message from another bot or a thread the one it started. */
-function turnOfRow(store: Pick<BotStore, 'activationByKey'>, row: { activationId?: string | null; sourceKey: string }): string | undefined {
+function turnOfRow(store: Pick<BotStore, 'activationByKey' | 'noticeTurnsAgain'>, row: { activationId?: string | null; sourceKey: string }): string | undefined {
   if (row.activationId) return row.activationId
   const rowId = chatRowId(row)
   const key = botMessageKeyOfRow(rowId)
-  return key ? store.activationByKey(key)?.id : threadMessageTurnOfRow(rowId)
+  if (key) return store.activationByKey(key)?.id
+  // A message whose turn failed is read by the turn it was given to again.
+  const turn = threadMessageTurnOfRow(rowId)
+  return turn && (store.noticeTurnsAgain(turn).at(-1) ?? turn)
 }
 
 /**
@@ -110,7 +113,7 @@ export function outsideChatRow(row: { activationId?: string | null; sourceKey: s
  * Whether a chat row a turn's pack hands it counts as outside (`BotActivationRow.readOutside`): an `outsideChatRow`, unless
  * the turn that a message started does not count itself.
  */
-export function chatRowFromOutside(store: Pick<BotStore, 'activation' | 'activationByKey'>, row: { activationId?: string | null; sourceKey: string; external: boolean }): boolean {
+export function chatRowFromOutside(store: Pick<BotStore, 'activation' | 'activationByKey' | 'noticeTurnsAgain'>, row: { activationId?: string | null; sourceKey: string; external: boolean }): boolean {
   if (!outsideChatRow(row)) return false
   const id = turnOfRow(store, row)
   return !id || store.activation(id)?.readOutside !== false

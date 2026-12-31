@@ -31,6 +31,10 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
   const events: string[] = []
   let listGate: Promise<void> | undefined = options.holdList ? new Promise((resolve) => { listRelease = resolve }) : undefined
   const pageText = new Map<string, { text: string }>()
+  /** As Electron main does: whoever looks at an unloaded page brings it back, as a new document of the same page. */
+  const load = (tab: BrowserHostLiveTab | undefined) => {
+    if (tab?.unloaded) Object.assign(tab, { unloaded: undefined, documentVersion: tab.documentVersion + 1 })
+  }
   const show = (tab: BrowserHostLiveTab, url: string) => Object.assign(tab, { url, documentVersion: tab.documentVersion + 1, pageCount: tab.pageCount + 1 })
   let captureGate: Promise<void> | undefined
   let captureRelease: (() => void) | undefined
@@ -70,6 +74,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
           taking.delete(message.params.tabId)
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab) return fail('invalid_request', 'No such tab')
+          load(tab)
           ok({ frame: {
             tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
             mimeType: 'image/png', data: PNG, width: 200, height: 100,
@@ -80,6 +85,7 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
         case 'readPage': {
           const tab = tabs.find((entry) => entry.id === message.params.tabId)
           if (!tab) return fail('invalid_request', 'No such tab')
+          load(tab)
           ok({ page: {
             tabId: tab.id, threadId: tab.threadId, documentVersion: tab.documentVersion,
             url: tab.url,
@@ -130,6 +136,8 @@ function fakeHost(transport: BrowserHostTransport, options: { holdList?: boolean
     releaseList: () => { listRelease?.(); listGate = undefined },
     holdCapture: () => { captureGate = new Promise((resolve) => { captureRelease = resolve }) },
     releaseCapture: () => { captureRelease?.(); captureGate = undefined },
+    /** Electron main unloaded the page: what was seen of it is out of date. */
+    unload: (id: string) => { const tab = tabs.find((entry) => entry.id === id)!; Object.assign(tab, { unloaded: true, documentVersion: tab.documentVersion + 1 }) },
     navigate: (id: string) => { const tab = tabs.find((entry) => entry.id === id)!; show(tab, tab.url) },
     close: (id: string) => { tabs.splice(tabs.findIndex((tab) => tab.id === id), 1) },
     hold: () => { held = new Promise((resolve) => { holdInput = resolve }) },
@@ -282,6 +290,27 @@ describe('agent browser tools', () => {
       // Work that starts after both of them ended leaves only its own.
       await works(at, 'bot-home', () => ok('bot-home', 'browser_open', { url: 'https://d.example/' }))
       expect(ids(host)).toEqual(['tab-4'])
+    })
+
+    it('an unloaded page is back when a run starts, only the one its agent starts from, and one look at another is enough to act', async () => {
+      const at = await setup()
+      const { browser, host, ok, start, end } = at
+      await start('parent')
+      await ok('parent', 'browser_open', { url: 'https://a.example/' })
+      await ok('parent', 'browser_open', { url: 'https://b.example/', newTab: true })
+      end('parent')
+      for (const id of ['tab-1', 'tab-2']) host.unload(id)
+      const unloaded = () => host.tabs.filter((tab) => tab.unloaded).map((tab) => tab.id)
+      await browser.runStarted('other')
+      expect(unloaded()).toEqual(['tab-1', 'tab-2'])
+      await browser.runStarted('parent')
+      expect(unloaded()).toEqual(['tab-1'])
+      await start('parent')
+      expect(await ok('parent', 'browser_observe', { tabId: 'tab-1' })).toMatchObject({ actionable: true, tab: { id: 'tab-1', url: 'https://a.example/' } })
+      await ok('parent', 'browser_act', { action: 'click', x: 1, y: 1 })
+      expect(host.inputs).toEqual([expect.objectContaining({ tabId: 'tab-1' })])
+      // The same page is no new one: what the thread's agent left there is still its own.
+      expect(at.transport.controls.get('tab-1')!.page).toMatchObject({ touched: false })
     })
 
     it("an agent's half-filled form stays through lookups that leave nothing typed, and is not loaded over", async () => {
