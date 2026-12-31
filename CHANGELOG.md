@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
 - On macOS, stopping an extension or MCP server now cleanly ends it and its child processes. Extensions now run without a separate Node install, and one that crashes repeatedly is paused and shown as failed until you turn it back on.
 - Questions from an agent or bot now keep their line breaks instead of running paragraphs and numbered points together on one line.
 - When a Group needs a newer version of Mousse, its row and the open channel now say so. A message you just sent waits for the update instead of being given up.

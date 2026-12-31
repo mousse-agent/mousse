@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { validPermissionInput, validPhoneProposal } from '../../../src/mms/groups/validation'
 
-const target = { groupId: 'a'.repeat(32), memberId: 'b'.repeat(32) }
+const target = { memberId: 'b'.repeat(32) }
 const status = { ...target, opId: 'retry' }
 const add = {
   ...status, channelId: 'c'.repeat(32), mousseBotId: 'mine', about: '', skills: [],
@@ -19,7 +19,7 @@ it('keeps phone proposals separate from local admission and rejects asserted aut
   ] as const) {
     expect(validPhoneProposal(method, input)).toBe(true)
     for (const extra of [{ fullControl: true }, { ownerId: target.memberId }, { confirmed: true },
-      { memberId: undefined }, { epoch: 'login' }, { deviceId: 'phone' }])
+      { memberId: undefined }, { epoch: 'login' }, { deviceId: 'phone' }, { groupId: 'a'.repeat(32) }])
       expect(validPhoneProposal(method, { ...input, ...extra })).toBe(false)
   }
 })

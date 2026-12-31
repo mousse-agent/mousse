@@ -8,7 +8,8 @@ function check(ok: unknown): asserts ok {
 }
 
 /** Project the same consent snapshot the local owner will review. Keep the
- * installation account label, skill contents and private join IDs local. */
+ * installation account label, skill contents, private join IDs and this
+ * computer's own ID of the Group local. */
 export async function phoneList(
   auth: ReturnType<typeof phoneAuthority>,
   journal: ReturnType<typeof phoneJournal>,
@@ -17,7 +18,9 @@ export async function phoneList(
 ) {
   const [snapshot, directoryNow, pending] = await auth.run(() => Promise.all([catalogue(), directory(), journal.pending()]))
   auth.check()
-  return { ...phoneChoices(auth, snapshot, directoryNow), pending }
+  const { template: { groupId: _template, ...template }, roles: { groupId: _roles, ...roles }, ...choices } =
+    phoneChoices(auth, snapshot, directoryNow)
+  return { ...choices, memberId: auth.memberId, template, roles, pending }
 }
 
 export function phoneChoices(auth: ReturnType<typeof phoneAuthority>, snapshot: PersonalCatalogue, directoryNow: GroupRoles) {
