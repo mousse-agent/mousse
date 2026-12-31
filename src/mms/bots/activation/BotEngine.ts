@@ -16553,6 +16553,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (!workWait) this.refusePendingWake(botId, brief, event, dueAt, createdAt, ownerAsks, setting)
       this.store.insertReminder({ id: wakeId, botId, dueAt, text: brief, work: null, replyTo: (workWait && setting?.trigger.kind === 'work' ? setting.trigger.replyTo : this.ownerMessageOf(from)) ?? null, createdAt, wake: true, event, chain, exchange: setting ? this.exchangeOf(setting) : 0, ownerSet: false, ownerBegan: this.ownerBegan(from), starter: this.starterOfId(from), webhookRooted: setting !== undefined && this.webhookRooted(setting), ...(workWait ? { workId: from } : {}) })
       if (ownerAsks.length) this.store.run('UPDATE bot_reminders SET owner_asks_json = ? WHERE id = ?', JSON.stringify(ownerAsks), wakeId)
+      if (!workWait && setting && noticeClass(setting) === 'acting') this.store.wakeSetBy(setting.id, wakeId)
     })
     if (workWait) this.askedIn.set(from, this.store.lastMainDispatch(from)!.n)
     else this.armDue()
@@ -16600,11 +16601,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** A matching pending wake already covers this wait, including a wake held by an older build. */
   private refusePendingWake(botId: string, brief: string, event: BotWakeEvent | null, dueAt: string, createdAt: string, ownerAsks?: OwnerAskBinding[], setting?: BotActivationRow): void {
     const key = pendingWakeKey(brief, event, dueAt, createdAt)
-    // One the failed turn of the same notice set (`failedTriesText`): the same words and event, whatever the time, which moved on.
-    const again = setting?.trigger.kind === 'manual' ? setting.trigger.noticeAgain : undefined
-    const firstAt = again && this.store.activation(again.of)?.createdAt
+    // One a failed turn of a notice this turn reads again already set (`failedTriesText`): the same words and event,
+    // whatever the time, which moved on. Only by what set it: the same words from another turn are another wake.
     const untimed = pendingWakeKey(brief, event, '', '')
-    const setBefore = (wake: BotReminderRow) => firstAt !== undefined && wake.createdAt >= firstAt && wake.createdAt <= setting!.createdAt && pendingWakeKey(wake.text, wake.event, '', '') === untimed
+    const earlier = new Set(setting && noticeClass(setting) ? [setting.id, ...(this.store.dispatch(setting.id, 1)?.prompt.merged ?? [])].flatMap((id) => this.store.wakesOfFailedTries(id)) : [])
+    const setBefore = (wake: BotReminderRow) => earlier.has(wake.id) && pendingWakeKey(wake.text, wake.event, '', '') === untimed
     const askKey = (bindings: unknown) => ownerAskBindingsOf(bindings).map((binding) => JSON.stringify(binding)).sort().join('\n')
     const asks = askKey(ownerAsks)
     const pending = this.store.waitingReminders(botId).find((wake) => wake.wake && !wake.workId && !wake.fired &&

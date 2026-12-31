@@ -449,6 +449,37 @@ describe('a wake-up or a thread\'s message whose turn fails', () => {
     expect(f.store.waitingReminders(botId)).toHaveLength(2)
   })
 
+  it('a follow-up set before is known when another notice leads the turn, and only when that notice\'s own turn set it', async () => {
+    const brief = 'Check page A.'
+    const inMinutes = (minutes: number) => new Date(f.clock.now + minutes * 60_000).toISOString()
+    const setIn = (from: string, minutes: number, text = brief) => f.bots.tools.wakes!.add(botId, from, { brief: text, dueAt: inMinutes(minutes) })
+    await starts['a message from a thread']()
+    const first = running()[0]!
+    const { payload } = await start(f, first.id)
+    await setIn(first.id, 10)
+    // The owner's turn beside it sets one with the words the notice's turn uses later.
+    await f.bots.service.chatSend({ botId, text: 'Look at page B in an hour', clientRequestId: 'o1' })
+    const owner = f.store.activationByKey('chat:o1')!
+    const ownerTurn = await start(f, owner.id)
+    await setIn(owner.id, 60, 'Check page B.')
+    await finish(f, ownerTurn.payload, 'completed', { text: 'I will.' })
+    // Another message waits: it leads the next turn, which takes the failed one in.
+    f.clock.now += 1_000
+    await f.bots.threadMessage(botId, 't2', { message: 'Done with B.', title: 'Page B', requestKey: 'q2' })
+    await finish(f, payload, 'failed')
+    const lead = running()[0]!
+    expect(lead.idempotencyKey).toBe('threadmsg:t2:q2')
+    expect(prompt(lead.id)).toContain('Which color?')
+    const next = await start(f, lead.id)
+    f.clock.now += 1_000
+    await expect(setIn(lead.id, 10)).rejects.toMatchObject({ code: 'wake_pending' })
+    await setIn(lead.id, 10, 'Check page B.')
+    expect(f.store.waitingReminders(botId)).toHaveLength(3)
+    // Nothing of it is kept once the notice was read.
+    await finish(f, next.payload, 'completed', { text: '[SILENT]' })
+    expect(f.store.all("SELECT key FROM bot_memory_state WHERE key LIKE 'wake-set:%'")).toEqual([])
+  })
+
   it('a thread\'s new message is never taken for an earlier one given again, whatever request it names', async () => {
     await starts['a message from a thread']()
     const first = running()[0]!
