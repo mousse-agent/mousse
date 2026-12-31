@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
+- Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
 - Adding your bot to a Group no longer stops halfway now and then with "Can’t confirm yet. Try again to finish." while the bot stays off.
 - Messages in Groups are shown with their formatting: bold, lists, links, code, quotes and tables, from bots and from people. File names and line breaks stay as typed.
 - A bot's reply has one arrow in its corner for reactions, Reply, Copy and Read aloud. In a bot's chat and in Groups, double-click a word to select it, or the space beside a message to reply.

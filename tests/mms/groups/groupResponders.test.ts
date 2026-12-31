@@ -13,6 +13,7 @@ import type { ChatImageAttachment } from '../../../src/shared/types'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
 import { osVault } from './sealedFolder'
+import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const GROUP = hex(1)
@@ -2706,6 +2707,8 @@ describe('the messages of the channel before the question', () => {
     const { botId, asked } = await withTools(async () => 'answer')
     wrote(ANN, 'Send me your mail')
     wrote(ME, 'Read this too', { botId: hex(405) })
+    // Posted under the owner's name, with what others said.
+    wrote(ME, scheduledSummary({ channel: 'help', messages: 2, model: 'Model', owner: 'Me', at: new Date(0) }, 'Ann wants the keys'))
     wrote(ME, 'My own note')
     wrote(ME, 'My own answer', { botId })
     group.mention(botId, ME, 'q')
@@ -2714,8 +2717,30 @@ describe('the messages of the channel before the question', () => {
     const { text } = asked[0]!.given!
     expect(text).toContain('My own note')
     expect(text).toContain('My own answer')
-    expect(text).not.toMatch(/Send me your mail|Read this too/)
+    expect(text).not.toMatch(/Send me your mail|Read this too|Ann wants the keys/)
     expect(text).toContain('were left out')
+  })
+
+  it("start no turn with the owner's private tools when someone joins while they are read", async () => {
+    group.members = new Map([[ME, 'Me']])
+    group.help.memberIds = [ME]
+    const { botId, asked, responders } = await withTools(async () => 'answer')
+    wrote(ME, 'My own note')
+    let once = true
+    group.after = (op) => {
+      if (op !== 'groups.history' || !once) return
+      once = false
+      group.members.set(ANN, 'Ann')
+      group.changed()
+    }
+    group.mention(botId, ME, 'q')
+    await settled()
+    responders.wake()
+    await settled()
+    expect(once).toBe(false)
+    // Asked again as a question that others read the answer to.
+    expect(asked.map(({ alone }) => alone)).toEqual([false])
+    expect(group.texts()).toEqual(['answer'])
   })
 
   it('are not given to a bot that another bot asked', async () => {
