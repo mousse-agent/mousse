@@ -141,14 +141,30 @@ it.each([
   }
 })
 
-// 16 KB is what a message may hold. Drawn as Markdown the first three end the page, and the others hold it up for seconds.
+it.each([
+  ['a few cells left out', '| a | b | c |\n|---|---|---|\n| 1 | 2 | 3 |\n| 4 |\n| 5 | | 6 |', 3, 3],
+  ['a cell in every row and no more', `${'|day'.repeat(12)}|\n${'|-'.repeat(12)}|\n${'| Monday 12th |\n'.repeat(40)}`, 12, 40],
+  ['many lines after it', `${'|a'.repeat(20)}|\n${'|-'.repeat(20)}|\n${'|b'.repeat(20)}|\n\n${'ok\n'.repeat(200)}`, 20, 1]
+])('draws a table with %s', async (_, text, columns, rows) => {
+  await show(text)
+  expect([host.querySelectorAll('th').length, host.querySelectorAll('tbody tr').length, host.querySelectorAll('td').length]).toEqual([columns, rows, columns * rows])
+})
+
+const wide = (columns: number, before = '') => `${before}${'|a'.repeat(columns)}|\n${before}${'|-'.repeat(columns)}|\n`
+
+// 16 KB is what a message may hold. Drawn as Markdown the nested ones and the tables end the page, and the others hold it up for seconds.
 it.each<[string, string]>([
   ['quotes in each other', '> '.repeat(8000)],
   ['lists in each other', '1. '.repeat(5000)],
   ['marks in each other', '**a '.repeat(100) + 'b' + ' c**'.repeat(100)],
   ['pictures in each other', '!['.repeat(2600) + 'a' + '](b)'.repeat(2600)],
   ['words that all begin bold', '**a '.repeat(4000)],
-  ['empty code blocks', '```\n'.repeat(4000)]
+  ['empty code blocks', '```\n'.repeat(4000)],
+  ['a wide table of empty rows', wide(2000) + '|\n'.repeat(4000)],
+  ['such a table in a quote', '\n' + wide(1500, '> ') + '> |\n'.repeat(2000)],
+  ['such a table in a list', '- one\n' + wide(1500, '  ') + '  |\n'.repeat(2000)],
+  ['such a table with blank lines that are left out', '1. one\n\n' + wide(1500) + '|\n\n2. '.repeat(1500)],
+  ['many smaller such tables', (wide(100) + '|\n'.repeat(150) + '\n').repeat(20)]
 ])('shows a message of %s as typed, without marks read', async (_, text) => {
   await show(text)
   expect(host.textContent).toBe(text)
@@ -182,6 +198,7 @@ it.each([
   ['24. December, __init__.py, src/*.ts, my_file_x.ts and 5*3*2', '24. December, __init__.py, src/*.ts, my_file_x.ts and 5*3*2'],
   ['>5 people\n#4483 ¯\\_(ツ)_/¯', '>5 people #4483 ¯\\_(ツ)_/¯'],
   ['<b>typed</b> \u202eabc', '<b>typed</b> abc'],
+  ['## A heading  with # in it ##  ', 'A heading with # in it'],
   ['---', '---']
 ])('says %j on one line', (text, line) => {
   expect(groupLine(text)).toBe(line)

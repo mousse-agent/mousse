@@ -17,6 +17,25 @@ const MOST_CODE_BLOCKS = 100
 const NESTED = /^[ \t]*(?:>[ \t]*|(?:[-*+]|\d{1,9}[.)])[ \t]+){40}/m
 const PARAGRAPHS = /\n(?=[ \t]*(?:\n|[-*+>#|]|\d))/
 
+/** Blank lines, which end a table. Those before a list item are left out when a message is drawn, so they do not. */
+const TABLE_ENDS = /\n{2,}(?!\n|[ \t]*(?:[-*+]|\d+[.)])\s)/
+
+/**
+ * How many cells the tables of `text` come to, at most. Drawing one fills each row up to its header's columns, so a wide
+ * header and thousands of rows of a single `|` ask for millions. Counted in the text: reading it as Markdown makes them.
+ */
+function cellsIn(text: string): number {
+  let cells = 0
+  for (const stretch of text.replace(/\r\n?/g, '\n').split(TABLE_ENDS)) {
+    let columns = 0
+    for (const line of stretch.split('\n')) {
+      cells += columns
+      if (!/[^\s>|:-]/.test(line)) columns = Math.max(columns, line.match(/-+/g)?.length ?? 0)
+    }
+  }
+  return cells
+}
+
 const NUMBERED = /^( {0,3}(\d{1,9}))(?=[.)](?:\s|$))/
 
 /**
@@ -30,7 +49,8 @@ const NUMBERED = /^( {0,3}(\d{1,9}))(?=[.)](?:\s|$))/
  */
 export function groupMarkdown(text: string): string | undefined {
   const code = fencedBlocks(text)
-  if (code.length > MOST_CODE_BLOCKS) return undefined
+  // A cell somebody wrote takes at least one character.
+  if (code.length > MOST_CODE_BLOCKS || cellsIn(text) > text.length) return undefined
   let counting = false
   const prose = (part: string) => {
     if (!/^ {0,3}[>#\d]/m.test(part)) return part

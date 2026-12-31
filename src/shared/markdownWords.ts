@@ -84,7 +84,7 @@ export function markdownWords(markdown: string, { maxChars = PREVIEW_SOURCE_CHAR
     if (!rawLine.trim() || HORIZONTAL_RULE.test(rawLine)) continue;
     if (rawLine.includes("|") && rawLine.includes("-") && TABLE_DIVIDER.test(rawLine)) continue;
     let line = rawLine.replace(/^\s{0,3}(>\s?)+/, "");
-    line = line.replace(/^\s{0,3}#{1,6}\s+(.*?)(\s+#+)?\s*$/, "$1");
+    line = line.replace(/^\s{0,3}#{1,6}\s+(.*)$/, (_heading, words: string) => words.replace(/(?<!\s)\s+#+\s*$/, ""));
     line = line.replace(/^\s*(?:[-*+]|\d{1,9}[.)])\s+(?:\[[ xX]\]\s+)?/, "");
     if (/^\s*\|.*\|\s*$/.test(line)) {
       line = line
