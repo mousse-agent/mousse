@@ -141,7 +141,10 @@ describe('a reply steered into a running turn', () => {
     await settle()
     const steers = (orchestrator.steer as ReturnType<typeof vi.fn>).mock.calls as Array<[string, string]>
     expect(steers).toHaveLength(1)
-    expect(steers[0]![0]).toBe('> Fix the staging deploy\n\nUse eu-west-1')
+    // The agent is also told which message it replies to, in a note no chat shows.
+    const [words, note] = steers[0]![0].split('\n\n[Mousse references data=')
+    expect(words).toBe('> Fix the staging deploy\n\nUse eu-west-1')
+    expect(note).toContain('\n- quote 1 ("Fix the staging deploy"): the whole of message u-1\n')
     expect(bar()).toBeNull()
 
     await act(async () => useAppStore.setState({ activeThreadId: 'thread-b', messages: [] as never }))

@@ -1,3 +1,4 @@
+import { quoteSourcesNote } from '../../src/shared/quoteSources'
 /**
  * A message that waits in a subagent's queue says who sent it, as it will once its turn starts: a real
  * `OrchestratorService`, Run Engine and effect worker with a scripted pi adapter.
@@ -42,6 +43,21 @@ describe('who a queued message is from', () => {
     const message = (content: string) => d.orch.getMessages(child).find((entry) => entry.role === 'user' && entry.content === content)
     return { ...w, child, follow, person, release, saved, message }
   }
+
+  it('keeps quote context off older phones and reconciles their plain text edits', async () => {
+    const w = await busySubagent()
+    const words = '> retry\n\nwhy?'
+    const note = quoteSourcesNote(words, [{ quote: 0, messageId: 'm7', part: 0, start: 4, end: 9, before: 'Now ' }])
+    const content = words + '\n\n' + note
+    try {
+      await w.person(content)
+      const saved = w.saved(content)
+      expect(w.d.orch.queueSnapshot(w.child).items[0]!.content).toBe(words)
+      const edit = (text: string) => w.d.orch.editQueuedItem(w.child, saved.id, { content: text }, { expectedRevision: w.d.orch.queueSnapshot(w.child).revision })
+      expect(edit(words + '!').content).toBe(words + '!\n\n' + note)
+      expect(edit('> stop\n\nwhy?').content).toBe('> stop\n\nwhy?')
+    } finally { w.release() }
+  })
 
   it('lists a parent agent\'s waiting task as that agent\'s, and a person\'s message as theirs, everywhere the queue is read', async () => {
     const w = await busySubagent()

@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { LOCAL_STT_MODELS, RECOMMENDED_STT_MODEL_ID, type DictationSelection } from '../src/shared/dictation'
 import type { LocalModelStatus } from '../src/shared/localModels'
 import type { ReadAloudSelection } from '../src/shared/readAloud'
-import { onlineVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
-import { PHONE_SPEECH_AUDIO_PART_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechKind, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
+import { onlineVoiceAbility, speaks, tellVoiceAbility, type VoiceModel } from '../src/shared/voiceModels'
+import { PHONE_SPEECH_AUDIO_PART_BYTES, SPEECH_HOST_MAX_MESSAGE_BYTES, type PhoneSpeechAudioPart, type PhoneSpeechKind, type PhoneSpeechOptions, type SpeechJobInput } from '../src/shared/speechRelay'
 import { base64ToBytes, bytesToBase64, encodeWav } from '../src/renderer/speechRelay/audioEncoding'
 import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { runPhoneSpeechJob, type PhoneSpeechDeps } from '../src/renderer/speechRelay/phoneSpeechJobs'
@@ -90,6 +90,38 @@ describe('phone speech jobs', () => {
     const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
     expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })
     expect(JSON.stringify(answer)).not.toContain('"can"')
+  })
+
+  it('says the language of a model that takes one, saves a known one, and names the online models picked here', async () => {
+    const setDictationLanguage = vi.fn()
+    const fake = fakeDeps({ setDictationLanguage })
+    fake.setPreferences({ dictationLanguage: 'de', pickedOnline: { dictation: [{ providerId: 'openai', modelId: 'whisper-1' }, { providerId: 'openai', modelId: 'elsewhere', node: 'nod_mac' }] } })
+    const offer = () => runPhoneSpeechJob(job('options', 'dictation'), fake.deps, io().io) as Promise<PhoneSpeechOptions>
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'whisper-small', label: 'Whisper Small' })
+    expect(await offer()).toMatchObject({ language: 'de', picked: [{ providerId: 'openai', modelId: 'whisper-1' }] })
+    expect((await offer()).picked).toHaveLength(1)
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+    expect(await offer()).not.toHaveProperty('language')
+    const configure = (language: string) => runPhoneSpeechJob(job('configure', 'readAloud', { language }), fake.deps, io().io)
+    expect(await configure('fr')).toEqual({ ok: true })
+    expect(await configure('auto')).toEqual({ ok: true })
+    expect(await configure('xx')).toMatchObject({ ok: false, code: 'invalid' })
+    expect(setDictationLanguage.mock.calls).toEqual([['fr'], ['auto']])
+  })
+
+  it('leaves out the voices, never the models, when a long list leaves no room for both in one message', async () => {
+    const online = (count: number): VoiceModel[] => Array.from({ length: count }, (_, index) => ({ ...SPEAKS, providerId: 'speech-vercel', providerLabel: 'Vercel AI Gateway', modelId: `maker/a-speaking-model-${index}`, label: `Maker: A Speaking Model ${index}` }))
+    const speaker = { providerId: 'speech-elevenlabs', modelId: 'eleven_v3' }
+    tellVoiceAbility(speaker.providerId, speaker.modelId, speaks(Array.from({ length: 1000 }, (_, index) => ({ id: `voice_of_an_account_${index}`, name: `Voice ${index}` }))))
+    const answer = async (count: number) => {
+      const fake = fakeDeps({ onlineModels: async () => online(count) })
+      fake.deps.setReadAloudSelection({ source: 'provider', ...speaker, label: 'Eleven v3' })
+      const offer = (await runPhoneSpeechJob(job('options', 'readAloud'), fake.deps, io().io)) as PhoneSpeechOptions
+      expect(JSON.stringify(offer).length).toBeLessThanOrEqual(SPEECH_HOST_MAX_MESSAGE_BYTES)
+      return [offer.providers.length, offer.modelVoices?.length]
+    }
+    expect(await answer(20)).toEqual([20, 1000])
+    expect(await answer(230)).toEqual([230, undefined])
   })
 
   // A phone uses the first of `providers` by itself when no dictation model is chosen, also one installed long ago.

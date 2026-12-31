@@ -157,6 +157,7 @@ const AUTOMATION: Phrase = phrase('Changed an automation', 'changed an automatio
 const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 'ran automations {n} times')
 const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s runs', 'resolved or tuned an automation’s runs', 'resolved or tuned automation runs {n} times')
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
+const SPEECH_PROVIDER: Phrase = phrase('Changed a speech provider', 'changed a speech provider', 'changed speech providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
 const EXTENSION_INSTALL: Phrase = phrase('Installed an extension', 'installed an extension', 'installed {n} extensions')
@@ -340,6 +341,8 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.setModelPrefs': PROVIDER,
   'providers.instances.setModelRoute': PROVIDER,
   'providers.instances.setSecret': PROVIDER_KEY,
+  'providers.setSpeechKey': SPEECH_PROVIDER,
+  'providers.refreshSpeechModels': SPEECH_PROVIDER,
   'providers.local.connect': PROVIDER,
   'providers.local.setModel': PROVIDER,
   'providers.local.checkTools': PROVIDER,

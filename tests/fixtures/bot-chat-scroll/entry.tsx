@@ -27,6 +27,8 @@ const MESSAGES: BotChatMessage[] = Array.from({ length: 160 }, (_, index) => {
 /** Older pages wait here while `holding`, until `release`. */
 let holding = false
 const held: Array<() => void> = []
+/** The seq the next message sent from the box is posted with. */
+let sending = 0
 const client = new Proxy({
   list: async () => [working],
   get: async () => ({ summary: working, permissions: [], runs: [] }),
@@ -35,7 +37,12 @@ const client = new Proxy({
     if (page.beforeSeq !== undefined && holding) await new Promise<void>((done) => held.push(done))
     return { messages: before.slice(-(page.limit ?? 50)) }
   },
-  markRead: async () => undefined
+  markRead: async () => undefined,
+  /** The owner's own message, typed into the box: posted after a moment, as over the wire. */
+  send: async (_botId: string, text: string, clientRequestId: string): Promise<BotChatMessage> => {
+    await new Promise((done) => setTimeout(done, 60))
+    return { seq: sending, id: `m${sending}`, at: AT, author: 'owner', kind: 'text', text, chips: [], clientRequestId }
+  }
 } as Record<string, unknown>, { get: (target, key: string) => target[key] ?? (async () => { throw new Error(`${key} is not in the fixture`) }) }) as unknown as PersonalBotsClient
 
 const root = createRoot(document.getElementById('root')!)
@@ -124,7 +131,24 @@ const qa = {
   },
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
-  reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  reply: (seq: number, steps = 0) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: Array.from({ length: steps }, (_, index) => ({ icon: 'read', text: `read file ${index + 1}` })) }),
+  /** A reply whose steps are open: its top, its time's and the steps' end, below the chat's top, and how tall the chat is. */
+  steps: (id: string) => {
+    const article = document.querySelector(`[data-turn-key="${id}"]`)!
+    const fold = article.querySelector('.bot-steps-fold')!
+    return { reply: top(article)!, time: top(article.querySelector('.bot-worked'))!, end: top(fold)! + Math.round(fold.getBoundingClientRect().height), chat: transcript().clientHeight }
+  },
+  /** The whole chat, no taller than `px` (it fills the window, 760). */
+  tall: (px: number) => { document.querySelector<HTMLElement>('.chat-workspace')!.style.maxHeight = `${px}px` },
+  /** Until nothing has moved the chat for 20 frames. */
+  rest: async () => {
+    for (let still = 0, was = ''; still < 20;) {
+      await frame()
+      const now = `${transcript().scrollTop} ${transcript().scrollHeight}`
+      still = now === was ? still + 1 : 0
+      was = now
+    }
+  },
   /**
    * A new reply arrives at the end, or a message of the owner's as the bot types: where the message above it is on each
    * frame until the chat has come to rest.
@@ -217,6 +241,9 @@ const qa = {
     }
     return tops
   },
+  sending: (seq: number) => { sending = seq },
+  /** The bot starts on it: its typing bubble grows in at the end. */
+  typing: (activationId: string) => render({ ...working, chat: { activationId } }),
   /** The owner answers 24 quotes one by one in a long message, which folds. */
   ownerQuotes: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: Array.from({ length: 24 }, (_, index) => `> ${prose(index, 120)}\n\n${prose(index + 3, 80)}`).join('\n\n'), chips: [] }),
   /** From the last message's bottom to the end of what the chat scrolls over, in px. */

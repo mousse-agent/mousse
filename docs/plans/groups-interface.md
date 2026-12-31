@@ -9,7 +9,7 @@ Decided on 31 December 2026. It carries out "The first release" of [Groups, wher
 ## Four things a person learns
 
 1. **Who reads this.** The header and the message box always say the same. Private things have their own page, never a corner of a channel.
-2. **Replies.** Every message can have them. Public ones are one list, private ones another, each with its own line and count. The word "thread" is only for work with an agent.
+2. **Replies.** Every message can have them. Public ones are one list, private ones another, each with its own line and count. A public reply can also stand in the channel ("Also in #launch"). The word "thread" is only for work with an agent.
 3. **What stands under a message.** The chosen answer, a poll, or work with a name on it. At most those.
 4. **Mine.** Activity (what needs me, what changed since I left), Saved (with or without a reminder), Search.
 
@@ -17,7 +17,7 @@ Decided on 31 December 2026. It carries out "The first release" of [Groups, wher
 
 | Thing | Decision |
 |---|---|
-| **Use this answer** | Whoever asked, or whoever has the work, chooses a reply. Its own words and file show under the question. An edit of that reply turns the line into "Answer changed" until somebody chooses again. No bot, vote or emoji chooses. |
+| **Use this answer** | Whoever asked, or whoever has the work, chooses a reply, or a bot's answer in the channel. Its own words and file show under the question. An edit of that reply turns the line into "Answer changed" until somebody chooses again. No bot, vote or emoji chooses. |
 | **Work** | One block: what, how far, who has it, and a link to the message where they said so. Moves only by "Hand over" and "Take it" / "Not me". Saying "it's mine" in chat moves nothing; a bot may offer the button. One or two people. |
 | **A bot and its sources** | A job names the messages and files it relies on. When one changes before the next act outside, the bot stops and says so. Nothing is claimed to be undone that isn't. |
 | **Waits for you** | One line under the header, only while something in this channel waits for me and is off screen. Tap jumps there. No button to approve on the line itself: the file under it may have changed. |
@@ -48,12 +48,12 @@ Reactions already work this way: a version per message, a change clock, live del
 
 ### What is signed
 
-**The message stays as it is.** Its text, mentions, files and long text keep their records, so nothing that waits to be sent, no file and no bot has to be converted. One record is added beside it, `context-v1`: the parent, and the people named in the message. It enters the message's identity only when it is there, so the identity of every older message is unchanged.
+**The message stays as it is.** Its text, mentions, files and long text keep their records, so nothing that waits to be sent, no file and no bot has to be converted. One record is added beside it, `context-v1`: the parent, whether the reply also stands in the main list, the people named in the message, and `@channel` or `@here`. It enters the message's identity only when it is there, so the identity of every older message is unchanged.
 
 **A change is one new record, `change-v1`:**
 
-- Signed header: Group, channel, id, target message, class, person, device, time, `seen` (the version of that state the author had), `ref` (another message with the version of its words, such as the chosen reply), the bots the new words still name, and the fingerprint of the body.
-- Body beside it: the words. Long words are uploaded in parts, as in a long message. Clear today. When channels are encrypted, the fingerprint is of the sealed bytes and the header names the key, with no other format.
+- Signed header: Group, channel, id, target message, class, person, device, time, the fingerprint and the time of the target message, `seen` (the version of that state the author had), `ref` (another message with the version of its words, such as the chosen reply), the bots the new words still name, and the fingerprint of the body.
+- Body beside it: the words. An edited message goes out with these instead of its first words, which no device gets any more. Files and names stay bound to it by its fingerprint. Long words are uploaded in parts, as in a long message. Clear today. When channels are encrypted, the fingerprint is of the sealed bytes and the header names the key, with no other format.
 
 **What the server learns, on purpose:** which message a reply or a change belongs to, and its class. Never the words, once channels are encrypted. The plan of 25 December kept that inside too. Without it the server can't erase every version of a removed message, count what is unread, or keep a bot from answering an old question.
 
@@ -67,13 +67,13 @@ Reactions already work this way: a version per message, a change clock, live del
    | removed, final | the writer, the owner of the bot that wrote it, an admin |
    | answer | who asked; with the work block also who has the work |
 
-2. **A page is complete by itself.** It is read in one transaction: the messages of the main list, or of one message's replies, each with its changes, its reactions, the number and last people of its replies, and the clock at that moment. What doesn't fit in one answer of the server (a chosen reply, many reactions) is named in it, and the device asks for it by its ID. The page says which numbers it covers, because the main list skips replies. An old message opened from a link is right in one trip.
+2. **A page is complete by itself.** It is read in one transaction: the messages of the main list, or of one message's replies, each with its changes, its reactions, the number and last people of its replies, and the clock at that moment. What doesn't fit in one answer of the server (a chosen reply, many reactions) is named in it, and the device asks for it by its ID. The page says which numbers it covers, because the main list skips replies that stand only under their parent. An old message opened from a link is right in one trip.
 3. **Catching up and live are one stream.** The device subscribes from its own clock and gets every changed thing once, in its newest state, in the order of the clock. New ones follow in the same order, so a live change never overtakes a missed one. Only this stream moves the device's clock, never a page. A page older than the device's clock is read again. The stream also says when older messages expired. An older state never replaces a newer one.
 4. **A server restored from a copy is noticed.** Each start of the server that changes a channel notes a random name with the channel's first number and clock in it. The device names the last one it saw, with its number and clock. If the server doesn't know it, or never got that far in it, the device throws away its copy of the channel and reads again. A device keeps the removals it signed as long as the Group keeps messages, and sends them again to a restored server, so a backup doesn't bring back what somebody deleted.
 5. **Nothing is overwritten unseen.** If `seen` is not the newest, the server refuses and returns the newest. The text stays with its writer. A choice of an answer is refused too when the reply it names was edited since. Removing needs no `seen`. The receipt of every change stays as long as its message, so the same change sent twice is answered and never applied over a later one.
 6. **Removing** takes the words, every version of them, files, mentions, reactions and other changes in one transaction. The receipt stays, with the fingerprint of every record the message had, so a retry never brings it back and is still answered. The signed "removed" stays at its number. Replies stay. If the message was a chosen answer, that choice ends in the same transaction, and the question says so. A device that hears it erases its own copy, files included. *Limit, said plainly in the help:* forwarded and saved copies, devices that never come back, and backups keep what they have, and the bytes on the server's disk go at its next clean-up.
 7. **Gone means gone.** A change to an expired or removed message is refused and the text stays in the writer's box. A reply whose parent expired stands under "an older message that is no longer kept".
-8. **Unread** counts messages in the main list that others wrote and that are not removed. Replies have their own place per person and parent, and count for the writer of the parent and for people who wrote there or were named. Reading the main list never marks a reply as read. A change is never unread. It alerts nobody, except that the writer of a chosen answer is told.
+8. **Unread** counts messages in the main list that others wrote and that are not removed. Replies have their own place per person and parent, and count for the writer of the parent and for people who wrote there or were named. Reading the main list never marks a reply as read that stands only under its parent. One that stands in both is counted once, in the main list. A change is never unread. It alerts nobody, except that the writer of a chosen answer is told.
 9. **A bot answers a question once, and only the question as it stands.**
    - It is started only by a message. An edit that adds a bot starts nothing, and the edit box says so.
    - Its feed and history are the same complete pages. Its reply and its check before an act outside name the question and the version of the words it read. The server refuses both in the same transaction when they changed or are removed. It keeps which question a reply answers.
@@ -103,6 +103,7 @@ Each is a sequence that broke an earlier version.
 - An old page arrives after a newer change: the old words never show.
 - The server is restored from a copy, then goes on past the same numbers: the device reads again, and a message removed after the copy is removed again.
 - Main 8, reply 9, main 10: reading to 10 leaves 9 unread for the writer of its parent, and no page is refused.
+- A message is edited: a device that reads it for the first time never receives the first words.
 - Two devices edit from the same version; one is offline: neither text is lost.
 - An answer is chosen while its reply is edited: refused, and the new words are shown.
 - A change waits longer than the Group keeps messages: refused, and the text is kept.

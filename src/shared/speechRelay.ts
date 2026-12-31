@@ -107,6 +107,8 @@ export interface SpeechConfigureParams {
   speed?: number
   voice?: { selection: PhoneSpeechChoice; voice: string }
   reduceNoise?: boolean
+  /** The language dictation expects, or `auto`; only for a computer whose options have `language`. */
+  language?: string
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -217,6 +219,10 @@ export interface PhoneSpeechOptions {
   speed?: number
   /** Read aloud only: saved voice overrides keyed by `readAloudVoiceKey`. */
   voices?: Record<string, string>
+  /** Dictation only: the language saved for the selected model (`auto` detects it); absent when that model takes none. */
+  language?: string
+  /** The online models last chosen on the computer, which its own menu keeps at hand. */
+  picked?: { providerId: string; modelId: string }[]
   /** Dictation only: whether microphone noise reduction is enabled on the computer. */
   reduceNoise?: boolean
   /** Whether the computer currently serves remote TTS/STT requests from other devices. */
@@ -235,6 +241,8 @@ export interface PhoneSpeechOptions {
   warmKeepsListening?: true
   /** Read aloud only: the ids of the voices of the model the request named, else of `selection`; absent when it has none. */
   modelVoices?: string[]
+  /** Display names in modelVoices order when a provider uses opaque ids. */
+  modelVoiceLabels?: string[]
   /** The online models. A phone uses the first by itself for a first dictation, when none is chosen yet. */
   providers: PhoneSpeechProviderModel[]
   /**

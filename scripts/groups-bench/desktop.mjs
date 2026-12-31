@@ -7,6 +7,8 @@ import { Failed, own, plainEnv, until, within } from './lib.mjs'
 const root = resolve(import.meta.dirname, '../..')
 const electron = join(root, 'node_modules/electron/dist/electron')
 const ENTRY = 'scripts/groups-bench/desktop-main.mjs'
+// What that entry imports.
+const CONSENT = 'scripts/groups-bench/consent.mjs'
 
 // What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
 // a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
@@ -31,12 +33,13 @@ export class Desktop {
    * `home`: the run's own folder for this app. Nothing of the person's own Mousse is read or written. `managed`: the
    * debug builds of its networking helper and Groups client, for a managed server instead of a private one. `keyring`:
    * the run's own (keyring.mjs). Without it the app finds none, as on a computer that has none. `net`: `{ helper }`, the
-   * debug networking helper for pairing with the phone on a private server, with Mousse Plus turned off.
+   * debug networking helper for pairing with the phone on a private server, with Mousse Plus turned off. `copy`: a folder
+   * for a copy of the built app with another Groups client (`replaceClient`), and not the checkout's own app.
    */
-  constructor({ home, log, managed, keyring, net }) {
+  constructor({ home, log, managed, keyring, net, copy = managed && join(home, 'app') }) {
     this.home = home
     this.managed = managed
-    this.root = managed ? join(home, 'app') : root
+    this.root = copy || root
     this.data = join(home, 'mousse')
     this.log = log
     this.store = `--password-store=${keyring ? 'gnome-libsecret' : 'basic'}`
@@ -64,22 +67,27 @@ export class Desktop {
     }
   }
 
-  /**
-   * Before its first start for a managed server: the Plus it signs in to, and the built app in the run's own folder with
-   * the debug Groups client in the client's place. The app only starts the client that belongs to its own checkout.
-   * Everything else is the same files.
-   */
+  /** Before its first start for a managed server: the Plus it signs in to, and the debug Groups client. */
   usePlus(url) {
     this.env.MOUSSE_NET_PLUS_URL = url
+    cpSync(join(root, 'out'), join(this.root, 'out'), { recursive: true })
+    this.replaceClient(this.managed.client)
+  }
+
+  /**
+   * Makes the copy of the built app whole, whose `out` is there already, with the program `client` in the place of its
+   * Groups client. The app only starts the client that belongs to its own checkout. Everything else is the same files.
+   */
+  replaceClient(client) {
     const copy = this.root
-    cpSync(join(root, 'out'), join(copy, 'out'), { recursive: true })
     symlinkSync(join(root, 'node_modules'), join(copy, 'node_modules'))
     const clients = 'native/spaces-client/target/package/mousse-spaces-client'
     const stamp = 'native/spaces-client/target/package/SPACES_COMMIT'
     for (const [name, from] of [
       ['package.json', join(root, 'package.json')],
       [ENTRY, join(root, ENTRY)],
-      [clients, this.managed.client],
+      [CONSENT, join(root, CONSENT)],
+      [clients, client],
       [stamp, join(root, stamp)]
     ]) {
       mkdirSync(dirname(join(copy, name)), { recursive: true })
@@ -264,12 +272,12 @@ export class Desktop {
     await this.click('Back')
   }
 
-  async openChannel(group, channel) {
+  async openChannel(group, channel, ms = 20_000) {
     await until(`${group} is listed on the desktop`, 30_000, async () => ((await this.has('Expand ' + group)) || (await this.has('Collapse ' + group))) || undefined)
     if (await this.has('Expand ' + group)) await this.click('Expand ' + group)
     // Every Group has a #general, so its own part of the list says which one is meant.
     await this.click('Open #' + channel, 20_000, `.groups-tree section[aria-label=${JSON.stringify(group)}]`)
-    await until('the channel opens on the desktop', 20_000, async () => (await this.shows(group, channel)) && ((await this.transcript()) ?? undefined))
+    await until('the channel opens on the desktop', ms, async () => (await this.shows(group, channel)) && ((await this.transcript()) ?? undefined))
   }
 
   /** Whether the chat that is open names this Group and channel above its messages. */

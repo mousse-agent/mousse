@@ -2,43 +2,92 @@ import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } fro
 import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { Modal } from '../components/ui/Modal'
 import { errorText } from '../lib/errorText'
-import { ArrowDown, ArrowUp, Check, Cloud, Download, KeyRound, Laptop, Loader2, Monitor, Plus, RotateCcw, Search, Trash2, X, type IconComponent } from '../lib/icons'
-import { isSpeechProvider, SPEECH_PROVIDERS, speechUse, type SpeechProviderId } from '../../shared/speechProviders'
-import { SpeechKey } from './SpeechKey'
+import { ArrowDown, ArrowUp, Check, Download, Laptop, Loader2, Monitor, Plus, RefreshCw, RotateCcw, Search, Trash2, X } from '../lib/icons'
+import { ProviderIcon } from '../lib/providerIcons'
+import { providersApi } from '../lib/providersComputer'
+import { useSpeechConnections, type SpeechConnectionsRead } from '../speech/speechConnections'
+import { connectable, ConnectProvider } from './ConnectProvider'
 import { SPEECH_KINDS } from './speechKinds'
-import { cancelDownload } from './modelStates'
+import { cancelDownload, readComputerAgain } from './modelStates'
 import { columnsOf, matches, sortRows, type ModelColumn, type ModelSort } from './modelColumns'
 import { canDelete, deleteRow, pickRow, useSpeechCatalogue, type Catalogue, type ModelPlace, type ModelRow } from './speechCatalogue'
+import { useLeaving } from './useLeaving'
 import '../styles/speech.css'
 
-const PLACE_ICONS: Record<ModelPlace['kind'], IconComponent> = { here: Monitor, computer: Laptop, online: Cloud }
-
-const TITLES: Record<PhoneSpeechKind, string> = { dictation: 'Listening models', readAloud: 'Speaking models' }
+const whatIsSent = (kind: PhoneSpeechKind): string => (kind === 'dictation' ? 'Your voice' : 'The text of replies')
 
 /** Who gets the voice or the text, in one line. */
 function sentTo(kind: PhoneSpeechKind, provider: string): string {
-  const what = kind === 'dictation' ? 'Your voice' : 'The text of replies'
+  const what = whatIsSent(kind)
   const gateway = ['OpenRouter', 'OpenRouter (chat)', 'Vercel AI Gateway'].includes(provider)
   return `${what} is sent to ${provider}${gateway ? ' and the model’s maker' : ''}.`
 }
 
 /**
- * "Browse all models": every listening or speaking model, by where it runs. One click downloads a model or uses it.
- * It is also what a first recording or a first message to read opens, and goes on with that once a model is chosen.
+ * "Browse all models" of this computer. It is also what a first recording or a first message to read opens, and goes on
+ * with that once a model is chosen.
  */
 export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose: () => void }) {
   const catalogue = useSpeechCatalogue(kind)
+  const read = useSpeechConnections()
+  return <ModelBrowser kind={kind} catalogue={catalogue} read={read} onPick={(row) => pickRow(kind, row)} onClose={onClose} />
+}
+
+interface ModelBrowserProps {
+  kind: PhoneSpeechKind
+  /** The other computer whose own models these are; without one they are what this computer can use. */
+  computer?: { node: string; name: string }
+  catalogue: Catalogue
+  read: SpeechConnectionsRead
+  /** Uses a model that is ready, which also closes the window, or downloads one that is not. */
+  onPick(row: ModelRow): void
+  onClose(): void
+}
+
+/** The model window, and Connect provider in its place while there is no online provider to browse. */
+export function ModelBrowser(props: ModelBrowserProps) {
+  const { kind, computer, read, onPick, onClose } = props
+  const [connecting, setConnecting] = useState(false)
+  const [at, setAt] = useState<string | undefined>()
+  const { leaving, leave } = useLeaving()
+  const { what } = SPEECH_KINDS[kind]
+  if (connecting) {
+    return (
+      <ConnectProvider
+        computer={computer}
+        connections={read.connections}
+        only={what}
+        leaving={leaving}
+        onClose={() => leave(() => setConnecting(false))}
+        onConnected={(id) => leave(() => { setAt(`online:${id}`); setConnecting(false) })}
+      />
+    )
+  }
+  // An older or closed-off computer's providers are not known, and none can be connected there from here.
+  const canConnect = (!computer || read.connections !== undefined) && connectable(read.connections, what).length > 0
+  return (
+    <Browse
+      {...props}
+      at={at}
+      leaving={leaving}
+      onPick={(row) => (row.ready ? leave(() => onPick(row)) : onPick(row))}
+      onClose={() => leave(onClose)}
+      onConnect={canConnect ? () => leave(() => setConnecting(true)) : undefined}
+    />
+  )
+}
+
+/** Every listening or speaking model, by where it runs. One click downloads a model or uses it. */
+function Browse({ kind, computer, catalogue, read, at, leaving, onPick, onClose, onConnect }: ModelBrowserProps & { at?: string; leaving: boolean; onConnect?: () => void }) {
   const { places, current } = catalogue
   // Opens where the choice runs; until its models are read that place may not be there yet.
-  const [chosenPlace, setPlace] = useState<string | null>(null)
-  const place = places.find((entry) => entry.id === (chosenPlace ?? current?.place)) ?? places[0]!
-  const [editing, setEditing] = useState<{ id: SpeechProviderId; connected: boolean } | 'add' | null>(null)
-  const available = Object.keys(SPEECH_PROVIDERS).filter(isSpeechProvider).filter((id) =>
-    (speechUse(id) === 'both' || speechUse(id) === SPEECH_KINDS[kind].what) && !places.some((entry) => entry.id === `online:${id}`))
+  const [chosenPlace, setPlace] = useState<string | null>(at ?? null)
+  const place = places.find((entry) => entry.id === (chosenPlace ?? current?.place)) ?? arriving(at, chosenPlace, read) ?? places[0]!
   const provider = place.kind === 'online' ? place.id.slice('online:'.length) : ''
   const [text, setText] = useState('')
   const [sort, setSort] = useState<ModelSort | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState<readonly string[]>([])
   const [focusedKey, setFocusedKey] = useState<string | null>(null)
   const list = useRef<HTMLDivElement>(null)
   const search = useRef<HTMLInputElement>(null)
@@ -46,7 +95,6 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
   const rankOf = useFrozenRanks(catalogue)
 
   const show = (id: string): void => {
-    setEditing(null)
     setPlace(id)
     setText('')
     setSort(null)
@@ -62,6 +110,10 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
   // One tab stop in the list: the row last focused, else the first.
   const stop = rows.some((row) => row.key === focusedKey) ? focusedKey : rows[0]?.key
   const failed = (find ? places : [place]).flatMap((entry) => entry.rows).find((row) => row.state?.status === 'error')
+  const online = [...places.filter((entry) => entry.kind === 'online'), ...(places.includes(place) ? [] : [place])]
+  // What this computer asks another one for is its own choice; that computer goes on with the one it made itself.
+  const note = place.note ?? (place.kind === 'computer' && !computer ? `${whatIsSent(kind)} is sent to ${place.name}. Its own choice stays as it is.` : undefined)
+  const placeButton = (entry: ModelPlace) => <PlaceButton key={entry.id} place={entry} on={!find && entry.id === place.id} onClick={() => show(entry.id)} />
   const alert = problem ?? (failed?.state?.status === 'error' ? `${failed.name}: ${failed.state.message}` : null)
 
   const focusRow = (index: number): void => {
@@ -77,6 +129,16 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
     else focusRow(Math.min(to, rows.length - 1))
   }
 
+  const refresh = (id: string, name: string): void => {
+    if (refreshing.includes(id)) return
+    setProblem(null)
+    setRefreshing((ids) => [...ids, id])
+    providersApi(computer?.node).speech.refresh(id)
+      .then(() => { if (computer) readComputerAgain(computer.node) })
+      .catch((error: unknown) => setProblem(`Could not refresh the models of ${name}: ${errorText(error)}`))
+      .finally(() => setRefreshing((ids) => ids.filter((entry) => entry !== id)))
+  }
+
   const remove = (row: ModelRow): void => {
     setProblem(null)
     deleteRow(kind, row).catch((error: unknown) => setProblem(`Could not delete ${row.name}: ${errorText(error)}`))
@@ -85,85 +147,79 @@ export function ModelWindow({ kind, onClose }: { kind: PhoneSpeechKind; onClose:
   }
 
   return (
-    <Modal open title={TITLES[kind]} className={`settings-scope sp-browse sp-${kind === 'dictation' ? 'listen' : 'speak'}`} onClose={onClose}>
+    <Modal open title={`${kind === 'dictation' ? 'Listening' : 'Speaking'} models for ${computer?.name ?? 'this device'}`} className={`settings-scope sp-browse sp-${kind === 'dictation' ? 'listen' : 'speak'}${leaving ? ' is-closing' : ''}`} onClose={onClose}>
       {/* Tooltips go beside the lists: over a row, one would keep the pointer from the row above. */}
       <nav className="sp-rail" aria-label="Where models run" data-tooltip-placement="outside-left">
-        {(['Your computers', 'Online'] as const).map((title) => (
-          <div key={title} className="sp-rail-group" role="group" aria-label={title}>
-            <p className="sp-rail-title" aria-hidden="true">{title}</p>
-            {places.filter((entry) => (entry.kind === 'online') === (title === 'Online')).map((entry) => (
-              <PlaceButton key={entry.id} place={entry} on={!find && entry === place && (!editing || (editing !== 'add' && editing.connected))} onClick={() => show(entry.id)} />
-            ))}
-            {title === 'Online' && available.length > 0 && (
-              <button type="button" className={editing === 'add' || (editing && !editing.connected) ? 'on' : ''} onClick={() => setEditing('add')}>
+        <div className="sp-rail-group" role="group" aria-label="Runs on">
+          <p className="sp-rail-title" aria-hidden="true">Runs on</p>
+          {places.filter((entry) => entry.kind !== 'online').map(placeButton)}
+        </div>
+        {(online.length > 0 || onConnect) && (
+          <div className="sp-rail-group" role="group" aria-label="Online">
+            <p className="sp-rail-title" aria-hidden="true">Online</p>
+            {online.map(placeButton)}
+            {online.length === 0 && (
+              <button type="button" onClick={onConnect}>
                 <Plus size={14} aria-hidden="true" />
-                <span>Connect provider</span>
+                <span className="sp-rail-name">Connect provider</span>
               </button>
             )}
           </div>
-        ))}
+        )}
       </nav>
-      {editing === 'add' ? (
-        <div className="sp-main sp-connections">
-          {available.map((id) => (
-            <button key={id} type="button" className="sp-connect" onClick={() => setEditing({ id, connected: false })}>
-              {SPEECH_PROVIDERS[id]}<Plus size={14} aria-hidden="true" />
-            </button>
-          ))}
-        </div>
-      ) : editing ? (
-        <SpeechKey key={editing.id} id={editing.id} connected={editing.connected}
-          onCancel={() => setEditing(editing.connected ? null : 'add')}
-          onSaved={(removed) => show(removed ? 'here' : `online:${editing.id}`)} />
-      ) : (
-        <div className="sp-main" data-tooltip-placement="outside">
-          <label className="sp-search">
-            <Search size={14} aria-hidden="true" />
-            <input ref={search} value={text} placeholder="Search all models" aria-label="Search all models" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown') move(event, -1) }} />
-          </label>
-          {alert && <p className="sp-note sp-problem" role="alert">{alert}</p>}
-          {!find && place.kind === 'online' && (
-            <div className="sp-note sp-key-line">
-              {sentTo(kind, place.name)}
-              {isSpeechProvider(provider) && (
-                <button type="button" className="settings-icon-btn" title="Manage speech key" aria-label={`Manage ${place.name} speech key`} onClick={() => setEditing({ id: provider, connected: true })}>
-                  <KeyRound size={14} />
-                </button>
-              )}
-            </div>
-          )}
-          {!find && place.note && <p className="sp-note">{place.note}</p>}
-          <div className="sp-table" role="table" aria-label={find ? 'Models found' : `Models: ${place.name}`} aria-busy={(!find && place.loading) || undefined}>
-            {!find && place.rows.length > 0 && <Head columns={columnsOf(kind, place)} sort={sort} onSort={setSort} />}
-            <div className="sp-scroll" ref={list} role="rowgroup">
-              {shown.map(({ place: entry, columns, sections }) => sections.map(({ title, rows: listed }) => (
-                <div key={`${entry.id}|${title ?? ''}`} role="presentation">
-                  {find && title === sections[0]!.title && <p className="sp-g">{entry.name}</p>}
-                  {title && <p className="sp-g">{title}</p>}
-                  {listed.map((row) => (
-                    <Row
-                      key={row.key}
-                      row={row}
-                      columns={columns}
-                      used={row === current?.row}
-                      stop={row.key === stop}
-                      onFocus={() => setFocusedKey(row.key)}
-                      onKeyDown={(event) => move(event, rows.indexOf(row))}
-                      onPick={() => { setProblem(null); pickRow(kind, row) }}
-                      onCancel={() => { void cancelDownload(kind, row.node, row.model.modelId); focusRow(rows.indexOf(row)) }}
-                      onDelete={() => remove(row)}
-                    />
-                  ))}
-                </div>
-              )))}
-              {find && rows.length === 0 && <p className="sp-empty">No models match.</p>}
-              {!find && place.loading && rows.length === 0 && <p className="sp-empty sp-reading" role="status"><Loader2 size={13} className="icon-spin" aria-hidden="true" />Reading the models on {place.name}</p>}
-            </div>
+      <div className="sp-main" data-tooltip-placement="outside">
+        <label className="sp-search">
+          <Search size={14} aria-hidden="true" />
+          <input ref={search} value={text} placeholder="Search all models" aria-label="Search all models" onChange={(event) => setText(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown') move(event, -1) }} />
+        </label>
+        {alert && <p className="sp-note sp-problem" role="alert">{alert}</p>}
+        {!find && place.kind === 'online' && (
+          <div className="sp-note sp-key-line">
+            <span className="sp-sent">{sentTo(kind, place.name)}</span>
+            {place.list && (
+              <button type="button" className="settings-icon-btn" title="Refresh models" aria-label={`Refresh the models of ${place.name}`} aria-busy={refreshing.includes(provider) || undefined} onClick={() => refresh(provider, place.name)}>
+                <RefreshCw size={14} aria-hidden="true" className={refreshing.includes(provider) ? 'icon-spin' : undefined} />
+              </button>
+            )}
+          </div>
+        )}
+        {!find && note && <p className="sp-note">{note}</p>}
+        <div className="sp-table" role="table" aria-label={find ? 'Models found' : `Models: ${place.name}`} aria-busy={(!find && place.loading) || undefined}>
+          {!find && place.rows.length > 0 && <Head columns={columnsOf(kind, place)} sort={sort} onSort={setSort} />}
+          <div className="sp-scroll" ref={list} role="rowgroup">
+            {shown.map(({ place: entry, columns, sections }) => sections.map(({ title, rows: listed }) => (
+              <div key={`${entry.id}|${title ?? ''}`} role="presentation">
+                {find && title === sections[0]!.title && <p className="sp-g">{entry.name}</p>}
+                {title && <p className="sp-g">{title}</p>}
+                {listed.map((row) => (
+                  <Row
+                    key={row.key}
+                    row={row}
+                    columns={columns}
+                    used={row === current?.row}
+                    stop={row.key === stop}
+                    onFocus={() => setFocusedKey(row.key)}
+                    onKeyDown={(event) => move(event, rows.indexOf(row))}
+                    onPick={() => { setProblem(null); onPick(row) }}
+                    onCancel={() => { void cancelDownload(kind, row.node, row.model.modelId); focusRow(rows.indexOf(row)) }}
+                    onDelete={() => remove(row)}
+                  />
+                ))}
+              </div>
+            )))}
+            {find && rows.length === 0 && <p className="sp-empty">No models match.</p>}
+            {!find && place.loading && rows.length === 0 && <p className="sp-empty sp-reading" role="status"><Loader2 size={13} className="icon-spin" aria-hidden="true" />Reading the models {place.kind === 'online' ? 'of' : 'on'} {place.name}</p>}
           </div>
         </div>
-      )}
+      </div>
     </Modal>
   )
+}
+
+/** The place of the provider connected just now, until its models are read. */
+function arriving(at: string | undefined, chosen: string | null, { connections }: SpeechConnectionsRead): ModelPlace | undefined {
+  const connection = at !== undefined && at === chosen ? connections?.find(({ id }) => `online:${id}` === at) : undefined
+  return connection && { id: at!, name: connection.label, kind: 'online', rows: [], loading: true }
 }
 
 /** The order rows had when they were first shown, so none jumps while it downloads or after a click. */
@@ -201,11 +257,11 @@ function sectionsOf(kind: PhoneSpeechKind, place: ModelPlace, rows: readonly Mod
 }
 
 function PlaceButton({ place, on, onClick }: { place: ModelPlace; on: boolean; onClick: () => void }) {
-  const Icon = PLACE_ICONS[place.kind]
+  const Icon = place.kind === 'here' ? Monitor : Laptop
   return (
     <button type="button" className={`${on ? 'on' : ''}${place.offline ? ' offline' : ''}`} aria-current={on || undefined} title={place.offline ? `${place.name} (offline)` : place.name} onClick={onClick}>
-      <Icon size={14} aria-hidden="true" />
-      <span>{place.name}</span>
+      {place.kind === 'online' ? <ProviderIcon providerId={place.id.slice('online:'.length)} size={14} /> : <Icon size={14} aria-hidden="true" />}
+      <span className="sp-rail-name">{place.name}</span>
       {place.rows.length > 0 && <span className="sp-n">{place.rows.length}</span>}
     </button>
   )

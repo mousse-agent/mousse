@@ -28,6 +28,7 @@ try {
     outfile: join(directory, 'renderer.js'),
     bundle: true,
     platform: 'browser',
+    loader: { '.svg': 'dataurl', '.webp': 'dataurl' },
     format: 'iife',
     jsx: 'automatic'
   })
@@ -77,13 +78,13 @@ try {
         assert(isAppletWebviewSource(await host('document.querySelector("webview").getAttribute("src")')),'The webview draws the minted address');
         assert.equal(await host('document.querySelector("webview").hasAttribute("partition")'),false,'The card asks for no session');
         const first=guests()[0];
-        await wait(()=>first.executeJavaScript('document.querySelector("output").textContent==="0"'),'initial applet counter');
+        await wait(()=>first.mainFrame.frames[0]?.executeJavaScript('document.querySelector("output")?.textContent==="0"'),'initial applet counter');
         await wait(async()=>(await preview()).height>200,'the card takes the height its page reports');
 
         // A click in the page is saved through IPC. (Input sent to the window does not reach a webview's page; real
         // pointer input does, which scripts/check-applet-runtime.mjs and a hands-on pass cover. Here it goes to the page.)
         const box=await preview();
-        const button=await first.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
+        const button=await first.mainFrame.frames[0].executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()');
         await press(button,first);
         await wait(()=>saved.count===1,'a click in the page saves its state');
 
@@ -100,11 +101,11 @@ try {
         await click('Menu');
 
         // Wheel over the page: an inner scroller takes it, a page with nothing left to scroll passes it to the thread.
-        const nested=await first.executeJavaScript('(()=>{const r=document.querySelector("#nested").getBoundingClientRect();return{x:r.x+60,y:r.y+40}})()');
+        const nested=await first.mainFrame.frames[0].executeJavaScript('(()=>{const r=document.querySelector("#nested").getBoundingClientRect();return{x:r.x+60,y:r.y+40}})()');
         const nestedPoint={x:Math.round(nested.x),y:Math.round(nested.y)};
         first.sendInputEvent({type:'mouseMove',...nestedPoint});
         first.sendInputEvent({type:'mouseWheel',...nestedPoint,deltaX:0,deltaY:-200,canScroll:true});
-        await wait(async()=>(await first.executeJavaScript('document.querySelector("#nested").scrollTop'))>0,'an inner scroller takes the wheel');
+        await wait(async()=>(await first.mainFrame.frames[0].executeJavaScript('document.querySelector("#nested").scrollTop'))>0,'an inner scroller takes the wheel');
         assert.equal(await scrollTop(),0,'The thread stays put while the inner scroller has room');
         await pause(400);
         const body={x:Math.round(box.width-40),y:30};
@@ -113,18 +114,18 @@ try {
         await wait(async()=>(await scrollTop())>0,'a wheel the page cannot use scrolls the thread');
 
         // Scrolled far away and back: the same page, with its unsaved state and its inner scroll.
-        await first.executeJavaScript('window.unsavedMarker="kept";document.querySelector("#nested").scrollTop=200');
+        await first.mainFrame.frames[0].executeJavaScript('window.unsavedMarker="kept";document.querySelector("#nested").scrollTop=200');
         await host('document.querySelector(".an-message-list").scrollTop=1500');await pause(600);
         assert.equal(guests().length,1,'A page out of sight keeps running');
         await host('document.querySelector(".an-message-list").scrollTop=0');await pause(400);
         assert.equal(guests()[0].id,first.id,'Scrolling back finds the same page');
-        assert.equal(await first.executeJavaScript('window.unsavedMarker'),'kept','Unsaved page state survives scrolling away');
-        assert.equal(await first.executeJavaScript('document.querySelector("#nested").scrollTop'),200,'Inner scroll survives scrolling away');
+        assert.equal(await first.mainFrame.frames[0].executeJavaScript('window.unsavedMarker'),'kept','Unsaved page state survives scrolling away');
+        assert.equal(await first.mainFrame.frames[0].executeJavaScript('document.querySelector("#nested").scrollTop'),200,'Inner scroll survives scrolling away');
 
         // A theme change reaches the running page.
         await host('(()=>{const r=document.documentElement;r.dataset.theme="light";r.setAttribute("data-acrylic","true");for(const[k,v]of Object.entries({"--surface-base":"#fafafa","--surface-strong":"#eeeeee","--surface-soft":"#dddddd","--accent":"#6251aa","--accent-rgb":"98,81,170","--text-primary":"#222222","--text-secondary":"#555555","--theme-btn-radius":"11px"}))r.style.setProperty(k,v);r.style.setProperty("--bg-primary","rgba(255,255,255,.4)");r.style.setProperty("--glass-blur","blur(20px)");document.body.style.fontFamily="Arial, sans-serif";document.body.style.fontSize="18px"})()');
-        await wait(()=>first.executeJavaScript('mousseApplet.appearance.theme==="light" && getComputedStyle(document.documentElement).getPropertyValue("--surface-base").trim()==="#fafafa" && getComputedStyle(document.body).backgroundColor==="rgba(0, 0, 0, 0)"'),'theme change updates the running page');
-        const values=await first.executeJavaScript('(()=>{const s=getComputedStyle(document.body),b=getComputedStyle(document.querySelector("button"));return {font:s.fontFamily,size:s.fontSize,color:s.color,blur:s.backdropFilter,radius:b.borderRadius,acrylicToken:document.documentElement.style.getPropertyValue("--glass-blur"),opaque:mousseApplet.appearance.tokens["--bg-primary"],count:document.querySelector("output").textContent}})()');
+        await wait(()=>first.mainFrame.frames[0].executeJavaScript('mousseApplet.appearance.theme==="light" && getComputedStyle(document.documentElement).getPropertyValue("--surface-base").trim()==="#fafafa" && getComputedStyle(document.body).backgroundColor==="rgba(0, 0, 0, 0)"'),'theme change updates the running page');
+        const values=await first.mainFrame.frames[0].executeJavaScript('(()=>{const s=getComputedStyle(document.body),b=getComputedStyle(document.querySelector("button"));return {font:s.fontFamily,size:s.fontSize,color:s.color,blur:s.backdropFilter,radius:b.borderRadius,acrylicToken:document.documentElement.style.getPropertyValue("--glass-blur"),opaque:mousseApplet.appearance.tokens["--bg-primary"],count:document.querySelector("output").textContent}})()');
         assert(values.font.includes('Arial'));assert.equal(values.size,'18px');assert.equal(values.color,'rgb(34, 34, 34)');assert.equal(values.blur,'none');assert.equal(values.acrylicToken,'');assert.equal(values.radius,'11px');assert.equal(values.opaque,'#fafafa');assert.equal(values.count,'1');
         assert.equal(guests()[0].id,first.id,'A theme change keeps the same page');
 

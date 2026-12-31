@@ -29,6 +29,9 @@ export const COMPOSER_COMMANDS: ComposerCommandDef[] = [
   { name: 'fork', description: 'Fork this thread into a new one', category: 'Session', argument: 'none', desktopOnly: true },
   { name: 'sidechat', description: 'Ask on the side in a new side chat', category: 'Session', argument: 'optional', argsHint: '[question]', desktopOnly: true },
   { name: 'rename', description: 'Rename this thread', category: 'Session', argument: 'optional', argsHint: '<title>', desktopOnly: true },
+  { name: 'archive', description: 'Archive this thread', category: 'Session', argument: 'none', desktopOnly: true },
+  // A command of its own and not an alias: Enter runs only a command typed by its name.
+  { name: 'settle', description: 'Archive this thread', category: 'Session', argument: 'none', desktopOnly: true },
   { name: 'usage', description: 'Open subscription usage', category: 'Info', argument: 'none' },
   { name: 'stop', description: 'Stop the running turn', category: 'Session', argument: 'optional' },
   { name: 'goal', description: 'Keep working until a goal is met', category: 'Session', argument: 'optional', argsHint: '[what done looks like | clear]', desktopOnly: true },

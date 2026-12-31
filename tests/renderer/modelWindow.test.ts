@@ -6,6 +6,7 @@ import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences } from '../../src/renderer/speech/speechPreferences'
 import { useAppStore } from '../../src/renderer/stores/appStore'
 import { priceText } from '../../src/renderer/speechModels/modelColumns'
+import { SPEECH_PROVIDERS } from '../../src/shared/speechProviders'
 import type { VoiceModel } from '../../src/shared/voiceModels'
 import { cells, click, closePage, dialog, fakes, model, models, openPage, pickModel, place, press, setUpPage, studioOffer, STUDIO, theirs, type, type RemoteCall } from './speechPage'
 
@@ -314,19 +315,48 @@ describe('Browse all models', () => {
     expect(titled.filter((entry) => !entry.closest('[data-tooltip-placement]'))).toEqual([])
   })
 
-  it.each(['dictation', 'readAloud'] as const)('never carries a key typed for one %s provider to another', async (kind) => {
+  it('shows each provider’s own logo, by its models and where it is connected, and a plain mark for one without', async () => {
+    const online = (providerId: string, providerLabel: string): VoiceModel => ({ providerId, providerLabel, modelId: 'one', label: 'One', can: { listen: true } })
+    fakes.online = [online('speech-elevenlabs', 'ElevenLabs'), online('speech-groq', 'Groq'), online('openrouter', 'OpenRouter'), online('local-studio', 'My server'), online('newcomer', 'Newcomer')]
+    await openPage({ studio: 'open' })
+    await opened()
+    const logo = (entry?: Element | null) => entry?.querySelector('[data-provider-icon]')?.getAttribute('data-provider-icon')
+    expect(['ElevenLabs', 'Groq', 'OpenRouter', 'Newcomer'].map((name) => logo(place(name)))).toEqual(['elevenlabs', 'groq', 'openrouter', 'generic'])
+    // A computer is no provider.
+    expect(['This computer', 'Studio', 'My server'].map((name) => logo(place(name)))).toEqual([undefined, undefined, undefined])
+    // With a provider to browse, connecting another one is on the page.
+    expect(place('Connect provider')).toBeUndefined()
+  })
+
+  it('refreshes a provider’s models on a click, once at a time, and says what went wrong', async () => {
+    const eleven = (list?: VoiceModel['list']): VoiceModel => ({ providerId: 'speech-elevenlabs', providerLabel: 'ElevenLabs', modelId: 'scribe', label: 'Scribe', can: { listen: true }, ...(list ? { list } : {}) })
+    const groq: VoiceModel = { ...eleven(), providerId: 'speech-groq', providerLabel: 'Groq' }
+    fakes.online = [eleven('ok'), groq]
     await openPage()
-    await opened(kind)
-    const picker = dialog()
-    const choose = (name: string) => click([...picker!.querySelectorAll('button')].find((button) => button.textContent === name))
-    await click(place('Connect provider'))
-    await choose('ElevenLabs')
-    await type(search(), 'fixture-eleven-key')
-    await click(place('Connect provider'))
-    await choose('Vercel AI Gateway')
-    expect(dialog()).toBe(picker)
-    expect(search().type).toBe('password')
-    expect(search().value).toBe('')
-    expect(useAppStore.getState().settingsOpen).toBe(false)
+    await opened()
+    const button = () => dialog()!.querySelector('[aria-label^="Refresh the models"]')
+    const notes = () => [...dialog()!.querySelectorAll('p.sp-note')].map((note) => note.textContent)
+    await click(place('Groq'))
+    expect(button()).toBeNull()
+    await click(place('ElevenLabs'))
+    expect(notes()).toEqual([])
+    let fail!: (error: Error) => void
+    fakes.refresh.mockImplementationOnce(() => new Promise((_done, reject) => { fail = reject }))
+    await click(button())
+    await click(button())
+    expect(fakes.refresh.mock.calls).toEqual([['speech-elevenlabs']])
+    expect(button()!.getAttribute('aria-busy')).toBe('true')
+    await act(async () => fail(new Error('The service is not running.')))
+    expect(button()!.getAttribute('aria-busy')).toBeNull()
+    expect(dialog()!.querySelector('[role=alert]')!.textContent).toBe('Could not refresh the models of ElevenLabs: The service is not running.')
+    for (const [list, said] of [['denied', /does not let this key/], ['failed', /Could not read/]] as const) {
+      fakes.online = [eleven(list), groq]
+      await act(async () => {
+        fakes.providersChanged(list)
+        await vi.advanceTimersByTimeAsync(900)
+      })
+      expect(notes().some((note) => said.test(note!))).toBe(true)
+      expect(names()).toEqual(['Scribe'])
+    }
   })
 })
