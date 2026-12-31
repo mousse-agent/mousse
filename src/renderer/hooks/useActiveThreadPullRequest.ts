@@ -1,6 +1,6 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo } from 'react'
 import { WORKSPACE_CHANGED_MESSAGE } from '../../shared/types'
-import type { ThreadPullRequestLink } from '../../shared/pullRequests'
+import type { ThreadPullRequestLink, ThreadPullRequestSummary } from '../../shared/pullRequests'
 import { pullRequestReadThreadId } from '../components/sideCard/gitSectionLogic'
 import { useThreadPullRequest, type ThreadPullRequestView } from '../stores/pullRequestStore'
 import { useAppStore } from '../stores/appStore'
@@ -47,6 +47,14 @@ export function useActiveThreadPullRequest(threadId: string | null): ActiveThrea
   const ownThreadId = threadId && projectId !== null && threadProjectId === projectId ? threadId : null
   const folderThreadId = pullRequestReadThreadId(ownThreadId, location.workspaceThreadId)
   const link = useAppStore((state) => (ownThreadId ? state.threads.find((thread) => thread.id === ownThreadId)?.pullRequest ?? null : null))
+  // A subagent's are listed on the thread it works for, but for those linked to it by hand. Compared as text: every
+  // change of any thread brings new objects.
+  const listedText = useAppStore((state) => {
+    const own = ownThreadId ? state.threads.find((thread) => thread.id === ownThreadId) : undefined
+    const top = own?.lineage && state.threads.find((thread) => thread.id === own.lineage!.rootThreadId)
+    return JSON.stringify([...own?.pullRequests ?? [], ...(top && top !== own && top.pullRequests) || []])
+  })
+  const listed = useMemo(() => JSON.parse(listedText) as ThreadPullRequestSummary[], [listedText])
   const branch = git.status?.isRepo ? git.status.branch : null
   // No branch, or not a repository: nothing to look up. A branch without an upstream is looked up on focus only once it has a pull request.
   const view = useThreadPullRequest({
@@ -56,6 +64,7 @@ export function useActiveThreadPullRequest(threadId: string | null): ActiveThrea
     threadId: folderThreadId,
     tracked: git.status?.tracking === 'tracked',
     link,
+    listed,
     remoteThreadId: ownThreadId && isQualifiedId(ownThreadId) ? ownThreadId : null
   })
   return { ...view, location, git, path, projectId, ownThreadId, folderThreadId, link, branch }

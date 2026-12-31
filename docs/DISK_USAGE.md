@@ -51,7 +51,8 @@ runtime data.
 `tmp/` is user/developer-owned and has no automatic retention policy. Remove its contents
 manually only after verifying they are no longer needed. Runtime worktree cleanup deletes a
 worktree only after saving every file of it, uncommitted ones included, and the save brings it back
-when its thread is used; see `src/mms/worktree/worktreeSave.ts`.
+when its thread is used; see `src/mms/worktree/worktreeSave.ts`. What is due, and why, is decided in
+`src/mms/lifecycle/storagePlan.ts`; the rules are in [plans/storage-cleanup.md](plans/storage-cleanup.md).
 
 Run `npm run disk:report` for a read-only category report. Symbolic links are not followed,
 so a shared worktree dependency tree is counted once instead of once per agent.

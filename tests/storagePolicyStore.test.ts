@@ -15,7 +15,7 @@ function fixture(onConfigured?: () => void) {
 }
 const valid = (worktrees: Partial<StoragePolicy['worktrees']> = {}): StoragePolicy => ({
   schemaVersion: 1,
-  worktrees: { removeDays: 14, trimDays: 3, subagentDays: 1, lowDiskFreeGb: 10, ...worktrees }
+  worktrees: { removeDays: 14, subagentDays: 1, cacheGb: 10, lowDiskFreeGb: 10, ...worktrees }
 })
 
 describe('StoragePolicyStore', () => {
@@ -32,7 +32,7 @@ describe('StoragePolicyStore', () => {
     ['more than ten years', valid({ removeDays: 3651 })],
     ['a fraction', valid({ removeDays: 1.5 })],
     ['a string', valid({ removeDays: '30' as never })],
-    ['zero trim days', valid({ trimDays: 0 })],
+    ['a limit of zero', valid({ cacheGb: 0 })],
     ['subagent days as text', valid({ subagentDays: '1' as never })],
     ['a missing rule', { ...valid(), worktrees: {} } as never],
     ['an unknown schema', { ...valid(), schemaVersion: 2 } as never],
@@ -62,9 +62,9 @@ describe('StoragePolicyStore', () => {
   it('reads a policy saved before the trim rules existed with trimming on at its defaults, and keeps a trim rule turned off', () => {
     const f = fixture(); mkdirSync(f.store.root, { recursive: true })
     writeFileSync(join(f.store.root, 'storage-policy.json'), JSON.stringify({ schemaVersion: 1, worktrees: { inactiveDays: null, removeMerged: false }, browser: { captureDays: null } }))
-    expect(f.policy.policy().worktrees).toEqual({ removeDays: null, trimDays: 3, subagentDays: 1, lowDiskFreeGb: 10 })
-    expect(f.policy.configure(valid({ trimDays: null, subagentDays: 7 }), true).worktrees).toMatchObject({ trimDays: null, subagentDays: 7 })
-    expect(new StoragePolicyStore(f.store).policy().worktrees).toMatchObject({ trimDays: null, subagentDays: 7 })
+    expect(f.policy.policy().worktrees).toEqual({ removeDays: null, subagentDays: 1, cacheGb: 10, lowDiskFreeGb: 10 })
+    expect(f.policy.configure(valid({ cacheGb: null, subagentDays: 7 }), true).worktrees).toMatchObject({ cacheGb: null, subagentDays: 7 })
+    expect(new StoragePolicyStore(f.store).policy().worktrees).toMatchObject({ cacheGb: null, subagentDays: 7 })
   })
 
   it('refuses an unreadable stored policy instead of guessing', () => {

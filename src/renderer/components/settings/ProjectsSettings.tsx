@@ -28,6 +28,7 @@ import { SettingsModelPicker } from './SettingsModelPicker'
 import { SettingsGroup, SettingsRow } from './SettingsRow'
 import { QuickActionKindIcon } from '../sideCard/ActionsSection'
 import { Modal } from '../ui/Modal'
+import { DelayedLoader } from '../ui/DelayedLoader'
 import { Select } from '../ui/Select'
 import '../../styles/settings.css'
 import './projectsSettings.css'
@@ -235,12 +236,12 @@ function ProjectSettingsFields({ group, project, targets, unavailable }: {
       <SettingsGroup title="New threads">
         {targets.length === 0 ? <SettingsRow description="No available checkouts" /> : <>
         {unavailable > 0 && <SettingsRow description="Offline checkouts will be skipped." />}
-        <SettingsRow title="Default model"
-          description={modelOptions.error ? 'Could not read models for the selected scope.' :
-            !modelOptions.loading && !modelOptions.providers.length && targets.length > 1 ? 'No model is available for every selected checkout.' : undefined}
-          control={
+        <SettingsRow title="Default model" control={
           <SettingsModelPicker
             providers={modelOptions.providers}
+            onOpenChange={modelOptions.setOpen}
+            emptyState={modelOptions.loading ? <DelayedLoader size="small" label="Loading models" /> : modelOptions.error ? 'Could not read models for the selected scope.' :
+              targets.length > 1 ? 'No model is available for every selected checkout.' : 'No models available.'}
             providerId={defaultModel?.llmProvider ?? ''}
             instanceId={defaultModel?.instanceId}
             modelId={defaultModel?.model ?? ''}

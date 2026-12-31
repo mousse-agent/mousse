@@ -95,6 +95,7 @@ import { prepareSteerImages, type PrepareImages } from '../../steerImages'
 import type { SecretMasker } from '../../../secrets/secretMasking'
 import { SavedSessions } from './savedSessions'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../../threadWorkspace'
+import { threadGitEnv } from '../../../git/threadPushes'
 import { removeClaudeSessions } from '../../sessionFiles'
 import { holdsHead, withTurnEnd, type SessionHead } from '../../sessionHead'
 import { CLAUDE_SESSION_MARKERS } from '../../../terminals/programEnvironment'
@@ -3806,7 +3807,7 @@ export class ClaudeSubscriptionProviderService {
     const entrypoint = this.entrypointEnv(baseEnv)
     // A bot turn always defers Mousse's tools behind Claude Code's tool search (the bot's tool catalogue, docs/plans/
     // bot-context.md §15): its tool list stays names only, whatever the size of the list or Claude Code's own default.
-    const startEnv = this.finalEnv({ ...baseEnv, ...compaction, ...entrypoint })
+    const startEnv = this.finalEnv({ ...baseEnv, ...compaction, ...entrypoint, ...(locked ? {} : threadGitEnv(input.threadId, baseEnv)) })
     // A bot turn's commands never see the provider's credentials. Held in Claude Code's sandbox, its subprocess scrub
     // removes them; otherwise (the sandbox off, or no command runs) the scrub is off, since on Linux it needs
     // bubblewrap and socat and sandboxes every command itself, and Mousse's command file unsets them (`claudeCommandEnvFile`).

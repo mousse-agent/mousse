@@ -1,13 +1,14 @@
 import { useState, type ReactNode } from 'react'
 import { STORAGE_POLICY_MAX_DAYS, type StoragePolicy } from '../../../shared/storage'
-import { GitBranch } from '../../lib/icons'
+import { GitBranch, Sparkles } from '../../lib/icons'
 import { STORAGE_RULE_COPY, WORKTREE_GROUP_DESCRIPTION, WORKTREE_GROUP_TOOLTIP, ruleTooltip, type StorageRuleId } from '../../lib/storageCopy'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { SettingsAdvanced, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
 import { ExtraTrimFoldersRow } from './ExtraTrimFoldersRow'
 
 const PRESET_DAYS = [7, 30, 90]
-const TRIM_DAYS = [1, 3, 7]
+const CACHE_GB = [2, 10, 25]
+const SUBAGENT_DAYS = [1, 3, 7]
 const REMOVE_DAYS = [7, 14, 30]
 const LOW_DISK_GB = [5, 10, 20]
 const CUSTOM = 'custom'
@@ -73,7 +74,7 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
     if (days !== value) onChange(days)
   }
   return <>
-    <Select
+    <Select variant="quiet"
       id={id}
       data-testid={testId}
       value={selected}
@@ -93,7 +94,7 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
         inputMode="numeric"
         className="settings-input narrow storage-days-input"
         data-testid={`${testId}-custom`}
-        aria-label={`${label}: number of days`}
+        aria-label={`${label}: number of ${unit}`}
         aria-invalid={invalid || undefined}
         aria-describedby={invalid ? `${id}-bound` : undefined}
         value={draft}
@@ -113,6 +114,7 @@ export interface StoragePolicyRowsProps {
   policy: StoragePolicy | undefined
   busy: boolean
   onPolicy: (next: StoragePolicy) => void
+  manage?: ReactNode
   /** The Worktree folder row, first in the Worktrees group. */
   worktreeFolder?: ReactNode
   /** The Spare worktrees group, right after the Worktrees group. */
@@ -121,37 +123,36 @@ export interface StoragePolicyRowsProps {
   branches?: ReactNode
 }
 
-/** The Worktrees group, then Spare worktrees and Branches. Every change saves at once. */
+/** Common cleanup rules stay visible above worktree location and advanced options. */
 export function StoragePolicyRows(props: StoragePolicyRowsProps) {
   const { policy, busy } = props
   const setWorktrees = (change: Partial<StoragePolicy['worktrees']>) => { if (policy) props.onPolicy({ ...policy, worktrees: { ...policy.worktrees, ...change } }) }
   return <>
-    <SettingsGroup title="Worktrees" icon={GitBranch} id="storage-worktrees" description={<span title={WORKTREE_GROUP_TOOLTIP}>{WORKTREE_GROUP_DESCRIPTION}</span>}>
-      {props.worktreeFolder}
+    <SettingsGroup title="Automatic cleanup" icon={Sparkles} id="storage-cleanup" anchor="storage-cleanup" action={props.manage}>
       <SettingsRow
         data-testid="storage-trim"
-        title={STORAGE_RULE_COPY.trim.title}
+        title={<span title={ruleTooltip('trim')}>Trim unused dependencies</span>}
         anchor="storage-trim"
         htmlFor="storage-trim-select"
-        description={<RuleLine rule="trim" />}
         control={<DaysSelect
           id="storage-trim-select"
           testId="storage-trim-select"
-          value={policy ? policy.worktrees.trimDays : undefined}
+          value={policy ? policy.worktrees.cacheGb : undefined}
           offLabel="Off"
           offValue="off"
-          presets={TRIM_DAYS}
+          presets={CACHE_GB}
+          unit="GB"
+          valueLabel={(gb) => `Over ${gb} GB`}
           label={STORAGE_RULE_COPY.trim.title}
           disabled={busy}
-          onChange={(days) => setWorktrees({ trimDays: days })}
+          onChange={(gb) => setWorktrees({ cacheGb: gb })}
         />}
       />
       <SettingsRow
         data-testid="storage-remove"
-        title={STORAGE_RULE_COPY.remove.title}
+        title={<span title={ruleTooltip('remove')}>Remove unused worktrees</span>}
         anchor="storage-remove"
         htmlFor="storage-remove-select"
-        description={<RuleLine rule="remove" />}
         control={<DaysSelect
           id="storage-remove-select"
           testId="storage-remove-select"
@@ -165,30 +166,10 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
         />}
       />
       <SettingsRow
-        data-testid="storage-subagents"
-        title={STORAGE_RULE_COPY.subagents.title}
-        anchor="storage-subagents"
-        htmlFor="storage-subagents-select"
-        description={<RuleLine rule="subagents" />}
-        control={<DaysSelect
-          id="storage-subagents-select"
-          testId="storage-subagents-select"
-          value={policy ? policy.worktrees.subagentDays : undefined}
-          offLabel="Off"
-          offValue="off"
-          presets={TRIM_DAYS}
-          allowCustom={false}
-          label={STORAGE_RULE_COPY.subagents.title}
-          disabled={busy}
-          onChange={(days) => setWorktrees({ subagentDays: days })}
-        />}
-      />
-      <SettingsRow
         data-testid="storage-low-disk"
-        title={STORAGE_RULE_COPY.lowDisk.title}
+        title={<span title={ruleTooltip('lowDisk')}>Trim when free space falls below</span>}
         anchor="storage-low-disk"
         htmlFor="storage-low-disk-select"
-        description={<RuleLine rule="lowDisk" />}
         control={<DaysSelect
           id="storage-low-disk-select"
           testId="storage-low-disk-select"
@@ -203,10 +184,34 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           onChange={(gb) => setWorktrees({ lowDiskFreeGb: gb })}
         />}
       />
-      <ExtraTrimFoldersRow disabled={busy} />
+      <p className="settings-muted" title={WORKTREE_GROUP_TOOLTIP}>{WORKTREE_GROUP_DESCRIPTION}</p>
     </SettingsGroup>
-
-    {props.spares}
+    <SettingsGroup title="Worktrees" icon={GitBranch} id="storage-worktrees">
+      {props.worktreeFolder}
+      {props.spares}
+    </SettingsGroup>
+    <SettingsAdvanced>
+      <SettingsRow
+        data-testid="storage-subagents"
+        title={STORAGE_RULE_COPY.subagents.title}
+        anchor="storage-subagents"
+        htmlFor="storage-subagents-select"
+        description={<RuleLine rule="subagents" />}
+        control={<DaysSelect
+          id="storage-subagents-select"
+          testId="storage-subagents-select"
+          value={policy ? policy.worktrees.subagentDays : undefined}
+          offLabel="Off"
+          offValue="off"
+          presets={SUBAGENT_DAYS}
+          allowCustom={false}
+          label={STORAGE_RULE_COPY.subagents.title}
+          disabled={busy}
+          onChange={(days) => setWorktrees({ subagentDays: days })}
+        />}
+      />
+      <ExtraTrimFoldersRow disabled={busy} />
+    </SettingsAdvanced>
     {props.branches}
   </>
 }

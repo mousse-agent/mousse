@@ -11,6 +11,7 @@ import {
   type PullRequestComment,
   type PullRequestDetail,
   type PullRequestIdentity,
+  type PullRequestStanding,
   type PullRequestWatchEnd,
   type PullRequestWatchMode,
   type PullRequestWatchPause,
@@ -154,7 +155,7 @@ export interface PullRequestWatchDeps {
     getThread(id: string): Thread | undefined
     getThreadDir(id: string): string
     listAllThreads(): Thread[]
-    updateThreadMeta(id: string, partial: { pullRequest?: ThreadPullRequestLink }, opts?: { touch?: boolean }): Thread
+    updateThreadMeta(id: string, partial: { pullRequest?: ThreadPullRequestLink }, opts?: { touch?: boolean; pullRequestInfo?: PullRequestStanding }): Thread
   }
   codeHost: CodeHost
   /** The folder `gh` runs in for this thread: its project's checkout, which names the same repository as every worktree. */
@@ -177,8 +178,6 @@ export interface PullRequestWatchDeps {
   onChanged?(threadId: string): void
   /** Calls `listener` when a run of any thread ends; returns the unsubscribe function. */
   onRunEnd?(listener: (threadId: string) => void): () => void
-  /** Keeps what a read said about the pull request (its state, title, draft) on the threads linked to it. */
-  noteStates?(details: readonly PullRequestDetail[]): void
   clock?: () => number
   minIntervalMs?: number
   maxIntervalMs?: number
@@ -391,7 +390,7 @@ export class PullRequestWatchService extends EventEmitter {
     }
     if (!sameLinkedPullRequest(currentThread.pullRequest, detail.identity)) {
       this.onEnded(threadId, 'unlinked')
-      this.deps.threads.updateThreadMeta(threadId, { pullRequest: link }, { touch: false })
+      this.deps.threads.updateThreadMeta(threadId, { pullRequest: link }, { touch: false, pullRequestInfo: detail })
     }
     const threadFolder = this.deps.folderFor(threadId)
     this.setMode(threadId, 'wake', { ...(resolved.folder && resolved.folder !== threadFolder ? { folder: resolved.folder } : {}), ...(setByRun ? { setByRun } : {}) })
@@ -605,13 +604,6 @@ export class PullRequestWatchService extends EventEmitter {
         }
       } catch (error) {
         failure = error
-      }
-      if (detail && failure === null) {
-        try {
-          this.deps.noteStates?.([detail])
-        } catch {
-          // The sidebar's state is a display; a failed write waits for the next read.
-        }
       }
       for (const member of members) {
         // A rate limit met by one thread of the group (or by the read itself) holds back the rest of it.

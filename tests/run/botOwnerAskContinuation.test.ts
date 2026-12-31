@@ -1041,6 +1041,43 @@ describe('two owner asks on one thread', () => {
     expect(job(b)).toMatchObject({ state: 'running' })
   })
 
+  it('a subagent working again after every reply was told repeats none of them, however often it does', async () => {
+    const w = await world()
+    const { ask, threadId, firstRun } = await launched(w)
+    const chat = w.f.store.registry(w.botId)!.homeThreadId!
+    const looks = async () => {
+      w.f.clock.now += 1_000
+      w.f.bots.launchedThreadChanged(chat, threadId)
+      await w.jobEnded(threadId)
+    }
+    ended(w, firstRun)
+    await looks()
+    // A person's own turn there, which is no work of the bot's, then more work for the ask.
+    const person = other(w, threadId)
+    running(w, person)
+    await looks()
+    ended(w, person)
+    await looks()
+    const owner = await w.ownerTurn('Check it once more.')
+    const more = await owner.call('thread_send', { threadId, ask, content: 'Check it once more.' })
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Sent.' })
+    running(w, more.data!.runId as string)
+    ended(w, more.data!.runId as string)
+    await looks()
+    const told = () => w.f.store.listActivations(w.botId).flatMap((row) => row.idempotencyKey.startsWith('job:') && row.trigger.kind === 'manual' ? [row.trigger.issued?.run] : []).sort()
+    expect(told()).toEqual([firstRun, person, more.data!.runId].sort())
+
+    const view = w.f.host.jobThread!
+    for (let round = 0; round < 3; round += 1) {
+      w.f.host.jobThread = (id, runId) => runId ? view(id, runId) : { ...view(id)!, status: 'subagents' }
+      await looks()
+      w.f.host.jobThread = view
+      await looks()
+    }
+    expect(told()).toHaveLength(3)
+    expect(w.f.store.openJobsOn(threadId)).toEqual([])
+  })
+
   it('a wake from A\'s own background work is A\'s; one that says nothing of what set it is nobody\'s known work', async () => {
     const w = await world()
     const { a, b, owner, send, steerRun, job } = await both(w)

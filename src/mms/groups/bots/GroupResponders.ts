@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Responder, ResponderCalls, ResponderChange, ResponderComputerCalls, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
+import { wireBotLook } from '../../../shared/bots/personal/look'
+import { faceFromBotId } from '../../../shared/groupBotFace'
 import { GROUP_SEND_MENTIONS, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import type { GroupQuestion } from '../../bots/activation/BotEngine'
@@ -40,6 +42,8 @@ export interface GroupRespondersDeps {
   turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
   /** Whether the model of such a turn takes these pictures with the question. */
   turnPictures?: ResponderModels['pictures']
+  /** How a personal bot looks in Mousse now, as `wireBotLook` writes it. */
+  look?: (mousseBotId: string) => string | undefined
   recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
   codec?: () => SecretCodec
   /** Whether the client passes on what one bot asks another. Throws while that can't be told. */
@@ -202,6 +206,10 @@ export class GroupResponders {
   private readonly open = new Map<string, Map<string, string>>()
   /** Pauses the disk does not say yet, by bot ID. They hold until Mousse closes. */
   private readonly unkept = new Map<string, Bot>()
+  /** By bot ID, the look it was given or asked to be given. What was refused is not asked for again. */
+  private readonly worn = new Map<string, string>()
+  /** One look after the other: each changes the revision the next one needs. */
+  private dressing: Promise<void> = Promise.resolve()
   private reload?: NodeJS.Timeout
   private discovering?: AbortController
   /** How each bot was when the windows were last told, by bot ID. */
@@ -250,6 +258,11 @@ export class GroupResponders {
       if (run.kept.groupId !== groupId || !this.alive(run)) continue
       this.heard(run, { groupId, reason: 'permissions', what: 'rights' })
     }
+  }
+
+  /** A personal bot changed in Mousse, perhaps how it looks. */
+  lookChanged(mousseBotId: string): void {
+    for (const run of this.runs.values()) if (run.kept.personal?.mousseBotId === mousseBotId) this.wear(run)
   }
 
   /** Stops every answer at once. What is kept stays for this account. */
@@ -690,14 +703,15 @@ export class GroupResponders {
 
   /**
    * Gives the bot its look, which the Group keeps for everyone. Before the bot is on, so a request whose answer was lost
-   * gives it again. The look it already has is not sent, also one whose word was lost.
+   * gives it again. The look it already has is not sent, also one whose word was lost. `bare`: only if it has none.
    */
-  private async dress({ groupId, opId, look }: ResponderChange, botId: string, still: () => boolean): Promise<void> {
+  private async dress({ groupId, opId, look }: Pick<ResponderChange, 'groupId' | 'opId' | 'look'>, botId: string, still: () => boolean, bare = false): Promise<void> {
     if (!look) return
     for (let attempt = 0; attempt < 3; attempt++) {
       const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
       if (!still()) throw refusal('unavailable')
-      if (lookOf(info, botId) === look) return
+      const has = lookOf(info, botId)
+      if (has === look || (bare && has)) return
       const { revision } = info
       try {
         await this.deps.groups.managed('groups.bots.look', { groupId, opId: operation(opId, botId, 'look', revision), expectedRevision: revision, botId, look }, { still })
@@ -709,6 +723,24 @@ export class GroupResponders {
       }
     }
     throw refusal('stale_revision')
+  }
+
+  /**
+   * A bot this computer runs has a face in its Group: a personal bot the one it has in Mousse, any other the one of its ID
+   * if it was given none. Asked for once for each look, beside its answers, which never wait for it. `info`: the Group as
+   * just read.
+   */
+  private wear({ kept: { groupId, botId, personal } }: Run, info?: GroupInfo): void {
+    const look = personal ? this.deps.look?.(personal.mousseBotId) : wireBotLook(faceFromBotId(botId))
+    if (!look || this.worn.get(botId) === look) return
+    this.worn.set(botId, look)
+    const has = info && lookOf(info, botId)
+    if (has && (!personal || has === look)) return
+    const { life } = this
+    const still = () => this.life === life && this.runs.has(botId)
+    this.dressing = this.dressing
+      .then(() => this.dress({ groupId, opId: look, look }, botId, still, !personal))
+      .catch((error) => console.warn('[groups] a bot was not given its look', { code: codeOf(error) }))
   }
 
   // ---------- running ----------
@@ -819,6 +851,7 @@ export class GroupResponders {
     this.life = {}
     clearTimeout(this.reload)
     for (const run of [...this.runs.values()]) this.drop(run)
+    this.worn.clear()
     this.account = undefined
   }
 
@@ -897,7 +930,7 @@ export class GroupResponders {
 
   private async turn(run: Run): Promise<void> {
     await this.authority(run)
-    if (run.checked !== run.seen || run.trouble) await this.access(run)
+    if (run.checked !== run.seen || run.trouble) this.wear(run, (await this.access(run)).info)
     if (!run.watching) {
       await this.watch(run)
       // Opening the first watch changes the scope of the permission session.

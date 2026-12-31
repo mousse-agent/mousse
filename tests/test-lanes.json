@@ -3,6 +3,7 @@
   "process": [
     "tests/profilerDescendants.test.ts",
     "tests/newProfileStartsEmpty.test.ts",
+    "tests/outsideUse.test.ts",
     "tests/cliClosedOutput.test.ts",
     "tests/agentLifecycleStatus.test.ts",
     "tests/asyncFileLock.test.ts",
