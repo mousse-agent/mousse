@@ -29,6 +29,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
 - In a small window, a chat with many applets no longer keeps restarting them, which used a lot of processor time.
 - Every applet you can see now runs, also when a chat shows more than three at once. Before, the others stayed empty. One you clicked in also keeps its state longer when you scroll away.
+- Browser tabs you, your threads and your bots haven't used for 10 minutes now give back their memory. The tab stays, and its page loads again when you or an agent needs it. A page with something you typed stays as it is.
+- When you ask an agent what uses Mousse's memory, it now counts your open browser tabs. Before, it could say you had none.
 - Pull requests and issues now open about twice as fast.
 - Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.

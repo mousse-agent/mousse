@@ -8,6 +8,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { NativeBrowserHost, threadLookupRefusal, type NativeBrowserHostDeps } from '../src/main/browser/NativeBrowserHost'
 import { browserPartition, type BrowserOwner, type NativeTabEvents } from '../src/main/browser/NativeTabs'
+import { parseBrowserHostTabControl } from '../src/shared/browserHostTransport'
 import type { BrowserThreadFacts } from '../src/shared/nativeBrowser'
 
 const PROFILE = 'profile-a'
@@ -48,6 +49,8 @@ function setup(answer: BrowserThreadFacts | null | 'deleting', control?: NativeB
     dispose: () => undefined,
     setLocked: () => undefined,
     onScreen: () => false,
+    unloaded: () => false,
+    usedNow: () => undefined,
     letGo: async () => undefined,
     go: async (id: string, action: string) => went.push(`${id} ${action}`) > 0
   }
@@ -114,6 +117,24 @@ describe('a thread the service no longer lists', () => {
     expect(erased).toContain(browserPartition(PROFILE, { kind: 'bot', botId: 'bot-1' }, 'home-1'))
     host.dispose()
   })
+})
+
+it('lets a page go only when nobody but a person here had the tab', () => {
+  const { host, events } = setup({ id: 't-1' })
+  const { id: tabId } = host.background.openTab({ threadId: 't-1', session: { kind: 'thread' }, openedBy: 'agent' }, context) as { id: string }
+  const lease = 'bl_' + 'a'.repeat(32)
+  const mayGo = [{ holder: 'idle' }, { holder: 'person', lease }]
+  const stays = [
+    { holder: 'agent' }, { holder: 'asked', asks: 'Sign in' }, { holder: 'paused' },
+    // On another device, and here while a run waits for them.
+    { holder: 'person' }, { holder: 'person', lease, interrupted: true }
+  ]
+  const answers = [...mayGo, ...stays].map((control, index) => {
+    host.background.control!(PROFILE, parseBrowserHostTabControl({ tabId, epoch: index + 1, ...control })!)
+    return events().mayUnload!(tabId)
+  })
+  expect(answers).toEqual([true, true, false, false, false, false, false])
+  host.dispose()
 })
 
 it("tells the service who opened each tab: a page's own new tab is whose browsing it came from", async () => {
