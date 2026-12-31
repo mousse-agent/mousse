@@ -69,6 +69,15 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
+    },
+    {
+      "task": "groups-pictures",
+      "session": "pc-0db3bc-ff20d6",
+      "machine": "pc-0db3bc",
+      "branch": "groups-pictures",
+      "paths": [],
+      "claimedAt": "2026-12-31T11:45:10.522Z",
+      "expiresAt": "2026-12-31T19:45:10.522Z"
     }
   ]
 }
