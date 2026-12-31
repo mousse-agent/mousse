@@ -119,7 +119,8 @@ export class ScheduledRollups {
       now = await this.deps.tasks?.(groupId, channelId, from)
     } catch (error) {
       // Not knowing is not the same as nothing new: it is said, or the whole summary waits.
-      if (before !== undefined || !draft.body || !PASSING.has((error as { code?: unknown } | null)?.code)) throw error
+      if (!PASSING.has((error as { code?: unknown } | null)?.code)) throw error
+      if (before !== undefined || !draft.body) throw refusal('unavailable')
       unread = true
     }
     const readable = new Set(now?.items.map((item) => item.itemId))
