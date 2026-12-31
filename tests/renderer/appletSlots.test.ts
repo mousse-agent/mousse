@@ -1,14 +1,13 @@
 // @vitest-environment jsdom
 /**
- * Many applets in one thread share three slots. Which card gives its page up is main's choice (the real
- * `appletToRelease` here); the cards must not then take each other's slots back and forth, which starts pages without
- * end. Two ways into that: more cards near the screen than slots while few are on it (a short window), and a window
- * nobody sees while every slot's card is on screen.
+ * Many applets in one thread: each at the screen runs, and of those away from it main keeps the last few (the real
+ * `appletsToRelease` here). A card at the screen must never stay empty, and cards must never end each other's pages back
+ * and forth, which starts pages without end.
  */
 import { act, createElement, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { appletToRelease, type AppletSlotHolder } from '../../src/main/applets/slots'
+import { appletsToRelease, type AppletSlotHolder } from '../../src/main/applets/slots'
 import { useAppletRuntime } from '../../src/renderer/components/applets/useAppletRuntime'
 import type { AppletSight, AppletUiEvent } from '../../src/shared/appletRuntime'
 
@@ -39,32 +38,28 @@ const tellCards = () => {
   }
 }
 
-/** Main's three slots. */
+/** Main's running applets. */
 interface Running extends AppletSlotHolder { card: string; runtimeId: string }
 let running: Running[]
 let started: string[]
+let left: number
 let listeners: Set<(event: AppletUiEvent) => void>
-const release = (item: Running) => {
-  running = running.filter((other) => other !== item)
-  for (const listener of [...listeners]) listener({ runtimeId: item.runtimeId, type: 'released' })
-}
 const applets = {
   mount: async ({ appletId }: { appletId: string }) => {
     // A thread that never settles would hang the test instead of failing it.
     if (started.length > 100) return new Promise<never>(() => {})
-    if (running.length >= 3) {
-      const given = appletToRelease(running, { threadId: 'thread', revisionId: appletId })
-      if (!given) return { busy: true as const }
-      release(given)
-    }
     started.push(appletId)
     const runtimeId = `${appletId}-${started.length}`
-    running.push({ card: appletId, runtimeId, epoch: started.length, mount: { threadId: 'thread', revisionId: appletId } })
+    running.push({ card: appletId, runtimeId, presses: 0 })
     return { runtimeId, src: `applet:${runtimeId}` }
   },
   sight: async ({ runtimeId, sight }: { runtimeId: string; sight: AppletSight }) => {
     const item = running.find((other) => other.runtimeId === runtimeId)
-    if (item) item.parkedAt = sight === 'away' ? (item.parkedAt ?? started.length) : undefined
+    if (item) item.parkedAt = sight === 'away' ? (item.parkedAt ?? ++left) : undefined
+    for (const spare of appletsToRelease(running, left)) {
+      running = running.filter((other) => other !== spare)
+      for (const listener of [...listeners]) listener({ runtimeId: spare.runtimeId, type: 'released' })
+    }
   },
   unmount: async ({ runtimeId }: { runtimeId: string }) => { running = running.filter((item) => item.runtimeId !== runtimeId) },
   appearance: async () => undefined,
@@ -98,6 +93,7 @@ const windowSeen = (seen: boolean) => settle(() => {
 beforeEach(() => {
   running = []
   started = []
+  left = 0
   listeners = new Set()
   place.clear()
   observers.clear()
@@ -115,23 +111,40 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-it('with more applets near the screen than slots, each starts once and a released one waits until it is on screen', async () => {
-  await show({ a: 'near', b: 'near', c: 'on screen', d: 'near', e: 'near' })
-  expect(started.length).toBeLessThanOrEqual(5)
-  expect(running.map((item) => item.card)).toContain('c')
-
-  const waiting = ['a', 'b', 'd', 'e'].find((id) => !running.some((item) => item.card === id))!
-  place.set(waiting, 'on screen')
-  await settle(tellCards)
-  expect(running.map((item) => item.card)).toEqual(expect.arrayContaining(['c', waiting]))
+const runningCards = () => running.map((item) => item.card).sort().join('')
+/** Scrolls so that one card is on screen, its neighbours are near it and the rest far away. */
+const scrollTo = (cards: string, at: number) => settle(() => {
+  for (const [index, id] of [...cards].entries()) place.set(id, index === at ? 'on screen' : Math.abs(index - at) === 1 ? 'near' : 'far')
+  tellCards()
 })
 
-it('hiding the window and showing it again keeps every running applet, also while a fourth on screen waits', async () => {
-  await show({ a: 'on screen', b: 'on screen', c: 'on screen', d: 'on screen' })
-  const before = running.map((item) => item.runtimeId)
-  expect(before).toHaveLength(3)
+it('every applet at the screen runs, however many, and hiding the window and showing it again ends none', async () => {
+  await show({ a: 'near', b: 'on screen', c: 'on screen', d: 'on screen', e: 'on screen', f: 'on screen', g: 'near', h: 'far' })
+  expect(runningCards()).toBe('abcdefg')
   await windowSeen(false)
   await windowSeen(true)
-  expect(running.map((item) => item.runtimeId)).toEqual(before)
-  expect(started).toHaveLength(3)
+  expect(started.join('')).toBe('abcdefg')
+})
+
+it('scrolling on ends the pages left behind, but for the last few and one that was used, and going back starts them again', async () => {
+  const cards = 'abcdefghij'
+  await show(Object.fromEntries([...cards].map((id) => [id, 'far' as Where])))
+  await scrollTo(cards, 0)
+  running.find((item) => item.card === 'a')!.presses = 1
+  for (let at = 1; at < cards.length; at++) await scrollTo(cards, at)
+  // i and j are at the screen, f, g and h left it last, and a was used.
+  expect(runningCards()).toBe('afghij')
+  expect(started.join('')).toBe(cards)
+  for (let at = cards.length - 2; at >= 0; at--) await scrollTo(cards, at)
+  expect(runningCards()).toContain('ab')
+  expect(started.join('')).toBe(`${cards}edcb`)
+})
+
+it.each([
+  ['left just now', { parkedAt: 100_000, presses: 0 }, true],
+  ['left over a minute ago', { parkedAt: 30_000, presses: 0 }, false],
+  ['left over a minute ago, but was used', { parkedAt: 30_000, presses: 2 }, true],
+  ['is at the screen', { presses: 0 }, true]
+])('an applet that %s: kept %s', (_when, item, kept) => {
+  expect(appletsToRelease([item], 100_000)).toEqual(kept ? [] : [item])
 })
