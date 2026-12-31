@@ -67,6 +67,8 @@ class FakeGroup {
 let root: string, group: FakeGroup, account: string | undefined, now: number, handoffs: ChannelHandoffs
 let permit: (ask: { by: string; power: string; to: string }) => Promise<HandoffPermit>
 let mayRead: () => Promise<boolean>
+/** Who made the Group: its bot, and the version of that. */
+let creator: { botId: string; version: number } | undefined, creatorAsked: string[]
 let on: boolean, here: 'yes' | 'no' | 'later'
 let decide: ChannelHandoffsDeps['decide']
 let targets: GroupTargets | undefined
@@ -78,6 +80,12 @@ const GO: HandoffPermit = { decision: { do: 'go' }, version: 1, still: () => tru
 const open = () => new ChannelHandoffs({
   groups: group as never, root, profileId: 'p1', owner: () => account, permit: (ask) => permit(ask), mayRead: () => mayRead(), mayCarry: (ask) => mayCarry(ask),
   write: async (_group, _bot, prompt) => (prompts.push(prompt), written),
+  creator: async (_group, botId) => {
+    creatorAsked.push(botId)
+    const now = creator
+    return now?.botId === botId ? { version: now.version, still: () => creator === now } : undefined
+  },
+  bots: () => [CEO, DESIGN, SITE],
   on, runsHere: () => here, decide: (...asked) => decide!(...asked), tasks: () => targets, codec: () => vault, now: () => now
 })
 const routeId = (from: Seat, to: Seat) => from.botId.slice(-16) + to.botId.slice(-16)
@@ -98,7 +106,7 @@ const question = (at: Seat, more: Partial<HandoffQuestion> = {}): HandoffQuestio
   ({ groupId: GROUP, ...at, ownerId: ME, memberId: ME, messageId: hex(100 + ++asked), text: 'Plan the launch', ...more })
 /** A bot's answer from the question to its post, as `GroupResponders` goes about it. */
 async function answer(q: HandoffQuestion, reply: string) {
-  const note = handoffs.note(q, group.info())
+  const note = await handoffs.note(q, group.info())
   const said = handoffs.take(q, reply, group.info())
   handoffs.done(q, [said])
   await handoffs.kick(GROUP)
@@ -116,6 +124,8 @@ beforeEach(async () => {
   mayCarry = async () => true
   written = 'Draw'
   prompts = []
+  creator = undefined
+  creatorAsked = []
   on = true
   here = 'yes'
   decide = async () => undefined
@@ -201,7 +211,7 @@ it.each<[string, () => void]>([
 ])('shows no result once %s', async (_, change) => {
   await answer(question(CEO), block(DESIGN, 'Draw'))
   const q = asQuestion(DESIGN)
-  handoffs.note(q, group.info())
+  await handoffs.note(q, group.info())
   change()
   handoffs.done(q, ['PRIVATE RESULT'])
   await handoffs.kick(GROUP)
@@ -339,7 +349,7 @@ describe('where a message comes from', () => {
     expect(kindOf(other)).toBe('unknown')
     expect(kindOf({ messageId: hex(9), text: `Go\n\n(Handoff ${hex(9)})` })).toBe('unknown')
     expect(kindOf({ messageId: hex(9), text: 'My own question' })).toBe('none')
-    expect(handoffs.note(other, group.info())).toBe('')
+    expect(await handoffs.note(other, group.info())).toBe('')
     account = undefined
     expect(kindOf({ messageId: hex(9), text: 'My own question' })).toBe('unknown')
     account = 'acc'
@@ -836,6 +846,106 @@ describe('what the work is written from', () => {
     written = 'Draw'
     await handoffs.kick(GROUP)
     expect(group.list()).toHaveLength(2)
+  })
+})
+
+describe('the bot that made the Group', () => {
+  /** Nobody else in #site or #design reads #ceo, and there is no route from it to #site. */
+  const made = () => {
+    creator = { botId: CEO.botId, version: 1 }
+    group.places.get(CEO.channelId)!.memberIds = [ME]
+    mayCarry = async () => false
+    permit = async () => refuse('no_seat')
+  }
+
+  it('gives work to any bot of its owner, and exactly the words it chose cross', async () => {
+    made()
+    const { note, said } = await answer(question(CEO, { text: 'PRIVATE QUESTION' }), `SAID HERE\n${block(SITE, 'Build the page for Friday')}`)
+    expect(note).toContain(SITE.botId)
+    expect(note).toContain('exactly these words')
+    expect(said).toBe('SAID HERE\n(Work for Site.)')
+    const [work] = group.list()
+    expect(work).toMatchObject({ channelId: SITE.channelId })
+    expect(work!.text).toContain('Build the page for Friday')
+    expect(work!.text).toMatch(/^The bot CEO has work/)
+    expect(work!.text).not.toMatch(/PRIVATE QUESTION|SAID HERE/)
+    // Nothing was written apart, and nobody was asked.
+    expect(prompts).toEqual([])
+    expect(handoffs.shown(GROUP).requests).toEqual([])
+    expect(handoffs.originOf({ groupId: GROUP, ...work! })).toMatchObject({ kind: 'delegated', origin: CEO, record: { creator: 1, routes: [] } })
+  })
+
+  it.each([
+    ['another person', { memberId: ANN }],
+    ['another bot', { fromBot: SITE.botId }],
+    ['a copied mark', { text: `Do it\n\n(Handoff ${hex(9)})` }]
+  ])('has no such say for a question of %s', async (_, more) => {
+    made()
+    const { note } = await answer(question(CEO, more), block(SITE, 'Build'))
+    expect(note).toBe('')
+    expect(creatorAsked).toEqual([])
+    expect(group.list()).toEqual([])
+  })
+
+  it('passes it to no bot it gives work to', async () => {
+    made()
+    await answer(question(CEO), block(DESIGN, 'Make a page'))
+    const before = creatorAsked.length
+    const { note, said } = await answer(asQuestion(DESIGN), block(SITE, 'WORDS OF DESIGN'))
+    expect(creatorAsked.slice(before)).not.toContain(DESIGN.botId)
+    // Design has its route to Site and the strict rules of it, which refuse here.
+    expect(note).not.toContain('You made this Group')
+    expect(said).toContain('(Work for Site.)')
+    expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
+    expect(group.list().map((one) => one.text).join()).not.toContain('WORDS OF DESIGN')
+  })
+
+  it.each<[string, () => void]>([
+    ['its owner ended it', () => { creator = undefined }],
+    ['it was given anew', () => { creator = { botId: CEO.botId, version: 2 } }],
+    ['another bot has it', () => { creator = { botId: SITE.botId, version: 1 } }]
+  ])('sends nothing more once %s, also after a restart, and keeps none of its words', async (_, change) => {
+    made()
+    group.before = (method) => { if (method === 'groups.send') change(), group.before = () => undefined }
+    await answer(question(CEO), block(SITE, 'KEPT WORDS'))
+    await handoffs.kick(GROUP)
+    await restart()
+    expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
+    expect(JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))).not.toContain('KEPT WORDS')
+    expect(prompts).toEqual([])
+  })
+
+  it('is held to the people who were checked, and its results to those who may read them', async () => {
+    made()
+    let joined = false
+    group.before = (method) => { if (method === 'groups.send' && !joined) joined = true, group.revision = '6' }
+    await answer(question(CEO), block(SITE, 'Build'))
+    expect(group.list()).toEqual([])
+    await handoffs.kick(GROUP)
+    expect(group.list()).toHaveLength(1)
+    // Somebody reads #ceo who can't read #site: no bot chose to tell them.
+    mayCarry = async () => true
+    const q = asQuestion(SITE)
+    group.places.get(CEO.channelId)!.memberIds = [ME, hex(12)]
+    await answer(q, 'PRIVATE RESULT')
+    expect(group.list().at(-1)!.channelId).toBe(CEO.channelId)
+    expect(group.list().at(-1)!.text).not.toContain('PRIVATE RESULT')
+  })
+
+  it('is under the same off switch, and has no say while that can not be told', async () => {
+    made()
+    on = false
+    await restart()
+    expect((await answer(question(CEO), block(SITE, 'Build'))).note).toBe('')
+    expect(creatorAsked).toEqual([])
+    on = true
+    await restart()
+    const other = new ChannelHandoffs({
+      groups: group as never, root, profileId: 'p1', owner: () => account, permit: async () => GO, mayRead: async () => true, mayCarry: async () => true, write: async () => undefined, on: true, runsHere: () => 'yes', codec: () => vault,
+      bots: () => [CEO, DESIGN, SITE], creator: async () => { throw no('cannot_check') }
+    })
+    expect(await other.note(question(CEO), group.info())).not.toContain('You made this Group')
+    expect(group.list()).toEqual([])
   })
 })
 
