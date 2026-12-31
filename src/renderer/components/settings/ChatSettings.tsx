@@ -66,12 +66,12 @@ export function ChatSettings({ settings, onUpdate, onPreviewFrostedComposer, onC
           }
         />
         <SettingsRow
-          title="Replies by paragraph"
+          title="Smooth replies"
           anchor="chat-reply-pacing"
-          description={<span title="Each finished paragraph, list item or code line fades in; off shows text as it arrives.">Instead of word by word.</span>}
+          description={<span title="A long burst shows a finished paragraph at a time.">Write replies at an even pace. Off shows text as it arrives.</span>}
           control={
             <Switch
-              label="Replies by paragraph"
+              label="Smooth replies"
               checked={appearance.replyPacing}
               onChange={(replyPacing) => void onUpdate({ appearance: { ...appearance, replyPacing } })}
             />

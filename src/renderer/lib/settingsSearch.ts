@@ -48,7 +48,7 @@ export const SETTINGS_SEARCH_INDEX: readonly SettingsSearchEntry[] = [
   { title: 'Conversation', section: 'chat', anchor: 'chat-conversation', keywords: ['transcript', 'replies'] },
   { title: 'Chat width', section: 'chat', anchor: 'chat-width', keywords: ['wide', 'full', 'narrow', 'column', 'layout', 'transcript', 'conversation'] },
   { title: 'Render math', section: 'chat', anchor: 'chat-render-math', keywords: ['latex', 'equations'] },
-  { title: 'Replies by paragraph', section: 'chat', anchor: 'chat-reply-pacing', keywords: ['streaming', 'pacing', 'word by word', 'fade', 'paragraph at a time'] },
+  { title: 'Smooth replies', section: 'chat', anchor: 'chat-reply-pacing', keywords: ['streaming', 'pacing', 'word by word', 'fade', 'replies by paragraph'] },
   { title: 'Changed files after each turn', section: 'chat', anchor: 'chat-turn-changed-files', keywords: ['edits', 'summary', 'diff'] },
   { title: 'Composer', section: 'chat', anchor: 'chat-composer', keywords: ['context ring', 'frosted'] },
   { title: 'Context ring', section: 'chat', anchor: 'chat-context-ring', keywords: ['context', 'tokens', 'usage', 'gauge', 'window', 'composer'] },

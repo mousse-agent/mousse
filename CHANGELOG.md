@@ -7,6 +7,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - The line that shows what an agent is doing is calmer: each step stays long enough to read, and only the words that change move. "Thinking…" now shimmers, and stays in place until the reply starts.
+- Replies in threads are now written smoothly, word by word, and the page rises with them instead of jumping a paragraph at a time. A very long reply that arrives all at once still shows by paragraph. The setting is now called Smooth replies.
 - Selecting text while a reply is still being written now takes the word you point at. The page holds still and your selection stays, then it follows the reply again.
 - Double-click inline code to select all of it. In a bot's chat and in Groups that no longer starts a reply.
 - A list item with several paragraphs no longer runs them together on one line.

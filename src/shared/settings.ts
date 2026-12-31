@@ -64,7 +64,7 @@ export interface AppearanceSettings {
   appGlassIntensity: number
   /** Show LaTeX in chat replies and Markdown previews as formatted equations. */
   renderMath: boolean
-  /** Show a streaming reply a finished paragraph (list item, heading, line of code) at a time, each fading in. */
+  /** Write a streaming reply at an even pace, and a burst a finished paragraph at a time. Off, text shows as it arrives. */
   replyPacing: boolean
   /** Font for interface text. */
   interfaceFont: FontChoice

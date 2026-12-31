@@ -34,7 +34,7 @@ import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../c
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { watchReading } from "../../../lib/transcriptSelection";
 import { LiveMarkdown } from "./live-markdown";
-import { FirstWordsContext } from "./paced-markdown";
+import { ReplyTurnContext } from "./paced-markdown";
 import { ReplyImageMessage, ReplyPictures, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
@@ -3453,7 +3453,11 @@ const TurnRow = memo(function TurnRow({
   // The latest reply text with words on screen. Paced, the text being written may have none yet (`PacedText`).
   const [wordsShown, setWordsShown] = useState<string>();
   const tailTextRef = useRef<string | undefined>(undefined);
-  const onFirstWords = useCallback(() => setWordsShown(tailTextRef.current), []);
+  const opening = useRef(true);
+  useEffect(() => {
+    opening.current = false;
+  }, []);
+  const replyTurn = useMemo(() => ({ opening, onFirstWords: () => setWordsShown(tailTextRef.current) }), []);
   // A steered message's actions: a prompt's, less Edit and Undo (a steer has no checkpoint of its own). Kept while
   // its inputs are, so the memoised Steer block re-renders only when they change.
   const renderSteerActions = useCallback((steered: UIMessage) => {
@@ -3923,7 +3927,7 @@ const TurnRow = memo(function TurnRow({
               return {
                 fold,
                 node: (
-                  <FirstWordsContext.Provider key={msg.id} value={msg.id === tailText ? onFirstWords : undefined}>
+                  <ReplyTurnContext.Provider key={msg.id} value={msg.id === tailText ? replyTurn : undefined}>
                     <AssistantParts
                       msg={msg}
                       isLast={isLastMsg}
@@ -3935,7 +3939,7 @@ const TurnRow = memo(function TurnRow({
                       ToolRendererComponent={CustomToolRenderer}
                       toolRenderers={toolRenderers}
                     />
-                  </FirstWordsContext.Provider>
+                  </ReplyTurnContext.Provider>
                 ),
               };
             }
