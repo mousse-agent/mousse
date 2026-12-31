@@ -341,8 +341,7 @@ it('gives nothing away when the answer itself was not posted whole, or for anoth
   handoffs.done(q, [], false)
   await handoffs.kick(GROUP)
   expect(group.list()).toEqual([])
-  handoffs.take(q, block(DESIGN, 'Draw'), group.info())
-  handoffs.done(q, ['x'])
+  handoffs.done(q, [handoffs.take(q, block(DESIGN, 'Draw'), group.info())])
   account = 'other'
   await handoffs.kick(GROUP)
   expect(group.list()).toEqual([])
@@ -388,18 +387,49 @@ describe('work of an answer that nobody saw, once the question is asked again', 
     expect(kept()).not.toContain('WORDS OF THE FIRST')
   })
 
-  it('never goes when it could not be dropped at that moment', async () => {
+  it.each([['at once', false], ['after a restart', true]] as const)('never goes when it could not be dropped at that moment and another answer is posted, %s', async (_, stopped) => {
     const q = question(CEO)
     await first(q)
     const locked = vi.spyOn(vault, 'decrypt').mockReturnValue(null)
     const said = handoffs.take(q, 'Nothing to do', group.info())
     locked.mockRestore()
-    handoffs.done(q, [said])
+    expect(kept()).toContain('WORDS OF THE FIRST')
+    if (stopped) await restart()
+    // After a restart only the IDs of the question are known.
+    handoffs.done(stopped ? { groupId: GROUP, botId: q.botId, messageId: q.messageId } : q, [said])
     await idle()
     await restart()
     expect(said).toBe('Nothing to do')
     expect(group.list()).toEqual([])
     expect(kept()).not.toContain('WORDS OF THE FIRST')
+  })
+
+  it('goes once when its own answer is posted after a restart, and not when only a part of it is', async () => {
+    const q = question(CEO)
+    const said = await first(q)
+    await restart()
+    const ids = { groupId: GROUP, botId: q.botId, messageId: q.messageId }
+    handoffs.done(ids, [said])
+    handoffs.done(ids, [said])
+    await idle()
+    expect(sentTo(SITE)).toHaveLength(1)
+    const other = question(CEO)
+    handoffs.done(other, [await first(other)], false)
+    await idle()
+    expect(sentTo(SITE)).toHaveLength(1)
+  })
+
+  it('stays where it is when an earlier version kept it without its answer', async () => {
+    const q = question(CEO)
+    const said = await first(q)
+    const store = new HandoffStore(root, 'p1', () => vault)
+    const old = store.load('acc', GROUP)!
+    for (const hand of old.hands) delete hand.answer
+    store.save(old)
+    await restart()
+    handoffs.done(q, [said])
+    await idle()
+    expect(group.list()).toEqual([])
   })
 
   it('leaves work that is out as it is, and the question it was a part of unanswered', async () => {
@@ -744,6 +774,20 @@ describe('the task that stands for the work', () => {
     await expect(targets!.create(CEO.botId, { opId: 'more', groupId: GROUP, kind: 'target', botId: SITE.botId, title: 'More' }, turn)).rejects.toThrow()
   })
 
+  it('of a question that is asked again stays as it is until the answer that is posted', async () => {
+    await answer(question(CEO), block(DESIGN, 'Make a page'))
+    const [before] = await tasks()
+    expect(before).toMatchObject({ state: 'working' })
+    const q = asQuestion(DESIGN)
+    await handoffs.note(q, group.info())
+    handoffs.take(q, block(SITE, 'x'), group.info())
+    handoffs.take(q, 'Nothing to pass on', group.info())
+    await handoffs.reconcile(GROUP)
+    expect(await tasks()).toEqual([before])
+    await answer(q, 'The page is made')
+    expect(await tasks()).toMatchObject([{ itemId: before!.itemId, state: 'done' }])
+  })
+
   it('stays missing when its giver may never give it, and is made for it by nobody else', async () => {
     manages = async () => refuse('not_in_line')
     const create = vi.spyOn(targets!, 'create')
@@ -831,8 +875,7 @@ describe('the task that stands for the work', () => {
     // Mousse ends between the send and its receipt.
     group.after = (method) => (method === 'groups.send' ? new Promise(() => undefined) : undefined)
     const q = question(CEO)
-    handoffs.take(q, block(DESIGN, 'x'), group.info())
-    handoffs.done(q, ['x'])
+    handoffs.done(q, [handoffs.take(q, block(DESIGN, 'x'), group.info())])
     await vi.waitFor(() => expect(group.list()).toHaveLength(2))
     expect(await tasks()).toHaveLength(1)
     group.after = () => undefined
