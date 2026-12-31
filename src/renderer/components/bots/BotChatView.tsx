@@ -1831,6 +1831,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     store().setReplyingTo(bot.id, { ...quoteOf(message), ...(questionId ? { questionId } : {}) })
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus())
   }, [bot.id, store])
+  // Only a posted message, and none while the bot's computer is away: where its menu has Reply.
+  const replyToRow = (row: Element) => {
+    const message = unreachable ? undefined : byId.get(row.getAttribute('data-message-id') ?? '')
+    if (message) reply(message)
+    return Boolean(message)
+  }
   // Up in an empty composer brings back the owner's last message, as in a thread.
   const lastPrompt = useCallback(() => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text, [pending, messages])
   // The preview steps through every picture of this chat that has loaded, read only when one opens.
@@ -2022,7 +2028,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
       <div className="bot-transcript-area">
-      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={() => {
+      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick(replyToRow)} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={() => {
         const { following, down } = scroll.onScroll()
         measure()
         // Back at the end, only the newest rows are drawn again; away from it, the rows drawn hold still. A scroll up

@@ -19,7 +19,7 @@ import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { jumpToMessage } from '../bots/botMessageJump'
-import { replyOnDoubleClick } from '../bots/replyGesture'
+import { replyOnRow } from '../bots/replyGesture'
 import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatAvatar'
@@ -892,7 +892,7 @@ export function GroupTranscript({
       // At the top already, or with too few messages to scroll, no scroll says so.
       onWheel={earlier && ((event) => event.deltaY < 0 && event.currentTarget.scrollTop <= 0 && earlier.load())}
       data-quote-source
-      {...replyOnDoubleClick}
+      {...replyOnRow}
     >
       {lead}
       {earlier && <EarlierLine earlier={earlier} />}
