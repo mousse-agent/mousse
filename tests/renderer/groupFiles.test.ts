@@ -63,6 +63,41 @@ beforeEach(() => {
 })
 afterEach(() => vi.restoreAllMocks())
 
+it('knows nothing after a failed check, and never keeps the answer to an older one', async () => {
+  const { files, fail, hold } = setup()
+  const offered = () => files.store.getState().offered.get('g')
+  await files.ask('g')
+  expect(offered()).toBe(true)
+  fail.set('groups.files.offered', 'unavailable')
+  await files.ask('g')
+  expect(offered()).toBeUndefined()
+
+  // The server changed while it was asked: the answer that fails is the older one.
+  hold.method = 'groups.files.offered'
+  const first = files.ask('g')
+  await until(() => expect(hold.release).toBeDefined())
+  fail.set('groups.files.offered', 'unavailable')
+  void files.ask('g')
+  hold.method = undefined
+  hold.release!()
+  await first
+  expect(offered()).toBe(true)
+
+  // Another account signed in while it was asked: it is asked again, not taken over.
+  hold.release = undefined
+  hold.method = 'groups.files.offered'
+  const second = files.ask('g')
+  await until(() => expect(hold.release).toBeDefined())
+  files.forget()
+  hold.method = undefined
+  fail.set('groups.files.offered', 'access_denied')
+  hold.release!()
+  await second
+  expect(offered()).toBe(true)
+  files.forget()
+  expect(offered()).toBeUndefined()
+})
+
 it('is ready only once every file is, and hands over exactly those', async () => {
   const { files, staged, hold } = setup()
   hold.method = 'groups.files.write'
