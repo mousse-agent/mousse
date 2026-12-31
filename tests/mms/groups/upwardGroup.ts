@@ -27,8 +27,9 @@ export class FakeGroup {
   get posts() {
     return this.channels[CEO]!.log.filter((one) => one.memberId === ME).map((one) => one.text)
   }
+  offers = ['groups.send.recoverable', 'groups.send.guarded']
   async capabilities() {
-    return ['groups.send.recoverable' as const]
+    return this.offers
   }
   async call(method: string, input: Record<string, any>, _signal?: AbortSignal, _chat?: boolean, guard?: { still(): boolean }): Promise<any> {
     await this.before(method, input)
@@ -55,9 +56,11 @@ export class FakeGroup {
       return { groupId: GROUP, channelId: input.channelId, head: String(log.length), messages: log.slice(start, end).map((one, i) => ({ ...one, sequence: String(start + i + 1) })) }
     }
     if (method !== 'groups.send') throw no('unsupported')
-    const { clientMessageId: messageId, text } = input
+    const { clientMessageId: messageId, text, expectedRevision } = input
     const kept = log.find((one) => one.messageId === messageId)
     if (kept && kept.text !== text) throw no('id_conflict')
+    // One that is there already is told, whatever the revision is now.
+    if (!kept && expectedRevision !== revision) throw no('stale_revision')
     if (!kept) log.push({ messageId, memberId: ME, text })
     return { clientMessageId: messageId }
   }

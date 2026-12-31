@@ -223,6 +223,84 @@ describe('posted once', () => {
   })
 })
 
+describe('the Group changes between the last check and the send', () => {
+  /** Right before the first `times` sends reach the Group. */
+  const beforeSend = (act: () => void, times = 1) => {
+    group.before = (method) => {
+      if (method !== 'groups.send' || !times) return
+      times--
+      act()
+      group.revision++
+    }
+  }
+
+  it('gives nothing to somebody who joined the upper channel then, and pauses', async () => {
+    await due()
+    beforeSend(() => group.channels[CEO]!.memberIds.push(BO))
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([])
+    expect((await only()).paused).toBe(true)
+  })
+
+  it('posts the same words once when the change harms nobody', async () => {
+    await due()
+    beforeSend(() => undefined)
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([expect.stringContaining('Summary 1')])
+    expect(read).toHaveLength(1)
+  })
+
+  it('stops after a few changes in a row, and posts once something is heard again', async () => {
+    await due()
+    beforeSend(() => undefined, 3)
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([])
+    expect(await only()).toMatchObject({ paused: false })
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([expect.stringContaining('Summary 1')])
+    expect(read).toHaveLength(1)
+  })
+
+  it('posts nothing twice when the answer was lost before the change', async () => {
+    await due()
+    group.after = (method) => { if (method === 'groups.send') throw no('timeout') }
+    await scheduler.tickNow()
+    group.after = () => undefined
+    group.revision++
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.posts).toHaveLength(1)
+    expect(await only()).toMatchObject({ paused: false, lastAt: expect.any(String) })
+  })
+
+  it('reads no other channel where Mousse can’t promise that', async () => {
+    await due()
+    group.offers = ['groups.send.recoverable']
+    const asked: string[] = []
+    group.before = (method, { channelId }) => void asked.push(`${method} ${channelId}`)
+    await scheduler.tickNow()
+    expect(asked.filter((one) => one.includes(DESIGN) || one.includes(SITE) || one.startsWith('groups.send'))).toEqual([])
+    expect(read).toEqual([])
+    expect((await only()).skipped?.reason).toMatch(/update/)
+  })
+
+  it('does not ask a Group again that can’t promise it', async () => {
+    await due()
+    let sends = 0
+    group.before = (method) => {
+      if (method !== 'groups.send') return
+      sends++
+      throw no('unsupported')
+    }
+    await scheduler.tickNow()
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(sends).toBe(1)
+    expect(await only()).toMatchObject({ paused: false, skipped: { reason: expect.stringMatching(/server/) } })
+  })
+})
+
 it('keeps the channels it reads closed on disk', async () => {
   await due()
   await scheduler.tickNow()
