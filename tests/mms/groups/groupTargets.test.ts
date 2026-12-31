@@ -254,7 +254,9 @@ describe('the bot that made the Group', () => {
   it.each<[string, GroupItemTurn | undefined, string]>([
     ['somebody else asked, or nobody said who', undefined, CEO],
     ['a turn says nothing of how it began', {}, CEO],
-    ['a result of its work came back', { begun: { by: 'continued', still: () => true } }, CEO],
+    ['the chain of its work is over', { begun: { by: 'continued', still: () => false } }, CEO],
+    ['a result came back to a bot that it gives work to', { begun: { by: 'continued', still: () => true } }, DESIGN],
+    ['a turn began in a way that is not known here', { begun: { by: 'schedule', still: () => true } } as never, CEO],
     ['the turn is no longer known to be the owner\'s', { begun: { by: 'owner', still: () => false } }, CEO],
     ['the owner asked a bot that it gives work to', owners, DESIGN]
   ])('has nothing more than any other bot when %s', async (_, turn, by) => {
@@ -274,6 +276,23 @@ describe('the bot that made the Group', () => {
     expect(await all(owners)).toEqual(AS_ANY)
     await expect(drop(owners)).rejects.toEqual(refused('not_found'))
     await expect(give(owners)).rejects.toEqual(refused('access_denied'))
+  })
+
+  it('goes on with the result of work it gave, until its owner ends it between what it read and what it changes', async () => {
+    let on = true
+    const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => on } }
+    expect(await all(goesOn)).toEqual(EVERYTHING)
+    expect(await drop(goesOn)).toMatchObject({ item: { revision: 2, state: 'dropped', changedBy: { botId: CEO } } })
+    const { itemId, revision } = await targets.read(CEO, { groupId: GROUP, itemId: (await page()).itemId }, goesOn)
+    const change = (opId: string) => targets.change(CEO, { opId, groupId: GROUP, itemId, expectedRevision: revision, state: 'done' }, goesOn)
+    // Its rounds or its day are over.
+    on = false
+    await expect(change('late')).rejects.toEqual(refused('not_found'))
+    on = true
+    end()
+    await expect(change('ended')).rejects.toEqual(refused('not_found'))
+    await expect(give(goesOn)).rejects.toEqual(refused('access_denied'))
+    expect(await page()).toMatchObject({ revision: 2, state: 'dropped' })
   })
 
   // The Group is read for the bot's say, for its place and, last, for the bot that the item is for.
