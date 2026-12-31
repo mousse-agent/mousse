@@ -222,6 +222,8 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.orch.residency.counters.unsavedAtRelease).toBe(0)
     const reloaded = await w.d.orch.ensureSessionLoaded(w.thread.id)
     expect(reloaded).not.toBe(session)
+    // A timer or process the turn started still holds the old session (its async context); not the thread's text with it.
+    expect(session.messages).toEqual([])
     expect(JSON.stringify(reloaded.messages)).toBe(messages)
     expect({ measurement: reloaded.contextMeasurement, cache: reloaded.cacheObservation }).toEqual(JSON.parse(context))
     expect(emitted).toEqual([])

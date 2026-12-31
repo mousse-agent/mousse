@@ -14112,7 +14112,7 @@ export class OrchestratorService extends EventEmitter {
       console.warn('an idle thread could not be released; it stays loaded', { threadId, error: error instanceof Error ? error.message : String(error) })
       return false
     }
-    session.released = true
+    session.release()
     this.sessions.delete(threadId)
     if (this.measured?.threadId === threadId) this.measured = undefined
     try {

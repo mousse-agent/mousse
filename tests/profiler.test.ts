@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -369,6 +369,9 @@ describe('the heap summary', () => {
       worker.once('error', reject)
     })
     const summary = await analyseHeapSnapshotFile(file, 10)
+    // The file is several of the pieces it is read in; the same as when it is parsed whole.
+    expect(statSync(file).size).toBeGreaterThan(2 << 20)
+    expect(summary).toEqual(summarizeHeapSnapshot(JSON.parse(readFileSync(file, 'utf8')), 10))
     expect(summary.nodes).toBeGreaterThan(1000)
     expect(summary.byType.map((entry) => entry.type)).toContain('string')
     expect(summary.biggestStrings.length).toBeGreaterThan(0)

@@ -179,6 +179,17 @@ export class ThreadSession {
     this.transcriptRevision = ++transcriptRevisions
   }
 
+  /**
+   * The thread left memory (`releaseIfIdle`), saved. This object can outlive that: a timer, socket or process started
+   * during a turn keeps the turn's async context, and so its session, for as long as it lives. So it lets its text go.
+   */
+  release(): void {
+    this.released = true
+    this.messages = []
+    this.queue = []
+    this.lastCompletedAssistantContent = ''
+  }
+
   isTurnActive(): boolean {
     return this.activeTurn !== null && !this.activeTurn.abort.signal.aborted
   }
