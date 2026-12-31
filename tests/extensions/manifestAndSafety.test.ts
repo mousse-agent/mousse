@@ -429,7 +429,7 @@ describe('registry catalog and signature', () => {
       expect(diffEffectiveAuthority(ok.authority, widened.authority).widened).toBe(true)
     }
 
-    // Local providers allow loopback HTTP destinations; cloud providers reject non-HTTPS destinations.
+    // Local providers allow loopback HTTP destinations and record their origin in EffectiveAuthority.
     const localOk = validateExtensionManifest({
       ...base,
       contributes: {
@@ -438,6 +438,18 @@ describe('registry catalog and signature', () => {
       }
     })
     expect(localOk.ok).toBe(true)
+    if (localOk.ok) {
+      expect(localOk.authority.remoteOrigins).toEqual(['http://127.0.0.1:8888'])
+      const localChanged = validateExtensionManifest({
+        ...base,
+        contributes: {
+          ...base.contributes,
+          searchProviders: [{ id: 'searxng', server: 'search', protocolVersion: 1, local: true, destinations: ['http://127.0.0.1:9999'] }]
+        }
+      })
+      expect(localChanged.ok).toBe(true)
+      if (localChanged.ok) expect(diffEffectiveAuthority(localOk.authority, localChanged.authority).widened).toBe(true)
+    }
 
     const badServer = validateExtensionManifest({
       ...base,

@@ -13,6 +13,8 @@
     "tests/cliNoDisplay-electron.test.ts",
     "tests/darwinOwnedProcess.test.ts",
     "tests/extensions/endToEndExtensionFlow.test.ts",
+    "tests/extensions/privateSearch.test.ts",
+    "tests/extensions/runtimeLifecycle.test.ts",
     "tests/gitDaemonMethods.test.ts",
     "tests/gitFoundationIntegration.test.ts",
     "tests/gitFoundationOperationRecovery.test.ts",

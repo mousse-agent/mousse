@@ -128,12 +128,13 @@ export function validateExtensionSearchOutcome(
       const row = entry as Record<string, unknown>
       const url = validPublicResultUrl(row.url)
       if (!url) continue
+      const safeUrl = scrubSearchSecrets(url, scrubSecrets)
       const title = boundedLine(row.title, MAX_TITLE_CHARS, scrubSecrets)
       const excerpt = boundedText(row.excerpt, MAX_EXCERPT_CHARS, scrubSecrets)
       const publishedAt = boundedLine(row.publishedAt, MAX_PUBLISHED_AT_CHARS, scrubSecrets)
       results.push({
         title,
-        url,
+        url: safeUrl,
         excerpt,
         ...(publishedAt ? { publishedAt } : {})
       })

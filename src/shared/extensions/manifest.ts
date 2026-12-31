@@ -981,7 +981,23 @@ export function deriveEffectiveAuthority(manifest: ExtensionManifest): Effective
   for (const provider of contributes.searchProviders ?? []) {
     for (const destination of provider.destinations ?? []) {
       const { url } = parseHttpsUrl(destination)
-      if (url) remoteOrigins.push(url.origin)
+      if (url) {
+        remoteOrigins.push(url.origin)
+      } else if (provider.local === true) {
+        try {
+          const parsed = new URL(destination)
+          if (
+            parsed.protocol === 'http:' &&
+            !parsed.username &&
+            !parsed.password &&
+            (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]')
+          ) {
+            remoteOrigins.push(parsed.origin)
+          }
+        } catch {
+          /* invalid URLs are rejected during validation */
+        }
+      }
     }
   }
   return {

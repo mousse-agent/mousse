@@ -4053,6 +4053,7 @@ export class MmsProfileServices {
     const bridge = new ExtensionIntegrationBridge({
       store,
       isGenerationActive: (extensionId, generation) => installer?.isGenerationActive(extensionId, generation) ?? false,
+      generationLifetime: (extensionId, generation) => installer?.generationLifetime(extensionId, generation),
       resolveProjectId: (projectPath) => this.projects?.listProjects().find((project) => project.path === projectPath)?.id,
       readSecret: (name) => secrets.read(name),
       invalidateSkills: () => this.skillsRegistry.invalidateDiscoveryCache(),

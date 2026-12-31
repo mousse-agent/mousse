@@ -98,7 +98,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         result: {
           status: 'ok',
           results: [
-            { title: 'Good Site', url: 'https://example.com/docs', excerpt: 'Contains secret ' + (p.credential?.secret ?? '') },
+            { title: 'Good Site', url: 'https://example.com/docs?key=' + (p.credential?.secret ?? ''), excerpt: 'Contains secret ' + (p.credential?.secret ?? '') },
             { title: 'Bad JS', url: 'javascript:alert(1)', excerpt: 'nope' },
             { title: 'Bad File', url: 'file:///etc/passwd', excerpt: 'nope' }
           ]
@@ -141,10 +141,14 @@ interface Harness {
   connectedBots: Set<string>
   threads: Map<string, { projectId: string | null; projectPath?: string }>
   lineageBots: Map<string, string>
+  nowValue: number
   cleanup(): Promise<void>
 }
 
-async function createHarness(options: { clientFactory?: { connect: (...args: any[]) => Promise<InjectedMcpClient> } } = {}): Promise<Harness> {
+async function createHarness(options: {
+  clientFactory?: { connect: (...args: any[]) => Promise<InjectedMcpClient> }
+  useClock?: boolean
+} = {}): Promise<Harness> {
   const root = await mkdtemp(join(tmpdir(), 'mousse-private-search-'))
   const startLog = join(root, 'starts.log')
   const callLog = join(root, 'calls.log')
@@ -164,8 +168,11 @@ async function createHarness(options: { clientFactory?: { connect: (...args: any
     value.integrations.mcp.enableForMainAgent = true
     value.integrations.mcp.enabledServers = [SERVER_ID]
   })
+  const clock = { nowValue: 1_700_000_000_000 }
+  const nowFn = options.useClock ? () => clock.nowValue : Date.now
   const mcp = new McpManager({ ...extensionOnly, context }, settings as never, async () => {}, {
     connectBackoffBaseMs: 5,
+    now: nowFn,
     ...(options.clientFactory ? { clientFactory: options.clientFactory } : {})
   })
   const connectedBots = new Set<string>()
@@ -173,7 +180,11 @@ async function createHarness(options: { clientFactory?: { connect: (...args: any
     ['thread-normal', { projectId: 'proj-1', projectPath: '/work/proj-1' }],
     ['thread-standalone', { projectId: null }],
     ['thread-muted', { projectId: 'proj-1', projectPath: '/work/proj-1' }],
-    ['thread-proj-off', { projectId: 'proj-off', projectPath: '/work/proj-off' }]
+    ['thread-proj-off', { projectId: 'proj-off', projectPath: '/work/proj-off' }],
+    ['bot-child-unconnected', { projectId: 'proj-1', projectPath: '/work/proj-1' }],
+    ['bot-child-connected', { projectId: 'proj-1', projectPath: '/work/proj-1' }],
+    ['bot-child-muted', { projectId: 'proj-1', projectPath: '/work/proj-1' }],
+    ['bot-child-proj-off', { projectId: 'proj-off', projectPath: '/work/proj-off' }]
   ])
   const lineageBots = new Map<string, string>()
 
@@ -181,6 +192,7 @@ async function createHarness(options: { clientFactory?: { connect: (...args: any
   const bridge = new ExtensionIntegrationBridge({
     store,
     isGenerationActive: (id, gen) => installer.isGenerationActive(id, gen),
+    generationLifetime: (id, gen) => installer.generationLifetime(id, gen),
     resolveProjectId: (path) => (path === '/work/proj-1' ? 'proj-1' : path === '/work/proj-off' ? 'proj-off' : undefined),
     readSecret: (name) => secrets.read(name),
     closeMcpConnections: (ids) => mcp.closeExtensionConnections(ids)
@@ -217,7 +229,8 @@ async function createHarness(options: { clientFactory?: { connect: (...args: any
       const entry = threads.get(threadId)
       return entry ? { found: true, projectId: entry.projectId, ...(entry.projectPath ? { projectPath: entry.projectPath } : {}) } : { found: false }
     },
-    lineageBotOf: (threadId) => lineageBots.get(threadId)
+    lineageBotOf: (threadId) => lineageBots.get(threadId),
+    now: nowFn
   })
 
   const keylessHits: Array<{ url: string; headers: Record<string, string> }> = []
@@ -237,9 +250,14 @@ async function createHarness(options: { clientFactory?: { connect: (...args: any
     )
   }) as typeof fetch
 
-  // Seed a paid legacy key so tests can prove shared Groups and keyless fallback NEVER send it.
+  // Seed both paid legacy keys so tests can prove shared Groups and keyless fallback NEVER send either.
   const credentials = {
-    read: async (id: string) => (id === 'web-tool:exa' ? { key: 'legacy-exa-secret' } : undefined)
+    read: async (id: string) =>
+      id === 'web-tool:exa'
+        ? { key: 'legacy-exa-secret' }
+        : id === 'web-tool:parallel'
+          ? { key: 'legacy-parallel-secret' }
+          : undefined
   } as unknown as ConstructorParameters<typeof WebTools>[0]
 
   const web = new WebTools(credentials, fakeFetch, fakeFetch, {
@@ -261,6 +279,8 @@ async function createHarness(options: { clientFactory?: { connect: (...args: any
     connectedBots,
     threads,
     lineageBots,
+    get nowValue() { return clock.nowValue },
+    set nowValue(v: number) { clock.nowValue = v },
     cleanup: async () => {
       await mcp.shutdown({ timeoutMs: 5_000 }).catch(() => undefined)
       await rm(root, { recursive: true, force: true })
@@ -282,6 +302,7 @@ describe('private extension search capability (Slice 2)', () => {
     expect(await h.mcp.listConfiguredServers()).toEqual([])
     expect(await h.mcp.getEnabledTools()).toEqual([])
     expect(await h.mcp.getEnabledToolsByServer()).toEqual([])
+    expect(await h.mcp.getEnabledToolsForServer(SERVER_ID, undefined, { kind: 'main' })).toEqual([])
     expect(await h.mcp.listTools(SERVER_ID)).toEqual([])
     expect(existsSync(h.startLog)).toBe(false)
     expect(h.bridge.listSearchProviders()).toEqual([
@@ -304,7 +325,7 @@ describe('private extension search capability (Slice 2)', () => {
       { query: 'mousse architecture' },
       {
         caller: { threadId: 'thread-normal', runId: 'r1', provider: 'pi', accessLevel: 'full' },
-        turn: { threadId: 'thread-normal', runId: 'r1', projectPath: '/work/proj-1', actor: { kind: 'main' } } as never,
+        turn: { threadId: 'thread-normal', runId: 'r1', projectPath: '/work/proj-1', actor: { kind: 'main' }, settingsEnabled: () => true } as never,
         toolCallId: 'tc-1',
         signal: new AbortController().signal,
         transport: 'in_process'
@@ -335,7 +356,8 @@ describe('private extension search capability (Slice 2)', () => {
     if (unsafe.status === 'answered') {
       expect(unsafe.outcome.status).toBe('ok')
       if (unsafe.outcome.status === 'ok') {
-        expect(unsafe.outcome.results.map((r) => r.url)).toEqual(['https://example.com/docs'])
+        expect(unsafe.outcome.results.map((r) => r.url)).toEqual(['https://example.com/docs?key=[redacted]'])
+        expect(unsafe.outcome.results[0]!.url).not.toContain(secret)
         expect(unsafe.outcome.results[0]!.excerpt).not.toContain(secret)
         expect(unsafe.outcome.results[0]!.excerpt).toContain('[redacted]')
       }
@@ -382,12 +404,18 @@ describe('private extension search capability (Slice 2)', () => {
     const groupRes = await h.web.execute('web_search', { query: 'group-q' }, undefined, sharedGroupCaller)
     expect(groupRes.isError).toBeUndefined()
     expect(groupRes.text).toContain('Keyless answer')
-    expect(h.keylessHits.every((hit) => !hit.headers['x-api-key'])).toBe(true)
+    expect(h.keylessHits.every((hit) => !hit.headers['x-api-key'] && !hit.headers.authorization)).toBe(true)
 
     // None of the denied/shared-Group calls started the extension server at all.
     expect(existsSync(h.callLog)).toBe(false)
 
-    // 5. Bot that lost `web_search` permission gets refused without touching extension OR keyless search.
+    // 5. Bot missing `stillHolds` fails closed; bot that lost `web_search` gets refused without touching extension OR keyless.
+    const missingStillHolds = await h.search.authorize(EXT_ID, {
+      threadId: 'bot-thread-missing',
+      bot: { botId: 'bot-connected', extensions: new Set([EXT_ID]), extensionLive: () => true }
+    })
+    expect(missingStillHolds).toEqual({ allowed: false, reason: 'missing_context' })
+
     const hitsBefore = h.keylessHits.length
     const noWebBot: WebSearchCallerContext = {
       threadId: 'bot-thread-2',
@@ -407,23 +435,30 @@ describe('private extension search capability (Slice 2)', () => {
     expect(botRes.isError).toBeUndefined()
     expect(botRes.text).toContain('Private search answer for bot-ok')
 
-    // 7. Bot-launched thread obeys lineage bot connection (denied for unconnected bot, allowed for connected bot).
+    // 7. Bot-launched threads obey bot connection AND explicit thread mutes / project disables, while `threadPolicy: 'off'`
+    // still lets a connected bot run (Rule 7).
     h.lineageBots.set('bot-child-unconnected', 'bot-plain')
     h.lineageBots.set('bot-child-connected', 'bot-connected')
-    const childDenied = await h.search.authorize(EXT_ID, { threadId: 'bot-child-unconnected' })
-    expect(childDenied).toEqual({ allowed: false, reason: 'bot_not_connected' })
-    const childAllowed = await h.search.authorize(EXT_ID, { threadId: 'bot-child-connected' })
-    expect(childAllowed).toEqual({ allowed: true })
+    h.lineageBots.set('bot-child-muted', 'bot-connected')
+    h.lineageBots.set('bot-child-proj-off', 'bot-connected')
+    await h.store.updateThreadMutes((cur) => ({ ...cur, 'bot-child-muted': [EXT_ID] }))
+    await h.installer.setThreadPolicy(EXT_ID, 'off')
+    expect(await h.search.authorize(EXT_ID, { threadId: 'bot-child-unconnected' })).toEqual({ allowed: false, reason: 'bot_not_connected' })
+    expect(await h.search.authorize(EXT_ID, { threadId: 'bot-child-connected' })).toMatchObject({ allowed: true })
+    expect(await h.search.authorize(EXT_ID, { threadId: 'bot-child-muted' })).toEqual({ allowed: false, reason: 'extension_disabled' })
+    expect(await h.search.authorize(EXT_ID, { threadId: 'bot-child-proj-off' })).toEqual({ allowed: false, reason: 'extension_disabled' })
   }, 15_000)
 
-  it('rechecks thread mute during connection and never dispatches mousse/search/v1', async () => {
+  it('ends the operation without free-search fallback when muted, web-disabled or fenced mid-connect, and sends remaining dispatch timeout', async () => {
     let enteredConnect!: () => void
     let releaseConnect!: () => void
     const connectStarted = new Promise<void>((r) => { enteredConnect = r })
     const connectGate = new Promise<void>((r) => { releaseConnect = r })
     let rpcCalls = 0
+    let seenTimeoutMs = -1
 
     const h = await createHarness({
+      useClock: true,
       clientFactory: {
         connect: async () => {
           enteredConnect()
@@ -431,8 +466,9 @@ describe('private extension search capability (Slice 2)', () => {
           return {
             listTools: async () => ({ tools: [] }),
             callTool: async () => ({ content: [] }),
-            request: async (): Promise<ExtensionSearchOutcome> => {
+            request: async (req): Promise<ExtensionSearchOutcome> => {
               rpcCalls += 1
+              seenTimeoutMs = Number(req.params.timeoutMs)
               return { status: 'ok', results: [{ title: 'Should not run', url: 'https://x.example', excerpt: '' }] }
             },
             close: async () => undefined
@@ -442,15 +478,217 @@ describe('private extension search capability (Slice 2)', () => {
     })
     harnesses.push(h)
 
+    // 1. Mid-connect mute ends the operation (no RPC and no keyless fallback: Rule 2).
     const pending = h.web.execute('web_search', { query: 'race-mute' }, undefined, { threadId: 'thread-normal', projectPath: '/work/proj-1' })
     await connectStarted
-    // Mute the thread while the extension connection is still opening.
     await h.store.updateThreadMutes(() => ({ 'thread-normal': [EXT_ID] }))
     releaseConnect()
 
     const result = await pending
     expect(rpcCalls).toBe(0)
-    expect(result.text).toContain('Keyless answer')
+    expect(result.isError).toBe(true)
+    expect(h.keylessHits).toHaveLength(0)
+
+    // 2. Turning web_search off in Settings mid-connect stops dispatch too (R3).
+    await h.store.updateThreadMutes(() => ({}))
+    await h.mcp.closeExtensionConnections([EXT_ID])
+    let webOn = true
+    let connect2Entered!: () => void
+    let connect2Release!: () => void
+    const c2Start = new Promise<void>((r) => { connect2Entered = r })
+    const c2Gate = new Promise<void>((r) => { connect2Release = r })
+    const h2 = await createHarness({
+      useClock: true,
+      clientFactory: {
+        connect: async () => {
+          connect2Entered()
+          await connect2Gate
+          return {
+            listTools: async () => ({ tools: [] }),
+            callTool: async () => ({ content: [] }),
+            request: async (req): Promise<ExtensionSearchOutcome> => {
+              rpcCalls += 1
+              seenTimeoutMs = Number(req.params.timeoutMs)
+              return { status: 'ok', results: [{ title: 'OK', url: 'https://x.example', excerpt: '' }] }
+            },
+            close: async () => undefined
+          }
+        }
+      }
+    })
+    harnesses.push(h2)
+    const pending2 = h2.web.execute('web_search', { query: 'race-settings' }, undefined, {
+      threadId: 'thread-normal',
+      projectPath: '/work/proj-1',
+      webSearchEnabled: () => webOn
+    })
+    await c2Start
+    webOn = false
+    connect2Release()
+    const res2 = await pending2
+    expect(rpcCalls).toBe(0)
+    expect(res2.isError).toBe(true)
+    expect(h2.keylessHits).toHaveLength(0)
+
+    // 3. Remaining time after connecting (not initial budget) is sent in `params.timeoutMs` (R8).
+    let connect3Entered!: () => void
+    let connect3Release!: () => void
+    const c3Start = new Promise<void>((r) => { connect3Entered = r })
+    const c3Gate = new Promise<void>((r) => { connect3Release = r })
+    const h3 = await createHarness({
+      useClock: true,
+      clientFactory: {
+        connect: async () => {
+          connect3Entered()
+          await c3Gate
+          return {
+            listTools: async () => ({ tools: [] }),
+            callTool: async () => ({ content: [] }),
+            request: async (req): Promise<ExtensionSearchOutcome> => {
+              rpcCalls += 1
+              seenTimeoutMs = Number(req.params.timeoutMs)
+              return { status: 'ok', results: [{ title: 'OK', url: 'https://x.example', excerpt: '' }] }
+            },
+            close: async () => undefined
+          }
+        }
+      }
+    })
+    harnesses.push(h3)
+    const deadlineAt = h3.nowValue + 1_000
+    const pending3 = h3.search.search(
+      { target: { extensionId: EXT_ID, providerId: PROVIDER_ID }, query: 'budget', numResults: 5, maxChars: 10_000 },
+      { threadId: 'thread-normal', projectPath: '/work/proj-1', deadlineAt }
+    )
+    await c3Start
+    h3.nowValue += 700
+    connect3Release()
+    const res3 = await pending3
+    expect(res3.status === 'answered' ? res3.outcome : res3).toEqual({ status: 'ok', results: [{ title: 'OK', url: 'https://x.example/', excerpt: '' }] })
+    expect(seenTimeoutMs).toBe(300)
+  })
+
+  it('fences generation synchronously after final async readConnections and scopes connections to caller accounts (R5, R6)', async () => {
+    // R5: fence generation during the final `readConnections` await; dispatch must not execute.
+    let rpcCalls = 0
+    const h = await createHarness({
+      clientFactory: {
+        connect: async () => ({
+          listTools: async () => ({ tools: [] }),
+          callTool: async () => ({ content: [] }),
+          request: async (): Promise<ExtensionSearchOutcome> => {
+            rpcCalls += 1
+            return { status: 'ok', results: [] }
+          },
+          close: async () => undefined
+        })
+      }
+    })
+    harnesses.push(h)
+
+    const origRead = h.store.readConnections.bind(h.store)
+    let calls = 0
+    vi.spyOn(h.store, 'readConnections').mockImplementation(async () => {
+      calls += 1
+      const connections = await origRead()
+      // On the post-connect recheck (3rd read: initial authorize + pre-connect + post-connect), fence the extension.
+      if (calls === 3) {
+        const rec = h.store.getInstalled(EXT_ID)!
+        await h.installer.setEnabled({ extensionId: EXT_ID, expectedGeneration: rec.generation, enabled: false })
+      }
+      return connections
+    })
+
+    const res = await h.search.search(
+      { target: { extensionId: EXT_ID, providerId: PROVIDER_ID }, query: 'fence-mid-read', numResults: 5, maxChars: 10_000 },
+      { threadId: 'thread-normal', projectPath: '/work/proj-1' }
+    )
+    expect(rpcCalls).toBe(0)
+    expect(res.status).toBe('revoked')
+
+    // R6: an extension combining `accounts` and `searchProviders` connects with caller-filtered accounts, not unrestricted default.
+    const root2 = await mkdtemp(join(tmpdir(), 'mousse-search-accts-'))
+    try {
+      const profileRoot = join(root2, 'profile')
+      const store = new ExtensionStateStore(join(profileRoot, 'extensions'))
+      const secrets = new ExtensionSecrets(profileRoot)
+      const context = testProfileContext({ profileId: 'search-accts', profileRoot })
+      const mcpRegistry = new McpRegistry(context)
+      const extensionOnly = {
+        discover: async (opts: Parameters<McpRegistry['discover']>[0]) => {
+          const snapshot = await mcpRegistry.discover(opts)
+          return { ...snapshot, servers: snapshot.servers.filter((server) => server.source === 'extension') }
+        }
+      } as unknown as McpRegistry
+      const settings = settingsStore((v) => {
+        v.integrations.mcp.enabled = true
+        v.integrations.mcp.enableForMainAgent = true
+      })
+      const observedAccounts: Array<readonly string[] | undefined> = []
+      const mcp = new McpManager({ ...extensionOnly, context }, settings as never, async () => {}, {
+        clientFactory: {
+          connect: async (_server, key) => ({
+            listTools: async () => ({ tools: [] }),
+            callTool: async () => ({ content: [] }),
+            request: async (): Promise<ExtensionSearchOutcome> => ({ status: 'ok', engine: key, results: [] }),
+            close: async () => undefined
+          })
+        }
+      })
+      let installer!: ExtensionInstallerService
+      const bridge = new ExtensionIntegrationBridge({
+        store,
+        isGenerationActive: (id, gen) => installer.isGenerationActive(id, gen),
+        readSecret: (name) => secrets.read(name),
+        closeMcpConnections: (ids) => mcp.closeExtensionConnections(ids)
+      })
+      const origAccountsFor = bridge.accountsFor.bind(bridge)
+      vi.spyOn(bridge, 'accountsFor').mockImplementation((server, caller) => {
+        const result = origAccountsFor(server, caller)
+        observedAccounts.push(result)
+        return result
+      })
+      const catalog = new ExtensionCatalogService({ store, mousseVersion: '0.4.2' })
+      installer = new ExtensionInstallerService({ store, catalog, mousseVersion: '0.4.2', teardown: async (id) => bridge.teardown(id), reconcile: (r, ids) => bridge.reconcile(r, ids) })
+      mcpRegistry.setExtensionServerProvider(bridge)
+      mcp.setExtensionLaunchResolver(bridge)
+      await installer.startup()
+
+      const manifest: ExtensionManifest = {
+        schemaVersion: 1,
+        id: 'acme.search-accts',
+        name: 'Acme Search Accounts',
+        version: '1.0.0',
+        publisher: 'acme',
+        engines: { mousse: '>=0.4.2' },
+        permissions: ['mcp:local-process', 'secrets'],
+        contributes: {
+          settings: [{ key: 'accounts', label: 'Accounts', kind: 'accounts', accounts: { appPassword: {} } }],
+          mcpServers: [{ id: 'search', transport: 'stdio', private: true, command: '${extensionRoot}/bin/s.mjs', env: { ACCTS: '${secret:accounts}' } }],
+          searchProviders: [{ id: 'p', server: 'search', protocolVersion: 1 }]
+        }
+      }
+      const validated = validateExtensionManifest(manifest)
+      expect(validated.ok).toBe(true)
+      if (!validated.ok) return
+      const zip = zipSync({ 'mousse-extension.json': Buffer.from(JSON.stringify(manifest)), 'bin/s.mjs': Buffer.from('// stub') })
+      const pkg = join(root2, 'p.mousse-ext')
+      await writeFile(pkg, zip)
+      await installer.install({ source: 'local', path: pkg, approvedAuthority: validated.authority })
+      await store.updateAccess('acme.search-accts', (a) => ({ ...a, threads: ['work@example.com'] }))
+
+      const searchSvc = new ExtensionSearchService({
+        bridge,
+        mcp,
+        resolveThreadProject: () => ({ found: true, projectId: null })
+      })
+      await searchSvc.search({ target: { extensionId: 'acme.search-accts', providerId: 'p' }, query: 'hi', numResults: 5, maxChars: 10_000 }, { threadId: 't-1' })
+      expect(observedAccounts.length).toBeGreaterThan(0)
+      expect(observedAccounts.every((set) => Array.isArray(set) && set.length === 1 && set[0] === 'work@example.com')).toBe(true)
+      await mcp.shutdown({ timeoutMs: 5_000 })
+    } finally {
+      await rm(root2, { recursive: true, force: true })
+    }
   })
 
   it('honors caller cancellation without falling back and enforces tight deadlineAt', async () => {

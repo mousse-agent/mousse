@@ -24,6 +24,7 @@ export function webTools(host: AppToolHost): MousseTool[] {
       ctx.timeline?.emit(event, 'start')
       const caller: WebSearchCallerContext = {
         threadId: ctx.caller.threadId,
+        webSearchEnabled: () => ctx.turn.settingsEnabled('web_search'),
         ...(ctx.turn.projectPath ? { projectPath: ctx.turn.projectPath } : {}),
         ...(ctx.turn.bot ? { bot: ctx.turn.bot } : {}),
         ...(ctx.deadlineAt !== undefined ? { deadlineAt: ctx.deadlineAt } : {})

@@ -235,6 +235,10 @@ export class WebTools {
     const query = String(args.query ?? '').trim()
     if (!query) return { text: 'query is required', isError: true }
 
+    if (caller?.webSearchEnabled?.() === false) {
+      return { text: 'Tool "web_search" is disabled in Settings → Skills & MCP.', isError: true }
+    }
+
     // Shared Groups can only use permitted keyless web search (never extensions or private keys).
     if (caller?.bot?.sharedGroup === true) {
       const refusal = caller.bot.stillHolds?.('web_search')
@@ -253,7 +257,7 @@ export class WebTools {
         caller,
         abort
       )
-      if (dispatched.status === 'cancelled') {
+      if (dispatched.status === 'cancelled' || dispatched.status === 'revoked') {
         return { text: dispatched.message, isError: true }
       }
       if (dispatched.status === 'denied') {

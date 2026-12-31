@@ -54,6 +54,8 @@ export interface ExtensionIntegrationBridgeOptions {
   store: ExtensionStateStore
   /** The installer's fence: only the active generation of an extension may serve. */
   isGenerationActive: (extensionId: string, generation: number) => boolean
+  /** Lifetime signal aborted as soon as `generation` is fenced (update, disable, uninstall, failure). */
+  generationLifetime?: (extensionId: string, generation: number) => AbortSignal | undefined
   platform?: string
   arch?: string
   /** Maps a project folder to its stable project id (for project overrides). */
@@ -115,6 +117,23 @@ export class ExtensionIntegrationBridge implements ExtensionSkillProvider, Exten
   /** Resolves a project folder path to its stable project id, when the host wired a resolver. */
   resolveProjectId(projectPath: string): string | undefined {
     return this.options.resolveProjectId?.(projectPath)
+  }
+
+  /** Lifetime signal aborted as soon as `generation` is fenced, when the installer wired one. */
+  generationLifetime(extensionId: string, generation: number): AbortSignal | undefined {
+    return this.options.generationLifetime?.(extensionId, generation)
+  }
+
+  /**
+   * Whether `extensionId` is explicitly muted for `threadId` or explicitly disabled for `projectId`
+   * (independent of `threadPolicy`, used so bot-launched threads still honor explicit mutes and project disables).
+   */
+  async isExplicitlyBlockedForThread(extensionId: string, subject: { threadId?: string; projectId?: string }): Promise<boolean> {
+    const connections = await this.store.readConnections()
+    this.connections = connections
+    if (subject.threadId && connections.mutes[subject.threadId]?.includes(extensionId)) return true
+    if (subject.projectId && connections.overrides[subject.projectId]?.[extensionId]?.enabled === false) return true
+    return false
   }
 
   /** Active records only: running status and the installer's current generation. */
