@@ -880,15 +880,10 @@ async function runGroupSetupScenario() {
     offerModel(['moonshotai', 'moonshotai-cn'])
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key') }
     const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
-    for (const [who, to] of [['mina', minaGroups], ['mina', place('mina-2')], ['jo', place('jo')]])
+    for (const [who, to] of [['mina', minaGroups], ['jo', place('jo')]])
       server.provision(to, { profileId: id(), groups: [group], keys: { [group]: who + '.key' } })
     await server.start()
-    const mina = new NativeDevice({ binary: client, folder: place('mina-2') })
-    try {
-      await reads(mina)
-    } finally {
-      await mina.stop()
-    }
+    await secondDevice(GROUP, minaGroups)
     await desktop.start()
     await desktop.enter()
     await desktop.openChannel(GROUP, 'general')
