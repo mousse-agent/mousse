@@ -32,8 +32,8 @@ const id = () => randomBytes(16).toString('hex')
 let said = ''
 const log = (who) => (text) => (said += String(text).replace(/^(?=.)/gm, `[${who}] `))
 const GROUP = 'Harbour Bakery'
-/** Well over the 240 messages a window once stopped at, and more than the 60 it reads to close a gap by itself. */
-const FIRST = 300, MISSED = 90
+/** Well over the 240 messages a window once stopped at. What is missed is more than the 1,024 changes that may wait for one window. */
+const FIRST = 300, MISSED = 1100
 /** So many of the oldest are past the retention in the end. */
 const AGED = 200
 
@@ -67,8 +67,8 @@ const WORDS = ['loaves are in the oven.', 'rolls are ready to go out.', 'boxes w
 /** Everything written in #orders, in the server's order, whoever's answer came first. */
 let written = []
 /** Both write at the same time: each number and each writer can be told, and the server's own order counts. */
-async function write(count, { from }) {
-  const texts = Array.from({ length: count }, (_, i) => `${from + i} ${WORDS[(from + i) % WORDS.length]}`)
+async function write(count, { from, long }) {
+  const texts = Array.from({ length: count }, (_, i) => `${from + i} ${WORDS[(from + i) % WORDS.length]}${long && i < count - 260 ? ' And so on.'.repeat(200) : ''}`)
   const sent = await Promise.all([mina, sam].map(async (who, side) => {
     const own = texts.filter((_, i) => i % 2 === side)
     const acks = []
@@ -77,12 +77,33 @@ async function write(count, { from }) {
   }))
   written = [...written, ...sent.flat()].sort((a, b) => Number(a.sequence) - Number(b.sequence))
 }
+/** Mina gives one message other words, and takes one of hers back. */
+async function change(edited, removed) {
+  const of = async ({ messageId }) => (await mina.ask('groups.messages.get', { channelId: mina.channels.orders, messageIds: [messageId] })).messages[0]
+  const change = { channelId: mina.channels.orders, createdAt: Date.now() }
+  for (const [op, message, more] of [['groups.messages.edit', edited, { text: CHANGED, mentions: [] }], ['groups.messages.remove', removed, {}]]) {
+    const { version, messageId } = await of(message)
+    await mina.ask(op, { ...change, opId: id(), messageId, ...(more.text ? { seen: version, ...more } : {}) })
+  }
+  edited.edited = true
+  written = written.filter((m) => m !== removed)
+}
+/** Two of Mina's messages that the reader has on this side of the new ones, nothing done to them yet. */
+const hers = () => written.filter((m) => m.by === mina && !m.edited).slice(40, 42)
+const CHANGED = 'These words were changed.'
+const changed = ({ messageId }) => until('the new words of a changed message show', 10_000, async () => (await desktop.js(`document.querySelector('[data-message-id="${messageId}"] .group-message-text')?.textContent`))?.startsWith(CHANGED) || undefined)
+/** The message that was being read is where it was. */
+async function stays(before) {
+  await rest()
+  const { top } = await at(before.id)
+  must(Math.abs(top - before.top) <= 1, `the message being read moved from ${before.top} to ${top}`)
+}
 /** One message. A server that is busy for a moment is asked again for the same one, as an app does. */
 async function say(who, channel, text) {
   const message = { groupId: who.groupId, channelId: who.channels[channel], clientMessageId: id(), text, mentions: [] }
   for (let tries = 1; ; tries++)
     try {
-      return await who.device.send(message)
+      return { ...(await who.device.send(message)), by: who }
     } catch (error) {
       if (error.code !== 'busy' || tries === 5) throw error
       await sleep(100 * tries)
@@ -197,17 +218,44 @@ try {
     await picture('history-1-top')
   })
 
-  await check(`${MISSED} messages missed while the app was cut off are all reached, with every one before them`, async () => {
+  await check(`${MISSED} messages missed while the app was cut off all show, once and in order, and the reader stays where they were`, async () => {
+    await wheel(3000)
+    await rest()
+    const before = await at()
     way.leave()
     try {
       await until('the app says that it is not connected', 60_000, async () => (await desktop.reconnecting()) || undefined)
       const last = all().at(-1)
       await write(MISSED, { from: FIRST + 1 })
+      await change(...hers())
       must((await look()).ids.at(-1) === last, 'the app shows a message that it can not have')
     } finally {
       way.reach()
     }
-    await looks('the latest message shows', 60_000, ({ ids }) => ids.at(-1) === all().at(-1))
+    same((await looks('the latest message shows', 60_000, ({ ids }) => ids.at(-1) === all().at(-1))).ids, all())
+    await changed(written.find((m) => m.edited))
+    await stays(before)
+    await picture('history-7-caught-up')
+  })
+
+  await check(`${MISSED} messages that came while the app hung, so long that its service gave it up, are all there, and the reader stays where they were`, async () => {
+    const before = await at()
+    const { child } = desktop.app
+    child.kill('SIGSTOP')
+    try {
+      await write(MISSED, { from: FIRST + MISSED + 1, long: true })
+      await change(...hers())
+      // Its service gives it up: too much waits for it, or it took nothing for 15 seconds.
+      await sleep(20_000)
+    } finally {
+      child.kill('SIGCONT')
+    }
+    // The part the reader is at comes first, and what came after it is read a page at a time.
+    await looks('the latest message shows', 60_000, ({ ids }) => ids.includes(before.id) && ids.at(-1) === all().at(-1))
+    await stays(before)
+    await changed(written.findLast((m) => m.edited))
+    await picture('history-8-after-the-hang')
+    same((await readBack(all()[0])).ids, all())
   })
 
   await check('a page that can not be loaded says so and keeps what shows, and Retry loads it', async () => {
@@ -228,8 +276,8 @@ try {
     same(now.ids.slice(-before.ids.length), before.ids)
   })
 
-  await check(`after both, scrolling up shows all ${FIRST + MISSED} messages once and in order`, async () => {
-    must(written.length === FIRST + MISSED, `${written.length} messages were written`)
+  await check(`after all of that, scrolling up shows all ${FIRST + 2 * MISSED - 2} messages once and in order`, async () => {
+    must(written.length === FIRST + 2 * MISSED - 2, `${written.length} messages were written`)
     same((await readBack(all()[0])).ids, all())
   })
 
@@ -237,7 +285,7 @@ try {
     // Her client connects again after the server was away.
     const { revision } = await until('Mina reads the Group', 30_000, () => mina.ask('groups.info'))
     await mina.ask('groups.retention', { opId: id(), expectedRevision: revision, retentionDays: 1 })
-    const kept = all().slice(AGED)
+    const kept = written.filter((m) => Number(m.sequence) > AGED).map((m) => m.messageId)
     same((await looks('the first message kept is the first that shows', 30_000, ({ ids }) => ids[0] === kept[0])).ids, kept)
     await wheel(-100_000)
     await looks('the app says that older ones were removed', 10_000, ({ top, removed, line }) => top === 0 && removed && !line)
@@ -246,7 +294,7 @@ try {
     same((await look()).ids, kept)
     await picture('history-6-retention-end')
     const own = (await desktop.request('groups.list', {})).groups.find((g) => g.name === GROUP)
-    const { messages } = await desktop.request('groups.history', { groupId: own.groupId, channelId: mina.channels.orders, before: written[AGED].sequence })
+    const { messages } = await desktop.request('groups.history', { groupId: own.groupId, channelId: mina.channels.orders, before: String(AGED + 1) })
     must(!messages.length, `Jo still gets ${messages.length} messages from before`)
   })
 

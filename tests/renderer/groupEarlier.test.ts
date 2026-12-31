@@ -43,6 +43,8 @@ let host: HTMLElement
 let root: Root
 let profile = 0
 let forgotten: ((what: GroupForgotten & { profileId: string }) => void) | undefined
+const listeners = new Set<(state: 'reconnecting' | 'ready') => void>()
+const connection = (state: 'reconnecting' | 'ready') => act(async () => listeners.forEach((tell) => tell(state)))
 
 const said = (n: number, more: Partial<SampleMessage> = {}): SampleMessage => ({ messageId: `design-${n}`, memberId: 'sam', text: `design ${n}`, ...more })
 /** The sample chat with `count` messages in #design and two in #general, 12 to a page. `files`: the messages of files alone. */
@@ -115,14 +117,15 @@ async function open(s: ReturnType<typeof server>) {
         if (method === 'groups.open' && s.silent) return new Promise(() => {})
         const answer = s.denied && ['groups.open', 'groups.history'].includes(method) ? Promise.reject(coded('access_denied')) : s.sample.request(method, input)
         if (method === 'groups.history') {
-          s.asked.push(Number(before))
+          if (before) s.asked.push(Number(before))
           answer.catch(() => {})
           await s.older?.()
         }
         return method === 'groups.watch' && s.revision ? { ...((await answer) as object), revision: s.revision } : answer
       }
     },
-    chats: { ...s.sample.chats, onGroupsForgotten: (fn: typeof forgotten) => ((forgotten = fn), () => (forgotten = undefined)) }
+    chats: { ...s.sample.chats, onGroupsForgotten: (fn: typeof forgotten) => ((forgotten = fn), () => (forgotten = undefined)) },
+    app: { onServiceConnectionChanged: (fn: (state: 'reconnecting' | 'ready') => void) => (listeners.add(fn), () => listeners.delete(fn)) }
   })
   setBotsClient(bots.client)
   await show(`earlier-${++profile}`)
@@ -237,6 +240,23 @@ it('keeps what is shown when a page fails, asks again only with Retry, and goes 
   await scrollTo(50)
   await until(() => expect(shown()).toEqual(range(5, 40)))
   expect(s.asked).toEqual([29, 29, 17])
+})
+
+it('leaves the reader at the top when a busy window hears of the wheel before the scroll', async () => {
+  const s = server(40)
+  await open(s)
+  const release = hold(s)
+  await act(async () => {
+    list().scrollTop = 0
+    list().dispatchEvent(new WheelEvent('wheel', { deltaY: -40, bubbles: true }))
+  })
+  await until(() => expect(control('Loading earlier messages…')).toBeDefined())
+  const before = topOf(29)
+  expect(before).toBe(LINE)
+  await release()
+  expect(shown()).toEqual(range(17, 40))
+  expect(topOf(29)).toBe(before)
+  expect(s.asked).toEqual([29])
 })
 
 it('reads older messages of a channel too short to scroll, with the wheel or the button', async () => {
@@ -389,10 +409,22 @@ async function reconnect(s: ReturnType<typeof server>, missed: () => unknown) {
   }
   await until(() => expect(live()).toBe('on'))
 }
-/** The channel shows the latest messages up to `head`, and nothing of what it showed before. */
+/** Who reads the latest messages has those up to `head`, and nothing of what showed before. */
 const startedOver = async (head: number, before: number) => {
   await until(() => expect([shown().at(-1), shown()[0] > before]).toEqual([head, true]))
   await settle()
+}
+/** Where the reader is: the message at the top of what they see, and how far from it. */
+const reading = () => {
+  const { messageId, offset } = useGroupsStore.getState().chat!.place()!
+  return { n: Number(messageId.split('-')[1]), offset }
+}
+/** The channel shows every message from there up to `head`, and the reader is where they were. */
+const caughtUp = async (head: number, { n, offset }: ReturnType<typeof reading>) => {
+  await until(() => expect(shown()).toEqual(range(Math.min(shown()[0], n), head)))
+  await settle()
+  expect(reading()).toEqual({ n, offset })
+  expect(topOf(n)).toBe(offset)
 }
 /** `from` to `to` of #design, as an earlier run of Mousse kept them. */
 const keptRun = (from: number, to: number): GroupCachedPage => {
@@ -411,10 +443,39 @@ it.each<[string, string | undefined]>([
   await open(s)
   await readBack(6)
   expect(shown()).toEqual(range(117, 200))
+  const before = reading()
   await reconnect(s, () => s.say(330))
-  await startedOver(330, 200)
+  await caughtUp(330, before)
   await readBack()
   expect(shown()).toEqual(range(1, 330))
+}, 60_000)
+
+it('keeps the reader in place when the connection was lost and more came meanwhile than one page has', async () => {
+  const s = server(200)
+  await open(s)
+  await readBack(2)
+  const before = reading()
+  await connection('reconnecting')
+  expect(shown()).toEqual([])
+  s.say(300)
+  // Only its newest ones are kept on this computer, all after the one that is being read.
+  s.kept = keptRun(280, 300)
+  await connection('ready')
+  await caughtUp(300, before)
+}, 60_000)
+
+it('shows what is left when the message being read was removed for its age while the connection was lost', async () => {
+  const s = server(200)
+  await open(s)
+  await readBack(2)
+  await connection('reconnecting')
+  s.say(300)
+  s.design.floor = 294
+  await connection('ready')
+  await until(() => expect(shown()).toEqual(range(295, 300)))
+  await settle()
+  expect(host.textContent).toContain('Older messages were removed.')
+  expect(host.querySelector('.group-history-actions [role="alert"]')).toBeNull()
 }, 60_000)
 
 it('reaches every message from kept ones that are 100 behind', async () => {
@@ -458,11 +519,10 @@ it('ends at the retention that moved while live updates were away from an open w
     // MMS says so to every window as soon as one of them has read it.
     await forget({ groupId: 'atlas', channelId: 'design', before: '151' })
   })
-  await startedOver(330, 200)
-  await readBack()
-  expect(shown()).toEqual(range(151, 330))
-  // The window knew it by then. Nothing here is below it, and the last page asked for begins at it.
-  expect(Math.min(...s.asked)).toBe(163)
+  await until(() => expect(shown()).toEqual(range(151, 330)))
+  expect(host.textContent).toContain('Older messages were removed.')
+  // The window knew it by then: nothing here is below it.
+  expect(s.asked).toEqual([])
 }, 60_000)
 
 it('goes on without a gap when an older page fails after the channel started over', async () => {
@@ -492,8 +552,9 @@ it('drops an older page of what was shown before the channel started over', asyn
   s.older = () => ((s.older = undefined), gate.promise)
   await scrollTo(50)
   expect(s.asked).toEqual([189])
+  const at = reading()
   await reconnect(s, () => s.say(330))
-  await startedOver(330, 200)
+  await caughtUp(330, at)
   const before = shown()
   await act(async () => gate.resolve())
   await settle()
@@ -588,7 +649,5 @@ it('reads the channel again from its server when only the kept copy had no room 
   await readBack()
   // Without `before`: nothing is said about their time.
   await forget({ groupId: 'atlas', channelId: 'design' })
-  await until(() => expect(shown()).toEqual(range(29, 40)))
-  await readBack()
-  expect(shown()).toEqual(range(1, 40))
+  await until(() => expect(shown()).toEqual(range(1, 40)))
 })

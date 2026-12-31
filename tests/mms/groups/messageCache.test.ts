@@ -693,6 +693,22 @@ describe('kept Group messages', () => {
     expect([again.texts(), filesOf(G)]).toEqual([null, []])
   })
 
+  it('have their writers and retention when the messages came before the details of the Group', async () => {
+    const s = server()
+    s.retentionDays = 7
+    let now = Date.now()
+    const app = start(s, { now: () => now })
+    await app.list()
+    await app.read()
+    await app.groups.call('groups.info', { groupId: G })
+    const again = start(s, { now: () => now })
+    await again.list()
+    expect(again.groups.cached({ groupId: G, channelId: GENERAL }).page!.members.map((m) => m.name)).toEqual(['Jo'])
+    now += 7 * DAY
+    again.cache.sweep()
+    expect([again.texts(), filesOf(G)]).toEqual([null, []])
+  })
+
   it('follow a shorter retention as soon as it is read', async () => {
     const s = server()
     let now = Date.now()

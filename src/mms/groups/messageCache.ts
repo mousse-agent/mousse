@@ -270,8 +270,10 @@ export class GroupMessageCache {
     for (const entry of [...this.load().values()]) {
       if (entry.groupId !== group.groupId) continue
       if (!channels.has(entry.channelId) || entry.myMemberId !== group.myMemberId) this.drop(entry.groupId, entry.channelId)
-      else if (info && info.retentionDays !== entry.days) {
-        const kept = { ...entry, days: info.retentionDays }
+      else if (info) {
+        // Its messages can have come before this: how long they stay and who wrote them is known only now.
+        const kept = { ...entry, days: info.retentionDays, ...people(info, entry.copy) }
+        if (kept.days === entry.days && JSON.stringify([kept.members, kept.bots]) === JSON.stringify([entry.members, entry.bots])) continue
         this.keep(kept, true)
         this.expire(kept)
       }
