@@ -578,7 +578,7 @@ export class ExtensionInstallerService {
         // The current version keeps running unchanged, so its generation (and every lease attached to it) stays valid.
         const record: InstalledExtensionRecord = {
           ...locked,
-          status: locked.status === 'disabled' ? 'disabled' : 'update-pending-approval',
+          status: locked.status === 'disabled' || locked.status === 'failed' ? locked.status : 'update-pending-approval',
           autoUpdate: false,
           pendingUpdate: { ...ref, authorityDiff },
           updatedAt: this.now().toISOString()
@@ -602,7 +602,7 @@ export class ExtensionInstallerService {
         await this.verifyBlob(current.sha256, current.extensionId, current.version)
       } else if (isRecordRunning(current)) {
         await this.fenceAndTeardown(current, 'disabled')
-      } else {
+      } else if (current.status !== 'failed') {
         return { record: current, generation: current.generation }
       }
       const record: InstalledExtensionRecord = {
@@ -615,6 +615,37 @@ export class ExtensionInstallerService {
       await this.store.publishRecord(record.extensionId, record)
       if (isRecordRunning(record)) this.activeGenerations.set(record.extensionId, record.generation)
       await this.hooks.reconcile?.(request.enabled ? 'enabled' : 'disabled', [record.extensionId])
+      return { record, generation: record.generation }
+    })
+  }
+
+  /**
+   * Fences a running extension whose local runtime repeatedly crashed, tears down its remaining resources and records
+   * `status: 'failed'` so the user sees the error and can turn it back on to retry. Ignores stale generations.
+   */
+  async markFailed(
+    extensionId: string,
+    expectedGeneration: number,
+    failure: { code: string; message: string }
+  ): Promise<ExtensionMutationResponse | undefined> {
+    assertExtensionId(extensionId)
+    return this.store.withExtensionLock(extensionId, undefined, async (current) => {
+      if (!current || current.generation !== expectedGeneration || !isRecordRunning(current)) return undefined
+      const record: InstalledExtensionRecord = {
+        ...current,
+        generation: current.generation + 1,
+        status: 'failed',
+        failure: { code: failure.code, message: failure.message },
+        updatedAt: this.now().toISOString()
+      }
+      try {
+        await this.fenceAndTeardown(current, 'failed')
+        await this.store.publishRecord(record.extensionId, record)
+      } catch (error) {
+        if (isRecordRunning(current)) this.activeGenerations.set(current.extensionId, current.generation)
+        throw error
+      }
+      await this.hooks.reconcile?.('failed', [record.extensionId])
       return { record, generation: record.generation }
     })
   }

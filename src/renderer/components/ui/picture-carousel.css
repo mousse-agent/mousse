@@ -1,0 +1,17 @@
+/* Several pictures side by side (PictureCarousel.tsx): a strip that scrolls with snap, its arrows on hover or focus. */
+.picture-carousel { max-width: 100%; border-radius: 12px; outline: none; }
+.picture-carousel-strip { position: relative; }
+.picture-carousel-strip.fades-after .picture-carousel-track { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
+.picture-carousel-strip.fades-before .picture-carousel-track { -webkit-mask-image: linear-gradient(to right, transparent, #000 40px); mask-image: linear-gradient(to right, transparent, #000 40px); }
+.picture-carousel-strip.fades-before.fades-after .picture-carousel-track { -webkit-mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
+.picture-carousel-track { position: relative; display: flex; gap: 6px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; scrollbar-width: none; overscroll-behavior-x: contain; }
+.picture-carousel-track::-webkit-scrollbar { display: none; }
+.picture-carousel-arrow { position: absolute; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .15s; }
+.picture-carousel-arrow.is-previous { left: 8px; }
+.picture-carousel-arrow.is-next { right: 8px; }
+.picture-carousel:hover .picture-carousel-arrow, .picture-carousel:focus-within .picture-carousel-arrow { opacity: 1; }
+/* While a picture's menu is open, the menu is what the owner looks at: no arrow beside it. */
+.picture-carousel.is-menu-open .picture-carousel-arrow { opacity: 0; pointer-events: none; }
+.picture-carousel-arrow:hover { background: rgba(0, 0, 0, .7); }
+.picture-carousel-count { display: block; margin-top: 6px; text-align: right; font-size: 11.5px; line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .picture-carousel-track { scroll-behavior: auto; } .picture-carousel-arrow { transition: none; } }
