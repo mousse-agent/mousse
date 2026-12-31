@@ -1,0 +1,79 @@
+/* A person or a bot of a Group, beside the picture, name or chip that was pressed. */
+.side-card-git-popover.group-card {
+  box-sizing: border-box;
+  width: min(288px, calc(100vw - 16px));
+  max-height: calc(100vh - 16px);
+  padding: 16px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  color: var(--text-primary);
+  transition: none;
+}
+.group-card > div {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  outline: none;
+}
+.group-card header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.group-card header > :first-child {
+  flex: none;
+}
+.group-card header > .chat-avatar {
+  width: 52px;
+  height: 52px;
+  font-size: 21px;
+}
+.group-card header > div {
+  min-width: 0;
+}
+.group-card h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.group-card header > div > span,
+.group-card .group-card-quiet {
+  color: var(--text-secondary);
+}
+.group-card p {
+  margin: 0;
+}
+.group-card-bots {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.group-card .settings-btn {
+  height: 28px;
+}
+
+/* A picture or a name that opens it: it looks as it does where it can't be pressed. */
+.group-who {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 4px;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+  vertical-align: bottom;
+  cursor: pointer;
+}
+.group-who:not(.is-face):hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.group-who.is-face {
+  display: flex;
+  flex: none;
+  overflow: visible;
+  border-radius: 50%;
+}
