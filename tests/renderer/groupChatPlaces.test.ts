@@ -3,7 +3,7 @@
  * Where messages sit in a Group channel: runs of one sender, day lines and times, as in a bot chat. A wrong one says that
  * a person wrote something they did not, or on a day they did not. Inputs: the sender (a person, a bot, both under one
  * ID), the time (the same minute, each side of ten minutes, each side of midnight), rows that are not
- * shown, and a message on its way, refused, or confirmed.
+ * shown, what stands under a message (replies, an answer that was chosen), and a message on its way, refused, or confirmed.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -112,6 +112,18 @@ it.each<[string, Row[], string[]]>([
       { text: 'b', botId: 'sam' }
     ],
     ['[Today]', '>ask@', 'b@']
+  ],
+  ['says who wrote it again after a message with replies', [{ text: 'a' }, { text: 'b' }, { text: 'reply', memberId: 'lee', parentId: 'm2' }, { text: 'c' }, { text: 'd' }], ['[Today]', '>a@', 'b@', '>c@', 'd@']],
+  [
+    'says who wrote it again after a message with a chosen answer',
+    [
+      { text: 'a' },
+      { text: 'b', answer: { version: '1', by: 'sam', at: 1, replyId: 'm5', replyVersion: '0' } } as Row,
+      { text: 'c' },
+      { text: 'd' },
+      { text: 'answer', botId: 'sam', question: { messageId: 'm2', version: '0' } } as Row
+    ],
+    ['[Today]', '>a@', 'b@', '>c@', 'd@', '>answer@']
   ]
 ])('%s', async (_, rows, expected) => {
   await open(rows)

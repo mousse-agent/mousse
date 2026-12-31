@@ -33,6 +33,8 @@ const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 const PAGE = 12
 /** jsdom has no layout, so the list gets one: rows of one height under the line that offers older messages. */
 const ROW = 20, LINE = 36, SCREEN = 100
+/** How much taller a row is with a name over its words, and with replies under them. */
+const extra = { name: 0, replies: 0 }
 /** The messages of #design that are taller than one row. */
 const heights = new Map<number, number>()
 const PICTURE: GroupMessageFile = { index: 0, name: 'crane.png', type: 'image/png', size: '3', sha256: 'x' }
@@ -148,13 +150,16 @@ const forget = (what: GroupForgotten) => act(async () => forgotten!({ ...what, p
 
 beforeEach(() => {
   heights.clear()
+  Object.assign(extra, { name: 0, replies: 0 })
   URL.createObjectURL = () => 'blob:crane'
   URL.revokeObjectURL = () => {}
   host = document.body.appendChild(document.createElement('div'))
   root = createRoot(host)
   const isList = (e: Element) => e.classList.contains('group-transcript')
   const line = () => (host.querySelector('.group-earlier') ? LINE : 0)
-  const heightOf = (row: HTMLElement) => heights.get(Number(row.dataset.messageId!.split('-')[1])) ?? ROW
+  const nameOver = (row: HTMLElement) => (row.querySelector('.group-row-by') ? extra.name : 0)
+  const heightOf = (row: HTMLElement) =>
+    (heights.get(Number(row.dataset.messageId!.split('-')[1])) ?? ROW) + nameOver(row) + (row.querySelector('.group-replies-line') ? extra.replies : 0)
   const heightOfAll = (some: HTMLElement[]) => some.reduce((sum, row) => sum + heightOf(row), 0)
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? SCREEN : 0 })
   vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockImplementation(function (this: Element) { return isList(this) ? line() + heightOfAll(rows()) : 0 })
@@ -162,7 +167,8 @@ beforeEach(() => {
     // Words that are not there are not laid out (`.group-message-text:empty` in groups.css).
     if (this.matches('.group-message-text:empty')) return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0, x: 0, y: 0 } as DOMRect
     const row = this.closest<HTMLElement>('.group-transcript > article')
-    const top = row ? line() + heightOfAll(rows().slice(0, rows().indexOf(row))) - list().scrollTop : 0
+    const over = row && this.matches('.group-message-text') ? nameOver(row) : 0
+    const top = row ? line() + heightOfAll(rows().slice(0, rows().indexOf(row))) + over - list().scrollTop : 0
     const height = row ? heightOf(row) : SCREEN
     return { top, bottom: top + height, left: 0, right: 0, width: 0, height, x: 0, y: top } as DOMRect
   })
@@ -366,6 +372,22 @@ it('keeps the message being read in place when a picture above it takes its room
   heights.set(1, 160)
   await act(async () => void host.querySelector('.group-picture > img')!.dispatchEvent(new Event('load')))
   expect(topOf(2)).toBe(before)
+})
+
+it('keeps the words being read in place when the first reply to the message before gives them a name', async () => {
+  const s = server(12)
+  Object.assign(extra, { name: 24, replies: 30 })
+  await open(s)
+  await scrollTo(95)
+  expect(useGroupsStore.getState().chat!.place()).toMatchObject({ messageId: 'design-4' })
+  const named = () => rows().filter((row) => row.querySelector('.group-row-by')).map((row) => row.dataset.messageId)
+  const words = () => host.querySelector('[data-message-id="design-4"] .group-message-text')!.getBoundingClientRect().top
+  expect(named()).toEqual(['design-1'])
+  const before = words()
+  await act(async () => void s.sample.say('lee', 'a reply', { parentId: 'design-3' }))
+  await until(() => expect(host.querySelector('[data-message-id="design-3"] .group-replies-line')).not.toBeNull())
+  expect(named()).toEqual(['design-1', 'design-4'])
+  expect(words()).toBe(before)
 })
 
 it('asks for nothing when the browser moves the view because something above it shrank', async () => {

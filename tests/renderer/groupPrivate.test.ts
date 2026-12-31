@@ -560,6 +560,21 @@ it('gives each private conversation under a message a branch of its own, with a 
   expect(second!.querySelectorAll('.group-replies-faces > span')).toHaveLength(1)
 })
 
+it('names nobody again after private replies inside a private conversation, only in the channel', async () => {
+  await start('priya')
+  const p = service.held.get('p-prices')!
+  p.messages = [...p.messages, ...['x0', 'x1'].map((messageId, i) => ({ memberId: 'priya', messageId, sequence: String(4 + i), text: messageId }))]
+  service.held.set('p-two', { ...p, conversation: { ...p.conversation, conversationId: 'p-two', under: 'x0' } })
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'private' }))
+  await until(() => expect(branches()).toHaveLength(1))
+  // Both are Priya's, ten minutes apart: the first one has the private replies under it.
+  const named = (messageId: string) => !!host.querySelector(`[data-message-id="${messageId}"] .group-row-by`)
+  expect(named('m3')).toBe(true)
+  await openReplies()
+  await until(() => expect(host.querySelector('aside [data-message-id="x0"] .group-replies')).not.toBeNull())
+  expect([named('x0'), named('x1')]).toEqual([true, false])
+})
+
 it('takes a role off again without those who were chosen by name or have another ticked role', async () => {
   await start('kim')
   await until(() => expect(button('Private')).toBeTruthy())
