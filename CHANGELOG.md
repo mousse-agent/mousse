@@ -45,6 +45,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Groups are two to three times as fast: opening a channel, sending a message and getting a new one. Mousse now keeps its connection to each Group open.
 - Messages in Groups now show when they were sent, with a line for each day.
 - Adding your bot to a Group now takes a few seconds less.
+- When you ask a bot in a Group, it now also sees the channel's latest messages, so you can ask about what was said before.
 - A new thread now keeps the info card closed when it was closed in the thread you came from.
 - In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
 - When you quote the same words from two places, your agent or bot now knows which place each quote came from. The quotes look the same as before.

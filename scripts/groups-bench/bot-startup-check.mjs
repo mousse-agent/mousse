@@ -79,6 +79,7 @@ const PIXEL = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQ
 const TWO_MESSAGES = 'BENCH_TWO_MESSAGES'
 const ASK_TRIGGER = 'BENCH_ASK_BOT'
 const CROWD_TRIGGER = 'BENCH_ASK_CROWD'
+const CODE_QUESTION = 'Which delivery code did I write?'
 /** Jo's bots, which nothing runs: more than one message could ask at first (32). */
 const crowd = []
 const model = new ModelStandin(option['split-reply'] ? {
@@ -90,7 +91,7 @@ const model = new ModelStandin(option['split-reply'] ? {
   oneShotReply: (text) => `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 } : {
   // The first bot asks the second by its tag. The second, asked with those words, tags the first one back.
-  oneShotReply: (text) => text.includes(CROWD_TRIGGER) ? `All of you: ${crowd.map((one) => `<@${one}>`).join(' ')}` : text.includes(ASK_TRIGGER) ? `Over to <@${asking.other}>` : text.includes('Over to @') ? `Back to <@${botId}>`
+  oneShotReply: (text, given) => text.includes(CODE_QUESTION) ? `Jo wrote ${/PLUM-\d+/.exec(given)?.[0] ?? 'nothing I can see'}` : text.includes(CROWD_TRIGGER) ? `All of you: ${crowd.map((one) => `<@${one}>`).join(' ')}` : text.includes(ASK_TRIGGER) ? `Over to <@${asking.other}>` : text.includes('Over to @') ? `Back to <@${botId}>`
     : text.includes(TWO_MESSAGES) ? 'First half.\n[NEXT MESSAGE]\nSecond half.' : `Bench reply: ${text.replace(/\s+/g, ' ').trim().slice(0, 80)}`
 })
 
@@ -426,6 +427,25 @@ async function runDefaultScenario() {
     await desktop.openChannel(GROUP, 'design')
     await picture('startup-recovered')
   }, { stops: true })
+
+  await check('the bot answers from an earlier message of its channel that did not mention it, and gets none of another channel', async () => {
+    const before = await botReplies()
+    model.resetStats()
+    await as(GROUP, 'jo', async ({ ask, channel }) => {
+      const send = (channelId, text, mentions = []) => ask('groups.send', { channelId, clientMessageId: id(), text, mentions })
+      await send(channel('general'), 'The code of another channel is FIG-9020.')
+      await send(designId, 'The delivery code is PLUM-4471.')
+      await sleep(3000)
+      must(!model.stats.total, 'a message without a mention started a bot')
+      await send(designId, `@${BOT} ${CODE_QUESTION}`, [botId])
+    })
+    await until('the bot replies to Jo', 45_000, async () => (await botReplies()) > before || undefined)
+    const said = (await botSaid()).at(-1)
+    must(said === 'Jo wrote PLUM-4471', `the bot said ${JSON.stringify(said)}, the model got ${JSON.stringify(model.last.given)}`)
+    must(!model.last.given.includes('FIG-9020'), 'the model got a message of another channel')
+    await picture('earlier-message')
+    return `"${said}"`
+  })
 
   // Until the first answer the header says something else. Only the names of all who can read it prove the answer.
   await check('after the restart the channel header says who can read it', async () => {
