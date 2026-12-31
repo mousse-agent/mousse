@@ -77,7 +77,8 @@ export const UNCAPPED_COMMITS: ReadonlySet<string> = new Set([
   '1f599b99703f48eded984ceeb17975651a580a140b92984ffe9df3b5311856bb',
   '668c55d3c1f5e7aadd1f8d9134d1883d3d14ae2831a2bc00219619853709d023',
   '636a5a9c66bfb323282d4bd073a3aa26772b7dfd8e4eeb21f7fddde4b26eec8d',
-  '059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91'
+  '059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91',
+  'dbe9b67581b4be58f93c60a532621df02d80afa66a21644fd1e682fd20b86e17'
 ])
 
 /** Whether the bundled client's `SPACES_COMMIT` stamp supports `hello.abilities` and `groups.watch.uncapped`. */

@@ -1,5 +1,5 @@
 {
-  "commit": "059d0229eee0339281a4be8173901189c94a92037b9b289af3094200b7f70d91",
+  "commit": "dbe9b67581b4be58f93c60a532621df02d80afa66a21644fd1e682fd20b86e17",
   "operations": [
     "groups.list",
     "groups.info",
@@ -54,10 +54,12 @@
     "groups.roles",
     "groups.rights.answer",
     "groups.bots.reply.checked",
+    "groups.bots.reply.guarded",
     "groups.open",
     "groups.send",
     "groups.send.mentions",
     "groups.send.recoverable",
+    "groups.send.guarded",
     "groups.files.begin",
     "groups.files.part",
     "groups.files.read",
@@ -106,6 +108,8 @@
     "groups.bots.reply",
     "groups.bots.reply.status",
     "groups.bots.asks",
+    "groups.bots.limits.read",
+    "groups.bots.limits.set",
     "groups.retention",
     "groups.channels.posting",
     "groups.channels.mute",
