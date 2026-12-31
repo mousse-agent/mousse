@@ -235,7 +235,8 @@ jobs:
 
   voice-engine:
     # Read aloud's voice engine (native/voice-engine) ships in the Linux packages too;
-    # this builds and tests it there so a broken build shows up before a nightly does.
+    # this builds and tests it there so a broken build shows up before a nightly does. A pull request or push runs it
+    # only when it changes files the engine is built from.
     name: Voice engine
     if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
@@ -244,15 +245,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+          # A pull request is checked out merged into its base, so the commit before is what it changes.
+          fetch-depth: 2
+      - name: Look for voice engine changes
+        id: voice
+        shell: bash
+        env:
+          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' || inputs.platform != '' }}
+        run: |
+          if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
+            native/voice-engine scripts/build-voice-engine.mjs .github/workflows/ci.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing the voice engine is built from changed."
+          fi
+      - if: steps.voice.outputs.run
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
           package-manager-cache: false
       - name: Install the Rust toolchain
+        if: steps.voice.outputs.run
         run: |
           rustup toolchain install 1.96.0 --profile minimal
           rustup default 1.96.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.voice.outputs.run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -260,8 +278,10 @@ jobs:
             native/voice-engine/target
           key: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-${{ runner.arch }}-rust-1.96.0-
-      - run: node scripts/build-voice-engine.mjs --require
-      - run: cargo test --release --locked
+      - if: steps.voice.outputs.run
+        run: node scripts/build-voice-engine.mjs --require
+      - if: steps.voice.outputs.run
+        run: cargo test --release --locked
         working-directory: native/voice-engine
 
   macos:
@@ -382,7 +402,7 @@ jobs:
         run: npx vitest run ${{ matrix.tests }}
 
   windows-voice-engine:
-    # Read aloud's voice engine (native/voice-engine): its build, and its own tests.
+    # Read aloud's voice engine (native/voice-engine): its build, and its own tests. As on Linux, only when it changed.
     name: Voice engine on Windows
     if: ${{ !inputs.platform || inputs.platform == 'windows' }}
     runs-on: windows-latest
@@ -391,19 +411,38 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+          # A pull request is checked out merged into its base, so the commit before is what it changes.
+          fetch-depth: 2
+      - name: Look for voice engine changes
+        id: voice
+        shell: bash
+        env:
+          ALWAYS: ${{ inputs.full-suite || github.event_name == 'workflow_dispatch' || inputs.platform != '' }}
+        run: |
+          if [ "$ALWAYS" = true ] || ! git diff --quiet HEAD^1 HEAD -- \
+            native/voice-engine scripts/build-voice-engine.mjs .github/workflows/ci.yml; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "Nothing the voice engine is built from changed."
+          fi
+      - if: steps.voice.outputs.run
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: '24.20.0'
           package-manager-cache: false
       - name: Install the Rust toolchain
+        if: steps.voice.outputs.run
         run: |
           rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
           rustup default 1.96.0
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - if: steps.voice.outputs.run
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: native/voice-engine/target
           key: voice-engine-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/voice-engine/Cargo.lock', 'native/voice-engine/Cargo.toml', 'native/voice-engine/build.rs', 'native/voice-engine/src/**') }}
           restore-keys: voice-engine-${{ runner.os }}-rust-1.96.0-
-      - run: node scripts/build-voice-engine.mjs --require
-      - run: cargo test --release --locked
+      - if: steps.voice.outputs.run
+        run: node scripts/build-voice-engine.mjs --require
+      - if: steps.voice.outputs.run
+        run: cargo test --release --locked
         working-directory: native/voice-engine
