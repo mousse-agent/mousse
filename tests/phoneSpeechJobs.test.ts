@@ -96,6 +96,13 @@ describe('phone speech jobs', () => {
     expect(await offer('dictation')).not.toHaveProperty('processingCues')
   })
 
+  it('says nothing of the waiting sound to another computer, which may be too old to replace it with its own', async () => {
+    const fake = fakeDeps({ processingCues: async () => false })
+    const asked = (from: SpeechJobInput['from']) => runPhoneSpeechJob({ ...job('options', 'readAloud'), from }, fake.deps, io().io)
+    expect(await asked({ node: 'nod_laptop', computer: true })).not.toHaveProperty('processingCues')
+    expect(await asked({ node: 'nod_phone', computer: false })).toMatchObject({ processingCues: false })
+  })
+
   it('says nothing of the waiting sound when it cannot be read here, so a phone keeps its own', async () => {
     const unreadable = fakeDeps({ processingCues: async () => { throw new Error('settings unavailable') } })
     expect(await runPhoneSpeechJob(job('options', 'readAloud'), unreadable.deps, io().io)).not.toHaveProperty('processingCues')

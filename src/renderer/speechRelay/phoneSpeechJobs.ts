@@ -202,7 +202,13 @@ async function waitingSound(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promi
 
 async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
   const { kind } = job
-  const [online, states, processingCues] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps), waitingSound(kind, deps)])
+  // Only a phone hears it: a computer that predates it would pass it on as its own to the phone that asked it.
+  const forPhone = !job.from?.computer
+  const [online, states, processingCues] = await Promise.all([
+    deps.onlineModels(kind).catch(() => []),
+    localStates(kind, deps),
+    forPhone ? waitingSound(kind, deps) : undefined
+  ])
   const local: PhoneSpeechLocalModel[] = localManifests(kind).map((model) => ({
     id: model.id,
     label: model.label,
