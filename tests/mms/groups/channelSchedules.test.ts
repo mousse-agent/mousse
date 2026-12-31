@@ -146,6 +146,13 @@ afterEach(() => {
 })
 
 describe('a question that is due before its bot listens', () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }))
+  afterEach(() => void vi.useRealTimers())
+  /** Time goes by, whatever the clock (`now`) says, and what that starts is done. */
+  const passes = async (ms: number) => {
+    vi.advanceTimersByTime(ms)
+    await scheduler.tickNow()
+  }
   /** `GroupResponders` tells that the bot listens. */
   const comes = async () => {
     bot = 'yes'
@@ -179,12 +186,13 @@ describe('a question that is due before its bot listens', () => {
     bot = 'later'
     await scheduler.tickNow()
     now += HOLD_MS - 1
+    await passes(HOLD_MS - 1)
+    // Word of something else does not end it.
     scheduler.channels.ready()
     await scheduler.tickNow()
     expect(group.messages.size).toBe(0)
     now += 1
-    scheduler.channels.ready()
-    await scheduler.tickNow()
+    await passes(1)
     expect(group.heard).toEqual(['later'])
     const one = await only()
     expect(one).toMatchObject({ lastUnsure: true, paused: false })
@@ -197,22 +205,51 @@ describe('a question that is due before its bot listens', () => {
     expect(await only()).not.toHaveProperty('lastUnsure')
   })
 
-  it('ends its wait by itself, also when nothing tells that the bot came', async () => {
+  it('ends its wait by itself in the running app', async () => {
+    scheduler.start()
     await due()
     bot = 'later'
-    const ready = vi.spyOn(scheduler.channels, 'ready').mockImplementation(() => undefined)
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    try {
-      const [job] = scheduler.channels.list()
-      const run = { jobId: job!.id, channel: job!.channel!, at: new Date(now).toISOString(), still: () => true }
-      expect(await schedules.run(run)).toEqual({ kind: 'waiting' })
-      vi.advanceTimersByTime(HOLD_MS - 1000)
-      expect(ready).not.toHaveBeenCalled()
-      vi.advanceTimersByTime(2000)
-      expect(ready).toHaveBeenCalledTimes(1)
-    } finally {
-      vi.useRealTimers()
-    }
+    await scheduler.tickNow()
+    vi.advanceTimersByTime(HOLD_MS)
+    // The timer alone starts the run. It is only waited for here, without another look of the scheduler.
+    vi.useRealTimers()
+    await vi.waitFor(() => expect(group.heard).toEqual(['later']))
+    await vi.waitFor(async () => expect(await only()).toMatchObject({ lastUnsure: true }))
+  })
+
+  it.each<[string, number, number]>([
+    ['back, to after it was due', 30_000, -20_000],
+    ['forward', 0, 60 * 60_000]
+  ])('is held as long as ever when the clock is set %s, and posted once', async (_, before, step) => {
+    await due()
+    now += before
+    bot = 'later'
+    await scheduler.tickNow()
+    now += step
+    await passes(HOLD_MS - 1)
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(0)
+    await passes(1)
+    expect(group.heard).toEqual(['later'])
+    expect(await only()).toMatchObject({ lastUnsure: true })
+    await comes()
+    await passes(HOLD_MS)
+    expect(group.messages.size).toBe(1)
+  })
+
+  it('is posted once when the clock is set back to before it was due, as soon as it is due again', async () => {
+    await due()
+    bot = 'later'
+    await scheduler.tickNow()
+    now -= 60 * 60_000
+    await passes(HOLD_MS)
+    expect(group.messages.size).toBe(0)
+    now += 60 * 60_000
+    await scheduler.tickNow()
+    expect(group.heard).toEqual(['later'])
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(1)
   })
 
   it('is held anew after a restart in the middle of the wait, and posted once', async () => {
@@ -241,11 +278,17 @@ describe('a question that is due before its bot listens', () => {
     expect(await only()).toMatchObject({ lastUnsure: true })
   })
 
-  it('is not posted when it is paused while it waits', async () => {
+  it.each<[string, (id: string) => Promise<unknown>]>([
+    ['paused', (id) => schedules.pause({ ...place, account: ACCOUNT, id, paused: true })],
+    ['deleted', (id) => schedules.remove({ ...place, account: ACCOUNT, id })]
+  ])('is not posted when it is %s while it waits, and its wait ends with it', async (_, act) => {
     const id = await due()
     bot = 'later'
     await scheduler.tickNow()
-    await schedules.pause({ ...place, account: ACCOUNT, id, paused: true })
+    await act(id)
+    const ready = vi.spyOn(scheduler.channels, 'ready')
+    await passes(HOLD_MS)
+    expect(ready).not.toHaveBeenCalled()
     await comes()
     expect(group.messages.size).toBe(0)
   })

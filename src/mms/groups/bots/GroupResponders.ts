@@ -63,6 +63,11 @@ export interface GroupRespondersDeps {
   reads?: Pick<ChannelReads, 'pin' | 'words'>
   /** Which bot made a Group for its owner. Asked only for what its owner asks it in their own words. */
   creators?: Pick<GroupCreators, 'check'>
+  /**
+   * What its owner lets a bot see of other channels' targets (`GroupTargets`): another one with every change. Asked only for an
+   * answer that a tool gave some of them (`GroupQuestion.carries`). Throws while it can't be read.
+   */
+  targets?: { pin(groupId: string, botId: string): string | undefined }
   /** Whether the client posts only at the revision an answer was checked at. Without that nothing of other channels is read. */
   guarded?: () => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
@@ -171,6 +176,8 @@ const NO_LOOKS = new Set<unknown>(['unsupported', 'method_not_available', 'updat
 const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'id_conflict', 'limit'])
 const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 
+/** Begins the grant of an answer that a tool gave something of another channel. */
+const BY_TOOL = 'tool:'
 const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false, people: false, carries: false }
 
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
@@ -1258,13 +1265,37 @@ export class GroupResponders {
         const chain = began?.by === 'continued' ? began : undefined
         const asks = (!passedOn || !!chain) && (await this.asks())
         if (!still()) continue
-        const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
+        /** What a tool may have told is held to what the bot could see then, once that is asked about. */
+        let seenAs: { pin: string | undefined } | undefined
+        const targetsPin = () => this.deps.targets?.pin(groupId, botId)
+        const seesTheSame = () => {
+          try {
+            return !seenAs || targetsPin() === seenAs.pin
+          } catch {
+            return false
+          }
+        }
+        const live = () => still() && (!creator || creator.still()) && (!chain || chain.still()) && seesTheSame()
         const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
-        // A tool gave it something of another channel, which says itself who may see that. The readers here are held to this
-        // check, and what the bot that made the Group saw as that ends with its say.
-        const byTool = (grant: string) => operation('by a tool', asCreator(grant) ?? grant)
+        const byTool = (grant: string, pin: string | undefined) => BY_TOOL + operation('by a tool', grant, pin ?? '')
+        /** For an answer that a tool gives something of another channel. The say of the bot that made the Group is enough by itself. */
+        const bind = (grant: string, read: boolean) => proofOf(asCreator(grant) ?? byTool((read ? carryingOf(grant) : undefined) ?? grant, targetsPin()))
+        const toldByTool = (grant: string) => {
+          const kept = old?.proof?.grant
+          if (!kept?.startsWith(BY_TOOL)) return false
+          let pin: string | undefined
+          try {
+            pin = targetsPin()
+          } catch {
+            // It can't be told whether the bot may see that still: the answer waits.
+            throw refusal('cannot_check')
+          }
+          if (![grant, carryingOf(grant)].some((base) => base !== undefined && kept === byTool(base, pin))) return false
+          seenAs = { pin }
+          return true
+        }
         const checkedAs = (grant: string) => {
-          const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant)) || (!!old && old.proof?.grant === byTool(grant))
+          const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant)) || toldByTool(grant)
           if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
           return as
         }
@@ -1334,7 +1365,7 @@ export class GroupResponders {
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant), byTool: proofOf(byTool(grant)),
+            still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant), bind: (read: boolean) => bind(grant, read),
             began, creator: creator && { memberId: hostId, channelId, still: creator.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
@@ -1351,7 +1382,7 @@ export class GroupResponders {
         if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {
-          still, proof: proofOf(grant), carrying: carryingOf(grant), byTool: undefined, guarded, note, publish, info: access.info, channel: access.channel
+          still, proof: proofOf(grant), carrying: carryingOf(grant), bind: undefined, guarded, note, publish, info: access.info, channel: access.channel
         }
       }
       // That log says nothing of what one bot asks another.
@@ -1360,7 +1391,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
-      return { still, proof: proofOf(permit.grant), carrying: undefined, byTool: undefined, guarded: false, note: '', info: access.info, channel: access.channel, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
+      return { still, proof: proofOf(permit.grant), carrying: undefined, bind: undefined, guarded: false, note: '', info: access.info, channel: access.channel, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
     }
     throw refusal('unavailable')
   }
@@ -1510,7 +1541,8 @@ export class GroupResponders {
     // The owner's targets move on what their bots say, never on what other people wrote.
     const ownTools = mine && (lent || (goesOn && !asks)) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
-    const guards = !!turn && !this.unguarded.has(run.kept.groupId) && (await untilStopped(this.deps.guarded?.().catch(() => false) ?? Promise.resolve(false), run.over.signal))
+    // The result of work from another channel is shown there, to readers that nobody checked for this.
+    const guards = !!turn && !(passedOn && !goesOn) && !this.unguarded.has(run.kept.groupId) && (await untilStopped(this.deps.guarded?.().catch(() => false) ?? Promise.resolve(false), run.over.signal))
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
     const own = !!turn && (alone || !!granted || ownTools.length > 0)
@@ -1543,17 +1575,20 @@ export class GroupResponders {
     }
     /** Binds the answer to the readers who were checked, before a tool gives the turn anything of another channel. */
     const carries = (): boolean => {
-      if (!guards || !allowed.byTool || run.asking?.pending !== current || !allowed.still()) return false
-      if (elsewhere?.carries || current.proof === allowed.byTool) return true
-      const bound = { ...current, proof: allowed.byTool }
+      if (!guards || !allowed.bind || run.asking?.pending !== current || !allowed.still()) return false
       try {
+        const proof = allowed.bind(elsewhere?.carries === true)
+        if (current.proof?.grant === proof.grant) return true
+        // Told something before, as what it could see then: what it sees now can't be in the same answer.
+        if (current.proof?.grant.startsWith(BY_TOOL)) return false
+        const bound = { ...current, proof }
         this.commit(run, { pending: bound })
+        run.asking.pending = current = bound
+        return true
       } catch {
-        // Not kept, it would be posted as any other answer after a restart.
+        // What it may see can't be read, or the binding not kept: it would be posted as any other answer after a restart.
         return false
       }
-      run.asking.pending = current = bound
-      return true
     }
     let reply = ''
     try {
