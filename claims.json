@@ -143,6 +143,18 @@
       "expiresAt": "2026-12-31T06:18:10.922Z"
     },
     {
+      "task": "storage-cleanup-decides-once",
+      "session": "pc-0db3bc-0170c2",
+      "machine": "pc-0db3bc",
+      "branch": "storage-cleanup-decides-once",
+      "paths": [
+        "src/mms/worktree",
+        "src/mms/lifecycle"
+      ],
+      "claimedAt": "2026-12-31T06:53:28.186Z",
+      "expiresAt": "2026-12-31T08:53:28.186Z"
+    },
+    {
       "task": "thread-pull-requests",
       "session": "pc-0db3bc-95de6a",
       "machine": "pc-0db3bc",
