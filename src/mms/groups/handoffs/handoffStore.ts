@@ -98,7 +98,9 @@ export type Hand = {
   state: 'held' | 'open' | 'returning' | 'returned'
   items: Item[]
   createdAt: number
-  back?: { id: string; post?: string; postedAt?: number; messageId?: string; since?: number }
+  back?: { id: string; post?: string; postedAt?: number; messageId?: string; since?: number
+    /** The Group's name, when the bot may not go on with these by itself any more and its owner is to hear of it. */
+    limit?: string }
 }
 export type KeptHandoffs = { v: 1; profile: string; account: string; groupId: string; memberId: string; hands: Hand[]
   routes: KeptHandoffRoute[]
