@@ -16604,7 +16604,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // One a failed turn of a notice this turn reads again already set (`failedTriesText`): the same words and event,
     // whatever the time, which moved on. Only by what set it: the same words from another turn are another wake.
     const untimed = pendingWakeKey(brief, event, '', '')
-    const earlier = new Set(setting && noticeClass(setting) ? [setting.id, ...(this.store.dispatch(setting.id, 1)?.prompt.merged ?? [])].flatMap((id) => this.store.wakesOfFailedTries(id)) : [])
+    const earlier = new Set(setting && noticeClass(setting) === 'acting' ? this.store.wakesSetBefore(setting.id) : [])
     const setBefore = (wake: BotReminderRow) => earlier.has(wake.id) && pendingWakeKey(wake.text, wake.event, '', '') === untimed
     const askKey = (bindings: unknown) => ownerAskBindingsOf(bindings).map((binding) => JSON.stringify(binding)).sort().join('\n')
     const asks = askKey(ownerAsks)

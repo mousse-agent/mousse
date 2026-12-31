@@ -676,8 +676,10 @@ function sandboxAllowancesOf(json: unknown): BotSandboxAllowance[] {
 export const MERGED_END_REASON = 'merged'
 /** The starts of the notices given again after their turn failed (`BotStore.noticeAgain`): a thread's, a wake-up, a thread's message. */
 const NOTICES_AGAIN = ['job:', 'wake:', THREAD_MESSAGE_KEY_PREFIX] as const
-/** `bot_memory_state`: a wake a notice's turn set, `wake-set:<turn>:<wake>` (`BotStore.wakeSetBy`). */
+/** `bot_memory_state`: the turn that set a wake while it read a notice, `wake-set:<the notice's first turn>:<wake>` (`BotStore.wakeSetBy`). */
 const WAKE_SET_KEY = 'wake-set:'
+/** The turn a notice was first given to, which names the notice however often it is given again. */
+const firstTurnOf = (row: BotActivationRow): string => (row.trigger.kind === 'manual' ? row.trigger.noticeAgain?.of : undefined) ?? row.id
 
 /** Whether a turn is a notice given again: it waits out a usage limit, which would only fail it once more. */
 export function isNoticeAgain(row: Pick<BotActivationRow, 'trigger'>): boolean {
@@ -2298,8 +2300,8 @@ export class BotStore {
     if (to === 'failed' || to === 'cancelled' || to === 'done') return this.db.transaction(() => {
       const moved = this.moveActivationRow(id, from, to, patch)
       if (moved && to !== 'done') this.withdrawUnpostedQuestions(id)
-      // What set a wake is kept while its notice may still be given again.
-      if (moved && !(to === 'failed' && this.noticeAgain(id))) this.forgetWakesSetBy(id)
+      // The wakes set for a notice are kept while it may still be read again.
+      if (moved && !(to === 'failed' && this.noticeAgain(id))) this.forgetWakesSet(id)
       if (moved && to === 'done') for (const merged of this.dispatch(id, 1)?.prompt.merged ?? []) this.moveActivation(merged, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       if (moved) {
         this.withdrawWorkQuestions(id)
@@ -2336,34 +2338,37 @@ export class BotStore {
     return true
   }
 
-  /** Turn `id` set wake `wakeId`: kept until the turn's notice is done with, so its next try does not set it again. */
-  wakeSetBy(id: string, wakeId: string): void {
-    const row = this.activation(id)
-    if (row) this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO NOTHING', row.botId, `${WAKE_SET_KEY}${id}:${wakeId}`, '1')
-  }
-
-  /** The wakes the failed tries of notice turn `id` set; none when it is no notice given again. */
-  wakesOfFailedTries(id: string): string[] {
-    const row = this.activation(id)
-    if (!row || row.trigger.kind !== 'manual' || !row.trigger.noticeAgain) return []
-    const { of } = row.trigger.noticeAgain
-    return [of, ...this.noticeTurnsAgain(of)].filter((turn) => turn !== id).flatMap((turn) =>
-      this.all('SELECT key FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', row.botId, `${WAKE_SET_KEY}${turn}:`, `${WAKE_SET_KEY}${turn};`).map((entry) => String(entry.key).slice(`${WAKE_SET_KEY}${turn}:`.length)))
-  }
-
-  private forgetWakesSetBy(id: string): void {
-    const row = this.activation(id)
-    if (!row) return
-    const of = row.trigger.kind === 'manual' ? row.trigger.noticeAgain?.of : undefined
-    for (const turn of of ? [of, ...this.noticeTurnsAgain(of)] : [id])
-      this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', row.botId, `${WAKE_SET_KEY}${turn}:`, `${WAKE_SET_KEY}${turn};`)
-  }
-
   /** The turns notice `id` was given to again, oldest first (`noticeAgain`). */
   noticeTurnsAgain(id: string): string[] {
     const key = this.activation(id)?.idempotencyKey
     if (!key) return []
     return this.all("SELECT id FROM bot_activations WHERE idempotency_key > ? AND idempotency_key < ? AND json_extract(trigger_json, '$.noticeAgain.of') = ? ORDER BY created_at, rowid", `${key}:again:`, `${key}:again;`, id).map((row) => String(row.id))
+  }
+
+  /** Notice turn `id` set wake `wakeId`: kept for each notice it reads until that one is done with, as any of them may be read again. */
+  wakeSetBy(id: string, wakeId: string): void {
+    for (const notice of this.noticesOf(id))
+      this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO NOTHING', notice.botId, `${WAKE_SET_KEY}${firstTurnOf(notice)}:${wakeId}`, id)
+  }
+
+  /** The wakes that other turns, which failed, set while they read a notice that turn `id` reads. */
+  wakesSetBefore(id: string): string[] {
+    return this.noticesOf(id).flatMap((notice) => {
+      const start = `${WAKE_SET_KEY}${firstTurnOf(notice)}:`
+      return this.all('SELECT key FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ? AND value <> ?', notice.botId, start, `${start.slice(0, -1)};`, id).map((entry) => String(entry.key).slice(start.length))
+    })
+  }
+
+  /** What notice turn `id` reads: its own notice and those it took in. */
+  private noticesOf(id: string): BotActivationRow[] {
+    return [id, ...(this.dispatch(id, 1)?.prompt.merged ?? [])].flatMap((notice) => this.activation(notice) ?? [])
+  }
+
+  private forgetWakesSet(id: string): void {
+    const notice = this.activation(id)
+    if (!notice) return
+    const start = `${WAKE_SET_KEY}${firstTurnOf(notice)}`
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', notice.botId, `${start}:`, `${start};`)
   }
 
   private moveActivationRow(id: string, from: readonly BotActivationStatus[], to: BotActivationStatus, patch: { endReason?: string | null; result?: string | null; threadId?: string; scratch?: string }): boolean {

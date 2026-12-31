@@ -480,6 +480,32 @@ describe('a wake-up or a thread\'s message whose turn fails', () => {
     expect(f.store.all("SELECT key FROM bot_memory_state WHERE key LIKE 'wake-set:%'")).toEqual([])
   })
 
+  it('a follow-up is known by each notice its turn read, also one read midway that outlives the first', async () => {
+    const setIn = (from: string, minutes: number) => f.bots.tools.wakes!.add(botId, from, { brief: 'Check both pages.', dueAt: new Date(f.clock.now + minutes * 60_000).toISOString() })
+    const kept = () => f.store.all("SELECT key FROM bot_memory_state WHERE key LIKE 'wake-set:%'").length
+    await starts['a message from a thread']()
+    await fails()
+    // Its last try reads another message midway, sets the follow-up, and fails too.
+    const last = running()[0]!
+    const { payload, prepared } = await start(f, last.id)
+    await f.bots.threadMessage(botId, 't2', { message: 'Done with B.', title: 'Page B', requestKey: 'q2' })
+    const taken = prepared.steer!.take()!
+    prepared.steer!.accepted(taken.token)
+    await setIn(last.id, 10)
+    // The same words at another time, in one turn, are two follow-ups it means.
+    await setIn(last.id, 20)
+    await finish(f, payload, 'failed')
+    const alone = running()[0]!
+    expect(alone.idempotencyKey).toBe('threadmsg:t2:q2')
+    const next = await start(f, alone.id)
+    f.clock.now += 1_000
+    await expect(setIn(alone.id, 10)).rejects.toMatchObject({ code: 'wake_pending' })
+    expect(f.store.waitingReminders(botId)).toHaveLength(2)
+    expect(kept()).toBe(2)
+    await finish(f, next.payload, 'completed', { text: '[SILENT]' })
+    expect(kept()).toBe(0)
+  })
+
   it('a thread\'s new message is never taken for an earlier one given again, whatever request it names', async () => {
     await starts['a message from a thread']()
     const first = running()[0]!
