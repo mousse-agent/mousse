@@ -77,10 +77,11 @@ export type GroupItemEdit = {
 export type GroupItemAsk = { ask: string | 'owner' }
 
 /**
- * What a call comes from. `ownerBegan`: whether the owner's own words began the running turn, taken from that turn and never
- * from a model. Only then has the bot that made the Group its owner's say here (`GroupCreators`). Left out: it has not.
+ * What a call comes from: how the running turn began, taken from that turn and never from a model, and whether that still
+ * holds. Only in one that the owner's own words began (`owner`) has the bot that made the Group its owner's say here
+ * (`GroupCreators`). In one that goes on with the result of work it gave (`continued`), or when this is left out, it has not.
  */
-export type GroupItemTurn = { ownerBegan(): boolean }
+export type GroupItemTurn = { begun?: { by: 'owner' | 'continued'; still(): boolean } }
 
 /**
  * For the other parts of a Group setup. `by` is the bot that asks, by its ID in the Group: each call reads again whether
