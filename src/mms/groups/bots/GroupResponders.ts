@@ -65,6 +65,8 @@ type Run = {
   kept: Bot
   /** A restored personal cursor must first be matched to the native owner. */
   restoreOwner?: boolean
+  /** Where its feed ended when it first reached the server after that login. Whatever is asked from then on is answered, however long the rest takes. */
+  startsAt?: string
   /** Its name on the Group's watch. */
   connection: string
   over: AbortController
@@ -308,6 +310,15 @@ export class GroupResponders {
       }).finally(() => {
         if (this.discovering === scan) this.discovering = undefined
       })
+    }
+  }
+
+  /** The server of this Group answers again, after it did not: its bots try at once, and wait no longer than at first. */
+  reached(groupId: string): void {
+    for (const run of this.runs.values()) {
+      if (run.kept.groupId !== groupId || !this.alive(run)) continue
+      run.wait = RETRY_MS
+      if (!run.turn && (run.trouble || !run.watching)) void this.kick(run)
     }
   }
 
@@ -908,9 +919,12 @@ export class GroupResponders {
   private later(run: Run, wait = run.wait): void {
     if (!this.current(run)) return
     clearTimeout(run.timer)
-    run.timer = setTimeout(() => void this.kick(run), wait)
+    run.timer = setTimeout(() => {
+      // Only a pause that ran out makes the next one longer: a server that comes back has a bot try several times at once.
+      run.wait = Math.min(run.wait * 2, LONGEST_RETRY_MS)
+      void this.kick(run)
+    }, wait)
     run.timer.unref?.()
-    run.wait = Math.min(run.wait * 2, LONGEST_RETRY_MS)
   }
 
   private stumbled(run: Run, error: unknown): void {
@@ -939,6 +953,8 @@ export class GroupResponders {
 
   private async turn(run: Run): Promise<void> {
     await this.authority(run)
+    // Also while another bot or a window changes the live connection, which ends what it was just told it may do.
+    if (run.restoreOwner) run.startsAt ??= (await this.mentions(run, undefined, { still: () => this.alive(run) })).place
     if (run.checked !== run.seen || run.trouble) this.wear(run, (await this.access(run)).info)
     if (!run.watching) {
       await this.watch(run)
@@ -946,7 +962,8 @@ export class GroupResponders {
       if (!run.authority?.still()) await this.authority(run)
     }
     if (run.restoreOwner) await this.restoreOwner(run)
-    if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).place, pending: undefined })
+    if (run.kept.cursor === undefined) this.commit(run, { cursor: run.startsAt ?? (await this.mentions(run)).place, pending: undefined })
+    run.startsAt = undefined
     for (;;) {
       try {
         if (!(await this.answers(run))) return
@@ -1296,9 +1313,8 @@ export class GroupResponders {
     return { still: () => this.alive(run) && !!authority?.still() && more() }
   }
 
-  private async mentions(run: Run, after?: string): Promise<Mentions> {
+  private async mentions(run: Run, after?: string, guard = this.guard(run)): Promise<Mentions> {
     const { groupId, botId } = run.kept
-    const guard = this.guard(run)
     const bots = await this.asks()
     this.mustLive(run)
     let reply: unknown

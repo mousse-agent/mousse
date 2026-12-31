@@ -3,8 +3,8 @@
  * to a Group bot, and is signed in to Plus. Watched where it leaves the service: the chat client's requests, and the
  * Plus routes asked of the networking helper.
  *
- * Inputs: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying it, and a
- * sign-out with an account's Groups here.
+ * Inputs: a start with a bound bot, a sign-in, Plus saying that Groups changed, another computer saying it, a
+ * sign-out with an account's Groups here, and a Group's server that is off at first.
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
@@ -15,7 +15,7 @@ import { PassThrough, Writable } from 'node:stream'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 /** Every request the chat client was sent, whoever started it. */
-const client = vi.hoisted(() => ({ asked: [] as string[], start: undefined as unknown as () => unknown }))
+const client = vi.hoisted(() => ({ asked: [] as string[], silent: undefined as string | undefined, off: true, start: undefined as unknown as () => unknown }))
 vi.mock('../../../src/mms/groups/pipe', async (original) => ({
   ...(await original<typeof import('../../../src/mms/groups/pipe')>()),
   groupClientInstalled: () => true,
@@ -42,7 +42,10 @@ client.start = () => {
         done()
         const reply = op === 'hello'
           ? { result: { version: input.version, ...(input.abilities ? { abilities: input.abilities } : {}), capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.hosted.clear', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'] } }
-          : op === 'groups.hosted.clear' ? { result: {} } : { error: 'unavailable' }
+          : op === 'groups.hosted.clear' ? { result: {} }
+          : op === 'groups.list' && client.silent ? { result: { groups: [{ groupId: client.silent, name: 'Team', unreachable: 'unavailable', channels: [] }] } }
+          // Back, it refuses: that is an answer too.
+          : op === 'groups.info' && !client.off ? { error: 'server_update_required' } : { error: 'unavailable' }
         queueMicrotask(() => child.stdout.emit('data', Buffer.from(jsonFrame({ re: id, ...reply }))))
       }
     })
@@ -55,6 +58,8 @@ const cleanup: (() => unknown)[] = []
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'groups-at-start-'))
   client.asked.length = 0
+  client.silent = undefined
+  client.off = true
   mkdirSync(join(home, 'groups'), { mode: 0o700 })
   writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, profileId: hex(1) }))
   writeFileSync(join(home, 'groups', 'bot-bindings.json'), BINDINGS)
@@ -134,4 +139,20 @@ it('takes the Groups of an account off this computer when it signs out', async (
   profile.status({ state: 'unlinked' })
   await vi.waitFor(() => expect(JSON.parse(readFileSync(journal, 'utf8'))).toEqual({ v: 1, creations: {} }))
   expect(client.asked.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
+}, 60_000)
+
+it('has the windows list again and the bots of a Group try at once when its server is back', async () => {
+  client.silent = hex(0xa1)
+  const { services } = start()
+  const heard: string[] = []
+  services.events.on('protocol:event', (event) => {
+    const { data } = event as { data?: { kind?: string; reason?: string } }
+    if (data?.kind === 'groups.changed' && data.reason === 'list') heard.push('list')
+  })
+  vi.spyOn(services.groupResponders, 'reached').mockImplementation((groupId) => void heard.push(groupId))
+  await services.groups.call('groups.list', {})
+  await vi.waitFor(() => expect(client.asked).toContain('groups.info'), 5000)
+  expect(heard).toEqual([])
+  client.off = false
+  await vi.waitFor(() => expect(heard).toEqual([hex(0xa1), 'list']), 5000)
 }, 60_000)

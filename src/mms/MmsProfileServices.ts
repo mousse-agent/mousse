@@ -2054,6 +2054,7 @@ export class MmsProfileServices {
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
       })
     })
+    this.groups.onAnswers = (groupId) => this.groupResponders.reached(groupId)
     this.platform.onDispose(() => this.groups.close())
     if (this.personalBots && opts?.groupCalendarOwner && opts.groupCalendarJobs)
       this.platform.onDispose(bindCalendarWorker(this.groups, opts.groupCalendarJobs))
