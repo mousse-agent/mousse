@@ -1260,8 +1260,10 @@ export class GroupResponders {
         if (!still()) continue
         const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
         const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
+        // A tool gave it something of another channel, which says itself who may see that. The readers here are held to this check.
+        const byTool = (grant: string) => operation('by a tool', grant)
         const checkedAs = (grant: string) => {
-          const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant))
+          const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant)) || (!!old && old.proof?.grant === byTool(grant))
           if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
           return as
         }
@@ -1331,7 +1333,7 @@ export class GroupResponders {
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant),
+            still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant), byTool: proofOf(byTool(grant)),
             began, creator: creator && { memberId: hostId, channelId, still: creator.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
@@ -1348,7 +1350,7 @@ export class GroupResponders {
         if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {
-          still, proof: proofOf(grant), carrying: carryingOf(grant), guarded, note, publish, info: access.info, channel: access.channel
+          still, proof: proofOf(grant), carrying: carryingOf(grant), byTool: undefined, guarded, note, publish, info: access.info, channel: access.channel
         }
       }
       // That log says nothing of what one bot asks another.
@@ -1357,7 +1359,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
-      return { still, proof: proofOf(permit.grant), carrying: undefined, guarded: false, note: '', info: access.info, channel: access.channel, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
+      return { still, proof: proofOf(permit.grant), carrying: undefined, byTool: undefined, guarded: false, note: '', info: access.info, channel: access.channel, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
     }
     throw refusal('unavailable')
   }
@@ -1507,6 +1509,7 @@ export class GroupResponders {
     // The owner's targets move on what their bots say, never on what other people wrote.
     const ownTools = mine && (lent || (goesOn && !asks)) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
+    const guards = !!turn && !this.unguarded.has(run.kept.groupId) && (await untilStopped(this.deps.guarded?.().catch(() => false) ?? Promise.resolve(false), run.over.signal))
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
     const own = !!turn && (alone || !!granted || ownTools.length > 0)
@@ -1521,7 +1524,7 @@ export class GroupResponders {
     }
     const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
-    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), ...((mine && delegated) || passedOn ? { delegated: true as const } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
+    let current: Pending = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), ...((mine && delegated) || passedOn ? { delegated: true as const } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
     this.commit(run, { pending: current })
 
     const { personal, groupId, name } = run.kept
@@ -1536,6 +1539,20 @@ export class GroupResponders {
       } catch {
         return false
       }
+    }
+    /** Binds the answer to the readers who were checked, before a tool gives the turn anything of another channel. */
+    const carries = (): boolean => {
+      if (!guards || !allowed.byTool || run.asking?.pending !== current || !allowed.still()) return false
+      if (elsewhere?.carries || current.proof === allowed.byTool) return true
+      const bound = { ...current, proof: allowed.byTool }
+      try {
+        this.commit(run, { pending: bound })
+      } catch {
+        // Not kept, it would be posted as any other answer after a restart.
+        return false
+      }
+      run.asking.pending = current = bound
+      return true
     }
     let reply = ''
     try {
@@ -1555,7 +1572,7 @@ export class GroupResponders {
             const now = allowed.still() ? this.askedBy(mine!, mention, allowed.info) : undefined
             return now !== undefined && now !== 'owner' && now.botId === byBot.botId
           } } : goesOn ? { stands: begins } : {}), ...(granted ? { granted } : {}), ...(ownTools.length ? { ownTools } : {}),
-          ...(allowed.place ? { place: byBot ? `${allowed.place} · asked by ${byBot.name}` : allowed.place } : {}), ...(asks ? { again: true as const } : {})
+          ...(allowed.place ? { place: byBot ? `${allowed.place} · asked by ${byBot.name}` : allowed.place } : {}), ...(asks ? { again: true as const } : {}), ...(guards ? { carries } : {})
         }, signal)
       })(), signal)
     } catch (error) {

@@ -1199,7 +1199,7 @@ it('gives a personal bot its tools only when its owner asks, and posts each of i
   await settled()
   expect(asked).toEqual([{
     botId: 'local', groupId: GROUP, groupBotId: botId, memberId: ME, messageId: hex(1002), text: 'mine',
-    name: 'Helper', instructions: 'Public', alone: false, begun: { by: 'owner', still: expect.any(Function) }, place: '#help'
+    name: 'Helper', instructions: 'Public', alone: false, begun: { by: 'owner', still: expect.any(Function) }, place: '#help', carries: expect.any(Function)
   }])
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual(['answer to from Ann', 'looked up mine', 'done'])
@@ -1802,6 +1802,92 @@ it('does not tell the name of a channel without messages either to someone who j
   expect(asked[0]!.given!.text).toContain('"messages":0')
   expect(group.count('groups.bots.reply')).toBe(1)
   expect(group.texts()).toEqual([])
+})
+
+describe('an answer whose tool gave it something of another channel', () => {
+  /** What the tool was told each time it asked, and what it then gives. */
+  let told: (boolean | undefined)[]
+  const reading = async ({ carries }: GroupQuestion) => {
+    const may = carries?.()
+    told.push(may)
+    return may ? 'Design is late' : 'I can not look there'
+  }
+  beforeEach(() => { told = [] })
+  const revisions = () => group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)
+
+  it('goes only to the readers who were checked, and an answer without it as before', async () => {
+    const { botId } = await withTools(reading)
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(group.texts()).toEqual(['Design is late'])
+    expect(revisions()).toEqual([String(group.revision)])
+    joinAtPost()
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(group.texts()).toEqual(['Design is late'])
+    expect(told).toEqual([true, true])
+  })
+
+  it('is not held to them when no tool asked', async () => {
+    const { botId } = await withTools(async () => 'hello')
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(revisions()).toEqual([undefined])
+  })
+
+  it.each([[false, false], [false, true], [true, false], [true, true]])('waits as that, and is dropped once someone joined (joined: %s, restarted: %s)', async (joined, restarted) => {
+    const { botId, responders } = await withTools(reading)
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    group.mention(botId, ME, 'q')
+    await settled()
+    if (joined) {
+      group.members.set(hex(13), 'Kim')
+      group.revision++
+    }
+    if (restarted) {
+      responders.stop()
+      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+      await settled()
+    }
+    group.before = () => undefined
+    for (const one of running) one.wake()
+    await settled()
+    expect(group.texts()).toEqual(joined ? [] : ['Design is late'])
+    if (!joined) expect(revisions()).toEqual([String(group.revision)])
+  })
+
+  it('gives nothing where the client or the server can’t hold an answer to them, and still answers', async () => {
+    guarded = false
+    const { botId } = await withTools(reading)
+    group.mention(botId, ME, 'one')
+    await settled()
+    guarded = true
+    group.guards = false
+    group.mention(botId, ME, 'two')
+    await settled()
+    await settled()
+    expect(told).toEqual([undefined, true, undefined])
+    expect(group.texts()).toEqual(['I can not look there', 'I can not look there'])
+  })
+
+  it('gives nothing once the Group changed, that can’t be kept, or the turn is over', async () => {
+    let ask: GroupQuestion['carries']
+    let end = (_text: string) => {}
+    const { botId } = await withTools(({ carries }) => new Promise((resolve) => ((ask = carries), (end = resolve))))
+    group.mention(botId, ME, 'q')
+    await settled()
+    vault.osProtected = () => false
+    expect(ask!()).toBe(false)
+    vault.osProtected = () => true
+    expect(ask!()).toBe(true)
+    group.changed()
+    expect(ask!()).toBe(false)
+    await settled()
+    end('late')
+    await settled()
+    expect(ask!()).toBe(false)
+    expect(group.texts()).toEqual([])
+  })
 })
 
 /** An answer with words of #general that waits, as the Group could not be reached. */
