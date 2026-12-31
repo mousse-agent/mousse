@@ -1,4 +1,4 @@
-import { powersOf, REPORTING_POWERS, seatOf, validSeats, type ReportingPower, type ReportingSeat } from '../../../shared/groupReporting'
+import { powersOf, REPORTING_MAY, REPORTING_POWERS, seatOf, validSeats, type ReportingPower, type ReportingSeat } from '../../../shared/groupReporting'
 import type { SetupKey } from '../../../shared/groupSetup'
 import { refusal } from '../bots/responderWire'
 import type { GroupSetupSection } from '../setup/section'
@@ -7,13 +7,6 @@ import type { ReportingLines } from './ReportingLines'
 /** The seats of a plan. Its keys stand where the IDs will be, so the same rules hold for both. */
 export type ReportingPart = { seats: ReportingSeat[] }
 
-const MAY: Record<ReportingPower, string> = {
-  delegate: 'give tasks to the bots that report to it',
-  targets: 'set targets for the bots that report to it',
-  handoff: 'pass work on to bots with the same manager',
-  schedule: 'plan its own check-ins and rollups',
-  tools: 'start the tools you gave it'
-}
 const KIND = { ceo: 'CEO', department: 'Department', project: 'Project' } as const
 
 const schema = {
@@ -76,7 +69,7 @@ export function createReportingSection({ reportingLines }: { reportingLines: Pic
       const powers = [...powersOf(part, botId)]
       const place = `${KIND[kind]}: ${names.bot(botId)} reports to ${reportsTo === undefined ? 'you' : names.bot(reportsTo)}.`
       return powers.length
-        ? { text: `${place} Without asking you, it may ${powers.map((power) => MAY[power]).join('; ')}.`, grants: true }
+        ? { text: `${place} Without asking you, it may ${powers.map((power) => REPORTING_MAY[power]).join('; ')}.`, grants: true }
         : { text: `${place} It does nothing without asking.` }
     }),
     steps: (part) => [{

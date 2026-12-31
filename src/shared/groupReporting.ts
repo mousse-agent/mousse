@@ -16,6 +16,14 @@ export const REPORTING_POWERS = [
   'tools'
 ] as const
 export type ReportingPower = (typeof REPORTING_POWERS)[number]
+/** What the owner reads: "it may ...". */
+export const REPORTING_MAY: Record<ReportingPower, string> = {
+  delegate: 'give tasks to the bots that report to it',
+  targets: 'set targets for the bots that report to it',
+  handoff: 'pass work on to bots with the same manager',
+  schedule: 'plan its own check-ins and rollups',
+  tools: 'start the tools you gave it'
+}
 
 /** One bot's place. A bot has at most one, so its ID names it. */
 export type ReportingSeat = {
@@ -60,6 +68,17 @@ export type ReportingPermit = {
   /** Asked again right before the effect: false once the lines or the signed-in account changed. */
   still(): boolean
 }
+
+/** For a local window alone. It can see the lines and take them away. Nothing here can add to them. */
+export type GroupReportingCalls = {
+  /** Without `account` it is not known now whose Groups these are. `unreadable`: some are kept, and can't be opened. */
+  'groups.reporting.read': [{ groupId: string }, { account?: string; lines?: ReportingLines; unreadable?: true }]
+  /** `version` is the one that was shown; left out for lines that can't be opened. Done already is done. */
+  'groups.reporting.remove': [{ groupId: string; account: string; version?: number }, Record<string, never>]
+}
+export const GROUP_REPORTING_METHODS = [
+  'groups.reporting.read', 'groups.reporting.remove'
+] as const satisfies readonly (keyof GroupReportingCalls)[]
 
 type Seats = Pick<ReportingLines, 'seats'>
 const MANAGER = { department: 'ceo', project: 'department' } as const
