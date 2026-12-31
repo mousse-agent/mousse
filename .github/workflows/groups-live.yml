@@ -91,6 +91,7 @@ jobs:
           tests/net/bridge/routed/computerGroups.test.ts tests/net/bridge/routed/computerResponderCalls.test.ts
           tests/net/bridge/routed/computerGroupVersion.test.ts
           tests/renderer/groupRemoteBotAdd.test.ts tests/renderer/groupBotsElsewhere.test.ts
+          tests/renderer/groupFiles.test.ts tests/renderer/groupComposerFiles.test.ts
   live:
     if: github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && (inputs.bot_startup || inputs.account_devices))
     name: App, server and clients
