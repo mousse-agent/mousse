@@ -232,8 +232,8 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     },
     memory: {
       list: () => ({ entries: [], gauge: 'core 0/2,000' }),
-      hiding: (botId) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
-        .map((row) => ({ value: String(row.secret), mark: '•••••' }))),
+      hiding: (botId, options) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
+        .map((row) => ({ value: String(row.secret), mark: '•••••' })), options),
       forget: () => ({ redacted: [] }),
       edit: (_botId, id) => { throw Object.assign(new Error(`There is no memory entry ${id}.`), { code: 'not_found' }) },
       export: async () => ({ files: [] }),

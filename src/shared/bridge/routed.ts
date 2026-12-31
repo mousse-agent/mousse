@@ -719,10 +719,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
     ['threadId', 'content', 'mode', 'images', 'requestId', ROUTED_STAGED_KEY, ROUTED_AGENT_KEY, ROUTED_FILES_KEY, 'spoken', ROUTED_SENT_FILES_KEY], TRANSCRIPT,
     { required: ['content'], ...staging(['content', 'images', ROUTED_FILES_KEY]), version: ROUTED_AGENT_METHODS['queue.enqueue'], since: { [ROUTED_SENT_FILES_KEY]: ROUTED_SENT_FILES_SINCE['queue.enqueue'], [ROUTED_STAGED_KEY]: 2, [ROUTED_AGENT_KEY]: ROUTED_AGENT_METHODS['queue.enqueue'], [ROUTED_FILES_KEY]: ROUTED_FILES_SINCE['queue.enqueue'], spoken: ROUTED_QUEUE_SPOKEN_SINCE } }
   ),
+  // Version 3: the owner hides quote notes from queue readers and reconciles them on edit.
   'queue.edit': chat(
     'thread',
     ['threadId', 'itemId', 'content', 'mode', 'expectedRevision', ROUTED_STAGED_KEY], TRANSCRIPT,
-    { required: ['itemId'], ...staging(['content']) }
+    { required: ['itemId'], ...staging(['content']), version: 3 }
   ),
   'queue.reorder': chat('thread', ['threadId', 'orderedIds', 'expectedRevision'], TRANSCRIPT, {
     required: ['orderedIds']

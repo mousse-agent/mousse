@@ -23,7 +23,7 @@ import type { AttachedFile } from '../components/ChatComposer'
 import { attachmentPath, createPersonalBotsClient, errorText, personalBotsEvents, type PersonalBotsClient } from '../services/personalBotsClient'
 import { keepEqualById } from '../lib/keepEqual'
 import { botRetryOf } from '../components/bots/botRetry'
-import { expandComposerQuotes, insertQuoteToken, registerQuote, rememberSentQuotes } from '../lib/composerQuotes'
+import { expandComposerQuotes, insertQuoteToken, registerQuote, sentQuoteSourcesOf } from '../lib/composerQuotes'
 import { expandComposerThreadChips } from '../lib/composerThreadChips'
 import { expandComposerBotChips, tagTypedBots } from '../lib/composerBotChips'
 import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
@@ -35,6 +35,7 @@ import { againPictures, resetRemotePictures } from '../lib/remotePictures'
 import type { ChatReference } from '../../shared/chatReferences'
 import { threadLink } from '../../shared/threadLink'
 import { notSentOnItsWay, sendUntilSettled, settleBotSend } from './botSendRetry'
+import type { SentQuoteSource } from '../../shared/quoteSources'
 
 /**
  * The owner's bots in the Chats tab (Bot Phase 1 §5.12): the list, each bot's chat as far as it
@@ -449,7 +450,7 @@ let unsubscribe: Array<() => void> = []
  * Each bot's last send whose words came back after a failure: the same words sent again to the same quoted message
  * reuse its request id. A different (or cleared) quote is a different message, with its own id.
  */
-const failedSends = new Map<string, { text: string; replyToId?: string; clientRequestId: string }>()
+const failedSends = new Map<string, { text: string; replyToId?: string; clientRequestId: string; quotes?: SentQuoteSource[] }>()
 /** Each failed message's Retry, by its id: the request id it sends with, so a second press is the same send. */
 const retrySends = new Map<string, string>()
 /** The id of the bubble shown while the message sent with `clientRequestId` is on its way. */
@@ -1351,7 +1352,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
       }
     },
 
-    setDraft(botId, text) { set((state) => ({ drafts: { ...state.drafts, [botId]: text } })) },
+    setDraft(botId, text) {
+      // The places of a failed send are those of the draft given back, as it is: words typed again are nobody's quote.
+      const failed = failedSends.get(botId)
+      if (failed?.quotes && text !== get().drafts[botId]) failedSends.set(botId, { ...failed, quotes: undefined })
+      set((state) => ({ drafts: { ...state.drafts, [botId]: text } }))
+    },
     setAttachments(botId, attachments) { set((state) => ({ attachments: { ...state.attachments, [botId]: attachments } })) },
     addReference(botId, reference) {
       set((state) => {
@@ -1410,16 +1416,18 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // The same words sent again after a failure reuse their request id, so they are not sent twice. Words sent
       // again while the first are still on their way are a second message, with their own id.
       const previous = failedSends.get(botId)
-      const admission = previous?.text === text && previous.replyToId === replyTo?.id
+      // Where its quotes were selected in this chat: the bot is told, and the quote leads back there. A draft given back
+      // after a failure has the quotes as text, so the failed send's sources stand for them; the same words selected
+      // again somewhere else are another message. Matched by the words before a bot named in them became its tag.
+      const quotes = spokenText === undefined ? sentQuoteSourcesOf(get().drafts[botId] ?? '', typedText, botId).filter((source): source is SentQuoteSource => 'start' in source) : []
+      const admission = previous?.text === text && previous.replyToId === replyTo?.id && (!quotes.length || JSON.stringify(quotes) === JSON.stringify(previous.quotes))
         ? previous
-        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), clientRequestId: options?.requestId ?? crypto.randomUUID() }
+        : { text, ...(replyTo ? { replyToId: replyTo.id } : {}), ...(quotes.length ? { quotes } : {}), clientRequestId: options?.requestId ?? crypto.randomUUID() }
       failedSends.delete(botId)
-      // By the words before a bot named in them became its tag.
-      if (spokenText === undefined) rememberSentQuotes(admission.clientRequestId, get().drafts[botId] ?? '', typedText)
       const shown: BotChatMessage = {
         seq: Number.MAX_SAFE_INTEGER, id: pendingId(admission.clientRequestId), at: new Date().toISOString(), author: 'owner', kind: 'text',
         text, chips: [], ...(attachments.length ? { attachments: attachments.map((attached) => ({ name: attached.file.name, path: '', ...(attached.previewUrl ? { previewUrl: attached.previewUrl } : {}) })) } : {}),
-        ...(replyTo ? { replyTo } : {})
+        ...(replyTo ? { replyTo } : {}), ...(admission.quotes ? { quotes: admission.quotes } : {})
       }
       set((state) => ({
         error: null,
@@ -1434,7 +1442,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
         // "Other…" under one of the questions a message asked together says which one the words answer.
-        const sendOptions = { ...(options?.spoken ? { spoken: true as const } : {}), ...(replyTo?.questionId ? { questionId: replyTo.questionId } : {}) }
+        const sendOptions = { ...(options?.spoken ? { spoken: true as const } : {}), ...(replyTo?.questionId ? { questionId: replyTo.questionId } : {}), ...(admission.quotes ? { quotes: admission.quotes } : {}) }
         attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(Object.keys(sendOptions).length ? [sendOptions] as const : []))
         // Sent again with the same request id while no answer comes, and ended in a bounded time (`botSendRetry.ts`).
         // A message with files is sent again only after an attempt failed, never beside one still going up.
@@ -1510,7 +1518,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       try {
         // A file of a bot of another computer is sent again from its copy here, read first when there is none.
         const files = await filesToSend(botId, again.attachments, readRemoteFile)
-        const message = await bots().send(botId, again.text, clientRequestId, files, again.replyTo)
+        const message = await bots().send(botId, again.text, clientRequestId, files, again.replyTo, ...(again.quotes ? [{ quotes: again.quotes }] as const : []))
         if (owner !== epoch) return
         putMessages(botId, [message])
       } catch (cause) { fail(owner, cause, botId) }

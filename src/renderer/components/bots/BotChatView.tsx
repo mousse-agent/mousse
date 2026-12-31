@@ -33,6 +33,7 @@ import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BubbleTime, clampBotTools, DayLine, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
+import { BotStepsFold } from './BotStepsFold'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
 import { useLinkCard } from '../LinkPreview'
@@ -96,7 +97,7 @@ import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
 import { BOT_TAG } from '../../../shared/botLink'
-import { sentQuoteSource, type QuoteSource } from '../../lib/composerQuotes'
+import type { QuoteSource } from '../../../shared/quoteSources'
 import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessage } from '../../chat/components/agent-elements/quote-jump'
 import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
 import { openAround } from '../../chat/components/agent-elements/find/reveal'
@@ -510,8 +511,6 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
   const bubble = useRef<HTMLDivElement>(null)
   useBubbleTime(bubble)
   const { card, words } = useLinkCard(message.text)
-  // A message on its way has its request id in its id.
-  const request = message.clientRequestId ?? message.id.replace(/^pending:/, '')
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
@@ -527,7 +526,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
           <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: sentQuoteSource(request, index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
+              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: message.quotes?.find((source) => source.quote === index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
             </div>
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
@@ -688,7 +687,9 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
   // the bubble's new height is read: a time still on a line of its own counts as 18 px the bubble then loses again.
   useBubbleTime(bubble, tools)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
-  useLayoutEffect(() => { if (wasLive.current) resize() })
+  // Not while its steps open or close, which move it themselves: it only learns the height they leave it.
+  const stepsMoving = useRef(false)
+  useLayoutEffect(() => { if (wasLive.current) resize(stepsMoving.current) })
   const picked = () => {
     setReacted(true)
     bubble.current?.focus({ preventScroll: true })
@@ -697,6 +698,11 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
   // While a picture's menu is open, the tools beside the bubble step aside for it.
   const [menuOpen, setMenuOpen] = useState(false)
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
+  const stepsMove = (moving: boolean) => {
+    stepsMoving.current = moving
+    clampTools()
+    if (!moving) resize(true)
+  }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
   // Copy takes its cards too, as text.
@@ -730,12 +736,12 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
       {shownFiles.length > 0 && <BotFilePreviews files={shownFiles} messageId={message.id} />}
       {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
-      {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {/* The steps behind one quiet word: "32s" when the bot's computer knows how long it worked, else "Steps". */}
         {hasSteps && <WorkedToggle brief ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
+      {hasSteps && <BotStepsFold open={stepsOpen} bubble={bubble} onMove={stepsMove}><BotSteps rail botId={bot.id} chips={steps} commands={commands} /></BotStepsFold>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
     </div>
     {/* As beside a thread's reply: read it aloud, copy it as written, reply to it. Anchored to the bubble's lower
@@ -866,9 +872,9 @@ function naturalHeight(bubble: HTMLElement): number {
  * (`follow`, which leaves a reader who scrolled up where they are). The returned `resize` is called after each change of
  * its contents (in a layout effect, before the frame is drawn): the bubble holds the height it showed and moves from
  * there each frame (`stepSpring`); a change while it moves only gives it a new target. Off (`on` false, Animation speed
- * Off or reduced motion), it only notes the height.
+ * Off or reduced motion), or asked to (`still`), it only notes the height.
  */
-function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?: () => void): () => void {
+function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?: () => void): (still?: boolean) => void {
   const scale = useMotionScale()
   // A spring already moving takes a new speed at once; with motion off it stops where its target is.
   const scaleRef = useRef(scale)
@@ -886,15 +892,15 @@ function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?
     ref.current?.classList.remove('is-easing')
   }, [ref])
   useEffect(() => stop, [stop])
-  return useCallback(() => {
+  return useCallback((still = false) => {
     const element = ref.current
     const s = state.current
     if (!element || !on) return
-    if (scale === 0) stop()
+    if (scale === 0 || still) stop()
     const height = naturalHeight(element)
     const shown = s.spring ? s.spring.x : s.target
     s.target = height
-    if (s.spring || scale === 0 || shown === undefined || Math.abs(shown - height) < 0.5) return
+    if (s.spring || scale === 0 || still || shown === undefined || Math.abs(shown - height) < 0.5) return
     const spring: Spring = { x: shown, v: 0, last: performance.now() }
     s.spring = spring
     element.classList.add('is-easing')
@@ -1428,6 +1434,7 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
           the owner's, run by Mousse and never sent (runBotCommand.ts). */}
       <BotComposer
         key={bot.id}
+        conversation={bot.id}
         field={field}
         leadingActions={grant}
         notices={<>
@@ -1728,9 +1735,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id, newestSeq, store, unreachable, loaded])
 
   // Every scroll of the transcript goes through one controller (useBotTranscriptScroll.ts): it follows the end, or
-  // holds the row the reader is looking at through every change above or below it. A message the owner sends from
-  // here always goes to the end, as in a messenger; scrolled up, a new reply leaves the reader where they are and Go to
-  // latest says New message.
+  // holds the row the reader is looking at through every change above or below it. Scrolled up, a message the owner
+  // sends from here and the reply to it leave them where they are, and Go to latest says New message once it is there.
   const newest = messages.at(-1)
   const scroll = useBotTranscriptScroll(transcript, { botId: bot.id, lastSeq, newestReply: newest?.author === 'bot' ? newest.id : undefined, sent: pending.length })
   const { away, unseen, landing, toEnd } = scroll
