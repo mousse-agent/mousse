@@ -15,7 +15,7 @@ import { askable, askNote, notAsked, tagsMany, written, type Asked } from './bot
 import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
 import { fitted, messagesOf } from './replyMessages'
 import type { ReportingBounds } from '../../../shared/groupReporting'
-import { reportingNote } from '../reporting/reportingNote'
+import { CREATOR_NOTE, reportingNote } from '../reporting/reportingNote'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import type { ChannelReads, ReadAsCreator, ReadWords } from '../access/ChannelReads'
@@ -1255,11 +1255,21 @@ export class GroupResponders {
         }
         // A bot that reporting lines were set for asks others only along them. A change of them is another grant.
         const bounds = this.deps.reporting?.(groupId)
-        const inLine = bounds?.mayAsk(botId)
+        const seated = bounds?.mayAsk(botId)
         // It is looked at here too: the bot that asks can run on a computer that knows nothing of the lines.
         const asked = from ? bounds?.mayAsk(from) : undefined
-        if (asked && !asked.has(botId)) return this.passed('the asking bot has no line to this one')
-        const ruled = bounds && (inLine || asked) ? ['reporting', bounds.version] : []
+        let beyond: CreatorProof | undefined
+        if (asked && !asked.has(botId)) {
+          // Only the bot that made the Group may, and only for its owner.
+          if (memberId === hostId && askerId === hostId) beyond = await this.deps.creators?.check(groupId, from!).catch(() => undefined)
+          if (!still()) continue
+          if (!beyond) return this.passed('the asking bot has no line to this one')
+        } else if (seated && began?.by === 'owner') beyond = creator
+        // In a turn of its owner's words that bot may ask any of their bots here, whatever its place.
+        const inLine = seated && beyond && !from
+          ? new Set([...seated, ...access.info.bots.filter((bot) => bot.ownerMemberId === hostId).map((bot) => bot.botId)])
+          : seated
+        const ruled = [...(bounds && (seated || asked) ? ['reporting', bounds.version] : []), ...(beyond ? ['creator', String(beyond.version)] : [])]
         const at = inLine ? { ...access, inLine } : access
         let guarded = false
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
@@ -1271,7 +1281,7 @@ export class GroupResponders {
           }, { still: current })
         }
         const note = [
-          bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
+          beyond && !from ? CREATOR_NOTE : bounds?.lines ? reportingNote(bounds.lines, botId, access.info.bots) : '',
           asks ? askNote(at, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
         ].filter(Boolean).join('\n')
         if (personal) {

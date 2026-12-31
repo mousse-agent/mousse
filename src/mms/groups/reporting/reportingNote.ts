@@ -3,6 +3,12 @@ import type { GroupInfo } from '../../../shared/groups'
 
 const KIND = { ceo: 'the CEO', department: 'a department', project: 'a project' } as const
 
+/** Instead of its place, for the bot that made the Group, in a turn that its owner's own words began. */
+export const CREATOR_NOTE = [
+  'You made this Group for your owner, and it is your owner who asks you now. In this Group you may give work to any of their bots, whatever their place.',
+  'That is for this answer and for you alone: no other bot gets more by it. Outside this Group nothing changes.'
+].join('\n')
+
 /** What a bot is told of its place. Mousse holds it to the lines whatever it makes of this. */
 export function reportingNote(lines: ReportingLines, botId: string, bots: Pick<GroupInfo['bots'][number], 'botId' | 'name'>[]): string {
   const seat = seatOf(lines, botId)

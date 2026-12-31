@@ -13,7 +13,7 @@ import type { GroupToolCatalogue } from './mcpTools'
 
 /** Asked for a turn that a bot began: whether the lines of who reports to whom let this bot use its tools. It only narrows. */
 export interface ToolsAuthority {
-  permit(ask: { groupId: string; by: string; power: 'tools' }): Promise<{ decision: { do: string }; still(): boolean }>
+  permit(ask: { groupId: string; by: string; power: 'tools'; begun: undefined }): Promise<{ decision: { do: string }; still(): boolean }>
 }
 /** A bot this computer runs in a channel. `mousseBotId`: which personal bot of the owner it is. */
 export type ToolsBot = { account: string; groupId: string; channelId: string; memberId: string; botId: string; mousseBotId: string }
@@ -107,7 +107,7 @@ export class ChannelTools {
     if (byBot) {
       if (!this.deps.reporting) return undefined
       try {
-        const permit = await this.deps.reporting.permit({ groupId: bot.groupId, by: bot.botId, power: 'tools' })
+        const permit = await this.deps.reporting.permit({ groupId: bot.groupId, by: bot.botId, power: 'tools', begun: undefined })
         if (permit.decision.do !== 'go') return undefined
         permitted = () => permit.still()
       } catch (error) {

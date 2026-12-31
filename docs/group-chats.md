@@ -474,6 +474,11 @@ remove them there, also offline.
 - **Up:** what a bot may not do goes to the nearest working bot above it that may, else to the owner. A bot that is
   stuck can always go to the one above it.
 - In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
+- **The bot that made the Group** for its owner has their say while it lasts: in a turn that the owner's own words began it
+  may give tasks, set targets, hand work on and plan check-ins for any of their bots there, whatever its place. In any other
+  turn, for tools and for every other bot, only the lines count. When its owner ends it, its place counts again, or nothing
+  if it has none. The Group's server is told nothing of it: it has no limit for that bot meanwhile, and gets the one of its
+  place once the say ended.
 - **Taken away:** a bot that loses its place asks no other bot by itself, also not those it could ask before it had one.
   Only a place that its owner approves again changes that. It still answers people.
 - **Changed:** a setup card can change lines that are there. It lists what stays, changes and ends, and does nothing when
@@ -541,8 +546,10 @@ computers don't have them. People in a channel read only what a bot says there. 
 
 - No bot can let itself or another one read more: only your approved card does.
 - **The bot that made the Group for you** reads, adds and changes the targets and tasks of all your bots there, without a line
-  on the card, but only when you ask it something yourself. When somebody else asks, when another bot does, or when the result
-  of its work comes back, it has what any other bot has. It is checked at each call and once more right before a change is
+  on the card, when you ask it something yourself, and when the result of work it gave for you comes back, within the limits
+  of such a chain. When somebody else asks, or another bot does, it has what any other bot has. A result is another bot's
+  words: the bot is told to take it as information. Only the latest state of a target is kept, so an earlier one can't be
+  brought back. The bot's say is checked at each call and once more right before a change is
   kept, so **End** in Group settings also stops one under way. The list shows that bot as the one who changed it, never you.
 - The bot's place, yours in each channel and the account are read again at each call, and the reporting line once more right
   before a change is kept. A target the bot may not read sounds the same as one that is not there.
