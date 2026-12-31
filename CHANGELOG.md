@@ -8,6 +8,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - People in Groups now have their picture. The one of your Mousse ID is there by itself, and on your own card you can choose another one for one Group.
 - In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
+- Photos in Groups have round corners on every side, and a press beside a wide photo no longer opens it.
 - In Groups, type @ to mention people as well as bots, or @channel for everyone in the channel. A message that mentions you stands out, and its notification no longer gets lost when others come right after it.
 - A Group that shows "No answer" now comes back by itself soon after its server does, and so do its bots. Before, it could stay that way until you pressed it.
 - A Group whose server needs an update now says so on its row and in its channels, and goes on by itself after the update. Messages you write meanwhile wait and are sent then.
