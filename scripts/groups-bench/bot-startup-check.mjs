@@ -840,7 +840,7 @@ async function runGroupSetupScenario() {
   })
   const setup = async () => (await desktop.request('groups.setup.list', { mousseBotId: bots[CEO] })).setups[0]
   const told = (one) => JSON.stringify(one && { state: one.state, steps: one.steps.map(({ id, state, reason }) => [id, state, reason]) })
-  const card = () => desktop.js(`document.querySelector('.group-setup-card')?.innerText.replace(/\n+/g, ' / ') ?? ''`)
+  const card = () => desktop.js(`document.querySelector('.group-setup-card')?.innerText.replace(/\\n+/g, ' / ') ?? ''`)
   const openChat = async () => {
     const row = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes(${JSON.stringify(CEO)}) && x.checkVisibility())`
     await until('the bot is listed', 30_000, async () => (await desktop.js(`!!${row}`)) || undefined)
