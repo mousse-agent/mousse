@@ -66,6 +66,7 @@
       "when": ["src/renderer/**", "src/shared/**/*.css"],
       "run": [
         "tests/renderer/**/*.test.ts",
+        "tests/mms/groups/windowMethods.test.ts",
         "tests/platformMainBundleImports.test.ts",
         "tests/*Css*.test.ts",
         "tests/*css*.test.ts",
