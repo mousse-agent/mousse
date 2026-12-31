@@ -311,15 +311,22 @@ export class EngineHost {
     this.port.calledBy?.(caller, typeof h.name === 'string' ? h.name : '', features, deviceKind, helloAbout(h))
   }
 
-  /** Today's hello reply. `access`: what the caller may do here; the role of its grant (§8.4) says nothing of that. */
+  /**
+   * Today's hello reply. `access`: what the caller may do here; the role of its grant (§8.4) says nothing of that.
+   * `computerId`: this computer's public id, said and not proven, so a phone let in by the account alone (its hello is
+   * plain) can name this computer in the references it copies and opens.
+   */
   private helloReply(role: string | undefined): EngineMessage['header'] {
+    // Not `computer`: beside no key and challenge that field reads as a malformed proof (`readHelloProof`).
+    const computerId = this.port.proof?.self()?.computer
     return {
       t: 'hello',
       proto: 1,
       name: this.port.name(),
       features: [...(this.port.features?.() ?? SESSION_FEATURES)],
       access: { level: this.port.level(this.port.caller(this.connection)) },
-      ...(role ? { role } : {})
+      ...(role ? { role } : {}),
+      ...(computerId ? { computerId } : {})
     }
   }
 

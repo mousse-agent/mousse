@@ -40,7 +40,7 @@ html[data-theme='high-contrast'] :is(.toggle-switch, .tick-box) {
 }
 
 .toggle-switch.on path,
-.tick-box :checked + .tick-mark path,
+.tick-box:has(:checked) path,
 [aria-checked='true'] > .tick-box path {
   d: path('M1.5 7.5L7.5 13.5L19.5 1.5');
 }
@@ -169,13 +169,13 @@ html[data-theme='high-contrast'] .toggle-switch.on .switch-cap::before {
   color: var(--tick-on);
 }
 
-.tick-box :checked + .tick-mark path,
+.tick-box:has(:checked) path,
 [aria-checked='true'] > .tick-box path {
   filter: drop-shadow(0 0 4px var(--tick-glow));
 }
 
 /* Half done: the first arm has folded, the second still lies flat. */
-.tick-box :indeterminate + .tick-mark path {
+.tick-box:has(:indeterminate) path {
   d: path('M1.5 4.5L7.5 10.5L19.5 10.5');
 }
 
@@ -184,7 +184,7 @@ html[data-theme='high-contrast'] .toggle-switch.on .switch-cap::before {
   color: var(--tick-hover);
 }
 
-:is(label:hover .tick-box, .tick-box:hover) :enabled:not(:checked, :indeterminate) + .tick-mark path {
+:is(label:hover .tick-box, .tick-box:hover):has(:enabled:not(:checked, :indeterminate)) path {
   d: path('M1.5 6.5L7.5 10L19.5 4.5');
 }
 

@@ -412,9 +412,6 @@
   font-size: 12.5px;
   color: var(--text-secondary);
 }
-.group-private-about span {
-  white-space: pre-wrap;
-}
 .group-private-start {
   flex: 1;
   padding-top: 12px;
@@ -460,7 +457,7 @@
   justify-content: space-between;
   gap: 8px;
 }
-.group-private-list button > span + span {
+.group-private-list button > span:where(:not(:first-child)) {
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -805,7 +802,7 @@
   background: var(--bg-primary);
   box-shadow: 0 0 0 1.5px var(--bg-primary);
 }
-.group-replies-faces > span + span {
+.group-replies-faces > span:where(:not(:first-child)) {
   margin-left: -4px;
 }
 .group-replies-faces .chat-avatar {

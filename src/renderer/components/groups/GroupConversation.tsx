@@ -8,11 +8,11 @@ import type { GroupMessage } from '../../../shared/groupMessages'
 import type { PrivateMessage } from '../../../shared/groupPermissions'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupSend, type GroupSummary } from '../../../shared/groups'
+import { groupLine } from '../../../shared/groupWords'
 import { ArrowUpRight, Lock, LockOpen } from '../../lib/icons'
 import { replyOpening, sentMessageWords } from '../../lib/composerReply'
 import { motionOff, scaleMotionMs } from '../../lib/motion'
 import { botThreadReferenceRefusal, botThreadRefusal } from '../../lib/threadReference'
-import { parseThreadLink } from '../../../shared/threadLink'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
 import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import { groupTimeline, type Outgoing } from '../../stores/groupOutbox'
@@ -29,8 +29,6 @@ import { botDayLabel, botGroupTime, placeMessages } from '../bots/messageGroups'
 import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import type { ComposerKeyHint } from '../PastedKeyHint'
-import { WithSentQuotes } from '../QuotePill'
-import { ThreadChip } from '../ThreadChip'
 import { showToast } from '../ui/Toast'
 import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
 import { parseWireBotLook } from './groupBotLooks'
@@ -44,6 +42,7 @@ import type { BoxFile, GroupFiles } from '../../stores/groupFiles'
 import { attachmentChipKey, attachmentChipRegistry, findAttachmentChips, unregisterAttachmentChips } from '../../lib/composerAttachmentChips'
 import { GroupReactionBadges, useGroupReactions, type RowReactions } from './GroupReactions'
 import { BotReactionBar } from '../bots/BotReactions'
+import { GroupMessageText } from './GroupMessageText'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import { senderName } from './GroupFaces'
 import { keepTabStop, onRowKeys } from './groupRowKeys'
@@ -104,16 +103,20 @@ const flat = (text: string) => text.replace(/\s+/g, ' ').trim()
 
 /** The message a quote's words came from: the nearest of `earlier`, by the sender a reply names when one fits. */
 export function quotedMessage(quote: string, earlier: readonly GroupDisplayMessage[], group: Pick<GroupInfo, 'members' | 'bots'>): GroupDisplayMessage | undefined {
-  const words = flat(quote).replace(/…$/, '')
-  if (!words) return undefined
   const newestFirst = [...earlier].reverse()
-  // Someone may have another name by now: then the words alone say which.
-  const unnamed = words.slice(words.indexOf(': ') + 2)
-  return (
-    newestFirst.find((m) => `${senderName(m, group)}: ${flat(ownWords(m))}`.startsWith(words)) ??
-    newestFirst.find((m) => flat(ownWords(m)).includes(words)) ??
-    (words.includes(': ') && unnamed ? newestFirst.find((m) => flat(ownWords(m)).startsWith(unnamed)) : undefined)
-  )
+  // A reply names the words without their marks. Older ones, and those of other apps, have the marks too.
+  for (const said of [(text: string) => groupLine(text, Infinity), flat]) {
+    const words = said(quote).replace(/…$/, '')
+    if (!words) return undefined
+    // Someone may have another name by now: then the words alone say which.
+    const unnamed = words.slice(words.indexOf(': ') + 2)
+    const found =
+      newestFirst.find((m) => `${senderName(m, group)}: ${said(ownWords(m))}`.startsWith(words)) ??
+      newestFirst.find((m) => said(ownWords(m)).includes(words)) ??
+      (words.includes(': ') && unnamed ? newestFirst.find((m) => said(ownWords(m)).startsWith(unnamed)) : undefined)
+    if (found) return found
+  }
+  return undefined
 }
 
 /** The person's last message here, on its way or sent, which Up in an empty box brings back. */
@@ -264,8 +267,7 @@ function GroupMessageRow({
   const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
-  const words = ownWords(message, drafts)
-  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(words) }, message)
+  const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(groupLine(ownWords(message, drafts))) }, message)
   const hasSteps = Boolean(runMeta && ((runMeta.chips?.length ?? 0) > 0 || (runMeta.commands?.length ?? 0) > 0))
   const speechKey = `group:${groupId}:${channelId}:${message.messageId}`
 
@@ -290,7 +292,7 @@ function GroupMessageRow({
       data-message-id={message.messageId}
       data-row={rowKey}
       tabIndex={-1}
-      aria-label={[isOwn ? 'You' : sender, said, words].filter(Boolean).join(', ')}
+      aria-label={[isOwn ? 'You' : sender, said, groupLine(ownWords(message, drafts))].filter(Boolean).join(', ')}
     >
       <div className="group-row-side">
         {!starts ? time : senderLook ? <BotFace look={senderLook} state="idle" size={32} view="head" still /> : <ChatAvatar name={sender} />}
@@ -310,7 +312,7 @@ function GroupMessageRow({
           )}
           {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
           <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
-            {asked ? asked.lead : isBot ? text : <WithSentQuotes text={text} render={isOwn ? withThreadChips : plainWords} onShowQuote={onShowQuote} />}
+            <GroupMessageText text={asked ? asked.lead : text} by={isBot ? 'bot' : isOwn ? 'me' : 'person'} onShowQuote={onShowQuote} />
           </div>
           {asked && (
             <GroupQuestionCard
@@ -362,15 +364,6 @@ function GroupMessageRow({
     </article>
   )
 }
-
-const plainWords = (words: string) => words
-const THREAD_LINKS = /(mousse:\/\/thread\/[\w-]+(?::[\w-]+)?\/?)/i
-/** The person's own words, each thread they tagged as its chip. A link from someone else is of a thread not on this account. */
-const withThreadChips = (words: string) =>
-  words.split(THREAD_LINKS).map((part, index) => {
-    const threadId = index % 2 ? parseThreadLink(part) : null
-    return threadId ? <ThreadChip key={index} threadId={threadId} /> : part
-  })
 
 const TRANSFER_CONTROL_PREFIXES = ['[mousse:transfer:offer:v1] ', '[mousse:transfer:accept:v1] ']
 /** Only a well-formed control envelope (prefix + JSON object with a transferId) is hidden; other text shows. */
