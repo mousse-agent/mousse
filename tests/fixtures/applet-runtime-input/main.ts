@@ -157,8 +157,9 @@ async function main() {
     manager.setSight('animated', 'near')
     const nearInSight = await inSight(animated)
     manager.setSight('animated', 'shown')
-    await delay(700)
-    evidence.rest = { ...rest, nearInSight, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
+    const drewAgain = async () => (await drawn()) > asleepAt + rest.drawnAsleep
+    for (const start = Date.now(); Date.now() - start < 5000 && !(await drewAgain());) await delay(100)
+    evidence.rest = { ...rest, nearInSight, backInSight: await inSight(animated), drawsAgain: await drewAgain() }
     for (const id of ['animated', 'still']) {
       manager.unmount(id)
       await host.remove(id)

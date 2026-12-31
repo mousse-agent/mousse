@@ -57,17 +57,22 @@ function readInputs(dir) {
   const pkgFile = join(dir, 'package.json')
   const lockFile = join(dir, 'package-lock.json')
   if (!existsSync(pkgFile) || !existsSync(lockFile)) throw new Error(`package.json and package-lock.json are required in ${dir}.`)
-  const lockBytes = readFileSync(lockFile)
-  return { pkg: JSON.parse(readFileSync(pkgFile, 'utf8')), lock: JSON.parse(lockBytes.toString('utf8')), lockBytes }
+  return { pkg: JSON.parse(readFileSync(pkgFile, 'utf8')), lock: JSON.parse(readFileSync(lockFile, 'utf8')) }
 }
 
-function depsKey({ pkg, lockBytes }) {
+/** The lockfile without the app's own version, which changes nothing that is installed. */
+function lockHash(lock) {
+  const root = lock.packages?.['']
+  return sha256(JSON.stringify({ ...lock, version: undefined, ...(root && { packages: { ...lock.packages, '': { ...root, version: undefined } } }) }))
+}
+
+function depsKey({ pkg, lock }) {
   const manifest = {}
   for (const k of MANIFEST_FIELDS) if (pkg[k] !== undefined) manifest[k] = pkg[k]
   const scripts = {}
-  for (const k of ['preinstall', 'install', 'postinstall']) if (pkg.scripts?.[k] !== undefined) scripts[k] = pkg.scripts[k]
+  for (const k of ['preinstall', 'install', 'postinstall', 'prepare']) if (pkg.scripts?.[k] !== undefined) scripts[k] = pkg.scripts[k]
   if (Object.keys(scripts).length) manifest.scripts = scripts
-  return sha256(JSON.stringify({ v: RECEIPT_VERSION, lock: sha256(lockBytes), manifest: sha256(JSON.stringify(stable(manifest))), platform: process.platform, arch: process.arch, nodeAbi: String(process.versions.modules) }))
+  return sha256(JSON.stringify({ v: RECEIPT_VERSION, lock: lockHash(lock), manifest: sha256(JSON.stringify(stable(manifest))), platform: process.platform, arch: process.arch, nodeAbi: String(process.versions.modules) }))
 }
 
 function missingOptionalWitness(dir, { pkg, lock }) {

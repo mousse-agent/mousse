@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { expect } from 'vitest'
 import { newId, type InviteId, type NodeId } from '../../../src/shared/net'
 import {
   SshBootstrap,
@@ -216,4 +217,25 @@ export async function bed(
     for (const bootstrap of made) await bootstrap.close()
   })
   return result
+}
+
+/** Runs a setup to the end and returns its final status. */
+export async function finish(ssh: SshBootstrap, id: string, timeoutMs = 8_000) {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const status = await ssh.status(id)
+    if (status.phase !== 'running') return status
+    if (Date.now() > deadline) throw new Error(`setup did not finish: ${JSON.stringify(status)}`)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+/** Checks the host, trusts its key and checks again: ready for a setup. */
+export async function probed(b: Bed, options = {}) {
+  const ssh = b.make(options)
+  const first = await ssh.check('box')
+  expect(first.phase).toBe('untrusted')
+  expect((await ssh.trust({ host: 'box', fingerprint: first.hostKey!.fingerprint })).ok).toBe(true)
+  const check = await ssh.check('box')
+  expect(check.phase).toBe('probed')
+  return { ssh, check }
 }

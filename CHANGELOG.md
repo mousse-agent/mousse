@@ -9,6 +9,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In the sidebar the name of a channel now has the whole row. Its info button shows on the row you point at.
 - In Groups, type @ to mention people as well as bots, or @channel for everyone in the channel. A message that mentions you stands out, and its notification no longer gets lost when others come right after it.
 - Channels in Groups open with their messages first, without waiting for who can read them. After your computer was offline you stay at the message you were reading, however many came meanwhile.
+- Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
 - In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
 - In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
