@@ -5,6 +5,7 @@ const thinking: HeldStep = { kind: 'thinking', label: 'Thinking…' }
 const run = (file: string): HeldStep => ({ kind: 'running-tool', label: 'Running', detail: file, tool: 'tool-Bash' })
 const ran = (file: string): HeldStep => ({ kind: 'ran-tool', label: 'Ran', detail: file, tool: 'tool-Bash' })
 const preparing: HeldStep = { kind: 'preparing-tool', label: 'Preparing', tool: 'tool-Bash' }
+const headline = (detail: string): HeldStep => ({ kind: 'headline', label: '', detail })
 const stopping: HeldStep = { kind: 'stopping', label: 'Stopping…' }
 
 /** What the line shows as the turn's step goes through `steps` (from when, which), and when, looking again only when it says to. */
@@ -55,6 +56,11 @@ describe('a line that holds each step long enough to read', () => {
       when: 'there is nothing to say, a first step comes, or the turn is stopped: at once',
       steps: [[0, run('a')], [50, null], [60, run('b')], [100, stopping]],
       line: ['0: Running a', '50: -', '60: Running b', '100: Stopping…'],
+    },
+    {
+      when: 'a headline is still being written: each word shows as it comes, and the next headline waits its turn whole',
+      steps: [[0, headline('Read')], [50, headline('Read the `docs')], [100, headline('Read the docs first')], [200, headline('Then')], [250, headline('Then test')]],
+      line: ['0: Read', '50: Read the `docs', '100: Read the docs first', '620: Then test'],
     },
   ])('$when', ({ steps, line }) => {
     expect(shown(steps)).toEqual(line)

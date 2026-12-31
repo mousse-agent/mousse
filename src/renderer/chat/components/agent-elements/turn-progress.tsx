@@ -580,9 +580,10 @@ export function TurnProgressRow({
     return () => window.clearInterval(timer);
   }, [until]);
   // What the lines show of it, a moment behind when it changes faster than it can be read. What is announced is not.
-  const step = useHeldStep(progress);
+  const { shown: step } = useHeldStep(progress);
   const thinks = Boolean(step && THINKING_KINDS.has(step.kind));
-  const line = useHeldStep(headline ? { kind: "headline", label: "", detail: headline } : null, HEADLINE_MS)?.detail;
+  const { shown: heldHeadline, since: headlineSince } = useHeldStep(headline ? { kind: "headline", label: "", detail: headline } : null, HEADLINE_MS);
+  const line = heldHeadline?.detail;
   // A headline that comes above a step already on screen makes room for itself instead of pushing the step down.
   const alone = useRef(false);
   useEffect(() => {
@@ -628,7 +629,7 @@ export function TurnProgressRow({
       <div className="turn-live-text an-row-stack min-w-0 max-w-full">
       {line && (
         <Headline title={liveThoughtText(thoughtText) || line} makesRoom={alone.current}>
-          <Swap id={line} className="turn-live-headline-swap">
+          <Swap id={String(headlineSince)} className="turn-live-headline-swap">
             <TextShimmer as="span" className="turn-live-headline">{line}</TextShimmer>
           </Swap>
         </Headline>

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
  * long enough to read; then the line goes to the newest one, however many came meanwhile. Two kinds must last a moment
  * before they show: one that is often a blink (`BLINKS`), and the one the line has just left, so that two steps taking
  * turns do not flicker. A step that only says more about the one shown ("Preparing Bash…", then "Running Bash npm test",
- * then "Ran npm test") takes its place sooner.
+ * then "Ran npm test") takes its place sooner. A headline still being written shows each word as it comes.
  */
 export type HeldStep = { kind: string; label: string; detail?: string; tool?: string };
 
@@ -37,6 +37,10 @@ export const EMPTY_LINE: HeldLine<never> = { shown: null, since: -Infinity, left
 
 const idOf = (step: HeldStep) => `${step.tool ?? step.kind}|${step.detail ?? ""}`;
 const isSame = (a: HeldStep, b: HeldStep) => idOf(a) === idOf(b) && a.label === b.label;
+/** A headline's words alone: its marks come and go while it is written ("run `npm", then "run npm test"). */
+const wordsOf = (step: HeldStep) => (step.detail ?? "").replace(/[*_`…]/g, "");
+/** `next` is the headline `step`, with more of its words written. */
+const isMoreOf = (step: HeldStep, next: HeldStep) => step.kind === "headline" && next.kind === "headline" && wordsOf(next).startsWith(wordsOf(step));
 
 /**
  * The line at `now`, with `step` the turn's true step, and in how many ms to look again when something still waits.
@@ -57,8 +61,9 @@ export function holdStep<T extends HeldStep>(line: HeldLine<T>, step: T | null, 
 
   const waiting = [...line.waiting];
   const tail = waiting.at(-1);
+  if (!tail && isMoreOf(shown, step)) return { line: { ...line, shown: step } };
   if (!isSame(tail?.step ?? shown, step)) {
-    if (tail && idOf(tail.step) === idOf(step)) waiting[waiting.length - 1] = { step, from: tail.from };
+    if (tail && (idOf(tail.step) === idOf(step) || isMoreOf(tail.step, step))) waiting[waiting.length - 1] = { step, from: tail.from };
     else {
       if (tail) waiting[waiting.length - 1] = { ...tail, to: now };
       waiting.push({ step, from: now });
@@ -84,8 +89,8 @@ export function holdStep<T extends HeldStep>(line: HeldLine<T>, step: T | null, 
   return { line: { ...line, waiting }, again: Number.isFinite(again) ? again : undefined };
 }
 
-/** `step` as a line shows it (`holdStep`). It renders again when a step that waits may show. */
-export function useHeldStep<T extends HeldStep>(step: T | null, hold = STEP_MS): T | null {
+/** `step` as a line shows it (`holdStep`), and since when. It renders again when a step that waits may show. */
+export function useHeldStep<T extends HeldStep>(step: T | null, hold = STEP_MS): Pick<HeldLine<T>, "shown" | "since"> {
   const [, look] = useState(0);
   const line = useRef<HeldLine<T>>(EMPTY_LINE);
   const held = holdStep(line.current, step, performance.now(), hold);
@@ -95,5 +100,5 @@ export function useHeldStep<T extends HeldStep>(step: T | null, hold = STEP_MS):
     const timer = window.setTimeout(() => look((n) => n + 1), Math.ceil(held.again));
     return () => window.clearTimeout(timer);
   });
-  return held.line.shown;
+  return held.line;
 }
