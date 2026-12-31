@@ -1,7 +1,6 @@
 /**
- * What a bot's turn hands over at its end is its final message only. The model's notes between tool calls ("Bash ate the $
- * signs; using a heredoc.") are not part of it: work's never reach its owner's chat, a chat turn's are posted as each call
- * begins (`BotEngine.stepStarted`). The turn runs through the real
+ * The final reply of a bot turn excludes notes before calls. Each finished row is also available to
+ * the bot as it reads a follow-up and when the turn settles. The turn runs through the real
  * orchestrator on Claude Code; the runtime's events are hand-authored (they prove Mousse's side only), shaped like the
  * Claude driver's: text, a tool call, more text, and the turn's whole text as its result.
  */
@@ -9,7 +8,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, expect, it, vi } from 'vitest'
-import { BotRoomAbort, type BotTurnDispatcher, type BotTurnSteer } from '../../src/mms/bots/activation/dispatcher'
+import { BotRoomAbort, type BotTurnDispatcher, type BotTurnSteer, type BotTurnWords } from '../../src/mms/bots/activation/dispatcher'
 import { setSharedShellPath } from '../../src/mms/harness/shellPath'
 import type { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { MousseMainService } from '../../src/mms/MousseMainService'
@@ -45,12 +44,13 @@ afterAll(async () => {
 })
 
 type Chat = ClaudeSubscriptionProviderService['chat']
+type Outcome = Parameters<BotTurnDispatcher['settle']>[1]
 
 /**
  * Runs one bot dispatch whose runtime does `script`, through the profile's effect worker as any bot dispatch runs.
  * Returns what the dispatch settled with (the bot's reply) and the thread's reply rows.
  */
-async function botTurn(script: (input: Parameters<Chat>[0], time: AbortController) => Promise<string>, options: { lane?: 'chat' | 'run'; events?: string[]; steer?: BotTurnSteer; unheard?: HeardPart[] } = {}): Promise<{ settled: { text?: string; messageId?: string }; rows: string[]; ids: string[] }> {
+async function botTurn(script: (input: Parameters<Chat>[0], time: AbortController) => Promise<string>, options: { lane?: 'chat' | 'run'; events?: string[]; steer?: BotTurnSteer; unheard?: HeardPart[] } = {}): Promise<{ settled: Outcome; rows: string[]; ids: string[]; since: string[] }> {
   // `lane`: a bot's chat turn on its home thread, or its work on a thread of its own, as the engine makes them; `events`:
   // every message event of the thread, as windows and phones get them.
   const thread = options.lane ? main.threads.ensureExecutionThread(`bot-${options.lane}:${Math.random()}`, 'Bot thread', undefined, undefined, { botOwned: true }) : main.threads.createThread('Bot run')
@@ -59,7 +59,7 @@ async function botTurn(script: (input: Parameters<Chat>[0], time: AbortControlle
   for (const name of ['thread-message', 'thread-message-updated', 'thread-messages'] as const) main.orchestrator.on(name, heard)
   const scratch = mkdtempSync(join(home, 'scratch-'))
   const time = new AbortController()
-  const settled: Array<{ text?: string; messageId?: string }> = []
+  const settled: Outcome[] = []
   const dispatcher: BotTurnDispatcher = {
     prepare: (payload) => ({
       activationId: payload.activationId,
@@ -96,7 +96,7 @@ async function botTurn(script: (input: Parameters<Chat>[0], time: AbortControlle
     for (const name of ['thread-message', 'thread-message-updated', 'thread-messages'] as const) main.orchestrator.off(name, heard)
   }
   const replies = (main.threads.loadThreadData(thread.id).messages ?? []).filter((message) => message.role === 'assistant' && !message.kind)
-  return { settled: settled[0]!, rows: replies.map((message) => message.content), ids: replies.map((message) => message.id) }
+  return { settled: settled[0]!, rows: replies.map((message) => message.content), ids: replies.map((message) => message.id), since: replies.map((message) => message.timestamp) }
 }
 
 const NOTE = 'Bash ate the $ signs; using a heredoc.'
@@ -139,7 +139,7 @@ it('work cut because it ran out of room hands back the reply it was writing, not
     time.abort(new BotRoomAbort())
     return whole
   })
-  expect(settled).toEqual({ text: 'So far: the computer is called studio.' })
+  expect(settled.text).toBe('So far: the computer is called studio.')
 }, 60_000)
 
 it('a chat turn that writes nothing after its last call hands over what it wrote before it', async () => {
@@ -148,9 +148,9 @@ it('a chat turn that writes nothing after its last call hands over what it wrote
 }, 60_000)
 
 /** The owner's message reaching the turn as the bot's steer, read as Claude reads it: before its answer streams. */
-function ownerMessage(): { steer: BotTurnSteer; replies: Array<{ messageId: string; text: string } | undefined>; read: (input: Parameters<Chat>[0], onText?: (text: string) => void) => Promise<void> } {
+function ownerMessage(): { steer: BotTurnSteer; replies: Array<readonly BotTurnWords[] | undefined>; read: (input: Parameters<Chat>[0], onText?: (text: string) => void) => Promise<void> } {
   let waiting = true
-  const replies: Array<{ messageId: string; text: string } | undefined> = []
+  const replies: Array<readonly BotTurnWords[] | undefined> = []
   const steer: BotTurnSteer = {
     attached: () => {},
     peek: () => (waiting ? 'also hetzner raised prices' : undefined),
@@ -189,7 +189,7 @@ it.each([
   ['a note before a tool call stays a note', true]
 ] as const)('when the owner writes mid-turn, %s; the turn\'s reply is what it wrote after', async (_label, noteFirst) => {
   const owner = ownerMessage()
-  const { settled, ids } = await botTurn(async (input) => {
+  const { settled, ids, since } = await botTurn(async (input) => {
     const before = noteFirst ? 'Searching the web.' : TABLE
     input.onText(before)
     if (noteFirst) {
@@ -201,8 +201,17 @@ it.each([
     input.onText(`${before}\n\n${ANSWER}`)
     return `${before}\n\n${ANSWER}`
   }, { lane: 'chat', steer: owner.steer })
-  expect(owner.replies).toEqual([noteFirst ? undefined : { messageId: ids[0], text: TABLE }])
+  expect(owner.replies).toEqual([[{ messageId: ids[0], text: noteFirst ? 'Searching the web.' : TABLE, since: since[0] }]])
   expect(settled.text).toBe(ANSWER)
+  expect(settled.written).toEqual([...owner.replies[0]!, { messageId: ids[1], text: ANSWER, since: since[1] }])
+}, 60_000)
+
+it('a failure keeps the words it cut as an incomplete reply', async () => {
+  const { settled, ids, since } = await botTurn(async (input) => {
+    input.onText('The price is')
+    throw new Error('provider failed')
+  }, { lane: 'chat' })
+  expect(settled.written).toEqual([{ messageId: ids[0], text: 'The price is', since: since[0], cut: true }])
 }, 60_000)
 
 it('what the owner did not hear of a spoken reply goes with their message mid-turn, or else with the turn, and never into the chat', async () => {

@@ -61,7 +61,7 @@ export interface TranscriptHooks {
   emitUpdated(message: ChatMessage): void
   /** `force` writes now; otherwise the owner may debounce. */
   persist(force: boolean): void
-  /** The Run Engine run the current turn executes, stamped on each activity item. */
+  /** The run the current turn executes, stamped on its rows and activity items. */
   currentRunId?(): string | undefined
   /** The reply's text is whole: its last streamed update went out, or the turn's end rewrote it. */
   replyClosed?(id: string): void
@@ -356,7 +356,7 @@ export class TranscriptAssembler {
     }
     // Its text was taken back (`CumulativeStream.rewind`): no row to keep.
     if (!event.content && this.abandonAssistant('', true)) return
-    this.updateAssistant(messageId, event.content, false)
+    this.updateAssistant(messageId, event.content, false, undefined, event.incomplete)
     this.state.lastCompletedAssistantMessageId = messageId
     this.state.lastCompletedAssistantContent = event.content
     this.state.activeAssistantMessageId = null
@@ -917,6 +917,9 @@ export class TranscriptAssembler {
   private add(message: ChatMessage): void {
     // Text streamed so far reaches clients before the new message does.
     this.flushText()
+    // A bot reads the turn's rows at each step and steer, before the turn's history is saved.
+    const runId = this.hooks.currentRunId?.()
+    if (runId) message.turnId = runId
     this.hooks.addMessage(message)
     this.hooks.emitAdded(message)
     this.hooks.persist(false)

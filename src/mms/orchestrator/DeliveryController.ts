@@ -119,6 +119,7 @@ export class DeliveryController implements TurnDeliveryPort {
   private delivery: TurnDelivery | undefined
   private closed = false
   private compacting = false
+  private writing = false
   /** The provider refused a mid-turn offer for good: nothing more goes in mid-turn until its turn ends. */
   private midTurnClosed = false
   /** What runs and what waits when a person's steer last went in by an automatic interrupt (`interruptsNow`). */
@@ -173,7 +174,14 @@ export class DeliveryController implements TurnDeliveryPort {
     }
   }
 
+  writingReply(writing: boolean): void {
+    if (this.writing === writing) return
+    this.writing = writing
+    if (!writing) this.wake()
+  }
+
   async atBoundary(): Promise<boolean> {
+    this.writing = false
     // The provider's next turn may take what a refusal kept for its end.
     this.midTurnClosed = false
     this.autoTried = undefined
@@ -460,7 +468,7 @@ export class DeliveryController implements TurnDeliveryPort {
     if (this.options.asking() || this.compacting) return false
     if (trigger === 'boundary' || trigger === 'interrupt') return true
     const caps = this.options.caps
-    if (this.midTurnClosed || caps.humanSteerMode === 'turn_end') return false
+    if (this.writing || this.midTurnClosed || caps.humanSteerMode === 'turn_end') return false
     if (person) return caps.humanSteerMode === 'native' || this.options.foreground().length === 0
     return caps.agentNoticeDelivery === 'native_background' || this.options.foreground().length === 0
   }

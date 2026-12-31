@@ -36,6 +36,7 @@ import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
 import { deliveryControl, type DeliveryControl } from '../support/deliveryControl'
 import type { PendingUserQuestions, UserQuestionAnswers } from '../../src/shared/types'
 import { serializeAppError, type AppError } from '../../src/shared/errors'
+import { turnWords } from '../../src/mms/bots/activity/statusLine'
 import { transcriptSink } from '../support/transcriptSink'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
@@ -1969,6 +1970,50 @@ describe('a bot turn on Codex', () => {
     }
     return { bot, calls }
   }
+
+  it.each([
+    ['waits for a visible answer to finish, then steers before the server turn ends', false],
+    ['steers before the first word, marking a reply cut in flight', true]
+  ] as const)('a bot chat %s', async (_when, cut) => {
+    const { bot } = botIn(home)
+    const dc = deliveryControl(CODEX_CAPS, { countedTokens: true })
+    const { sink, messages } = transcriptSink()
+    const first = message('a', ['First ', 'answer.'])
+    const accepted: ReturnType<typeof turnWords>[] = []
+    const consume = dc.ctl.delivery.consumed
+    dc.ctl.delivery.consumed = (token) => {
+      accepted.push(turnWords(messages, 'run-1'))
+      consume(token)
+    }
+    let since: string | undefined
+    const replay = transport([
+      ...handshake(),
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [] } }),
+      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(6, 'go'),
+      ...(cut ? [cue('also B')] : [...first.slice(0, 2), cue('also B'), ...first.slice(2)]),
+      out({ id: 7, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('also B'), clientUserMessageId: 'batch-1' } }),
+      inn({ id: 7, result: { turnId: 'turn-1' } }),
+      ...(cut ? first.slice(0, 2) : []),
+      note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'userMessage', id: 'b', content: text('also B'), clientId: 'batch-1' } }),
+      ...message('c', ['Second.']), completed('completed')
+    ], async () => {
+      since = messages[0]?.timestamp
+      dc.steer('also B', { person: false })
+      await dc.settle()
+      if (!cut) expect(dc.offers).toEqual([])
+    })
+    try {
+      await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'go' }), dc.wrap(sink), dc.ctl, { ...host(), bot: { ...bot, lane: 'chat' } as never })
+      replay.assertDone()
+      const row = messages[0]!
+      expect(accepted).toEqual([[cut ? { messageId: row.id, text: 'First', since: row.timestamp, cut: true } : { messageId: row.id, text: 'First answer.', since }]])
+      expect(messages.map((row) => row.content)).toEqual([cut ? 'First ' : 'First answer.', 'Second.'])
+    } finally {
+      dc.close()
+    }
+  })
 
   // A bot that holds the web keeps Codex's hosted web search in work; its chat never has it, so every web call there goes
   // through Mousse's own web tools and their deadlines (`codexBotWebOff`).

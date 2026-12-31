@@ -42,6 +42,8 @@ export interface StreamingLlmThinkingEvent {
 export type LlmThinkingEventHandler = (event: StreamingLlmThinkingEvent) => void
 
 export interface StreamingLlmTextEvent {
+  /** A steer cut the visible message before the provider finished it. */
+  incomplete?: true
   phase: 'start' | 'delta' | 'complete'
   content: string
   /** Content-block identity supplied by the provider stream. */

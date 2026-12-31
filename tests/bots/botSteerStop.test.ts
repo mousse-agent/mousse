@@ -16,7 +16,8 @@ import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import type { TurnDeliveryPort } from '../../src/mms/harness/adapter'
-import { fakeDelivery } from '../support/deliveryControl'
+import { CLAUDE_CODE_CAPS } from '../../src/mms/harness/drivers/claudeCode'
+import { deliveryControl, fakeDelivery } from '../support/deliveryControl'
 
 const dirs: string[] = []
 const temp = (prefix: string): string => {
@@ -50,7 +51,7 @@ async function firstMessage(prompt: AsyncIterable<SDKUserMessage>): Promise<SDKU
 }
 
 /** A bot's turn on the owner's own Claude Code entry: one query per run of the turn, each from `scripts` in order. */
-function botTurn(scripts: Script[]) {
+function botTurn(scripts: Script[], port?: TurnDeliveryPort) {
   const home = temp('bot-steer-home-')
   const binary = join(home, 'claude')
   writeFileSync(binary, 'fixture')
@@ -77,7 +78,7 @@ function botTurn(scripts: Script[]) {
     })()
     const frames = script(replay, fake)
     // The owner's note is offered once the first query runs (it interrupts that query).
-    if (queries.length === 1) {
+    if (!port && queries.length === 1) {
       const next = frames.next.bind(frames)
       let started = false
       frames.next = (...args) => {
@@ -110,7 +111,7 @@ function botTurn(scripts: Script[]) {
     spend: null
   })
   const locked: ClaudeBotTurn = {
-    authority,
+    authority: { ...authority, lane: 'chat' },
     cwd: root,
     commands: { kind: 'unavailable', refusal: 'No commands here.' },
     temps: [],
@@ -148,7 +149,7 @@ function botTurn(scripts: Script[]) {
     signal: stop.signal,
     onText: vi.fn(),
     onCompaction,
-    delivery
+    delivery: port ?? delivery
   })
   return { run, stop, offer, fates, queries, prompts, events, options, onCompaction, root }
 }
@@ -400,6 +401,31 @@ describe('a steer whose interrupt does not land', () => {
     yield { type: 'command_lifecycle', command_uuid: uuid, state: 'started', session_id: SESSION }
     yield done
   }
+
+  it('a follow-up waits for the whole visible reply before interrupting a one-shot bot query', async () => {
+    const dc = deliveryControl(CLAUDE_CODE_CAPS)
+    const delta = (text: string) => ({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }, parent_tool_use_id: null, session_id: SESSION })
+    const turn = botTurn([
+      async function* (_prompt, query) {
+        yield init
+        yield delta('The ')
+        dc.steer('also B', { person: false })
+        await dc.settle()
+        expect(query.interrupt).not.toHaveBeenCalled()
+        yield delta('reply.')
+        yield { type: 'stream_event', event: { type: 'message_stop' }, parent_tool_use_id: null, session_id: SESSION }
+        expect(query.interrupt).toHaveBeenCalledOnce()
+        yield interrupted
+      },
+      answersTheSteer
+    ], dc.ctl.delivery)
+    try {
+      expect(await turn.run()).toBe('The reply.\n\ndone')
+      expect(dc.read).toEqual(['also B'])
+    } finally {
+      dc.close()
+    }
+  })
 
   it('an interrupt the closed query rejects after its reply keeps the reply, and the steer is answered in the same turn', async () => {
     const turn = botTurn([
