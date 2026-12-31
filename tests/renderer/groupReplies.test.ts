@@ -70,6 +70,7 @@ const row = (id: string, place: Element = channel()) => place.querySelector<HTML
 const line = (id: string) => row(id).querySelector<HTMLElement>('.group-replies-line')
 /** What the line under a message says, after its faces. */
 const says = (id: string) => [...(line(id)?.children ?? [])].slice(1).map((part) => words(part)).filter(Boolean)
+const faces = (id: string) => [...line(id)!.querySelectorAll('.chat-avatar')].map((face) => words(face))
 const badge = () => words(host.querySelector('.bot-row-unread'))
 const click = (element: Element | null | undefined) => act(async () => (element as HTMLElement).click())
 const control = (label: string, place: Element = host) => [...place.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? words(b)) === label)
@@ -117,7 +118,7 @@ it('says under a message who replied and how many, and shows the replies beside 
   await open()
   expect(channelSays()).toEqual(['The date is bigger now.', 'Which poster?', 'On cream paper.', 'Good.'])
   expect(says('poster')).toEqual(['2 replies'])
-  expect([...line('poster')!.querySelectorAll('.chat-avatar')].map((face) => words(face))).toEqual(['L', 'S'])
+  expect(faces('poster')).toEqual(['L', 'S'])
   expect(line('last')).toBeNull()
   await openAt('poster')
   expect(rows(panel())).toEqual(['Which poster?', 'The crane.', 'On cream paper.'])
@@ -182,6 +183,9 @@ it('puts my reply under its message at once, counts it, and shows it once', asyn
   expect(replies()).toEqual(['The crane.', 'On cream paper.', 'I like it.'])
   expect(says('poster')).toEqual(['3 replies'])
   expect(sample.world.channel('atlas', 'design').messages.at(-1)).toMatchObject({ text: 'I like it.', parentId: 'poster' })
+  await reply('A lot.')
+  expect(says('poster')).toEqual(['4 replies'])
+  expect(faces('poster')).toEqual(['L', 'S', 'J'])
 })
 
 it('shows a reply in the channel too where that was asked for, and asks again for the next one', async () => {

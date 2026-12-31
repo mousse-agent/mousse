@@ -18,17 +18,14 @@ export function RepliesLine({ replies, outgoing, group, open, onOpen }: {
   const sending = outgoing.filter((m) => m.state === 'queued' || (m.state === 'sent' && BigInt(m.sequence!) > BigInt(replies?.lastSequence ?? '0'))).length
   const count = (replies?.count ?? 0) + sending
   if (!count && !failed) return null
-  const writers = [...(sending ? [{ memberId: group.myMemberId }] : []), ...(replies?.writers ?? [])]
-  const last = replies && new Date(replies.lastAt)
+  const before = replies?.writers ?? []
+  const writers = sending ? [{ memberId: group.myMemberId }, ...before.filter((w) => w.botId || w.memberId !== group.myMemberId)] : before
   return (
     <button
       type="button"
       className="group-replies-line"
       data-replies-action
       aria-expanded={open}
-      // Beside the line: over it stand the words of the message.
-      data-tooltip-placement="outside"
-      title={last && `Last reply ${last.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}`}
       onClick={onOpen}
     >
       {/* The newest is last, as the replies are. */}

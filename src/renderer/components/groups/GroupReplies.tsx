@@ -171,7 +171,8 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
             lastPrompt={lastPrompt}
             files={files}
             actions={
-              <label className="group-also" title={`Everyone who reads #${channel.name} sees it among the channel’s messages too`}>
+              // A click leaves the keyboard in the box, where Enter sends.
+              <label className="group-also" onMouseDown={(event) => event.preventDefault()} title={`Everyone who reads #${channel.name} sees it among the channel’s messages too`}>
                 <Checkbox checked={also} onChange={(event) => setAlso(event.target.checked)} />
                 <span>Also in #{channel.name}</span>
               </label>
