@@ -480,6 +480,8 @@
   font-size: 13px;
   color: var(--text-primary);
 }
+/* The window shows through the field: focus and the light and acrylic themes paint every input. */
+html[data-theme] body .sp-search input { background: transparent; }
 
 .sp-note {
   flex: none;
