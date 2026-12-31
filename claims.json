@@ -127,21 +127,6 @@
       "expiresAt": "2026-12-31T06:18:10.922Z"
     },
     {
-      "task": "speech-settings-per-computer-providers",
-      "session": "pc-0db3bc-df302a",
-      "machine": "pc-0db3bc",
-      "branch": "speech-settings-per-computer-providers",
-      "paths": [
-        "src/renderer/speech",
-        "src/renderer/speechModels",
-        "src/renderer/lib/providersComputer.ts",
-        "src/mms/providers/ProviderAuthService.ts",
-        "src/shared/bridge/routed.ts"
-      ],
-      "claimedAt": "2026-12-31T02:55:04.644Z",
-      "expiresAt": "2026-12-31T06:09:01.313Z"
-    },
-    {
       "task": "storage-saves-survive-power-loss",
       "session": "pc-0db3bc-8c948b",
       "machine": "pc-0db3bc",
