@@ -92,6 +92,23 @@ describe('phone speech jobs', () => {
     expect(JSON.stringify(answer)).not.toContain('"can"')
   })
 
+  it('says the language of a model that takes one, saves a known one, and names the online models picked here', async () => {
+    const setDictationLanguage = vi.fn()
+    const fake = fakeDeps({ setDictationLanguage })
+    fake.setPreferences({ dictationLanguage: 'de', pickedOnline: { dictation: [{ providerId: 'openai', modelId: 'whisper-1' }, { providerId: 'openai', modelId: 'elsewhere', node: 'nod_mac' }] } })
+    const offer = () => runPhoneSpeechJob(job('options', 'dictation'), fake.deps, io().io) as Promise<PhoneSpeechOptions>
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'whisper-small', label: 'Whisper Small' })
+    expect(await offer()).toMatchObject({ language: 'de', picked: [{ providerId: 'openai', modelId: 'whisper-1' }] })
+    expect((await offer()).picked).toHaveLength(1)
+    fake.deps.setDictationSelection({ source: 'local', modelId: 'moonshine-base', label: 'Moonshine Base' })
+    expect(await offer()).not.toHaveProperty('language')
+    const configure = (language: string) => runPhoneSpeechJob(job('configure', 'readAloud', { language }), fake.deps, io().io)
+    expect(await configure('fr')).toEqual({ ok: true })
+    expect(await configure('auto')).toEqual({ ok: true })
+    expect(await configure('xx')).toMatchObject({ ok: false, code: 'invalid' })
+    expect(setDictationLanguage.mock.calls).toEqual([['fr'], ['auto']])
+  })
+
   it('leaves out the voices, never the models, when a long list leaves no room for both in one message', async () => {
     const online = (count: number): VoiceModel[] => Array.from({ length: count }, (_, index) => ({ ...SPEAKS, providerId: 'speech-vercel', providerLabel: 'Vercel AI Gateway', modelId: `maker/a-speaking-model-${index}`, label: `Maker: A Speaking Model ${index}` }))
     const speaker = { providerId: 'speech-elevenlabs', modelId: 'eleven_v3' }

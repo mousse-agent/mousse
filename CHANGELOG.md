@@ -7,6 +7,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 ## Unreleased
 
 - Voice chat in the pill has a new look: soft bars move with the voice under a small light that drifts over the pill, warm for you and cool for your bot.
+- You can now set up speech on your other computers from Settings, Speech. Pick a computer at the top, then browse, download and delete its models, choose its language and voice, and connect its speech providers. It needs this version too, and must allow this computer Full control.
+- Settings, Speech now lists your speech providers. Connect one with its key, replace the key, or disconnect it. If Listening or Speaking uses it, Mousse tells you before you disconnect.
 - Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
 - In a small window, a chat with many applets no longer keeps restarting them, which used a lot of processor time.
 - Pull requests and issues now open about twice as fast.
@@ -23,7 +25,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
 - The search box in Chats no longer shows a lighter square behind its text.
-- Under a bot's reply you now see just the time it worked, like "47s". Click it to see the steps, as before.
+- The search boxes for fonts, branches, review models, speech models and Groups no longer show that lighter square either.
+- Under a bot's reply you now see just the time it worked, like "47s". Click it and the steps open below it, one after the other on a small timeline.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.

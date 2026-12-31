@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
-import type { LocalSttModelId } from '../../shared/dictation'
-import type { LocalTtsModelId } from '../../shared/readAloud'
+import type { DictationSelection, LocalSttModelId } from '../../shared/dictation'
+import type { LocalTtsModelId, ReadAloudSelection } from '../../shared/readAloud'
+import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { useDictationStore } from '../dictation/dictationStore'
 import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
 import { dictationWasChosen } from '../dictation/selection'
@@ -18,6 +19,12 @@ import { listenDictation } from './listenDictation'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from './startPhoneSpeechHost'
 
+/** Keeps the online model used until now, and the one chosen instead, in this computer's own menu. */
+function remember(kind: PhoneSpeechKind, ...selections: (DictationSelection | ReadAloudSelection | null)[]): void {
+  for (const selection of selections)
+    if (selection?.source === 'provider') useSpeechPreferences.getState().rememberOnline(kind, { providerId: selection.providerId, modelId: selection.modelId })
+}
+
 /** This window's models, choices and preferences, read fresh for every phone request. */
 const windowDeps: PhoneSpeechDeps = {
   profileId: () => useAppStore.getState().profileId,
@@ -28,6 +35,7 @@ const windowDeps: PhoneSpeechDeps = {
   },
   // A model chosen on this computer runs on it, as one picked in its Settings does: no other computer runs speech for it then.
   setDictationSelection: (selection) => {
+    remember('dictation', useDictationStore.getState().selection, selection)
     useDictationStore.getState().setSelection(selection)
     useSpeechPreferences.getState().setDictationNode(null)
   },
@@ -38,6 +46,7 @@ const windowDeps: PhoneSpeechDeps = {
     return useReadAloudStore.getState().selection
   },
   setReadAloudSelection: (selection) => {
+    remember('readAloud', useReadAloudStore.getState().selection, selection)
     useReadAloudStore.getState().setSelection(selection)
     useSpeechPreferences.getState().setReadAloudNode(null)
   },
@@ -59,6 +68,7 @@ const windowDeps: PhoneSpeechDeps = {
       ? useDictationStore.getState().deleteLocalModel(modelId as LocalSttModelId)
       : useReadAloudStore.getState().deleteLocalModel(modelId as LocalTtsModelId),
   setSpeed: (speed) => useSpeechPreferences.getState().setSpeed(speed),
+  setDictationLanguage: (language) => useSpeechPreferences.getState().setDictationLanguage(language),
   setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
   setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
   onLocalStatus: (kind, listener) =>

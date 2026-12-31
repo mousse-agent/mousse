@@ -99,6 +99,17 @@ async function main() {
     await settle()
     const narrowed = await execute(`qa.measure(${JSON.stringify(WIDE[1])})`)
     if (process.env.MOUSSE_BOT_CHAT_WIDTH_CAPTURE) writeFileSync(join(directory, 'narrowed.png'), (await window.webContents.capturePage()).toPNG())
+    // A wide reply's steps opened under its time, the pointer still on it: its tools inside the bubble cover no step.
+    await execute(`qa.remount(${NARROW})`)
+    await settle()
+    const last = await execute<{ x: number; y: number }>(`qa.point(${JSON.stringify(WIDE.at(-1))})`)
+    pointer(last.x, last.y)
+    await settle()
+    await execute(`qa.openSteps(${JSON.stringify(WIDE.at(-1))})`)
+    await settle()
+    const openedSteps = await execute(`qa.openedSteps(${JSON.stringify(WIDE.at(-1))})`)
+    const openedMeasured = await execute(`qa.measure(${JSON.stringify(WIDE.at(-1))})`)
+    pointer(ROOMY - 4, 4)
     // The first wide reply's reaction row, opened over the messages below it, then widened to every emoji.
     await execute(`qa.remount(${ROOMY})`)
     await settle()
@@ -155,7 +166,7 @@ async function main() {
       }
     }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ typing, hidden, quickReactions, allReactions, appletNarrow, appletRoomy, hover, afterHover, keyboard, roomy, narrowed, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ typing, hidden, quickReactions, allReactions, appletNarrow, appletRoomy, hover, afterHover, keyboard, roomy, narrowed, openedSteps, openedMeasured, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()

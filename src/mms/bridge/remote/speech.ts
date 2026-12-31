@@ -136,7 +136,7 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
       modelId(p.modelId, LOCAL_MODEL_ID)
       return p
     case PHONE_SPEECH_METHODS.configure: {
-      exactKeys(p, [], ['speed', 'voice', 'reduceNoise'])
+      exactKeys(p, [], ['speed', 'voice', 'reduceNoise', 'language'])
       if (Object.keys(p).length === 0) bad()
       if (Object.hasOwn(p, 'speed')) {
         if (typeof p.speed !== 'number' || !(SPEECH_SPEEDS as readonly number[]).includes(p.speed)) bad()
@@ -148,6 +148,7 @@ export function validatePhoneSpeechParams(method: string, value: unknown): Recor
         if (typeof voice.voice !== 'string' || !VOICE_ID.test(voice.voice)) bad()
       }
       if (Object.hasOwn(p, 'reduceNoise') && typeof p.reduceNoise !== 'boolean') bad()
+      if (Object.hasOwn(p, 'language') && (typeof p.language !== 'string' || !/^[a-z]{2,4}$/.test(p.language))) bad()
       return p
     }
     case PHONE_SPEECH_METHODS.upload:
