@@ -8,6 +8,7 @@ import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { filesDigest, questionWithFiles } from '../files/questionFiles'
 import type { ChannelHandoffs, HandoffQuestion } from '../handoffs/ChannelHandoffs'
+import { WRITING } from '../handoffs/words'
 import type { GroupRights } from '../permissions/rights'
 import type { ChannelTools, ToolsBot } from '../tools/ChannelTools'
 import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
@@ -1657,6 +1658,22 @@ export class GroupResponders {
    * or kept. Undefined when it says anything else or can't be asked.
    */
   async decide(groupId: string, botId: string, question: string, signal: AbortSignal): Promise<'yes' | 'no' | undefined> {
+    const said = await this.apart(groupId, botId, (own) => own, question, signal)
+    const word = /^\s*(yes|no)[.!]?\s*$/i.exec(said ?? '')?.[1]?.toLowerCase()
+    return word === 'yes' || word === 'no' ? word : undefined
+  }
+
+  /**
+   * Has the bot's model write words for another channel from `prompt` and nothing else: not even the bot's instructions,
+   * as they can hold what that channel may not read. Undefined when it can't now.
+   */
+  async write(groupId: string, botId: string, prompt: string, signal: AbortSignal): Promise<string | undefined> {
+    const said = await this.apart(groupId, botId, () => WRITING, prompt, signal)
+    return said === undefined ? undefined : messagesOf(said).join('\n\n')
+  }
+
+  /** One request to a personal bot's model beside its answers: no tools, no session, nothing of a channel but what is given. */
+  private async apart(groupId: string, botId: string, instructions: (own: string) => string, prompt: string, signal: AbortSignal): Promise<string | undefined> {
     const run = this.runs.get(botId)
     if (!run?.kept.personal || run.kept.groupId !== groupId || !this.alive(run) || !run.listening) return undefined
     const { personal, memberId, name } = run.kept
@@ -1665,11 +1682,9 @@ export class GroupResponders {
     const proof = await this.deps.personal?.(personal, memberId, over)
     const route = this.deps.route?.(personal.mousseBotId)
     if (!proof || !route || !this.offered(route) || !this.alive(run) || run.seen !== seen) return undefined
-    const settings: ResponderSettings = { name, instructions: proof.instructions, instanceId: route.instanceId, model: route.model, allowed: [memberId] }
-    const said = await untilStopped(this.deps.models.reply(settings, question, over), over)
-    if (!this.alive(run) || run.seen !== seen) return undefined
-    const word = /^\s*(yes|no)[.!]?\s*$/i.exec(said)?.[1]?.toLowerCase()
-    return word === 'yes' || word === 'no' ? word : undefined
+    const settings: ResponderSettings = { name, instructions: instructions(proof.instructions), instanceId: route.instanceId, model: route.model, allowed: [memberId] }
+    const said = await untilStopped(this.deps.models.reply(settings, prompt, over), over)
+    return this.alive(run) && run.seen === seen ? said : undefined
   }
 
   // ---------- following up ----------
