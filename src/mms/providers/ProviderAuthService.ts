@@ -1,10 +1,15 @@
 import { createHash } from 'crypto'
 import { dirname, join } from 'path'
 import type { ApiKeyCredential, Credential, MutableModels } from '@earendil-works/pi-ai'
+import { meteredFetch, recordCall, startChatSpend, trackSpend, tracksSpend } from './apiSpend'
+import { readElevenLabsUsage } from './elevenLabsUsage'
+import { priceFor } from '../usageHistory/pricing'
+import type { UsageDailyRollup } from '../../shared/lineEditStats'
 import { readVercelGatewayCredits } from './vercelGatewayCredits'
 import { readOpenRouterCredits } from './openRouterCredits'
 import { planReplyProblem, UsageProblemError, usageProblemOf } from './planReplies'
 import { getEnvApiKey, getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
+import { parseListedModelId } from '../../shared/modelVariants'
 import { getModelEffortLevels } from '../../shared/modelEfforts'
 import { builtinModels, builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import type { LlmProviderOption } from '../../shared/settings'
@@ -33,6 +38,7 @@ import { FileCredentialStore } from './FileCredentialStore'
 import { FileModelsStore } from './FileModelsStore'
 import { LoginSession } from './LoginSession'
 import { LocalConnections } from './local/LocalConnections'
+import { installVercelGateway } from './vercelGateway'
 import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleModelFetch'
 import { publicModelLists, type PublicModelLists } from './publicModelLists'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
@@ -112,9 +118,14 @@ export class ProviderAuthService {
   private static readonly PI_USAGE_READERS: Readonly<Record<string, (service: ProviderAuthService, provider: ConfiguredProvider) => Promise<ProviderUsage>>> = {
     xai: (service, provider) => service.fetchXaiUsage(provider),
     'opencode-go': (service, provider) => service.fetchOpenCodeGoUsage(provider),
-    'vercel-ai-gateway': (service, provider) => service.fetchVercelGatewayUsage(provider),
-    openrouter: (service, provider) => service.fetchOpenRouterUsage(provider)
+    'vercel-ai-gateway': (service, provider) => service.fetchApiUsage(provider),
+    openrouter: (service, provider) => service.fetchApiUsage(provider),
+    'speech-vercel': (service, provider) => service.fetchApiUsage(provider),
+    'speech-openrouter': (service, provider) => service.fetchApiUsage(provider),
+    'speech-elevenlabs': (service, provider) => service.fetchApiUsage(provider)
   }
+
+  private static readonly CHAT_OF_SPEECH: Readonly<Record<string, string>> = { 'speech-openrouter': 'openrouter', 'speech-vercel': 'vercel-ai-gateway' }
 
   private static usageReaderFor(providerId: string): ((service: ProviderAuthService, provider: ConfiguredProvider) => Promise<ProviderUsage>) | undefined {
     return Object.hasOwn(ProviderAuthService.PI_USAGE_READERS, providerId) ? ProviderAuthService.PI_USAGE_READERS[providerId] : undefined
@@ -122,6 +133,9 @@ export class ProviderAuthService {
 
   // This store is never registered with the chat model catalogue.
   private readonly speechKeys: FileCredentialStore
+  private readonly usageHome: string
+  /** Mousse's own tokens per day with a chat provider: the profile's statistics, set once those are open. */
+  chatTokens?: (providerId: string) => UsageDailyRollup[]
   readonly credentials: FileCredentialStore
   readonly models: MutableModels
   /** Local model servers (`pi:local-<slug>`): registered from their saved records, read again only when asked. */
@@ -150,13 +164,21 @@ export class ProviderAuthService {
     const home = dirname(authPath)
     const lists = options.lists ?? publicModelLists(home)
     this.environmentKeys = options.environmentKeys ?? true
-    this.speechKeys = new FileCredentialStore(join(home, 'speech-keys.json'))
-    this.speechModels = new SpeechModelLists(join(home, 'speech-models.json'), (id) => this.speechKey(id))
-    this.credentials = new FileCredentialStore(authPath, undefined, (providerId) => {
+    this.usageHome = home
+    const changed = (providerId: string) => {
+      if (tracksSpend(providerId) && !isSpeechProvider(providerId) && this.chatTokens) {
+        try {
+          const key = this.usageKey(providerId)
+          if (key) startChatSpend(home, providerId, key, this.chatTokens(providerId))
+        } catch { /* Usage tracking must not interrupt a credential change. */ }
+      }
       for (const listener of this.credentialListeners) {
         try { listener(providerId) } catch { /* a listener must not break credential persistence */ }
       }
-    })
+    }
+    this.speechKeys = new FileCredentialStore(join(home, 'speech-keys.json'), undefined, changed)
+    this.speechModels = new SpeechModelLists(join(home, 'speech-models.json'), (id) => this.speechKey(id))
+    this.credentials = new FileCredentialStore(authPath, undefined, changed)
     this.modelsStore = new FileModelsStore(join(home, 'models-cache.json'))
     this.openRouterVoices = lists.voices
     this.models = builtinModels({
@@ -165,6 +187,7 @@ export class ProviderAuthService {
       ...(this.environmentKeys ? {} : { authContext: signedInCloudOnly((providerId) => this.credentials.has(providerId)) })
     })
     for (const id of EXCLUDED_PI_PROVIDER_IDS) this.models.deleteProvider(id)
+    installVercelGateway(this.models.getProvider('vercel-ai-gateway'))
     enhanceProvidersWithOpenAiCompatibleFetch(this.models.getProviders())
     this.catalogOverlay = lists.catalog
     for (const provider of this.models.getProviders()) {
@@ -410,6 +433,25 @@ export class ProviderAuthService {
     if (isSpeechProvider(providerId)) return SPEECH_PROVIDERS[providerId]
     const provider = this.models.getProvider(providerId) ?? builtinProviders().find((p) => p.id === providerId)
     return getProductProviderDisplayName(providerId, provider?.name)
+  }
+
+  /** The providers Limits lists: the chat ones, and speech keys whose use can be read (never in the chat model inventory). */
+  usageProviders(): ConfiguredProvider[] {
+    const chat = this.getConfiguredProviders()
+    const speech = this.speechKeys.listProviderIds()
+      .filter((id) => isSpeechProvider(id) && ProviderAuthService.usageReaderFor(id) && this.spendId(id) === id)
+      .map((id) => {
+        const beside = chat.some((provider) => provider.id === ProviderAuthService.CHAT_OF_SPEECH[id])
+        return { id, label: `${this.getProviderDisplayName(id)}${beside ? ' · Speech' : ''}`, authType: 'api_key' as const }
+      })
+    return [...chat, ...speech]
+  }
+
+  /** Where a key's use is kept and shown: with the provider's chat key when speech uses the same one. */
+  private spendId(id: string): string {
+    const chat = ProviderAuthService.CHAT_OF_SPEECH[id]
+    const key = chat && this.usageKey(chat)
+    return key && key === this.usageKey(id) ? chat : id
   }
 
   getConfiguredProviders(): ConfiguredProvider[] {
@@ -682,7 +724,7 @@ export class ProviderAuthService {
   async getUsage(include: (providerId: string) => boolean = () => true): Promise<ProvidersUsageResponse> {
     // Keep every configured provider in the response so the usage view is a complete
     // provider inventory (providers without a quota API are explicitly marked unavailable).
-    const configuredProviders = this.getConfiguredProviders().filter((provider) => include(provider.id))
+    const configuredProviders = this.usageProviders().filter((provider) => include(provider.id))
     const providers = await Promise.all(
       configuredProviders.map(async (provider) => {
         if (this.local.has(provider.id) || provider.id.startsWith('local-')) return {
@@ -795,8 +837,13 @@ export class ProviderAuthService {
     return (openAi.find((model) => model.id === modelId) ?? openAi[0] ?? models[0])?.baseUrl
   }
 
-  private voiceConnection(providerId: string, modelId: string, use: string, fetchImpl: typeof fetch): VoiceConnection {
+  private voiceConnection(providerId: string, modelId: string, use: string, send: typeof fetch): VoiceConnection {
     const label = this.getProviderDisplayName(providerId)
+    const paidWith = tracksSpend(providerId) ? this.usageKey(providerId) : undefined
+    const fetchImpl = paidWith ? meteredFetch(send, (cost) => {
+      // A call that ends after its key was replaced must not take the new key's history away.
+      if (this.usageKey(providerId) === paidWith) recordCall(this.usageHome, this.spendId(providerId), paidWith, cost)
+    }) : send
     if (isSpeechProvider(providerId)) {
       const key = this.speechKey(providerId)
       if (!key) throw new Error(`Reconnect ${label} in the speech model picker.`)
@@ -941,18 +988,39 @@ export class ProviderAuthService {
     }
   }
 
-  /** The AI Gateway's credit balance and spend, read with the stored gateway API key. */
-  private async fetchVercelGatewayUsage(provider: ConfiguredProvider): Promise<ProviderUsage> {
-    const apiKey = this.getStoredApiKey(provider.id)
-    if (!apiKey) return { ...provider, status: 'error', windows: [], message: 'No API key' }
-    return { ...provider, ...(await readVercelGatewayCredits(apiKey)) }
+  private usageKey(id: string): string | undefined {
+    if (!isSpeechProvider(id)) return this.getStoredApiKey(id)
+    const saved = this.speechKeys.get(id)
+    return saved?.type === 'api_key' ? saved.key : undefined
   }
 
-  /** OpenRouter's account balance (or per-key cap when configured), read with the stored API key. */
-  private async fetchOpenRouterUsage(provider: ConfiguredProvider): Promise<ProviderUsage> {
-    const apiKey = this.getStoredApiKey(provider.id)
-    if (!apiKey) return { ...provider, status: 'error', windows: [], message: 'No API key' }
-    return { ...provider, ...(await readOpenRouterCredits(apiKey)) }
+  private async fetchApiUsage(provider: ConfiguredProvider): Promise<ProviderUsage> {
+    const key = this.usageKey(provider.id)
+    if (!key) return { ...provider, status: 'error', windows: [], message: 'No API key' }
+    const result: ProviderUsage = { ...provider, ...await (
+      provider.id === 'speech-elevenlabs' ? readElevenLabsUsage(key)
+        : provider.id === 'openrouter' || provider.id === 'speech-openrouter' ? readOpenRouterCredits(key)
+          : readVercelGatewayCredits(key)
+    ) }
+    if (key !== this.usageKey(provider.id)) return { ...provider, status: 'unavailable', windows: [], message: 'Key changed' }
+    if (!result.apiUsage && result.credit) {
+      const { usedUsd, balanceUsd } = result.credit
+      result.apiUsage = {
+        unit: 'USD',
+        readings: [{ label: 'Team balance', left: balanceUsd }],
+        ...(usedUsd !== undefined ? { counter: { scope: 'Team', used: usedUsd } } : {})
+      }
+    }
+    if (result.apiUsage) {
+      trackSpend(this.usageHome, provider.id, key, result.apiUsage, {
+        rows: this.chatTokens?.(provider.id) ?? [],
+        priceOf: model => {
+          const { baseId } = parseListedModelId(model, id => !!this.models.getModel(provider.id, id))
+          return this.models.getModel(provider.id, baseId)?.cost ?? priceFor(baseId)
+        }
+      })
+    }
+    return result
   }
 
   private async fetchOpenCodeGoUsage(provider: ConfiguredProvider) {

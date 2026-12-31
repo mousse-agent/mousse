@@ -16,6 +16,7 @@ import {
   registerApiProvider,
   registerBuiltInApiProviders
 } from '@earendil-works/pi-ai/compat'
+import { installVercelGateway } from '../../../providers/vercelGateway'
 import { builtinProviders } from '@earendil-works/pi-ai/providers/all'
 import { builtinDefinition, builtinOptionsOf, isSlimBuiltin } from './slimBuiltins'
 import { createBashToolDefinition, createLocalBashOperations, type ExtensionAPI, type ExtensionContext } from '@earendil-works/pi-coding-agent'
@@ -354,6 +355,7 @@ export default async function mousseExtension(pi: ExtensionAPI): Promise<void> {
   // Mousse is the only OAuth refresher: every OAuth provider's `refresh` asks Mousse (`oauth.ts`).
   const credential: PiCredentialPost = (request, signal) => call('credential', request, signal)
   const builtins = new Map(builtinProviders().map((provider) => [provider.id, brokerOAuth(provider, credential)]))
+  installVercelGateway(builtins.get('vercel-ai-gateway'))
   /** The instance's provider, guarded. A local server's request sent again passes the guard and the gate again. */
   const guardedInstance = (): Provider => {
     const provider = guardProvider(instanceProvider(catalog, builtins), observer, gate)
