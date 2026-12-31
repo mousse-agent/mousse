@@ -17,6 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
+- Pairing a computer again right after you removed it now always works. Before, it could be refused now and then.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
 - Adding a computer over SSH no longer waits up to half a minute at the end when part of it had to be tried again.
 - In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
