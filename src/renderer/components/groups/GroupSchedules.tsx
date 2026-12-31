@@ -95,7 +95,8 @@ export function ScheduleRow({
   const [removing, setRemoving] = useState(false)
   const now = new Date()
   const zone = viewerTimeZone()
-  const problem = one.pausedReason ?? (one.paused ? undefined : one.skipped && `Didn’t post ${whenText(one.skipped.at, now, zone)}: ${one.skipped.reason}`)
+  const problem = one.pausedReason ?? (one.paused ? undefined : one.skipped ? `Didn’t post ${whenText(one.skipped.at, now, zone)}: ${one.skipped.reason}`
+    : one.lastUnsure && one.lastAt && `Posted ${whenText(one.lastAt, now, zone)}, but the bot may not have answered: it wasn’t listening yet.`)
   return (
     <SettingsRow
       title={<span className="group-schedule-title" title={tooltip}>{title}</span>}

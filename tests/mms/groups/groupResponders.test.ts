@@ -281,6 +281,7 @@ let reporting: ReportingLines | undefined
 let reads: ChannelReads | undefined
 let guarded: boolean
 let creators: GroupRespondersDeps['creators']
+let listens: GroupRespondersDeps['listens']
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -317,6 +318,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
       return group.asks
     },
     mostAsked: () => mostAsked,
+    listens: () => listens?.(),
     handoffs,
     reporting: () => reporting && reportingBounds(reporting)
   })
@@ -352,6 +354,7 @@ beforeEach(() => {
   ownTools = []
   guarded = true
   creators = undefined
+  listens = undefined
   mostAsked = 32
   handoffs = ledger()
   reporting = undefined
@@ -1070,6 +1073,32 @@ describe('a question of a personal bot for which it can not be told now whether 
     await ask('next')
     expect(asked()).toEqual(['first', 'next'])
     expect(group.texts()).toEqual(['answer to first', 'answer to next'])
+  })
+
+  it('is answered once when it is asked at the moment the bot says that it listens again', async () => {
+    const heard: string[] = []
+    let asks = false
+    listens = () => {
+      const now = responders.listensAt(GROUP, { botId, channelId: HELP })
+      heard.push(now)
+      if (!asks || now !== 'yes') return
+      asks = false
+      group.mention(botId, ANN, 'check-in')
+    }
+    account = 'acc2'
+    responders.wake()
+    await settled()
+    expect(responders.listensAt(GROUP, { botId, channelId: HELP })).toBe('no')
+    asks = true
+    account = 'acc1'
+    epoch = 'login 2'
+    responders.wake()
+    expect(responders.listensAt(GROUP, { botId, channelId: HELP })).toBe('later')
+    await settled()
+    await passes(5000)
+    expect(heard).toContain('yes')
+    expect(asked()).toEqual(['check-in'])
+    expect(group.texts()).toEqual(['answer to check-in'])
   })
 
   it('does not cross a new login with an answer that waits to be posted', async () => {

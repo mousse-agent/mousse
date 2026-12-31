@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
-import { ChannelSchedules } from '../../../src/mms/groups/schedules/ChannelSchedules'
+import { ChannelSchedules, HOLD_MS } from '../../../src/mms/groups/schedules/ChannelSchedules'
 import { registerSchedules } from '../../../src/mms/groups/schedules/registerSchedules'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
@@ -34,6 +34,9 @@ class FakeGroup {
   rightsSet = true
   /** Every message the Group has, by the ID its sender gave it. */
   messages = new Map<string, { channelId: string; text: string; mentions: string[] }>()
+  committed = new Map<string, number>()
+  /** What the bot was doing when each new message came. Only one that listens takes it up. */
+  heard: string[] = []
   asked: string[] = []
   before: (method: string) => unknown = () => undefined
   /** After the Group did it: a throw here loses the answer. */
@@ -61,12 +64,17 @@ class FakeGroup {
     const { clientMessageId, channelId, text, mentions } = input
     const kept = this.messages.get(clientMessageId)
     if (kept && kept.text !== text) throw no('id_conflict')
-    if (!kept) this.messages.set(clientMessageId, { channelId, text, mentions })
-    return { clientMessageId }
+    if (!kept) {
+      this.messages.set(clientMessageId, { channelId, text, mentions })
+      this.committed.set(clientMessageId, now)
+      this.heard.push(bot)
+    }
+    return { clientMessageId, committed: this.committed.get(clientMessageId) }
   }
 }
 
 let home: string, group: FakeGroup, account: string | undefined, now: number
+let bot: 'yes' | 'no' | 'later'
 let store: ScheduledJobStore, scheduler: ScheduledJobService, schedules: ChannelSchedules
 const vault = osVault()
 
@@ -83,7 +91,9 @@ function start() {
       still: () => true,
       call: async (_, input) => ({ groupId, botId: input.botId, personal: false, set: group.rightsSet })
     }),
-    codec: () => vault
+    listens: () => bot,
+    codec: () => vault,
+    now: () => now
   })
   scheduler.setChannelRunner(schedules)
 }
@@ -119,6 +129,7 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'channel-schedules-'))
   group = new FakeGroup()
   account = ACCOUNT
+  bot = 'yes'
   now = Date.now()
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   start()
@@ -127,6 +138,112 @@ afterEach(() => {
   scheduler.beginShutdown()
   vi.restoreAllMocks()
   rmSync(home, { recursive: true, force: true })
+})
+
+describe('a question that is due before its bot listens', () => {
+  /** `GroupResponders` tells that the bot listens. */
+  const comes = async () => {
+    bot = 'yes'
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+  }
+
+  it('waits for it without asking the Group, and is posted once as soon as the bot listens', async () => {
+    await due()
+    bot = 'later'
+    await scheduler.tickNow()
+    now += 30_000
+    await scheduler.tickNow()
+    expect(group.asked).toEqual([])
+    await comes()
+    await scheduler.tickNow()
+    expect(group.heard).toEqual(['yes'])
+    expect(await only()).not.toHaveProperty('lastUnsure')
+  })
+
+  it.each([['the bot was first', 'yes'], ['another computer runs the bot', 'no']] as const)('is posted at once when %s', async (_, there) => {
+    await due()
+    bot = there
+    await scheduler.tickNow()
+    expect(group.heard).toEqual([there])
+    expect(await only()).not.toHaveProperty('lastUnsure')
+  })
+
+  it('is posted without a bot that never comes, once, and the list says so until the next one was heard', async () => {
+    await due()
+    bot = 'later'
+    await scheduler.tickNow()
+    now += HOLD_MS - 1
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(0)
+    now += 1
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.heard).toEqual(['later'])
+    const one = await only()
+    expect(one).toMatchObject({ lastUnsure: true, paused: false })
+    expect(one.skipped).toBeUndefined()
+    await comes()
+    expect(group.messages.size).toBe(1)
+    now += DAY
+    await scheduler.tickNow()
+    expect(group.heard).toEqual(['later', 'yes'])
+    expect(await only()).not.toHaveProperty('lastUnsure')
+  })
+
+  it('ends its wait by itself, also when nothing tells that the bot came', async () => {
+    await due()
+    bot = 'later'
+    const ready = vi.spyOn(scheduler.channels, 'ready').mockImplementation(() => undefined)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const [job] = scheduler.channels.list()
+      const run = { jobId: job!.id, channel: job!.channel!, at: new Date(now).toISOString(), still: () => true }
+      expect(await schedules.run(run)).toEqual({ kind: 'waiting' })
+      vi.advanceTimersByTime(HOLD_MS - 1000)
+      expect(ready).not.toHaveBeenCalled()
+      vi.advanceTimersByTime(2000)
+      expect(ready).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('is held anew after a restart in the middle of the wait, and posted once', async () => {
+    await due()
+    bot = 'later'
+    await scheduler.tickNow()
+    schedules.stop()
+    scheduler.beginShutdown()
+    now += HOLD_MS
+    start()
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(0)
+    await comes()
+    expect(group.heard).toEqual(['yes'])
+  })
+
+  it('says that the bot may not have answered when Mousse stopped right after posting', async () => {
+    await due()
+    vi.spyOn(store, 'finishBotClaim').mockReturnValueOnce(null)
+    await scheduler.tickNow()
+    ownerDied()
+    now += 60_000
+    start()
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(1)
+    expect(await only()).toMatchObject({ lastUnsure: true })
+  })
+
+  it('is not posted when it is paused while it waits', async () => {
+    const id = await due()
+    bot = 'later'
+    await scheduler.tickNow()
+    await schedules.pause({ ...place, account: ACCOUNT, id, paused: true })
+    await comes()
+    expect(group.messages.size).toBe(0)
+  })
 })
 
 describe('a run', () => {

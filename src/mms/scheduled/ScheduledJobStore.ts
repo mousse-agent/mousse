@@ -318,6 +318,7 @@ function extractRuntime(job: ScheduledJob): ScheduledJobRuntime {
     waitingBehind: job.waitingBehind,
     ownThreadId: job.ownThreadId,
     botSkip: job.botSkip,
+    lastUnsure: job.lastUnsure,
     runHistory: labelAgentRuns(job),
     runClaim: job.runClaim,
     pendingOccurrence: job.pendingOccurrence,
@@ -357,6 +358,7 @@ function mergeJob(definition: ScheduledJobDefinition, runtime?: ScheduledJobRunt
     waitingBehind: runtime?.waitingBehind,
     ownThreadId: runtime?.ownThreadId,
     botSkip: runtime?.botSkip,
+    lastUnsure: runtime?.lastUnsure,
     runHistory: runtime?.runHistory ?? [],
     runClaim: runtime?.runClaim,
     pendingOccurrence: runtime?.pendingOccurrence,
@@ -1381,7 +1383,7 @@ export class ScheduledJobStore {
    * its log row ends with the hand-over; an on-demand job waits for its next start; a one-time job has run its time (Run
    * now starts it again). A Group channel's occurrence ends the same way: its message in the channel is the run.
    */
-  finishBotClaim(id: string, claimToken: string, outcome: { skipped?: string; occurrenceAt?: string; checked?: boolean }, now: Date = new Date()): ScheduledJob | null {
+  finishBotClaim(id: string, claimToken: string, outcome: { skipped?: string; occurrenceAt?: string; checked?: boolean; unsure?: boolean }, now: Date = new Date()): ScheduledJob | null {
     return withFileLock(join(this.homeDir, 'scheduled', '.jobs.lock'), () => {
       const jobs = this.listJobs()
       const job = jobs.find((entry) => entry.id === id)
@@ -1393,6 +1395,7 @@ export class ScheduledJobStore {
       job.botSkip = outcome.skipped ? { at: occurrenceAt, reason: outcome.skipped } : undefined
       if (!outcome.skipped && !outcome.checked) {
         job.lastRunAt = occurrenceAt
+        job.lastUnsure = outcome.unsure ? true : undefined
         job.lastStatus = 'ok'
         job.lastError = undefined
       }
