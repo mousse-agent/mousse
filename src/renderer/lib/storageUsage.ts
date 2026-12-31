@@ -28,6 +28,11 @@ export type MachineUsage =
   | { machine: UsageMachine; status: 'ready'; snapshot: StorageUsageSnapshot }
   | { machine: UsageMachine; status: 'unavailable'; reason: string }
 
+/** The answer of a machine that has measured its disk; undefined when it did not answer or has nothing measured yet. */
+export function measuredSnapshot(result: MachineUsage): (StorageUsageSnapshot & { measuredAt: string }) | undefined {
+  return result.status === 'ready' && result.snapshot.measuredAt ? { ...result.snapshot, measuredAt: result.snapshot.measuredAt } : undefined
+}
+
 /** Tags every entry of a snapshot with the machine it came from. */
 export function stampMachine(snapshot: StorageUsageSnapshot, machine: UsageMachine): MachineUsageEntry[] {
   return snapshot.entries.map((entry) => ({ ...entry, machine }))
@@ -136,7 +141,7 @@ export interface UsageNote { kind: 'partial' | 'estimated' | 'condensed' | 'stal
 
 /** The caveats behind the numbers, in plain words. Empty when the figures are complete, exact and recent. */
 export function usageNotes(results: readonly MachineUsage[], now: number): UsageNote[] {
-  const ready = results.flatMap((result) => result.status === 'ready' ? [result.snapshot] : [])
+  const ready = results.flatMap((result) => measuredSnapshot(result) ?? [])
   const notes: UsageNote[] = []
   if (ready.some((snapshot) => snapshot.partial || snapshot.entries.some((entry) => entry.partial))) {
     notes.push({ kind: 'partial', text: 'Partial: some folders are not measured yet, so sizes are at least what is shown. Refresh to continue.' })
@@ -154,12 +159,12 @@ export function usageNotes(results: readonly MachineUsage[], now: number): Usage
   return notes
 }
 
-/** The oldest measurement time across ready machines, or undefined when none answered. */
+/** The oldest measurement time across ready machines, or undefined when none has measured. */
 export function oldestMeasuredAt(results: readonly MachineUsage[]): string | undefined {
   let oldest: string | undefined
   for (const result of results) {
-    if (result.status !== 'ready') continue
-    if (oldest === undefined || Date.parse(result.snapshot.measuredAt) < Date.parse(oldest)) oldest = result.snapshot.measuredAt
+    const measuredAt = measuredSnapshot(result)?.measuredAt
+    if (measuredAt && (oldest === undefined || Date.parse(measuredAt) < Date.parse(oldest))) oldest = measuredAt
   }
   return oldest
 }

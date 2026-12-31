@@ -224,8 +224,8 @@ export interface StorageUsageEntry {
 }
 
 export interface StorageUsageSnapshot {
-  /** The oldest measurement behind any entry (ISO time). */
-  measuredAt: string
+  /** The oldest measurement behind any entry (ISO time). Absent when nothing was measured yet. */
+  measuredAt?: string
   /** How long the latest scan took. */
   durationMs: number
   /** Some entry is missing, from an older scan, or was cut short. Older and newer numbers are never presented as one fresh scan. */

@@ -158,6 +158,20 @@ describe('disk usage view', () => {
     expect(none).toContain('data-testid="storage-usage-none"')
   })
 
+  it('says one line and nothing else when nothing was measured yet, with refresh ready, and names such a computer beside measured ones', () => {
+    const empty: StorageUsageSnapshot = { durationMs: 0, partial: true, entries: [], names: { projects: {}, threads: {} } }
+    const html = usageView([ready(empty)])
+    expect(text(tagOf(html, 'storage-usage-none') + html.split('data-testid="storage-usage-none">')[1]!.split('</span>')[0])).toBe('Not measured yet')
+    for (const shown of ['storage-usage-loading', 'storage-usage-total', 'storage-usage-table', 'storage-map', 'storage-usage-notes', 'storage-measured-at']) expect(html).not.toContain(`data-testid="${shown}"`)
+    expect(tagOf(html, 'storage-usage-refresh')).not.toContain('disabled')
+    const both = usageView([ready(snapshot()), { machine: { node: 'nod_a', name: 'Laptop' }, status: 'ready', snapshot: empty }], { machine: 'all' })
+    expect(text(both)).toContain('Laptop : Not measured yet')
+    expect(both).not.toContain('data-testid="storage-usage-none"')
+    // The measured computer's own figures and time stand.
+    expect(text(both)).toContain('1000.0 MB in total')
+    expect(text(both)).toContain('Measured 5m ago')
+  })
+
   it('shows a machine that did not answer as Unavailable with the reason, never as 0', () => {
     const html = usageView([ready(snapshot()), offlineUsage({ node: 'nod_a', name: 'Laptop' }), { machine: { node: 'nod_b', name: 'Server' }, status: 'unavailable', reason: 'Older version or no permission' }], { machine: 'all' })
     const unavailable = text(html.slice(html.indexOf('data-testid="storage-usage-unavailable"')))

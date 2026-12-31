@@ -107,8 +107,10 @@ export function parseUsageSnapshot(value: unknown): StorageUsageSnapshot {
   if (typeof raw.partial !== 'boolean') throw new StorageReplyError('usage partial is not a flag')
   const condensed = flag(raw.condensed, 'condensed')
   const usageNames = record(raw.names, 'usage names')
+  // Only a reply with no figures may leave out when they were measured.
+  const unmeasured = raw.measuredAt === undefined && !entries.length
   return {
-    measuredAt: time(raw.measuredAt, 'measuredAt'),
+    ...(unmeasured ? {} : { measuredAt: time(raw.measuredAt, 'measuredAt') }),
     durationMs: count(raw.durationMs, 'durationMs'),
     partial: raw.partial,
     ...(condensed ? { condensed } : {}),

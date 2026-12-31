@@ -42,6 +42,12 @@ describe('usage reply validation', () => {
     expect(parsed.entries).toEqual([{ kind: 'browser', part: 'cache', bytes: 10, files: 1 }, { kind: 'other', bytes: 20, files: 1 }])
   })
 
+  it('accepts a reply that says nothing was measured yet, and none that has figures without their time', () => {
+    const { measuredAt: _none, ...rest } = usage()
+    expect(parseUsageSnapshot({ ...rest, entries: [] })).not.toHaveProperty('measuredAt')
+    expect(() => parseUsageSnapshot(rest)).toThrow(StorageReplyError)
+  })
+
   it.each([
     ['not an object', 'text'],
     ['null', null],
@@ -56,7 +62,6 @@ describe('usage reply validation', () => {
     ['unsafe bytes', { ...usage(), entries: [{ kind: 'logs', bytes: 2 ** 60, files: 1 }] }],
     ['non-text thread id', { ...usage(), entries: [{ kind: 'logs', bytes: 1, files: 1, threadId: 7 }] }],
     ['partial flag as text', { ...usage(), entries: [{ kind: 'logs', bytes: 1, files: 1, partial: 'true' }] }],
-    ['missing time', { ...usage(), measuredAt: undefined }],
     ['unreadable time', { ...usage(), measuredAt: 'yesterday-ish' }],
     ['partial not a flag', { ...usage(), partial: 'no' }],
     ['no names', { ...usage(), names: undefined }],
