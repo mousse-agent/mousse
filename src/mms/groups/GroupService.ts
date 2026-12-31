@@ -41,6 +41,7 @@ import type { MessageChanges } from './messageChanges'
 import type { UnsentMessages } from './unsentMessages'
 import type { StagedFiles } from './files/stagedFiles'
 import type { GroupPictures } from './pictures/groupPictures'
+import { SilentGroups } from './silentGroups'
 import { GROUP_FILE_OPS, type GroupFileCalls, type GroupFileOp } from '../../shared/groupFiles'
 import type { GroupPictureOp } from '../../shared/groupPictures'
 import { chatMethods, methods, type AckedChannel, readChannelAudience, validAudienceInput, validCachedInput, validFileBytes, validInput, validReply, validUploadPart, validUploadStart, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
@@ -1055,6 +1056,23 @@ export class GroupService {
   private readonly failedFor = new Set<string>()
   /** The Groups whose live connection was made again for such a failure, until a request for them works. */
   private readonly remade = new Set<string>()
+  private readonly silent = new SilentGroups({
+    ask: (groupId) =>
+      this.call('groups.info', { groupId }).then(
+        () => true,
+        // A refusal is an answer too, and the row then says what is wrong.
+        (error: unknown) => error instanceof DomainRpcError && (error.code === 'access_denied' || !CAN_PASS.has(error.code))
+      ),
+    back: (groupId, list) => {
+      if (this.disposed) return
+      this.onAnswers(groupId)
+      if (!list) return
+      this.failedFor.clear()
+      this.relist()
+    }
+  })
+  /** The server of this Group answers again, after it did not. */
+  onAnswers: (groupId: string) => void = () => {}
   private reviving?: NodeJS.Timeout
   private reviveWait = REVIVE_FIRST_MS
   /**
@@ -1137,6 +1155,7 @@ export class GroupService {
    */
   async retire(): Promise<void> {
     this.era++
+    this.silent.clear()
     this.stopDrafts()
     this.delegationWakes.invalidate()
     this.readers.clear()
@@ -1271,9 +1290,18 @@ export class GroupService {
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)
+          if (group.unreachable && OF_SERVER.has(group.unreachable)) this.silent.lost(group.groupId, true)
         }
+        // Whoever asked has this list before the windows are told to ask again.
+        queueMicrotask(() => {
+          for (const { groupId, unreachable, discovered } of groups) if (!unreachable && !discovered) this.silent.answered(groupId, true)
+        })
       }
       this.worked(input)
+      if (method === 'groups.info' || method === 'groups.open') {
+        const { groupId } = input as { groupId: string }
+        queueMicrotask(() => this.silent.answered(groupId))
+      }
       this.remember((messages) => messages.answered(method, input as GroupCalls[M][0], result, since))
       // Opening history advances the local read position.
       if (method === 'groups.send' || method === 'groups.open')
@@ -1351,7 +1379,10 @@ export class GroupService {
         ready: this.startWatch(session, watchInput, cancel.signal, (ack) => this.acked(created, ack, from), { places: from }).then(
           () => {
             // The windows hear that it is live first.
-            queueMicrotask(() => this.mayWorkNow(input.groupId))
+            queueMicrotask(() => {
+              this.silent.answered(input.groupId)
+              this.mayWorkNow(input.groupId)
+            })
           },
           (error: unknown) => {
             if (this.watches.get(input.groupId) === created) {
@@ -2170,7 +2201,7 @@ export class GroupService {
 
   /**
    * Something changed that can make a failed request work: the client runs again, a live connection to `groupId` was
-   * made, or Plus answered. The windows and bots then ask once more, and never by themselves or on a timer.
+   * made, or Plus answered. The windows and bots then ask once more. Only `silent` asks on a timer.
    */
   mayWorkNow(groupId?: string) {
     if (this.disposed || !this.failedFor.size) return
@@ -2705,9 +2736,21 @@ export class GroupService {
 
   /** Only a verified Group grant may authorize a reply, including after a restart. */
   async responderRights(groupId: string) {
-    const session = await this.permissionSession(groupId)
-    if (!session?.still() || !session.rights) throw failure('cannot_check')
-    return { mode: 'checked' as const, still: session.still, call: session.call }
+    for (let tries = 3; ; tries--) {
+      // Nothing holds while a window or another bot has the live connection started or made again. That takes a moment,
+      // and a bot told no would wait for seconds.
+      const watch = this.watches.get(groupId)
+      if (watch && !watch.leaving && !this.liveReaderWatch(watch)) await watch.ready.catch(() => undefined)
+      const live = this.watches.get(groupId)
+      try {
+        const session = await this.permissionSession(groupId)
+        if (!session?.still() || !session.rights) throw failure('cannot_check')
+        return { mode: 'checked' as const, still: session.still, call: session.call }
+      } catch (error) {
+        const now = this.watches.get(groupId)
+        if (!tries || !now || (now === live && !now.renewing)) throw error
+      }
+    }
   }
 
   async audience(place: GroupPermissionCalls['groups.audience'][0], signal?: AbortSignal): Promise<GroupAudience> {
@@ -2759,7 +2802,14 @@ export class GroupService {
         admissionOps.some(key => key === op) || phoneOps.some(key => key === op)
       const result = await this.passing(session, op, input, needsChat, valid, guard)
       if (needsChat && session !== this.session) throw failure()
+      // Bots ask this first, also when no window is open.
+      if (op === 'groups.features') queueMicrotask(() => this.silent.answered(input.groupId as string))
       return result
+    } catch (error) {
+      if (op === 'groups.features' && this.session === session && !session.over && !(guard && withdrawn(guard)) &&
+          error instanceof DomainRpcError && OF_SERVER.has(error.code))
+        this.silent.lost(input.groupId as string)
+      throw error
     } finally {
       if (!internal) inFlight.active--
     }
@@ -2776,6 +2826,7 @@ export class GroupService {
     this.delegationWakes.invalidate()
     this.readers.clear()
     clearTimeout(this.reviving)
+    this.silent.clear()
     await this.session?.close()
   }
 }

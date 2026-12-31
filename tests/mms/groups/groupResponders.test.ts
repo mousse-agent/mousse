@@ -651,6 +651,23 @@ it('answers personal mentions only under both proofs and rechecks a sealed reply
   expect(requests.map(r => r.text)).toEqual(['prior', 'fresh'])
 })
 
+it('answers what was asked while the server was away as soon as it is back, for a bot made for the Group', async () => {
+  let responders = open()
+  const { botId } = await responders.save(change())
+  responders.stop()
+  group.windows.clear()
+  group.before = () => { throw no('unavailable') }
+  responders = open()
+  await settled()
+  group.mention(botId, ANN, 'while it was away')
+  await settled()
+  expect(requests).toEqual([])
+  group.before = () => undefined
+  responders.reached(GROUP)
+  await settled()
+  expect(group.texts()).toEqual(['answer to while it was away'])
+})
+
 describe('a question of a personal bot for which it can not be told now whether it is allowed', () => {
   let version: number
   let botId: string
@@ -662,7 +679,7 @@ describe('a question of a personal bot for which it can not be told now whether 
   beforeEach(async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     version = 1
-    epoch = 'login 1'
+    epoch = 'login-1'
     proving = () => undefined
     botId = hex(404)
     group.bots.set(botId, 'Helper')
@@ -685,7 +702,7 @@ describe('a question of a personal bot for which it can not be told now whether 
     responders.wake()
     await settled()
     account = 'acc1'
-    epoch = 'login 2'
+    epoch = 'login-2'
     responders.wake()
     await settled()
   }
@@ -714,6 +731,57 @@ describe('a question of a personal bot for which it can not be told now whether 
     expect(group.texts()).toEqual(['answer to first', 'answer to q'])
   })
 
+  it.each([false, true])('goes on at once when the server is back after %s hours of growing pauses, also after a restart of Mousse', async (long) => {
+    responders.stop()
+    let off = true
+    group.before = () => { if (off) throw no('unavailable') }
+    group.windows.clear()
+    let tries = 0
+    responders = open(async () => {
+      tries++
+      if (off) throw no('unavailable')
+      return group.checked()
+    }, async () => ({ pin: 'v1', version: 1, instructions: 'Public' }), async () => ({
+      ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'login-2',
+      admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+    }))
+    // Asked before this start of Mousse reached the Group: a personal bot leaves it.
+    await ask('while it was away')
+    await passes(long ? 3 * 3_600_000 : 120_000)
+    tries = 0
+    if (long) {
+      await passes(3_600_000)
+      expect(tries).toBe(12)
+    }
+    // It answered, and is gone again before the bot's own request: the bot tries at once and soon after, not in minutes.
+    tries = 0
+    responders.reached(GROUP)
+    await settled()
+    expect(tries).toBe(1)
+    // What else happens as a server comes back has it try several times in a moment, and makes no pause longer.
+    for (let n = 0; n < 5; n++) {
+      responders.wake()
+      await settled()
+    }
+    tries = 0
+    await passes(4000)
+    expect(tries).toBe(1)
+    off = false
+    responders.reached(hex(77))
+    await settled()
+    expect(group.windows.size).toBe(0)
+    responders.reached(GROUP)
+    await settled()
+    await ask('after it was back')
+    expect(asked()).toEqual(['after it was back'])
+    // Lost once more, it starts with the shortest pause again.
+    off = true
+    group.tell({ groupId: GROUP, reason: 'ended', error: 'unavailable' })
+    tries = 0
+    await passes(4000)
+    expect(tries).toBe(1)
+  })
+
   it.each<[string, () => unknown]>([
     ['the answer is no', () => { group.allowed = false }],
     ['the yes came with an edit made after it was asked', () => { version = 2; group.allowed = true }],
@@ -729,6 +797,38 @@ describe('a question of a personal bot for which it can not be told now whether 
     await passes(60_000)
     expect(asked()).toEqual(['first'])
     expect(group.texts()).toEqual(['answer to first'])
+  })
+
+  it('is answered when it is asked while the login of its owner is still being matched after a start, and one from before is not', async () => {
+    responders.stop()
+    epoch = 'login-2'
+    await ask('before')
+    let matched = () => {}
+    const matching = new Promise<void>((resolve) => (matched = resolve))
+    const binding = { ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch, admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] } }
+    responders = open(checked, async () => ({ pin: 'v1', version: 1, instructions: 'Public' }), async () => (await matching, binding))
+    await settled()
+    await ask('meanwhile')
+    expect(asked()).toEqual([])
+    matched()
+    await settled()
+    expect(asked()).toEqual(['meanwhile'])
+  })
+
+  it('is answered when it is asked after another bot changed the live connection, which has this one try again seconds later', async () => {
+    responders.stop()
+    group.windows.clear()
+    let first = true
+    group.before = (op) => { if (op === 'groups.bots.mentions' && first) { first = false; group.session++ } }
+    const binding = { ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'login-2', admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] } }
+    let known = false
+    responders = open(checked, async () => ({ pin: 'v1', version: 1, instructions: 'Public' }), async () => (known ? binding : undefined))
+    await settled()
+    await ask('meanwhile')
+    expect(asked()).toEqual([])
+    known = true
+    await passes(4000)
+    expect(asked()).toEqual(['meanwhile'])
   })
 
   it('does not cross a new login: it is not answered, and one asked after that is', async () => {

@@ -96,6 +96,13 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
   Groups changed, the person comes back to the window, or presses **Retry**. The service says so once when its client
   runs again, a request slot is free, a live connection to that Group was made, or Plus answered. When a read fails
   although the live connection seems to work, that connection is made again once.
+- A Group whose server gives no answer comes back by itself, also when Mousse was started meanwhile and no channel is
+  open. The list shows it as "No answer". The service asks for it (`src/mms/groups/silentGroups.ts`) after pauses of an
+  eighth of the time it is silent, between 2 seconds and a minute: at most 15 seconds late after 2 minutes, a minute late
+  after a day. One timer asks for one Group at a time, however many fell silent together. A server that does not even refuse
+  is asked less often, as the client does one request after the other. The first answer, also to another request, has the
+  windows list their Groups again and that Group's bots try at once. A Group taken from the person, and one that needs an
+  update, are not asked for.
 - A broken connection is tried again with growing pauses too: the client process, and the live connection to a Group.
 - Opening a channel marks it as read, and so does a message that comes while it is on screen (`groups.messages.read`). While nobody can see the window it reads none, and says so (`groups.away`), so that
   a read of it that still waits in the service is not sent either. It reads once when it shows again. A page says it as
@@ -367,7 +374,9 @@ only when the server refuses that many (`update_required`) and the client keeps 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
 The bot can catch up on mentions made while Mousse was closed. A personal bot can't: each start of Mousse is a new
-login of its owner, so it goes on from the latest message and drops an answer that was not finished. Saving new settings or resuming starts
+login of its owner, so it goes on from the latest message and drops an answer that was not finished. When the Group's
+server is off as Mousse starts, that is the latest message at the time the server is back. Bots that wait for a server
+try again after pauses of up to 5 minutes, and at once when it answers anybody here. Saving new settings or resuming starts
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
 
