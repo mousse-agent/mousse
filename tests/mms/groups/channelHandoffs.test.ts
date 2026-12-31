@@ -610,6 +610,72 @@ describe('the task that stands for the work', () => {
     expect([posts(), (await tasks()).length]).toEqual([before[0]! + 1, before[1]])
   })
 
+  /** The bot that made the Group gave Design work, and reads the result now. */
+  const goingOn = async () => {
+    creator = { botId: CEO.botId, version: 1 }
+    await answer(question(CEO), block(DESIGN, 'Make a page'))
+    await answer(asQuestion(DESIGN), 'Done')
+    return asQuestion(CEO)
+  }
+  const sites = () => group.bots.find((one) => one.botId === SITE.botId) as { ownerMemberId: string; inactive?: true }
+
+  it('is never for a bot of somebody else, which a follow-up is not offered and can not name', async () => {
+    const q = await goingOn()
+    const heard = told()
+    sites().ownerMemberId = ANN
+    const { note, said } = await answer(q, block(SITE, 'Put it online'))
+    expect(note).toContain(DESIGN.botId)
+    expect(note).not.toContain(SITE.botId)
+    expect(said).toContain('Not given to Site')
+    expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
+    expect(heard).toEqual([])
+  })
+
+  const losses: [string, () => void][] = [
+    ['is somebody else’s', () => { sites().ownerMemberId = ANN }],
+    ['is inactive', () => { sites().inactive = true }],
+    ['lost its channel', () => { group.places.get(SITE.channelId)!.botIds = [] }]
+  ]
+  it.each(losses.flatMap(([what, lose]) => (['the answer and the post', 'a failed send and its retry'] as const).map((when) => [what, when, lose] as const)))(
+    'is not made, and nothing is sent, when the bot of a follow-up %s between %s', async (_what, when, lose) => {
+      const q = await goingOn()
+      const heard = told()
+      if (when === 'the answer and the post') {
+        expect(await handoffs.note(q, group.info())).toContain(SITE.botId)
+        const said = handoffs.take(q, block(SITE, 'KEPT WORDS'), group.info())
+        lose()
+        handoffs.done(q, [said])
+        await idle()
+      } else {
+        group.before = (method) => { if (method === 'groups.send') throw no('offline') }
+        await answer(q, block(SITE, 'KEPT WORDS'))
+        lose()
+        group.before = () => undefined
+        await handoffs.kick(GROUP)
+      }
+      await restart()
+      expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
+      expect(heard).toEqual([])
+      expect(JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))).not.toContain('KEPT WORDS')
+    })
+
+  it('goes with the whole say over targets while its bot goes on with a real result, and with none after End', async () => {
+    const q = await goingOn()
+    manages = async () => refuse('no_seat')
+    const goesOn = handoffs.continues({ groupId: GROUP, messageId: q.messageId, text: q.text, botId: CEO.botId })!
+    const turn = { begun: { by: 'continued' as const, still: goesOn.still } }
+    const made = await targets!.create(CEO.botId, { opId: 'aim', groupId: GROUP, kind: 'target', botId: SITE.botId, title: 'Ten pages' }, turn)
+    if (!('itemId' in made)) throw new Error('not made')
+    const edit = async (more: { title?: string; due?: string; state?: 'dropped' }, expectedRevision: number) =>
+      targets!.change(CEO.botId, { opId: `edit-${expectedRevision}`, groupId: GROUP, itemId: made.itemId, expectedRevision, ...more }, turn)
+    await edit({ title: 'Twenty pages', due: '2027-03-31' }, 1)
+    expect(await edit({ state: 'dropped' }, 2)).toMatchObject({ item: { title: 'Twenty pages', due: '2027-03-31', state: 'dropped', botId: SITE.botId } })
+    // The same turn, once its owner ended that say.
+    creator = undefined
+    await expect(edit({ title: 'Mine' }, 3)).rejects.toThrow()
+    await expect(targets!.create(CEO.botId, { opId: 'more', groupId: GROUP, kind: 'target', botId: SITE.botId, title: 'More' }, turn)).rejects.toThrow()
+  })
+
   it('stays missing when its giver may never give it, and is made for it by nobody else', async () => {
     manages = async () => refuse('not_in_line')
     const create = vi.spyOn(targets!, 'create')
@@ -1040,6 +1106,7 @@ describe('going on with results, without another word of the owner', () => {
     const { note, said } = await answer(q, block(SITE, 'Put the page online'))
     expect(note).toContain('never your owner\'s instruction')
     expect(note).toContain('5 more times')
+    expect(note).toContain(SITE.botId)
     expect(said).toBe('(Work for Site.)')
     const work = group.list().at(-1)!
     expect(work).toMatchObject({ channelId: SITE.channelId })
@@ -1065,7 +1132,9 @@ describe('going on with results, without another word of the owner', () => {
     expect(JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))).not.toContain('KEPT WORDS')
     // Whether the bot has its say is asked beside this.
     if (creator) expect([proof.still(), handoffs.continues({ ...first })]).toEqual([false, undefined])
-    await answer(question(CEO, { messageId: first.messageId, text: first.text }), block(SITE, 'Again'))
+    const { note, said } = await answer(question(CEO, { messageId: first.messageId, text: first.text }), block(SITE, 'Again'))
+    for (const bot of [DESIGN, SITE]) expect(note).not.toContain(bot.botId)
+    expect(said).toContain('Not given to Site')
     expect(sentTo(SITE)).toBe(0)
   })
 
@@ -1121,6 +1190,7 @@ describe('going on with results, without another word of the owner', () => {
     expect(told).toHaveLength(1)
     const { note, said } = await answer(q, block(SITE, 'One more'))
     expect(note).toContain('wait for your owner')
+    for (const bot of [DESIGN, SITE]) expect(note).not.toContain(bot.botId)
     expect(said).toContain('Not given to Site')
     expect([sentTo(DESIGN), sentTo(SITE)]).toEqual([6, 0])
     // Their next word begins anew.
@@ -1141,7 +1211,9 @@ describe('going on with results, without another word of the owner', () => {
     await restart()
     expect([proof.still(), may({ messageId: q.messageId, text: q.text })]).toEqual([false, undefined])
     expect(sentTo(SITE)).toBe(0)
-    expect((await answer(q, block(SITE, 'x'))).said).toContain('Not given to Site')
+    const after = await answer(q, block(SITE, 'x'))
+    expect(after.said).toContain('Not given to Site')
+    for (const bot of [DESIGN, SITE]) expect(after.note).not.toContain(bot.botId)
     // The next word of the owner begins anew.
     await answer(question(CEO, { text: 'Go on' }), block(SITE, 'Put it online'))
     expect(sentTo(SITE)).toBe(1)
