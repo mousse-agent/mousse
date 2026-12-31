@@ -80,14 +80,15 @@ export type GroupItemAsk = { ask: string | 'owner' }
  * What a call comes from: how the running turn began, taken from that turn and never from a model, and whether that still
  * holds. The bot that made the Group has its owner's say here (`GroupCreators`) in one that the owner's own words began
  * (`owner`), and in one that goes on, within its limits, with the result of work it gave in a chain they or their live
- * schedule began (`continued`). Left out, as when another bot only asks it something: it has not.
+ * schedule began (`continued`). In that one it adds tasks and moves state, note and progress; to drop an item, change its
+ * title or date or add a target it needs their own words (`owners_words`). Left out, as when another bot only asks it something: it has not.
  */
 export type GroupItemTurn = { begun?: { by: 'owner' | 'continued'; still(): boolean } }
 
 /**
  * For the other parts of a Group setup. `by` is the bot that asks, by its ID in the Group: each call reads again whether
  * it still has its place, so none of them may be given a bot that a model named. Throws `DomainRpcError`: `not_found` (also
- * for what `by` may not read), `access_denied`, `stale_revision`, `id_conflict`, `invalid_params`, `limit`, or one that
+ * for what `by` may not read), `access_denied`, `owners_words`, `stale_revision`, `id_conflict`, `invalid_params`, `limit`, or one that
  * says it can't be told now (`unavailable`, `cannot_check`, `storage_unavailable`, `unprotected`).
  */
 export interface GroupTargetsPort {
