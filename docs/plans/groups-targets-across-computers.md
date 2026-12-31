@@ -154,7 +154,8 @@ marks for being equal, never for being newer. Each write and each cleanup names 
 from an earlier period stays closed and whole, also when the same computer holds the targets again and writes a new one.
 
 **Setting up.** When the row names this device already, after a take-over or an earlier setup, there is nothing to claim: the
-setup is saved under the mark that is there, in one write. Otherwise:
+setup is saved under the mark that is there, in one write. The approved setup and that mark are on the disk before, as in
+step 1 below, so a stop before the write is found at the next start. Otherwise:
 
 1. The computer keeps on its disk what it is about to do: the setup, the mark it saw and the new mark.
 2. It claims with them.
