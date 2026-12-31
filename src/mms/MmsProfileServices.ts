@@ -2516,11 +2516,8 @@ export class MmsProfileServices {
       store: this.threads.lifecycleStore,
       threads: this.threads,
       policy: this.storagePolicy,
-      idle: (threadId) => this.threadPendingWork(threadId),
-      otherWork: (path, exceptThreadId) => this.otherWorkIn(path, exceptThreadId),
       worktreeList: this.worktreeList,
       installationHome: shared.installationHome,
-      codeHost: this.gitService.codeHost,
       // A run that freed space has made the cached numbers wrong.
       onRunComplete: (report) => { if (report.counts.removed > 0) this.storageUsage.rescanSoon() },
       onSpaceChanged: () => this.storageUsage.rescanSoon(),
@@ -3588,8 +3585,8 @@ export class MmsProfileServices {
     void this.incognitoReaper.stop()
     void this.pullRequestWatch.stop()
     this.stopProjectFolderWatch?.()
-    void this.storageCleanup.stop()
-    this.dropWorktreeUseCheck?.()
+    // The worktree a run is on is still asked about until that run has stopped.
+    void this.storageCleanup.stop().finally(() => this.dropWorktreeUseCheck?.())
     void this.storageUsage.stop()
     void this.threadDeletes.stop()
     // Spare worktrees are the installation's, as the worktree list is.

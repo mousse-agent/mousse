@@ -1,6 +1,6 @@
 # Storage cleanup: one worktree list, trim, save then delete
 
-Status: decided 2026-12-21, being built in slices tracked in #3587.
+Status: decided 2026-12-21 and built (#3587). When a worktree counts as used, the limit for rebuildable folders and what the page reads were decided again on 2026-12-31; see "One decision" for why.
 
 ## Why
 
@@ -47,22 +47,36 @@ live ──trim──▶ trimmed ──save──▶ sweeping ──delete done�
 lost: the folder was deleted outside Mousse
 ```
 
-- **Trim.** Deletes dependency and build folders inside the worktree: `node_modules`, and `out`, `dist` or `build` next to a `package.json`; `target` next to a `Cargo.toml`; plus exact folder names a project adds. A folder is trimmed only when Git ignores all of it. Each is renamed aside first and then deleted, so on Windows a folder with an open file is skipped and tried at the next run. Links and junctions are never followed, nothing on another device is touched, and on Linux the mount table is checked for bind mounts. The worktree stays live and registered; the next turn in it is told which folders went. Trimming loses nothing a build does not make again.
+- **Trim.** Deletes dependency and build folders inside the worktree: `node_modules` and Python's caches anywhere; the output of JavaScript, Rust, Java, Gradle, Swift, Flutter and CMake builds next to their project file; Python environments next to a file that says what is in them; folders whose tool marks them as a cache; plus exact folder names a project adds (`REBUILDABLE` in `dependencyTrim.ts` is the list). A folder is trimmed only when Git ignores all of it, and stays when something no build writes is in it (settings, keys, a database, notes). Each is renamed aside first and then deleted, so on Windows a folder with an open file is skipped and tried at the next run. Links and junctions are never followed, nothing on another device is touched, and on Linux the mount table is checked for bind mounts. The worktree stays live and registered; the next turn in it is told which folders went. Trimming loses nothing a build does not make again.
 - **Save, then delete.** The save is one commit under `refs/mousse/saved/<record>`: tracked changes, untracked files, small ignored files (the same 1,000-file and 16 MB limits as today) and the staged state, on top of the commit HEAD was on. The record then says sweeping and names the save. The folder is deleted entry by entry against the save with the existing verified deleter, which keeps any file that changed after the save, and the worktree's Git registration is removed, so its branch is free again. Dependency folders go first, so the delete frees space before it writes anything.
 - **Bring back.** When the thread is used: a trimmed worktree is used as it is. A sweeping or saved one is added again (on its branch when the branch still points at the saved commit, otherwise detached at it), goes through the normal worktree setup so per-worktree settings are set again, and has the save written back without overwriting files that are already there. A lost one is rebuilt the same way from the thread's latest turn snapshot.
 - **Can't save.** A nested repository, ignored files over the limit, or a merge, rebase or conflict in progress keeps the worktree as it is (trimmed), with the reason shown.
 
 ### Last used and in use
 
-A record's last-used time is the newest of:
+A worktree was last used at the newest of:
 
-- Mousse handing the worktree to a turn, terminal or command, or getting it back from one;
-- Git activity in it (the index or HEAD log changed);
-- the newest change time among files Git sees as changed or untracked.
+- Mousse handing it to a turn, terminal or command, or getting it back from one;
+- the last entries of its HEAD log: a commit, a checkout, a rebase;
+- the newest change time among files Git sees as changed or untracked, and of its rebuildable folders (an install, a build);
+- the first look that found other content than the look before, for a change that leaves no time behind (`git add`, a deleted file).
+
+The times of Git's own files are not used. `git gc`, which Git and Mousse run by themselves, writes every worktree's HEAD log anew, and any `git status` refreshes the index. Until 2026-12-31 both counted as use, so on a busy computer no worktree ever got old: the page said "at the next cleanup" and the next cleanup found it used today.
 
 A person can mark a worktree "Keep ready" so it is never trimmed or removed.
 
-"In use right now" is one check, across every profile in the service: a running turn, queued messages, an open question, a terminal, a background command, another thread working in it, or a project folder inside it.
+"In use right now" is one check, across every profile in the service: a running turn, queued messages, an open question, a terminal, a background command, another thread working in it, or a project folder inside it. Before anything is touched, a program outside Mousse whose current folder is in the worktree counts too (Linux and macOS; Windows refuses to rename a folder in use).
+
+### One decision
+
+A run looks at every worktree once: whether cleanup may touch it, when it was last used, what a save cannot hold, and what deleting it would free. It keeps what it found in `storage-cleanup/worktrees.json`. From that alone, one function (`planCleanup`) says what is due and why. The scheduled run, Clean up now and the Storage page all read its answer, so the page cannot promise what the cleanup will not do. Opening the page runs no Git, reads no folder and measures nothing.
+
+What was found never allows a delete by itself. With the thread's lease held, the run asks again: the same record, the same content, nothing using the folder, the same settings.
+
+- **Removal** starts with the longest unused. On the schedule, a look at least half an hour earlier must have seen the same content, and one run removes at most ten, so a changed setting or a wrong idea of what counts as use never clears a computer in one go. Clean up now takes everything that is due.
+- **The limit** counts what deleting the rebuildable folders would really free: a file that also has a hard link elsewhere counts for nothing. Over the limit, the longest unused are trimmed until a fifth of it is free again. Worktrees used in the last 12 hours go only until the limit holds, and those used in the last hour stay.
+- **Low disk space** trims the longest unused until enough is free. When two trims in a row give almost nothing back, something else fills the drive: it is let be for an hour.
+- **A worktree that could not go** is tried again after six hours, and the row says why it is still there. The others do not wait for it.
 
 ### Thread delete
 
@@ -82,14 +96,16 @@ Folders in a worktree folder that no record names (an agent's own `git worktree 
 
 | Setting | Default |
 |---|---|
-| Trim dependency folders of unused worktrees | after 3 days, or off |
+| Trim unused dependencies and builds, when they hold more than | 10 GB, or off |
 | Remove unused worktrees (saved, back on use) | after 14 days, or off |
-| Subagent worktrees: trim and remove | after 1 day unused, or off |
-| Low disk space: trim the least recently used worktrees until back above | 10 GB free |
+| Subagent worktrees: remove (saved, back on use) | after 1 day unused, or off |
+| Low disk space: trim the least recently used worktrees until back above | 10 GB free, or off |
 | Extra folders to trim | per project, exact names, empty |
 | Keep ready | per worktree, off |
 
 Saved work of deleted threads has no timer: it stays until Forget.
+
+The limit is a size and not a share of the drive: a 2 TB drive is no reason to keep 200 GB of `node_modules`. It replaced trimming after 3 days: while there is room, nothing is gained by making the next turn install or build again. On one real profile about one in ten threads left for half a day was used again later, and one in twenty of those left for a day, so the longest unused go first.
 
 ### Storage page
 
@@ -109,7 +125,8 @@ About 12,000 lines of source go and about 2,000 come.
 These are rare and would cost a lot of code:
 
 - A mirror push of every ref would also push saved ignored files such as `.env`.
-- A worktree used only from an outside terminal for days, with no file changes, looks unused. "Keep ready" covers it.
+- A worktree somebody only reads from outside Mousse, with no program running in it and no file changed, looks unused. It comes back on use, and "Keep ready" covers it.
+- The limit for rebuildable folders is each profile's own.
 - Hand-edited files inside an ignored build output folder are trimmed with it.
 - Commits only the worktree's own HEAD log still names are not kept after a sweep.
 - Git LFS and git-crypt content is saved as the working files are.

@@ -6,6 +6,7 @@ import { tileRects } from '../../src/renderer/components/storage/StorageTreemap'
 import { StoragePolicyRows } from '../../src/renderer/components/storage/StoragePolicyRows'
 import { StorageUsageView } from '../../src/renderer/components/storage/StorageUsageSection'
 import { SELF_MACHINE, offlineUsage, type MachineUsage } from '../../src/renderer/lib/storageUsage'
+import { totalLine } from '../../src/renderer/lib/storageWorktrees'
 
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/&#x27;|&#39;/g, "'").replace(/&quot;/g, '"').replace(/\s+/g, ' ').trim()
 const noop = () => undefined
@@ -213,5 +214,16 @@ describe('disk usage view', () => {
   it('draws a link only where a row has somewhere to go', () => {
     const html = usageView([ready(snapshot())], { canOpen: (group) => group.id === 'p1' })
     expect(html.match(/class="storage-row-link"/g)).toHaveLength(1)
+  })
+})
+
+describe('The size of the worktree folders', () => {
+  const row = (id: string, bytes?: number, group: 'live' | 'saved' = 'live') => ({ id, label: id, group, reason: '', actions: [], ...(bytes === undefined ? {} : { bytes }) })
+  const MB = 1024 ** 2
+
+  it('gives no size before anything is measured, and says "At least" while part of it is not', () => {
+    expect(totalLine({ rows: [row('a'), row('b')], totalBytes: 0, cacheBytes: 0 })).toBe('2 folders, not measured yet.')
+    expect(totalLine({ rows: [row('a', 3 * MB), row('b')], totalBytes: 3 * MB, cacheBytes: MB })).toBe('At least 3.0 MB in 2 folders, 1.0 MB of it dependencies and builds.')
+    expect(totalLine({ rows: [row('a', 3 * MB), row('b', undefined, 'saved')], totalBytes: 3 * MB, cacheBytes: MB })).toBe('3.0 MB in 1 folder, 1.0 MB of it dependencies and builds.')
   })
 })

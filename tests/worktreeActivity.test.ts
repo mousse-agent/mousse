@@ -19,7 +19,6 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, test } from 'vitest'
 import { LEGACY_AGENT_PROGRESS_FILE } from '../src/mms/worktree/controlFiles'
 import { lookAtWorktree } from '../src/mms/worktree/worktreeActivity'
-import { worktreeLastUsed } from '../src/mms/worktree/WorktreeList'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 
 const HOUR = 3_600_000, DAY = 24 * HOUR
@@ -71,21 +70,18 @@ function made(options: { init?: string[]; config?: Array<[string, string]>; clea
 }
 type Fixture = ReturnType<typeof made>
 
-test('Git tidying up and a plain `git status` made the old reading say "used just now"; the look says what it said before', async () => {
+test('the time is that of the newest change, not of Git tidying up or a plain `git status`', async () => {
   const f = made()
-  const old = () => worktreeLastUsed({ path: f.worktree, lastUsedAt: new Date(MADE).toISOString() })
   const before = await lookAtWorktree(f.worktree)
   expect(before.changedAt).toBe(EDITED)
-  expect(await old()).toBe(EDITED)
-
+  const touched = (file: string) => statSync(join(f.admin, file)).mtimeMs
   git(f.repo, ['gc', '-q'])
-  expect(await old()).toBeGreaterThanOrEqual(NOW)
+  expect(touched(join('logs', 'HEAD'))).toBeGreaterThanOrEqual(NOW)
   expect(await lookAtWorktree(f.worktree)).toEqual(before)
 
   f.backdate()
-  expect(await old()).toBe(EDITED)
   git(f.worktree, ['status'])
-  expect(await old()).toBeGreaterThanOrEqual(NOW)
+  expect(touched('index')).toBeGreaterThanOrEqual(NOW)
   expect(await lookAtWorktree(f.worktree)).toEqual(before)
 })
 

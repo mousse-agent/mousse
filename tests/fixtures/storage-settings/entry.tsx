@@ -55,16 +55,18 @@ const ago = (ms: number) => new Date(Date.now() - ms).toISOString()
 /** The worktree list as the daemon answers it: one or two rows in every state. */
 const worktreeList: StorageWorktreeList = {
   rows: [
-    { id: 'live-1', group: 'live', label: 'Fix storage', threadId: 't1', projectId: 'p1', bytes: 400 * MB, lastUsedAt: ago(HOUR), reason: 'Used recently', keepReady: false, actions: ['trim', 'keepReady'] },
-    { id: 'live-2', group: 'live', label: 'Small thread', threadId: 't5', bytes: 20 * MB, lastUsedAt: ago(2 * HOUR), reason: 'Used recently', keepReady: false, actions: ['trim', 'keepReady'] },
-    { id: 'trimmed-1', group: 'trimmed', label: 'Add search', threadId: 't2', bytes: 50 * MB, lastUsedAt: ago(5 * 24 * HOUR), reason: 'Dependency folders trimmed 2026-12-16; saved and removed after 14 days unused', keepReady: false, actions: ['restore', 'keepReady'] },
+    { id: 'live-1', group: 'live', label: 'Fix storage', threadId: 't1', projectId: 'p1', bytes: 400 * MB, lastUsedAt: ago(HOUR), reason: 'Saved and removed in 14 days unless used', keepReady: false, actions: ['trim', 'keepReady'] },
+    { id: 'live-2', group: 'live', label: 'Small thread', threadId: 't5', bytes: 20 * MB, lastUsedAt: ago(2 * HOUR), reason: 'Saved and removed in 14 days unless used', keepReady: false, actions: ['trim', 'keepReady'] },
+    { id: 'due-1', group: 'due', label: 'Try the new editor', threadId: 't8', bytes: 240 * MB, lastUsedAt: ago(16 * 24 * HOUR), reason: 'Not removed yet: node is running in it', keepReady: false, actions: ['trim', 'keepReady'] },
+    { id: 'trimmed-1', group: 'trimmed', label: 'Add search', threadId: 't2', bytes: 50 * MB, lastUsedAt: ago(5 * 24 * HOUR), reason: 'Trimmed 2026-12-16. Saved and removed in 9 days unless used', keepReady: false, actions: ['restore', 'keepReady'] },
     { id: 'saved-1', group: 'saved', label: 'Landing page', threadId: 't3', lastUsedAt: ago(20 * 24 * HOUR), reason: 'Saved 2026-12-01; it comes back when the thread is used', keepReady: false, actions: ['restore', 'forget'], confirm: 'c-saved-1' },
     { id: 'saved-2', group: 'saved', label: 'Gone thread', lastUsedAt: ago(40 * 24 * HOUR), reason: 'Saved work of deleted thread Gone thread', keepReady: false, actions: ['restore', 'forget'], confirm: 'c-saved-2' },
     { id: 'lost-1', group: 'lost', label: 'Old idea', threadId: 't6', lastUsedAt: ago(60 * 24 * HOUR), reason: 'Its folder was deleted outside Mousse; it is rebuilt from the last turn when the thread is used', keepReady: false, actions: ['restore'] },
     { id: 'cannot-1', group: 'cannot-save', label: 'Big assets', threadId: 't7', bytes: 900 * MB, lastUsedAt: ago(30 * 24 * HOUR), reason: 'More than 1,000 ignored files', keepReady: false, actions: ['trim', 'keepReady', 'remove'], removeLoses: 'assets (ignored) is deleted for good; the rest is saved and comes back with the thread.', confirm: 'c-cannot-1' },
     { id: 'folder:/w/threads/stray', group: 'unclaimed', label: 'threads/stray', bytes: 30 * MB, lastUsedAt: ago(3 * 24 * HOUR), branch: 'old-branch', gitStatus: '2 changed files', reason: 'A Git worktree Mousse did not make', actions: ['trim', 'remove'], removeLoses: 'Its files are saved first and come back with Restore. Its branch stays.', confirm: 'c-folder' }
   ],
-  totalBytes: 1400 * MB,
+  totalBytes: 1640 * MB,
+  cacheBytes: 900 * MB,
   lastCheck: { at: ago(HOUR), trimmed: { count: 2, bytes: 310 * MB }, removed: { count: 1, bytes: 1200 * MB } },
   running: false
 }
@@ -75,9 +77,9 @@ function worktreeAction(action: string, id: string, options?: { keepReady?: bool
   const row = worktreeList.rows.find((entry) => entry.id === id)
   if (!row) throw new Error('This worktree is no longer listed')
   const replace = (next: StorageWorktreeRow | undefined) => { worktreeList.rows = worktreeList.rows.flatMap((entry) => entry.id === id ? (next ? [next] : []) : [entry]) }
-  if (action === 'restore') replace({ ...row, group: 'live', bytes: 120 * MB, lastUsedAt: new Date().toISOString(), reason: row.threadId ? 'Used recently' : 'Kept ready: never trimmed or removed', keepReady: !row.threadId, actions: ['trim', 'keepReady'] })
+  if (action === 'restore') replace({ ...row, group: 'live', bytes: 120 * MB, lastUsedAt: new Date().toISOString(), reason: row.threadId ? 'Saved and removed in 14 days unless used' : 'Kept ready: never trimmed or removed', keepReady: !row.threadId, actions: ['trim', 'keepReady'] })
   // A kept-ready worktree is never trimmed, so it offers no Trim.
-  else if (action === 'keepReady') replace({ ...row, keepReady, reason: keepReady ? 'Kept ready: never trimmed or removed' : 'Used recently', actions: keepReady ? ['keepReady'] : ['trim', 'keepReady'] })
+  else if (action === 'keepReady') replace({ ...row, keepReady, reason: keepReady ? 'Kept ready: never trimmed or removed' : 'Saved and removed in 14 days unless used', actions: keepReady ? ['keepReady'] : ['trim', 'keepReady'] })
   else if (action === 'trim') replace({ ...row, group: 'trimmed', bytes: 10 * MB, actions: ['restore', 'keepReady'] })
   else replace(undefined)
   worktreeList.totalBytes = worktreeList.rows.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0)
@@ -326,9 +328,9 @@ async function run() {
   await pick('storage-remove-select', '7')
   await until(() => valueOf('storage-remove-select') === '7', 'remove 7')
   policy.remove7 = daemon.policy.worktrees.removeDays
-  await pick('storage-trim-select', '7')
-  await until(() => valueOf('storage-trim-select') === '7', 'trim 7')
-  policy.trim7 = daemon.policy.worktrees.trimDays
+  await pick('storage-trim-select', '25')
+  await until(() => valueOf('storage-trim-select') === '25', 'trim over 25 GB')
+  policy.trimOver25 = daemon.policy.worktrees.cacheGb
   await pick('storage-subagents-select', 'off')
   await until(() => valueOf('storage-subagents-select') === 'off', 'subagents off')
   policy.subagentsOff = daemon.policy.worktrees.subagentDays
@@ -365,7 +367,7 @@ async function run() {
   const controls: Record<string, unknown> = {}
   const menu: Record<string, string[]> = {}
   const rows: Record<string, string> = {}
-  for (const [status, id] of Object.entries({ live: 'live-1', trimmed: 'trimmed-1', saved: 'saved-1', lost: 'lost-1', 'cannot-save': 'cannot-1', unclaimed: 'folder:/w/threads/stray' })) {
+  for (const [status, id] of Object.entries({ live: 'live-1', due: 'due-1', trimmed: 'trimmed-1', saved: 'saved-1', lost: 'lost-1', 'cannot-save': 'cannot-1', unclaimed: 'folder:/w/threads/stray' })) {
     await selectGroup(status)
     groups.push({ id: status, title: text(tid('storage-status')), rows: $$(tid('storage-worktree-row')).map((row) => row.dataset.rowId) })
     rows[status] = rowText(status === 'saved' ? 'saved-2' : id)

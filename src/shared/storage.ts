@@ -7,10 +7,13 @@ export interface StoragePolicy {
      * back when the thread is used.
      */
     removeDays: number | null
-    /** Days a thread's worktree is unused before its dependency folders are trimmed (`dependencyTrim.ts`). */
-    trimDays: number | null
-    /** Days a subagent's worktree is unused before it is trimmed, and then saved and removed. */
+    /** The same for a subagent's worktree, which is rarely used again. */
     subagentDays: number | null
+    /**
+     * The most GB the folders a build or an install makes again (`dependencyTrim.ts`) may hold in all worktrees together,
+     * however large the drive is. Over it, the longest unused worktrees are trimmed (`planCleanup`).
+     */
+    cacheGb: number | null
     /**
      * When a drive holding worktrees has less than this many GB free, the least recently used worktrees on it are trimmed
      * until it has more (`StorageCleanupService.lowDiskPhase`). Trimming only; nothing is saved or removed early.
@@ -21,59 +24,39 @@ export interface StoragePolicy {
 
 export const STORAGE_POLICY_MAX_DAYS = 3650
 
-/** What the trim rules are when a saved policy does not name them: a policy saved before they existed reads these. */
-export const STORAGE_TRIM_DEFAULTS = { trimDays: 3, subagentDays: 1 } as const
-
 /** Days before an unused worktree is saved and removed, when the policy does not say otherwise. */
 export const STORAGE_REMOVE_DAYS_DEFAULT = 14
+
+/** The same for a subagent's worktree. */
+export const STORAGE_SUBAGENT_DAYS_DEFAULT = 1
+
+/** GB rebuildable folders may hold in all worktrees together, when the policy does not say. */
+export const STORAGE_CACHE_GB_DEFAULT = 10
 
 /** GB free below which a worktree drive gets its least recently used worktrees trimmed, when the policy does not say. */
 export const STORAGE_LOW_DISK_GB_DEFAULT = 10
 
 /**
- * A profile with no saved policy saves and removes worktrees unused for 14 days (they come back on use) and trims
- * dependency folders of unused worktrees. Each rule can be changed in Settings → Storage.
+ * A profile with no saved policy saves and removes worktrees unused for 14 days (they come back on use) and keeps the
+ * folders builds make again under 10 GB. Each rule can be changed in Settings → Storage.
  */
 export const STORAGE_POLICY_DEFAULTS: StoragePolicy = {
   schemaVersion: 1,
-  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, ...STORAGE_TRIM_DEFAULTS, lowDiskFreeGb: STORAGE_LOW_DISK_GB_DEFAULT }
+  worktrees: { removeDays: STORAGE_REMOVE_DAYS_DEFAULT, subagentDays: STORAGE_SUBAGENT_DAYS_DEFAULT, cacheGb: STORAGE_CACHE_GB_DEFAULT, lowDiskFreeGb: STORAGE_LOW_DISK_GB_DEFAULT }
 }
 
-/** True when a trim rule is on. */
-export function storagePolicyTrims(policy: StoragePolicy): boolean {
-  return policy.worktrees.trimDays !== null || policy.worktrees.subagentDays !== null
-}
-
-/** True when a rule saves and removes unused worktrees (`removeDays`, or `subagentDays` for subagents). */
-export function storagePolicySavesWorktrees(policy: StoragePolicy): boolean {
-  return policy.worktrees.removeDays !== null || policy.worktrees.subagentDays !== null
-}
-
-/** True when a rule that removes worktrees is on. */
-export function storagePolicyRemoves(policy: StoragePolicy): boolean {
-  return storagePolicySavesWorktrees(policy)
-}
-
-/** True when any cleanup rule, including trimming and the low disk rule, would act on a run. */
+/** True when any cleanup rule would act on a run. */
 export function storagePolicyHasRule(policy: StoragePolicy): boolean {
-  return storagePolicyRemoves(policy) || storagePolicyTrims(policy) || policy.worktrees.lowDiskFreeGb !== null
+  const { removeDays, subagentDays, cacheGb, lowDiskFreeGb } = policy.worktrees
+  return removeDays !== null || subagentDays !== null || cacheGb !== null || lowDiskFreeGb !== null
 }
 
 export type StorageCleanupRule =
   | 'worktree-deleted'
   /** An unused worktree saved (`refs/mousse/saved/<record>`) and removed; it comes back when its thread is used. */
   | 'worktree-unused'
-  /**
-   * Rules that are gone, named by reports written before: an inactive or merged worktree moved to the trash, and a
-   * browser capture deleted.
-   */
-  | 'worktree-inactive'
-  | 'worktree-merged'
-  /** Dependency folders deleted from an unused worktree, which stays where it is. */
+  /** Rebuildable folders deleted from an unused worktree, which stays where it is. */
   | 'worktree-trim'
-  | 'worktree-orphan'
-  | 'dispatch-worktree'
-  | 'browser-capture'
   | 'trash'
 
 export interface StorageCleanupItem {
@@ -85,9 +68,6 @@ export interface StorageCleanupItem {
   bytes: number
   /** The measurement was estimated (logical size) or cut short. */
   bytesApproximate?: true
-  /** The measurement was cut short and counted allocated space only, so the real figure is at least this. */
-  bytesLowerBound?: true
-  files?: number
   outcome: 'removed' | 'kept' | 'failed'
   reason: string
 }
@@ -97,28 +77,21 @@ export interface StorageCleanupReport {
   completedAt: string
   trigger: 'schedule' | 'manual'
   bytesRecovered: number
-  /** Some removed item was estimated or cut short, so `bytesRecovered` is not exact. */
-  bytesApproximate: boolean
-  /** `bytesRecovered` is a proven lower bound: every approximate removed item was cut short, none estimated. */
-  bytesLowerBound?: boolean
   counts: { removed: number; kept: number; failed: number }
   items: StorageCleanupItem[]
-  omittedCount: number
 }
-
-export const REPORT_ENTRY_LIMIT = 200
 
 // ---- The Storage page's list of worktrees ----
 
 /**
- * The groups of the Storage page's list. `live`: in use or used recently. `trimmed`: its dependency folders were deleted.
- * `saved`: its folder is gone and its save brings it back (also a deleted thread's saved work). `lost`: its folder was
+ * The groups of the Storage page's list. `live`: in use or used recently. `due`: cleanup trims or removes it next, or
+ * would if nothing kept it. `trimmed`: its rebuildable folders were deleted. `saved`: its folder is gone and its save brings it back (also a deleted thread's saved work). `lost`: its folder was
  * deleted outside Mousse. `cannot-save`: it would be removed but a save cannot hold it. `unclaimed`: a folder in Mousse's
  * worktree folders that Mousse did not make.
  */
-export type StorageWorktreeGroup = 'live' | 'trimmed' | 'saved' | 'lost' | 'cannot-save' | 'unclaimed'
+export type StorageWorktreeGroup = 'live' | 'due' | 'trimmed' | 'saved' | 'lost' | 'cannot-save' | 'unclaimed'
 
-export const STORAGE_WORKTREE_GROUPS: readonly StorageWorktreeGroup[] = ['live', 'trimmed', 'saved', 'lost', 'cannot-save', 'unclaimed']
+export const STORAGE_WORKTREE_GROUPS: readonly StorageWorktreeGroup[] = ['live', 'due', 'trimmed', 'saved', 'lost', 'cannot-save', 'unclaimed']
 
 /** What a row offers: bring it back, trim it, keep it ready, forget its save (confirmed), remove it (confirmed). */
 export type StorageWorktreeAction = 'restore' | 'trim' | 'keepReady' | 'forget' | 'remove'
@@ -133,7 +106,7 @@ export interface StorageWorktreeRow {
   label: string
   threadId?: string
   projectId?: string
-  /** The space its folder holds; absent when it has no folder or was not measured yet. */
+  /** What deleting its folder frees; absent when it has no folder or was not measured yet. */
   bytes?: number
   bytesApproximate?: true
   /** When it was last used (a worktree), or last changed (a folder Mousse did not make). */
@@ -154,7 +127,7 @@ export interface StorageWorktreeRow {
   confirm?: string
 }
 
-/** What the last cleanup run did, for the page's header. */
+/** When cleanup last looked at every worktree, and what it freed in the last 30 days, for the page's header. */
 export interface StorageLastCheck {
   at: string
   trimmed: { count: number; bytes: number }
@@ -163,8 +136,10 @@ export interface StorageLastCheck {
 
 export interface StorageWorktreeList {
   rows: StorageWorktreeRow[]
-  /** The space every listed folder holds. */
+  /** What deleting every listed folder would free. */
   totalBytes: number
+  /** What the folders builds make again hold of it, which the limit in the policy (`cacheGb`) is about. */
+  cacheBytes: number
   lastCheck?: StorageLastCheck
   /** A cleanup run is going on now. */
   running: boolean

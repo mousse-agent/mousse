@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { formatBytes, type StorageWorktreeAction, type StorageWorktreeList, type StorageWorktreeRow } from '../../../shared/storage'
+import { type StorageWorktreeAction, type StorageWorktreeList, type StorageWorktreeRow } from '../../../shared/storage'
 import { parseWorktreeList } from '../../../shared/storageReply'
 import { ipcErrorLine } from '../../lib/errorText'
 import { ArchiveRestore, ChevronRight, Scissors } from '../../lib/icons'
 import { CLEANUP_COPY } from '../../lib/storageCopy'
-import { groupWorktreeRows, lastCheckLine, rowDetail } from '../../lib/storageWorktrees'
+import { groupWorktreeRows, lastCheckLine, rowDetail, totalLine } from '../../lib/storageWorktrees'
 import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -16,13 +16,6 @@ import { Modal } from '../ui/Modal'
 const reasonOf = (cause: unknown): string => { const line = ipcErrorLine(cause); return line && !/[.!?]$/.test(line) ? `${line}.` : line }
 
 const VERB: Record<StorageWorktreeAction, string> = { restore: 'restore', trim: 'trim', keepReady: 'change', forget: 'forget', remove: 'remove' }
-
-/** Space the folders on disk hold: what is left of saved and lost worktrees is in Git, not in a folder. */
-function totalLine(list: StorageWorktreeList): string {
-  const onDisk = list.rows.filter((row) => row.group !== 'saved' && row.group !== 'lost')
-  const unmeasured = onDisk.some((row) => row.bytes === undefined)
-  return `${unmeasured ? 'At least ' : ''}${formatBytes(list.totalBytes)} in ${onDisk.length} ${onDisk.length === 1 ? 'folder' : 'folders'}.`
-}
 
 function WorktreeRow({ row, now, busy, disabled, onAction, onConfirm }: {
   row: StorageWorktreeRow
@@ -51,7 +44,7 @@ function WorktreeRow({ row, now, busy, disabled, onAction, onConfirm }: {
       {primary === 'restore' && <button type="button" className="settings-icon-btn" title="Restore" aria-label={`Restore ${row.label}`} data-action="restore" disabled={disabled} aria-busy={busy || undefined} onClick={() => onAction(row, 'restore')}>
         <ArchiveRestore size={14} />
       </button>}
-      {primary === 'trim' && <button type="button" className="settings-icon-btn" title="Trim dependency folders" aria-label={`Trim ${row.label}`} data-action="trim" disabled={disabled} aria-busy={busy || undefined} onClick={() => onAction(row, 'trim')}>
+      {primary === 'trim' && <button type="button" className="settings-icon-btn" title="Trim dependencies and builds" aria-label={`Trim ${row.label}`} data-action="trim" disabled={disabled} aria-busy={busy || undefined} onClick={() => onAction(row, 'trim')}>
         <Scissors size={14} />
       </button>}
       {items.length > 0 && <RowMenu label={`More for ${row.label}`} items={items} disabled={disabled} />}

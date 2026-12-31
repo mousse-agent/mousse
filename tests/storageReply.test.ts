@@ -25,6 +25,7 @@ const worktrees = (): StorageWorktreeList => ({
     { id: 'folder:/w/stray', group: 'unclaimed', label: 'threads/stray', bytes: 4096, bytesApproximate: true, branch: 'main', gitStatus: 'Clean', reason: 'Git worktree', actions: ['trim', 'remove'], removeLoses: 'Its branch stays.' }
   ],
   totalBytes: 4096,
+  cacheBytes: 1024,
   lastCheck: { at: '2026-10-27T10:00:05.000Z', trimmed: { count: 1, bytes: 10 }, removed: { count: 0, bytes: 0 } },
   running: false
 })
@@ -123,7 +124,7 @@ describe('what a damaged or newer reply cannot make the page show', () => {
 })
 
 describe('policy reply validation', () => {
-  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: 3, subagentDays: null, lowDiskFreeGb: 10 } }
+  const policy = { schemaVersion: 1, worktrees: { removeDays: 30, subagentDays: null, cacheGb: 10, lowDiskFreeGb: 10 } }
 
   it('accepts a stored policy, and one an older daemon sends with its browser rule', () => {
     expect(parseStoragePolicy(policy)).toEqual(policy)
@@ -133,7 +134,7 @@ describe('policy reply validation', () => {
   it.each([
     ['0 days', { ...policy, worktrees: { ...policy.worktrees, removeDays: 0 } }],
     ['4000 days', { ...policy, worktrees: { ...policy.worktrees, removeDays: 4000 } }],
-    ['0 trim days', { ...policy, worktrees: { ...policy.worktrees, trimDays: 0 } }],
+    ['a limit of 0 GB', { ...policy, worktrees: { ...policy.worktrees, cacheGb: 0 } }],
     ['text days', { ...policy, worktrees: { ...policy.worktrees, subagentDays: '3' } }],
     ['an old policy with a flag as a number', { ...policy, worktrees: { inactiveDays: null, removeMerged: 1 } }],
     ['no worktree rules', { ...policy, worktrees: undefined }]

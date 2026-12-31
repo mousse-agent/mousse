@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Storage cleanup now frees space by itself. Unused worktrees are saved and removed, and dependencies and builds are trimmed once they hold more than 10 GB. Before, Git's own tidying made every worktree look used, so nothing was ever old enough.
 - Storage shows disk usage as a treemap. Open Manage folders to search worktrees by status.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.

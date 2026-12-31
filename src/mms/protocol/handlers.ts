@@ -7333,7 +7333,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         ctx.mms.storageUsage.rescanSoon()
       }
     }
-    // Totals by project, thread and kind, from the cache (a scan only on `refresh` or the first call). Ids and names, never a path.
+    // Totals by project, thread and kind, from the cache (a scan only on `refresh`). Ids and names, never a path.
     // A remote caller's params are validated to `{}`, so only a local client can force a rescan.
     case 'storage.usage': {
       const p = isObject(params) ? params : {}
