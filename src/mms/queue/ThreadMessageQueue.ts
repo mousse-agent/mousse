@@ -1,3 +1,6 @@
+import { splitQuoteNote, sentQuotesOf, withoutQuoteSourcesNote } from '../../shared/quoteSources'
+import { appendedAttachedFilesMarker } from '../../shared/attachedFilesMarker'
+import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../protocol/types'
 import { createHash } from 'node:crypto'
 import { v4 as uuidv4 } from 'uuid'
 import type {
@@ -655,7 +658,14 @@ export function editQueuedMessage(
   if (refusal) throw new QueueValidationError(refusal)
   let content = current.content
   if (patch.content !== undefined) {
-    content = patch.content.trim()
+    // Even older editors see only the words. Restore the owner's note only for the same quote paragraphs.
+    const original = splitQuoteNote(current.content)
+    content = withoutQuoteSourcesNote(patch.content).trim()
+    if (original.note && content.length + original.note.length + 2 <= MMS_PROTOCOL_MAX_TEXT_LENGTH &&
+        JSON.stringify(sentQuotesOf(original.text)) === JSON.stringify(sentQuotesOf(content))) {
+      const body = appendedAttachedFilesMarker(content)?.text ?? content
+      content = body + '\n\n' + original.note + content.slice(body.length)
+    }
     if (!content && !(current.images && current.images.length > 0)) throw new QueueValidationError('Queued message content is required.')
   }
   const { localSender: _localSender, sentFrom: _sentFrom, ...anonymous } = current

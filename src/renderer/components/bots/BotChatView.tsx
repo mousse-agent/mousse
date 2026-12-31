@@ -96,7 +96,7 @@ import { parseBotCommand } from './botCommands'
 import type { BotLocalNote } from '../../stores/botsStore'
 import { WithSentQuotes } from '../QuotePill'
 import { BOT_TAG } from '../../../shared/botLink'
-import { sentQuoteSource, type QuoteSource } from '../../lib/composerQuotes'
+import type { QuoteSource } from '../../../shared/quoteSources'
 import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessage } from '../../chat/components/agent-elements/quote-jump'
 import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
 import { openAround } from '../../chat/components/agent-elements/find/reveal'
@@ -510,8 +510,6 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
   const bubble = useRef<HTMLDivElement>(null)
   useBubbleTime(bubble)
   const { card, words } = useLinkCard(message.text)
-  // A message on its way has its request id in its id.
-  const request = message.clientRequestId ?? message.id.replace(/^pending:/, '')
   return <article className={`chat-participant-message from-person bot-you${starts ? ' is-group-start' : ''}${quoted ? ' is-quoted' : ''}${pending ? ' is-pending' : ''}`} data-message-id={message.id} data-turn-key={message.id}>
     {quoted && <BotReplyQuote botId={botId} quote={message.replyTo!} botName={botName} source={asked} />}
     <div className="bot-you-line">
@@ -527,7 +525,7 @@ const OwnerMessage = memo(function OwnerMessage({ botId, message, pending, unsen
           <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}
             foot={(time || pending) ? <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} pending={pending && !unsent} /> : undefined}>
             <div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0">
-              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: sentQuoteSource(request, index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
+              {words && <WithSentQuotes text={words} onShowQuote={(text, index) => void showQuote(botId, { text, before: message.id, source: message.quotes?.find((source) => source.quote === index) })} render={(part) => <OwnerMarkdown text={part} files={message.attachments ?? NO_OWNER_FILES} className="bot-markdown" />} />}
             </div>
           </BotMessageFold>
           {marks?.reaction && <span className="bot-reaction" role="img" aria-label={`${botName} reacted ${marks.reaction}`} title={`${botName} reacted`}>{marks.reaction}</span>}
@@ -1428,6 +1426,7 @@ function BotChatComposer({ bot, canSetup, working, files, references, mentionBot
           the owner's, run by Mousse and never sent (runBotCommand.ts). */}
       <BotComposer
         key={bot.id}
+        conversation={bot.id}
         field={field}
         leadingActions={grant}
         notices={<>
