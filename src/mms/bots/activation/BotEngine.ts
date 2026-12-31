@@ -6790,6 +6790,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const authority: BotAuthority = {
       ...base,
       ...(group ? { heldOnly: true as const } : {}),
+      ...(group && !this.groupQuestions.get(row.id)?.alone ? { sharedGroup: true as const } : {}),
       ...(input.role === 'activation' && this.personalOwnerChat(row) ? { workerChoice: true as const } : {}),
       // A bound service's read: work, a scheduled run, and the chat's own turns (a quick call, within the chat's budgets).
       ...(input.role === 'activation' && !group && (row.lane === 'chat' || row.trigger.kind === 'work' || row.trigger.kind === 'schedule') ? {

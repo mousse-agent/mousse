@@ -207,6 +207,8 @@ export interface ToolCallContext {
   toolCallId: string
   /** Aborted when the request closes, the caller's run ends or the in-process turn stops. */
   signal: AbortSignal
+  /** Epoch-ms deadline for this call when bounded by a budget such as `ChatQuickCalls`. */
+  deadlineAt?: number
   /** Set by the registry's central check for `readsOthers` and `managesOthers` tools. */
   scope?: ToolScope
   transport: 'mcp' | 'in_process'
