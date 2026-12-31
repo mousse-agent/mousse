@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { basename, join, resolve, sep } from 'node:path'
 import { fixtureGit as git } from './support/fixtureGit'
 
 /** Folders `lstat` reports on another device, with everything below them: a drive or mount, which a test cannot make for real. */
@@ -17,7 +17,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return { ...actual, default: { ...actual, lstat }, lstat }
 })
 
-const { checkTrimFolders, moveTrimFoldersAside, TrimJournal } = await import('../src/mms/worktree/dependencyTrim')
+const { checkTrimFolders, moveTrimFoldersAside, takeTrimNote, TrimJournal, writeTrimNote } = await import('../src/mms/worktree/dependencyTrim')
 
 const roots: string[] = []
 afterEach(() => { otherDevice.clear(); for (const root of roots.splice(0)) { try { chmodSync(join(root, 'repo'), 0o755) } catch { /* not changed */ } rmSync(root, { recursive: true, force: true }) } })
@@ -80,6 +80,123 @@ describe('which folders a trim deletes', () => {
     // A bind mount at packages/pkg: the folder below it looks like any other to lstat.
     expect(await checkTrimFolders(repo, ['/', join(repo, 'packages', 'pkg')])).toEqual({ folders: [], skipped: [{ folder: 'packages/pkg/node_modules', reason: 'The worktree holds a mount' }] })
   })
+})
+
+describe('the catalogue of folders a build or an install makes again', () => {
+  const TAG = 'Signature: 8a477f597d28d172789f06886806bc55\n# made by a tool'
+  /** Each kind as its tool leaves it: the folder, what is in it, and the project file beside it when it needs one. */
+  const KINDS: ReadonlyArray<{ folder: string; files: Record<string, string>; beside?: string }> = [
+    ...['__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nox'].map((folder) => ({ folder, files: { 'v/data': 'x', 'README.md': 'made by the tool' } })),
+    ...['.next', '.nuxt', '.svelte-kit', '.parcel-cache', '.vite', '.angular'].map((folder) => ({ folder, files: { 'cache/data': 'x' }, beside: 'package.json' })),
+    { folder: '.output', files: { 'nitro.json': '{}', 'server/index.mjs': 'x' }, beside: 'package.json' },
+    { folder: '.turbo', files: { 'cache/a.tar.zst': 'x' }, beside: 'package.json' },
+    { folder: 'dist', files: { 'index.html': 'x', 'robots.txt': 'x', 'main.js.LICENSE.txt': 'x' }, beside: 'package.json' },
+    { folder: 'target', files: { 'debug/app': 'x', 'x86_64-linux-android/release/app': 'x', '.rustc_info.json': '{}' }, beside: 'Cargo.toml' },
+    { folder: 'target', files: { 'classes/App.class': 'x', 'app-1.0.jar': 'x' }, beside: 'pom.xml' },
+    ...['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'].flatMap((beside) => [
+      { folder: 'build', files: { 'outputs/app.apk': 'x' }, beside }, { folder: '.gradle', files: { '8.11.1/checksums/x.lock': 'x', 'file-system.probe': 'x' }, beside }
+    ]),
+    { folder: '.build', files: { 'build.db': 'x', 'debug/App': 'x' }, beside: 'Package.swift' },
+    { folder: 'build', files: { 'app/outputs/app.apk': 'x' }, beside: 'pubspec.yaml' },
+    { folder: '.dart_tool', files: { 'package_config.json': '{}' }, beside: 'pubspec.yaml' },
+    { folder: 'cmake-out', files: { 'CMakeCache.txt': 'x', 'install_manifest.txt': 'x', Makefile: 'x' }, beside: 'CMakeLists.txt' },
+    { folder: 'py-env', files: { 'pyvenv.cfg': 'home = /usr/bin', 'bin/python': 'x', 'lib/site.py': 'x', '.gitignore': '*' }, beside: 'requirements.txt' },
+    { folder: 'tool-cache', files: { 'CACHEDIR.TAG': TAG, 'objects/a': 'x' } }
+  ]
+  /** A repository that ignores every kind by name (so also a link of that name), and `make` run for each kind in a folder of its own. */
+  const holding = (make: (at: string, kind: typeof KINDS[number]) => void): { repo: string; outside: string; places: string[] } => {
+    const { repo, outside } = repository()
+    writeFileSync(join(repo, '.gitignore'), [...new Set(KINDS.map(({ folder }) => folder))].join('\n') + '\n')
+    const places = KINDS.map((kind, index) => {
+      make(join(repo, `p${index}`), kind)
+      return `p${index}/${kind.folder}`
+    })
+    return { repo, outside, places }
+  }
+  const project = (at: string, { beside }: typeof KINDS[number]): void => { mkdirSync(at, { recursive: true }); if (beside) write(join(at, beside)) }
+  const built = (at: string, { folder, files }: typeof KINDS[number]): void => { for (const [file, content] of Object.entries(files)) write(join(at, folder, file), content) }
+
+  it('trims each kind that Git ignores whole', async () => {
+    const { repo, places } = holding((at, kind) => { project(at, kind); built(at, kind) })
+    const check = await checkTrimFolders(repo, ['/'])
+    expect(check.skipped).toEqual([])
+    expect(check.folders.map(({ folder }) => folder).sort()).toEqual([...places].sort())
+  })
+
+  it.each([
+    ['it is tracked', (repo: string) => { git(repo, ['add', '-f', '.']) }],
+    ['one file in it is tracked', (repo: string, places: string[]) => { for (const [index, place] of places.entries()) git(repo, ['add', '-f', `${place}/${Object.keys(KINDS[index]!.files)[0]}`]) }],
+    ['it is a checkout', (repo: string, places: string[]) => { for (const place of places) write(join(repo, place, '.git', 'HEAD'), 'ref: refs/heads/main') }]
+  ])('leaves each kind when %s', async (_state, change) => {
+    const { repo, places } = holding((at, kind) => { project(at, kind); built(at, kind) })
+    change(repo, places)
+    expect((await checkTrimFolders(repo, ['/'])).folders).toEqual([])
+  })
+
+  it('leaves each kind when it is a link, which no build makes again', async () => {
+    const { repo } = holding((at, kind) => {
+      project(at, kind); built(join(at, '..', '..', 'elsewhere', basename(at)), kind)
+      symlinkSync(join(at, '..', '..', 'elsewhere', basename(at), kind.folder), join(at, kind.folder), 'dir')
+    })
+    expect((await checkTrimFolders(repo, ['/'])).folders).toEqual([])
+  })
+
+  it('leaves each kind made from a project file when that file is not beside it', async () => {
+    const { repo, places } = holding(built)
+    expect((await checkTrimFolders(repo, ['/'])).folders.map(({ folder }) => folder).sort()).toEqual(places.filter((_place, index) => !KINDS[index]!.beside).sort())
+  })
+
+  // What people and agents put in ignored folders. The Cargo row is from a real `target` holding 116 notes and test logs.
+  it.each<[string, Record<string, string>, string[]]>([
+    ['an .env in dist', { 'package.json': '{}', 'dist/index.js': 'x', 'dist/.env': 'SECRET=1' }, []],
+    ['a database in build', { 'package.json': '{}', 'build/index.js': 'x', 'build/app.sqlite3': 'x' }, []],
+    ['uploads in out', { 'package.json': '{}', 'out/index.js': 'x', 'out/uploads/photo.jpg': 'x' }, []],
+    ['local settings in dist', { 'package.json': '{}', 'dist/index.js': 'x', 'dist/config.local.json': '{}' }, []],
+    ['a signing key in a Gradle build', { 'build.gradle': '', 'build/outputs/app.apk': 'x', 'build/release.keystore': 'x' }, []],
+    ['Turbo linked to a team', { 'package.json': '{}', '.turbo/cache/a': 'x', '.turbo/config.json': '{}' }, []],
+    ['a Gradle home with its passwords', { 'build.gradle': '', '.gradle/caches/a': 'x', '.gradle/gradle.properties': 'x' }, []],
+    ['notes in a Cargo target', { 'Cargo.toml': '', 'target/debug/app': 'x', 'target/release/app': 'x', 'target/aarch64-apple-darwin/a': 'x', 'target/pr2.md': 'x' }, ['target/aarch64-apple-darwin', 'target/debug', 'target/release']],
+    ['saved builds in a Cargo target', { 'Cargo.toml': '', 'target/debug/app': 'x', 'target/bench/client-main': 'x' }, ['target/debug']],
+    ['a script in a Maven target', { 'pom.xml': '', 'target/classes/A.class': 'x', 'target/run.sh': 'x' }, []],
+    ['results in a CMake build', { 'CMakeLists.txt': '', 'cmake-out/CMakeCache.txt': 'x', 'cmake-out/results.csv': 'x' }, []],
+    ['a program in a Python environment', { 'requirements.txt': '', 'py-env/pyvenv.cfg': 'x', 'py-env/bin/python': 'x', 'py-env/main.py': 'x' }, []],
+    ['an edited checkout in a Python environment', { 'requirements.txt': '', 'py-env/pyvenv.cfg': 'x', 'py-env/src/lib/a.py': 'x' }, []],
+    ['a Python environment nothing lists the packages of', { 'py-env/pyvenv.cfg': 'x', 'py-env/bin/python': 'x', 'py-env/CACHEDIR.TAG': TAG }, []],
+    ['notes in a tagged cache', { 'tool-cache/CACHEDIR.TAG': TAG, 'tool-cache/a': 'x', 'tool-cache/notes.md': 'x' }, []],
+    ['a cache tag that is not one', { 'tool-cache/CACHEDIR.TAG': 'cache', 'tool-cache/a': 'x' }, []],
+    ['an .output that is not Nitro’s', { 'package.json': '{}', '.output/results.json': '{}' }, []],
+    ['.cache and coverage', { 'package.json': '{}', '.cache/answers.json': '{}', 'coverage/lcov.info': 'x' }, []]
+  ])('keeps %s', async (_what, files, trimmed) => {
+    const { repo } = repository()
+    writeFileSync(join(repo, '.gitignore'), ['dist', 'build', 'out', 'target', '.turbo', '.gradle', 'cmake-out', 'py-env', 'tool-cache', '.output', '.cache', 'coverage'].join('\n'))
+    for (const [file, content] of Object.entries(files)) write(join(repo, file), content)
+    const { folders } = await checkTrimFolders(repo, ['/'])
+    expect(folders.map(({ folder }) => folder).sort()).toEqual(trimmed)
+    await moveTrimFoldersAside(repo, folders, new TrimJournal(join(repo, '..', 'journal.json')), [])
+    for (const file of Object.keys(files)) expect(existsSync(join(repo, file)), file).toBe(!trimmed.some((folder) => file.startsWith(`${folder}/`)))
+  })
+
+  it('keeps a folder a file was put in between the check and the rename', async () => {
+    const { repo } = repository()
+    write(join(repo, 'package.json'), '{}'); write(join(repo, 'dist', 'index.js'))
+    const { folders } = await checkTrimFolders(repo, ['/'])
+    expect(folders).toEqual([{ folder: 'dist', link: false }])
+    write(join(repo, 'dist', '.env'), 'SECRET=1')
+    expect((await moveTrimFoldersAside(repo, folders, new TrimJournal(join(repo, '..', 'journal.json')), [])).moved).toEqual([])
+    expect(readFileSync(join(repo, 'dist', '.env'), 'utf8')).toBe('SECRET=1')
+  })
+
+  it('trims a name the project added at any depth, project file or not', async () => {
+    const { repo } = repository()
+    write(join(repo, 'docs', 'dist', 'site.html')); write(join(repo, 'a', 'cache', 'blob'))
+    expect((await checkTrimFolders(repo, ['/'], ['cache', 'dist'])).folders.map(({ folder }) => folder).sort()).toEqual(['a/cache', 'docs/dist'])
+  })
+})
+
+it('tells the next turn that folders went because they were over the limit together', () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-trim-'))); roots.push(root)
+  writeTrimNote(root, 'task', { trimmedAt: '2026-12-31T10:00:00.000Z', days: 0, folders: ['target'], cacheGb: 10 })
+  expect(takeTrimNote(root, 'task')).toContain('removed target from this worktree on 2026-12-31 because rebuildable folders were over the 10 GB limit')
 })
 
 describe('moving folders aside', () => {

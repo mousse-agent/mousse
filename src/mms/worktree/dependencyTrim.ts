@@ -1,5 +1,5 @@
-import { existsSync, readFileSync, unlinkSync } from 'node:fs'
-import { lstat, readFile, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises'
+import { readFileSync, unlinkSync } from 'node:fs'
+import { lstat, readdir, readFile, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
@@ -10,30 +10,100 @@ import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
 
 /**
  * Trimming an unused worktree: deleting the dependency and build folders a build makes again, while the worktree stays
- * where it is and stays usable. Only drop-list folders that Git ignores entirely are trimmed, never through a link, and
- * never on another drive or mount (rule 3 of `docs/plans/storage-cleanup.md`).
+ * where it is and stays usable. Only folders of the catalogue (`REBUILDABLE`) that Git ignores entirely are trimmed, never
+ * through a link, and never on another drive or mount (rule 3 of `docs/plans/storage-cleanup.md`).
  *
  * A folder is renamed aside in its own folder first and then deleted, so a turn that starts meanwhile finds it gone
  * rather than half deleted, and on Windows a folder with an open file fails the rename and is tried at the next run.
  * The renamed folders are written to a journal before the rename, so one a crash left behind is deleted by the next run.
  */
 
-/** Trimmed at any depth. */
-const ALWAYS = new Set(['node_modules'])
-/** Trimmed only with this project file beside them, where the folder is a build's output. */
-const BESIDE: ReadonlyMap<string, string> = new Map([['out', 'package.json'], ['dist', 'package.json'], ['build', 'package.json'], ['target', 'Cargo.toml']])
-/** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>` (a drop-list name, or a project's own). */
+/** A kind of folder a build or an install makes again. All that is given must hold. */
+interface Rebuildable {
+  /** What it is called, in lower case. */
+  names?: readonly string[]
+  /** A file directly in it that says what it is. */
+  holds?: string
+  /** How that file starts. */
+  signature?: string
+  /** One of these is beside it: the project file it is made from. */
+  beside?: readonly string[]
+  /** An entry directly in it that the tool does not put there, so a person or an agent did: the folder stays. */
+  unless?: (entry: string) => boolean
+  /** The folders in it that go even then. */
+  parts?: RegExp
+}
+
+/** Settings, keys, databases and uploads: work wherever they are. Windows itself leaves a Thumbs.db. */
+const PERSONAL = /^(?!thumbs\.db$)(\.env.*|uploads?|pyvenv\.cfg|(.*\.)?local(\..*)?|.*\.(db|sqlite3?|pem|key|p12|pfx|jks|keystore))$/i
+/** Notes, scripts and logs. Agents keep theirs in build folders because Git ignores those. Not CMake's own two. */
+const NOTES = /^(?!cmakecache\.txt$|install_manifest).*\.(md|txt|sh|log|csv|patch|diff|bak)$/i
+const personal = (entry: string): boolean => PERSONAL.test(entry)
+const personalOrNotes = (entry: string): boolean => PERSONAL.test(entry) || NOTES.test(entry)
+/** Cargo's folders in `target`: the two usual profiles, and one per platform built for. */
+const CARGO = /^(debug|release|doc|(x86_64|aarch64|i\d86|arm\w*|thumb\w*|riscv\w*|wasm32)-[\w-]+)$/i
+const CARGO_FILES = /^(package|tmp|cachedir\.tag|\.rustc_info\.json|\.rustdoc_fingerprint\.json|\.future-incompat-report\.json)$/i
+const PYTHON = /^(bin|include|lib|lib64|scripts|share|etc|man|pyvenv\.cfg|cachedir\.tag|\.gitignore|\.lock)$/i
+const GRADLE = ['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts']
+
+/**
+ * The folders a trim deletes without asking, so each is one a build or an install really makes again. The first that fits
+ * decides. Left out on purpose, as names people also use for things nothing makes again: `.cache` (downloads, recorded
+ * answers) and `coverage`. A project can add its own names.
+ */
+const REBUILDABLE: readonly Rebuildable[] = [
+  { names: ['node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nox'] },
+  { names: ['.next', '.nuxt', '.svelte-kit', '.parcel-cache', '.vite', '.angular'], beside: ['package.json'] },
+  // Nuxt's and Nitro's; the name alone could be anyone's.
+  { names: ['.output'], holds: 'nitro.json', beside: ['package.json'], unless: personal },
+  // `turbo link` keeps its settings there.
+  { names: ['.turbo'], beside: ['package.json'], unless: (entry) => entry.toLowerCase() === 'config.json' },
+  // A site's own robots.txt or licence is no note.
+  { names: ['out', 'dist', 'build'], beside: ['package.json'], unless: personal },
+  { names: ['target'], beside: ['Cargo.toml'], unless: (entry) => !CARGO.test(entry) && !CARGO_FILES.test(entry), parts: CARGO },
+  { names: ['target'], beside: ['pom.xml'], unless: personalOrNotes },
+  { names: ['build'], beside: [...GRADLE, 'pubspec.yaml'], unless: personalOrNotes },
+  // A Gradle home kept in the project holds its settings and passwords.
+  { names: ['.gradle'], beside: GRADLE, unless: (entry) => /^(gradle\.properties|init\..*)$/i.test(entry) },
+  { names: ['.build'], beside: ['Package.swift'] },
+  { names: ['.dart_tool'], beside: ['pubspec.yaml'] },
+  { holds: 'CMakeCache.txt', beside: ['CMakeLists.txt'], unless: personalOrNotes },
+  // A Python environment, when a file beside it says what was installed. One without is somebody's only list of it, and
+  // one with more in it than Python puts there has a project or an edited checkout (`src`) inside.
+  { holds: 'pyvenv.cfg', beside: ['requirements.txt', 'pyproject.toml', 'Pipfile', 'setup.py'], unless: (entry) => !PYTHON.test(entry) },
+  // The tool that made it says it is a cache (https://bford.info/cachedir/).
+  { holds: 'CACHEDIR.TAG', signature: 'Signature: 8a477f597d28d172789f06886806bc55', unless: personalOrNotes }
+]
+/** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>` (a catalogue folder, or a project's own). */
 const ASIDE = /^[^/\\]+\.mousse-trim-[0-9a-f]{12}$/i
+/** Folders named in one Git command, which on Windows takes 32,767 characters. */
+const GIT_FOLDERS = 100
 const foldCase = process.platform === 'win32' || process.platform === 'darwin'
 
 /** One folder to trim, relative to the worktree with `/`; `link` when it is a link or junction, which loses only itself. */
 export interface TrimFolder { folder: string; link: boolean }
 export interface TrimCheck { folders: TrimFolder[]; skipped: Array<{ folder: string; reason: string }> }
 
-function dropListed(entry: string): boolean {
-  const name = basename(entry)
-  const key = foldCase ? name.toLowerCase() : name
-  return ALWAYS.has(key) || BESIDE.has(key)
+const nameOf = (folder: string): string => foldCase ? basename(folder).toLowerCase() : basename(folder)
+const present = (path: string): Promise<boolean> => lstat(path).then(() => true, () => false)
+
+async function holdsFile(path: string, signature = ''): Promise<boolean> {
+  try {
+    const stat = await lstat(path)
+    return stat.isFile() && (!signature || stat.size < 64 * 1024 && (await readFile(path, 'latin1')).startsWith(signature))
+  } catch { return false }
+}
+
+/** What `folder` (relative to `root`) is in the catalogue; undefined when nothing says it is made again. */
+async function rebuildable(root: string, folder: string): Promise<Rebuildable | undefined> {
+  const path = join(root, folder)
+  for (const kind of REBUILDABLE) {
+    if (kind.names && !kind.names.includes(nameOf(folder))) continue
+    if (kind.holds && !await holdsFile(join(path, kind.holds), kind.signature)) continue
+    if (kind.beside && !(await Promise.all(kind.beside.map((file) => present(join(dirname(path), file))))).includes(true)) continue
+    return kind
+  }
+  return undefined
 }
 
 /**
@@ -57,61 +127,66 @@ async function holdsMount(root: string, mounts: readonly string[] | undefined): 
 }
 
 /**
- * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a link, or a real folder Git
+ * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a linked `node_modules`, or a real folder Git
  * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A folder other than
  * `node_modules` (build output, or a project's own name) with a `.git` directly in it is a checkout of its own (a
- * gh-pages worktree, say).
+ * gh-pages worktree, say). One that also holds what no build writes stays, but for its `parts`.
  */
-async function problem(root: string, folder: string, whole: boolean, rootDevice: number): Promise<{ reason: string } | { link: boolean }> {
+async function problem(root: string, folder: string, whole: boolean, rootDevice: number): Promise<{ reason: string; parts?: string[] } | { link: boolean }> {
   const path = resolve(root, folder)
   try { await assertLifecyclePathAsync(root, dirname(path)) } catch { return { reason: `A folder above ${folder} is a link` } }
   let stat
   try { stat = await lstat(path) } catch { return { reason: `${folder} is gone` } }
-  if (stat.isSymbolicLink()) return { link: true }
+  if (stat.isSymbolicLink()) return nameOf(folder) === 'node_modules' ? { link: true } : { reason: `${folder} is a link` }
   // Git lists a folder with a trailing `/` only when it ignores all of it; without one, it saw a link or a file there.
   if (!stat.isDirectory() || !whole) return { reason: `${folder} is not a folder Git ignores whole` }
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
-  if (!ALWAYS.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && await lstat(join(path, '.git')).then(() => true, () => false)) return { reason: `${folder} is a Git checkout` }
+  if (nameOf(folder) !== 'node_modules' && await present(join(path, '.git'))) return { reason: `${folder} is a Git checkout` }
+  const kind = await rebuildable(root, folder)
+  if (kind?.unless) {
+    let entries: string[]
+    try { entries = await readdir(path) } catch { return { reason: `${folder} could not be read` } }
+    const theirs = entries.find(kind.unless)
+    if (theirs) return { reason: `${folder} also holds ${theirs}`, parts: entries.filter((entry) => kind.parts?.test(entry)).map((entry) => `${folder}/${entry}`) }
+  }
   return { link: false }
 }
 
 /**
- * The folders of `worktree` a trim would delete now: the drop-list entries of Git's ignored listing (`--directory`, so a
- * folder is listed whole only when Git ignores all of it), with nothing in them tracked, each checked as `problem` says.
- * `node_modules` counts at any depth; `out`, `dist` and `build` with a `package.json` beside them; `target` with a
- * `Cargo.toml` beside it. A link Git lists by that name counts too, and only the link would go. `extra`: the project's
- * own folder names, which count at any depth when Git ignores the whole folder.
+ * The folders of `worktree` a trim would delete now: those of Git's ignored listing (`--directory`, so a folder is listed
+ * whole only when Git ignores all of it) that the catalogue has (`REBUILDABLE`), with nothing in them tracked, each checked
+ * as `problem` says. A linked `node_modules` counts too, and only the link would go; any other link is left, as no build
+ * makes it again. `extra`: the project's own folder names (Settings → Storage → Extra folders to trim), which count at any
+ * depth when Git ignores the whole folder.
  */
 export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined, extra: readonly string[] = []): Promise<TrimCheck> {
   const listed = parseIgnoredListing(await readOnlyGitAsync(worktree, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER))
-  const extraNames = new Set(extra.map((name) => foldCase ? name.toLowerCase() : name))
+  const extraNames = new Set(extra.map(nameOf))
   const candidates: Array<{ folder: string; whole: boolean }> = []
   for (const entry of listed) {
     const folder = entry.replace(/\/$/, '')
-    if (!folder) continue
-    // A project's own names (Settings → Storage → Extra folders to trim) count at any depth, but only as whole folders.
-    if (extraNames.has(foldCase ? basename(folder).toLowerCase() : basename(folder)) && !dropListed(folder)) {
-      if (entry.endsWith('/')) candidates.push({ folder, whole: true })
-      continue
-    }
-    if (!dropListed(folder)) continue
-    const name = foldCase ? basename(folder).toLowerCase() : basename(folder)
-    const besideFile = BESIDE.get(name)
-    if (besideFile && !existsSync(join(worktree, dirname(folder), besideFile))) continue
-    candidates.push({ folder, whole: entry.endsWith('/') })
+    const whole = entry.endsWith('/')
+    if (!folder || !whole && nameOf(folder) !== 'node_modules') continue
+    if (whole && extraNames.has(nameOf(folder)) || await rebuildable(worktree, folder)) candidates.push({ folder, whole })
   }
   const result: TrimCheck = { folders: [], skipped: [] }
   if (!candidates.length) return result
   const mounted = await holdsMount(worktree, mounts)
   if (mounted) return { folders: [], skipped: candidates.map(({ folder }) => ({ folder, reason: mounted })) }
   // Git lists a folder whole only when nothing in it is tracked; asked again, so a forced add is never trimmed.
-  const tracked = (await readOnlyGitAsync(worktree, ['ls-files', '-z', '--', ...candidates.map(({ folder }) => `:(literal)${folder}`)], LISTING_MAX_BUFFER)).split('\0').filter(Boolean)
+  let tracked: string[] = []
+  for (let at = 0; at < candidates.length; at += GIT_FOLDERS) {
+    const folders = candidates.slice(at, at + GIT_FOLDERS).map(({ folder }) => `:(literal)${folder}`)
+    tracked = tracked.concat((await readOnlyGitAsync(worktree, ['ls-files', '-z', '--', ...folders], LISTING_MAX_BUFFER)).split('\0').filter(Boolean))
+  }
   const rootDevice = (await lstat(worktree)).dev
+  // A folder that stays may add its parts to the end.
   for (const { folder, whole } of candidates) {
     if (tracked.some((path) => path === folder || path.startsWith(`${folder}/`))) { result.skipped.push({ folder, reason: `${folder} has tracked files` }); continue }
     const found = await problem(worktree, folder, whole, rootDevice)
-    if ('reason' in found) result.skipped.push({ folder, reason: found.reason })
-    else result.folders.push({ folder, link: found.link })
+    if ('link' in found) { result.folders.push({ folder, link: found.link }); continue }
+    result.skipped.push({ folder, reason: found.reason })
+    for (const part of found.parts ?? []) candidates.push({ folder: part, whole: true })
   }
   return result
 }
@@ -204,9 +279,11 @@ export async function deleteTrimLeftovers(journal: TrimJournal): Promise<number>
   return deleted
 }
 
-/** What a later turn in the worktree is told: which folders went, when, and after how many days unused. */
-/** `lowDiskGb`: trimmed because its drive had less than this many GB free, not for its days unused. */
-export interface TrimNote { trimmedAt: string; days: number; folders: string[]; lowDiskGb?: number }
+/**
+ * What a later turn in the worktree is told: which folders went, when, and after how many days unused, or why otherwise.
+ * `lowDiskGb`: its drive had less than this many GB free. `cacheGb`: rebuildable folders together were over this many GB.
+ */
+export interface TrimNote { trimmedAt: string; days: number; folders: string[]; lowDiskGb?: number; cacheGb?: number }
 
 export function trimNotePath(lifecycleRoot: string, taskId: string): string {
   return join(lifecycleRoot, 'storage-cleanup', `${taskId}.trimmed.json`)
@@ -229,6 +306,7 @@ export function trimNoteText(note: TrimNote): string {
   const list = more > 0 ? `${names.join(', ')} and ${more} more` : names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0] ?? ''
   const day = Number.isFinite(Date.parse(note.trimmedAt)) ? new Date(note.trimmedAt).toISOString().slice(0, 10) : 'an earlier day'
   const why = note.lowDiskGb !== undefined ? `the drive had less than ${note.lowDiskGb} GB free`
+    : note.cacheGb !== undefined ? `rebuildable folders were over the ${note.cacheGb} GB limit`
     // Days 0: the person trimmed it from Settings → Storage.
     : note.days > 0 ? `it was unused for ${note.days} ${note.days === 1 ? 'day' : 'days'}` : 'it was trimmed from Settings → Storage'
   return `Storage cleanup removed ${list} from this worktree on ${day} because ${why}; reinstall dependencies before building.`
