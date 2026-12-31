@@ -16,7 +16,7 @@ import { Checkbox } from '../ui/Tick'
 import { AboutPage } from '../bots/AgentSettingsParts'
 import { BotFace } from '../bots/face/BotFace'
 import { ChipPicker, type ChipItem } from './ChipPicker'
-import { RosterAvatar } from './GroupEditors'
+import { PersonFace } from './GroupFace'
 import { parseWireBotLook } from './groupBotLooks'
 import { botsElsewhere, computerDisplayNames, elsewhereWords, type ElsewhereState } from './groupBotsElsewhere'
 import { addBotOnComputer, refreshGroupComputers, useGroupComputerBots } from '../../stores/groupComputerBots'
@@ -73,7 +73,7 @@ function Holders({ view, roles, to, onChange, personal, includeSelf, disabled, n
       .filter((m) => m.memberId !== view.group.myMemberId || !personal || includeSelf)
       .map((m) => ({ id: 'person:' + m.memberId,
         name: includeSelf && m.memberId === view.group.myMemberId ? m.name + ' (you)' : m.name,
-        mark: marks.get(m.memberId), leading: <RosterAvatar name={m.name} /> }))
+        mark: marks.get(m.memberId), leading: <PersonFace person={m} /> }))
   ]
   const ids = chosen.map(holderId)
   // Somebody who left has no name to show, and nothing that was given to them.

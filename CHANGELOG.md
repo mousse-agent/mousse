@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
 - Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
 - Adding your bot to a Group no longer stops halfway now and then with "Can’t confirm yet. Try again to finish." while the bot stays off.

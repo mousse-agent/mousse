@@ -184,6 +184,7 @@ import { profileDrafts } from './groups/runtime/approvalDraftWorker'
 import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
+import { wireBotLook } from '../shared/bots/personal/look'
 import { groupMentionLimit } from '../shared/groups'
 import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
@@ -2197,6 +2198,10 @@ export class MmsProfileServices {
         })
         this.groupsMark.moved()
       },
+      look: (mousseBotId) => {
+        const look = this.personalBots?.botLook(mousseBotId)
+        return look && wireBotLook(look)
+      },
       recoverPersonal: this.personalBots ? async (groupId, botId, signal) => {
         const session = await this.groups.permissionSession(groupId, signal)
         if (!session?.still() || !session.rights) return
@@ -2234,6 +2239,10 @@ export class MmsProfileServices {
         if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
         return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
       }
+    })
+    // Its work changes it all the time. How it looks is only told without one.
+    this.personalBots?.events.on('changed', ({ botId, activationId }: { botId?: string; activationId?: string }) => {
+      if (botId && !activationId) this.groupResponders.lookChanged(botId)
     })
     const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
