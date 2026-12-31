@@ -451,7 +451,7 @@ export class ChannelHandoffs {
           const route = now.routes.find((one) => same(one.from, question) && same(one.to, item.to))
           origin(now, {
             id: item.id, kind: 'work', account: now.account, groupId: now.groupId, from: [{ botId: question.botId, channelId: question.channelId }],
-            to: item.to, path, began, routes: route && item.creator === undefined ? [route.id] : [], ...(item.creator === undefined ? {} : { creator: item.creator, begun: say?.chain?.round ? 'continued' as const : 'owner' as const })
+            to: item.to, path, began, routes: route && item.creator === undefined ? [route.id] : [], ...(item.creator === undefined ? {} : { creator: item.creator })
           })
         }
       })

@@ -15,7 +15,6 @@ import { handedFileTools } from './handedFiles'
 import { askUserTools } from './askUser'
 import { botMemoryTools, type BotMemoryToolHost } from './botMemory'
 import { botItemTools } from './botItems'
-import { groupTargetTools, type GroupTargetsToolHost } from './groupTargets'
 import { botFileTools } from './botFiles'
 import { botCatalogueTools } from './botCatalogue'
 import { botTools, type BotAppToolDeps } from './bots'
@@ -69,7 +68,6 @@ export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appe
 export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES } from './voice'
 export type { SettingsToolHost } from './settings'
 export type { BotMemoryToolHost } from './botMemory'
-export type { GroupTargetsToolHost } from './groupTargets'
 export { TERMINAL_READ_TOOL } from './terminals'
 export { MONITOR_PERMISSION_KEY, MONITOR_TOOL_NAMES } from './monitors'
 export { projectGitToolDefinitions, runProjectGitTool } from './projectGit'
@@ -199,8 +197,6 @@ export function createAppToolRegistry(input: {
   bots?: () => BotAppToolDeps | undefined
   /** The bots' memory tools (WP6), read at call time (the memory store opens with `bots.db`, later); absent: not registered. */
   botMemory?: BotMemoryToolHost | (() => BotMemoryToolHost | undefined)
-  /** A bot's targets while it answers in a chat Group, read at call time; absent: not registered. */
-  groupTargets?: () => GroupTargetsToolHost | undefined
   /**
    * Extension panels for `extension_panel_list` / `extension_panel_open`, read at call time; absent: whatever
    * `bindExtensionToolHost` later binds to the registry, else the tools answer unavailable.
@@ -274,7 +270,7 @@ export function createAppToolRegistry(input: {
   add('computer', computerTools(host))
   add('applets', [...appletTools(host), ...handedFileTools()])
   // `wake`, `reminder_list` and `reminder_cancel` serve a bot's turn and any thread's (`shareWakeTools`).
-  add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : []), ...(input.groupTargets ? groupTargetTools(input.groupTargets) : [])])
+  add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : [])])
   add('projectGit', projectGitTools(host))
   add('profiler', profilerTools(host, engine))
   add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots), ...settingsTools(host, input.bots)])

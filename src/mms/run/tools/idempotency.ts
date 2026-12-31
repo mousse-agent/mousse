@@ -37,8 +37,7 @@ export const IDEMPOTENT_TOOLS: ReadonlySet<string> = new Set([
   // A bot's hosted file tools that only read.
   'files_read',
   'files_list',
-  'group_memory_read',
-  'group_targets_read'
+  'group_memory_read'
 ])
 
 /** Tools with side effects. Listed for documentation; any unknown tool is also non-idempotent. */

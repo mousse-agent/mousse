@@ -108,8 +108,6 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   group_memory_read: ["read", "memory for a Group"],
   group_memory_save: ["save", "a Group note"],
   group_memory_forget: ["forget", "a Group note"],
-  group_targets_read: ["check", "a Group's targets"],
-  group_targets_save: ["update", "a Group's targets"],
   item_save: ["update", "the open items"],
   item_list: ["check", "the open items"],
   // A bot's hosted file tools

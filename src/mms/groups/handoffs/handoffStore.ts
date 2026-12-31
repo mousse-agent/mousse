@@ -35,8 +35,6 @@ export type Origin = {
   routes: string[]
   /** The bot that made the Group wrote and sent it on its owner's say (`GroupCreators`), under this version of that. */
   creator?: number
-  /** Of that work: whether it answered its owner, or went on with a result (`GroupTurnBegun`). */
-  begun?: 'owner' | 'continued'
   /** Of results: that bot may go on with them. */
   chain?: Chain
   /** The version of the reporting lines. */

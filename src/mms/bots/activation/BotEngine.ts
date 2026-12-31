@@ -846,11 +846,6 @@ export interface GroupQuestion extends GroupTurnHolds {
   place?: string
   /** A stop of Mousse cut an earlier try off, which may have acted already. */
   again?: true
-  /**
-   * Asked right before a tool returns anything of another channel, also only a name or a count. True: from now on the answer
-   * is posted only to the readers who were checked, also after a restart. False or absent: nothing of it may be returned.
-   */
-  carries?: () => boolean
 }
 
 /** The `end_reason` of a Group's turn that was under way when personal bots stopped answering in Groups (`holdGroupTurn`). */
@@ -3204,10 +3199,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The Group and the bot's ID there, while the thread's turn answers in it, and whose words began it. Undefined for any other turn. */
-  groupTurn(threadId: string): { groupId: string; by: string; activationId: string; begun?: GroupTurnBegun; carries?: () => boolean } | undefined {
+  groupTurn(threadId: string): { groupId: string; by: string; activationId: string; begun?: GroupTurnBegun } | undefined {
     const at = this.activationOf(threadId)
     const question = at && at.role !== 'subagent' && at.role !== 'context' ? this.groupQuestions.get(at.activationId) : undefined
-    return at && question && { groupId: question.groupId, by: question.groupBotId, activationId: at.activationId, ...(question.begun ? { begun: question.begun } : {}), ...(question.carries ? { carries: question.carries } : {}) }
+    return at && question && { groupId: question.groupId, by: question.groupBotId, activationId: at.activationId, ...(question.begun ? { begun: question.begun } : {}) }
   }
 
   /** What a Group turn answered, until `answerInGroup` takes it. */

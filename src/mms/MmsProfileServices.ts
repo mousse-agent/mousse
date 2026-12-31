@@ -200,8 +200,6 @@ import { ReportingElsewhere } from './groups/reporting/ReportingElsewhere'
 import { ReportingLines } from './groups/reporting/ReportingLines'
 import { ReportingOnServer } from './groups/reporting/ReportingOnServer'
 import { ReportingStore } from './groups/reporting/reportingStore'
-import { GroupTargets } from './groups/targets/GroupTargets'
-import { GROUP_TARGET_TOOLS } from '../shared/groupTargets'
 import { BOT_GROUP_SETUP_TOOLS } from '../shared/bots/personal/manifest'
 import { createToolsSection } from './groups/tools/section'
 import { ChannelTools } from './groups/tools/ChannelTools'
@@ -221,7 +219,6 @@ import { createSettingsSection } from './groups/setup/settingsSection'
 import { createChannelAccessSection } from './groups/access/accessSection'
 import { createCheckinsSection } from './groups/checkins/section'
 import { createReportingSection } from './groups/reporting/reportingSection'
-import { createTargetsSection } from './groups/targets/section'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import {
@@ -518,7 +515,6 @@ export class MmsProfileServices {
   readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
   readonly channelReads: ChannelReads
-  readonly groupTargets: GroupTargets
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
   /** Work that bots give to bots in other channels of a Group. */
@@ -1599,9 +1595,7 @@ export class MmsProfileServices {
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
-        },
-        // Made further down, once there are Groups.
-        groupTargets: { turn: (threadId) => personalBots.groupTurn(threadId), targets: () => this.groupTargets }
+        }
       })
     }
     // Every bot run that ends is settled, whatever path its turn took (no activation stays running).
@@ -2214,17 +2208,6 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       models: { list: () => rollupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
     })
-    this.groupTargets = new GroupTargets({
-      groups: this.groups,
-      root: join(this.homeDir, 'groups', 'targets'),
-      profileId: this.profileId,
-      owner: groupsOwnerNow,
-      codec: createSecretCodec,
-      home: (groupId, botId) => this.groupResponders.home(groupId, botId),
-      // The say of the bot that made the Group is asked for apart, below: here only the lines decide.
-      manages: (ask) => this.reportingLines.permit(ask),
-      creator: (groupId, botId) => this.groupCreators.check(groupId, botId)
-    })
     this.channelSchedules = new ChannelSchedules({
       listens: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
       groups: this.groups,
@@ -2321,11 +2304,8 @@ export class MmsProfileServices {
     this.groupResponders = new GroupResponders({
       creators: { check: (groupId, botId) => this.groupCreators.check(groupId, botId) },
       reads: this.channelReads,
-      targets: this.groupTargets,
       tools: this.channelTools,
-      // Its owner's targets there. They decide each call themselves, and need no grant.
       ownTools: (groupId, botId) => [
-        ...(this.groupTargets.has(groupId) ? GROUP_TARGET_TOOLS : []),
         // They only put a card before the owner, in their private chat.
         ...(this.groupCreators.is(groupId, botId) ? BOT_GROUP_SETUP_TOOLS : [])
       ],
@@ -2483,7 +2463,6 @@ export class MmsProfileServices {
           settings: createSettingsSection({ groups: this.groups }),
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
           reporting: createReportingSection({ reportingLines: this.reportingLines }),
-          targets: createTargetsSection({ targets: this.groupTargets }),
           tools: createToolsSection({ tools: this.channelTools, catalogue: channelToolCatalogue }),
           checkins: createCheckinsSection({ schedules: this.channelSchedules })
         }),
@@ -4817,7 +4796,6 @@ export class MmsProfileServices {
     this.reportingLines.left(groupId)
     this.reportingOnServer.left(groupId)
     this.channelReads.left(groupId)
-    this.groupTargets.left(groupId)
     this.channelTools.deleteGroup(groupId)
     this.managedHosted?.left(groupId)
   }
