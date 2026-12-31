@@ -16,21 +16,26 @@ import type { AppletSight, AppletUiEvent } from '../../src/shared/appletRuntime'
 
 type Where = 'on screen' | 'near' | 'far'
 const place = new Map<string, Where>()
-const observers = new Set<{ near: boolean; node: Element; notify: (entries: unknown[]) => void }>()
+interface Watch { near: boolean; node: Element; notify: (entries: unknown[]) => void; told?: boolean }
+const observers = new Set<Watch>()
 class FakeIntersectionObserver {
-  private readonly mine: { near: boolean; node: Element; notify: (entries: unknown[]) => void }[] = []
+  private readonly mine: Watch[] = []
   constructor(private readonly notify: (entries: unknown[]) => void, private readonly options: { rootMargin?: string }) {}
   observe(node: Element) {
-    const watch = { near: this.options.rootMargin !== undefined, node, notify: this.notify }
+    const watch: Watch = { near: this.options.rootMargin !== undefined, node, notify: this.notify }
     this.mine.push(watch)
     observers.add(watch)
   }
   disconnect() { for (const watch of this.mine) observers.delete(watch) }
 }
+/** As the browser does: each observer hears only of what changed for it. */
 const tellCards = () => {
-  for (const { near, node, notify } of [...observers]) {
-    const at = place.get(node.id)
-    notify([{ isIntersecting: at === 'on screen' || (near && at === 'near') }])
+  for (const watch of [...observers]) {
+    const at = place.get(watch.node.id)
+    const isIntersecting = at === 'on screen' || (watch.near && at === 'near')
+    if (watch.told === isIntersecting) continue
+    watch.told = isIntersecting
+    watch.notify([{ isIntersecting }])
   }
 }
 

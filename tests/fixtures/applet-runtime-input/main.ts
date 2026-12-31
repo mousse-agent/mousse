@@ -138,8 +138,9 @@ async function main() {
       await host.remove(id)
     }
 
-    // Out of sight: one page that animates and one that does nothing.
-    const animated = await mount('animated', '<p>Busy</p>', '', 'window.frames_=0;const draw=()=>{frames_++;const end=performance.now()+4;while(performance.now()<end);requestAnimationFrame(draw)};draw()')
+    // Out of sight: one page that animates (busy enough to count also where a slow computer draws few frames) and one
+    // that does nothing.
+    const animated = await mount('animated', '<p>Busy</p>', '', 'window.frames_=0;const draw=()=>{frames_++;const end=performance.now()+25;while(performance.now()<end);requestAnimationFrame(draw)};draw()')
     const still = await mount('still', '<p>Still</p>', '', '', { x: 0, y: 420, width: 400, height: 200 })
     await delay(500)
     const inSight = (page: WebContents) => page.executeJavaScript("document.querySelector('iframe').getBoundingClientRect().top<innerHeight") as Promise<boolean>
