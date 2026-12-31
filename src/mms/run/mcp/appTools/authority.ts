@@ -198,6 +198,8 @@ export function listsTool(tool: MousseTool, listing: ToolListing): boolean {
   // subagent holds only what a thread's subagent may use (`compileBotThread`), and a consult none of them.
   const botHeldTool = listing.botRole !== undefined && isBotTurnHeldTool(tool.name)
   if (botHeldTool && (listing.botRole === 'context' || !listing.botTurnTools?.has(tool.name))) return false
+  // Nobody in a chat Group can give a bot more, so its turn there is not shown what it lacks.
+  if (listing.botHeldOnly && !listing.botTurnTools?.has(tool.name)) return false
   // A bot's thread lists only what a bot can hold: the model is never shown delegation, queues or tools it can't use.
   if (listing.botRole && !botMayBeOffered(tool.name)) return false
   // A catalogue turn on Codex or Pi (docs/plans/bot-context.md §15) lists the core set only: the rest is looked up with
@@ -399,8 +401,8 @@ function othersScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, un
 /**
  * Where a bot's thread tool may reach (`"use your threads"`, already held by the turn), by the one rule its list,
  * search and handlers follow too (`ToolAccessPolicy.botReach`, `botThreadReach`): the owner's ordinary threads of its
- * projects, and the threads it started. Never its own chat or any bot's thread, the Automation manager's, a private
- * thread or a subagent; a thread that does not exist is refused in the same words. Its scope is `manage` (the bot reads
+ * projects, and the threads it started. Never its own chat or any bot's thread, a private thread or a
+ * subagent; a thread that does not exist is refused in the same words. Its scope is `manage` (the bot reads
  * transcripts, bounded by the handler) or `launched` for one it started that is out of its projects.
  */
 function botThreadScope(tool: MousseTool, needs: ToolNeeds, args: Record<string, unknown>, caller: McpCaller, policy: ToolAccessPolicy | undefined): ToolScope {

@@ -69,7 +69,7 @@ const SETTINGS: Sides<MousseSettings> = {
     appGlass: onOff('In-app glass'),
     appGlassIntensity: from('Glass amount', 0, 100, true),
     renderMath: onOff('Render math'),
-    replyPacing: onOff('Replies by paragraph'),
+    replyPacing: onOff('Smooth replies'),
     interfaceFont: { change: 'Interface font', as: { type: 'font' } },
     codeFont: { change: 'Code font', as: { type: 'font' } },
     threadProjectColors: oneOf('Project colors on threads', ['off', 'outline', 'fill', 'gradient']),
@@ -91,6 +91,7 @@ const SETTINGS: Sides<MousseSettings> = {
     threadCompletionSound: 'closed',
     allRemoteThreads: onOff('Notify for all threads on my other devices'),
     botThreads: onOff('Notify for bot threads'),
+    groupMessages: onOff('Group messages'),
     events: { completed: channels('has finished'), question: channels('needs you'), idle: channels('has stopped') },
     memoryNotices: onOff('Memory notices')
   },
@@ -107,7 +108,7 @@ const SETTINGS: Sides<MousseSettings> = {
     position: 'closed',
     voice: {
       endOfTurnMs: from('Voice chat: pause before sending, in milliseconds', 500, 1500, true),
-      processingCues: onOff('Voice chat: say when a reply is slow')
+      processingCues: onOff('Voice chat: play a sound while you wait')
     },
     meeting: { sources: { tell: 'Meeting notes record' } }
   },
@@ -235,7 +236,7 @@ export function settingValue(setting: BotSetting, settings: MousseSettings, plat
   if (value !== undefined) return value
   if (setting.id === 'speech.speed') return normalizeSpeechSettings().speed
   if (setting.kind?.type === 'text') return ''
-  return at({ ...getDefaultSettings(), pill: DEFAULT_PILL_SETTINGS, notifications: { botThreads: false, memoryNotices: true } }, setting.id) ?? null
+  return at({ ...getDefaultSettings(), pill: DEFAULT_PILL_SETTINGS, notifications: { botThreads: false, groupMessages: true, memoryNotices: true } }, setting.id) ?? null
 }
 
 /** A model setting's new value: words, or a model by its name or by its entry and id. */

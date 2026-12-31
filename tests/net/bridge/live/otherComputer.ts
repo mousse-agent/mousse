@@ -63,6 +63,9 @@ export function otherComputer(options: {
     async connect(): Promise<void> {
       const link = fakeLink({ ownerOnCaller: node, callerOnOwner: reader, grant: 'grant', endpoint: 'e' })
       new EngineHost(link.inbound, {
+        gate: () => undefined,
+        level: () => 'full',
+        check: () => undefined,
         caller: () => ({ node: reader, grant: 'grant' }) as never,
         revoked: () => new AbortController().signal,
         name: () => 'Mac mini',

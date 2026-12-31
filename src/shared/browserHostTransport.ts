@@ -23,7 +23,7 @@ export const BROWSER_HOST_METHODS = [
   'browser.host.control'
 ] as const
 
-/** Maximum concurrent in-flight host requests per profile (matches connection_event pending cap). */
+/** Maximum concurrent in-flight host requests per profile (matches connection_event pending cap); more wait their turn. */
 export const BROWSER_HOST_MAX_PENDING_REQUESTS = 8
 /** Default timeout for a single browser host request before cancelling it. */
 export const BROWSER_HOST_DEFAULT_TIMEOUT_MS = 15_000
@@ -52,8 +52,6 @@ export const BROWSER_HOST_MAX_WHEEL_DELTA = 10_000
 export const BROWSER_HOST_MAX_PAGE_TEXT_CHARS = 4_000
 /** Maximum length of a human-handoff ask message shown in the panel/PiP/phone. */
 export const BROWSER_TAB_ASK_MAX_LENGTH = 500
-/** Maximum size of one file downloaded by a native browser tab (50 MiB). */
-export const BROWSER_DOWNLOAD_MAX_BYTES = 50 * 1024 * 1024
 /** Maximum recent download records carried in one frame/input metadata payload. */
 export const BROWSER_DOWNLOAD_MAX_RECORDS = 8
 /** Maximum character length of a saved download path in metadata. */

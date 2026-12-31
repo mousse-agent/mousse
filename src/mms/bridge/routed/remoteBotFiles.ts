@@ -457,7 +457,7 @@ export class RemoteBotFiles {
         } catch (error) {
           await handle.close()
           await rm(temp, { force: true })
-          throw this.stamp(node, botId) !== stamp ? dropped() : error
+          throw error
         }
         await handle.close()
         // Whatever message the bytes there were read for, these are others: that goes before they do, so a stop between
@@ -476,6 +476,9 @@ export class RemoteBotFiles {
       } finally {
         release()
       }
+    } catch (error) {
+      // Its bot or computer was dropped, which stops the read wherever it is, also before it asked anything.
+      throw run.stop.signal.aborted ? dropped() : error
     } finally {
       this.running.delete(run)
     }
@@ -601,13 +604,16 @@ export class RemoteBotFiles {
         } catch (error) {
           await handle.close()
           await rm(temp, { force: true })
-          throw this.stamp(node, botId) !== stamp ? dropped() : error
+          throw error
         }
         await handle.close()
         return { ...(await this.settle(node, botId, stamp, place, temp, `thumb-${width}-${of.slice(0, 16)}.webp`)), ...(info ? { info } : {}) }
       } finally {
         release()
       }
+    } catch (error) {
+      // Its bot or computer was dropped, which stops the read wherever it is, also before it asked anything.
+      throw run.stop.signal.aborted ? dropped() : error
     } finally {
       this.running.delete(run)
     }
@@ -779,7 +785,7 @@ export class RemoteBotFiles {
         } catch (error) {
           await handle.close()
           await rm(temp, { force: true })
-          throw this.stamp(node, botId) !== stamp ? dropped() : error
+          throw error
         }
         await handle.close()
         // Kept by what came: a drawing by the hash of the copy it was drawn from, the picture by the hash of its bytes,
@@ -816,6 +822,9 @@ export class RemoteBotFiles {
       } finally {
         release()
       }
+    } catch (error) {
+      // Its bot or computer was dropped, which stops the read wherever it is, also before it asked anything.
+      throw run.stop.signal.aborted ? dropped() : error
     } finally {
       this.running.delete(run)
     }

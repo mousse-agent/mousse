@@ -92,6 +92,10 @@ export function validateRemoteParams(
     case 'usage.limits':
       keys([])
       break
+    case 'links.preview':
+      keys(['url'])
+      text('url', 2048)
+      break
     case 'usage.history':
       keys(['range'], ['timeZone', 'agent'])
       if (!USAGE_HISTORY_RANGES.includes(p.range as UsageHistoryRange)) throw new NetError('bad_request')
@@ -139,6 +143,7 @@ export function validateRemoteParams(
       break
     case 'threads.get':
     case 'thread.snapshot':
+    case 'thread.prepare':
     case 'orchestrator.isTurnActive':
     case 'orchestrator.contextUsage':
       keys(['threadId'])

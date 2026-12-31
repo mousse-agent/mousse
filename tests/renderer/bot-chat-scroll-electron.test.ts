@@ -3,7 +3,10 @@
  * taller than the chat stops at its first line, and keeps that place once posted, as the same bubble; folding a long
  * reply from below brings it back into view; the reader's wheel stops Go to latest and a landing on their way; an older
  * page and a new reply arriving together leave the row the reader looks at where it was; with motion off Go to latest
- * is at the end at once, and there only the newest rows are drawn again.
+ * is at the end at once, and there only the newest rows are drawn again; a folded message full of quotes leaves no empty
+ * space under it; a new reply at the end glides the chat to it, never back down on the way; a reply posted while its
+ * bubble still grows never fades, and a bubble measured on the way never takes the chat back down; a message sent from
+ * the end takes the chat to it, and one sent while scrolled up leaves the reader where they are, as does the answer.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -14,6 +17,7 @@ import { build, type Plugin } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 /** The composer's microphone loads noise-suppression audio files this test never plays: its module is left out, as in the jsdom chat tests. */
 const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
@@ -24,10 +28,12 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 
 type View = { top: number; fromEnd: number; jump: string | null; rows: number; lit: string[] }
 type Reply = { same: boolean; top: number | null }
+type Sent = { place: number | null; view: View }
+type SentFrom = { before: number; sent: Sent; typing: Sent; answered: Sent }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; typedWrap: View; typedWrapHeight: number; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; stepsOpen: { reply: number; time: number; end: number; chat: number }; stepsClosed: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; sentScrolledUp: SentFrom; sentNearEnd: SentFrom; sentAsItGrew: SentFrom; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -40,7 +46,7 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
     await build({ entryPoints: [resolve('tests/fixtures/bot-chat-scroll/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_BOT_CHAT_SCROLL_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
@@ -105,11 +111,66 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
       expect(next.jump, all).toBeNull()
     }
 
+    // A new reply that is taller than the chat with its steps open: the steps are in view, and so is the time they are under.
+    expect(evidence.stepsOpen.reply, all).toBeLessThan(0)
+    expect(evidence.stepsOpen.time, all).toBeGreaterThanOrEqual(0)
+    expect(evidence.stepsOpen.end, all).toBeLessThanOrEqual(evidence.stepsOpen.chat)
+    expect(evidence.stepsClosed.fromEnd, all).toBeLessThan(2)
+    expect(evidence.stepsClosed.jump, all).toBeNull()
+
+    // Folded, a message full of quotes leaves no empty space to scroll over under it.
+    expect(Math.abs(evidence.belowQuotes - evidence.belowReply), all).toBeLessThanOrEqual(8)
+
     // Typing past two lines and continuing on line three keeps the chat pinned to its end (no transient composer collapse).
     expect(evidence.typedWrapHeight, all).toBeGreaterThanOrEqual(80)
     for (const typed of [evidence.typedWrap, evidence.typedOnThreeLines]) {
       expect(typed.fromEnd, all).toBeLessThan(2)
       expect(typed.jump, all).toBeNull()
+    }
+
+    // A new reply at the end moves the chat up to it over several frames, and never back down on the way.
+    const steps = evidence.glided.slice(1).map((top, index) => top - evidence.glided[index]).filter((step) => step !== 0)
+    expect(steps.length, all).toBeGreaterThan(3)
+    expect(Math.max(...steps), all).toBeLessThan(1)
+    const moved = evidence.glided[0] - evidence.glided.at(-1)!
+    expect(moved, all).toBeGreaterThan(40)
+    // It starts softly: no frame, a late one included, takes more than an eighth of the way.
+    expect(Math.min(...steps), all).toBeGreaterThan(-moved * 0.2)
+    expect(evidence.glidedView.fromEnd, all).toBeLessThan(2)
+
+    // Posted as its bubble grows: at no frame fainter, or the chat lower, than on the one before.
+    expect(evidence.grown[0].shows, all).toBeLessThan(0.9)
+    expect(evidence.grown.at(-1)!.shows, all).toBeGreaterThan(0.99)
+    for (const [index, { shows, top }] of evidence.grown.slice(1).entries()) {
+      expect(shows, all).toBeGreaterThanOrEqual(evidence.grown[index].shows)
+      expect(top, all).toBeLessThanOrEqual(evidence.grown[index].top + 0.5)
+    }
+
+    // The browser moved the chat down as the bubble was measured; the chat went on from where it was in the same frame. The
+    // oldest row drawn left as the reply came, and the glide still started from where the chat was.
+    expect(evidence.measured.measured, all).toBeGreaterThan(5)
+    // So does the chat drawn again in the very frame the message box takes one more line.
+    for (const tops of [evidence.measured.tops, evidence.sent, evidence.boxed]) {
+      const way = tops[0] - tops.at(-1)!
+      expect(way, all).toBeGreaterThan(40)
+      for (const [index, top] of tops.slice(1).entries()) {
+        expect(top, all).toBeLessThanOrEqual(tops[index] + 0.5)
+        expect(tops[index] - top, all).toBeLessThan(way * 0.2)
+      }
+    }
+
+    // Sent while scrolled up: the row the owner was reading stays put as it is sent, as the bot types and as it answers.
+    const up = evidence.sentScrolledUp
+    for (const at of [up.sent, up.typing, up.answered]) {
+      expect(Math.abs(at.place! - up.before), all).toBeLessThanOrEqual(1)
+      expect(at.view.fromEnd, all).toBeGreaterThan(700)
+    }
+    expect(up.sent.view.jump, all).toBe('Go to latest')
+    expect(up.answered.view.jump, all).toBe('New message')
+    // Sent from near the end, also when the chat grew there: the chat goes to it, and follows the answer.
+    for (const at of [evidence.sentNearEnd, evidence.sentAsItGrew].flatMap(({ sent, typing, answered }) => [sent, typing, answered])) {
+      expect(at.view.fromEnd, all).toBeLessThan(2)
+      expect(at.view.jump, all).toBeNull()
     }
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {

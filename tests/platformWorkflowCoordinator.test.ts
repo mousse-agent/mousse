@@ -1,3 +1,4 @@
+import type { PermissionMode } from '../src/shared/permissionMode'
 import { ResourceLifecycleCoordinator } from '../src/mms/lifecycle/ResourceLifecycleCoordinator'
 import { settleThreadMutationOwnership } from '../src/mms/queue/ThreadExecutionLease'
 import { randomUUID } from 'node:crypto'
@@ -25,8 +26,8 @@ function setup() {
   projects.setThreadStore(threads)
   const registry = new WorkflowRegistry({ profileId, profileRoot })
   const errors: unknown[] = []
-  const create = () => {
-    const coordinator = new MmsWorkflowCoordinator({ profileId, profileRoot, projects, threads, registry, onError: (_run, error) => errors.push(error) })
+  const create = (options: Pick<ConstructorParameters<typeof MmsWorkflowCoordinator>[0], 'defaultPermissionMode'> = {}) => {
+    const coordinator = new MmsWorkflowCoordinator({ ...options, profileId, profileRoot, projects, threads, registry, onError: (_run, error) => errors.push(error) })
     coordinators.push(coordinator)
     return coordinator
   }
@@ -90,6 +91,16 @@ describe('production workflow coordinator', () => {
     await lifecycle.trash({ taskId: repeated.manifest.threadId, operationId: 'remove-completed-workflow' })
     await expect(fresh.start(request, admission)).rejects.toMatchObject({ code: 'thread_unavailable' })
     expect(f.threads.listAllThreads()).toHaveLength(0)
+  })
+
+  it('writes the mode a library run was admitted in to the thread made for it, so a default changed later leaves both', async () => {
+    const f = setup(), { request } = publish(f)
+    let mode: PermissionMode = 'ask'
+    const coordinator = f.create({ defaultPermissionMode: () => mode })
+    const started = await coordinator.start(request, admission)
+    mode = 'full'
+    expect((await state(coordinator, started.manifest.runId, 'succeeded')).manifest.permissionMode).toBe('ask')
+    expect(f.threads.getThread(started.manifest.threadId)).toMatchObject({ permissionMode: 'ask', startedAt: expect.any(String) })
   })
 
   it('repairs interrupted thread initialization without replacing messages or duplicating the index', () => {

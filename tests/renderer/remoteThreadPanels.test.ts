@@ -160,7 +160,7 @@ describe('Opening and saving a file of a thread on another computer', () => {
 
     function handedBridge(getStatus: () => Promise<unknown>) {
       const files = fileBridge(getStatus)
-      const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('hello'), mimeType: 'text/plain', size: 5, mtimeMs: 7, changed: true }))
+      const handedFile = vi.fn(async () => ({ data: new TextEncoder().encode('hello'), mimeType: 'text/plain', size: 5, mtimeMs: 7 }))
       const handedFileMedia = vi.fn(async () => ({ url: 'mousse-media://clip', mimeType: 'video/mp4', size: 9, mtimeMs: 3 }))
       const saveHandedFile = vi.fn(async () => '/home/me/notes.txt')
       const releaseMediaUrl = vi.fn(async () => undefined)
@@ -183,7 +183,6 @@ describe('Opening and saving a file of a thread on another computer', () => {
       // Its text shows once the read-only viewer's chunk loads.
       await vi.waitFor(() => expect(editor.props?.value).toBe('hello'))
       expect(editor.props?.options?.readOnly).toBe(true)
-      expect(host.textContent).toContain('Changed since it was handed over.')
       expect(document.body.textContent).not.toContain('outside the thread’s folder')
       // Two files of one name are two tabs, each kept with what reads it.
       const workspace = Object.values(useFileWorkspaceStore.getState().workspaces)[0]!
@@ -201,7 +200,7 @@ describe('Opening and saving a file of a thread on another computer', () => {
       await showFiles()
       await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
       await flush()
-      handedFile.mockResolvedValue({ data: new TextEncoder().encode('hello!'), mimeType: 'text/plain', size: 6, mtimeMs: 8, changed: true })
+      handedFile.mockResolvedValue({ data: new TextEncoder().encode('hello!'), mimeType: 'text/plain', size: 6, mtimeMs: 8 })
       await act(async () => openFileInPanel({ path: '/etc/notes.txt', threadId: REMOTE, handed: handed('hf_1', '/etc/notes.txt') }))
       await flush()
       expect(handedFile).toHaveBeenCalledTimes(2)

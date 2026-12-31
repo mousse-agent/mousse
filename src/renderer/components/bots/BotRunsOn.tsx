@@ -36,18 +36,22 @@ export function BotComputerSelect({
   title,
   choices,
   onChange,
-  disabled
+  disabled,
+  quiet = false
 }: {
   ariaLabel: string
   title: string
   choices: Pick<BotRunsOnChoices, 'computer' | 'computers'>
   onChange?: (computerId: string) => void
   disabled?: boolean
+  /** The value alone at the right of its row (Agent settings). */
+  quiet?: boolean
 }) {
   return (
     <Select
       ariaLabel={ariaLabel}
       size="small"
+      {...(quiet ? { variant: 'quiet' as const, align: 'end' as const } : {})}
       value={choices.computer}
       options={botComputerOptions(choices.computers)}
       title={title}
@@ -84,6 +88,8 @@ export function botRowTitle(providers: readonly LlmProviderOption[], pick: BotMo
 
 /** Work's row with no pick: it runs on Talk's model. */
 export const SAME_AS_TALK = 'Same as Talk'
+/** The same in New bot, where Talk's row is called Model. */
+export const SAME_MODEL = 'Same model'
 
 /** The Images row's control while no entry of the owner's can make pictures (its tooltip says what to add). */
 export const NO_IMAGE_MODELS = 'None available'
@@ -110,20 +116,29 @@ export interface BotImageRow {
   onPick: (pick: (BotModelPick & { instanceId: string }) | null) => void
 }
 
+type BotRow = { key: BotModelSlotKey; label: string; hint: string; /** The row's words with no pick. */ empty: string }
+
 /** Each row, and what it is for (the label's tooltip). */
-const ROWS: readonly { key: BotModelSlotKey; label: string; hint: string }[] = [
-  { key: 'talk', label: 'Talk', hint: 'Every chat reply' },
-  { key: 'work', label: 'Work', hint: 'Everything it works on' }
+const ROWS: readonly BotRow[] = [
+  { key: 'talk', label: 'Talk', hint: 'Every chat reply', empty: PICK_A_MODEL },
+  { key: 'work', label: 'Work', hint: 'Everything it works on', empty: SAME_AS_TALK }
 ]
+/** A Group's bot only answers: it has no work of its own to pick a model for. */
+export const TALK_ROW: readonly BotRow[] = ROWS.slice(0, 1)
+/** New bot's rows, apart: the bot's one model beside what it does, and another for its work under More options. */
+export const NEW_BOT_MODEL_ROW: readonly BotRow[] = [{ key: 'talk', label: 'Model', hint: 'What the bot runs on', empty: PICK_A_MODEL }]
+export const NEW_BOT_WORK_ROW: readonly BotRow[] = [{ key: 'work', label: 'Work', hint: 'Everything it works on', empty: SAME_MODEL }]
 
 /**
  * A bot's model rows (#673), for About → Runs on, New bot and the header's model menu: Talk, and Work, which runs on
  * Talk's model until the owner picks another; each the app's model picker fed the bot's choices (each ready entry's
  * models that can hold a bot). Controlled: `onPick` gets the row and its pick, or null for Work on Talk's model.
  */
-export function BotModelRows({ name, providers, unavailableProviders, slots, named, image, onPick, disabled, offeredBy }: {
+export function BotModelRows({ name, rows = ROWS, providers, unavailableProviders, slots, named, image, onPick, disabled, offeredBy, quiet = false }: {
   /** The bot's name for the controls' labels ("Pip's Talk model"); New bot passes "New bot". */
   name: string
+  /** The rows shown: Talk and Work, or New bot's. */
+  rows?: readonly BotRow[]
   providers: readonly LlmProviderOption[]
   unavailableProviders?: BotRunsOnChoices['unavailableProviders']
   slots: BotShownRows
@@ -138,30 +153,34 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
    * lists it, untouched by this computer's entries, hidden models and favorites (`SettingsModelPicker`'s `offeredBy`).
    */
   offeredBy?: string
+  /** Each row a label and its value alone, the whole row pressed (Agent settings), instead of boxed pickers. */
+  quiet?: boolean
 }) {
   // With two or more entries offering models, each row names its entry too, or two entries of one provider look alike.
   const entries = severalEntries(providers)
-  return <div className="bot-model-picker" data-testid="bot-model-rows"><div className="bot-model-rows">
-    {ROWS.map((row) => {
+  return <div className="bot-model-picker" data-testid="bot-model-rows"><div className={`bot-model-rows${quiet ? ' is-values' : ''}`}>
+    {rows.map((row) => {
       const pick = slots[row.key]
       const listing = offeredListing(providers, pick)
       const shown = listing && pick ? pick : null
       return <div className="bot-model-row" key={row.key} data-testid={`bot-model-row-${row.key}`}>
         <span className="bot-model-row-label" title={row.hint}>{row.label}</span>
         <SettingsModelPicker
-          ariaLabel={`${name}'s ${row.label} model`}
+          ariaLabel={row.label === 'Model' ? `${name}'s model` : `${name}'s ${row.label} model`}
           providers={providers as LlmProviderOption[]}
           unavailableProviders={unavailableProviders}
           providerId={listing?.id ?? ''}
           instanceId={shown?.instanceId}
           modelId={shown?.model ?? ''}
           effort={shown?.effort}
-          placeholder={isPinned(pick) && !listing ? `${shortModelName(pick.model)} · not available` : row.key === 'work' ? SAME_AS_TALK : PICK_A_MODEL}
-          title={botRowTitle(providers, pick, named?.[row.key])}
+          placeholder={isPinned(pick) && !listing ? `${shortModelName(pick.model)} · not available` : row.empty}
+          quiet={quiet}
+          // The whole row is the control: its tooltip says what the row is for too.
+          title={quiet ? [row.hint, botRowTitle(providers, pick, named?.[row.key])].filter(Boolean).join('. ') : botRowTitle(providers, pick, named?.[row.key])}
           entry={entries && listing ? listing.label : undefined}
           disabled={disabled}
           {...(offeredBy ? { offeredBy } : {})}
-          {...(row.key === 'work' ? { clear: { label: SAME_AS_TALK, active: !pick, onClear: () => onPick('work', null) } } : {})}
+          {...(row.key === 'work' ? { clear: { label: row.empty, active: !pick, onClear: () => onPick('work', null) } } : {})}
           // Every pick is sent, also the one the row has: saving it again accepts an entry whose sign-in changed.
           onSelect={(_providerId, choice, instanceId) => {
             if (instanceId) onPick(row.key, { instanceId, model: choice.model, ...(choice.effort ? { effort: choice.effort } : {}) })
@@ -169,7 +188,7 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
         />
       </div>
     })}
-    {image ? <ImageRow name={name} image={image} disabled={disabled} offeredBy={offeredBy} /> : null}
+    {image ? <ImageRow name={name} image={image} disabled={disabled} offeredBy={offeredBy} quiet={quiet} /> : null}
   </div></div>
 }
 
@@ -177,7 +196,7 @@ export function BotModelRows({ name, providers, unavailableProviders, slots, nam
  * The Images row (#1088): the same label and model picker as the other rows, fed the entries' image models, with
  * Automatic in the menu's footer. While no entry can make pictures, the control says so and its tooltip says what to add.
  */
-function ImageRow({ name, image, disabled, offeredBy }: { name: string; image: BotImageRow; disabled?: boolean; offeredBy?: string }) {
+function ImageRow({ name, image, disabled, offeredBy, quiet }: { name: string; image: BotImageRow; disabled?: boolean; offeredBy?: string; quiet: boolean }) {
   const listing = offeredListing(image.providers, image.pick)
   const shown = listing && image.pick ? image.pick : null
   const none = image.providers.length === 0
@@ -192,6 +211,7 @@ function ImageRow({ name, image, disabled, offeredBy }: { name: string; image: B
       instanceId={shown?.instanceId}
       modelId={shown?.model ?? ''}
       placeholder={isPinned(image.pick) && !listing ? `${shortModelName(image.pick.model)} · not available` : none ? NO_IMAGE_MODELS : AUTOMATIC_IMAGES}
+      quiet={quiet}
       title={imageRowTitle(image.providers, image.pick, image.missing)}
       entry={severalEntries(image.providers) && listing ? listing.label : undefined}
       disabled={disabled}

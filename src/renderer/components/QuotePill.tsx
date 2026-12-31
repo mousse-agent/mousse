@@ -25,15 +25,18 @@ export function SentQuotePill({ text, onShow }: { text: string; onShow?: (text: 
 /**
  * A sent message's words with each quote it replied to drawn as a pill. The words themselves are what the agent got:
  * every quote in double quotes, in a paragraph of its own (`lib/composerQuotes.ts`). `onShowQuote` makes each pill show
- * the message its words came from.
+ * the message its words came from; `index` is the quote's place among the message's quotes. `words`: how a pill says its quote.
  */
-export function WithSentQuotes({ text, render, onShowQuote }: { text: string; render: (text: string) => ReactNode; onShowQuote?: (text: string) => void }) {
+export function WithSentQuotes({ text, render, words, onShowQuote }: { text: string; render: (text: string) => ReactNode; words?: (quote: string) => string; onShowQuote?: (text: string, index: number) => void }) {
   const segments = splitSentQuotes(text)
   if (segments.length === 1 && segments[0]!.kind === 'text') return <>{render(text)}</>
+  const quotes = segments.filter((segment) => segment.kind === 'quote')
   return (
     <>
       {segments.map((segment, index) => (
-        <Fragment key={index}>{segment.kind === 'quote' ? <SentQuotePill text={segment.text} onShow={onShowQuote} /> : render(segment.text)}</Fragment>
+        <Fragment key={index}>{segment.kind === 'quote'
+          ? <SentQuotePill text={words ? words(segment.text) : segment.text} onShow={onShowQuote && (() => onShowQuote(segment.text, quotes.indexOf(segment)))} />
+          : render(segment.text)}</Fragment>
       ))}
     </>
   )

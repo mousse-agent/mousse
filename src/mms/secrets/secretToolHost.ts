@@ -13,7 +13,12 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
   return {
     prepareFetch: request => prepareSecretFetch(vault, request),
     fetch: request => fetchWithSecret(vault, request),
-    request: (threadId, request, signal, options) => requests.request(threadId, request, { signal, ...(options?.runId ? { setByRun: options.runId } : {}), ...(options?.bot ? { detach: false } : {}) }),
+    // Only a bot's chat can take a late answer: a request of its work ends when the wait does.
+    request: (threadId, request, signal, options) => requests.request(threadId, request, {
+      signal,
+      ...(options?.runId ? { setByRun: options.runId } : {}),
+      ...(options?.chat ? options.chat : options?.bot ? { detach: false } : {})
+    }),
     endThread: (threadId) => requests.endThread(threadId),
     usableIn: (name, threadId) => vault.usableIn(name, threadId),
     masker: (threadId) => vault.maskerFor(threadId),
@@ -23,6 +28,7 @@ export function createSecretToolHost(input: { vault: SecretVault; requests: Secr
       ...(entry.expiresAt ? { expiresAt: entry.expiresAt } : {}),
       ...(entry.binding ? { boundTo: entry.binding.host || 'a service' } : {})
     })),
+    saved: (name) => vault.isSaved(name),
     reveal: (name, threadId) => vault.reveal(name, threadId),
     share: (name, threadId) => {
       if (vault.bindingFor(name)) throw new Error(`No saved secret is named ${name}.`)

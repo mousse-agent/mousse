@@ -12,8 +12,8 @@ import type { AutomationInbox } from '../../src/shared/automationInbox'
 import type { LlmProviderOption } from '../../src/shared/settings'
 import type { Project, ScheduledJob } from '../../src/shared/types'
 import type { Thread } from '../../src/shared/types'
-import { openEdit, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
-import { heldPermissionMode, newDraft, validateDraft, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
+import { EMPTY_INBOX as EMPTY_STORE, openEdit, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import { draftFromJob, EACH_RUN, holdsMode, newDraft, patchOf, pickThread, threadModeOf, type ScheduledCatalog } from '../../src/renderer/components/scheduled/jobDraft'
 
 const openThread = vi.hoisted(() => vi.fn(async (_threadId: string) => undefined))
 vi.mock('../../src/renderer/lib/openThread', () => ({ openThread }))
@@ -54,14 +54,30 @@ function job(patch: Partial<ScheduledJob> = {}): ScheduledJob {
 }
 
 describe('job draft', () => {
-  it('holds May to the mode the person holds, and checks only a mode being chosen now', () => {
+  it('holds a mode only for a job that makes its own threads, and names its thread\'s for the others', () => {
     const asking = { ...catalog, threads: [{ id: 't2', name: 'Strict', projectId: 'p1', permissionMode: 'ask' }] as unknown as ScheduledCatalog['threads'] }
-    expect(heldPermissionMode(newDraft(), catalog)).toEqual({ mode: 'accept_edits', exact: true })
-    expect(heldPermissionMode({ ...newDraft(), projectId: 'p1', threadId: 't2' }, asking)).toEqual({ mode: 'ask', exact: true })
-    expect(heldPermissionMode({ ...newDraft(), projectId: 'p1', workspaceKind: 'worktree', worktreePath: '/wt' }, catalog)).toEqual({ mode: 'ask', exact: false })
-    const draft = { ...newDraft(), prompt: 'x', permissionMode: 'full' as const }
-    expect(validateDraft(draft, { hasWebhook: false, requireName: false }).permission).toBeUndefined()
-    expect(validateDraft(draft, { hasWebhook: false, requireName: false, held: 'ask' }).permission).toMatch(/Full access is wider than Ask before acting/)
+    expect(holdsMode(newDraft())).toBe(true)
+    const inThread = { ...newDraft(), projectId: 'p1', threadId: 't2' }
+    expect([holdsMode(inThread), threadModeOf(inThread, asking)]).toEqual([false, 'ask'])
+    const inWorktree = { ...newDraft(), projectId: 'p1', workspaceKind: 'worktree' as const, worktreePath: '/wt' }
+    expect([holdsMode(inWorktree), threadModeOf(inWorktree, catalog)]).toEqual([false, undefined])
+  })
+
+  it('saves where the runs go: its own thread, a new one each run, or a thread', () => {
+    const from = (extra: Partial<ScheduledJob>, value: string) => {
+      const draft = draftFromJob({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', ...extra } as ScheduledJob)
+      return patchOf(draft, { ...draft, ...pickThread(draft, value) })
+    }
+    expect(from({}, EACH_RUN)).toEqual({ newThreadEachRun: true })
+    expect(from({ newThreadEachRun: true }, '')).toEqual({ newThreadEachRun: false })
+    expect(from({ threadId: 't1' }, EACH_RUN)).toEqual({ threadId: null, newThreadEachRun: true })
+    expect(from({ threadId: 't1' }, '')).toEqual({ threadId: null })
+    expect(from({ newThreadEachRun: true }, 't1')).toEqual({ threadId: 't1' })
+    // A new worktree each run is a new thread each run: one goes with the other, and the thread choice stays when it goes.
+    const worktrees = draftFromJob({ name: 'n', prompt: 'p', schedule: { kind: 'manual' }, projectId: 'p1', workspace: { kind: 'newWorktree' } } as ScheduledJob)
+    expect(worktrees.eachRun).toBe(true)
+    expect(patchOf(worktrees, { ...worktrees, ...pickThread(worktrees, '') })).toEqual({ workspace: null, newThreadEachRun: false })
+    expect(patchOf(worktrees, { ...worktrees, workspaceKind: 'project' })).toEqual({ workspace: null, newThreadEachRun: true })
   })
 })
 
@@ -84,12 +100,9 @@ const LIBRARY: Record<string, unknown> = {
   'bots.schedules.add': { runs: [] },
   'automations.keep': { job: {} },
   'bots.asks.answer': { message: {} },
-  'automations.manager.thread': { threadId: 'mgr' },
   'automations.drafts.turnOn': { job: {} },
   'automations.drafts.discard': { ok: true },
   'automations.drafts.answered': { ok: true },
-  'automations.drafts.create': { job: { id: 'd-new' } },
-  'automations.drafts.nextWho': { ok: true },
   'automations.drafts.setWho': { job: {} },
   'bots.chat.send': { message: {} },
   'bots.chat.stop': {},
@@ -146,7 +159,7 @@ const type = async (input: HTMLInputElement, value: string) => {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!
   await act(async () => { setter.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })) })
 }
-/** Edit details: the full form, in the inbox's pane (Manage's Edit). */
+/** Edit details: the full form, in the inbox's pane (Edit in the menu). */
 const openForm = async (key: string) => {
   await act(async () => { openEdit(key.replace(/^job:/, '')) })
   await act(async () => {})
@@ -154,7 +167,7 @@ const openForm = async (key: string) => {
 
 beforeEach(() => {
   setInboxClient(null)
-  useInboxStore.setState({ index: null, inbox: null, counts: null, loadedAt: 0, filter: {}, openRunId: null, pane: 'run', editJobId: null, manageExpanded: null, actionError: null })
+  useInboxStore.setState(EMPTY_STORE)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -193,6 +206,28 @@ describe('Edit details, from the inbox', () => {
     expect(mousse.scheduled.update).toHaveBeenCalledWith('j1', { keys: ['GITHUB_TOKEN', 'NPM_TOKEN'] })
   })
 
+  it('lists the thread an automation keeps for itself once, as its own', async () => {
+    catalogThreads = [{ id: 't-own', name: 'Nightly' }, { id: 't-chat', name: 'Refunds' }] as Thread[]
+    try {
+      await mount([item({ key: 'job:j1' })], [job({ ownThreadId: 't-own' })])
+      await openForm('job:j1')
+      await click($('[data-testid="automation-more"]'))
+      await click([...document.querySelectorAll('label')].find((label) => label.textContent === 'Thread')?.control)
+      expect($$('[role="listbox"] [role="option"]').map((option) => option.textContent)).toEqual(['Its own thread', 'A new thread each run', 'Refunds'])
+    } finally {
+      catalogThreads = []
+    }
+  })
+
+  it('a paused automation says why, in the list and in its details', async () => {
+    const pausedReason = 'Sam no longer has Full here'
+    await mount([item({ key: 'job:j1', paused: true, pausedReason }), item({ key: 'job:j2', paused: true })], [job({ enabled: false, state: 'paused', pausedReason })])
+    expect($$('[data-testid="mail-row"] time').map((cell) => cell.textContent)).toEqual(['Paused', 'Paused'])
+    expect($('.mail-about')?.textContent).toContain(`Paused: ${pausedReason}`)
+    await openForm('job:j1')
+    expect($('[data-testid="automation-next"]')?.textContent).toBe(`Paused: ${pausedReason}`)
+  })
+
   const whoPicker = () => $<HTMLButtonElement>('[data-testid="automation-who"] .settings-model-btn')!
   const save = () => click([...document.querySelectorAll('button')].find((button) => button.textContent === 'Save'))
 
@@ -225,7 +260,7 @@ describe('Edit details, from the inbox', () => {
     // A Laptop whose Mousse is too old to take them from here: both are off and say why, and nothing is asked.
     act(() => root.unmount())
     setInboxClient(null)
-    useInboxStore.setState({ index: null, inbox: null, loadedAt: 0, editJobId: null })
+    useInboxStore.setState(EMPTY_STORE)
     root = createRoot(host)
     const old = { ...laptop, needsUpdateFor: ['keep', 'resend'] as Array<'keep' | 'resend'> }
     const outdated = await mount([row(old)], [], remote(old))

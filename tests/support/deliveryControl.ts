@@ -89,6 +89,7 @@ export function deliveryControl(
     queue,
     foreground: () => assembler.foregroundTools(awaiting).map((tool) => ({ callId: tool.callId, name: tool.toolName, ...(tool.detail ? { detail: tool.detail } : {}), ...(tool.safeToStop ? { safeToStop: true as const } : {}) })),
     asking: () => awaiting.size > 0 || options.questions?.pending() === true,
+    taking: () => undefined,
     subscribe: (wake) => {
       const questions = options.questions
       if (!questions?.on || !questions.off) return () => {}
@@ -128,6 +129,7 @@ export function deliveryControl(
         }
       }),
       atBoundary: () => controller.atBoundary(),
+      writingReply: (writing) => controller.writingReply(writing),
       providerOwned: logged('providerOwned', (token: string, opts?: { until?: 'turn_end' }) => controller.providerOwned(token, opts)),
       taken: (token: string) => controller.taken(token),
       consumed: logged('consumed', (token) => controller.consumed(token)),

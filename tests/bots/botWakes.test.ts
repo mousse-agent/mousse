@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NO_ANSWER_REPLY, ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import { wakeFiredLabel, type BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 import { botInstructions } from '../../src/mms/bots/instructions'
-import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, start, stepAfter, type BotFixture } from './botFixture'
 
 const MIN = 60_000
 const HOUR = 60 * MIN
@@ -210,8 +210,10 @@ describe('a wake-up with nothing to say', () => {
     ['a wake-up', true],
     ['the owner', false]
   ] as const)('work %s started that reports [SILENT] posts nothing only when no person asked for it (%s)', async (_who, fromWake) => {
-    const from = fromWake ? (await wakeUp()).row : (await chat('Research this', 'm2')).activation
+    const asked = fromWake ? undefined : await chat('Research this', 'm2')
+    const from = asked?.activation ?? (await wakeUp()).row
     const { workId } = await f.bots.tools.work.start(botId, from.id, { title: 'Deploy check', brief: 'Check the deploy.', key: 'k1' })
+    if (asked) await finish(f, asked.payload, 'completed', { text: 'On it.' })
     const work = await start(f, workId)
     await finish(f, work.payload, 'completed', { text: 'No response requested.\n\n[SILENT]' })
     expect(f.store.activation(workId)?.status).toBe('done')
@@ -223,5 +225,27 @@ describe('a wake-up with nothing to say', () => {
     const turn = await chat('Stop the build', 'm3')
     await finish(f, turn.payload, 'completed', { text: 'Killed. [SILENT]' })
     expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(['Killed.'])
+  })
+
+  // The owner reads the words before a step as they come, so they are in the chat from the step on, whatever comes after.
+  it.each([
+    ['the owner', '[SILENT]', ['On it, comparing the fares.']],
+    ['the owner', 'Started. It takes an hour.', ['On it, comparing the fares.', 'Started. It takes an hour.']],
+    ['the owner', 'On it, comparing the fares now.', ['On it, comparing the fares.']],
+    ['the owner', 'On it, comparing the fares tomorrow instead.', ['On it, comparing the fares.', 'On it, comparing the fares tomorrow instead.']],
+    ['a wake-up', '[SILENT]', []]
+  ] as const)('a turn of %s that said a line, started work and ended with %j posts %j', async (who, text, posted) => {
+    const turn = who === 'the owner' ? await chat('Compare the fares', 'm4') : await wakeUp().then(async ({ row }) => ({ activation: row, ...(await start(f, row.id)) }))
+    stepAfter(f, turn.payload.threadId, ['t-line', 'On it, comparing the fares.'])
+    expect(postedBy(turn.activation.id).map((message) => message.text)).toEqual(posted.slice(0, 1))
+    await f.bots.tools.work.start(botId, turn.activation.id, { title: 'Fares', brief: 'Compare the fares.', key: 'k2' })
+    f.chips.set(turn.payload.clientRequestId ?? f.store.dispatch(turn.activation.id, 1)!.clientRequestId, [{ icon: 'think', text: 'started', highlight: 'Fares' }])
+    await finish(f, turn.payload, 'completed', { text, messageId: 't-end' })
+    const rows = postedBy(turn.activation.id)
+    expect(rows.map((message) => message.text)).toEqual(posted)
+    // Its steps are on its last word, and only that is told outside the chat.
+    if (rows.length) expect(rows.map((message) => [message.chips.length > 0, Boolean(f.store.message(message.id)!.tell)])).toEqual(rows.map((_, index) => index === rows.length - 1 ? [true, true] : [false, false]))
+    await f.restart()
+    expect(postedBy(turn.activation.id)).toEqual(rows)
   })
 })

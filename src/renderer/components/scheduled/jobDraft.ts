@@ -1,11 +1,9 @@
 import {
   DEFAULT_PERMISSION_MODE,
-  describePermissionMode,
-  isStricter,
   normalizePermissionMode,
   type PermissionMode
 } from '../../../shared/permissionMode'
-import { isExecutableJobEdit } from '../../../shared/jobPermissionEdit'
+import { opensThreadEachRun, opensThreads } from '../../../shared/jobMode'
 import type { ModelOverride } from '../../../shared/providerInstances'
 import type { LlmProviderOption } from '../../../shared/settings'
 import type {
@@ -58,10 +56,13 @@ export interface JobDraft {
   selection: ModelOverride | null
   /** The saved agent that does the work (`ScheduledJob.agent`); `''` when a model does. */
   agentId: string
-  /** How much the run may do without asking; `''` follows the thread. Never above what the person holds. */
+  /** The mode of the threads it opens (`ScheduledJob.permissionMode`); `''` when none is picked. */
   permissionMode: '' | PermissionMode
   projectId: string
+  /** `''`: a thread of its own, or a new one each run (`eachRun`). */
   threadId: string
+  /** With no thread chosen: each run gets a new thread, instead of one the automation keeps. */
+  eachRun: boolean
   workspaceKind: WorkspaceKind
   worktreePath: string
   /** When the person hears about a run. */
@@ -89,6 +90,7 @@ export function newDraft(): JobDraft {
     permissionMode: '',
     projectId: '',
     threadId: '',
+    eachRun: false,
     workspaceKind: 'project',
     worktreePath: '',
     tellMe: DEFAULT_TELL_ME
@@ -110,10 +112,20 @@ export function draftFromJob(job: ScheduledJob): JobDraft {
     permissionMode: job.permissionMode ? normalizePermissionMode(job.permissionMode) : '',
     projectId: job.projectId ?? '',
     threadId: job.threadId ?? '',
+    eachRun: opensThreadEachRun(job),
     workspaceKind: job.workspace?.kind ?? 'project',
     worktreePath: job.workspace?.kind === 'worktree' ? job.workspace.path : '',
     tellMe: tellMeOf(job)
   }
+}
+
+/** The Thread field's choice of a new thread each run, beside the threads' ids and `''` (its own thread). */
+export const EACH_RUN = 'each_run'
+
+/** What a pick in the Thread field changes. A new worktree each run goes only with a new thread each run. */
+export function pickThread(draft: JobDraft, value: string): Partial<JobDraft> {
+  if (value === EACH_RUN) return { threadId: '', eachRun: true }
+  return { threadId: value, eachRun: false, ...(value === '' && draft.workspaceKind === 'newWorktree' ? { workspaceKind: 'project' as const } : {}) }
 }
 
 /** A job on an existing worktree runs on the thread that owns it, so its thread is not a choice. */
@@ -122,35 +134,16 @@ export const threadIsChosen = (draft: JobDraft): boolean => draft.workspaceKind 
 /** The workspace field applies to a job with a project that does not run on a thread of its own choosing. */
 export const showsWorkspace = (draft: JobDraft): boolean => draft.projectId !== '' && !threadIsChosen(draft)
 
-/**
- * The permission mode the person holds for this job, which is the job's ceiling: its target thread's mode, else the mode
- * threads start in. The profile works it out the same way and has the last word. `exact` is false when the form cannot
- * tell (the owner of an existing worktree is not known for a path just typed, or the thread is not in the list), and the
- * mode is then `ask`, so nothing above it is offered.
- */
-export function heldPermissionMode(draft: JobDraft, catalog: ScheduledCatalog, job?: ScheduledJob): { mode: PermissionMode; exact: boolean } {
-  let threadId = draft.threadId
-  if (draft.workspaceKind === 'worktree' && draft.projectId !== '') {
-    // A job on an existing worktree runs on the thread that owns it; a saved job records which one.
-    const sameWorktree = job?.workspace?.kind === 'worktree' && job.workspace.path === draft.worktreePath.trim()
-    threadId = sameWorktree && job?.threadId ? job.threadId : ''
-    if (!threadId) return { mode: 'ask', exact: false }
-  }
-  if (!threadId) return { mode: normalizePermissionMode(catalog.defaultPermissionMode), exact: true }
-  const thread = catalog.threads.find((candidate) => candidate.id === threadId)
-  if (!thread) return { mode: 'ask', exact: false }
-  return { mode: normalizePermissionMode(thread.permissionMode ?? catalog.defaultPermissionMode), exact: true }
-}
+/** Whether the job makes its own threads, whose mode is picked here; in a chosen one it runs in that thread's. */
+export const holdsMode = (draft: JobDraft): boolean => opensThreads({ threadId: draft.threadId || undefined, workspace: workspaceOf(draft) })
 
-/**
- * What saving will do to a mode the job already has when the person now holds less (a stricter thread): the profile
- * brings it down to what they hold. Only for an edit that changes what the job does, and not when they are choosing a mode now.
- */
-export function loweredPermission(draft: JobDraft, initial: JobDraft, catalog: ScheduledCatalog, job?: ScheduledJob): PermissionMode | undefined {
-  if (draft.permissionMode === '' || draft.permissionMode !== initial.permissionMode) return undefined
-  const held = heldPermissionMode(draft, catalog, job)
-  if (!held.exact || !isStricter(held.mode, draft.permissionMode)) return undefined
-  return isExecutableJobEdit(patchOf(initial, draft)) ? held.mode : undefined
+/** The mode of the thread the job runs in; undefined when the form can't tell which one, or it isn't in the list. */
+export function threadModeOf(draft: JobDraft, catalog: ScheduledCatalog, job?: ScheduledJob): PermissionMode | undefined {
+  const worktree = workspaceOf(draft)?.kind === 'worktree' ? draft.worktreePath.trim() : undefined
+  // The owner of an existing worktree is known only for the path the job was saved with.
+  const threadId = worktree === undefined ? draft.threadId : job?.workspace?.kind === 'worktree' && job.workspace.path === worktree ? job.threadId : undefined
+  const thread = threadId ? catalog.threads.find((candidate) => candidate.id === threadId) : undefined
+  return thread && normalizePermissionMode(thread.permissionMode ?? catalog.defaultPermissionMode)
 }
 
 export function workspaceChoices(draft: JobDraft): Array<{ value: WorkspaceKind; label: string }> {
@@ -205,13 +198,10 @@ export function workspaceOf(draft: JobDraft): ScheduledJobWorkspace | undefined 
   return draft.workspaceKind === 'newWorktree' ? { kind: 'newWorktree' } : undefined
 }
 
-export type DraftField = 'name' | 'prompt' | 'minutes' | 'expr' | 'runAt' | 'schedule' | 'worktreePath' | 'workspace' | 'permission'
+export type DraftField = 'name' | 'prompt' | 'minutes' | 'expr' | 'runAt' | 'schedule' | 'worktreePath' | 'workspace'
 
-/**
- * What stops the job from saving. Messages say what to change. `held` is the mode the person holds for a permission
- * mode they are choosing now (leave it out for one the job already had).
- */
-export function validateDraft(draft: JobDraft, context: { hasWebhook: boolean; requireName: boolean; held?: PermissionMode }): Partial<Record<DraftField, string>> {
+/** What stops the job from saving. Messages say what to change. */
+export function validateDraft(draft: JobDraft, context: { hasWebhook: boolean; requireName: boolean }): Partial<Record<DraftField, string>> {
   const errors: Partial<Record<DraftField, string>> = {}
   if (context.requireName && !draft.name.trim()) errors.name = 'Give the automation a name.'
   if (!draft.prompt.trim()) errors.prompt = 'Write what the agent should do.'
@@ -225,9 +215,6 @@ export function validateDraft(draft: JobDraft, context: { hasWebhook: boolean; r
   if (draft.scheduleKind === 'once' && Number.isNaN(new Date(draft.runAt).getTime())) errors.runAt = 'Pick the date and time to run.'
   if (draft.scheduleKind === 'once' && context.hasWebhook) {
     errors.schedule = 'An automation with a webhook cannot be one-time. Use On demand, or turn its webhook off first.'
-  }
-  if (draft.permissionMode !== '' && context.held !== undefined && isStricter(context.held, draft.permissionMode)) {
-    errors.permission = `An automation cannot run above the mode you hold here. ${describePermissionMode(draft.permissionMode)} is wider than ${describePermissionMode(context.held)}; choose ${describePermissionMode(context.held)} or stricter.`
   }
   if (showsWorkspace(draft) || draft.workspaceKind === 'worktree') {
     if (draft.workspaceKind === 'worktree' && !draft.worktreePath.trim()) errors.worktreePath = 'Enter the path of the worktree.'
@@ -257,7 +244,7 @@ export function patchOf(initial: JobDraft, draft: JobDraft): ScheduledJobPatch {
   if (!sameSchedule(initial, draft)) patch.schedule = scheduleOf(draft)
   if (!sameSelection(draft.selection, initial.selection)) patch.selection = draft.selection
   if (draft.agentId !== initial.agentId) patch.agent = draft.agentId ? { definitionId: draft.agentId } : null
-  if (draft.permissionMode !== initial.permissionMode) patch.permissionMode = draft.permissionMode || null
+  if (holdsMode(draft) && draft.permissionMode && draft.permissionMode !== initial.permissionMode) patch.permissionMode = draft.permissionMode
   if (draft.projectId !== initial.projectId) patch.projectId = draft.projectId || null
   if (draft.tellMe !== initial.tellMe) patch.tellMe = draft.tellMe
   const workspace = workspaceOf(draft) ?? null
@@ -266,10 +253,11 @@ export function patchOf(initial: JobDraft, draft: JobDraft): ScheduledJobPatch {
   if (workspace?.kind === 'worktree') {
     // The worktree's owner is worked out again from its path, so the old thread must not travel with a new path.
     if (workspaceChanged) patch.threadId = null
-  } else if (draft.threadId !== initial.threadId) {
+  } else {
     // Leaving a worktree job drops the thread it owned; the editor clears it from the draft.
-    patch.threadId = draft.threadId || null
-    patch.createThread = draft.threadId === ''
+    if (draft.threadId !== initial.threadId) patch.threadId = draft.threadId || null
+    // A new worktree each run means a new thread each run: leaving it, the choice is written down.
+    if (!draft.threadId && (workspaceChanged || draft.eachRun !== initial.eachRun)) patch.newThreadEachRun = draft.eachRun
   }
   return patch
 }

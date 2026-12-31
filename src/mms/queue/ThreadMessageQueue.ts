@@ -1,3 +1,6 @@
+import { splitQuoteNote, sentQuotesOf, withoutQuoteSourcesNote } from '../../shared/quoteSources'
+import { appendedAttachedFilesMarker } from '../../shared/attachedFilesMarker'
+import { MMS_PROTOCOL_MAX_TEXT_LENGTH } from '../protocol/types'
 import { createHash } from 'node:crypto'
 import { v4 as uuidv4 } from 'uuid'
 import type {
@@ -11,9 +14,10 @@ import type {
   QueuedMessageState,
   ThreadSetupFailure
 } from '../../shared/types'
+import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import { readStarter, type Starter } from '../../shared/access'
 import { normalizeChatMode } from '../../shared/chatMode'
 import { normalizeBotLook } from '../../shared/bots/personal/look'
-import { isPermissionMode, type PermissionMode } from '../../shared/permissionMode'
 import { isComputerId } from '../../shared/ref'
 import { WORKFLOW_UUID_PATTERN } from '../../shared/workflows'
 import { readSettleNotice, type SettleNoticeItem } from '../../shared/settleNotice'
@@ -32,6 +36,7 @@ export interface EnqueueMessageInput {
   /** The paused run this item continues (`QueuedMessage.continuationOfRunId`). */
   continuationOfRunId?: string
   threadId: string
+  starter: Starter
   content: string
   workflowInvocationId?: string
   mode?: ChatMode
@@ -54,7 +59,6 @@ export interface EnqueueMessageInput {
   settleRuns?: string[]
   heldNotice?: boolean
   stopGeneration?: number
-  permissionMode?: PermissionMode
   origin?: QueuedMessage['origin']
   sentFrom?: QueuedMessage['sentFrom']
   localSender?: true
@@ -84,12 +88,12 @@ export type QueueConflictCode =
   | 'item_steering'
   | 'run_not_active'
   | 'run_paused'
-  | 'ceiling_exceeded'
   | 'questions_pending'
   | 'run_not_ready'
   | 'item_started'
   | 'request_conflict'
   | 'item_not_uncertain'
+  | 'other_starter'
 
 export class QueueConflictError extends Error {
   constructor(
@@ -110,10 +114,10 @@ const PERSON_STEER_REFUSALS: Partial<Record<QueueConflictCode, string>> = {
   run_not_active: 'That reply has ended, so your message stays in the queue.',
   run_paused: 'The reply is paused by a usage limit, so your message stays in the queue.',
   run_not_ready: 'The reply is still starting, so your message stays in the queue.',
-  ceiling_exceeded: 'This reply runs with more access than this device may give it, so your message stays in the queue and runs as its own turn.',
   queue_item_not_found: 'That message is no longer in the queue.',
   item_steering: 'That message is already on its way into the reply.',
-  item_started: 'That message has already started.'
+  item_started: 'That message has already started.',
+  other_starter: "Mousse can't tell which device this reply came from, so your message stays in the queue and runs as its own turn."
 }
 
 /** `error` as a person is told it, when it is a refusal of a message sent now (`PERSON_STEER_REFUSALS`); else as it is. */
@@ -146,7 +150,6 @@ export function queueRevision(items: QueuedMessage[]): string {
       item.intent,
       item.state,
       item.mode ?? null,
-      item.permissionMode ?? null,
       item.origin?.kind === 'agent' ? `agent:${item.origin.from ? `${item.origin.from.node}:${item.origin.from.thread}` : item.origin.threadId}` : item.origin?.kind ?? null,
       createHash('sha256').update(item.content).digest('hex')
     ])
@@ -311,6 +314,12 @@ function normalizeOrigin(raw: unknown): QueuedMessage['origin'] {
   }
 }
 
+/** The mode a message or a turn was saved with before its thread alone had one. */
+export function savedModeOf(saved: unknown): PermissionMode | undefined {
+  const mode = (saved as { permissionMode?: unknown } | null | undefined)?.permissionMode
+  return isPermissionMode(mode) ? mode : undefined
+}
+
 /** Normalize and clone a durable queue snapshot (drops invalid entries). */
 export function normalizeQueuedMessages(raw: unknown, threadId?: string): QueuedMessage[] {
   if (!Array.isArray(raw)) return []
@@ -347,6 +356,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
     out.push({
       id: item.id,
       threadId: item.threadId,
+      starter: readStarter(item.starter),
       content: item.content,
       workflowInvocationId: item.workflowInvocationId,
       mode: item.mode !== undefined ? normalizeChatMode(item.mode) : undefined,
@@ -363,6 +373,7 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(typeof item.clientRequestId === 'string' && item.clientRequestId ? { clientRequestId: item.clientRequestId } : {}),
       internal: internal ? true : undefined,
       ...(typeof item.runId === 'string' && item.runId ? { runId: item.runId } : {}),
+      ...(typeof item.taskRunId === 'string' && item.taskRunId ? { taskRunId: item.taskRunId } : {}),
       ...(typeof item.continuationOfRunId === 'string' && item.continuationOfRunId ? { continuationOfRunId: item.continuationOfRunId } : {}),
       ...(item.agentFirst === true ? { agentFirst: true as const } : {}),
       ...(inboxIds ? { inboxIds } : {}),
@@ -375,15 +386,17 @@ export function normalizeQueuedMessages(raw: unknown, threadId?: string): Queued
       ...(typeof item.stopGeneration === 'number' && Number.isSafeInteger(item.stopGeneration) && item.stopGeneration >= 0 ? { stopGeneration: item.stopGeneration } : {}),
       ...(item.heldAfterStop === true ? { heldAfterStop: true as const } : {}),
       ...(item.heldAfterStop === true && item.heldForChangedHistory === true ? { heldForChangedHistory: true as const } : {}),
+      ...(item.keepsStopHold === true ? { keepsStopHold: true as const } : {}),
       ...(item.sentNow === true ? { sentNow: true as const } : {}),
-      ...(isPermissionMode(item.permissionMode) ? { permissionMode: item.permissionMode } : {}),
       ...(item.localSender === true ? { localSender: true as const } : {}),
       ...(item.spoken === true ? { spoken: true as const } : {}),
       ...(typeof item.sentFrom?.node === 'string' && item.sentFrom.node ? { sentFrom: { node: item.sentFrom.node } } : {}),
       // Only a steer is bound to a run, whoever owns it now (waiting, handed to the provider, or uncertain).
       ...(intent === 'steer' && typeof item.steerRunId === 'string' && item.steerRunId ? { steerRunId: item.steerRunId } : {}),
       ...(intent === 'steer' && typeof item.inboxEffectId === 'string' && item.inboxEffectId ? { inboxEffectId: item.inboxEffectId } : {}),
-      ...(origin ? { origin } : {})
+      ...(origin ? { origin } : {}),
+      // Only on a row from before a mode was its thread's alone: read once, as the profile starts (`savedModeOf`).
+      ...(savedModeOf(item) ? { permissionMode: savedModeOf(item) } : {})
     })
   }
   return sortQueue(out)
@@ -467,6 +480,7 @@ export function enqueueMessage(
   const item: QueuedMessage = {
     id: input.id || uuidv4(),
     threadId: input.threadId,
+    starter: input.starter,
     content: input.content,
     workflowInvocationId: input.workflowInvocationId,
     mode: input.mode !== undefined ? normalizeChatMode(input.mode) : undefined,
@@ -489,7 +503,6 @@ export function enqueueMessage(
     ...(input.settleNotice?.length ? { settleNotice: input.settleNotice, settleHops: input.settleHops ?? 0, ...(input.settleChain ? { settleChain: input.settleChain } : {}), ...(input.settleRuns ? { settleRuns: input.settleRuns } : {}) } : {}),
     ...(input.settleNotice?.length && input.heldNotice ? { heldNotice: true as const } : {}),
     ...(input.stopGeneration !== undefined ? { stopGeneration: input.stopGeneration } : {}),
-    ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
     ...(input.sentFrom ? { sentFrom: input.sentFrom } : {}),
     ...(input.localSender === true ? { localSender: true as const } : {}),
     ...(input.spoken === true ? { spoken: true as const } : {}),
@@ -602,10 +615,10 @@ export interface QueuedMessagePatch {
   mode?: ChatMode
   /** Who the edited text is from: set when an agent wrote it, so the item never passes for a person's; null when a person rewrote an agent's message and it is theirs now. */
   origin?: AgentOrigin | null
-  /** A mode the edited item must not exceed; it can only tighten what the item already had. */
-  permissionMode?: PermissionMode
   /** The edited text has no known sender. */
   clearSender?: true
+  /** The devices the message comes from now. */
+  starter: Starter
   /** The computer the edit came from: the text is theirs now. */
   sentFrom?: QueuedMessage['sentFrom']
   /**
@@ -645,7 +658,14 @@ export function editQueuedMessage(
   if (refusal) throw new QueueValidationError(refusal)
   let content = current.content
   if (patch.content !== undefined) {
-    content = patch.content.trim()
+    // Even older editors see only the words. Restore the owner's note only for the same quote paragraphs.
+    const original = splitQuoteNote(current.content)
+    content = withoutQuoteSourcesNote(patch.content).trim()
+    if (original.note && content.length + original.note.length + 2 <= MMS_PROTOCOL_MAX_TEXT_LENGTH &&
+        JSON.stringify(sentQuotesOf(original.text)) === JSON.stringify(sentQuotesOf(content))) {
+      const body = appendedAttachedFilesMarker(content)?.text ?? content
+      content = body + '\n\n' + original.note + content.slice(body.length)
+    }
     if (!content && !(current.images && current.images.length > 0)) throw new QueueValidationError('Queued message content is required.')
   }
   const { localSender: _localSender, sentFrom: _sentFrom, ...anonymous } = current
@@ -655,11 +675,12 @@ export function editQueuedMessage(
   const item: QueuedMessage = {
     ...(patch.origin === null ? withoutOrigin : patch.dropRun ? withoutRun : original),
     content,
+    starter: patch.starter,
     ...(patch.mode !== undefined ? { mode: normalizeChatMode(patch.mode) } : {}),
     ...(patch.origin ? { origin: patch.origin } : {}),
-    ...(patch.permissionMode ? { permissionMode: patch.permissionMode } : {}),
     ...(patch.sentFrom ? { sentFrom: patch.sentFrom } : {})
   }
+  // The new words were not said.
   if (content !== current.content) delete item.spoken
   // A person rewrote it: it is theirs, in the same place.
   if (patch.origin === null) delete item.agentFirst
@@ -672,13 +693,13 @@ export function editQueuedMessage(
 
 /**
  * Promote a pending normal queue item to steer intent for a run. `steerRunId` binds the promotion to the run it was
- * checked against (its turn takes it once it runs); `permissionMode` is the (narrowed) mode the item keeps from here on.
+ * checked against (its turn takes it once it runs).
  * A Stop holds it no more, also when that run hands it back.
  */
 export function promoteQueuedMessageToSteer(
   items: QueuedMessage[],
   id: string,
-  bind?: { steerRunId?: string; permissionMode?: PermissionMode }
+  bind?: { steerRunId?: string }
 ): { items: QueuedMessage[]; item: QueuedMessage } {
   const index = items.findIndex((entry) => entry.id === id)
   if (index === -1) {
@@ -698,8 +719,7 @@ export function promoteQueuedMessageToSteer(
     intent: 'steer',
     state: 'steering',
     claim: undefined,
-    ...(bind?.steerRunId ? { steerRunId: bind.steerRunId } : {}),
-    ...(bind?.permissionMode ? { permissionMode: bind.permissionMode } : {})
+    ...(bind?.steerRunId ? { steerRunId: bind.steerRunId } : {})
   }
   const next = [...items]
   next[index] = item
@@ -854,7 +874,7 @@ export function holdQueueAfterStop(items: QueuedMessage[], only?: (item: QueuedM
 
 /** `item` held by a Stop, which also ends a Send now it had. */
 export function heldByStop(item: QueuedMessage): QueuedMessage {
-  const { sentNow: _sent, ...rest } = item
+  const { sentNow: _sent, keepsStopHold: _keeps, ...rest } = item
   return { ...rest, heldAfterStop: true }
 }
 
@@ -911,6 +931,8 @@ export function liftStopHold(items: QueuedMessage[], ids: ReadonlySet<string>): 
 /** A settle notice to deliver through a thread's queue (`mergeSettleNotice`). */
 export interface SettleNoticeInput {
   threadId: string
+  /** Who started the work the notice is about. */
+  starter: Starter
   item: SettleNoticeItem
   /** What the model reads for this notice. */
   text: string
@@ -937,19 +959,20 @@ export function queueHasSettleNotice(items: readonly QueuedMessage[], item: Pick
 }
 
 /**
- * Puts a settle notice in a thread's queue. Notices that arrive while one waits are delivered as one: a notice joins the
- * waiting notice item (pending, not yet claimed), whose turn then carries the larger count of agent messages in a row,
+ * Puts a settle notice in a thread's queue. Notices of work from the same devices (`same`) that arrive while one waits are
+ * delivered as one: a notice joins the waiting notice item (pending, not yet claimed), whose turn then carries the larger count of agent messages in a row,
  * and which is held only while every notice in it is. Otherwise the notice is an item of its own at the back of the
  * queue. A notice the queue already carries changes nothing. `merged` is the item that carries it.
  */
-export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInput): { items: QueuedMessage[]; item: QueuedMessage; changed: boolean } {
+export function mergeSettleNotice(items: QueuedMessage[], input: SettleNoticeInput, same: (a: Starter, b: Starter) => boolean): { items: QueuedMessage[]; item: QueuedMessage; changed: boolean } {
   const key = settleKey(input.item)
   const carrying = items.find((entry) => entry.settleNotice?.some((notice) => settleKey(notice) === key))
   if (carrying) return { items, item: carrying, changed: false }
-  const waiting = items.find((entry) => entry.settleNotice?.length && entry.state === 'pending' && entry.intent === 'normal')
+  const waiting = items.find((entry) => entry.settleNotice?.length && entry.state === 'pending' && entry.intent === 'normal' && same(entry.starter, input.starter))
   if (!waiting) {
     const made = enqueueMessage(items, {
       threadId: input.threadId,
+      starter: input.starter,
       content: input.text,
       mode: input.mode,
       source: SETTLE_NOTICE_SOURCE,

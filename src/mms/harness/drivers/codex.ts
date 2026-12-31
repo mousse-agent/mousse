@@ -7,7 +7,7 @@ import type { HarnessCaps } from '../../../shared/harness/types'
 import type { PermissionLimits } from '../../../shared/permissionMode'
 import type { ProviderLoginResult } from '../../../shared/providerAuth'
 import { CODEX_INSTANCE_ID } from '../../../shared/providerInstances'
-import type { StoredCliConfig } from '../cliConfig'
+import { cliLaunch, type StoredCliConfig } from '../cliConfig'
 import { spawnCodexAppServer, type CodexLaunch, type CodexProcess } from '../vendors/codex/CodexAppServerClient'
 import { codexEnvironment, codexProviderDir, CodexProviderService } from '../vendors/codex/CodexProviderService'
 import type { LoginSession } from '../../providers/LoginSession'
@@ -401,6 +401,16 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
     // test saw nothing sent with it). Never written to the home's config.toml.
     telemetryOff: () => ({ args: ['-c', 'analytics.enabled=false'] }),
     decodeConfig: decodeCodexConfig,
+    // `codex login status` reads the sign-in without starting the app-server. Only a ChatGPT one counts: Mousse never
+    // runs Codex on its API key. Its words were seen on codex 0.180.0; others leave the answer open.
+    computerSignIn: async ({ env, findBinary, signal }) => {
+      const launch = cliLaunch(findBinary())
+      if (!launch) return 'not_installed'
+      const result = await runHarness({ ...env, env: codexEnvironment(env.env) }, 'auth', launch.command, [...launch.args, ...(env.enforcedArgs ?? []), 'login', 'status'], { timeoutMs: 15_000, signal })
+      const said = `${result.stdout}\n${result.stderr}`
+      if (result.code === 0 && /^Logged in using ChatGPT/m.test(said)) return 'signed_in'
+      return /^Not logged in|^API key configured|^Logged in using an API key/m.test(said) ? 'signed_out' : 'unknown'
+    },
     // The user's own Codex (the built-in entry), an added entry's service, and a managed entry's.
     standaloneWorkspaces: ({ profileHome, stateDir }, threadId) => [codexProviderDir(profileHome), stateDir, managedCodexDir(stateDir)].map((base) => threadWorkspaceFolder(base, threadId)),
     caps: () => CODEX_CAPS,
@@ -439,8 +449,10 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
   }
 
   /** What every Codex runtime does with its service: turns, listings, usage, refresh. */
-  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm'> {
+  function serviceRuntime(service: CodexProviderService): Pick<DriverRuntime, 'adapter' | 'configured' | 'configuredProvider' | 'llmProvider' | 'models' | 'modelsRefreshedAt' | 'usage' | 'useLimitReset' | 'usageProxyKey' | 'permissionLimits' | 'refreshModels' | 'commitConversation' | 'forgetConversation' | 'forgetThread' | 'compactConversation' | 'oneShotTransport' | 'imageModels' | 'generateImage' | 'releaseExecutable' | 'holdExecutable' | 'modelRoute' | 'modelRouteChanged' | 'warm' | 'subjectUnsure'> {
     return {
+      // An email names no ChatGPT workspace: Codex could not say which one it uses.
+      subjectUnsure: (subject) => /^chatgpt:[^:]*@/.test(subject),
       adapter: new CodexAdapter(() => service),
       configured: () => service.configured(),
       configuredProvider: () => service.configuredProvider(),
@@ -456,6 +468,7 @@ export function codexDriver(options: CodexDriverOptions): HarnessDriver {
         await service.status()
         await service.refreshModels()
       },
+      commitConversation: (threadId, headEntryId) => service.commitConversation(threadId, headEntryId),
       forgetConversation: (threadId) => service.forgetConversation(threadId),
       forgetThread: (threadId, sessionIds) => service.forgetThread(threadId, sessionIds),
       // Codex compacts with no focus of its own.

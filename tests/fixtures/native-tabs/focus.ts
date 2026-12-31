@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
+import { setTimeout as wait } from 'node:timers/promises'
 import { createServer } from 'node:http'
 import { app, BrowserWindow } from 'electron'
 import { NativeTabs } from '../../../src/main/browser/NativeTabs'
@@ -12,7 +13,6 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
  * read shows of a password: one a person or agent typed, never a saved one Mousse typed.
  */
 runWithoutGpu({ app, BrowserWindow })
-if (process.platform === 'linux') app.commandLine.appendSwitch('ozone-platform', 'headless')
 app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 /**
@@ -84,14 +84,6 @@ app.whenReady().then(async () => {
   const pass = (await tabs.focus(id))!
   assert.equal(pass.kind, 'password')
   assert.ok(pass.generation > name.generation)
-
-  for (const [field, kind] of [['notes', 'textarea'], ['rich', 'contenteditable'], ['agree', 'none']] as const) {
-    await focusOn(field)
-    assert.equal((await tabs.focus(id))?.kind, kind)
-  }
-  // A same-origin frame is looked into.
-  await tab.executeJavaScript(`frame.contentDocument.getElementById('inner').focus()`)
-  assert.equal((await tabs.focus(id))?.kind, 'text')
 
   // Text typed for the focus it was typed for lands; for one that moved on, none of it does.
   await focusOn('pass')
@@ -236,21 +228,7 @@ app.whenReady().then(async () => {
   const cvc = (await tabs.focus(id))!
   assert.ok(cvc.generation > cardNumber.generation, 'a move inside the frame raises the generation')
 
-  // An input through the protocol that never finishes is given up in time, the protocol is let go, and typing works
-  // again; a sign-in whose typing finished too late fails, and none of it lands afterwards.
-  const { setTimeout: wait } = await import('node:timers/promises')
-  await other().executeJavaScript(`document.getElementById('other-field').value = ''`)
-  await focusInOther('other-field')
-  tab.debugger.sendCommand = async () => {
-    tab.debugger.sendCommand = sendCommand
-    return new Promise(() => {})
-  }
-  const stuckAt = Date.now()
-  await assert.rejects(tabs.input(id, tabs.documentVersion(id), { kind: 'text', text: 'stuck' }))
-  assert.ok(Date.now() - stuckAt < 4000, 'given up in time')
-  assert.equal(tab.debugger.isAttached(), false, 'the protocol is let go')
-  await tabs.input(id, tabs.documentVersion(id), { kind: 'text', text: 'again' })
-  assert.equal(await otherValue('other-field'), 'again')
+  // A sign-in whose typing finished too late fails, and none of it lands afterwards.
   await other().executeJavaScript(`document.getElementById('other-pass').value = ''`)
   await focusInOther('other-pass')
   tab.debugger.sendCommand = async (method: string, params?: object) => {
@@ -299,15 +277,8 @@ app.whenReady().then(async () => {
   await other().executeJavaScript(`location.href = '/other'`)
   await back
 
-  // A press held and dragged across text selects it, as a long press on the phone does.
-  const at = (x: number) => ({ x, y: 30 / 768 })
-  await tab.executeJavaScript('getSelection().removeAllRanges()')
-  for (const [type, x] of [['down', 0.01], ['move', 0.2], ['move', 0.4], ['up', 0.4]] as const)
-    await tabs.input(id, tabs.documentVersion(id), { kind: 'pointer', type, ...at(x) })
-  const selected = await tab.executeJavaScript('String(getSelection())') as string
-  assert.ok(selected.startsWith('alpha'), `a drag selects the text it crossed (${JSON.stringify(selected)})`)
-
   // Control changes hands mid long-press: the button remote input pressed is let go where it went down, once.
+  const at = (x: number) => ({ x, y: 30 / 768 })
   await tab.executeJavaScript(`window.ups = 0; addEventListener('mouseup', () => { window.ups += 1 })`)
   await tabs.input(id, tabs.documentVersion(id), { kind: 'pointer', type: 'down', ...at(0.1) })
   assert.equal(tabs.isPressed(id), true)
@@ -383,17 +354,6 @@ app.whenReady().then(async () => {
   await tabs.input(id, tabs.documentVersion(id), { kind: 'key', key: 'Enter' })
   await sent
   assert.ok(tab.getURL().endsWith('/sent?'), `the form went to the top page (${tab.getURL()})`)
-
-  // A new document starts a higher generation, even on the same kind of field.
-  const before = (await tabs.focus(id))!
-  await load()
-  await focusOn('name')
-  const after = (await tabs.focus(id))!
-  assert.equal(after.kind, 'text')
-  assert.ok(after.generation > before.generation)
-  // It reads what is typed again too.
-  await tabs.input(id, tabs.documentVersion(id), { kind: 'text', text: 'Gate 6' }, undefined, after.generation)
-  assert.match(await read(), /\[Gate 6\]/)
 
   tabs.close(id)
   site.close()

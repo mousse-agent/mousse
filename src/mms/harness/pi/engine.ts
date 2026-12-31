@@ -13,7 +13,7 @@ import { permissionActionForWrite } from '../../files/gitMetadataWrite'
 import { harnessAppError } from '../../../shared/harness/types'
 import type { CredentialKind } from '../../../shared/harness/status'
 import { parseListedModelId } from '../../../shared/modelVariants'
-import { LOCAL_AGENT_MIN_WINDOW, LOCAL_THINKING_DEFAULT_EFFORT, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
+import { LOCAL_AGENT_MIN_WINDOW, localChatOnly, localEffectiveWindow, localToolsUnattended, type LocalModelFacts } from '../../../shared/localServers'
 import type { ChatImageAttachment } from '../../../shared/types'
 import { atomicWriteFileSync, atomicWriteJsonSync } from '../../data/AtomicFs'
 import { recordSessionReplaced } from '../sessionTelemetry'
@@ -49,17 +49,17 @@ import type { ToolCall } from '@earendil-works/pi-ai'
 import type { AgentExecutionLimit } from '../../../shared/agents/execution'
 import { ANTHROPIC_OAUTH_REFUSED, BUDGET_EXHAUSTED, CREDENTIAL_UNAVAILABLE, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED, SPEND_CAP_MISMATCH } from './extension/messages'
 import { PI_BRIDGE_ENV, type PiCatalogProvider, type PiChargeRequest, type PiChargeResponse, type PiGateRequest, type PiGateResponse, type PiReadyRequest, type PiRequestRequest, type PiRequestResponse, type PiSettleRequest, type PiTurnResponse, type PiTurnTool, type PiCommandSandbox } from './extension/protocol'
-import { addsThinkingBudget, capHonouring, fallbackModels, grantFloor, multipleCandidates, reservationRates, thinkingBudgetFor, type PiReasoning } from './reservation'
+import { addsThinkingBudget, capHonouring, fallbackModels, grantFloor, multipleCandidates, reservationRates, thinkingBudgetFor, type PiReasoning } from '../piReservation'
 import type { SpendModelFacts } from '../policy'
 import type { TurnBudget } from '../budget'
-import { piLaunch, startPiProcess, type PiLaunch, type PiLockedLaunch, type PiProcess, type PiRuntimePaths, type PiThinkingLevel } from './launch'
+import { piLaunch, piThinkingLevel, startPiProcess, type PiLaunch, type PiLockedLaunch, type PiProcess, type PiRuntimePaths, type PiThinkingLevel } from './launch'
 import { PI_PATH_ARGUMENTS, piResolvePath, piResolveReadPath } from './paths'
 import { piCredentialHandler, piOAuthCredential, piOAuthHandle, writePiAuth, type PiOAuthSource } from './oauthBroker'
 import type { PiRpcEvent, PiRpcExit, PiRpcRequest } from './rpcClient'
 import { preparePiHome, type PiSettingsInput } from './settings'
 import { PI_NATIVE_TOOLS } from './nativeTools'
 import type { BotAuthority, BotFileReadResult } from '../../../shared/bots/personal/authority'
-import { botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
+import { BOT_COMMAND_RUN_LINE, botSandboxRefusal, type BotSandboxReason, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import { botRunnerFolders } from '../../bots/sandbox/mousseRunner'
 import { botAppToolRefusal, checkBuiltinCall, checkMessage } from '../../../shared/bots/personal/walls'
 import { refusalText, type RefusalCode } from '../../run/mcp/appTools/refusal'
@@ -68,6 +68,7 @@ import { neutralToolIdempotent, neutralToolsOf } from '../../../shared/harness/t
 import { sendWithPreparedImages } from '../steerImages'
 import { SESSION_ID } from '../sessionFiles'
 import { removeOwnedEntry } from '../../data/removeOwnedEntry'
+import { holdsHead, withTurn, withTurnEnd, type SessionHead } from '../sessionHead'
 
 /**
  * The Pi RPC engine (PR 2 §4): each thread of a `pi:*` instance runs on its own Pi process
@@ -112,14 +113,6 @@ export const PI_WARM_MS = 10 * 60_000
 export const PI_MAX_IDLE_SESSIONS = 4
 /** How long Pi may take to accept a prompt: its preflight can run a compaction (a model request). */
 export const PI_PROMPT_DEADLINE_MS = 120_000
-/** Pi's thinking levels (`--thinking`); Mousse efforts map onto them. */
-const THINKING_LEVELS = new Set(['off', 'minimal', 'low', 'medium', 'high', 'xhigh'])
-
-/** Pi's thinking level for a Mousse effort (`max` is Pi's `xhigh`; none or unknown is `off`). */
-function piThinkingLevel(effort: string | undefined): PiThinkingLevel {
-  return (effort && THINKING_LEVELS.has(effort) ? effort : effort === 'max' ? 'xhigh' : 'off') as PiThinkingLevel
-}
-
 /**
  * How a bot's `bash` runs this turn, from its command sandbox (`BotAuthority.sandbox`, read for the turn's entry): open,
  * held with the bot's folders (`botRunnerFolders`) and network, or refused with the words its owner's card has.
@@ -128,6 +121,7 @@ export function piCommandSandbox(bot: Pick<BotAuthority, 'sandbox' | 'workspace'
   const { policy, computer } = bot.sandbox
   if (policy.kind === 'open') return { kind: 'open' }
   if (policy.kind === 'unavailable') return { kind: 'unavailable', refusal: botSandboxRefusal(policy, computer) }
+  if (policy.runner) return { kind: 'unavailable', refusal: BOT_COMMAND_RUN_LINE }
   // A bot with no folders runs no command (it has nowhere to run one from).
   if (!bot.workspace) return { kind: 'unavailable', refusal: 'A bot with no folders runs no command.' }
   const folders = botRunnerFolders(bot.workspace)
@@ -232,6 +226,8 @@ export interface PiRpcEngineOptions {
   localModel?: (modelId: string) => LocalModelFacts | undefined
   /** Reads a local server's models again at dispatch; `signal` ends its reads at the bound, its failure ignored. */
   refreshLocal?: (signal: AbortSignal) => Promise<unknown>
+  /** Where a process finds its provider's key when none is stored (`PiLaunchInput.ambient`). */
+  ambient?: NodeJS.ProcessEnv
   /** The stored key of the instance; it reaches Pi only in the factory's catalogue answer. */
   apiKey?: () => string | undefined
   /**
@@ -294,10 +290,8 @@ export interface PiRpcEngineOptions {
   notice?: (threadId: string, notice: { code: 'history_injected'; message: string }) => void
 }
 
-interface SavedThread {
+interface SavedThread extends SessionHead {
   sessionId: string
-  headEntryId?: string | null
-  instructionsHash?: string
   /** The session's leaf entry after the last completed turn (the cursor of `get_entries since`). */
   leafId?: string
   /** The leaf entry each completed turn left, by the turn's key (`nativeTurnId`): a fork's branch point. */
@@ -414,6 +408,19 @@ function toolCallsOf(message: unknown): Array<{ id: string; name: string; argume
     .filter((block): block is { type: 'toolCall'; id: string; name: string; arguments?: unknown } => block?.type === 'toolCall' && typeof block.id === 'string' && typeof block.name === 'string')
     .map((block) => ({ id: block.id, name: block.name, arguments: block.arguments }))
 }
+
+/** A call the model is writing. `args`: a `use_tool` call's arguments so far, until they name the tool it runs. */
+interface WritingCall { name: string; index: number; args?: string; useToolTarget?: string; chars: number; countAt: number }
+/** A call written for this long says how much of it is written, then again at most this often. */
+const WRITTEN_COUNT_AFTER_MS = 2_000
+const WRITTEN_COUNT_EVERY_MS = 500
+/** About how much text a token is: a provider says the real count only once the request ends. */
+const CHARS_PER_TOKEN = 4
+/** How far into a `use_tool` call's arguments its tool's name is looked for: it is written before the tool's own. */
+const TARGET_CHARS = 2_000
+
+/** One `message_update`; `id` and `toolName` come with a `toolcall_start`. */
+type PiStreamUpdate = { type: string; contentIndex: number; delta?: string; content?: string; id?: string; toolName?: string }
 
 function linesOf(text: unknown): number {
   return typeof text === 'string' && text ? text.split('\n').length : 0
@@ -573,6 +580,11 @@ class PiTurn {
   stepTools = false
   pendingError: string | undefined
   /**
+   * A local server's last reply stopped because its room was gone (thinking counts toward it), and no other began: how
+   * many of `texts` came before it.
+   */
+  outOfRoom: number | undefined
+  /**
    * Mousse refused a request or tool call of this turn (one of the fixed request-path texts). It
    * decides the turn's end whatever Pi reports after it: an automatic compaction whose summary was
    * refused ends only in a `compaction_end` error, never in a failed assistant message.
@@ -592,9 +604,15 @@ class PiTurn {
   stopping: Promise<'interrupted' | 'not_active'> | undefined
   /** Pi acknowledged the prompt (its preflight ended); before that, Stop must kill the process. */
   promptAccepted = false
+  /** The model answered, so Pi's session holds the turn's request (`SessionHead.midTurn`). */
+  held = false
+  /** A steer Pi was given came back unanswered: whether Pi read it is not known. */
+  steerInDoubt = false
   progressed = false
   readonly startedAt = Date.now()
   readonly openTools = new Map<string, { name: string; mousse: boolean; useToolTarget?: string }>()
+  /** Calls the model is still writing, by id: shown from their first word, not announced or run (`openTools`) yet. */
+  readonly writing = new Map<string, WritingCall>()
   /** Pi file calls awaiting their success and truncation result, by call id. */
   readonly fileCalls = new Map<string, { completed(success: boolean, read?: BotFileReadResult): void }>()
   /** A bot's built-in calls with a `started` ledger row, by call id. */
@@ -611,7 +629,7 @@ class PiTurn {
   promptCache: { at?: number; ttlMs?: number } = {}
   /** The current assistant message's text blocks by `contentIndex`. */
   text = new Map<number, string>()
-  /** The turn's reply as one cumulative stream, broken at each tool call and closed with the joined text when the turn ends. */
+  /** The turn's reply as one cumulative stream, broken at tool calls and queued messages Pi reads. */
   readonly reply: CumulativeStream
   thinking = ''
   settled!: () => void
@@ -711,6 +729,8 @@ class PiThreadProcess {
   /** Reservations not settled yet, by id, with the turn and budget they were made for. */
   readonly reservations = new Map<string, { turn: PiTurn; budget: TurnBudget }>()
   warm: ReturnType<typeof setTimeout> | undefined
+  /** The Mousse thread whose turn started it: a definition's or a bot's process has a key of its own (`threadId`). */
+  owner: string | undefined
   /** True when this thread is a delegated child: shorter warm grace and evicted first under cap pressure. */
   delegated = false
   /** Monotonic order when this process became idle, for LRU trimming past `PI_MAX_IDLE_SESSIONS`. */
@@ -864,6 +884,12 @@ export class PiRpcEngine implements ProviderAdapter {
         }
       }
     }
+  }
+
+  /** The thread's turn ended, finished or not: its session, when it holds the turn, now holds the history up to `headEntryId`. */
+  commitConversation(threadId: string, headEntryId: string | null): void {
+    const saved = withTurnEnd(this.saved()[threadId], headEntryId)
+    if (saved) this.save(threadId, saved)
   }
 
   /**
@@ -1082,13 +1108,12 @@ export class PiRpcEngine implements ProviderAdapter {
   }
 
   /**
-   * The level a model runs at when the thread chose none: a local server's thinking model runs at
-   * {@link LOCAL_THINKING_DEFAULT_EFFORT}, as its picker says (`off` is chosen explicitly); any other model at none.
+   * The level a model runs at when the thread chose none: a local server's model runs at
+   * its server's default, as its picker says; any other model at none.
    */
   private defaultEffort(baseId: string): string | undefined {
-    if (!this.options.localModel?.(baseId)) return undefined
-    const entry = this.options.catalog().provider.models.find((candidate) => candidate.id === baseId)
-    return entry?.reasoning ? LOCAL_THINKING_DEFAULT_EFFORT : undefined
+    const reasoning = this.options.localModel?.(baseId)?.reasoning
+    return reasoning ? reasoning.default : undefined
   }
 
   /**
@@ -1154,6 +1179,7 @@ export class PiRpcEngine implements ProviderAdapter {
     // Stopped while the old process went: no replacement.
     if (starting.cancelled || this.stopped) throw protocolError(this.options.instanceId, `${this.options.label} was stopped while it started.`)
     const thread = new PiThreadProcess(processKey, cwd, modelId, thinking, Boolean(ephemeral), ephemeral?.bot)
+    thread.owner = input.threadId
     thread.delegated = Boolean(input.child)
     thread.keyFingerprint = keyFingerprint
     starting.thread = thread
@@ -1275,6 +1301,7 @@ export class PiRpcEngine implements ProviderAdapter {
       ...(thread.ephemeral ? { ephemeral: true } : {}),
       ...(thread.bot ? { locked: thread.bot.locked } : {}),
       ...(extraEnv ? { extraEnv } : {}),
+      ...(this.options.ambient ? { ambient: this.options.ambient } : {}),
       engineEnv: { ...(this.options.testEnv ?? {}), [PI_BRIDGE_ENV]: JSON.stringify(registration.address) } as Record<`MOUSSE_PI_${string}`, string>,
       ...(this.options.host ? { host: this.options.host } : {})
     })
@@ -1849,7 +1876,7 @@ export class PiRpcEngine implements ProviderAdapter {
       // A pending fork resumes its branch whatever the thread's history holds: every turn of the fork
       // thread since the branch was made ran here and failed or stopped (one that completed replaced
       // the mapping; one elsewhere comes back with the history handed over), and its message is resent.
-      const matches = !handedOver && headNow !== null && saved?.headEntryId === headNow
+      const matches = !handedOver && holdsHead(saved, headNow)
       let resume = saved && (saved.pendingFork || matches) ? saved.sessionId : undefined
       // A cold resume needs the session's file, in this workspace (a fork's first turn runs in its own).
       const warm = this.threads.get(input.threadId)
@@ -1960,6 +1987,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (host.bot) {
       const granted = new Set([...host.bot.tools].flatMap((tool) => PI_NATIVE_TOOLS[tool] ?? []))
       builtins = builtins.filter((name) => granted.has(name))
+      // A network Pi's own `bash` can't give: Mousse's runner runs the commands (`command_run`).
+      const commands = host.bot.sandbox?.policy
+      if (commands?.kind === 'held' && commands.runner) builtins = builtins.filter((name) => name !== 'bash')
     }
     const turn = new PiTurn(key, host.bridge?.turnToken ?? key, input, sink, ctl, host, tools, builtins)
     turn.chatOnly = this.chatOnly(input.model)
@@ -1975,9 +2005,11 @@ export class PiRpcEngine implements ProviderAdapter {
     starting.turn = turn
     const onAbort = () => void this.stopTurn(thread, turn)
     input.signal.addEventListener('abort', onAbort, { once: true })
+    const before = thread.ephemeral ? undefined : this.saved()[input.threadId]
     let failure: unknown
     try {
       if (input.signal.aborted) throw new Error('aborted')
+      if (before && before.sessionId === thread.sessionId) this.save(input.threadId, withTurn(before, false))
       const handoff = !resumed && history ? `Previous conversation (context only; do not repeat earlier actions):\n${history}\n\nCurrent request:\n` : ''
       // A definition's message is its own: no chat preamble (applets, the Mousse tools usable now). A catalogue turn's
       // line of tools names the person's MCP servers from the listing Pi registered, which the orchestrator never sees.
@@ -2007,6 +2039,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (thread.dead || thread.exit) await within(thread.closed, CLEANUP_DEADLINE_MS)
     turn.episode.close()
     if (thread.turn === turn) thread.turn = undefined
+    // A turn that failed leaves the thread's session saved as it was before, and so does a stopped one whose process went
+    // with a steer it may have read: the steer came back and runs again.
+    if (!thread.ephemeral && (stopped ? !thread.alive && turn.steerInDoubt : failure !== undefined) && this.saved()[input.threadId]) this.save(input.threadId, before)
     // Every ended turn, failed or not, leaves its process for the warm period only (a definition's
     // or a bot's process goes when its turn ends: `ephemeralTurn`).
     if (thread.alive && !thread.ephemeral) this.armWarm(thread)
@@ -2049,16 +2084,9 @@ export class PiRpcEngine implements ProviderAdapter {
     // A stopped or failed reply stays open: the orchestrator closes it as incomplete.
     if (!stopped) turn.reply.complete(text)
     // A definition's in-memory session is never mapped to the thread.
-    if (thread.ephemeral) {
-      // Nothing to save.
-    } else if (!stopped) {
-      const headEntryId = host.context.headEntryIdAfterTurn(text)
-      if (thread.sessionId) {
-        const leaves = await this.turnLeaf(thread, input.threadId, key)
-        this.save(input.threadId, { sessionId: thread.sessionId, headEntryId, instructionsHash: fingerprint(bridgeTexts(turn).sessionInstructions), ...leaves })
-      }
-    } else if (thread.sessionId && thread.alive && host.context.headEntryIdNow) {
-      this.save(input.threadId, { sessionId: thread.sessionId, headEntryId: host.context.headEntryIdNow(), ...this.leavesOf(input.threadId, thread.sessionId) })
+    if (!thread.ephemeral && thread.sessionId && (!stopped || thread.alive)) {
+      const leaves = stopped ? this.leavesOf(input.threadId, thread.sessionId) : await this.turnLeaf(thread, input.threadId, key)
+      this.save(input.threadId, { sessionId: thread.sessionId, midTurn: true, ...leaves })
     }
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -2162,6 +2190,7 @@ export class PiRpcEngine implements ProviderAdapter {
     const back = turn.steers.filter((steer) => !state || steer.state === state)
     for (const steer of back) turn.steers.splice(turn.steers.indexOf(steer), 1)
     for (const steer of back) this.giveBack(turn, steer)
+    if (back.length && !state) turn.steerInDoubt = true
   }
 
   async interrupt(ref: ProviderRef): Promise<'interrupted' | 'not_active'> {
@@ -2201,6 +2230,12 @@ export class PiRpcEngine implements ProviderAdapter {
       await within(this.kill(thread), INTERRUPT_DEADLINE_MS)
     }
     return 'stopped'
+  }
+
+  /** `ProviderAdapter.threadQuiet`: no turn of the thread, and no process of it that runs or whose tree is still closing. */
+  threadQuiet(threadId: string): boolean {
+    return ![...this.turns.values()].some((entry) => entry.threadId === threadId) &&
+      ![...this.threads.values(), ...this.closing].some((thread) => (thread.owner ?? thread.threadId) === threadId)
   }
 
   /**
@@ -2333,6 +2368,7 @@ export class PiRpcEngine implements ProviderAdapter {
     for (const [callId, tool] of turn.openTools)
       turn.sink.tool({ kind: tool.mousse ? 'mcp_tool_call' : 'build_tool_result', phase: 'complete', callId, title: `Tool ${tool.name}`, summary: 'Interrupted: the agent stopped.', details: [] })
     turn.openTools.clear()
+    this.closeWriting(turn)
     turn.episode.revoke()
     // A cut waiting for its settlement ends here: the process that would settle is gone, and its steers come back below.
     turn.opGen += 1
@@ -2423,9 +2459,14 @@ export class PiRpcEngine implements ProviderAdapter {
       case 'message_start': {
         const message = event.message as { role?: string }
         if (message?.role === 'assistant') {
+          if (!turn.held && !thread.ephemeral && thread.sessionId) {
+            turn.held = true
+            this.save(thread.threadId, { sessionId: thread.sessionId, midTurn: true, ...this.leavesOf(thread.threadId, thread.sessionId) })
+          }
           turn.text = new Map()
           turn.thinking = ''
           turn.replyOpen = true
+          turn.outOfRoom = undefined
           // Pi showed what it took from its queue for this step (it does so before the request).
           turn.stepGap = false
           // A reply that starts while a person's steer is still unread: Pi will not read it before this reply ends.
@@ -2437,16 +2478,24 @@ export class PiRpcEngine implements ProviderAdapter {
           // not by its text.
           const text = textOf(message).trim()
           const steer = turn.steers.find((entry) => (entry.state === 'sending' || entry.state === 'queued' || (entry.state === 'cutHeld' && entry.cleared === true)) && entry.text.trim() === text)
-          if (steer) this.steerRead(turn, steer)
+          if (steer) {
+            // Pi has finished the preceding step. Keep its final text above the message it just read.
+            turn.reply.update(turn.replyText())
+            turn.reply.break()
+            this.steerRead(turn, steer)
+          }
         }
         return
       }
       case 'message_update':
-        return this.streamUpdate(turn, event.assistantMessageEvent as { type: string; contentIndex: number; delta?: string; content?: string } | undefined)
+        return this.streamUpdate(turn, event.assistantMessageEvent as PiStreamUpdate | undefined)
       case 'message_end': {
         const message = event.message as { role?: string; content?: unknown; usage?: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; cacheWrite1h?: number; cost?: { total?: number } }; stopReason?: string; errorMessage?: string }
         if (message?.role !== 'assistant') return
         turn.replyOpen = false
+        // The calls it ends with run next; one it was still writing (it failed, or was aborted) never will.
+        const calls = message.stopReason === 'error' || message.stopReason === 'aborted' ? [] : toolCallsOf(message)
+        this.closeWriting(turn, new Set(calls.map((call) => call.id)))
         // Every attempt's usage, failed ones included: they can be billable.
         const usage = message.usage ?? {}
         const reported = { input: usage.input ?? 0, output: usage.output ?? 0, cacheRead: usage.cacheRead ?? 0, cacheWrite: usage.cacheWrite ?? 0 }
@@ -2479,12 +2528,12 @@ export class PiRpcEngine implements ProviderAdapter {
           return
         }
         turn.pendingError = undefined
+        if (message.stopReason === 'length' && this.options.localModel) turn.outOfRoom = turn.texts.length
         const text = textOf(message)
         if (text.trim()) turn.texts.push(text)
         // Counted once: the message's blocks are in `texts` now.
         turn.text = new Map()
         // The calls this message ends with are announced: Pi runs them next, and a person's steer waits for them.
-        const calls = toolCallsOf(message)
         if (calls.length) turn.stepTools = true
         for (const call of calls) this.toolStarted(thread, turn, call.id, call.name, call.arguments, true)
         return
@@ -2575,6 +2624,11 @@ export class PiRpcEngine implements ProviderAdapter {
         return
       case 'compaction_end': {
         turn.compacting = false
+        // Pi drops the reply that ran out of room and answers again: what it said is no part of the reply.
+        if (event.willRetry === true && turn.outOfRoom !== undefined) {
+          turn.texts.length = turn.outOfRoom
+          turn.reply.rewind(turn.replyText())
+        }
         // A summary request Mousse refused (or could not be asked about) fails the compaction only.
         const failure = typeof event.errorMessage === 'string' ? event.errorMessage : ''
         const refusal = [BUDGET_EXHAUSTED, REQUEST_REFUSED, GATE_UNAVAILABLE, SPEND_CAP_MISMATCH].find((text) => failure.includes(text))
@@ -2655,6 +2709,81 @@ export class PiRpcEngine implements ProviderAdapter {
     turn.announced.clear()
   }
 
+  /**
+   * The model starts writing a call (`toolcall_start`). Its arguments can take minutes (an applet's whole page), so its
+   * row opens now. The reply above stays open: a retried request writes it again.
+   */
+  private toolWriting(turn: PiTurn, index: number, callId: string | undefined, name: string | undefined): void {
+    // Some providers send the id or the name later: the row then opens when the call is announced.
+    if (!callId || !name || turn.writing.has(callId) || turn.openTools.has(callId)) return
+    const mousse = !Object.hasOwn(BUILTIN_CLASSES, name)
+    const call: WritingCall = { name, index, chars: 0, countAt: Date.now() + WRITTEN_COUNT_AFTER_MS, ...(mousse && mousseToolOfName(name) === USE_TOOL ? { args: '' } : {}) }
+    turn.writing.set(callId, call)
+    this.showWriting(turn, callId, call)
+  }
+
+  /**
+   * More of a call's arguments (`toolcall_delta`): a long one says how much is written, and a `use_tool` row which tool
+   * it runs once they name it.
+   */
+  private argumentsWriting(turn: PiTurn, index: number, delta: string): void {
+    for (const [callId, call] of turn.writing) {
+      if (call.index !== index) continue
+      call.chars += delta.length
+      this.countWriting(turn, callId, call)
+      if (call.args === undefined) return
+      call.args += delta
+      const target = useToolTargetOf({ tool: /^\s*\{\s*"tool"\s*:\s*"([\w.-]+)"/.exec(call.args)?.[1] })
+      if (target) call.useToolTarget = target
+      else if (call.args.length < TARGET_CHARS) return
+      delete call.args
+      if (target) this.showWriting(turn, callId, call)
+      return
+    }
+  }
+
+  private countWriting(turn: PiTurn, callId: string, call: WritingCall): void {
+    const now = Date.now()
+    if (now < call.countAt) return
+    call.countAt = now + WRITTEN_COUNT_EVERY_MS
+    const { name, useToolTarget } = call
+    turn.sink.tool(toolRowsOf(turn).apply({
+      kind: Object.hasOwn(BUILTIN_CLASSES, name) ? 'build_tool_call' : 'mcp_tool_call',
+      phase: 'update', writing: true, callId, title: `Tool ${name}`, summary: '', details: [],
+      activity: { writtenTokens: Math.ceil(call.chars / CHARS_PER_TOKEN) }
+    }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
+  }
+
+  private showWriting(turn: PiTurn, callId: string, { name, useToolTarget }: WritingCall): void {
+    const mousse = !Object.hasOwn(BUILTIN_CLASSES, name)
+    const shown = (hidesCatalogue(turn) ? useToolTarget : undefined) ?? name
+    turn.sink.tool(toolRowsOf(turn).apply({
+      kind: mousse ? 'mcp_tool_call' : 'build_tool_call',
+      phase: 'start',
+      writing: true,
+      callId,
+      title: `Tool ${shown}`,
+      summary: mousse ? shown : 'Called a local project tool (Pi coding agent).',
+      details: [`Tool: ${shown}`]
+    }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
+  }
+
+  /** Ends the rows of calls whose writing stopped, but for those in `kept`. */
+  private closeWriting(turn: PiTurn, kept: ReadonlySet<string> = new Set()): void {
+    const interruptedBy = turn.phase === 'stopping' || turn.input.signal.aborted ? 'stop' : 'no_result'
+    for (const [callId, { name, useToolTarget }] of turn.writing) {
+      if (kept.has(callId)) continue
+      turn.writing.delete(callId)
+      const shown = (hidesCatalogue(turn) ? useToolTarget : undefined) ?? name
+      const summary = 'Not run: the agent stopped before this call was written.'
+      turn.sink.tool(toolRowsOf(turn).apply({
+        kind: Object.hasOwn(BUILTIN_CLASSES, name) ? 'build_tool_result' : 'mcp_tool_call',
+        phase: 'complete', writing: true, callId, title: `Tool ${shown}`, summary, details: [`Tool: ${shown}`],
+        activity: { status: 'interrupted', interruptedBy, summary }
+      }, { toolName: name, ...(useToolTarget ? { useToolTarget } : {}) }))
+    }
+  }
+
   /** A compaction whose end never came is over (a new step started, or the prompt settled): a steer waits no more. */
   private compactionOver(turn: PiTurn): void {
     if (!turn.compacting) return
@@ -2664,7 +2793,8 @@ export class PiRpcEngine implements ProviderAdapter {
 
   /**
    * A tool call starts: announced at the end of the assistant message that holds it (`announced`), or run
-   * (`tool_execution_start`). Its row opens once, at the first of the two, so a person's steer waits from there.
+   * (`tool_execution_start`). It opens once, at the first of the two, so a person's steer waits from there; a row shown
+   * while the call was written (`toolWriting`) is filled in then.
    */
   private toolStarted(thread: PiThreadProcess, turn: PiTurn, callId: string, name: string, args: unknown, announced: boolean): void {
     const mousse = !Object.hasOwn(BUILTIN_CLASSES, name)
@@ -2673,6 +2803,7 @@ export class PiRpcEngine implements ProviderAdapter {
       turn.announced.delete(callId)
     }
     if (turn.openTools.has(callId)) return
+    turn.writing.delete(callId)
     if (announced) turn.announced.add(callId)
     // A bot's use_tool keeps the tool it runs, so its end is held as that call too.
     const useToolTarget = mousse && mousseToolOfName(name) === USE_TOOL ? useToolTargetOf(args) : undefined
@@ -2954,6 +3085,9 @@ export class PiRpcEngine implements ProviderAdapter {
     if (turn.pendingError && this.mousseRefusal(turn.pendingError)) return turn.failed(this.requestError(turn.pendingError, turn))
     if (turn.retryExhaustedError) return turn.failed(turn.retryExhaustedError)
     if (turn.pendingError) return turn.failed(this.requestError(turn.pendingError, turn))
+    // Settled, a cut reply would read as finished ("Done." when it only thought).
+    if (turn.outOfRoom !== undefined)
+      return turn.failed(harnessAppError({ code: 'context_overflow', message: 'The model ran out of room before it finished its reply. Its thinking counts toward that room. Ask it to go on, or start a new thread if this one is long.', instanceId: this.options.instanceId }))
     return turn.settled()
   }
 
@@ -3008,7 +3142,7 @@ export class PiRpcEngine implements ProviderAdapter {
     logWarn('PiRpcEngine', 'a steer could not be handed back; it runs before the next queued message', error, { instanceId: this.options.instanceId, threadId: thread.threadId })
   }
 
-  private streamUpdate(turn: PiTurn, update: { type: string; contentIndex: number; delta?: string; content?: string } | undefined): void {
+  private streamUpdate(turn: PiTurn, update: PiStreamUpdate | undefined): void {
     if (!update) return
     const { sink } = turn
     turn.progress()
@@ -3032,6 +3166,10 @@ export class PiRpcEngine implements ProviderAdapter {
       case 'thinking_end':
         turn.thinking = update.content ?? turn.thinking
         return sink.thinking({ phase: 'complete', content: turn.thinking })
+      case 'toolcall_start':
+        return this.toolWriting(turn, update.contentIndex, update.id, update.toolName)
+      case 'toolcall_delta':
+        return this.argumentsWriting(turn, update.contentIndex, update.delta ?? '')
       default:
         return
     }

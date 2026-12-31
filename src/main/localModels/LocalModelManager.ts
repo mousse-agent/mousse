@@ -254,7 +254,7 @@ export class LocalModelManager<M extends LocalModelManifest> {
     const reader = response.body.getReader()
     const hash = createHash('sha256')
     const output = await open(partPath, 'w', 0o600)
-    const restorer: PackedFileRestorer | null = file.packed ? restorePackedFile(output, file.size) : null
+    const restorer: PackedFileRestorer | null = file.packed ? restorePackedFile(output, file.size, file.packed.encoding) : null
     const unpackFailure = (error: unknown): never => {
       throw new DownloadVerificationError(`${source.path} could not be unpacked (${error instanceof Error ? error.message : String(error)})`)
     }
@@ -319,5 +319,6 @@ function hashFile(path: string): Promise<string> {
 function describeFailure(error: unknown): string {
   if (error instanceof DownloadVerificationError) return `Download failed: ${error.message}. Try again.`
   const message = error instanceof Error ? error.message : String(error)
+  if (/\bENOSPC\b|no space left on device/i.test(message)) return 'Download failed: the disk is full. Free some space and try again.'
   return `Download failed: ${message.slice(0, 160)}. Check your connection and try again.`
 }

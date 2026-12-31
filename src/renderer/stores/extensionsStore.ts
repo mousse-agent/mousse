@@ -1,8 +1,12 @@
-import { create } from 'zustand'
+import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import type {
   EffectiveAuthority,
+  ExtensionAccountsView,
+  ExtensionAppPasswordRequest,
   ExtensionCatalogListing,
+  ExtensionCatalogListResponse,
   ExtensionConnectionsView,
+  ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
   ExtensionManifest,
   ExtensionMediaRequest,
@@ -15,11 +19,13 @@ import type {
   ExtensionPlatformTarget,
   ExtensionRegistryAddRequest,
   ExtensionRegistryConfig,
+  ExtensionRevisions,
   ExtensionRollbackRequest,
   ExtensionSetConnectionRequest,
   ExtensionSetEnabledRequest,
   ExtensionSettingsUpdateRequest,
   ExtensionSettingsView,
+  ExtensionsChangedEventData,
   ExtensionSummary,
   ExtensionUninstallRequest,
   ExtensionUpdateRequest
@@ -29,6 +35,9 @@ import { ipcErrorLine } from '../lib/errorText'
 /**
  * Installed extensions, the marketplace catalog and open extension panel sessions, as the renderer shows them.
  * MMS owns every fact here; this store only caches what was last read and refetches on `extensions:changed`.
+ *
+ * `useExtensionsStore` is this computer's. The Extensions page shows another computer from that computer's own store
+ * (`extensionsOf`), made of the same calls sent there, so an answer never lands on the wrong computer.
  *
  * Panel hosts (thread and bot side panels) read `openSessions` and pick the one on screen per owner through
  * `activePanelSessionByOwner`, keyed by `panelOwnerKey(kind, id)`.
@@ -72,10 +81,14 @@ export function catalogSyncFailures(result: unknown): ExtensionCatalogSyncError[
       : [])
 }
 
+/** The key of one `accounts` setting in `ExtensionsState.accounts`. */
+export const accountsKey = (extensionId: string, key: string): string => `${extensionId}:${key}`
+
 /** The key of one panel owner in `activePanelSessionByOwner`: `thread:<id>` or `bot:<id>`. */
 export const panelOwnerKey = (kind: ExtensionPanelOwnerKind, id: string): string => `${kind}:${id}`
 
-export interface ExtensionsState {
+/** What the Extensions page shows and does, for one computer. */
+export interface ExtensionsManagement {
   installed: ExtensionSummary[]
   registries: ExtensionRegistryConfig[]
   catalogListings: ExtensionCatalogListing[]
@@ -83,27 +96,28 @@ export interface ExtensionsState {
   staleRegistryIds: string[]
   /** True once the first `refresh` finished, so the page can pick its first tab. */
   loaded: boolean
+  /** Why the last `refresh` failed. */
+  readError: string | null
   loading: boolean
   catalogLoading: boolean
-  /** A catalog sync is running (the Marketplace's first fetch, Refresh or Retry). */
+  /** True once a catalog was read. */
+  catalogLoaded: boolean
+  /** Why the last catalog read failed. */
+  catalogError: string | null
+  /** A catalog sync is running. */
   syncing: boolean
-  /** Registries the last sync could not read, with why; cleared by the next sync. */
+  /** Registries the last sync could not read, with why; the next sync replaces them. */
   syncErrors: ExtensionCatalogSyncError[]
-  /**
-   * Bumped when the window's daemon connection comes back: the leases of every guest ended with the old one, so each
-   * displayed panel attaches again under a fresh lease.
-   */
-  connectionEpoch: number
   error: string | null
-  selectedExtensionId: string | null
   connections: Record<string, ExtensionConnectionsView>
   settings: Record<string, ExtensionSettingsView>
+  /** `accounts` settings by `accountsKey(extensionId, key)`: emails and status, never a token. */
+  accounts: Record<string, ExtensionAccountsView>
   media: Record<string, ExtensionMediaResponse>
-  openSessions: ExtensionPanelSessionSnapshot[]
-  activePanelSessionByOwner: Record<string, string>
 
   refresh: () => Promise<void>
-  syncCatalog: (registryId?: string) => Promise<void>
+  /** Fetches the catalogs now. `due`: only those not checked for a while, as opening the page does. */
+  syncCatalog: (options?: { due?: boolean }) => Promise<void>
   loadCatalog: (query?: string) => Promise<void>
   install: (request: ExtensionInstallRequest) => Promise<ExtensionMutationResponse>
   update: (request: ExtensionUpdateRequest) => Promise<ExtensionMutationResponse>
@@ -121,6 +135,32 @@ export interface ExtensionsState {
   updateSettings: (request: ExtensionSettingsUpdateRequest) => Promise<ExtensionSettingsView>
   setSecret: (extensionId: string, slot: string, value: string) => Promise<void>
   deleteSecret: (extensionId: string, slot: string) => Promise<void>
+  /** Reads an `accounts` setting; `check` also asks whether each account still works (cached a minute). */
+  loadAccounts: (extensionId: string, key: string, options?: { check?: boolean }) => Promise<ExtensionAccountsView>
+  /**
+   * Sign in with Google: checks the key, opens Google's page in the browser (`open`), and waits for the person to
+   * come back. A saved account's `email` signs it in again with its own key.
+   */
+  signInWithGoogle: (request: ExtensionGoogleSignInStartRequest, open: (url: string) => void) => Promise<void>
+  /** Has the extension try an email and app password; the account is saved only when it works. */
+  connectAppPassword: (request: ExtensionAppPasswordRequest) => Promise<void>
+  /** Ends a sign-in or check this window began; nothing of it is saved. */
+  cancelConnect: (extensionId: string, attemptId: string) => Promise<void>
+  setDefaultAccount: (extensionId: string, key: string, email: string) => Promise<void>
+  removeAccount: (extensionId: string, key: string, email: string) => Promise<void>
+}
+
+/** This computer's extensions, the one the page has open, and the side panels of this window. */
+export interface ExtensionsState extends ExtensionsManagement {
+  /**
+   * Bumped when the window's daemon connection comes back: the leases of every guest ended with the old one, so each
+   * displayed panel attaches again under a fresh lease.
+   */
+  connectionEpoch: number
+  /** The extension the page shows, on whichever computer it is looked at. */
+  selectedExtensionId: string | null
+  openSessions: ExtensionPanelSessionSnapshot[]
+  activePanelSessionByOwner: Record<string, string>
   selectExtension: (extensionId: string | null) => void
   refreshPanelSessions: () => Promise<void>
   openPanel: (request: ExtensionPanelOpenRequest) => Promise<void>
@@ -133,16 +173,61 @@ export interface ExtensionsState {
 
 const api = () => window.mousse.extensions
 
+type ExtensionsApi = Window['mousse']['extensions']
+/** The calls of the page, for this computer or another one. */
+type ManagementApi = Pick<ExtensionsApi, 'list' | 'catalog' | 'media' | 'syncCatalog' | 'inspectLocal' | 'install' | 'update' | 'setEnabled' | 'rollback' | 'uninstall'
+  | 'addRegistry' | 'removeRegistry' | 'connections' | 'setConnection' | 'settings' | 'updateSettings' | 'setSecret' | 'deleteSecret' | 'accounts'>
+
+/** The same calls, sent to `node`. A key goes there in its call and is kept nowhere here. */
+function remoteApi(node: string): ManagementApi & { changes(): Promise<ExtensionRevisions> } {
+  const call = <T>(method: string) => (request: object = {}): Promise<T> => api().remote<T>(node, `extensions.${method}`, request)
+  return {
+    changes: call('changes'),
+    list: call('list'),
+    catalog: call('catalog'),
+    // A listing's pictures are the same wherever its source is known: read here, they don't travel.
+    media: async (request) => {
+      const here = request.registryId ? await api().media(request).catch(() => undefined) : undefined
+      return here?.screenshots.length ? here : call<ExtensionMediaResponse>('media')(request)
+    },
+    syncCatalog: call('syncCatalog'),
+    inspectLocal: () => Promise.reject(new Error('A package file is installed on the computer it is on.')),
+    // A listing is all another computer installs from here, so it is asked for no source.
+    install: ({ source: _source, ...listing }) => call<ExtensionMutationResponse>('install')(listing),
+    update: call('update'),
+    setEnabled: call('setEnabled'),
+    rollback: call('rollback'),
+    uninstall: call('uninstall'),
+    addRegistry: call('addRegistry'),
+    removeRegistry: call('removeRegistry'),
+    connections: call('connections'),
+    setConnection: call('setConnection'),
+    settings: call('settings'),
+    updateSettings: call('updateSettings'),
+    setSecret: call('setSecret'),
+    deleteSecret: call('deleteSecret'),
+    accounts: {
+      list: call('accounts.list'),
+      checkStatus: call('accounts.checkStatus'),
+      startGoogleSignIn: call('accounts.startGoogleSignIn'),
+      finishGoogleSignIn: call('accounts.finishGoogleSignIn'),
+      connectAppPassword: call('accounts.connectAppPassword'),
+      cancelConnect: call('accounts.cancelConnect'),
+      setDefault: call('accounts.setDefault'),
+      remove: call('accounts.remove')
+    }
+  }
+}
+
 /** A failure as one plain line for the page. */
 export const extensionErrorText = (error: unknown): string => ipcErrorLine(error) || 'Something went wrong. Try again.'
 
-/** Latest-call-wins guards: a slow earlier read never overwrites a newer one. */
-let listSeq = 0
-let catalogSeq = 0
+/** Latest-call-wins guard of the open panels: a slow earlier read never overwrites a newer one. */
 let sessionsSeq = 0
-let syncSeq = 0
-let lastCatalogQuery: string | undefined
-const mediaInFlight = new Map<string, Promise<ExtensionMediaResponse>>()
+/** Moves on when the window goes to another profile. */
+let profileSeq = 0
+/** Differs once the window went to another profile. */
+export const extensionsProfile = (): number => profileSeq
 
 function withoutOwnersOf(active: Record<string, string>, sessionKeys: ReadonlySet<string>): Record<string, string> {
   let changed = false
@@ -154,171 +239,253 @@ function withoutOwnersOf(active: Record<string, string>, sessionKeys: ReadonlySe
   return changed ? next : active
 }
 
-export const useExtensionsStore = create<ExtensionsState>((set, get) => {
-  /** Runs a mutation, then refetches the list; a failure lands in `error` and is rethrown for the caller's dialog. */
-  const mutate = async <T>(task: () => Promise<T>): Promise<T> => {
-    set({ error: null })
-    try {
-      const result = await task()
-      await get().refresh()
-      return result
-    } catch (error) {
-      set({ error: extensionErrorText(error) })
-      throw error
+const NOTHING_READ = {
+  installed: [], registries: [], catalogListings: [], staleRegistryIds: [], loaded: false, readError: null, loading: false, catalogLoading: false, catalogLoaded: false,
+  catalogError: null, syncing: false, syncErrors: [], error: null, connections: {}, settings: {}, accounts: {}, media: {}
+}
+
+type SetManagement = (next: Partial<ExtensionsManagement> | ((state: ExtensionsManagement) => Partial<ExtensionsManagement>)) => void
+
+/** One computer's part of a store (`api` sends its calls there), and what follows its changes. */
+function manage(api: () => ManagementApi) {
+  // Latest-call-wins guards: a slow earlier read never overwrites a newer one.
+  let listSeq = 0
+  let catalogSeq = 0
+  let syncSeq = 0
+  let lastCatalogQuery: string | undefined
+  const mediaInFlight = new Map<string, Promise<ExtensionMediaResponse>>()
+
+  const state = (set: SetManagement, get: () => ExtensionsManagement): ExtensionsManagement => {
+    /** Runs a mutation, then refetches the list; a failure lands in `error` and is rethrown for the caller's dialog. */
+    const mutate = async <T>(task: () => Promise<T>): Promise<T> => {
+      set({ error: null })
+      try {
+        const result = await task()
+        await get().refresh()
+        return result
+      } catch (error) {
+        set({ error: extensionErrorText(error) })
+        throw error
+      }
+    }
+
+    /** Shows an answer about accounts, unless the window went to another profile while it was on its way. */
+    const showAccounts = async (answer: Promise<ExtensionAccountsView>): Promise<ExtensionAccountsView> => {
+      const profile = profileSeq
+      const view = await answer
+      if (profile === profileSeq) set((state) => ({ accounts: { ...state.accounts, [accountsKey(view.extensionId, view.key)]: view } }))
+      return view
+    }
+
+    return {
+      ...NOTHING_READ,
+
+      refresh: async () => {
+        const seq = ++listSeq
+        set({ loading: true })
+        try {
+          const result = await api().list()
+          if (seq !== listSeq) return
+          set({ installed: result.extensions, registries: result.registries, loaded: true, readError: null, loading: false })
+        } catch (error) {
+          if (seq !== listSeq) return
+          set({ loading: false, loaded: true, readError: extensionErrorText(error) })
+        }
+      },
+
+      syncCatalog: async (options) => {
+        const seq = ++syncSeq
+        set({ syncing: true })
+        let result: unknown
+        let failures: ExtensionCatalogSyncError[]
+        try {
+          result = await api().syncCatalog(options)
+          failures = catalogSyncFailures(result)
+        } catch (error) {
+          failures = [{ registryId: '', message: extensionErrorText(error) }]
+        }
+        if (seq !== syncSeq) return
+        set({ syncing: false, syncErrors: failures })
+        const synced = (result as { synced?: unknown[] } | undefined)?.synced
+        if (options?.due && !synced?.length && failures.length === 0) return
+        await get().loadCatalog(lastCatalogQuery)
+      },
+
+      loadCatalog: async (query) => {
+        lastCatalogQuery = query
+        const seq = ++catalogSeq
+        set({ catalogLoading: true })
+        try {
+          const listings: ExtensionCatalogListing[] = []
+          let page: ExtensionCatalogListResponse | undefined
+          do {
+            page = await api().catalog({ ...(query ? { query } : {}), ...(page?.nextCursor ? { cursor: page.nextCursor } : {}) })
+            if (seq !== catalogSeq) return
+            listings.push(...page.listings)
+          } while (page.nextCursor)
+          set({ catalogListings: listings, staleRegistryIds: page.staleRegistryIds, catalogLoading: false, catalogLoaded: true, catalogError: null })
+        } catch (error) {
+          if (seq !== catalogSeq) return
+          set({ catalogLoading: false, catalogError: extensionErrorText(error) })
+        }
+      },
+
+      install: (request) => mutate(() => api().install(request)),
+      update: (request) => mutate(() => api().update(request)),
+      setEnabled: (request) => mutate(() => api().setEnabled(request)),
+      rollback: (request) => mutate(() => api().rollback(request)),
+      uninstall: async (request) => {
+        const result = await mutate(() => api().uninstall(request))
+        set((state) => {
+          const connections = { ...state.connections }
+          const settings = { ...state.settings }
+          delete connections[request.extensionId]
+          delete settings[request.extensionId]
+          return {
+            connections,
+            settings,
+            accounts: Object.fromEntries(Object.entries(state.accounts).filter(([, view]) => view.extensionId !== request.extensionId))
+          }
+        })
+        return result
+      },
+      addRegistry: async (request) => {
+        const result = (await mutate(() => api().addRegistry(request))) as { registry?: { id?: unknown }; syncError?: unknown } | undefined
+        const syncError = typeof result?.syncError === 'string' && result.syncError ? result.syncError : undefined
+        const registryId = typeof result?.registry?.id === 'string' ? result.registry.id : undefined
+        if (registryId) {
+          set((state) => ({
+            syncErrors: [...state.syncErrors.filter((row) => row.registryId !== registryId), ...(syncError ? [{ registryId, message: syncError }] : [])]
+          }))
+        }
+        await get().loadCatalog(lastCatalogQuery)
+        return syncError ? { syncError } : {}
+      },
+      removeRegistry: async (registryId) => {
+        await mutate(() => api().removeRegistry({ registryId }))
+        await get().loadCatalog(lastCatalogQuery)
+      },
+      inspectLocal: async (path) => (await api().inspectLocal({ path })) as InspectedLocalPackage,
+
+      loadConnections: async (extensionId) => {
+        const view = await api().connections({ extensionId })
+        set((state) => ({ connections: { ...state.connections, [extensionId]: view } }))
+        return view
+      },
+      setConnection: async (request) => {
+        const view = await api().setConnection(request)
+        set((state) => ({ connections: { ...state.connections, [request.extensionId]: view } }))
+        return view
+      },
+      loadSettings: async (extensionId) => {
+        const view = await api().settings({ extensionId })
+        set((state) => ({ settings: { ...state.settings, [extensionId]: view } }))
+        return view
+      },
+      loadMedia: (request) => {
+        const key = extensionMediaKey(request.extensionId, request.registryId)
+        const cached = get().media[key]
+        if (cached) return Promise.resolve(cached)
+        const pending = mediaInFlight.get(key)
+        if (pending) return pending
+        const mediaApi = api().media
+        if (typeof mediaApi !== 'function') {
+          const empty: ExtensionMediaResponse = { screenshots: [] }
+          return Promise.resolve(empty)
+        }
+        const run: Promise<ExtensionMediaResponse> = mediaApi(request)
+          .then((result) => {
+            // A catalog came while this was read: its pictures may be the old ones.
+            if (mediaInFlight.get(key) !== run) return get().loadMedia(request)
+            set((state) => ({ media: { ...state.media, [key]: result } }))
+            return result
+          })
+          .catch(() => ({ screenshots: [] as ExtensionMediaResponse['screenshots'] }))
+          .finally(() => {
+            if (mediaInFlight.get(key) === run) mediaInFlight.delete(key)
+          })
+        mediaInFlight.set(key, run)
+        return run
+      },
+      updateSettings: async (request) => {
+        const view = await api().updateSettings(request)
+        set((state) => ({ settings: { ...state.settings, [request.extensionId]: view } }))
+        return view
+      },
+      setSecret: async (extensionId, slot, value) => {
+        await api().setSecret({ extensionId, slot, value })
+        await get().loadSettings(extensionId)
+      },
+      deleteSecret: async (extensionId, slot) => {
+        await api().deleteSecret({ extensionId, slot })
+        await get().loadSettings(extensionId)
+      },
+      loadAccounts: async (extensionId, key, options) => {
+        const request = { extensionId, key }
+        return showAccounts(options?.check ? api().accounts.checkStatus(request) : api().accounts.list(request))
+      },
+      signInWithGoogle: async (request, open) => {
+        const { extensionId, key, attemptId } = request
+        const { authUrl } = await api().accounts.startGoogleSignIn(request)
+        open(authUrl)
+        await showAccounts(api().accounts.finishGoogleSignIn({ extensionId, key, attemptId }).then((result) => result.view))
+      },
+      connectAppPassword: async (request) => { await showAccounts(api().accounts.connectAppPassword(request)) },
+      cancelConnect: async (extensionId, attemptId) => { await api().accounts.cancelConnect({ extensionId, attemptId }) },
+      setDefaultAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.setDefault({ extensionId, key, email })) },
+      removeAccount: async (extensionId, key, email) => { await showAccounts(api().accounts.remove({ extensionId, key, email })) }
     }
   }
 
+  /** The other end says something changed: reads again what is held. */
+  const changed = (get: () => ExtensionsManagement, set: SetManagement, event: ExtensionsChangedEventData): void => {
+    const state = get()
+    void state.refresh()
+    if (event.reason === 'catalog' || event.reason === 'registries') {
+      // Its pictures may be others now. Those on screen stay until they are read again.
+      mediaInFlight.clear()
+      set({ media: {} })
+      void state.loadCatalog(lastCatalogQuery)
+    }
+    // An account taken away leaves the choices it was in.
+    if (event.reason === 'connections' || event.reason === 'settings') {
+      for (const id of event.extensionIds) if (state.connections[id]) void state.loadConnections(id).catch(() => undefined)
+    }
+    if (event.reason === 'settings') {
+      for (const id of event.extensionIds) if (state.settings[id]) void state.loadSettings(id).catch(() => undefined)
+      for (const view of Object.values(state.accounts)) {
+        if (event.extensionIds.includes(view.extensionId)) void state.loadAccounts(view.extensionId, view.key).catch(() => undefined)
+      }
+    }
+  }
+
+  /** The next profile's extensions are read fresh; an answer on its way changes nothing any more. */
+  const forget = (): void => {
+    listSeq += 1
+    catalogSeq += 1
+    syncSeq += 1
+    lastCatalogQuery = undefined
+    mediaInFlight.clear()
+  }
+
+  return { state, changed, forget }
+}
+
+const own = manage(api)
+
+export const useExtensionsStore = create<ExtensionsState>((set, get) => {
+  const management = own.state(set, get)
   return {
-    installed: [],
-    registries: [],
-    catalogListings: [],
-    staleRegistryIds: [],
-    loaded: false,
-    loading: false,
-    catalogLoading: false,
-    syncing: false,
-    syncErrors: [],
+    ...management,
     connectionEpoch: 0,
-    error: null,
     selectedExtensionId: null,
-    connections: {},
-    settings: {},
-    media: {},
     openSessions: [],
     activePanelSessionByOwner: {},
 
-    refresh: async () => {
-      const seq = ++listSeq
-      set({ loading: true })
-      try {
-        const result = await api().list()
-        if (seq !== listSeq) return
-        set({ installed: result.extensions, registries: result.registries, loaded: true, loading: false })
-      } catch (error) {
-        if (seq !== listSeq) return
-        set({ loading: false, loaded: true, error: extensionErrorText(error) })
-      }
-    },
-
-    syncCatalog: async (registryId) => {
-      const seq = ++syncSeq
-      set({ syncing: true })
-      let failures: ExtensionCatalogSyncError[]
-      try {
-        failures = catalogSyncFailures(await api().syncCatalog(registryId ? { registryId } : undefined))
-      } catch (error) {
-        failures = [{ registryId: registryId ?? '', message: extensionErrorText(error) }]
-      }
-      if (seq === syncSeq) {
-        // A one-registry sync only answers for that registry; the others keep what the last full sync said.
-        const kept = registryId ? get().syncErrors.filter((row) => row.registryId !== registryId && row.registryId !== '') : []
-        mediaInFlight.clear()
-        set({ syncing: false, syncErrors: [...kept, ...failures], media: {} })
-      }
-      await get().loadCatalog(lastCatalogQuery)
-    },
-
-    loadCatalog: async (query) => {
-      lastCatalogQuery = query
-      const seq = ++catalogSeq
-      set({ catalogLoading: true })
-      try {
-        const result = await api().catalog(query ? { query } : undefined)
-        if (seq !== catalogSeq) return
-        set({ catalogListings: result.listings, staleRegistryIds: result.staleRegistryIds, catalogLoading: false })
-      } catch (error) {
-        if (seq !== catalogSeq) return
-        set({ catalogLoading: false, error: extensionErrorText(error) })
-      }
-    },
-
-    install: (request) => mutate(() => api().install(request)),
-    update: (request) => mutate(() => api().update(request)),
-    setEnabled: (request) => mutate(() => api().setEnabled(request)),
-    rollback: (request) => mutate(() => api().rollback(request)),
     uninstall: async (request) => {
-      const result = await mutate(() => api().uninstall(request))
-      set((state) => {
-        const connections = { ...state.connections }
-        const settings = { ...state.settings }
-        delete connections[request.extensionId]
-        delete settings[request.extensionId]
-        return {
-          connections,
-          settings,
-          selectedExtensionId: state.selectedExtensionId === request.extensionId ? null : state.selectedExtensionId
-        }
-      })
+      const result = await management.uninstall(request)
+      if (get().selectedExtensionId === request.extensionId) set({ selectedExtensionId: null })
       return result
-    },
-    addRegistry: async (request) => {
-      const result = (await mutate(() => api().addRegistry(request))) as { registry?: { id?: unknown }; syncError?: unknown } | undefined
-      const syncError = typeof result?.syncError === 'string' && result.syncError ? result.syncError : undefined
-      const registryId = typeof result?.registry?.id === 'string' ? result.registry.id : undefined
-      if (registryId) {
-        set((state) => ({
-          syncErrors: [...state.syncErrors.filter((row) => row.registryId !== registryId), ...(syncError ? [{ registryId, message: syncError }] : [])]
-        }))
-      }
-      await get().loadCatalog(lastCatalogQuery)
-      return syncError ? { syncError } : {}
-    },
-    removeRegistry: async (registryId) => {
-      await mutate(() => api().removeRegistry({ registryId }))
-      await get().loadCatalog(lastCatalogQuery)
-    },
-    inspectLocal: async (path) => (await api().inspectLocal({ path })) as InspectedLocalPackage,
-
-    loadConnections: async (extensionId) => {
-      const view = await api().connections({ extensionId })
-      set((state) => ({ connections: { ...state.connections, [extensionId]: view } }))
-      return view
-    },
-    setConnection: async (request) => {
-      const view = await api().setConnection(request)
-      set((state) => ({ connections: { ...state.connections, [request.extensionId]: view } }))
-      return view
-    },
-    loadSettings: async (extensionId) => {
-      const view = await api().settings({ extensionId })
-      set((state) => ({ settings: { ...state.settings, [extensionId]: view } }))
-      return view
-    },
-    loadMedia: (request) => {
-      const key = extensionMediaKey(request.extensionId, request.registryId)
-      const cached = get().media[key]
-      if (cached) return Promise.resolve(cached)
-      const pending = mediaInFlight.get(key)
-      if (pending) return pending
-      const mediaApi = api().media
-      if (typeof mediaApi !== 'function') {
-        const empty: ExtensionMediaResponse = { screenshots: [] }
-        return Promise.resolve(empty)
-      }
-      const run = mediaApi(request)
-        .then((result) => {
-          set((state) => ({ media: { ...state.media, [key]: result } }))
-          return result
-        })
-        .catch(() => ({ screenshots: [] as ExtensionMediaResponse['screenshots'] }))
-        .finally(() => {
-          if (mediaInFlight.get(key) === run) mediaInFlight.delete(key)
-        })
-      mediaInFlight.set(key, run)
-      return run
-    },
-    updateSettings: async (request) => {
-      const view = await api().updateSettings(request)
-      set((state) => ({ settings: { ...state.settings, [request.extensionId]: view } }))
-      return view
-    },
-    setSecret: async (extensionId, slot, value) => {
-      await api().setSecret({ extensionId, slot, value })
-      await get().loadSettings(extensionId)
-    },
-    deleteSecret: async (extensionId, slot) => {
-      await api().deleteSecret({ extensionId, slot })
-      await get().loadSettings(extensionId)
     },
     selectExtension: (selectedExtensionId) => set({ selectedExtensionId }),
 
@@ -387,6 +554,69 @@ export const useExtensionsStore = create<ExtensionsState>((set, get) => {
   }
 })
 
+/** What the page reads of one computer's store. */
+export type ExtensionsManagementStore = Pick<UseBoundStore<StoreApi<ExtensionsManagement>>, 'getState' | 'subscribe' | 'getInitialState'>
+
+interface OtherComputer {
+  store: UseBoundStore<StoreApi<ExtensionsManagement>>
+  changed(event: ExtensionsChangedEventData): void
+  forget(): void
+}
+/** The other computers the page looked at in this profile. */
+const others = new Map<string, OtherComputer>()
+
+function otherComputer(node: string): OtherComputer {
+  const known = others.get(node)
+  if (known) return known
+  const theirs = manage(() => remoteApi(node))
+  const store = create<ExtensionsManagement>((set, get) => theirs.state(set, get))
+  const made = { store, changed: (event: ExtensionsChangedEventData) => theirs.changed(store.getState, store.setState, event), forget: theirs.forget }
+  others.set(node, made)
+  return made
+}
+
+/** The extensions of another computer (`node`), or of this one. */
+export const extensionsOf = (node?: string): ExtensionsManagementStore => (node ? otherComputer(node).store : useExtensionsStore)
+
+/** How often an open page asks another computer whether its extensions changed. */
+const FOLLOW_MS = 4_000
+
+/**
+ * Keeps another computer's extensions current while the page shows them: this computer hears no event of them, so it
+ * asks with a cheap read and reads again only what changed. Returns the end of it.
+ */
+export function followExtensions(node: string): () => void {
+  const { store, changed } = otherComputer(node)
+  const { changes } = remoteApi(node)
+  let last: ExtensionRevisions | undefined
+  let stopped = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const tick = async (): Promise<void> => {
+    try {
+      if (!document.hidden) {
+        const next = await changes()
+        if (stopped) return
+        if (!last) void store.getState().refresh()
+        else if (last.catalog !== next.catalog) changed({ extensionIds: [], reason: 'catalog' })
+        if (last && last.revision !== next.revision) {
+          const { connections, settings, accounts } = store.getState()
+          changed({ extensionIds: [...new Set([...Object.keys(connections), ...Object.keys(settings), ...Object.values(accounts).map((view) => view.extensionId)])], reason: 'settings' })
+        }
+        last = next
+      }
+    } catch {
+      // Not reached: the page says so from the computer's status. The first read still shows why it failed.
+      if (!stopped && !last) void store.getState().refresh()
+    }
+    if (!stopped) timer = setTimeout(() => void tick(), FOLLOW_MS)
+  }
+  void tick()
+  return () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+}
+
 /**
  * Keeps the store in step with MMS: reads the list and open panels once, then refetches on `extensions:changed` and
  * follows panel commands. Returns the cleanup.
@@ -398,32 +628,19 @@ export function connectExtensionsStore(): () => void {
   void store.refresh()
   void store.refreshPanelSessions()
   const offChanged = extensions.onChanged((event) => {
-    const state = useExtensionsStore.getState()
-    void state.refresh()
-    if (event.reason === 'catalog' || event.reason === 'registries') void state.loadCatalog(lastCatalogQuery)
-    if (event.reason === 'reconnected') void state.reattachPanels()
-    if (event.reason === 'connections') {
-      for (const id of event.extensionIds) if (state.connections[id]) void state.loadConnections(id).catch(() => undefined)
-    }
-    if (event.reason === 'settings') {
-      for (const id of event.extensionIds) if (state.settings[id]) void state.loadSettings(id).catch(() => undefined)
-    }
+    own.changed(useExtensionsStore.getState, useExtensionsStore.setState, event)
+    if (event.reason === 'reconnected') void useExtensionsStore.getState().reattachPanels()
   })
   const offCommand = extensions.onPanelCommand((command) => useExtensionsStore.getState().handlePanelCommand(command))
   return () => {
     offChanged()
     offCommand()
     // The next profile's extensions are read fresh; nothing of this one stays on screen.
-    listSeq += 1
-    catalogSeq += 1
+    own.forget()
+    for (const other of others.values()) other.forget()
+    others.clear()
     sessionsSeq += 1
-    syncSeq += 1
-    lastCatalogQuery = undefined
-    mediaInFlight.clear()
-    useExtensionsStore.setState({
-      installed: [], registries: [], catalogListings: [], staleRegistryIds: [], loaded: false, loading: false, catalogLoading: false,
-      syncing: false, syncErrors: [],
-      error: null, selectedExtensionId: null, connections: {}, settings: {}, media: {}, openSessions: [], activePanelSessionByOwner: {}
-    })
+    profileSeq += 1
+    useExtensionsStore.setState({ ...NOTHING_READ, selectedExtensionId: null, openSessions: [], activePanelSessionByOwner: {} })
   }
 }

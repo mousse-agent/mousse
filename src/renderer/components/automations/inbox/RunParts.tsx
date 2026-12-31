@@ -1,47 +1,52 @@
-// Small pieces the inbox shares: a run's icon (its state, else its trigger), the PR chip with its checks, the bot chip,
-// and how each report level looks.
-import { useEffect, useState, type ReactNode } from 'react'
+// Small pieces the mailbox shares: a run's mark, an automation's icon, and a pull request's checks.
+import { useEffect, useState } from 'react'
 import type { AutomationItem } from '../../../../shared/automations'
-import type { InboxRun, RunLevel } from '../../../../shared/automationInbox'
+import type { InboxRun } from '../../../../shared/automationInbox'
 import {
-  Bot, Check, CircleAlert, CircleCheck, CircleDotDashed, CircleX, Clock, Eye, GitMerge, GitPullRequest, Info,
-  Loader2, MessageQuestion, Monitor, Pause, Play, Webhook, X
+  Activity, Automations, BookOpen, ChartHistogram, Check, Clean, ClipboardList, Clock, Cpu, Edit, GitPullRequest, HardDrive, Loader2, Mail,
+  MessageQuestion, MessageSquare, Webhook, X, type IconComponent
 } from '../../../lib/icons'
+import type { RunMark } from './inboxModel'
 
-export function TriggerIcon({ trigger, size = 14 }: { trigger: AutomationItem['trigger'] | undefined; size?: number }) {
-  const Icon = trigger === 'thread_event' ? GitPullRequest : trigger === 'request' ? Webhook : trigger === 'on_demand' ? Play : Clock
-  return <Icon size={size} strokeWidth={1.8} aria-hidden="true" />
+const MARKS: Record<RunMark, { icon: IconComponent; title: string }> = {
+  ask: { icon: MessageQuestion, title: 'Asks you' },
+  run: { icon: Loader2, title: 'Running' },
+  wait: { icon: Clock, title: 'Waiting' },
+  bad: { icon: X, title: 'Went wrong' },
+  ok: { icon: Check, title: 'Finished' }
 }
 
-/** A run's leading icon: its state while it is not simply done, else its automation's trigger. */
-/**
- * A run's icon, for a state that asks for a look (running, waiting, paused, failed, no report). `inline`: the small
- * one in a row's second line, and nothing at all for a quiet, fine or resolved run, so rows keep no empty gutter.
- */
-export function RunIcon({ run, automation, resolved, inline }: { run: InboxRun; automation?: AutomationItem; resolved?: boolean; inline?: boolean }) {
-  const size = inline ? 12 : 15
-  const [icon, title, tone]: [ReactNode, string, string] =
-    resolved ? [<CircleCheck key="i" size={size} strokeWidth={1.8} />, 'Resolved', 'done']
-      : run.state === 'running' ? [<Loader2 key="i" size={size} strokeWidth={1.8} className="inbox-spin" />, 'Running', 'running']
-        : run.state === 'queued' ? [<Clock key="i" size={size} strokeWidth={1.8} />, 'Waiting to start', 'waiting']
-          : run.state === 'waiting_computer' ? [<Monitor key="i" size={size} strokeWidth={1.8} />, 'Waiting for its computer', 'waiting']
-            : run.state === 'paused_usage' ? [<Pause key="i" size={size} strokeWidth={1.8} />, 'Paused for usage', 'paused']
-              : run.state === 'failed' ? [<CircleX key="i" size={size} strokeWidth={1.8} />, 'Failed', 'failed']
-                : !run.level ? [<MessageQuestion key="i" size={size} strokeWidth={1.8} />, 'No report', 'none']
-                  : [<TriggerIcon key="i" trigger={automation?.trigger} size={size} />, LEVEL_VIEW[run.level].label, run.level === 'quiet' ? 'quiet' : 'trigger']
-  if (inline && (tone === 'trigger' || tone === 'quiet' || tone === 'done')) return null
-  return <span className={`inbox-run-icon${inline ? ' inline' : ''}`} data-tone={tone} title={title} role="img" aria-label={title}>{icon}</span>
+export function Mark({ mark, size = 13 }: { mark: RunMark; size?: number }) {
+  const { icon: Icon, title } = MARKS[mark]
+  return <span className="mail-mark" data-mark={mark} title={title} role="img" aria-label={title}><Icon size={size} className={mark === 'run' ? 'spin' : undefined} aria-hidden="true" /></span>
+}
+
+/** What an automation's name says it is about, for its icon: the first that fits. */
+const ABOUT: ReadonlyArray<[RegExp, IconComponent]> = [
+  [/\b(clean|cleanup|tidy|prune|sweep)/i, Clean],
+  [/\b(disk|storage|space|backups?)\b/i, HardDrive],
+  [/\b(e?mails?|gmail|inbox)\b/i, Mail],
+  [/\b(prs?|pull requests?|merges?|reviews?|deps|dependencies)\b/i, GitPullRequest],
+  [/\b(whatsapp|messages?|repl(y|ies)|chats?)\b/i, MessageSquare],
+  [/\b(reports?|usage|stats|metrics|numbers|sales|analytics)\b/i, ChartHistogram],
+  [/\b(cpu|memory|gpu|chip)\b/i, Cpu],
+  [/\b(lessons?|learn|read|digest|news|summary|brief(ing)?)\b/i, BookOpen],
+  [/\b(issues?|triage|todos?|tasks?|items?|follow[- ]?ups?)\b/i, ClipboardList],
+  [/\b(checks?|tests?|ci|health|monitor|watch|status)\b/i, Activity]
+]
+
+export function AutomationIcon({ item, name, size = 16 }: { item: AutomationItem | undefined; name: string; size?: number }) {
+  const Icon = item?.draft ? Edit
+    : item?.trigger === 'thread_event' ? GitPullRequest
+      : item?.trigger === 'request' ? Webhook
+        : ABOUT.find(([words]) => words.test(name))?.[1] ?? Automations
+  return <Icon size={size} aria-hidden="true" />
 }
 
 export type PrChecks = 'pass' | 'fail' | 'pending' | 'merged' | 'closed' | 'unknown'
 
-const CHECKS: Record<PrChecks, { title: string; icon: ReactNode }> = {
-  pass: { title: 'checks pass', icon: <Check size={11} strokeWidth={2.4} /> },
-  fail: { title: 'checks fail', icon: <X size={11} strokeWidth={2.4} /> },
-  pending: { title: 'checks running', icon: <CircleDotDashed size={11} strokeWidth={2} /> },
-  merged: { title: 'merged', icon: <GitMerge size={11} strokeWidth={2} /> },
-  closed: { title: 'closed', icon: <X size={11} strokeWidth={2} /> },
-  unknown: { title: 'checks not read', icon: null }
+export const PR_CHECKS: Record<PrChecks, string> = {
+  pass: 'checks passed', fail: 'checks failed', pending: 'checks running', merged: 'merged', closed: 'closed', unknown: ''
 }
 
 /** What a pull request's checks and state are, read once per window session and kept a short while. */
@@ -72,39 +77,4 @@ export function usePrChecks(threadId: string | undefined, pr: InboxRun['pr']): P
     return () => { live = false }
   }, [key, threadId, number, url])
   return checks
-}
-
-export function PrChip({ number, checks }: { number: number; checks: PrChecks }) {
-  const view = CHECKS[checks]
-  return (
-    <span className="inbox-chip inbox-pr-chip" data-checks={checks} data-testid="inbox-pr-chip" title={`PR #${number} · ${view.title}`}>
-      <GitPullRequest size={11} strokeWidth={2} aria-hidden="true" />
-      {number}
-      {view.icon ? <span className="inbox-pr-checks" aria-hidden="true">{view.icon}</span> : null}
-    </span>
-  )
-}
-
-/** A run's PR, read by its thread. */
-export function RunPrChip({ run }: { run: InboxRun }) {
-  const checks = usePrChecks(run.threadId, run.pr)
-  return run.pr ? <PrChip number={run.pr.number} checks={checks} /> : null
-}
-
-export function AssigneeChip({ name }: { name: string }) {
-  return <span className="inbox-chip inbox-assignee-chip" title={`Assigned to ${name}`}><Bot size={11} strokeWidth={2} aria-hidden="true" />{name}</span>
-}
-
-export const LEVEL_VIEW: Record<RunLevel | 'none', { label: string; icon: ReactNode }> = {
-  needs_you: { label: 'Needs you', icon: <CircleAlert size={13} strokeWidth={2} aria-hidden="true" /> },
-  look: { label: 'Worth a look', icon: <Eye size={13} strokeWidth={2} aria-hidden="true" /> },
-  fyi: { label: 'FYI', icon: <Info size={13} strokeWidth={2} aria-hidden="true" /> },
-  quiet: { label: 'Quiet', icon: <Info size={13} strokeWidth={2} aria-hidden="true" /> },
-  none: { label: 'No report', icon: <MessageQuestion size={13} strokeWidth={2} aria-hidden="true" /> }
-}
-
-/** The bot a run's items are assigned to, by its automation's Who. */
-export function botNameOf(run: InboxRun, automation: AutomationItem | undefined): string | undefined {
-  if (!run.botId) return undefined
-  return automation?.who.kind === 'bot' ? automation.who.name : 'Bot'
 }

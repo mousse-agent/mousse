@@ -6,10 +6,12 @@ import { SshAddSteps } from '../SshAddSteps'
 import type { DeviceView } from './deviceView'
 import { problems, quicMiss, quicWords, wayWords } from './diagnostics'
 import { WayIcon } from './marks'
-import { usePage } from './pageApi'
+import { canFix, usePage, type PageApi, type PageCall } from './pageApi'
 import type { PairLine } from './pairState'
-import { usableWays, waysToAdd, type PairWay, type WayToAdd } from './pairWays'
+import type { Place } from './place'
+import { turnedOff, usableWays, waysToAdd, type PairWay, type WayToAdd } from '../../../../shared/netEngine/pairWays'
 import { deliberate, Dot, IconButton, Popup, TextButton } from './parts'
+import { changesWays, wayCall } from './wayCalls'
 
 /** Where This computer sets up what a way needs on this side. */
 const HERE_ANCHOR: Partial<Record<DeviceWay, string>> = { relay: 'devices-own-relay' }
@@ -51,9 +53,11 @@ export function Between({
         <div className="dp-fix">
           <b>{fix.title}</b>
           <p>{fix.text}</p>
-          <button type="button" className="settings-btn ui-btn-primary" disabled={page.busy} onClick={() => runFix(page, view)}>
-            {fix.button}
-          </button>
+          {canFix(page, view) && (
+            <button type="button" className="settings-btn ui-btn-primary" disabled={page.busy} onClick={() => runFix(page, view)}>
+              {fix.button}
+            </button>
+          )}
         </div>
         <div className="dp-under">
           {report}
@@ -78,19 +82,25 @@ export function Between({
         ))}
       </div>
       <div className="dp-under">
-        {view.engine && <AddWay view={view} open={box === 'add'} onOpen={(open) => onBox(open ? 'add' : undefined)} />}
+        {view.engine && changesWays(page) && <AddWay view={view} open={box === 'add'} onOpen={(open) => onBox(open ? 'add' : undefined)} />}
         {report}
       </div>
     </div>
   )
 }
 
+/** Has the computer of this page connect to the device again now. */
+function tryAgain(page: PageApi, view: DeviceView): void {
+  const call = wayCall(page, view, 'retry')
+  if (call) void page.act(call.method, call.params)
+}
+
 /** Does the one thing a stopped link needs. */
-export function runFix(page: ReturnType<typeof usePage>, view: DeviceView): void {
-  if (view.fix?.action === 'pair') page.pair()
+export function runFix(page: PageApi, view: DeviceView): void {
+  if (view.fix?.action === 'pair') page.pair?.()
   else if (view.fix?.action === 'connect') void page.act('bridge.connect', { node: view.node })
   else if (view.fix?.action === 'remove') page.remove(view.node)
-  else void page.act('netEngine.retry', { node: view.node })
+  else tryAgain(page, view)
 }
 
 /** What the line above the ways says: nothing while all is well, an icon and when it was here while it's away. */
@@ -130,7 +140,8 @@ function Status({
 }) {
   const page = usePage()
   const found = problems(view)
-  const retry = () => void page.act('netEngine.retry', { node: view.node })
+  const again = !!wayCall(page, view, 'retry')
+  const retry = () => tryAgain(page, view)
   // Opened by a press it stays; opened by hovering it goes with the pointer.
   const pinned = useRef(false)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
@@ -152,7 +163,7 @@ function Status({
     return (
       <div className="dp-slot" role="status">
         <LineWords line={view.line} bare={!view.ways.length} />
-        {view.line.again && view.engine && (
+        {view.line.again && view.engine && again && (
           <IconButton label="Try again" disabled={page.busy} onClick={retry}>
             <RefreshCw size={13} />
           </IconButton>
@@ -190,7 +201,7 @@ function Status({
               <div key={problem.title} className="dp-problem">
                 <b>{problem.title}</b>
                 <p className="dp-muted">{problem.text}</p>
-                {problem.again && (
+                {problem.again && again && (
                   <button type="button" className="settings-btn" disabled={page.busy} onClick={retry}>
                     Try again
                   </button>
@@ -208,7 +219,7 @@ function Status({
 }
 
 /** What a way is, where its address doesn't say it. */
-function aboutWay(way: PairWay, view: DeviceView): string {
+function aboutWay(way: PairWay, view: DeviceView, place: Place): string {
   const miss = quicMiss(view)
   if (way.way === 'relay') {
     if (way.straight) return 'The relay introduced the two. They talk directly over QUIC now, which is faster and saves relay data.'
@@ -217,7 +228,7 @@ function aboutWay(way: PairWay, view: DeviceView): string {
       ? 'It runs on a server of your own or one you allowed, so it uses no Mousse relay data.'
       : 'The relay introduces the two, then they talk directly over QUIC where they can.'
   }
-  if (way.always) return `This computer finds ${view.name} by itself when both are on the same network.`
+  if (way.always) return `${place.start} finds ${view.name} by itself when both are on the same network.`
   return ABOUT[way.way]
 }
 
@@ -230,7 +241,7 @@ const ABOUT: Readonly<Record<Exclude<DeviceWay, 'relay'>, string>> = {
 }
 
 /** One way as a line from one card to the other. Clicking it opens its address and what can be done with it. */
-function Lane({ way, view, open, onOpen }: { way: PairWay; view: DeviceView; open: boolean; onOpen: (open: boolean) => void }) {
+function Lane({ way, view, open, onOpen }: { way: DeviceView['ways'][number]; view: DeviceView; open: boolean; onOpen: (open: boolean) => void }) {
   const live = way.state === 'live'
   const tcp = way.way === 'relay' && live && !way.straight
   const slow = tcp && !!quicMiss(view)
@@ -266,33 +277,31 @@ function Lane({ way, view, open, onOpen }: { way: PairWay; view: DeviceView; ope
 }
 
 /** One way opened: what it is, its address, and what can be done with it. */
-function WayPopup({ way, view, onClose }: { way: PairWay; view: DeviceView; onClose: () => void }) {
+function WayPopup({ way, view, onClose }: { way: DeviceView['ways'][number]; view: DeviceView; onClose: () => void }) {
   const page = usePage()
   const [sure, setSure] = useState(false)
   const [changing, setChanging] = useState(false)
-  const node = view.node
   const last = usableWays(view.ways).length === 1 && way.state !== 'failed'
   const asked = sure && last
-  const set = (on: boolean, force?: boolean) => ({
-    method: 'netEngine.way.set' as const,
-    params: { node, way: way.way, on, ...(force ? { force: true } : {}) }
-  })
-  const off = (force: boolean) => {
+  const off = wayCall(page, view, 'off', way)
+  const turnOff = ({ method, params }: PageCall, force: boolean) => {
     onClose()
-    void page.change(`${way.name} is off, both ways`, set(false, force), set(true))
+    void page.change(`${way.name} is off, both ways`, { method, params: { ...params, ...(force ? { force: true } : {}) } }, wayCall(page, view, 'on', way))
   }
-  const choose = (key: string) => void page.act('netEngine.route.choose', { node, key })
   if (changing && way.own)
     return (
       <Popup label={way.name} form onClose={onClose}>
         <AddressForm way={way.way} view={view} now={{ text: way.address!, route: way.own }} onDone={onClose} onBack={() => setChanging(false)} />
       </Popup>
     )
-  const first = way.key && way.state !== 'live' && way.state !== 'failed' && view.online
+  const use = way.state !== 'live' && way.state !== 'failed' && view.online ? wayCall(page, view, 'use', way) : undefined
+  const back = way.chosen ? wayCall(page, view, 'automatic') : undefined
+  const again = way.state === 'failed' ? wayCall(page, view, 'retry') : undefined
+  const act = ({ method, params }: PageCall) => void page.act(method, params)
   return (
     <Popup label={way.name} onClose={onClose}>
       <p className={asked ? undefined : 'dp-muted'}>
-        {asked ? `It’s the only way left. ${view.name} can’t connect until you turn one on.` : aboutWay(way, view)}
+        {asked ? `It’s the only way left. ${view.name} can’t connect until you turn one on.` : aboutWay(way, view, page.place)}
       </p>
       {way.address && (
         <span className="dp-address">
@@ -307,29 +316,29 @@ function WayPopup({ way, view, onClose }: { way: PairWay; view: DeviceView; onCl
           )}
         </span>
       )}
-      {(first || way.chosen || way.state === 'failed' || !way.always) && (
+      {(use || back || again || off) && (
         <div className="dp-actions">
-          {first && (
-            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => choose(way.key!)}>
+          {use && (
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => act(use)}>
               Use this one
             </button>
           )}
-          {way.chosen && (
-            <button type="button" className="settings-btn" disabled={page.busy} title="Mousse picks the best way by itself" onClick={() => choose('automatic')}>
+          {back && (
+            <button type="button" className="settings-btn" disabled={page.busy} title="Mousse picks the best way by itself" onClick={() => act(back)}>
               Pick for me
             </button>
           )}
-          {way.state === 'failed' && (
-            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => void page.act('netEngine.retry', { node })}>
+          {again && (
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => act(again)}>
               Try again
             </button>
           )}
-          {way.always ? null : asked ? (
-            <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(() => off(true))}>
+          {!off ? null : asked ? (
+            <button type="button" className="settings-btn danger-fill" disabled={page.busy} onClick={deliberate(() => turnOff(off, true))}>
               Turn off anyway
             </button>
           ) : (
-            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => (last ? setSure(true) : off(false))}>
+            <button type="button" className="settings-btn" disabled={page.busy} onClick={() => (last ? setSure(true) : turnOff(off, false))}>
               Turn off
             </button>
           )}
@@ -362,6 +371,7 @@ function AddressForm({
   onBack: () => void
 }) {
   const page = usePage()
+  const device = useDevice(view)
   const [address, setAddress] = useState(now?.text ?? '')
   const [saving, setSaving] = useState(false)
   const [why, setWhy] = useState<string>()
@@ -369,9 +379,9 @@ function AddressForm({
   const text = address.trim()
   const submit = async (event: FormEvent) => {
     event.preventDefault()
-    if (!text) return
+    if (!text || !device) return
     setSaving(true)
-    const params = { node: view.node, address: withPort(text, view.engine!), ...(now ? { replaces: now.route } : {}) }
+    const params = { node: view.node, address: withPort(text, device), ...(now ? { replaces: now.route } : {}) }
     const failed = await page.attempt({ method: 'netEngine.address.add', params })
     setSaving(false)
     if (failed === undefined) onDone()
@@ -409,11 +419,17 @@ function AddressForm({
   )
 }
 
+/** The device with its addresses, as only this computer's own page has them. */
+const useDevice = (view: DeviceView) => usePage().status?.devices.find((device) => device.node === view.node)
+
 type Adding = { step: 'list' } | { step: 'form'; way: DeviceWay }
 
 /** Add a way: what can be added now first, what each one needs, and why some can't. */
 function AddWay({ view, open, onOpen }: { view: DeviceView; open: boolean; onOpen: (open: boolean) => void }) {
-  const items = waysToAdd(view.engine!, usePage().status)
+  const { status } = usePage()
+  const device = useDevice(view)
+  // On another computer's page only what was turned off can come back: anything else needs an address, or that computer.
+  const items = device ? waysToAdd(device, status) : (view.engine?.waysOff ?? []).map(turnedOff)
   if (!items.length && !open) return null
   return (
     <div className="dp-wrap">
@@ -452,14 +468,9 @@ function AddSteps({ view, items, onClose }: { view: DeviceView; items: readonly 
 
   const pick = (item: WayToAdd) => {
     if (item.how === 'form') return setAdding({ step: 'form', way: item.way })
-    if (item.how === 'here') return page.thisComputer(HERE_ANCHOR[item.way] ?? 'devices-engine-reach')
+    if (item.how === 'here') return page.thisComputer?.(HERE_ANCHOR[item.way] ?? 'devices-engine-reach')
     onClose()
-    if (item.how === 'on')
-      return void page.change(
-        `${item.name} is back on`,
-        { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: true } },
-        { method: 'netEngine.way.set', params: { node: view.node, way: item.way, on: false } }
-      )
+    if (item.how === 'on') return void page.change(`${item.name} is back on`, wayCall(page, view, 'on', item)!, wayCall(page, view, 'off', item))
     if (item.relay) return void page.act('netEngine.relay.allow', { node: view.node, destination: item.relay })
     void page.act('netEngine.address.use', { node: view.node })
   }

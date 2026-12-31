@@ -240,7 +240,7 @@ describe('phase1b.routes-cross', () => {
 
   /** The PC opens a project and a thread on the Mac, and a terminal in it that answers a line. */
   async function remoteTerminal(link: Link, pc: Computer, node: NodeId): Promise<void> {
-    await step(undefined, () => link.ask('allowTerminal', { name: 'mac', endpoint: pc.endpoint }))
+    await step(undefined, () => link.ask('own', { name: 'mac', endpoint: pc.endpoint }))
     await step(undefined, () => fabric.connect(pc, node))
     const path = await step(undefined, () => link.ask('folder'))
     const project = await step(undefined, () => pc.dispatch('projects.open', { node, path }))

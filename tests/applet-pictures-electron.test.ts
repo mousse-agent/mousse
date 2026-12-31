@@ -6,12 +6,16 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, expect, it } from 'vitest'
 import { CONTROL_NAMES } from './fixtures/pageCalls'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 /** One run of a real applet page (tests/fixtures/applet-pictures) that shows pictures from the web and then tries to leak. */
 interface Evidence {
   widths: Record<string, number>
   pixel: number[]
   css: number[]
+  around: Record<string, string>
+  links: [number, string]
+  left: Record<string, string>
   leaked: string[]
   asked: string[]
   none: Record<string, number>
@@ -30,7 +34,7 @@ beforeAll(async () => {
     await build({ entryPoints: [resolve('tests/fixtures/applet-pictures/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_APPLET_PICTURES_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
@@ -59,6 +63,7 @@ it('draws the pictures its source names in markup, styles and a script, and leav
 it('asks for exactly those pictures, and nothing the page makes up loads or leaves the computer, not even as a name to look up', () => {
   expect([...evidence.asked].sort()).toEqual(['css', 'gone', 'html', 'script'].map((name) => `https://pictures.invalid/${name}.png`))
   expect(evidence.leaked).toEqual([])
+  expect(evidence.around).toEqual({ document: 'SecurityError', script: 'SecurityError', open: 'SecurityError', leave: 'SecurityError' })
   // The control tried the same ways, and the log shows each; no name of an applet's page is in it, its own pictures' included.
   expect(evidence.names).toEqual([...CONTROL_NAMES, 'control-hint.invalid', 'control-image.invalid'].sort())
   expect(evidence.ways).toEqual({
@@ -71,6 +76,12 @@ it('asks for exactly those pictures, and nothing the page makes up loads or leav
     'call-script': 'ended',
     'call-loaded': 'SecurityError'
   })
+})
+
+it('never shows another page: a link there does nothing, and a script that goes there ends the applet', () => {
+  expect(evidence.links).toEqual([1, '#here'])
+  expect(Object.keys(evidence.left)).toHaveLength(3)
+  for (const outcome of Object.values(evidence.left)) expect(outcome, JSON.stringify(evidence.left)).toMatch(/^stayed$|tried to open another page/)
 })
 
 it('shows no picture from the web that Mousse did not list for it', () => {

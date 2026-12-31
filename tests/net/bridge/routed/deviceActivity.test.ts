@@ -1,20 +1,21 @@
 /**
  * The Devices screen asks this computer what another one did here: the audit in plain words, the "Always"
- * rules a person on it made (with Clear), and which turns of a thread it sent.
+ * rules a person on it made (with Clear).
  */
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { clearDeviceRules, deviceActivityOf, validateActivityParams } from '../../../../src/mms/bridge/deviceActivity'
+import { clearDeviceRules, deviceActivityOf } from '../../../../src/mms/bridge/deviceActivity'
 import { OwnerRoutes } from '../../../../src/mms/bridge/routed/OwnerRoutes'
 import { SqliteBridgeAudit } from '../../../../src/mms/net/store/audit'
 import { systemClock } from '../../../../src/mms/net/clock'
-import { AUDITED_CHANGE_METHODS, describeDeviceActivity } from '../../../../src/shared/bridge/deviceActivity'
+import { AUDITED_CHANGE_METHODS, describeActivityEntry, describeDeviceActivity } from '../../../../src/shared/bridge/deviceActivity'
 import { ROUTED_METHODS, isRoutedReply, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeId } from '../../../../src/shared/net'
 import { cleanup, fixture, resources } from '../hub/fixture'
+import { alwaysRule } from './routerFixture'
 
 afterEach(cleanup)
 
@@ -38,7 +39,7 @@ async function owner(options: { onFirstProject?: (info: { node: NodeId; name: st
   new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy: f.policy,
+    access: f.access,
     audit,
     track: (work) => work,
     deviceName: () => 'Hub caller',
@@ -59,30 +60,8 @@ async function owner(options: { onFirstProject?: (info: { node: NodeId; name: st
     if (!reply.ok) throw new Error(`${method} refused: ${reply.error.code}`)
     return reply.result as Record<string, any>
   }
-  const sources = () => ({
-    services: f.mms,
-    runtime: { audit, identity: f.targetIdentity },
-    now: Date.now()
-  })
+  const sources = () => ({ services: f.mms, audit, afar: false })
   return { f, audit, call, ok, sources }
-}
-
-/** An answered approval and the "Always" rule it made, as the run engine keeps them. */
-function rule(
-  f: Awaited<ReturnType<typeof owner>>['f'],
-  threadId: string,
-  requestId: string,
-  answeredBy: unknown
-): void {
-  const db = f.mms.runEngine.store.db
-  db.statement(
-    `INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, fingerprint, questions, answer_path, status, answered_by, created_at)
-     VALUES(?, ?, 'i', 'p', 'command', 'bash', ?, '[]', 'live', 'answered', ?, '2026-01-01T00:00:00Z')`
-  ).run(requestId, threadId, `fp-${requestId}`, JSON.stringify(answeredBy))
-  db.statement(
-    `INSERT INTO approval_rules(thread_id, fingerprint, permission_key, action, summary, granted_under, source_request_id, created_at)
-     VALUES(?, ?, 'bash', 'command', ?, 'accept_edits', ?, '2026-01-01T00:00:00Z')`
-  ).run(threadId, `fp-${requestId}`, `run ${requestId}`, requestId)
 }
 
 describe('what a device did on this computer', () => {
@@ -93,7 +72,7 @@ describe('what a device did on this computer', () => {
     await ok('threads.rename', { threadId: thread.id, name: 'Renamed again' })
     await call('threads.rename', { threadId: 'missing', name: 'x' })
     const opened = await ok('projects.open', { path: repo() })
-    const refused = await call('projects.open', { path: f.targetPath })
+    const refused = await call('projects.open', { path: join(f.targetPath, 'missing') })
     expect(refused).toMatchObject({ ok: false, error: { code: 'project_refused' } })
     await ok('threads.get', { threadId: thread.id })
 
@@ -125,8 +104,20 @@ describe('what a device did on this computer', () => {
     expect(activity.reads.calls).toBeGreaterThanOrEqual(1)
     expect(activity.reads.hours.length).toBeGreaterThanOrEqual(1)
     // Another device has nothing of it.
-    expect(deviceActivityOf(sources(), newId('node') as never)).toMatchObject({ counts: [], refused: 0, entries: [] })
+    expect(deviceActivityOf(sources(), newId('node'))).toMatchObject({ counts: [], refused: 0, entries: [] })
   }, 120_000)
+})
+
+describe('a refused row', () => {
+  it.each([
+    ['files.read', 'off', 'Refused: Off'],
+    ['view.thread', 'off', 'Refused: Off'],
+    ['pty.write', 'some_code', 'Refused: Some code'],
+    ['threads.rename', 'thread_not_found', 'Refused: The thread was gone (tried: renamed a thread)'],
+    ['editor.open', 'capability', 'Refused: Read-only (tried: opened its editor here)']
+  ])('%s, %s: %s', (method, outcome, words) => {
+    expect(describeActivityEntry({ method, outcome, kind: 'refused' })).toBe(words)
+  })
 })
 
 describe('the "Always" rules a device made', () => {
@@ -134,11 +125,11 @@ describe('the "Always" rules a device made', () => {
     const { f, sources } = await owner()
     const thread = f.mms.threads.createThread('Rules')
     const other = f.mms.threads.createThread('More rules')
-    rule(f, thread.id, 'device-a', { kind: 'user', via: 'bridge', node: f.callerNode })
-    rule(f, thread.id, 'device-b', { kind: 'user', via: 'bridge', node: f.callerNode })
-    rule(f, other.id, 'device-c', { kind: 'user', via: 'bridge', node: f.callerNode })
-    rule(f, thread.id, 'mine', { kind: 'user', via: 'gui' })
-    rule(f, thread.id, 'theirs', { kind: 'user', via: 'bridge', node: newId('node') })
+    alwaysRule(f.mms, thread.id, 'device-a', { kind: 'user', via: 'bridge', node: f.callerNode })
+    alwaysRule(f.mms, thread.id, 'device-b', { kind: 'user', via: 'bridge', node: f.callerNode })
+    alwaysRule(f.mms, other.id, 'device-c', { kind: 'user', via: 'bridge', node: f.callerNode })
+    alwaysRule(f.mms, thread.id, 'mine', { kind: 'user', via: 'gui' })
+    alwaysRule(f.mms, thread.id, 'theirs', { kind: 'user', via: 'bridge', node: newId('node') })
 
     const listed = deviceActivityOf(sources(), f.callerNode).rules
     expect(listed.map((row) => [row.threadName, row.rule.id, row.rule.summary]).sort()).toEqual([
@@ -148,7 +139,7 @@ describe('the "Always" rules a device made', () => {
     ])
 
     // One rule: the others stay.
-    const one = clearDeviceRules(sources(), { node: f.callerNode, threadId: thread.id, ruleId: 'fp-device-a' })
+    const one = clearDeviceRules(sources(), f.callerNode, { threadId: thread.id, ruleId: 'fp-device-a' })
     expect(one.removed).toBe(1)
     expect(one.rules.map((row) => row.rule.id).sort()).toEqual(['fp-device-b', 'fp-device-c'])
     expect(f.mms.orchestrator.listApprovalRules(thread.id).map((row) => row.id).sort()).toEqual([
@@ -157,13 +148,13 @@ describe('the "Always" rules a device made', () => {
       'fp-theirs'
     ])
     // A rule of the owner's, or of another device, is out of reach even when named.
-    expect(clearDeviceRules(sources(), { node: f.callerNode, threadId: thread.id, ruleId: 'fp-mine' }).removed).toBe(0)
-    expect(clearDeviceRules(sources(), { node: f.callerNode, threadId: thread.id, ruleId: 'fp-theirs' }).removed).toBe(0)
+    expect(clearDeviceRules(sources(), f.callerNode, { threadId: thread.id, ruleId: 'fp-mine' }).removed).toBe(0)
+    expect(clearDeviceRules(sources(), f.callerNode, { threadId: thread.id, ruleId: 'fp-theirs' }).removed).toBe(0)
     // The rule of another thread is not reached by naming this one.
-    expect(clearDeviceRules(sources(), { node: f.callerNode, threadId: thread.id, ruleId: 'fp-device-c' }).removed).toBe(0)
+    expect(clearDeviceRules(sources(), f.callerNode, { threadId: thread.id, ruleId: 'fp-device-c' }).removed).toBe(0)
 
     // Every rule of the device, in every thread.
-    const all = clearDeviceRules(sources(), { node: f.callerNode })
+    const all = clearDeviceRules(sources(), f.callerNode)
     expect(all.removed).toBe(2)
     expect(all.rules).toEqual([])
     expect(f.mms.orchestrator.listApprovalRules(thread.id).map((row) => row.id).sort()).toEqual(['fp-mine', 'fp-theirs'])
@@ -176,29 +167,17 @@ describe('the "Always" rules a device made', () => {
   }, 60_000)
 })
 
-describe('the Devices screen requests', () => {
-  it('take exactly their keys', () => {
-    const node = newId('node')
-    expect(validateActivityParams('bridge.activity', { node })).toEqual({ node })
-    expect(() => validateActivityParams('bridge.activity', {})).toThrow()
-    expect(() => validateActivityParams('bridge.activity', { node, extra: 1 })).toThrow()
-    expect(() => validateActivityParams('bridge.activity', { node: 'nod_x' })).toThrow()
-    expect(validateActivityParams('bridge.clearDeviceRules', { node })).toEqual({ node })
-    expect(validateActivityParams('bridge.clearDeviceRules', { node, threadId: 't', ruleId: 'r' })).toEqual({
-      node,
-      threadId: 't',
-      ruleId: 'r'
-    })
-    // A rule is named by its thread and its id together.
-    expect(() => validateActivityParams('bridge.clearDeviceRules', { node, ruleId: 'r' })).toThrow()
-    expect(() => validateActivityParams('bridge.clearDeviceRules', { node, threadId: 't' })).toThrow()
-    expect(validateActivityParams('bridge.messageSenders', { threadId: 't' })).toEqual({ threadId: 't' })
-    expect(() => validateActivityParams('bridge.messageSenders', { threadId: '' })).toThrow()
-    expect(() => validateActivityParams('bridge.hub.get' as never, {})).toThrow()
-  })
-})
-
 describe('the words for what a device did', () => {
+  it('name the computer it was done on when they are read on another one', () => {
+    const place = { name: 'Studio', at: 'on Studio' }
+    const said = (method: string, outcome = 'ok', kind: 'change' | 'refused' = 'change') => describeActivityEntry({ method, outcome, kind }, place)
+    expect(said('thread.first_use')).toBe('Made its first change on Studio')
+    expect(said('browser.open')).toBe('Opened a server of Studio in its browser')
+    expect(said('pty.close', 'owner_stopped; in 12 B; out 0 B')).toBe('A terminal ended: stopped on Studio (typed 12 B, shown 0 B)')
+    expect(said('editor.open', 'no_ssh_server', 'refused')).toBe('Refused: Studio has no SSH server running (tried: opened its editor on Studio)')
+    expect(describeDeviceActivity([{ method: 'deviceAccess.set', count: 2 }], place)).toBe('Changed what devices may do on Studio 2 times')
+  })
+
   it('has words for every change a routed row can make', () => {
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       if (row.durable) expect(AUDITED_CHANGE_METHODS, method).toContain(method)

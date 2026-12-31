@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useRef, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import type { Element, ElementContent, Root } from "hast";
+import type { PluggableList } from "unified";
 import { defaultRehypePlugins, parseMarkdownIntoBlocks, Streamdown, type Components } from "streamdown";
 import { Children, cloneElement, isValidElement } from "react";
 import { cn } from "./utils/cn";
@@ -9,6 +10,8 @@ import { MessageImage } from "./message-image";
 import { codeHighlighter } from "./code-highlighter";
 import { codeBlockPre } from "./code-block";
 import { classifyLink, inlineCodeFileHref, routeLink, safeMarkdownUrl } from "../../../utils/chatLinks";
+import { useLinkClick } from "../../../hooks/useLinkClick";
+import { PictureRow } from "../../../lib/pictureRow";
 import { LinkLabel, threadLinkLabel } from "./link-label-view";
 import { ThreadChip } from "../../../components/ThreadChip";
 import { BotTag } from "../../../components/bots/BotTag";
@@ -17,6 +20,7 @@ import { showChatOnly } from "../../../../shared/chatOnly";
 import { parseThreadLink, THREAD_LINK_PREFIX } from "../../../../shared/threadLink";
 import { BOT_LINK_PREFIX } from "../../../../shared/botLink";
 import { copyMathAsTex } from "../../../markdown/math/copyMathAsTex";
+import { endInParagraph, KeepSelection, selectSnippet } from "../../../lib/transcriptSelection";
 import {
   hideUnclosedMathFence,
   mayContainMath,
@@ -277,6 +281,37 @@ function withoutBreaksBetweenBlocks(children: ReactNode): ReactNode {
   );
 }
 
+const tagOf = (part: ReactNode) => (isValidElement<{ node?: { tagName?: unknown } }>(part) ? part.props.node?.tagName ?? part.type : undefined);
+
+/**
+ * Pictures stand on a line of their own, those with no words between them side by side (`PictureRow`). The line
+ * break the source has beside one is that line's end: prose draws a newline as a break (see above), which would leave an
+ * empty line there.
+ */
+function withPictureLines(children: ReactNode): ReactNode {
+  const parts = Children.toArray(children);
+  if (!parts.some((part) => tagOf(part) === "img")) return children;
+  const lines = parts.flatMap((part, index) => {
+    const after = tagOf(parts[index - 1]) === "img";
+    if (after && tagOf(part) === "br") return [];
+    if (typeof part !== "string") return [part];
+    const start = after || (tagOf(parts[index - 1]) === "br" && tagOf(parts[index - 2]) === "img") ? part.replace(/^\s+/, " ") : part;
+    return [tagOf(parts[index + 1]) === "img" ? start.replace(/\s+$/, " ") : start];
+  });
+  const drawn: ReactNode[] = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    let end = index;
+    let count = 1;
+    for (let next = index; tagOf(lines[next]) === "img"; next = lines[end + 1] === " " ? end + 2 : end + 1) {
+      if (next > index) count += 1;
+      end = next;
+    }
+    drawn.push(end > index ? <PictureRow key={`pictures-${index}`} count={count}>{lines.slice(index, end + 1)}</PictureRow> : lines[index]);
+    index = end;
+  }
+  return drawn;
+}
+
 const ALERT_KINDS = {
   note: "Note",
   tip: "Tip",
@@ -338,6 +373,10 @@ export type MarkdownProps = {
    * typed casually stays as typed (`guardCasualMarkdown`), and each attachment bracket can be its chip (`markSentChips`).
    */
   person?: boolean;
+  /** False: `$` is a dollar, and nothing is typeset. Absent: as the setting says. */
+  math?: boolean;
+  /** In place of Streamdown's own. Kept for the module's life, and always the same for one `components`: blocks are cached by that. */
+  remarkPlugins?: PluggableList;
 };
 
 /** Splits text into blocks as Streamdown does, counting the blocks it splits (see render-counts). */
@@ -461,6 +500,16 @@ function FileLinkAnchor({ href, path, children, ...props }: ComponentProps<"a"> 
   );
 }
 
+/** A link to a website or a bot's message. */
+function FollowedLink({ href, children, ...props }: ComponentProps<"a"> & { href: string }) {
+  const follow = useLinkClick();
+  return (
+    <a {...props} href={href} onClick={(event) => follow(href, event)} className="an-md-link">
+      <LinkLabel href={href}>{children}</LinkLabel>
+    </a>
+  );
+}
+
 function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, threadChip = true) {
   if (!href) return <span>{children}</span>;
   const routedHref = restoreMousseHref(href);
@@ -474,15 +523,14 @@ function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, t
   if (route.kind === "file" || route.kind === "relative-file") {
     return <FileLinkAnchor {...props} href={routedHref} path={route.path}>{children}</FileLinkAnchor>;
   }
+  return <FollowedLink {...props} href={routedHref}>{children}</FollowedLink>;
+}
+
+function PlainQuote({ children, ...props }: ComponentProps<"blockquote">) {
   return (
-    <a
-      {...props}
-      href={routedHref}
-      onClick={(event) => { event.preventDefault(); routeLink(routedHref); }}
-      className="an-md-link"
-    >
-      <LinkLabel href={routedHref}>{children}</LinkLabel>
-    </a>
+    <blockquote className="an-md-blockquote" {...props}>
+      {withoutBreaksBetweenBlocks(children)}
+    </blockquote>
   );
 }
 
@@ -518,7 +566,7 @@ const markdownComponents: Components = {
   ),
   p: ({ children, ...props }) => (
     <p className="an-md-p" {...props}>
-      {children}
+      {withPictureLines(children)}
     </p>
   ),
   ul: ({ children, className, ...props }) => (
@@ -533,7 +581,7 @@ const markdownComponents: Components = {
   ),
   li: ({ children, className, node, ...props }) => (
     <li {...props} className={cn("an-md-li", className)} data-checked={isTickedTask(node) ? "" : undefined}>
-      {withoutBreaksBetweenBlocks(children)}
+      {withoutBreaksBetweenBlocks(withPictureLines(children))}
     </li>
   ),
   // Inline code is plain text on a light tint: no border and no token colours, so it reads as part
@@ -562,14 +610,7 @@ const markdownComponents: Components = {
         </div>
       );
     }
-    return (
-      <blockquote
-        className="an-md-blockquote"
-        {...props}
-      >
-        {withoutBreaksBetweenBlocks(children)}
-      </blockquote>
-    );
+    return <PlainQuote {...props}>{children}</PlainQuote>;
   },
   hr: ({ ...props }) => (
     <hr className="an-md-hr border-an-border-color" {...props} />
@@ -627,8 +668,8 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
       box.toggleAttribute("data-more-left", hidden > 1 && box.scrollLeft > 1);
       box.toggleAttribute("data-more-right", hidden > 1 && box.scrollLeft < hidden - 1);
     };
-    mark();
     box.addEventListener("scroll", mark, { passive: true });
+    // It tells the first size too, once the page is laid out: measuring here would lay it out once more for every table.
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(mark);
     sizes?.observe(box);
     if (box.firstElementChild) sizes?.observe(box.firstElementChild);
@@ -649,6 +690,15 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
 /** Assigned tasks open thread links on click without looking them up on render. */
 export const markdownWithPlainThreadLinks: Partial<Components> = {
   a: (props) => renderMarkdownLink(props, false),
+};
+
+/**
+ * For words from other people (a Group's messages): a quote is a quote, never a box that says "Warning" as the app would,
+ * and a `mermaid` fence is its code.
+ */
+export const plainMarkdown: Partial<Components> = {
+  pre: codeBlockPre([]),
+  blockquote: ({ children, ...props }) => <PlainQuote {...props}>{children}</PlainQuote>,
 };
 
 // Inline math arrives as inline code tagged by remarkMousseMath.
@@ -880,12 +930,12 @@ function setupFor(images: MarkdownImages | undefined, override: Partial<Componen
  */
 const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
 
-export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components, person = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components, person = false, math: mathAllowed = true, remarkPlugins }: MarkdownProps) {
   countRender("Markdown");
   const trimmed = (person ? written : showChatOnly(written, { live: streaming })).replace(LEADING_BLANK_LINES, "");
   const content = person ? guardCasualMarkdown(trimmed) : trimmed;
   const renderMath = useRenderMath();
-  const math = renderMath && mayContainMath(content);
+  const math = mathAllowed && renderMath && mayContainMath(content);
   const ruled = setupFor(images, components);
   const live = useLiveMarkdown();
   const words = streaming && revealWords;
@@ -913,17 +963,20 @@ export const Markdown = memo(function Markdown({ content: written, className, st
       className={cn(
         "an-markdown",
         "overflow-hidden wrap-break-word",
-        "[&_li>p]:inline [&_li>p]:mb-0",
         className,
       )}
       onCopy={math ? copyMathAsTex : undefined}
+      onClick={endInParagraph}
+      onDoubleClick={selectSnippet}
       data-streaming={streaming || undefined}
       data-reveal-words={words || undefined}
     >
       <MarkdownSetupContext.Provider value={`${ruled ? `${ruled.setup}:` : ""}${math ? "math" : "plain"}${words ? ":words" : ""}${person ? ":person" : ""}`}>
+      <KeepSelection root={root}>
       <Streamdown
         components={ruled ? ruled[math ? "math" : "plain"] : math ? markdownMathComponents : markdownComponents}
         rehypePlugins={person ? images ? personImageRulePlugins : personPlugins : words ? images ? imageRulePluginsWithWords : threadPluginsWithWords : images ? imageRulePlugins : threadPlugins}
+        remarkPlugins={remarkPlugins}
         plugins={math ? markdownMathPlugins : markdownPlugins}
         BlockComponent={CachedBlock}
         parseMarkdownIntoBlocksFn={
@@ -942,6 +995,7 @@ export const Markdown = memo(function Markdown({ content: written, className, st
       >
         {safeContent}
       </Streamdown>
+      </KeepSelection>
       </MarkdownSetupContext.Provider>
     </div>
   );

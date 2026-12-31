@@ -1,8 +1,20 @@
-import { GROUP_HISTORY_LIMIT } from '../../shared/groupHistory'
+import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups'
+import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
+import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
+import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
+import { isTimeZone } from '../scheduled/computeNextRun'
+import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod, PrivatePage } from '../../shared/groupPermissions'
+import { validDraftInput } from './private/drafts'
+import { GROUP_FILE_CHUNK, isGroupFileSize, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
+import type { GroupMessageMethod, GroupMessagesEvent } from '../../shared/groupMessages'
 import {
+  isGroupMessageBody,
   isGroupMessageText as text,
+  isReadGroupMessageText as readText,
   GROUP_CHAT_METHODS,
   type GroupBotCalls,
+  type GroupLimits,
+  type GroupUncapped,
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
@@ -10,40 +22,19 @@ import {
   type GroupSummary,
   type GroupTransferCalls,
   type GroupWatchEvent,
+  type GroupWatched,
   type GroupWatchInput,
   type GroupCachedInput,
+  type GroupUnsent,
+  type GroupUnsentCalls,
+  type GroupUnsentMethod,
   type HostedGroupMethod
 } from '../../shared/groups'
-import type { CachedChannel } from './messageCache'
+import type { KeptChannel } from './messageCache'
+export { validMessageFiles } from './messageRules'
+import { answersMessages, fileInfo, index, isWholeCopy, messageEvents, messageInputs, messageOutputs, packedCopy, sendDetails, sha256, validMessageFiles, validPlace, validPlacement } from './messageRules'
+import { ANY, count, exact, flag, id, inputList, list, millis, sequence, size, token, type Fields, type Rule } from './rules'
 
-type Rule = (value: unknown) => boolean
-type Fields = Record<string, Rule>
-
-function exact(required: Fields, optional: Fields = {}): Rule {
-  return (value) => {
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return false
-    const proto = Object.getPrototypeOf(value)
-    if (proto !== Object.prototype && proto !== null) return false
-    for (const key of Reflect.ownKeys(value)) {
-      if (typeof key !== 'string') return false
-      const rule = Object.hasOwn(required, key)
-        ? required[key]
-        : Object.hasOwn(optional, key)
-          ? optional[key]
-          : undefined
-      const field = Object.getOwnPropertyDescriptor(value, key)!
-      if (!rule || !field.enumerable || !('value' in field) || !rule(field.value)) return false
-    }
-    return Object.keys(required).every((key) => Object.hasOwn(value, key))
-  }
-}
-
-const id: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
-const count: Rule = (v) =>
-  typeof v === 'string' && /^(0|[1-9]\d{0,18})$/.test(v) && BigInt(v) <= 0x7fffffffffffffffn
-const sequence: Rule = (v) => count(v) && v !== '0'
-const flag: Rule = (v) => typeof v === 'boolean'
-const size: Rule = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0 && v <= 0xffffffff
 const cursor: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_-]{1,256}$/.test(v)
 const name: Rule = (v) =>
   typeof v === 'string' &&
@@ -55,17 +46,8 @@ const name: Rule = (v) =>
 const role: Rule = (v) => v === 'owner' || v === 'admin' || v === 'member'
 const group = { groupId: id }
 const channel = { ...group, channelId: id }
-const channelSummary = { channelId: id, name, isGeneral: flag, unread: size }
+const channelSummary = { channelId: id, name, isGeneral: flag, unread: size, unreadReplies: size }
 const channelSummaryOpt = { maxRead: count }
-const list =
-  (rule: Rule, key?: string, max = 256): Rule =>
-  (v) =>
-    Array.isArray(v) &&
-    v.length <= max &&
-    v.every((item) => rule(item)) &&
-    new Set(key ? v.map((item) => item[key]) : v).size === v.length
-// A Group has no limit on people or bots.
-const ANY = Number.MAX_SAFE_INTEGER
 const summary = {
   ...group,
   name,
@@ -74,7 +56,7 @@ const summary = {
   role,
   membersCanAddChannels: flag,
   membersCanInvite: flag,
-  channels: list(exact(channelSummary, channelSummaryOpt), 'channelId')
+  channels: list(exact(channelSummary, channelSummaryOpt), 'channelId', ANY)
 }
 const discoveredSummary = exact({
   ...group,
@@ -93,25 +75,187 @@ const unreachableSummary = exact({
   channels: (v) => Array.isArray(v) && v.length === 0
 })
 const member = exact({ memberId: id, name, role })
+export const validAudienceInput = exact(channel)
+const channelAudience = exact({
+  ...channel, revision: count, open: flag,
+  readers: list(exact({
+    memberId: id, name, role, because: list((why) => why === 'member' || why === 'botOwner')
+  }), 'memberId', ANY),
+  bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY)
+})
+
+/** One client snapshot. Never combine a list of members from one revision with bots from another. */
+export function readChannelAudience(
+  place: GroupPermissionCalls['groups.audience'][0], value: unknown
+): GroupAudience | undefined {
+  if (!validAudienceInput(place) || !channelAudience(value)) return
+  const reply = value as {
+    groupId: string; channelId: string; revision: string; open: boolean
+    readers: { memberId: string; name: string; because: string[] }[]
+    bots: { botId: string; name: string; ownerMemberId: string }[]
+  }
+  const version = Number(reply.revision)
+  if (reply.groupId !== place.groupId || reply.channelId !== place.channelId ||
+      !Number.isSafeInteger(version) || !reply.readers.length) return
+  const owners = new Map(reply.bots.map((bot) => [bot.ownerMemberId, bot.botId]))
+  const readers: GroupAudience['readers'] = []
+  for (const { memberId, name, because } of reply.readers) {
+    const botId = owners.get(memberId)
+    if (!because.length || because.includes('botOwner') !== !!botId) return
+    owners.delete(memberId)
+    if (because.includes('member')) readers.push({ memberId, name, why: 'member' })
+    else readers.push({ memberId, name, why: 'bot_owner', botId })
+  }
+  if (owners.size) return
+  return {
+    version, everyone: reply.open, readers, laterReadEarlier: true,
+    bots: reply.bots.map(({ botId, name }) => ({ botId, name }))
+  }
+}
 const look: Rule = (v) =>
   typeof v === 'string' && v.length <= 64 && /^v1(?:\|[a-z0-9_]{1,16}){5}$/.test(v)
 const bot = exact(
   { botId: id, name, ownerMemberId: id, online: flag },
   { look, inactive: (v) => v === true }
 )
-const message = exact(
-  { messageId: id, sequence, memberId: id, text },
-  { botId: id, mentions: list(id, undefined, 32) }
-)
-// Client operation tokens: 1-128 ASCII letters, digits or `-_:.` (the child's journal key).
-const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(v)
+const draftFiles: Rule = (v) => Array.isArray(v) && v.length > 0 && list(exact({ ...fileInfo, fileId: id }), 'fileId', ANY)(v)
 // An opaque Join locator the user pasted. Printable ASCII only; the child parses it.
 const locator: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,4096}$/.test(v)
 const hex: Rule = (v) => typeof v === 'string' && /^(?:[a-f0-9]{2}){1,64}$/.test(v)
-const millis: Rule = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0
 const host: Rule = (v) => typeof v === 'string' && /^[\x21-\x7e]{1,261}$/.test(v)
 const op = { opId: token }
 const edit = { ...group, ...op, expectedRevision: count }
+const version: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 0
+const privatePlace = { ...group, conversationId: id }
+const people = { memberIds: inputList(id, undefined, ANY), botIds: inputList(id, undefined, ANY) }
+const privateSend = { clientMessageId: id, text, mentions: inputList(id, undefined, 32), audienceVersion: version }
+const revisionChange = { ...group, ...op, expectedVersion: version }
+const requestChange = { ...group, ...op, requestId: token }
+const approval = { ...op, approvalId: token }
+const digest: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v)
+const person = exact({ kind: (v) => v === 'person', memberId: id })
+const namedRole = exact({ kind: (v) => v === 'role', roleId: id })
+const everyone = exact({ kind: (v) => v === 'everyone' })
+const holders = inputList((v) => person(v) || namedRole(v) || everyone(v), undefined, ANY)
+const abilityShape = exact({ abilityId: token, version, to: holders }, {
+  scope: inputList(token), tools: inputList(exact({ id: token, digest }), 'id'), alone: flag
+})
+const abilityChange = (adding: boolean): Rule => value => {
+  if (!abilityShape(value)) return false
+  const { abilityId, to, scope, tools } = value as GroupPermissionCalls['groups.rights.save'][0]['abilities'][number]
+  if (abilityId !== 'free_busy' && abilityId !== 'create_event') return tools === undefined
+  if (!scope) return tools === undefined && (!adding || !to.length)
+  if (adding && ((!scope.length && to.length) || (tools?.length ?? 0) !== scope.length)) return false
+  return (tools ?? []).every(tool => scope.includes(tool.id))
+}
+const aboutText = (uncapped = false): Rule =>
+  (v: unknown) => typeof v === 'string' && (uncapped || v.length <= 2000) && !/[\u0000\p{Cs}]/u.test(v)
+const reviseText = (uncapped = false): Rule =>
+  (v: unknown) => text(v) && (uncapped || [...v].length <= 4000)
+const rights = (adding: boolean, botTextUncapped = false) => ({
+  about: aboutText(botTextUncapped),
+  skills: inputList(token),
+  abilities: inputList(abilityChange(adding), 'abilityId')
+})
+const admission = { ...channel, ...op, ...rights(true), mousseBotId: token, snapshotId: digest }
+const admissionOptions = { privateAnswers: holders }
+
+// Keep proposed phone inputs separate from local window permissions. memberId
+// is a claim to compare with the authenticated Group binding, never authority.
+const phoneInputs = {
+  'groups.phone.personal.list': exact({ ...group, memberId: id }),
+  'groups.phone.personal.add': exact({ ...admission, memberId: id }, admissionOptions),
+  'groups.phone.personal.status': exact({ ...group, ...op, memberId: id })
+}
+
+export function validPhoneProposal(method: string, value: unknown): boolean {
+  return Object.hasOwn(phoneInputs, method) && phoneInputs[method as keyof typeof phoneInputs](value)
+}
+
+// Same-account computer calls carry cross-device spaceId (never a per-device groupId) and no claimed memberId;
+// B resolves spaceId to its own joined Group and reads its own verified Group session.
+const computerSpace = { spaceId: id }
+const computerAdmission = { ...computerSpace, channelId: id, ...op, ...rights(true), mousseBotId: token, snapshotId: digest }
+const computerInputs = {
+  'groups.computer.personal.list': exact(computerSpace),
+  'groups.computer.personal.add': exact(computerAdmission, admissionOptions)
+}
+
+export function validComputerProposal(method: string, value: unknown): boolean {
+  return Object.hasOwn(computerInputs, method) && computerInputs[method as keyof typeof computerInputs](value)
+}
+
+const permissionInputs: Record<GroupPermissionMethod, Rule> = {
+  'groups.features': exact(group),
+  'groups.audience': (v) => validAudienceInput(v) || exact({ ...channel, conversationId: id })(v),
+  'groups.private.preview': exact({ ...channel, ...people }, { under: id }),
+  'groups.private.list': exact(group, { channelId: id }),
+  'groups.private.start': exact({ ...channel, ...people, ...privateSend }, { under: id }),
+  'groups.private.open': exact(privatePlace, { after: count }),
+  'groups.private.history': exact({ ...privatePlace, before: sequence }),
+  'groups.private.send': exact({ ...privatePlace, ...privateSend }),
+  'groups.private.people': exact({ ...privatePlace, ...people, ...op, audienceVersion: version }),
+  'groups.private.drafts.list': (v) => validDraftInput('groups.private.drafts.list', v),
+  'groups.private.drafts.save': (v) => validDraftInput('groups.private.drafts.save', v),
+  'groups.requests.list': exact(channel, { conversationId: id }),
+  'groups.requests.cancel': exact(requestChange),
+  'groups.requests.confirm': exact({ ...requestChange, digest, yes: flag }),
+  'groups.requests.mine': exact(requestChange),
+  'groups.roles.list': exact(group),
+  'groups.roles.save': exact({ ...revisionChange, name, memberIds: people.memberIds }, { roleId: id }),
+  'groups.roles.remove': exact({ ...revisionChange, roleId: id }),
+  'groups.rights.read': exact({ ...group, botId: id }),
+  'groups.rights.save': exact({ ...revisionChange, ...rights(false), botId: id }, { privateAnswers: holders, rolesVersion: version }),
+  'groups.rights.agree': exact({ ...revisionChange, botId: id, agreementId: token, yes: flag }),
+  'groups.personal.list': exact(group),
+  'groups.tools.list': exact(group),
+  'groups.tools.signIn': exact({ ...group, toolId: token, attemptId: token }),
+  'groups.tools.cancel': exact({ ...group, attemptId: token }),
+  'groups.tools.remove': exact({ ...group, toolId: token, ...op }),
+  'groups.personal.add': exact(admission, admissionOptions),
+  'groups.phone.review.list': exact({}),
+  'groups.phone.review.confirm': exact({ ...group, reviewId: id, digest }),
+  'groups.phone.review.end': exact({ ...group, reviewId: id }),
+  'groups.approvals.list': exact({}),
+  'groups.approvals.decide': exact({ ...approval, digest, decision: (v) => v === 'once' || v === 'today' || v === 'reject' }),
+  'groups.approvals.revise': exact({ ...approval, digest }, {
+    text: (v) => text(v) && [...v].length <= 4000, memberIds: people.memberIds, withoutOthersSource: (v) => v === true
+  }),
+  'groups.approvals.end': exact(approval),
+  'groups.receipts.list': exact({ ...group, botId: id }, { cursor })
+}
+
+const receiptLine = exact({
+  // What is read back takes any number of bots: a newer writer may record more than three.
+  id, at: version, askerId: id, botIds: list(id, undefined, ANY),
+  ability: v => ['answer', 'free_busy', 'calendar_details', 'create_event', 'files', 'project_status', 'deploy', 'private_answers'].includes(v as string),
+  result: v => ['read', 'done', 'refused', 'unknown', 'sent_with_ok'].includes(v as string)
+})
+const receiptPage = exact({ receipts: list(receiptLine, 'id', 50) }, { next: cursor })
+type Receipts = GroupPermissionCalls['groups.receipts.list']
+export function validReceiptPage(input: Receipts[0], value: unknown): value is Receipts[1] {
+  if (!receiptPage(value)) return false
+  const { next, receipts } = value as Receipts[1]
+  return (!next || (receipts.length > 0 && next !== input.cursor)) &&
+    receipts.every(r => r.botIds.includes(input.botId) && (r.result !== 'sent_with_ok' || r.ability === 'private_answers'))
+}
+
+export function validPermissionInput<M extends GroupPermissionMethod>(
+  method: M,
+  value: unknown,
+  uncapped?: Partial<GroupUncapped>
+): value is GroupPermissionCalls[M][0] {
+  if (!Object.hasOwn(permissionInputs, method)) return false
+  if (method === 'groups.rights.save' && uncapped?.botText === true)
+    return exact({ ...revisionChange, ...rights(false, true), botId: id }, { privateAnswers: holders, rolesVersion: version })(value)
+  if (method === 'groups.personal.add' && uncapped?.botText === true)
+    return exact({ ...channel, ...op, ...rights(true, true), mousseBotId: token, snapshotId: digest }, admissionOptions)(value)
+  if (method === 'groups.approvals.revise' && uncapped?.approvals === true)
+    return exact({ ...approval, digest }, {
+      text: reviseText(true), memberIds: people.memberIds, withoutOthersSource: (v) => v === true
+    })(value)
+  return permissionInputs[method](value)
+}
 const roster = { name, memberIds: list(id, undefined, ANY), botIds: list(id, undefined, ANY) }
 const revision = exact({ revision: count })
 const saved = exact({ revision: count, channelId: id })
@@ -122,8 +266,17 @@ const joinResult: Rule = (v) =>
   exact({ ...joinOp, state: (s) => s === 'joined', ...group, memberId: id }, { channelId: id })(v) ||
   exact({ ...joinOp, state: (s) => s === 'failed', errorCode: (c) => c === 'closed' })(v) ||
   exact({ ...joinOp, state: (s) => s === 'cancelled' })(v)
-// `floor`: retention removed messages up to that sequence (newer clients send it only when there are any).
-const page = exact({ ...channel, head: count, messages: list(message, 'messageId', 12) }, { floor: count, maxRead: count })
+// A private conversation has its own numbers, one after the other. What is read back is taken at any size: a newer
+// writer may send more than this one does (`sendFields` keeps its limits).
+const privateMessage = { messageId: id, sequence, memberId: id, text: readText }
+const privateDetails = { botId: id, mentions: list(id, undefined, ANY), files: validMessageFiles, fallback: (v: unknown) => v === true }
+const pageWith = (max: number) => exact(
+  { ...channel, head: count, messages: list(exact(privateMessage, privateDetails), 'messageId', max) },
+  { floor: count, maxRead: count }
+)
+const page = pageWith(12)
+// `groups.private.open` with an explicit `after` cursor returns up to `CONTINUATION` (64) messages.
+const continuationPage = pageWith(64)
 // A floor never passes the head, and every message returned is after it.
 function aboveFloor(value: unknown) {
   const p = value as { head: string; floor?: string; messages: { sequence: string }[] }
@@ -131,31 +284,22 @@ function aboveFloor(value: unknown) {
   const floor = BigInt(p.floor)
   return floor <= BigInt(p.head) && p.messages.every((m) => BigInt(m.sequence) > floor)
 }
-const cachedPage = exact(
+const keptChannel = exact(
   {
     ...channel,
-    v: (v) => v === 1,
+    ...packedCopy.required,
+    v: (v) => v === 3,
     myMemberId: id,
-    meta: flag,
     days: size,
     keptUntil: millis,
-    seen: (v) => Array.isArray(v) && v.length > 0 && list(exact({ from: count, at: millis }), 'from', 1024)(v),
-    head: count,
     members: list(member, 'memberId', ANY),
-    bots: list(bot, 'botId', ANY),
-    messages: list(message, 'messageId', GROUP_HISTORY_LIMIT)
+    bots: list(bot, 'botId', ANY)
   },
-  { floor: count }
+  packedCopy.optional
 )
-/** A file of the message cache: the exact shape, with every message between its floor and head and none missing. */
-export function validCached(value: unknown): value is CachedChannel {
-  if (!cachedPage(value) || !aboveFloor(value)) return false
-  const { head, messages } = value as CachedChannel
-  const start = BigInt(head) - BigInt(messages.length)
-  return messages.every((m, i) => BigInt(m.sequence) === start + BigInt(i + 1))
-}
-const cachedInput = exact(channel, { includeMeta: (v) => v === true })
-export const validCachedInput = (value: unknown): value is GroupCachedInput => cachedInput(value)
+/** A file of the message cache: the exact shape, with every message between its floor and head. */
+export const validKept = (value: unknown): value is KeptChannel => keptChannel(value) && isWholeCopy(value as KeptChannel)
+export const validCachedInput = exact(channel) as (value: unknown) => value is GroupCachedInput
 // A mute is personal: it answers with the channel and its new state, never a revision.
 const muteState = exact({ ...channel, muted: flag })
 const editInputs = {
@@ -165,9 +309,9 @@ const editInputs = {
   'groups.pending.list': exact(group, { cursor: id }),
   'groups.pending.decide': exact({ ...edit, requestId: id, approve: flag }),
   'groups.commands.status': exact({ ...group, ...op }),
-  'groups.channels.create': exact({ ...edit, ...roster }),
+  // A new channel has no bots: none can be added to one.
+  'groups.channels.create': exact({ ...edit, ...roster, botIds: list(id, undefined, 0) }),
   'groups.channels.update': exact({ ...edit, ...roster, channelId: id }),
-  'groups.history': exact({ ...channel, before: sequence }, { includeMeta: (v) => v === true }),
   'groups.permissions': exact({ ...edit, membersCanAddChannels: flag, membersCanInvite: flag }),
   'groups.retention': exact({ ...edit, retentionDays: (v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0 && v <= 36500 }),
   'groups.channels.posting': exact({ ...edit, channelId: id, adminsOnly: flag }),
@@ -182,18 +326,17 @@ const editInputs = {
 const editOutputs = {
   'groups.invite': (v: unknown) => memberInvite(v) || revision(v),
   'groups.pending.list': exact(
-    { ...group, requests: list(exact({ requestId: id, displayName: name, comparison: hex, expires: millis }), 'requestId', 16) },
+    { ...group, requests: list(exact({ requestId: id, displayName: name, comparison: hex, expires: millis }), 'requestId', ANY) },
     { next: id }
   ),
   'groups.pending.decide': revision,
   'groups.commands.status': exact({
     ...op,
     state: (s) => s === 'committed',
-    result: (r) => memberInvite(r) || saved(r) || registered(r) || transferReceipt(r) || revision(r) || muteState(r)
+    result: (r) => memberInvite(r) || saved(r) || transferReceipt(r) || revision(r) || muteState(r)
   }),
   'groups.channels.create': saved,
   'groups.channels.update': saved,
-  'groups.history': page,
   'groups.permissions': revision,
   'groups.retention': revision,
   'groups.channels.posting': revision,
@@ -202,7 +345,9 @@ const editOutputs = {
   'groups.delete': revision,
   // A Mousse Plus invitation names no server: Plus finds its node when the join asks for a pass.
   'groups.join.preview': (v) =>
-    exact({ kind: (k) => k === 'standalone', host, fingerprint: hex, expires: millis })(v) ||
+    // Without `trust` (an older client) it is a server this profile knows: any other is refused before this answer.
+    exact({ kind: (k) => k === 'standalone' || k === 'device', host, fingerprint: hex, expires: millis },
+      { trust: t => t === 'known' || t === 'new' || t === 'changed' })(v) ||
     exact({ kind: (k) => k === 'managed', expires: millis })(v),
   'groups.join': joinResult,
   // `retry`: the server holds no request for a join whose reply was lost (newer clients).
@@ -211,41 +356,14 @@ const editOutputs = {
   'groups.join.cancel': (v) => joinResult(v) || exact({ ...joinOp, state: (s) => s === 'retry' })(v)
 } satisfies Record<keyof GroupEditCalls, Rule>
 
-// Bot ops (mousse-spaces #59, #60, #65). Exact shapes: nothing else, so no private key, ever crosses into MMS.
-const publicKey: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{130}$/.test(v)
-const registered = exact({ revision: count, botId: id })
-const ownBot = { ...group, botId: id }
+// Members' own bots: read, and taken out.
 const botInputs = {
-  'groups.bots.prepare': exact({ ...group, ...op, name }),
-  'groups.bots.register': (v: unknown) =>
-    exact({ ...edit, name })(v) || exact({ ...edit, name, ownerMemberId: id, publicKey })(v),
-  'groups.bots.approve': exact({ ...edit, botId: id, publicKey }),
   'groups.bots.remove': exact({ ...edit, botId: id }),
-  'groups.bots.look': exact({ ...edit, botId: id, look }),
-  'groups.bots.list': exact(group),
-  'groups.bots.pending': exact(group),
-  'groups.bots.mentions': exact(ownBot, { after: count }),
-  'groups.bots.reply': exact({ ...channel, ...op, botId: id, text }),
-  'groups.bots.reply.status': exact({ ...ownBot, ...op })
+  'groups.bots.pending': exact(group)
 } satisfies Record<keyof GroupBotCalls, Rule>
-// A mention too large for one reply frame alone comes with its text shortened and `truncated: true` (#60).
-const mention = exact(
-  { cursor: sequence, channelId: id, messageId: id, memberId: id, sequence, text },
-  { truncated: (v) => v === true }
-)
 const botOutputs = {
-  'groups.bots.prepare': exact({ ...group, name, publicKey }),
-  'groups.bots.register': registered,
-  'groups.bots.approve': revision,
   'groups.bots.remove': revision,
-  'groups.bots.look': revision,
-  'groups.bots.list': exact({ ...group, bots: list(exact({ botId: id, name }), 'botId', ANY) }),
-  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY) }),
-  'groups.bots.mentions': exact({ ...ownBot, start: count, head: count, mentions: list(mention, 'cursor', 12) }),
-  'groups.bots.reply': exact({ messageId: id, sequence }),
-  'groups.bots.reply.status': (v: unknown) =>
-    exact({ state: (s) => s === 'committed' || s === 'purged', messageId: id, sequence })(v) ||
-    exact({ state: (s) => s === 'not_committed', messageId: id })(v)
+  'groups.bots.pending': exact({ ...group, bots: list(exact({ botId: id, name, ownerMemberId: id }), 'botId', ANY) })
 } satisfies Record<keyof GroupBotCalls, Rule>
 
 // Creating on the profile's own server (D4). Handles are the client's opaque one-use tokens.
@@ -259,6 +377,8 @@ const creationState: Rule = (v) =>
   exact({ state: (s) => s === 'pending' })(v) ||
   exact({ state: (s) => s === 'failed', errorCode })(v)
 const deviceOp = { operationId: token }
+// SHA-256 of the private server key, as the pinned client prints it.
+const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const serverInputs = {
   'groups.protect': exact({ value: privateInput }),
   'groups.connect': exact({ intent: (v) => v === 'create', locator: (v) => v === 'server_link', codeHandle: handle }),
@@ -267,19 +387,20 @@ const serverInputs = {
   'groups.create': exact({ ...op, target: exact({ serverHandle: handle }), name, displayName: name }),
   'groups.status': exact(deviceOp),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, action: a => a === 'link' })(v) ||
     exact({ ...group, action: (a) => a === 'list' }, { cursor: id, revoked: flag })(v) ||
     exact({ ...edit, action: (a) => a === 'approve', requestId: id })(v) ||
     exact({ ...edit, action: (a) => a === 'revoke', deviceId: id })(v) ||
-    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id })(v)
+    exact({ ...deviceOp, action: (a) => a === 'add', group: id, memberId: id }, { server: fingerprint })(v) ||
+    exact({ ...deviceOp, action: (a) => a === 'add', locator })(v)
 } satisfies Record<keyof GroupServerCalls, Rule>
 const serverOutputs = {
   'groups.protect': exact({ codeHandle: handle }),
   'groups.connect': exact({
     candidateId: handle,
     host,
-    // The SHA-256 of the server key, as the pinned client prints it.
-    fingerprint: (f) => typeof f === 'string' && /^[0-9a-f]{64}$/.test(f),
-    trust: (t) => t === 'verified' || t === 'mismatch',
+    fingerprint,
+    trust: (t) => t === 'verified' || t === 'mismatch' || t === 'new' || t === 'changed',
     capabilities: (c) => Array.isArray(c) && c.length === 1 && c[0] === 'create'
   }),
   'groups.confirm': (v: unknown) =>
@@ -288,15 +409,16 @@ const serverOutputs = {
   'groups.create': creationState,
   'groups.status': (v: unknown) => creationState(v) || exact({ state: (s) => s === 'retry' })(v),
   'groups.devices': (v: unknown) =>
+    exact({ ...group, locator, expires: millis })(v) ||
     exact(
       {
         ...group,
         group: id,
         memberId: id,
-        devices: list(exact({ deviceId: id, current: flag, revoked: flag }, { addedAt: millis }), 'deviceId', 64),
-        requests: list(exact({ requestId: id, comparison: hex, expires: millis }), 'requestId', 64)
+        devices: list(exact({ deviceId: id, current: flag, revoked: flag }, { addedAt: millis }), 'deviceId', ANY),
+        requests: list(exact({ requestId: id, comparison: hex, expires: millis }), 'requestId', ANY)
       },
-      { next: id }
+      { next: id, server: fingerprint }
     )(v) ||
     exact({ revision: count, deviceId: id })(v) ||
     revision(v) ||
@@ -349,7 +471,7 @@ const transferInputs = {
 } satisfies Record<keyof GroupTransferCalls, Rule>
 const transferOutputs = {
   'groups.transfer.offer': transferOfferResult,
-  'groups.transfer.pending': exact({ ...group, offers: list(pendingTransferOffer, 'transferId', 64) }),
+  'groups.transfer.pending': exact({ ...group, offers: list(pendingTransferOffer, 'transferId', ANY) }),
   'groups.transfer.accept': exact({
     ...op,
     ...group,
@@ -361,28 +483,86 @@ const transferOutputs = {
   'groups.transfer.status': transferOfferResult
 } satisfies Record<keyof GroupTransferCalls, Rule>
 
+// Text is checked with its files (`sendWith`); how many mentions a Group takes, as it is sent (`groupMentionsFit` in `GroupService.call`).
+const sendFields = {
+  ...channel,
+  clientMessageId: id,
+  text: (v: unknown) => typeof v === 'string',
+  mentions: inputList(id, undefined, ANY)
+}
+/** A message to be sent, whose text can be blank when it has files. */
+const sendWith = (required: Fields, files: Rule, optional: Fields = {}): Rule => (v) =>
+  exact({ ...sendFields, ...required }, { ...optional, ...sendDetails, files })(v) && validPlacement(v) &&
+  isGroupMessageBody((v as { text: string }).text, (v as { files?: unknown[] }).files)
+/** When a message was written (Unix ms). */
+const written: Rule = (v) => Number.isSafeInteger(v) && (v as number) >= 1
+const shownName: Rule = (v) => typeof v === 'string' && v.length <= 1000
+const unsentFields = { input: sendWith({ createdAt: written }, draftFiles), myMemberId: id, groupName: shownName, channelName: shownName }
+const unsentState: Rule = (v) => v === 'queued' || v === 'failed'
+const unsentMessage = exact({ ...unsentFields, order: written, state: unsentState, maybe: flag }, { after: count })
+/** A message as it is kept (`UnsentMessages`). */
+export const validUnsent = (value: unknown): value is GroupUnsent => unsentMessage(value)
+const ownerName: Rule = (v) => typeof v === 'string' && /^[a-z0-9]{1,64}$/.test(v)
+const unsentInputs: Record<GroupUnsentMethod, Rule> = {
+  'groups.unsent.save': exact({ ...unsentFields, owner: ownerName }, { after: count }),
+  'groups.unsent.list': exact({ owner: ownerName }),
+  'groups.unsent.send': exact({ clientMessageId: id }),
+  'groups.unsent.mark': exact({ clientMessageId: id, state: unsentState, maybe: flag }),
+  'groups.unsent.remove': exact({ clientMessageId: id })
+}
+export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: unknown): value is GroupUnsentCalls[M][0] =>
+  Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
+
+const uploadId: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{16,128}$/.test(v)
+const base64: Rule = (v) => typeof v === 'string' && v.length <= Math.ceil(GROUP_FILE_CHUNK / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)
+const fileInputs: Record<GroupFileMethod, Rule> = {
+  'groups.files.offered': exact(group),
+  'groups.files.stage': exact({ ...channel, ...fileInfo, owner: ownerName }),
+  'groups.files.write': exact({ fileId: id, offset: isGroupFileSize, data: base64 }),
+  'groups.files.unstage': exact({ fileId: id }),
+  'groups.files.upload': exact({ clientMessageId: id }),
+  'groups.files.read': exact({ ...channel, messageId: id, index, offset: isGroupFileSize })
+}
+export const validFileInput = <M extends GroupFileMethod>(method: M, value: unknown): value is GroupFileCalls[M][0] =>
+  Object.hasOwn(fileInputs, method) && fileInputs[method](value)
+
+const uploadStart = exact({ uploadId, offset: isGroupFileSize }, { complete: flag })
+const uploadPart = exact({ uploadId, offset: isGroupFileSize, complete: flag })
+const fileBytes = exact({ offset: isGroupFileSize, size: isGroupFileSize, sha256, data: base64, more: flag })
+/** Where an upload stands. The client may have more of it than was sent now, never more than there is. */
+export const validUploadStart = (v: unknown, size: string): v is { uploadId: string; offset: string } =>
+  uploadStart(v) && Number((v as { offset: string }).offset) <= Number(size) &&
+  ((v as { complete?: boolean }).complete ?? (v as { offset: string }).offset === size) === ((v as { offset: string }).offset === size)
+/** The answer to a piece that ended at `end`. */
+export const validUploadPart = (v: unknown, upload: string, end: number, size: string): boolean =>
+  uploadPart(v) && (v as { uploadId: string }).uploadId === upload && Number((v as { offset: string }).offset) === end &&
+  (v as { complete: boolean }).complete === (end === Number(size))
+/** Bytes that follow on from `offset` and end where the file does. */
+export function validFileBytes(v: unknown, offset: string): v is GroupFileCalls['groups.files.read'][1] {
+  if (!fileBytes(v)) return false
+  const read = v as GroupFileCalls['groups.files.read'][1]
+  const end = Number(offset) + Buffer.byteLength(read.data, 'base64')
+  return read.offset === offset && end <= Number(read.size) && read.more === (end < Number(read.size)) && (!read.more || end > Number(offset))
+}
+
 const inputs: Record<GroupMethod, Rule> = {
+  'groups.server.review': exact({ locator }),
+  'groups.server.trust': exact({ operationId: token, candidateId: hex, fingerprint }),
   ...editInputs,
+  ...messageInputs,
   ...botInputs,
   ...serverInputs,
   ...transferInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group, { includeLook: (v) => v === true }),
-  'groups.channels.info': exact(channel),
-  'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true }),
-  'groups.send': exact({
-    ...channel,
-    clientMessageId: id,
-    text,
-    mentions: (v) =>
-      Array.isArray(v) &&
-      Reflect.ownKeys(v).length === v.length + 1 &&
-      list(id, undefined, 32)(v)
-  })
+  'groups.channels.info': exact(channel, { shown: (v) => v === true }),
+  'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
-  'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId') }, { next: cursor }),
+  'groups.server.review': exact({ candidateId: hex, host, fingerprint, network: n => n === 'public' || n === 'private', expires: millis }),
+  'groups.server.trust': exact({ state: s => s === 'trusted' }),
+  'groups.list': exact({ groups: list((v) => exact(summary)(v) || discoveredSummary(v) || unreachableSummary(v), 'groupId', ANY) }, { next: cursor }),
   'groups.info': exact({
     ...summary,
     retentionDays: size,
@@ -402,9 +582,9 @@ const outputs: Record<GroupMethod, Rule> = {
     },
     channelSummaryOpt
   ),
-  'groups.open': page,
-  'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }),
+  'groups.send': exact({ ...channel, clientMessageId: id, messageId: id, sequence }, { created: millis, committed: millis, parentId: id }),
   ...editOutputs,
+  ...messageOutputs,
   ...botOutputs,
   ...serverOutputs,
   ...transferOutputs
@@ -428,8 +608,13 @@ function validSummary(value: GroupSummary) {
   )
 }
 
-// A page may start at the retained tail, but an explicit cursor must never
-// advance across a gap. Counters travel as strings even above 2^53.
+/** An answer about a channel is of the one asked. A result of a change names only its message. */
+function samePlace(input: unknown, value: unknown, anyGroup: boolean) {
+  const i = input as { groupId: string; channelId: string }
+  const r = value as { groupId?: string; channelId?: string }
+  return (r.groupId === undefined || anyGroup || r.groupId === i.groupId) && (r.channelId === undefined || r.channelId === i.channelId)
+}
+
 export function validReply<M extends GroupMethod>(
   method: M,
   anyInput: GroupCalls[GroupMethod][0],
@@ -438,9 +623,10 @@ export function validReply<M extends GroupMethod>(
 ): value is GroupCalls[M][1] {
   const input = anyInput as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][0]
   if (!outputs[method](value)) return false
-  if ((method === 'groups.open' || method === 'groups.history') && !aboveFloor(value)) return false
+  if (method === 'groups.server.review' || method === 'groups.server.trust') return true
   if (Object.hasOwn(editOutputs, method)) return validEdit(method as keyof GroupEditCalls, anyInput, value)
-  if (Object.hasOwn(botOutputs, method)) return validBot(method as keyof GroupBotCalls, anyInput, value)
+  if (Object.hasOwn(messageOutputs, method)) return samePlace(anyInput, value, allowEnrolledHandle) && answersMessages(method as GroupMessageMethod, anyInput, value)
+  if (Object.hasOwn(botOutputs, method)) return !('groupId' in (value as object)) || (value as { groupId: string }).groupId === (anyInput as { groupId: string }).groupId
   if (Object.hasOwn(serverOutputs, method)) return validServer(method as keyof GroupServerCalls, anyInput, value)
   if (Object.hasOwn(transferOutputs, method)) return validTransfer(method as keyof GroupTransferCalls, anyInput, value)
   const result = value as GroupCalls[(typeof GROUP_CHAT_METHODS)[number]][1]
@@ -463,22 +649,50 @@ export function validReply<M extends GroupMethod>(
     return result.isGeneral
       ? result.name === 'general' && !result.canManage
       : result.name.toLowerCase() !== 'general'
-  if ('clientMessageId' in result)
-    return 'clientMessageId' in input && result.clientMessageId === input.clientMessageId
-  const after = 'after' in input && input.after !== undefined ? BigInt(input.after) : undefined
+  return 'clientMessageId' in input && 'clientMessageId' in result && result.clientMessageId === input.clientMessageId && result.parentId === input.parentId
+}
+
+export const validPrivateReceipt = exact({ ...channel, clientMessageId: id, messageId: id, sequence })
+
+/** Private messages follow each other without a gap. Counters travel as strings even above 2^53. */
+function follows(after: string | undefined, result: PrivatePage) {
+  const cursor = after !== undefined ? BigInt(after) : undefined
   const head = BigInt(result.head)
   // Without a cursor an empty page is a channel with nothing left: no messages, or all removed by retention.
-  const floor = 'floor' in result && result.floor !== undefined ? BigInt(result.floor) : 0n
+  const floor = result.floor !== undefined ? BigInt(result.floor) : 0n
   // A cursor below the floor starts at the floor.
-  if (!result.messages.length) return head === (after === undefined || after < floor ? floor : after)
+  if (!result.messages.length) return head === (cursor === undefined || cursor < floor ? floor : cursor)
   const start = head - BigInt(result.messages.length)
   return (
-    (after === undefined || start === (after < floor ? floor : after)) &&
+    (cursor === undefined || start === (cursor < floor ? floor : cursor)) &&
     result.messages.every((item, i) => BigInt(item.sequence) === start + BigInt(i + 1))
   )
 }
 
-// Replies echo what they answer: the same Group, channel, operation or a contiguous older page.
+/** Private `open` returns up to 12 messages without a cursor, and up to 64 on an explicit `after` continuation. */
+export function validPrivateOpenReply(
+  input: { groupId: string; channelId: string; after?: string },
+  value: unknown
+): value is PrivatePage {
+  const rule = input.after !== undefined ? continuationPage : page
+  if (!rule(value) || !aboveFloor(value)) return false
+  const result = value as PrivatePage
+  return result.groupId === input.groupId && result.channelId === input.channelId && follows(input.after, result)
+}
+
+/** An older page ends right before the message it was asked for, or at the newest one. */
+export function validPrivateHistoryReply(input: { groupId: string; channelId: string; before: string }, value: unknown): value is PrivatePage {
+  if (!page(value) || !aboveFloor(value)) return false
+  const { groupId, channelId, head: newest, messages } = value as PrivatePage
+  if (groupId !== input.groupId || channelId !== input.channelId) return false
+  const head = BigInt(newest)
+  const requested = BigInt(input.before) - 1n
+  const end = head < requested ? head : requested
+  const start = end - BigInt(messages.length) + 1n
+  return (!messages.length || start >= 1n) && messages.every((m, n) => BigInt(m.sequence) === start + BigInt(n))
+}
+
+// Replies echo what they answer: the same Group, channel or operation.
 function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown): boolean {
   const i = input as Record<string, unknown>
   const r = value as Record<string, unknown>
@@ -492,19 +706,6 @@ function validEdit(method: keyof GroupEditCalls, input: unknown, value: unknown)
   if (method === 'groups.channels.mute') return r.channelId === i.channelId && r.muted === i.muted
   if (method === 'groups.invite')
     return i.action === 'invite.issue' ? 'inviteId' in r && r.expires === i.expires : !('inviteId' in r)
-  if (method === 'groups.history') {
-    const page = value as GroupCalls['groups.history'][1]
-    if (page.channelId !== i.channelId) return false
-    // The page ends at min(head, before - 1): a cursor past the head reads the newest messages.
-    const head = BigInt(page.head)
-    const requested = BigInt(i.before as string) - 1n
-    const end = head < requested ? head : requested
-    const start = end - BigInt(page.messages.length) + 1n
-    return (
-      (!page.messages.length || start >= 1n) &&
-      page.messages.every((m, n) => BigInt(m.sequence) === start + BigInt(n))
-    )
-  }
   if (method === 'groups.pending.list')
     return !('next' in r) || !('cursor' in i) || r.next !== i.cursor
   return true
@@ -524,21 +725,39 @@ function validTransfer(method: keyof GroupTransferCalls, input: unknown, value: 
   return true
 }
 
-/** The client watches 1 to 8 channels of one Group. */
-export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, 8)(v) && (v as unknown[]).length > 0 }) as (
+/** A watch covers every channel of its Group that the member may read. */
+export const validWatchInput = exact({ ...group, channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0 }) as (
   value: unknown
 ) => value is GroupWatchInput
 // Newer clients (mousse-spaces #58) tag each watch: a decimal string unique within the process.
 const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0,19}$/.test(v) }
-const watchAck = exact({ ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count }), 'channelId', 8) }, watchTag)
-/** The client's `groups.watch` reply: the same Group and exactly the channels asked for. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string }[]; watchId?: string } {
+/**
+ * What a Group's server takes past the old limits, as a client that offers `groups.limits` reports it on a watch and
+ * when it changes (mousse-spaces#152). Exactly these two flags: anything else is a fault, like any other field.
+ */
+const groupLimits = exact({ unbounded: flag, longBody: flag })
+/**
+ * Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps,
+ * as reported on an opted-in watch and on `groups.changed` with reason `uncapped` (mousse-spaces#251).
+ */
+const groupUncapped = exact({ approvals: flag, botText: flag })
+const watchAck = exact(
+  { ...group, channels: list(exact({ channelId: id, place: validPlace, head: count }, { maxRead: count, floor: count, reset: (v) => v === true }), 'channelId', ANY) },
+  // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
+  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, uncapped: groupUncapped }
+)
+/** `reset`: the server is not where this computer left it, so what is kept of the channel says nothing any more. */
+export type AckedChannel = GroupWatched & { floor?: string; reset?: true }
+/** The client's `groups.watch` reply: the same Group, and every channel asked for. */
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: AckedChannel[]; watchId?: string; revision?: string; limits?: GroupLimits; uncapped?: GroupUncapped } {
   if (!watchAck(value)) return false
   const ack = value as { groupId: string; channels: { channelId: string }[] }
+  const named = ack.channels.map((c) => c.channelId)
   return (
     ack.groupId === input.groupId &&
-    ack.channels.length === input.channelIds.length &&
-    ack.channels.every((c) => input.channelIds.includes(c.channelId))
+    named.length === input.channelIds.length &&
+    new Set(named).size === named.length &&
+    named.every((id) => input.channelIds.includes(id))
   )
 }
 // The client's failure codes (`Failure` in mousse-spaces-client), and `unwatched` after `groups.unwatch`.
@@ -555,53 +774,38 @@ const endCodes = new Set([
   'unwatched',
   'pass_required',
   'pass_expired',
-  'pass_invalid'
+  'pass_invalid',
+  // The server holds less than was already seen, as after a restored backup.
+  'reset_required'
 ])
 const unwatchReply = exact({ ...group, unwatched: flag })
 /** The client's `groups.unwatch` reply for the same Group. */
 export const validUnwatchReply = (groupId: string, value: unknown): value is { groupId: string; unwatched: boolean } =>
   unwatchReply(value) && (value as { groupId: string }).groupId === groupId
 const changes: Rule[] = [
-  exact(
-    { ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'message', head: count },
-    { ...watchTag, mentions: list(id, undefined, 32), messageId: id }
-  ),
-  exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'read', maxRead: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, watchTag),
-  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag)
+  ...messageEvents(watchTag),
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'revision', revision: count }, { ...watchTag, channelsAdded: list(id, undefined, ANY), channelsRemoved: list(id, undefined, ANY) }),
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag),
+  // mousse-spaces#152 (docs/groups-wire-caps.md): what the Group's server takes changed on this watch's connection.
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag),
+  // mousse-spaces#251: whether every enrolled device of this owner reads past the old caps changed.
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'uncapped', uncapped: groupUncapped }, watchTag)
 ]
+
+type ClientEvent = Exclude<GroupWatchEvent, { reason: 'messages' }> | GroupMessagesEvent | GroupCapabilitiesEvent | GroupUncappedEvent
+/** mousse-spaces#152 (docs/groups-wire-caps.md): the client's word that what a Group's server takes changed. Not for a window as it is. */
+export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: GroupLimits }
+/** mousse-spaces#251: the client's word that owner-device uncapped gates changed. */
+export type GroupUncappedEvent = { groupId: string; reason: 'uncapped'; uncapped: GroupUncapped }
 /**
  * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol
  * fault); other events (a hosted pass step) are not for any window and are ignored.
  */
-export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent; watchId?: string } | 'ignore' | null {
+export function watchEvent(value: Record<string, unknown>): { event: ClientEvent; watchId?: string } | 'ignore' | null {
   if (value.ev !== 'groups.changed') return typeof value.ev === 'string' && !('re' in value) ? 'ignore' : null
   if (!changes.some((rule) => rule(value))) return null
   const { ev: _ev, watchId, ...event } = value
-  return { event: event as GroupWatchEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
-}
-
-// Bot replies echo the Group and bot they answer. Mentions come strictly after max(after, start), in order, up to the
-// head: never one from before the bot's start, so an older mention can never invoke it.
-function validBot(method: keyof GroupBotCalls, input: unknown, value: unknown): boolean {
-  const i = input as Record<string, unknown>
-  const r = value as Record<string, unknown>
-  if ('groupId' in r && r.groupId !== i.groupId) return false
-  if (method === 'groups.bots.prepare') return r.name === i.name
-  // A registration names its new bot; every other reply names the bot it was asked about.
-  if ('botId' in r && 'botId' in i && r.botId !== i.botId) return false
-  if (method !== 'groups.bots.mentions') return true
-  const page = value as GroupCalls['groups.bots.mentions'][1]
-  const start = BigInt(page.start)
-  const head = BigInt(page.head)
-  if (head < start) return false
-  let last = typeof i.after === 'string' && BigInt(i.after) > start ? BigInt(i.after) : start
-  for (const m of page.mentions) {
-    const cursor = BigInt(m.cursor)
-    if (cursor <= last || cursor > head) return false
-    last = cursor
-  }
-  return true
+  return { event: event as ClientEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
 // Each reply answers its request: the same action, Group and operation.
@@ -611,6 +815,8 @@ function validServer(method: keyof GroupServerCalls, input: unknown, value: unkn
   if (method !== 'groups.devices') return true
   if ('operationId' in r && r.operationId !== i.operationId) return false
   switch (i.action) {
+    case 'link':
+      return 'locator' in r && r.groupId === i.groupId
     case 'list':
       return 'devices' in r && r.groupId === i.groupId && (!('next' in r) || r.next !== i.cursor)
     case 'approve':
@@ -638,8 +844,7 @@ const hostedInputs: Record<HostedGroupMethod, Rule> = {
       displayName: name
     },
     {
-      projectId: (v) => typeof v === 'string' && v.length <= 256,
-      agentIds: (v) => Array.isArray(v) && v.length <= 64 && v.every((a) => typeof a === 'string' && a.length <= 256)
+      projectId: (v) => typeof v === 'string' && v.length <= 256
     }
   ),
   'groups.hosted.status': exact(hostedOp),
@@ -651,3 +856,82 @@ export const hostedMethods = Object.keys(hostedInputs) as HostedGroupMethod[]
 export function validHostedInput(method: HostedGroupMethod, value: unknown): boolean {
   return Object.hasOwn(hostedInputs, method) && hostedInputs[method](value)
 }
+
+const responderPlace = { ...channel, memberId: id }
+const node: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 128
+type ResponderInputs = Omit<ResponderCalls, 'groups.responders.save' | 'groups.responders.pause'> & ResponderComputerCalls
+const account: Rule = (v) => v === 'local' || id(v)
+const modelPart: Rule = (v) => typeof v === 'string' && v.length > 0 && v.length <= 512 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const rollupRequest = exact({ ...responderPlace, account, instanceId: modelPart, model: modelPart })
+export const validRollupRequest = (value: unknown): value is RollupRequest => rollupRequest(value)
+const responderInputs = {
+  'groups.responders.list': exact(responderPlace),
+  'groups.responders.computers': exact(responderPlace),
+  'groups.responders.choices': exact(responderPlace, { node }),
+  'groups.responders.find': exact({ ...responderPlace, botId: id }),
+  'groups.responders.pause': exact({ ...responderPlace, account, botId: id }, { node }),
+  'groups.responders.save': exact({
+    ...responderPlace, account, name, opId: id, expectedRevision: count,
+    instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
+    allowed: list(id, undefined, 100)
+  }, { botId: id, everyone: (v) => v === true, followUp: id, look, node, resume: (v) => v === true })
+} satisfies Record<keyof ResponderInputs, Rule>
+
+// A Group bot another of the person's computers asks this one to run, or changes here. Its account, its list of people and
+// this computer's own groupId are never taken from the request, nor is the name of one that is here.
+const wirePlace = { spaceId: id, channelId: id, memberId: id }
+const computerResponderInputs = {
+  'groups.computer.responders.choices': exact(wirePlace),
+  'groups.computer.responders.save': exact({
+    ...wirePlace, name, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
+  }, { look }),
+  'groups.computer.responders.read': exact({ ...wirePlace, botId: id }),
+  'groups.computer.responders.change': exact({
+    ...wirePlace, botId: id, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
+    instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
+  }, { look, resume: (v) => v === true }),
+  'groups.computer.responders.pause': exact({ ...wirePlace, botId: id })
+} satisfies Record<ComputerResponderMethod, Rule>
+
+export function validComputerResponder(method: string, value: unknown): boolean {
+  return Object.hasOwn(computerResponderInputs, method) && computerResponderInputs[method as ComputerResponderMethod](value)
+}
+
+export function validResponderInput<M extends keyof ResponderInputs>(
+  method: M, value: unknown
+): value is ResponderInputs[M][0] {
+  if (!responderInputs[method](value)) return false
+  if (method !== 'groups.responders.save') return true
+  const { allowed, everyone, memberId, botId, followUp } = value as ResponderCalls['groups.responders.save'][0]
+  return Array.from(allowed).every(id) && allowed.includes(memberId) && (!everyone || allowed.length === 1) && (!followUp || followUp !== botId)
+}
+
+const scheduleId: Rule = (v) => typeof v === 'string' && /^channel-[a-f0-9]{32}$/.test(v)
+const scheduleTime = exact({
+  days: (v) => list((day) => Number.isInteger(day) && (day as number) >= 0 && (day as number) <= 6, undefined, 7)(v) &&
+    (v as number[]).length > 0 && (v as number[]).every((day, i, all) => !i || day > all[i - 1]),
+  time: (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
+  timeZone: isTimeZone
+})
+const scheduleInputs = {
+  'groups.schedules.list': exact(responderPlace),
+  'groups.schedules.save': exact(
+    { ...responderPlace, account, opId: id, botId: id, text, when: scheduleTime },
+    { change: exact({ id: scheduleId, revision: id }) }
+  ),
+  'groups.schedules.pause': exact({ ...responderPlace, account, id: scheduleId, paused: flag }),
+  'groups.schedules.remove': exact({ ...responderPlace, account, id: scheduleId })
+} satisfies Record<keyof ChannelScheduleCalls, Rule>
+const rollupScheduleInputs = {
+  'groups.rollups.schedules': exact(responderPlace),
+  'groups.rollups.schedule': exact(
+    { ...responderPlace, account, opId: id, instanceId: modelPart, model: modelPart, when: scheduleTime },
+    { change: exact({ id: scheduleId, revision: id }) }
+  )
+} satisfies Record<Exclude<keyof RollupCalls, 'groups.rollups.create'>, Rule>
+export const validRollupScheduleInput = <M extends keyof typeof rollupScheduleInputs>(method: M, value: unknown): value is RollupCalls[M][0] =>
+  rollupScheduleInputs[method](value)
+export const validScheduleInput = <M extends keyof ChannelScheduleCalls>(method: M, value: unknown): value is ChannelScheduleCalls[M][0] =>
+  scheduleInputs[method](value)

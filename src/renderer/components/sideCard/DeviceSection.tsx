@@ -171,6 +171,7 @@ function DeviceMenuButton({ threadId, name, locked }: { threadId: string | null;
             className="side-card-device-menu"
             role="menu"
             aria-label="Run on and workspace"
+            data-tooltip-placement="outside"
             style={menuStyle}
             onKeyDown={menuKeyDown}
           >

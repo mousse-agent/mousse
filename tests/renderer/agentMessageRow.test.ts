@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import type { UIMessage } from 'ai'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mousseToUIMessages } from '../../src/renderer/chat/adapters/mousseToUI'
+import { forkedReviewPreamble, subagentPreamble } from '../../src/mms/run/delegation/guidance'
 import { FIND_REVEAL_EVENT } from '../../src/renderer/chat/components/agent-elements/find/reveal'
 import { messageElement } from '../../src/renderer/chat/components/agent-elements/reveal-message'
 import { SteerGroup } from '../../src/renderer/chat/components/agent-elements/steer-group'
@@ -42,6 +43,29 @@ const text = (id: string) => host.querySelector<HTMLElement>(`[data-message-id="
 /** Whether the person can see a message's text: no closed row or group around it. */
 const seen = (id: string) => !text(id).closest('[hidden], details:not([open])')
 const LONG = `Update the changelog.\n\n${'A detail about it. '.repeat(40)}\n\nThe last words.`
+
+describe('the first message of a subagent', () => {
+  const REVIEW = ", started by the user with a copy of that thread's conversation."
+  // Whose it is, by the guidance Mousse wrote before it: a review the person started, with or without a parent title and
+  // from the first release that had them; a task an agent gave, also one whose title reads like a review's guidance; and
+  // a later message an agent sends the same review (no guidance).
+  it.each<[string, string, 'person' | 'agent']>([
+    ['review', forkedReviewPreamble('Cache user "lookups"', 'parent'), 'person'],
+    ['review of an untitled thread', forkedReviewPreamble(undefined, 'parent'), 'person'],
+    ['review from the first release', `You are a subagent of "Cache"${REVIEW} Your final message is your result, which the user reads: keep it self-contained and bounded. Nothing you write reaches that thread's agent; question_ask questions go to the user.`, 'person'],
+    ['task', subagentPreamble('Cache', 'parent'), 'agent'],
+    ['task with a misleading title', subagentPreamble(`x"${REVIEW}`, 'parent'), 'agent'],
+    ['follow-up', '', 'agent']
+  ])('shows whose it is, without the guidance: %s', async (name, guidance, author) => {
+    const head = guidance ? `${guidance}\n\n` : ''
+    const origin: AgentOrigin = { kind: 'agent', threadId: 'parent', runId: 'r', title: 'Cache', body: { head: head.length, tail: 0 } }
+    const [shown] = mousseToUIMessages([{ id: name, role: 'user', timestamp: '2026-12-01T10:00:00Z', content: `${head}Check the cache key`, origin }])
+    await act(async () => root.render(createElement(UserMessage, { message: shown! })))
+    expect(host.textContent).toContain('Check the cache key')
+    expect(host.textContent).not.toContain('You are a subagent')
+    expect(host.querySelector('button[aria-expanded]') ? 'agent' : 'person').toBe(author)
+  })
+})
 
 describe('a message another agent sent', () => {
   // Each way a sender is stored: a thread here, one on another computer, a bot, and one saved before its words were marked.
@@ -98,4 +122,21 @@ it('leaves what the person sent as it is, beside agents\' messages', async () =>
   expect([seen('p1'), seen('a1'), seen('a2'), seen('p2')]).toEqual([true, false, false, true])
   // Every message keeps the mark the prompt rail jumps to, in the order sent.
   expect([...host.querySelectorAll<HTMLElement>('[data-prompt-id]')].map((row) => row.dataset.promptId)).toEqual(['p1', 'a1', 'a2', 'p2'])
+})
+
+describe('automation run prompt', () => {
+  it('collapses each run\'s prompt and leaves what the person wrote expanded, first or not', async () => {
+    const said = (id: string, content: string, scheduled?: ChatMessage['scheduled']) =>
+      ({ id, role: 'user', timestamp: '2026-12-23T23:00:00Z', content, ...(scheduled ? { scheduled } : {}) }) as ChatMessage
+    const job = { jobId: 'job-1', jobName: 'Nightly cleanup' }
+    const ui = mousseToUIMessages([said('human-1', 'Do this every night.'), said('auto-1', LONG, job), said('human-2', 'Thanks, also check staging.'), said('auto-2', LONG, job)])
+    await act(async () => root.render(createElement('div', null, ...ui.map((shown) => createElement(UserMessage, { key: shown.id, message: shown })))))
+
+    const collapsed = host.querySelectorAll('[data-testid="automation-prompt-row"]')
+    expect(collapsed).toHaveLength(2)
+    expect(['human-1', 'auto-1', 'human-2', 'auto-2'].map(seen)).toEqual([true, false, true, false])
+
+    await act(async () => collapsed[1]!.querySelector<HTMLButtonElement>('button[aria-expanded]')!.click())
+    expect(['auto-1', 'auto-2'].map(seen)).toEqual([false, true])
+  })
 })

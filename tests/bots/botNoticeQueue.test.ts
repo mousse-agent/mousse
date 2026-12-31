@@ -37,7 +37,7 @@ const queued = () => f.store.laneActivations(botId, 'chat', ['queued'])
 /** A notice queued as its delivery queues it (`queueChatInTx`), then the lane looks. */
 async function queueNotice(key: string, input: string, fromBot?: { botId: string; name: string; chain: number }): Promise<string> {
   const id = `act_${key.replace(/\W/g, '_')}`
-  f.store.db.transaction(() => f.bots.queueChatInTx(botId, key, input, id, undefined, { fromBot }))
+  f.store.db.transaction(() => f.bots.queueChatInTx(botId, key, input, id, undefined, { starter: 'local', fromBot }))
   await f.bots.startQueuedChat(botId, id)
   return id
 }
@@ -141,5 +141,48 @@ describe('the owner\'s turn', () => {
     expect(running().map((activation) => activation.id)).toEqual([acting])
     await finish(f, (await start(f, acting)).payload, 'completed', { text: '[SILENT]' })
     expect(running().map((activation) => activation.id)).toEqual([fromBot])
+  })
+})
+
+describe("a thread the owner's turn started ends while that turn still runs", () => {
+  /** The owner's turn hands a job to thread t1, whose run r1 ends meanwhile. */
+  async function endsMeanwhile(read: boolean) {
+    await f.bots.service.chatSend({ botId, text: 'Fix the page', clientRequestId: 'm1' })
+    const turn = running()[0]!
+    const { payload } = await start(f, turn.id)
+    threads.set('t1', { status: 'running', title: 'Page A' })
+    const { jobId } = f.bots.openJob(botId, turn.id, { threadId: 't1', title: 'Page A', sent: 'Page A' })
+    f.clock.now += 1_000
+    // It waited for the thread (`thread_wait`), which may answer before the job's notice is queued.
+    if (read) f.bots.resultRead(botId, turn.id, { runId: 'r1' })
+    threads.set('t1', { status: 'done', title: 'Page A', result: 'Fixed A.', runId: 'r1' })
+    f.bots.threadRunEnded('t1')
+    await flush()
+    expect(row(noticeOf(jobId).id).status).toBe('queued')
+    await finish(f, payload, 'completed', { text: 'Page A is fixed.' })
+    return noticeOf(jobId)
+  }
+
+  it('it read the answer: nothing says it again', async () => {
+    expect(await endsMeanwhile(true)).toMatchObject({ status: 'cancelled', endReason: 'merged' })
+    expect([...running(), ...queued()]).toEqual([])
+  })
+
+  it('it did not: the notice runs once it has replied', async () => {
+    expect((await endsMeanwhile(false)).status).toBe('running')
+  })
+
+  it('a thread that waits for a person is told at once, while the owner\'s turn still runs', async () => {
+    await f.bots.service.chatSend({ botId, text: 'Fix the page', clientRequestId: 'm1' })
+    const turn = running()[0]!
+    await start(f, turn.id)
+    threads.set('t1', { status: 'running', title: 'Page A', runId: 'r1' })
+    const { jobId } = f.bots.openJob(botId, turn.id, { threadId: 't1', title: 'Page A', sent: 'Page A' })
+    f.clock.now += 1_000
+    threads.set('t1', { status: 'needs_input', title: 'Page A', runId: 'r1' })
+    f.bots.checkJobs('t1')
+    await flush()
+    expect(row(turn.id).status).toBe('running')
+    expect(row(noticeOf(jobId).id).status).toBe('running')
   })
 })

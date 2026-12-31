@@ -66,6 +66,8 @@ export interface PiRpcDriverOptions {
   runtime(): PiRuntimePaths
   /** The instance provider's full Mousse catalogue and its revision. */
   catalog(providerId: string): PiEngineCatalog
+  /** Where a process finds its provider's key when none is stored (`PiLaunchInput.ambient`). */
+  keysFrom?: NodeJS.ProcessEnv
   /** The stored key of a provider, if it has one. */
   apiKey?(providerId: string): string | undefined
   /** Local servers: a model's facts for the turn policy, and a bounded read of the list at dispatch (`PiRpcEngineOptions.localModel`). */
@@ -126,6 +128,7 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     ...(options.local?.has(providerId)
       ? { localModel: (modelId: string) => options.local!.facts(providerId, modelId), refreshLocal: (signal: AbortSignal) => options.local!.refresh(providerId, { signal }) }
       : {}),
+    ...(options.keysFrom ? { ambient: options.keysFrom } : {}),
     ...(options.apiKey ? { apiKey: () => options.apiKey!(providerId) } : {}),
     ...(options.oauth ? { oauth: options.oauth } : {}),
     extraEnv: () => ({ ...(options.credentialEnv?.(providerId) ?? {}), ...(context.config.env ?? {}) }),
@@ -158,6 +161,8 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
     spendModel: (model) => engine.spendModel(model),
     setLiveHost: (host) => { liveHost = host },
     ...(options.identity ? { identity: () => credential.read() } : {}),
+    // A cloud profile or the default credential chain is known by name only: whose keys it holds can change.
+    subjectUnsure: (subject) => subject.startsWith('ambient:'),
     // A sign-in that succeeded, a sign-out or another surface's change, compared by the credential's
     // subject: an OAuth sign-in, sign-out or account change retires every process with what it held
     // (handle, auth.json); a key or ambient change lets running turns finish.
@@ -180,6 +185,7 @@ export function createRpcRuntime(context: DriverContext, providerId: string, lab
       }
     },
     credentialsChanged: () => credential.changed(),
+    commitConversation: (threadId, headEntryId) => engine.commitConversation(threadId, headEntryId),
     forgetConversation: (threadId) => engine.forgetConversation(threadId),
     forgetThread: (threadId, sessionIds) => engine.forgetThread(threadId, sessionIds),
     terminate: (ref) => engine.terminate(ref),

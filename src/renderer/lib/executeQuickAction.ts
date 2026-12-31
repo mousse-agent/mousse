@@ -1,29 +1,33 @@
 import { projectGroupIds } from '../../shared/projectGroups'
 import type { QuickAction } from './quickActions'
-import { useAppStore } from '../stores/appStore'
-import { composerThreadActions } from './composerThreadActions'
-import { prepareComposerThread } from './createComposerThread'
-import { holdNewChat } from './pendingThreadRows'
+import { flushComposerDrafts, useAppStore } from '../stores/appStore'
+import { SetupRefusedError, threadOnModel } from './createComposerThread'
+import { discardNewChat, firstMessageOver, inProfile, lineUp, makeNewChat, newChatIds, newChatTarget, startedChat, withWordsBack } from './newChatSends'
+import { isUnmadeChat, type NewChat } from './newChats'
+import { showNoThread } from './threadActions'
+import { unconfirmedLine } from './uncertainSend'
+import { parseQualifiedId } from '../../shared/threadRef'
 import { normalizePermissionMode, type PermissionMode } from '../../shared/permissionMode'
-import type { ModelOverride } from '../../shared/providerInstances'
-import type { SendExpectation, Thread } from '../../shared/types'
-import { pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore } from './providerSnapshots'
-import { composerCreatesThread } from './createComposerThread'
+import { listingServes, type ModelOverride } from '../../shared/providerInstances'
+import type { ChatMessage, ChatMode, SendExpectation, Thread } from '../../shared/types'
+import { pickerListsModel, pickerProviders, projectScope, scopeKey, useProviderSnapshotsStore, type PickerProvider } from './providerSnapshots'
 import { newThreadPickFor } from './newThreadPicks'
-import { composerWorkspaceFor, isNewEmptyThread, isWorkspacePending, localWorkspaceFor, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
-import { boundSendRefusal, needsSetup, sameModel, sendIsFirst, setupRefusalLine, type ThreadSetup } from './threadSetup'
+import { composerWorkspaceFor, isNewEmptyThread, newThreadWorktree, rememberedChoiceOf, type ComposerWorkspace } from './newThread'
+import { boundSendRefusal, sameModel, sendIsFirst } from './threadSetup'
+import { modeOnModel } from '../components/ComposerPermissionPicker'
 import { computerComposerOptions, readComputerModels } from './computerModels'
-import { remotePermissionView } from './remoteComputers'
+import { remotePermissionMode } from './remoteComputers'
 import { UNKNOWN_COMPUTER_NAME, useComputersStore } from './computers'
+import { cannotRunOn, type CannotRun } from './cannotRun'
 import type { NodeId } from '../../shared/net'
 
 const TERMINAL_SPAWN_TIMEOUT_MS = 15_000
 const TERMINAL_SPAWN_POLL_MS = 150
 
-/** The new chat is already being prepared by another send; nothing was started. */
+/** An earlier send is still being prepared, or has no answer yet (`message`): its words stay where they are. */
 export class WorkspaceBusyError extends Error {
-  constructor() {
-    super('Busy: the new chat is still being prepared.')
+  constructor(message = 'Busy: the new chat is still being prepared.') {
+    super(message)
     this.name = 'WorkspaceBusyError'
   }
 }
@@ -36,84 +40,68 @@ function requireActiveProfile(profileId: string): ReturnType<typeof useAppStore.
   return current
 }
 
-/**
- * On a new chat, applies the workspace picked in the composer or the side card
- * (project, new worktree) before the first send, like the composer does.
- * Returns the thread to send to, or null if the user moved away meanwhile.
- * `beforeSwitch` runs with the new thread just before it is shown, when the pick needs a new thread.
- * `sending`: a message goes to the thread next, so a new thread is listed in the sidebar at once.
- */
-export async function threadForSend(profileId: string, beforeSwitch?: (threadId: string) => void): Promise<string | null> {
-  // A thread made for a terminal sends nothing, so it is made on the profile's defaults and nothing is bound.
-  return (await preparedThreadForSend(profileId, beforeSwitch, false))?.threadId ?? null
+/** The new chat on screen while its own first message is on its way: nothing else may start in it. */
+function requireFreeChat({ activeThreadId, newChats }: ReturnType<typeof useAppStore.getState>): void {
+  if (activeThreadId && newChats[activeThreadId]?.sending) throw new WorkspaceBusyError()
 }
 
-/** What a send's turn must run on: the model, mode and revision of the thread as made or shown (`expect`). */
-function expectationOf(thread: Thread, defaultMode: Thread['permissionMode']): SendExpectation | undefined {
-  const permissionMode = thread.permissionMode ?? defaultMode
-  if (!permissionMode) return undefined
+/** Puts `chat` on screen: the new chat shown until now becomes it, or it opens `beside` that one. */
+function openNewChat(chat: NewChat, message?: ChatMessage, beside = false): void {
+  const { activeThreadId: from, startNewChat } = useAppStore.getState()
+  startNewChat(chat, message, beside)
+  if (chat.thread.id === from) return
+  showNoThread()
+  if (from && !beside) discardNewChat(from)
+}
+
+/**
+ * The thread a terminal of the new chat on screen opens in: that chat, made as its composer shows it, on the profile's
+ * defaults and not listed, as nothing is sent to it. `beforeSwitch` runs just before the chat takes another id. Null
+ * when it was left meanwhile.
+ */
+export async function threadForTerminal(profileId: string, beforeSwitch: (threadId: string) => void): Promise<string | null> {
+  const store = requireActiveProfile(profileId)
+  requireFreeChat(store)
+  const { activeThreadId: from, threads, projects } = store
+  const workspace = composerWorkspaceFor(store.composerWorkspaceDrafts[from ?? '__blank__'], threads.find((entry) => entry.id === from), projects)
+  const { sending: _nothingSent, ...chat } = startedChat({ target: await newChatTarget(workspace), text: '', threads, workspace })
+  const { id } = chat.thread
+  if (id !== from) {
+    beforeSwitch(id)
+    openNewChat(chat)
+  }
+  await makeNewChat(chat, workspace, {})
+  const now = useAppStore.getState()
+  return now.profileId === profileId && now.activeThreadId === id ? id : null
+}
+
+/**
+ * What the first message of a chat runs on (`expect`), as the composer's Send binds it: the thread's model, and the
+ * mode this message chooses for it: the one picked for the chat, else the thread's own, else the last picked, else the
+ * default of the computer that runs it, held to what the model has.
+ * `model` is given to the thread first, only on the revision last read. A refusal sends nothing (`SetupRefusedError`).
+ */
+async function firstExpectation(basis: Thread, wanted: { model?: ModelOverride; pickedMode?: PermissionMode; lastMode?: PermissionMode } = {}): Promise<SendExpectation> {
+  const defaultMode = (await window.mousse.settings.get()).permissions?.defaultMode
+  const node = basis.node as NodeId | undefined
+  const permission = node ? (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission : undefined
+  const computer = node ? useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : 'this computer'
+  const thread = wanted.model && !sameModel(basis.modelOverride, wanted.model) ? await threadOnModel(basis, wanted.model, computer) : basis
+  const mode = wanted.pickedMode ?? thread.permissionMode ?? wanted.lastMode
+  const shown = node ? remotePermissionMode(mode, permission) : mode ?? normalizePermissionMode(defaultMode)
+  const model = thread.modelOverride
   return {
-    permissionMode,
-    ...(thread.modelOverride ? { model: thread.modelOverride } : {}),
+    permissionMode: modeOnModel(shown, model && listedProviders(node, thread.projectId).find((entry) => listingServes(entry, model))),
+    ...(model ? { model } : {}),
     ...(typeof thread.settingsRevision === 'number' ? { settingsRevision: thread.settingsRevision } : {})
   }
 }
 
-/** A new chat's thread could not be given what was picked for it, so nothing was sent; the message says why. */
-export class SetupRefusedError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'SetupRefusedError'
-  }
-}
-
-/**
- * What the first message of a new chat on another computer runs on, as the composer's Send does: that computer makes
- * the thread with neither the model nor the permission mode picked for the chat, so they are set there, each only on
- * the revision this send last read (`threads.applySettings`), and the send is bound to the result. Without a pick, the
- * mode is the one shown, that computer's default within what it lets this device have. A refusal sends nothing
- * (`SetupRefusedError`); null when the chat was left meanwhile.
- */
-async function remoteExpectation(basis: Thread, workspace: ComposerWorkspace, stillVisible: () => boolean): Promise<SendExpectation | null> {
-  const node = basis.node as NodeId
-  // A mode above what that computer lets this device use is set, and shown, as that limit.
-  const permission = (computerComposerOptions(node) ?? await readComputerModels(node).catch(() => undefined))?.permission
-  if (!stillVisible()) return null
-  const mode = workspace.permissionMode ? remotePermissionView({ threadMode: workspace.permissionMode, permission }).mode : undefined
-  const thread = await withSetup(basis, { model: workspace.model, permissionMode: mode }, stillVisible)
-  if (!thread) return null
-  return {
-    permissionMode: remotePermissionView({ threadMode: thread.permissionMode, permission }).mode,
-    ...(thread.modelOverride ? { model: thread.modelOverride } : {}),
-    settingsRevision: thread.settingsRevision!
-  }
-}
-
-/**
- * The thread given the model and mode it lacks, each set only on the revision last read (`threads.applySettings`). A
- * refusal sends nothing (`SetupRefusedError`); null when the chat was left meanwhile.
- */
-async function withSetup(basis: Thread, wanted: { model?: ModelOverride; permissionMode?: PermissionMode }, stillVisible: () => boolean): Promise<Thread | null> {
-  const computer = basis.node ? useComputersStore.getState().byNode[basis.node as NodeId]?.name ?? UNKNOWN_COMPUTER_NAME : 'this computer'
-  const setupFor = (thread: Thread): ThreadSetup => ({
-    ...(wanted.model && !sameModel(thread.modelOverride, wanted.model) ? { model: wanted.model } : {}),
-    ...(wanted.permissionMode && thread.permissionMode !== wanted.permissionMode ? { permissionMode: wanted.permissionMode } : {})
-  })
-  let thread = basis
-  // Read first when its revision is not known: the send is bound to it.
-  if (typeof thread.settingsRevision !== 'number') {
-    const fresh = await window.mousse.threads.get(basis.id).catch(() => null)
-    if (!stillVisible()) return null
-    if (!fresh || typeof fresh.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(fresh ? 'computer_outdated' : 'failed', computer))
-    thread = fresh
-  }
-  const setup = setupFor(thread)
-  if (!needsSetup(setup)) return thread
-  const result = await window.mousse.threads.applySettings(thread.id, setup, thread.settingsRevision!)
-  if (result.thread) useAppStore.getState().upsertThread(result.thread)
-  if (!stillVisible()) return null
-  if (!result.ok || typeof result.thread?.settingsRevision !== 'number') throw new SetupRefusedError(setupRefusalLine(result.ok ? 'computer_outdated' : result.code, computer))
-  return result.thread
+/** The model listings a composer on that computer (this one without `node`) picks from, as far as they are read. */
+function listedProviders(node: NodeId | undefined, projectId: string | undefined): PickerProvider[] {
+  return node
+    ? pickerProviders(undefined, computerComposerOptions(node)?.providers ?? [])
+    : pickerProviders(useProviderSnapshotsStore.getState().scopes[scopeKey(projectScope(projectId))]?.snapshots, [])
 }
 
 /**
@@ -128,192 +116,163 @@ function lastPicksFor(store: ReturnType<typeof useAppStore.getState>, workspace:
   const pick = newThreadPickFor(store.newThreadPicks, workspace.node)
   const permissionMode = !workspace.permissionMode && defaults?.permissionMode !== null && !own?.permissionMode ? pick.permissionMode : undefined
   let model = !workspace.model && defaults?.model !== null && !own?.model ? pick.model : undefined
-  if (model) {
-    const providers = workspace.node
-      ? pickerProviders(undefined, computerComposerOptions(workspace.node)?.providers ?? [])
-      : pickerProviders(useProviderSnapshotsStore.getState().scopes[scopeKey(projectScope(workspace.projectId))]?.snapshots, [])
-    if (!pickerListsModel(model, providers)) model = undefined
-  }
+  if (model && !pickerListsModel(model, listedProviders(workspace.node, workspace.projectId))) model = undefined
   return { ...(model ? { model } : {}), ...(permissionMode ? { permissionMode } : {}) }
 }
 
-/**
- * `threadForSend` with what the first turn of a new chat is bound to. A thread it makes is made with what was picked for
- * the chat (its draft's model and mode), else its project's remembered choices, else the profile's default mode, as the
- * composer shows them; the send then runs only on what that thread was made with.
- */
-async function preparedThreadForSend(profileId: string, beforeSwitch?: (threadId: string) => void, bind = true): Promise<{ threadId: string; expect?: SendExpectation } | null> {
-  const store = requireActiveProfile(profileId)
-  const startId = store.activeThreadId
-  const thread = store.threads.find((entry) => entry.id === startId)
-  if (!isNewEmptyThread(startId, thread, store.messages.length)) {
-    if (!startId) return null
-    // A thread made for its first message and still without one is bound like a new chat's first send
-    // (`Thread.firstSendPending`), whichever route reaches it; with a turn under way it is not the first, and queues.
-    if (bind && thread && sendIsFirst(thread, store.turnStates[startId]?.phase, store.threadActivity[startId])) {
-      const defaultMode = normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode)
-      const expect = expectationOf(thread, defaultMode)
-      return { threadId: startId, ...(expect ? { expect } : {}) }
-    }
-    return { threadId: startId }
-  }
-  // One preparation at a time: a composer send or another action already owns this thread. A Send holds it from its
-  // click (`holdNewChat`), before its composer lock renders.
-  if (isWorkspacePending(store)) throw new WorkspaceBusyError()
-  const releaseHold = holdNewChat(profileId, startId)
-  if (!releaseHold) throw new WorkspaceBusyError()
-  let targetId = startId
-  // Marked before the first await, so the composer and the side card see it at once.
-  store.setWorkspacePending(profileId, startId, true)
-  const stillVisible = () => {
-    const current = useAppStore.getState()
-    return current.profileId === profileId && current.activeThreadId === targetId
-  }
-  try {
-    // A message goes where the chat runs: a new chat for another computer is made there. A terminal is opened here.
-    const draft = store.composerWorkspaceDrafts[startId ?? '__blank__']
-    const workspace = bind ? composerWorkspaceFor(draft, thread, store.projects) : localWorkspaceFor(draft, thread, store.projects)
-    const defaultMode = bind ? normalizePermissionMode((await window.mousse.settings.get()).permissions?.defaultMode) : undefined
-    if (!stillVisible()) return null
-    const creates = composerCreatesThread(thread, workspace)
-    // As the composer shows it: picked, else the project's, else the last picked for that computer (unless the project
-    // follows the profile's setting), else the profile's default.
-    const lastPicks = bind ? lastPicksFor(store, workspace) : {}
-    const permissionMode = workspace.permissionMode ?? rememberedChoiceOf(store.projects, workspace.projectId)?.permissionMode ?? lastPicks.permissionMode ?? defaultMode
-    const model = workspace.model ?? lastPicks.model
-    let made: Thread | undefined
-    const threadId = await prepareComposerThread({
-      thread,
-      workspace,
-      // A thread made for a message is listed at once; one made for a terminal stays an unlisted draft.
-      started: bind,
-      ...composerThreadActions(),
-      ...(bind ? {
-        shown: { ...(permissionMode ? { permissionMode } : {}), ...(model ? { model } : {}) },
-        picked: [...(workspace.model ? ['model' as const] : []), ...(workspace.permissionMode ? ['permissionMode' as const] : [])],
-        rememberedChoices: true
-      } : {}),
-      stillVisible,
-      activate: (created) => {
-        made = created
-        const current = useAppStore.getState()
-        current.upsertThread(created)
-        current.setComposerWorkspaceDraft(startId)
-        targetId = created.id
-        current.setWorkspacePending(profileId, created.id, true)
-        beforeSwitch?.(created.id)
-        current.switchToThread(created.id)
-      }
-    })
-    if (!threadId) return null
-    // Bound to the thread as it was made, else as it was shown at the start (the empty thread this send reuses).
-    const basis = made ?? (!creates && thread?.id === threadId ? thread : undefined)
-    if (bind && basis?.node) {
-      // One on another computer is made there with neither the model nor the mode picked for the chat (nor the last
-      // picks shown for it): they are set now.
-      const expect = await remoteExpectation(basis, { ...workspace, ...lastPicks, ...(workspace.model ? { model: workspace.model } : {}), ...(workspace.permissionMode ? { permissionMode: workspace.permissionMode } : {}) }, stillVisible)
-      return expect === null ? null : { threadId, expect }
-    }
-    // An empty thread reused for the chat was made before the last picks it shows: what it lacks of them is set now.
-    let bound = basis
-    if (bind && basis && !made) {
-      const missing = { ...(!basis.modelOverride && lastPicks.model ? { model: lastPicks.model } : {}), ...(!basis.permissionMode && lastPicks.permissionMode ? { permissionMode: lastPicks.permissionMode } : {}) }
-      if (needsSetup(missing)) {
-        const updated = await withSetup(basis, missing, stillVisible)
-        if (!updated) return null
-        bound = updated
-      }
-    }
-    const expect = bind && bound ? expectationOf(bound, defaultMode) : undefined
-    return { threadId, ...(expect ? { expect } : {}) }
-  } finally {
-    releaseHold()
-    const current = useAppStore.getState()
-    current.setWorkspacePending(profileId, startId, false)
-    current.setWorkspacePending(profileId, targetId, false)
-  }
+interface MessageBoxSend {
+  expect?: SendExpectation
+  firstPrompt?: { id: string; at: string; taken: boolean }
+  onUnsent: () => void
+  onAdmitted?: () => void
+  onRefused?: (error?: unknown) => void
+  turn?: 'first'
+  leaves?: () => boolean
 }
 
-async function sendToActiveThread(content: string, profileId: string): Promise<void> {
-  const mode = requireActiveProfile(profileId).chatMode
-  const trimmed = content.trim()
-  if (!trimmed) return
-  let prepared: { threadId: string; expect?: SendExpectation } | null
-  try {
-    prepared = await preparedThreadForSend(profileId)
-  } catch (error) {
-    // The settings picked for a new chat on another computer could not be set there: its line says what to do.
-    if (error instanceof WorkspaceBusyError || error instanceof SetupRefusedError) throw error
-    requireActiveProfile(profileId)
-    throw new Error('Failed to send message.')
-  }
-  if (!prepared) return
-  const activeThreadId = prepared.threadId
+/** The send of the message box on screen (`OrchestratorChat`), which an action's message goes through as a typed one does. */
+export const messageBox: { send?: (threadId: string, content: string, mode: ChatMode, options: MessageBoxSend) => Promise<boolean | 'uncertain' | undefined> } = {}
+
+/**
+ * Sends an action's message as the message box does, and answers once the service has it or may have it: the run belongs
+ * to the click. What becomes of the message later is said and settled as for a typed one. Stopped before that, it did not fail.
+ */
+async function sendMessage(threadId: string, content: string, mode: ChatMode, options: MessageBoxSend): Promise<void> {
+  const node = parseQualifiedId(threadId)?.node
+  await new Promise<void>((resolve, reject) => {
+    const onAdmitted = () => {
+      options.onAdmitted?.()
+      resolve()
+    }
+    const onRefused = (error?: unknown) => error ? reject(error) : resolve()
+    messageBox.send!(threadId, content, mode, { ...options, onAdmitted, onRefused }).then((sent) => {
+      if (sent === false) options.onUnsent()
+      else if (sent !== 'uncertain') onAdmitted()
+      const name = node ? useComputersStore.getState().byNode[node]?.name ?? UNKNOWN_COMPUTER_NAME : 'Mousse'
+      reject(sent ? new WorkspaceBusyError(unconfirmedLine({ code: 'outcome_uncertain', details: { name } })) : new Error('The message was not sent.'))
+    }, reject)
+  })
+}
+
+/** Takes an action's words that came back out of the box, as they are sent now, or puts them back there (`sentAt`): once, however often it was pressed. */
+function moveWords(threadId: string | null, content: string, sentAt?: number): void {
+  flushComposerDrafts()
+  const { composerDrafts, setComposerDraft } = useAppStore.getState()
+  const rest = withWordsBack(threadId, undefined, content, composerDrafts[threadId ?? '__blank__'] ?? '')
+  setComposerDraft(threadId, sentAt === undefined ? rest : withWordsBack(threadId, sentAt, content, rest))
+}
+
+/** How words that were not sent come back to a chat's box (`back`), and leave it when they are sent again (`take`). */
+export interface SentWords {
+  take: (threadId: string | null) => void
+  back: (threadId: string | null, sentAt: number) => void
+}
+
+const plainWords = (content: string): SentWords => ({
+  take: (threadId) => moveWords(threadId, content),
+  back: (threadId, sentAt) => moveWords(threadId, content, sentAt)
+})
+
+/** The chat each action last made (`send-new-chat`), by the action's id. */
+const lastMade = new Map<string, string>()
+
+/**
+ * Sends the first message of a new chat, as the composer's Send does (`newChatSends.ts`): the chat is on screen from the
+ * click, is made once, and gets the message also when another one is opened meanwhile. Not sent, it is in that chat's
+ * box. It runs on what was picked for the chat, else its project's remembered choices, else the last picks, else the
+ * default mode, as the composer shows them. `own`: a chat of its own by that action's name, beside the one on screen.
+ */
+async function sendInNewChat(content: string, profileId: string, workspace: ComposerWorkspace, own?: QuickAction, words = plainWords(content)): Promise<void> {
+  const name = own?.label.slice(0, 60)
+  const target = own ? await newChatIds(workspace.node) : await newChatTarget(workspace)
   const store = requireActiveProfile(profileId)
-  // Promote drafts immediately so switching away mid-title still lists the thread.
-  const current = store.threads.find((t) => t.id === activeThreadId)
-  if (current && !current.startedAt) {
-    store.upsertThread({
-      ...current,
-      startedAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    })
-  }
-  const finishPrompt = store.beginPromptSend(profileId, activeThreadId)
+  const { chatMode, threads } = store
+  const lastPicks = lastPicksFor(store, workspace)
+  const model = workspace.model ?? lastPicks.model
+  const chat = startedChat({ target, text: name ?? content, threads, workspace, model, permissionMode: workspace.permissionMode ??
+    ('reused' in target ? target.reused : rememberedChoiceOf(store.projects, workspace.projectId))?.permissionMode ?? lastPicks.permissionMode })
+  const { id } = chat.thread
+  if (own) lastMade.set(own.id, id)
+  const sentAt = performance.now()
+  const firstPrompt = { id: `optimistic:${crypto.randomUUID()}`, at: chat.sending!.startedAt!, taken: false }
+  words.take(own ? id : store.activeThreadId)
+  openNewChat(chat, { id: firstPrompt.id, role: 'user', content, timestamp: firstPrompt.at }, Boolean(own))
+  const finishPrompt = store.beginPromptSend(profileId, id)
+  const line = lineUp(profileId, id, content, [], () => {
+    if (useAppStore.getState().profileId !== profileId) return
+    useAppStore.getState().dropMessage(id, firstPrompt.id)
+    words.back(id, sentAt)
+    firstMessageOver(id, false)
+  })
   try {
-    const result = await window.mousse.orchestrator.sendToThread(activeThreadId, {
-      content: trimmed,
-      mode,
-      ...(prepared.expect ? { expect: prepared.expect } : {}),
-      // Resolve once the send is accepted or queued, not when the turn ends: the action's run belongs to the click.
-      await: 'ack'
+    const prepared = await makeNewChat(chat, workspace, {
+      started: true, name, shown: model ? { model } : {}, picked: workspace.model ? ['model'] : [], rememberedChoices: true
     })
-    // A send the daemon refused ran nothing (a bound one whose thread's settings changed meanwhile, among others).
-    if (result.error && result.requestAcknowledged === false) throw result.error
-    requireActiveProfile(profileId)
+    // The empty thread is bound as it was shown at the click. It was made before the model shown: one of this computer
+    // lacks only a last pick, since a model picked for the chat makes a new thread.
+    const basis = chat.made ? chat.thread : prepared
+    const expect = await firstExpectation(basis, {
+      model: chat.made && !basis.node && basis.modelOverride ? undefined : model, pickedMode: workspace.permissionMode, lastMode: lastPicks.permissionMode
+    })
+    // Stopped, discarded or left with its profile before it went: its words are where that put them.
+    if (line.over()) return
+    await sendMessage(id, content, chatMode, {
+      expect, firstPrompt, turn: 'first', leaves: line.go, onUnsent: line.back,
+      onAdmitted: () => {
+        line.taken()
+        firstMessageOver(id, true)
+      }
+    })
   } catch (error) {
-    requireActiveProfile(profileId)
-    // Settings changed since they were shown: the thread is read again, so the composer shows what it really runs.
-    const refusal = boundSendRefusal(error, Boolean(prepared.expect))
-    if (refusal) void window.mousse.threads.get(activeThreadId).then((thread) => { if (thread) useAppStore.getState().upsertThread(thread) }).catch(() => undefined)
-    throw new Error(refusal ?? 'Failed to send message.')
+    if (!(error instanceof WorkspaceBusyError)) line.back()
+    throw error
   } finally {
     finishPrompt()
   }
 }
 
 /** Type 1: send the payload in the current chat (queues when a turn is active). */
-export async function executeSendInCurrentChat(action: QuickAction, profileId: string): Promise<void> {
-  await sendToActiveThread(action.payload, profileId)
+export async function sendInCurrentChat(content: string, profileId: string, words = plainWords(content)): Promise<void> {
+  const store = requireActiveProfile(profileId)
+  requireFreeChat(store)
+  const id = store.activeThreadId
+  const thread = store.threads.find((entry) => entry.id === id)
+  if (isNewEmptyThread(id, thread, store.messages.length))
+    return sendInNewChat(content, profileId, composerWorkspaceFor(store.composerWorkspaceDrafts[id ?? '__blank__'], thread, store.projects), undefined, words)
+  if (!id) return
+  // A thread made for its first message and still without one is bound like a new chat's first send
+  // (`Thread.firstSendPending`), whichever route reaches it; with a turn under way it is not the first, and queues.
+  const expect = thread && sendIsFirst(thread, store.turnStates[id]?.phase, store.threadActivity[id])
+    ? await firstExpectation(thread).finally(store.beginPromptSend(profileId, id)) : undefined
+  requireActiveProfile(profileId)
+  const sentAt = performance.now()
+  words.take(id)
+  await sendMessage(id, content, store.chatMode, { expect, onUnsent: () => inProfile(profileId, () => words.back(id, sentAt)) })
 }
 
-/** Type 2: create a new chat, select it, then send the payload there. */
-export async function executeSendInNewChat(action: QuickAction, profileId: string): Promise<void> {
+/** Type 2: create a new chat, select it, then send the payload there: on the computer the chat shown runs on. */
+async function executeSendInNewChat(action: QuickAction, content: string, profileId: string): Promise<void> {
   const store = requireActiveProfile(profileId)
-  const mode = store.chatMode
-  const trimmed = action.payload.trim()
-  if (!trimmed) return
-  // On the computer the chat shown runs on: a thread of another computer, or a new chat for one.
+  // The one it made last still has no answer: another would be the same message twice.
+  if (store.newChats[lastMade.get(action.id) ?? '']?.sending) throw new WorkspaceBusyError()
   const shown = store.threads.find((entry) => entry.id === store.activeThreadId)
-  const workspace = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects)
-  const node = workspace.node
-  const projectId = action.projectId ? workspace.projectId : undefined
-  if (action.projectId && !projectId) throw new Error('Open a thread in this project to run the action.')
-  let finishPrompt: (() => void) | undefined
+  const { node, projectId: shownProject } = composerWorkspaceFor(store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__'], shown, store.projects)
+  const projectId = action.projectId ? shownProject : undefined
+  await sendInNewChat(content, profileId, { projectId, worktreeEnabled: Boolean(projectId && newThreadWorktree(store.projects, projectId)), ...(node ? { node } : {}) }, action)
+}
+
+/** Sends the payload with `send`, and words what went wrong for the action's row. */
+async function executeSend(action: QuickAction, profileId: string, send: (content: string) => Promise<void>, failed: string): Promise<void> {
+  const content = action.payload.trim()
+  if (!content) return
   try {
-    const thread = await window.mousse.threads.createAndSelect(action.label.slice(0, 60), projectId, node ? { node } : projectId ? { rememberedChoices: true } : undefined)
-    const current = requireActiveProfile(profileId)
-    // createAndSelect broadcasts selection; mirror it locally for instant feedback.
-    current.switchToThread(thread.id)
-    finishPrompt = current.beginPromptSend(profileId, thread.id)
-    const result = await window.mousse.orchestrator.sendToThread(thread.id, { content: trimmed, mode, await: 'ack' })
-    if (result.error && result.requestAcknowledged === false) throw result.error
+    await send(content)
     requireActiveProfile(profileId)
-  } catch {
+  } catch (error) {
+    // The settings picked for a new chat on another computer could not be set there: its line says what to do.
+    if (error instanceof WorkspaceBusyError || error instanceof SetupRefusedError) throw error
     requireActiveProfile(profileId)
-    throw new Error('Failed to create chat / send message.')
-  } finally {
-    finishPrompt?.()
+    throw new Error(boundSendRefusal(error, true) ?? failed)
   }
 }
 
@@ -348,14 +307,31 @@ export async function executeBashInNewTerminal(action: QuickAction, profileId: s
   }
 }
 
+/**
+ * Why `action` can't run from the chat shown: the computer it would work on does not let this one. A command run from a
+ * new chat works here, wherever the chat is set to run.
+ */
+export function quickActionRefused(
+  action: QuickAction,
+  threadId: string | null,
+  { threads, composerWorkspaceDrafts, projects } = useAppStore.getState(),
+  devices = useComputersStore.getState().devices
+): CannotRun | undefined {
+  const thread = threads.find((entry) => entry.id === threadId)
+  const node = action.kind === 'bash' ? thread?.node : composerWorkspaceFor(composerWorkspaceDrafts[threadId ?? '__blank__'], thread, projects).node
+  return cannotRunOn(node, devices)
+}
+
 export async function executeQuickAction(action: QuickAction, profileId: string): Promise<void> {
+  const refused = quickActionRefused(action, requireActiveProfile(profileId).activeThreadId)
+  if (refused) throw new Error(refused.reason)
   if (action.projectId) {
     const store = requireActiveProfile(profileId)
     const thread = store.threads.find((entry) => entry.id === store.activeThreadId)
     const draft = store.composerWorkspaceDrafts[store.activeThreadId ?? '__blank__']
     const workspace = composerWorkspaceFor(draft, thread, store.projects)
     const checkout = workspace.projectId
-    if (action.kind === 'bash' && workspace.node && (thread?.node !== workspace.node || thread.projectId !== checkout)) {
+    if (action.kind === 'bash' && workspace.node && (thread?.node !== workspace.node || thread.projectId !== checkout || isUnmadeChat(store, thread.id))) {
       throw new Error('Start the thread on that computer before running a command.')
     }
     const groups = projectGroupIds(store.projects)
@@ -363,7 +339,7 @@ export async function executeQuickAction(action: QuickAction, profileId: string)
       throw new Error('Open a thread in this project to run the action.')
     }
   }
-  if (action.kind === 'send-new-chat') return executeSendInNewChat(action, profileId)
   if (action.kind === 'bash') return executeBashInNewTerminal(action, profileId)
-  return executeSendInCurrentChat(action, profileId)
+  if (action.kind === 'send-new-chat') return executeSend(action, profileId, (content) => executeSendInNewChat(action, content, profileId), 'Failed to create chat / send message.')
+  return executeSend(action, profileId, (content) => sendInCurrentChat(content, profileId), 'Failed to send message.')
 }

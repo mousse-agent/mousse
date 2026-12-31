@@ -3,6 +3,9 @@ import { confirmNavigation } from '../services/navigationGuards'
 import { useAppStore } from './appStore'
 import { useBotsStore } from './botsStore'
 import { useGroupsStore, type Panel } from './groupsStore'
+import { openReplies } from './groupReplies'
+import { openPrivate } from './privateConversations'
+import { closeRailPages } from '../lib/railPages'
 
 /** How long a bot being opened waits for its messages before it opens without them (see `openingBotId`). */
 export const OPEN_BOT_HOLD_MS = 1000
@@ -24,6 +27,8 @@ interface ChatsState {
   newChatOpen: boolean
   activate(profileId: string): void
   openGroup(groupId: string, channelId?: string, panel?: Panel): Promise<void>
+  /** Opens a channel, and beside it the private conversation given. */
+  openGroupPlace(at: { groupId: string; channelId: string; conversationId?: string; parentId?: string }): Promise<void>
   openGroupReceipt(groupId: string, channelId: string | undefined, active: () => boolean, joinedMemberId: string): Promise<boolean>
   openBot(botId: string): Promise<void>
 }
@@ -36,6 +41,7 @@ export function captureChatSelection() {
 }
 export const beginChoice = () => useGroupsStore.getState().connected ? ++selection : selection
 let stopOpenBot: (() => void) | undefined
+let stopOpenGroup: (() => void) | undefined
 export const useChatsStore = create<ChatsState>((set, get) => ({
   profileId: null, activeBotId: null, openingBotId: null, botThread: null, newChatOpen: false,
   activate(profileId) {
@@ -47,6 +53,17 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     // A bot's notification was clicked: open its chat.
     stopOpenBot?.()
     stopOpenBot = window.mousse?.app?.onOpenBot?.((botId) => { void get().openBot(botId) })
+    // The same for a Group message: open its channel.
+    stopOpenGroup?.()
+    stopOpenGroup = window.mousse?.app?.onOpenGroup?.((at) => { void get().openGroupPlace(at) })
+  },
+  async openGroupPlace({ groupId, channelId, conversationId, parentId }) {
+    await get().openGroup(groupId, channelId)
+    const { target } = useGroupsStore.getState()
+    // Not where the person chose to stay, or went meanwhile.
+    if (target?.groupId !== groupId || target.channelId !== channelId) return
+    if (conversationId !== undefined) openPrivate({ groupId, channelId, conversationId })
+    else if (parentId !== undefined) openReplies({ groupId, channelId, messageId: parentId })
   },
   async openGroup(groupId, channelId, panel) {
     const groups = useGroupsStore.getState()
@@ -54,6 +71,8 @@ export const useChatsStore = create<ChatsState>((set, get) => ({
     const choice = beginChoice()
     if (!await confirmNavigation() || choice !== selection || groups.groups !== useGroupsStore.getState().groups) return
     useAppStore.getState().setSidebarMode('chats')
+    // A notification can be clicked while Usage, Automations or Settings covers the chats.
+    closeRailPages()
     set({ activeBotId: null, openingBotId: null, botThread: null })
     await groups.open(groupId, channelId, panel)
   },

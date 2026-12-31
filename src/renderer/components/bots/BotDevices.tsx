@@ -1,147 +1,105 @@
 import { useEffect, useState } from 'react'
-import type { BotDeviceAccess, BotDeviceAccessMode, BotDeviceChoice, BotDevicesView } from '../../../shared/bots/personal/deviceAccess'
-import { BOT_DEVICES_TIP, botDeviceAllowed } from '../../../shared/bots/personal/deviceAccess'
-import { botsClient, useBotsStore } from '../../stores/botsStore'
+import type { AccessRow, AccessView, BotDeviceSharing } from '../../../shared/access'
+import type { BotSummary } from '../../../shared/bots/personal/chat'
+import { parseQualifiedId } from '../../../shared/threadRef'
+import { accessCall, LEVEL_WORDS, useAnswer } from '../../lib/access'
+import { Laptop, Smartphone } from '../../lib/icons'
 import { errorText } from '../../services/personalBotsClient'
+import { useBotsStore } from '../../stores/botsStore'
 import { Switch } from '../settings/SettingsRow'
-import '../../styles/botDevices.css'
 
-/** The service (or this app's bridge) does not know the methods: an older one, which has no such choice. */
-const missingMethod = (cause: unknown): boolean =>
-  /method not allowed|not allowlisted|unknown method|domain method is unavailable/i.test(errorText(cause)) ||
-  ['platform_method_not_allowed', 'method_not_available', 'method_not_found', 'unknown_method'].includes(String((cause as { code?: unknown } | null)?.code ?? ''))
-
-/** The devices ticked, as a choice: none ticked is this computer alone. */
-export function accessOf(nodes: readonly string[]): BotDeviceAccess {
-  return nodes.length ? { mode: 'chosen', nodes: [...nodes] } : { mode: 'this_computer' }
-}
-
-/** "All my devices" and its one line, with the devices taken out of it since (`BotDeviceAccess.except`). */
-function EveryDeviceSwitch({ name, on, without = [], onChange }: { name: string; on: boolean; without?: readonly string[]; onChange(on: boolean): void }) {
-  return <div className="bot-about-row bot-device-pick bot-device-every" data-testid="bot-device-every">
-    <span>
-      All my devices
-      <small className="bot-about-next">Also ones you add later{on && without.length ? `, not ${without.join(', ')}` : ''}</small>
-    </span>
-    <Switch label={`All my devices reach ${name}`} checked={on} onChange={onChange} />
-  </div>
-}
-
-/** What the offered messages switch lets in (`BotDevicesView.offers`). */
-const OFFERS_TIP = "A bot you chat with from here can offer this bot a message, which you send yourself. Bots on computers this bot isn't shared with can also answer its messages, and you can reach it by typing @its name in their chats. Text only. Off stops all of it."
-
-/** A device that always reaches the bot: its switch is on and can't be turned off. */
-function LockedDevice({ label, name, testId }: { label: string; name: string; testId: string }) {
-  return <div className="bot-about-row bot-device-pick" data-testid={testId}>
-    <span>{label}</span>
-    <Switch label={`${label} reaches ${name}`} checked disabled onChange={() => undefined} />
-  </div>
-}
+/** Whether the choice lets the device in, once it has Full. */
+const chosen = (choice: BotDeviceSharing, { device }: AccessRow) => (choice.mode === 'all' ? !choice.except?.includes(device) : choice.nodes.includes(device))
 
 /**
- * The switch for every device, then, while it is off, one per other device of the owner's, after this computer, which is
- * always on: New bot's Devices step and About → Devices. With no other device yet there is only the first.
- * `home`: the bot lives on that other computer, listed first; this computer, which set it up from here
- * (`caller` in that computer's list), always reaches it too.
+ * The choice that lets in the devices `on` picks and, with `later`, those paired afterwards. Chosen ones are only
+ * devices with Full, as the page shows: one that is given Full later is like a device added later.
  */
-export function BotDeviceSwitches({ name, devices, every, without, onEvery, chosen, onTick, home }: {
-  name: string
-  devices: BotDeviceChoice[]
-  /** The bot is on every device; `without` names the ones taken out of it. */
-  every: boolean
-  without?: readonly string[]
-  onEvery(on: boolean): void
-  chosen: readonly string[]
-  onTick(node: string, on: boolean): void
-  home?: string
-}) {
-  const others = home ? devices.filter((device) => !device.caller) : devices
-  const all = <EveryDeviceSwitch name={name} on={every} {...(without ? { without } : {})} onChange={onEvery} />
-  if (every || (!home && !others.length)) return all
-  return <>
-    {all}
-    {home && <LockedDevice label={home} name={name} testId="bot-device-home" />}
-    <LockedDevice label="This computer" name={name} testId="bot-device-here" />
-    {others.map((device) => (
-      <div className="bot-about-row bot-device-pick" key={device.node} data-testid="bot-about-device">
-        <span>{device.name}</span>
-        <Switch label={`${device.name} reaches ${name}`} checked={chosen.includes(device.node)} onChange={(on) => onTick(device.node, on)} />
-      </div>
-    ))}
-  </>
+export function sharingOf(devices: readonly AccessRow[], on: (row: AccessRow) => boolean, later: boolean): BotDeviceSharing {
+  const ids = (rows: readonly AccessRow[]) => rows.map((row) => row.device)
+  if (!later) return { mode: 'chosen', nodes: ids(devices.filter((row) => row.level === 'full' && on(row))) }
+  const except = ids(devices.filter((row) => !on(row)))
+  return except.length ? { mode: 'all', except } : { mode: 'all' }
 }
 
-/**
- * About → Devices: which of the owner's devices reach this bot. This computer always does; each other device (phones
- * too) has its own switch, off until the owner turns it on, so a device linked later reaches the bot only while "All my
- * devices" is on. A device left out sees nothing of the bot (the tooltip). An older service has no such choice, and the row is not shown. `home`: the bot
- * lives on that other computer, which keeps the choice; it and this computer always reach it.
- */
-export function BotDevicesRow({ botId, name, reach, home }: { botId: string; name: string; reach?: BotDeviceAccessMode | undefined; home?: string }) {
-  const [view, setView] = useState<BotDevicesView | null>(null)
+/** Which devices see a bot, read from the computer it lives on and changed there (`deviceAccess.setBot`). */
+export function useBotDevices(bot: BotSummary) {
+  const home = bot.lives
+  const botId = parseQualifiedId(bot.id)?.id ?? bot.id
+  const at = home ? { node: home.node } : {}
+  const { answer, read } = useAnswer(`bot devices ${bot.id}`, () => accessCall<AccessView>('deviceAccess.list', at))
+  // A switch moves at once; the next read confirms it, a refusal puts it back.
+  const [pending, setPending] = useState<BotDeviceSharing | null>(null)
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [missing, setMissing] = useState(false)
-  const client = botsClient()
-  // Another bot: nothing of the last one's choice shows while its own is read.
-  useEffect(() => { setView(null) }, [botId])
-  // Read again when the list says the choice changed elsewhere (Make private in the bot's menu).
-  useEffect(() => {
-    let live = true
-    client.devices(botId).then(
-      (next) => { if (live) setView(next) },
-      (cause) => {
-        if (!live) return
-        if (missingMethod(cause)) setMissing(true)
-        else setError(errorText(cause))
-      }
-    )
-    return () => { live = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [botId, reach])
-  if (missing) return null
-  if (!view) return error ? <p className="bot-about-empty" role="alert">{error}</p> : null
-  const save = async (access: BotDeviceAccess) => {
-    const before = view
+  useEffect(() => { setPending(null) }, [answer])
+  useEffect(() => { setPending(null); setError(null) }, [bot.id])
+  const entry = answer?.bots?.find((item) => item.botId === botId)
+  if (!answer || !entry) return undefined
+  const { devices } = answer
+  const choice = pending ?? entry.choice ?? { mode: 'all' }
+  const on = (row: AccessRow) => chosen(choice, row)
+  const full = devices.filter((row) => row.level === 'full')
+  const save = async (next: BotDeviceSharing) => {
+    setPending(next)
+    setBusy(true)
     setError(null)
-    setView({ ...view, access })
     try {
-      setView(await client.setDevices(botId, access, { listed: view.devices.map((device) => device.node) }))
+      await accessCall('deviceAccess.setBot', { ...at, botId, choice: next })
+      // Shared with nobody, the bot takes no messages from other computers' bots either.
+      void useBotsStore.getState().refresh()
+      void useBotsStore.getState().loadDetail(bot.id)
     } catch (cause) {
-      setView(before)
+      setPending(null)
       setError(errorText(cause))
     }
+    setBusy(false)
+    read()
   }
-  const saveOffers = async (open: boolean) => {
-    const before = view
-    setError(null)
-    setView({ ...view, offers: open })
-    try {
-      setView(await client.setOffers(botId, open))
-      // The switch also decides what the chat's `@` list offers from other computers.
-      void useBotsStore.getState().loadReach(botId)
-    } catch (cause) {
-      setView(before)
-      setError(errorText(cause))
-    }
+  const later = choice.mode === 'all'
+  const seen = full.filter(on)
+  return {
+    // This computer is the one looking: a bot of another computer that it could not see would not be here.
+    rows: devices.filter((row) => !row.caller).sort((a, b) => Number(b.level === 'full') - Number(a.level === 'full')),
+    on,
+    later,
+    allOn: seen.length === full.length,
+    busy,
+    error,
+    summary: !seen.length ? `Only ${home?.name ?? 'this computer'}` : seen.length === full.length && later ? 'All devices' : seen.length === 1 ? seen[0]!.name : `${seen.length} devices`,
+    set: (device: string, next: boolean) => void save(sharingOf(devices, (row) => (row.device === device ? next : on(row)), later)),
+    setLater: (next: boolean) => void save(sharingOf(devices, (row) => (next && row.level !== 'full') || on(row), next)),
+    setAll: (next: boolean) => void save(sharingOf(devices, (row) => (row.level === 'full' && !row.caller ? next : on(row)), later))
   }
-  const { access } = view
-  const every = access.mode === 'every_device'
-  const chosen = access.mode === 'chosen' ? access.nodes : []
-  // Turned off, the devices that reach the bot now keep it, each on its own switch.
-  const setEvery = (on: boolean) => void save(on ? { mode: 'every_device' } : accessOf(view.devices.filter((device) => botDeviceAllowed(access, device.node)).map((device) => device.node)))
-  const tick = (node: string, on: boolean) => void save(accessOf(on ? [...chosen, node] : chosen.filter((id) => id !== node)))
-  const tip = view.unreadable ? 'What was saved could not be read, so only this computer reaches this bot until you pick again.' : BOT_DEVICES_TIP
+}
+
+export type BotDevicesState = NonNullable<ReturnType<typeof useBotDevices>>
+
+/** Agent settings → Devices: one switch for each device with Full on the bot's computer, and one for those added later. */
+export function BotDeviceRows({ name, state }: { name: string; state: BotDevicesState }) {
+  const { rows, on, later, busy, error } = state
   return <>
-    <div className="bot-about-row" data-testid="bot-about-devices">
-      <span title={tip}>Devices</span>
-      {!every && !view.devices.length && !home && <small className="bot-about-next" title={tip}>Only this computer</small>}
+    <div className="bot-about-rows" data-testid="bot-about-devices">
+      {rows.map((row) => {
+        const Glyph = row.kind === 'phone' ? Smartphone : Laptop
+        const full = row.level === 'full'
+        return <div key={row.device} className={`settings-item bot-about-item${full ? '' : ' is-off'}`} data-testid="bot-about-device">
+          <div className="settings-item-lead" aria-hidden="true"><Glyph size={16} strokeWidth={1.6} /></div>
+          <div className="settings-item-text"><span className="settings-item-title">{row.name}</span></div>
+          <div className="settings-item-control">
+            {full
+              ? <Switch label={`${row.name} can use ${name}`} checked={on(row)} disabled={busy} onChange={(next) => state.set(row.device, next)} />
+              : <span className="bot-about-value is-quiet" title="Only a device with Full access can use bots. Change it in Settings → Devices.">{LEVEL_WORDS[row.level]}, needs Full</span>}
+          </div>
+        </div>
+      })}
+      <div className="settings-item bot-about-item" data-testid="bot-about-devices-later">
+        <div className="settings-item-text">
+          <span className="settings-item-title">Devices you add later</span>
+        </div>
+        <div className="settings-item-control"><Switch label={`Devices added later can use ${name}`} checked={later} disabled={busy} onChange={state.setLater} /></div>
+      </div>
     </div>
-    <BotDeviceSwitches name={name} devices={view.devices} every={every} onEvery={setEvery} chosen={chosen} onTick={tick}
-      without={view.devices.filter((device) => !botDeviceAllowed(access, device.node)).map((device) => device.name)} {...(home ? { home } : {})} />
-    {view.offers !== undefined && !home && <div className="bot-about-row bot-offers-pick" data-testid="bot-about-offers">
-      <span title={OFFERS_TIP}>Messages from other computers' bots</span>
-      <Switch label={`${name} takes messages your bots on other computers offer`} checked={view.offers} onChange={(on) => void saveOffers(on)} />
-    </div>}
-    {error ? <p className="bot-about-empty" role="alert">{error}</p> : null}
+    {error ? <p className="bot-about-empty is-bad" role="alert">{error}</p> : null}
   </>
 }

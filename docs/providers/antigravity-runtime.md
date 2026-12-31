@@ -71,8 +71,10 @@ profile share it. Mousse never reads the credentials itself.
   the browser and whose Google page shows a code to paste into Mousse, on this computer and from
   another one. `agy` 1.6.0's ACP sign-in opens a blank onboarding page instead. An older `agy`
   without `--login` keeps its browser sign-in on this computer.
-- Sign out signs `agy` out on this computer, which ends the sign-in for the user's own `agy` and every
-  Mousse profile too. The button's tooltip says so.
+- Sign out stays in the profile: Mousse stops using Antigravity there, and `agy`'s own sign-out never runs, so the
+  user's own `agy` and the other profiles stay signed in. Where the computer has no keyring, the profile's sign-in is
+  the file in its own `gemini-home`, and Sign out deletes it. Sign in uses this computer's sign-in again while it works.
+  To use another Google account in the first entry, sign `agy` out in a terminal first; or add another entry.
 
 ## More than one account
 
@@ -100,7 +102,7 @@ The first Antigravity entry is the one above, on this computer's `agy` sign-in. 
 - A home that never signed in but opens a session anyway is read as an `agy` that ignores the variable: the
   entry refuses that sign-in and says to update `agy`, so it never runs on another entry's account.
 - Sign out deletes `gemini-home` and `bot-gemini-home` in the entry's home (the sign-in file with them) and does
-  not run `agy`'s own sign-out, which may also clear the keyring, the first entry's sign-in. Removing the entry
+  not run `agy`'s own sign-out either. Removing the entry
   deletes its home. The links to the user's `~/.gemini` skills in it are removed, never followed. Neither touches
   the first entry, another entry or this computer's `agy`.
 - Not separate: what `agy` keeps outside `--gemini-dir`, such as plugin secrets (`plugin-secrets.json` in the

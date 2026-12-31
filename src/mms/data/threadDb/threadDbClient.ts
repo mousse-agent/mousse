@@ -705,9 +705,9 @@ export class ThreadDbClient {
    */
   private sendCheckpoint(job: CheckpointJob): CheckpointOutcome | undefined {
     if (!this.maintenance && this.backingOff('maintenance')) return 'unavailable'
-    let ino: number
+    let ino: bigint
     try {
-      ino = statSync(join(job.dir, THREAD_DB_FILE)).ino
+      ino = statSync(join(job.dir, THREAD_DB_FILE), { bigint: true }).ino
     } catch {
       return 'failed'
     }

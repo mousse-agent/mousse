@@ -34,8 +34,9 @@ Check every thread; correctness never samples. Print only aggregates: threads ch
 
 ## 2. Time and memory
 
-- Time the old and new code on the 3 to 5 largest real threads plus representative shapes: the median thread, the smallest, one with images or blobs, and one written by an older version (`pickForTiming` picks the first three kinds). Report the median of several runs, warm and cold, as one line per label. For a cold read, copy the database to a new file and drop it from the page cache first (`dd if=<copy> iflag=nocache count=0`).
-- Note the process's peak memory (`/usr/bin/time -v`) when the change builds whole threads or snapshots in memory.
+- Time the old and new code on the 3 to 5 largest real threads plus representative shapes: the median thread, the smallest, one with images or blobs, and one written by an older version (`pickForTiming` picks the first three kinds). Report the median of several runs, warm and cold, as one line per label. For a cold read, copy the database to a new file and drop it from the page cache first (on Linux, `dd if=<copy> iflag=nocache count=0`).
+- Note the process's peak memory (on Linux, `/usr/bin/time -v`) when the change builds whole threads or snapshots in memory.
+- On another OS, use its own tool for each, or report that number as not measured and name the OS. Do not report a warm read as cold.
 - A migration that adds an index or rewrites rows runs at startup on every user's database: time it on the largest real copy you have and on copies in each older shape the migration handles, and say how long the first start takes.
 
 ## 3. Query plans

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { create } from 'zustand'
 import { accountEmail, describeStatus, type InstanceSnapshot } from '../../../shared/harness/status'
-import type { ProviderAddOption } from '../../../shared/harness/types'
+import type { ComputerSignInState, HarnessDriverKind, ProviderAddOption } from '../../../shared/harness/types'
 import type { Project } from '../../../shared/types'
 import connectArt from '../../assets/onboarding/connect.webp'
 import phoneArt from '../../assets/onboarding/phone.webp'
@@ -12,11 +12,12 @@ import { runWithToast } from '../../lib/actionToast'
 import { Check, ChevronLeft, FolderOpen, GitFork, KeyRound, Smartphone } from '../../lib/icons'
 import { coverMotion } from '../../lib/offscreenMotion'
 import { profilePreferenceKey } from '../../lib/profilePreferences'
-import { DEVICE_SCOPE, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
+import { applySnapshot, DEVICE_SCOPE, operationOutcome, removeSnapshot, sortInstances, useProviderSnapshots, watchPendingSignIn, type ProviderSnapshotsView } from '../../lib/providerSnapshots'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { openAddDevice, openAddProvider } from '../../lib/settingsNavigation'
 import { createAndSelectNoProjectThread, listProjectAndStartThread } from '../../lib/threadActions'
 import { useAppStore } from '../../stores/appStore'
+import { botsClient } from '../../stores/botsStore'
 import { OWNER_NAME_MAX, ownerNameFieldDue } from '../../../shared/ownerAddress'
 import { claimOwnerNameField, saveSetupOwnerName, useOwnerAddress } from '../../lib/ownerAddress'
 import type { NetEngineStatus } from '../../../shared/netEngine/local'
@@ -25,7 +26,7 @@ import { useEngineStatus } from '../netEngine/useEngineStatus'
 import { MousseLogoOutline } from '../MousseLogoOutline'
 import { SignInDialog } from '../providers/SignInDialog'
 import { CommandBox } from '../providers/parts'
-import { DRIVER_INFO, formatVersion, iconIdOf, isApiInstance } from '../providers/providerView'
+import { DRIVER_INFO, formatVersion, iconIdOf, isApiInstance, isMissing, nextInstanceLabel } from '../providers/providerView'
 import { shortPath } from '../newThreadPickerLogic'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { HiddenEmail } from '../ui/HiddenEmail'
@@ -125,6 +126,51 @@ function Onboarding() {
     watchPendingSignIn(instance.instanceId)
     setSignIn({ operationId, name: instance.displayName, retry: () => startSignIn(instance) })
   }
+  /**
+   * Installs an agent that is not on this computer, then opens its sign-in, unless another sign-in shows by then or
+   * another agent is connected.
+   */
+  const connecting = useRef({ busy: false, signIn: false })
+  connecting.current = { busy: Boolean(signIn || anyReady), signIn: Boolean(signIn) }
+  /** After a wait: only while setup is open and no other sign-in shows, which would go on unseen. The row keeps Sign in. */
+  const signInNext = async (instance: InstanceSnapshot): Promise<void> => {
+    if (useOnboarding.getState().open && !connecting.current.signIn) await startSignIn(instance)
+  }
+  const install = async (instance: InstanceSnapshot): Promise<void> => {
+    const { instances } = window.mousse.providers
+    if (needsOwnCopy(instance)) {
+      // The copy Mousse manages takes the place of the entry that found none, unless something runs on that one.
+      const kept = await inUse(instance.instanceId)
+      const added = await addManaged(instance.driver, kept ? nextInstanceLabel(instance.displayName, providers.snapshots ?? []) : instance.displayName)
+      if (!kept) {
+        await instances.remove(instance.instanceId)
+        removeSnapshot(instance.instanceId)
+      }
+      return signInNext(added)
+    }
+    const outcome = await operationOutcome(await instances.install(instance.instanceId))
+    if (outcome.phase === 'failed') throw new Error(outcome.error.message)
+    if (outcome.phase !== 'completed') return
+    const checked = await instances.recheck(instance.instanceId)
+    applySnapshot(checked)
+    if (signsInHere(checked) && !connecting.current.busy) await signInNext(checked)
+  }
+  /** Adds an agent with no entry yet: on the sign-in this computer has, or as an account of its own, which signs in next. */
+  const connect = async (driver: HarnessDriverKind, how: 'computer' | 'own'): Promise<void> => {
+    const { instances } = window.mousse.providers
+    const { label, setups, multiInstance } = DRIVER_INFO[driver]
+    if (how === 'computer') {
+      applySnapshot(await instances.add({ driver, config: { displayName: label, ...(setups ? { setup: 'existing' as const } : multiInstance ? { home: 'default' as const } : {}) } }))
+      return
+    }
+    if (setups) return signInNext(await addManaged(driver, label))
+    const added = await instances.add({ driver, config: { displayName: label, ...(multiInstance ? { home: 'private' as const } : {}) } })
+    applySnapshot(added)
+    const checked = await instances.recheck(added.instanceId)
+    applySnapshot(checked)
+    if (isMissing(checked) && checked.install.canInstall) return install(checked)
+    if (signsInHere(checked)) await signInNext(checked)
+  }
   const [experience, setExperience] = useState<Experience>()
   const steps = setupSteps(experience, phone)
   const [index, setIndex] = useState(0)
@@ -192,7 +238,7 @@ function Onboarding() {
             {step === 'welcome' && <WelcomeSection experience={experience} onChoose={setExperience} {...(askName ? { name: { value: nameDraft, onChange: setNameDraft } } : {})} />}
             {step === 'example' && <BotWalkthrough />}
             {(step === 'connect' || step === 'quick') && (
-              <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} />
+              <ConnectSection providers={providers} guided={experience === 'guided'} onSignIn={startSignIn} onInstall={install} onConnect={connect} />
             )}
             {(step === 'project' || step === 'quick') && <ProjectSection project={project} experience={experience} />}
             {step === 'phone' && <PlusPhoneSection status={engine.status} read={engine.read} />}
@@ -317,17 +363,77 @@ function WelcomeSection({ experience, onChoose, name }: {
 
 const ready = (snapshot: InstanceSnapshot) => describeStatus(snapshot).tone === 'ready'
 
-/** Each coding agent found on this computer, with the one thing it needs. */
-type StartSignIn = (instance: InstanceSnapshot) => Promise<void>
+/** Not on this computer, and Mousse installs only a copy of its own, as an entry of its own (Codex). */
+const needsOwnCopy = (snapshot: InstanceSnapshot) => Boolean(DRIVER_INFO[snapshot.driver].setups) && isMissing(snapshot) && !snapshot.install.canInstall
 
-function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSnapshotsView; guided: boolean; onSignIn: StartSignIn }) {
+/** Mousse can sign it in from here, with no command to paste. */
+function signsInHere(snapshot: InstanceSnapshot): boolean {
+  const step = describeStatus(snapshot).nextStep
+  return step?.action === 'sign_in' && (!step.command || snapshot.auth.canSignIn === true)
+}
+
+/** Adds the copy of an agent Mousse downloads and signs in itself; its sign-in does not wait for the download. */
+async function addManaged(driver: HarnessDriverKind, displayName: string): Promise<InstanceSnapshot> {
+  const { instances } = window.mousse.providers
+  const added = await instances.add({ driver, config: { displayName, setup: 'managed' } })
+  applySnapshot(added)
+  await instances.install(added.instanceId)
+  return added
+}
+
+/** Whether the default model or a bot may run on an entry (setup opens only with no started thread). Not known: yes. */
+async function inUse(instanceId: string): Promise<boolean> {
+  try {
+    const [settings, bots] = await Promise.all([window.mousse.settings.get(), botsClient().list()])
+    return settings.provider.instanceId === instanceId || bots.length > 0
+  } catch {
+    return true
+  }
+}
+
+/** Agents with no entry can still be on this computer. Its answer for each, asked apart; none yet: still checking. */
+function useComputerSignIns(drivers: readonly HarnessDriverKind[]) {
+  const [states, setStates] = useState<Partial<Record<HarnessDriverKind, ComputerSignInState>>>({})
+  const asked = useRef(new Set<HarnessDriverKind>())
+  const ask = (driver: HarnessDriverKind) => {
+    asked.current.add(driver)
+    setStates(({ [driver]: _before, ...others }) => others)
+    void (async () => window.mousse.providers.instances.computerSignIns({ driver }))()
+      .catch((): ComputerSignInState => 'unknown')
+      .then((state) => setStates((known) => ({ ...known, [driver]: state })))
+  }
+  const key = drivers.join(' ')
+  useEffect(() => {
+    for (const driver of drivers) if (!asked.current.has(driver)) ask(driver)
+    // The key names every agent asked.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return { states, ask }
+}
+
+const AGENTS = (Object.keys(DRIVER_INFO) as HarnessDriverKind[]).filter((driver) => DRIVER_INFO[driver].family === 'agent')
+/** Offered before this computer answers: an agent with an account of its own to sign in to, on an app found or installed here. */
+const offeredFirst = (driver: HarnessDriverKind) => Boolean(DRIVER_INFO[driver].signInLabel) && !DRIVER_INFO[driver].bundled
+
+type AgentAction = (instance: InstanceSnapshot) => Promise<void>
+
+/** Each coding agent, with the one thing it needs. */
+function ConnectSection({ providers, guided, onSignIn, onInstall, onConnect }: {
+  providers: ProviderSnapshotsView
+  guided: boolean
+  onSignIn: AgentAction
+  onInstall: AgentAction
+  onConnect: (driver: HarnessDriverKind, how: 'computer' | 'own') => Promise<void>
+}) {
   const { snapshots, error, reload, loading } = providers
   const [showMore, setShowMore] = useState(false)
   const [apiOptions, setApiOptions] = useState<ProviderAddOption[]>([])
   useEffect(() => {
     void window.mousse.providers.catalog.addOptions().then(setApiOptions).catch(() => {})
   }, [])
-  const agents = useMemo(() => sortInstances((snapshots ?? []).filter((entry) => !isApiInstance(entry))), [snapshots])
+  // A kept Codex entry that finds no Codex gives way to the one installed beside it, or its Install would add another.
+  const agents = useMemo(() => sortInstances((snapshots ?? []).filter((entry) => !isApiInstance(entry) &&
+    !(needsOwnCopy(entry) && snapshots?.some((other) => other.driver === entry.driver && !needsOwnCopy(other))))), [snapshots])
   // Model APIs show once one is connected (Add key below); the catalog's are not listed one by one.
   const apis = useMemo(() => (snapshots ?? []).filter((entry) => isApiInstance(entry) && ready(entry)), [snapshots])
   const named = ['OpenAI', 'Anthropic', 'Google', 'OpenRouter']
@@ -335,9 +441,17 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
   const simple = guided && !showMore
   const visible = simple ? agents.filter((entry) => {
     const step = describeStatus(entry).nextStep
-    return ready(entry) || !step || step.action === 'install' || step.action === 'cancel_install' ||
+    return ready(entry) || needsOwnCopy(entry) || !step || step.action === 'install' || step.action === 'cancel_install' ||
       (step.action === 'sign_in' && (!step.command || entry.auth.canSignIn))
   }) : agents
+  const absent = snapshots ? AGENTS.filter((driver) => !snapshots.some((entry) => entry.driver === driver)) : []
+  const computer = useComputerSignIns(absent)
+  const offers = absent.filter((driver) => offeredFirst(driver) || computer.states[driver] === 'signed_in')
+  // An agent keeps its place in the list when it is added.
+  const rows = sortInstances([
+    ...visible.map((snapshot) => ({ snapshot, driver: snapshot.driver, builtIn: snapshot.builtIn, displayName: snapshot.displayName })),
+    ...offers.map((driver) => ({ snapshot: undefined, driver, builtIn: false, displayName: DRIVER_INFO[driver].label }))
+  ])
 
   return (
     <section className="onb-section" aria-label="Connect an AI">
@@ -351,12 +465,15 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
       <SettingsGroup className="onb-group">
         {!snapshots && loading && <SettingsRow title="Looking for AI apps on this computer…" control={<Spinner size={14} />} />}
         {error && !loading && <SettingsRow title="Couldn’t check your AI accounts" control={<button type="button" className="settings-btn onb-btn" onClick={() => void reload()}>Try again</button>} />}
-        {[...visible, ...apis].map((snapshot) => (
-          <AgentRow key={snapshot.instanceId} snapshot={snapshot} guided={guided} onSignIn={onSignIn} />
+        {rows.map(({ snapshot, driver }) => snapshot
+          ? <AgentRow key={snapshot.instanceId} snapshot={snapshot} guided={guided} onSignIn={onSignIn} onInstall={onInstall} />
+          : <OfferRow key={`offer:${driver}`} driver={driver} state={computer.states[driver]} guided={guided} onConnect={onConnect} onAsk={computer.ask} />)}
+        {apis.map((snapshot) => (
+          <AgentRow key={snapshot.instanceId} snapshot={snapshot} guided={guided} onSignIn={onSignIn} onInstall={onInstall} />
         ))}
         {simple ? (
           <SettingsRow
-            title={snapshots && !visible.length && !apis.length ? 'No AI apps found for quick sign-in' : 'Other ways to connect'}
+            title={snapshots && !rows.length && !apis.length ? 'No AI apps found for quick sign-in' : 'Other ways to connect'}
             control={<button type="button" className="settings-btn onb-btn" onClick={() => setShowMore(true)}>More options</button>}
           />
         ) : (
@@ -364,7 +481,7 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
             leading={<span className="onb-lead-icon"><KeyRound size={16} /></span>}
             title="Use an API key"
             description={`From ${more > 0 ? `${named.join(', ')} and ${more} more` : named.join(', ')}`}
-            control={<button type="button" className="settings-btn onb-btn" onClick={openAddProvider}>Add key</button>}
+            control={<button type="button" className="settings-btn onb-btn" onClick={() => openAddProvider({ andReturn: true })}>Add key</button>}
           />
         )}
       </SettingsGroup>
@@ -375,7 +492,31 @@ function ConnectSection({ providers, guided, onSignIn }: { providers: ProviderSn
   )
 }
 
-function AgentRow({ snapshot, guided, onSignIn }: { snapshot: InstanceSnapshot; guided: boolean; onSignIn: StartSignIn }) {
+/** An agent with no entry yet: used as this computer has it signed in, or signed in to (and installed first when missing). */
+function OfferRow({ driver, state, guided, onConnect, onAsk }: {
+  driver: HarnessDriverKind
+  state: ComputerSignInState | undefined
+  guided: boolean
+  onConnect: (driver: HarnessDriverKind, how: 'computer' | 'own') => Promise<void>
+  onAsk: (driver: HarnessDriverKind) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const { label, iconId, signInLabel } = DRIVER_INFO[driver]
+  const start = (how: 'computer' | 'own') => {
+    setBusy(true)
+    void runWithToast(`connect ${label}`, () => onConnect(driver, how)).finally(() => setBusy(false))
+  }
+  const act = (name: string, onClick: () => void) => <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={onClick}>{name}</button>
+  const invite = guided ? signInLabel : undefined
+  const [description, control] = state === 'signed_in' ? ['Signed in on this computer', act('Use', () => start('computer'))]
+    : state === 'signed_out' ? [invite ?? 'Not signed in', act('Sign in', () => start('own'))]
+      : state === 'not_installed' ? [invite ?? 'Not installed', act('Install', () => start('own'))]
+        : state === 'unknown' ? ['Didn’t answer', <>{act('Try again', () => onAsk(driver))}{act('Sign in', () => start('own'))}</>]
+          : ['Checking status', <Spinner size={14} />]
+  return <SettingsRow leading={<ProviderIcon providerId={iconId} size={20} />} title={<span className="onb-agent-name">{label}</span>} description={description} control={control} />
+}
+
+function AgentRow({ snapshot, guided, onSignIn, onInstall }: { snapshot: InstanceSnapshot; guided: boolean; onSignIn: AgentAction; onInstall: AgentAction }) {
   const status = describeStatus(snapshot)
   const [busy, setBusy] = useState(false)
   const version = formatVersion(snapshot.binary?.version)
@@ -404,10 +545,11 @@ function AgentRow({ snapshot, guided, onSignIn }: { snapshot: InstanceSnapshot; 
   } else if (step?.action === 'sign_in') {
     description = signInLabel ?? 'Not signed in'
     control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => onSignIn(snapshot))}>{step.label}</button>
-  } else if (step?.action === 'install') {
+  } else if (step?.action === 'install' || needsOwnCopy(snapshot)) {
     description = signInLabel ?? 'Not installed'
-    control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => window.mousse.providers.instances.install(snapshot.instanceId))}>Install</button>
+    control = <button type="button" className="settings-btn onb-btn" disabled={busy} onClick={() => run(() => onInstall(snapshot))}>Install</button>
   } else if (status.headline === 'Installing' || status.headline === 'Checking status') {
+    if (status.headline === 'Installing' && status.detail) description = status.detail
     control = <Spinner size={14} />
   }
   return (

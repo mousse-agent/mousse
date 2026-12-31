@@ -4,7 +4,6 @@ import type { BotModelPick } from '../../../shared/bots/personal/definition'
 import type { BotsPersonalV2Result } from '../../../shared/bots/personal/methods'
 import type { LlmProviderOption } from '../../../shared/settings'
 import { botsClient, EMPTY_BOT_CHAT, useBotsStore, type BotConfirmCommand } from '../../stores/botsStore'
-import { noteBotStopAsked } from '../../stores/botLiveReplies'
 import { errorText } from '../../services/personalBotsClient'
 import { baseSlotOf, isSetupCommand, parseBotCommand, resolveModelWord, type BotCommand } from './botCommands'
 import { botSetupBlock } from './botSetup'
@@ -40,7 +39,7 @@ export async function submitBotChat(botId: string, spokenText?: string, onSaved?
 
 /**
  * Runs one command; `/forget` and `/reset` only open their confirm, which calls `runConfirmed`. A bot of another
- * computer runs them there, by its qualified id, as they run here: a command that sets it up needs Full bot access
+ * computer runs them there, by its qualified id, as they run here: a command that sets it up needs Full
  * there while that computer is reached, and says so here without asking otherwise.
  */
 export async function runBotCommand(botId: string, command: BotCommand): Promise<void> {
@@ -139,10 +138,7 @@ async function stopAll(botId: string, bot: BotSummary | undefined): Promise<stri
   const client = botsClient()
   const ids = [...(bot?.work ?? []).map((item) => item.id), ...(bot?.watchers ?? []).map((item) => item.id)]
   const stops: Array<Promise<unknown>> = ids.map((id) => client.stopWork(botId, id))
-  if (bot?.chat) {
-    noteBotStopAsked(botId)
-    stops.push(client.stop(botId))
-  }
+  if (bot?.chat) stops.push(client.stop(botId))
   if (!stops.length) return 'Nothing is running.'
   await Promise.all(stops)
   void store().refresh()

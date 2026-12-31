@@ -4,6 +4,8 @@ import type { ModelRouteView, SetModelRouteInput } from '../../shared/harness/mo
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignInState,
+  HarnessDriverKind,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -14,6 +16,7 @@ import type {
   RemoveInstallResult,
   SignInResponse
 } from '../../shared/harness/types'
+import type { SpeechConnections } from '../../shared/speechProviders'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../../shared/localServers'
 
 /**
@@ -48,6 +51,8 @@ export interface ProvidersApi {
     setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
     /** The settings file an entry added with `input` would read there, before it is added. */
     addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview>
+    /** Whether that computer's own copy of `driver` is installed and signed in. Starts it to ask: only for a page that shows it. */
+    computerSignIns(input: { driver: HarnessDriverKind }): Promise<ComputerSignInState>
   }
   /** Model servers running on that computer (Add provider → Local models). Detection runs only when called. */
   local: {
@@ -55,6 +60,13 @@ export interface ProvidersApi {
     connect(input: LocalConnectInput): Promise<LocalConnectResult>
     setModel(input: LocalSetModelInput): Promise<boolean>
     checkTools(input: LocalCheckToolsInput): Promise<LocalCheckToolsResult>
+  }
+  /** The speech providers of that computer (Settings → Speech). */
+  speech: {
+    connections(): Promise<SpeechConnections>
+    /** Connects a provider, or with `replace` changes its key; `null` disconnects it. */
+    setKey(providerId: string, apiKey: string | null, replace: boolean): Promise<void>
+    refresh(providerId: string): Promise<void>
   }
 }
 
@@ -72,12 +84,17 @@ const LOCAL: ProvidersApi = {
     connect: (input) => window.mousse.providers.local.connect(input),
     setModel: (input) => window.mousse.providers.local.setModel(input),
     checkTools: (input) => window.mousse.providers.local.checkTools(input)
+  },
+  speech: {
+    connections: () => window.mousse.providers.speechConnections(),
+    setKey: (providerId, apiKey, replace) => window.mousse.providers.setSpeechKey(providerId, apiKey, replace),
+    refresh: (providerId) => window.mousse.providers.refreshSpeechModels(providerId)
   }
 }
 
 /**
  * The calls for `node`, or for this computer without one. A remote call names the computer, and the service
- * of this computer sends it there; a key passed to `setSecret` goes there in that call and nowhere else.
+ * of this computer sends it there; a key passed to `setSecret` or `speech.setKey` goes there in that call and nowhere else.
  */
 export function providersApi(node?: string): ProvidersApi {
   if (!node) return LOCAL
@@ -115,7 +132,8 @@ export function providersApi(node?: string): ProvidersApi {
       setModelPrefs: (instanceId, patch) => call('instances.setModelPrefs', { instanceId, patch }),
       modelRoute: (instanceId) => call('instances.modelRoute', { instanceId }),
       setModelRoute: ({ instanceId, route }) => call('instances.setModelRoute', { instanceId, route }),
-      addPreview: ({ driver, config }) => call('instances.addPreview', { driver, ...(config ? { config } : {}) })
+      addPreview: ({ driver, config }) => call('instances.addPreview', { driver, ...(config ? { config } : {}) }),
+      computerSignIns: ({ driver }) => call('instances.computerSignIns', { driver })
     },
     // Found on that computer's own loopback; a server's key goes there in `connect` and nowhere else.
     local: {
@@ -123,6 +141,15 @@ export function providersApi(node?: string): ProvidersApi {
       connect: (input) => call('local.connect', { ...input }),
       setModel: (input) => call('local.setModel', { ...input }),
       checkTools: (input) => call('local.checkTools', { ...input })
+    },
+    speech: {
+      connections: () => call('speechConnections'),
+      setKey: async (providerId, apiKey, replace) => {
+        await call('setSpeechKey', { providerId, apiKey, replace })
+      },
+      refresh: async (providerId) => {
+        await call('refreshSpeechModels', { providerId })
+      }
     }
   }
 }

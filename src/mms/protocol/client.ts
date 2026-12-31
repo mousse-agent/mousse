@@ -30,6 +30,7 @@ import {
   type ProtocolResponse
 } from './types'
 import { resolveLocalEndpoint } from './endpoint'
+import { ROLLUP_CREATE, ROLLUP_TIMEOUT_MS } from '../../shared/groupRollups'
 import { CLONE_TIMEOUT_MS } from '../../shared/sourceControl'
 import { engineLimits } from '../netEngine/limits'
 
@@ -68,15 +69,22 @@ export function isProtocolVersionMismatch(error: unknown): boolean {
  */
 export function requestTimeoutFor(method: string): number {
   if (method === 'orchestrator.send' || method === 'bridge.hub.send') return MMS_PROTOCOL_ORCHESTRATOR_SEND_TIMEOUT_MS
-  if (method === 'mcp.beginAuth' || method === 'mcp.authenticate') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  if (method === 'mcp.beginAuth' || method === 'mcp.authenticate' || method === 'groups.tools.signIn')
+    return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // A little longer than the clone's own limit, so its answer is the one shown.
   if (method === 'sourceControl.clone') return CLONE_TIMEOUT_MS + MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
+  // Waits for the person to finish signing in to Google in their browser (the daemon gives up after five minutes).
+  if (method === 'extensions.accounts.finishGoogleSignIn') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  // Download a package, here or on another computer.
+  if (method === 'extensions.install' || method === 'extensions.update') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // Fetches the pull request's head from the network and builds a worktree, or clones a repository.
   if (
     GIT_MUTATION_METHODS.has(method)
     || method === 'pullRequests.startThread'
     || method === 'github.cloneRepository'
   ) return MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS
+  // Reads the diff and then waits for a model, whose own limits end it (`ONE_SHOT_DEADLINE_MS`).
+  if (method === 'pullRequests.guide') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
   // A heap snapshot of a large service takes a while to write.
   if (method === 'diagnostics.memory.heapSnapshot') return MMS_PROTOCOL_GIT_OPERATION_TIMEOUT_MS
   // Downloads and installs Cua Driver: the installer may take minutes.
@@ -89,8 +97,12 @@ export function requestTimeoutFor(method: string): number {
   // deadline (`MOUSSE_NET_ENGINE_JOIN_DEADLINE_MS`), then the answer.
   if (method === 'netEngine.join' || method === 'netEngine.retry')
     return engineLimits().joinDeadlineMs + MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
+  // A bot's files may be many gigabytes. The move ends by itself when one of its computers stops answering.
+  if (method === 'bots.transfer') return engineLimits().maxCallDeadlineMs
   // Remote speech downloads, synthesis and transcription stream progress while running and enforce per-method deadlines.
   if (method === 'speech.remote.call') return MMS_PROTOCOL_LOGIN_TIMEOUT_MS
+  // Reads a channel's pages, then waits for a model.
+  if (method === ROLLUP_CREATE) return ROLLUP_TIMEOUT_MS
   return MMS_PROTOCOL_DEFAULT_REQUEST_TIMEOUT_MS
 }
 
@@ -129,7 +141,6 @@ export const MMS_CLIENT_MAX_WAITING_REQUESTS = 1_024
 export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'actions.list',
   'agentDefinitions.list',
-  'bridge.editorAsks',
   'capabilities',
   'files.root',
   'git.branches',
@@ -158,6 +169,7 @@ export const SHARED_READ_METHODS: ReadonlySet<string> = new Set([
   'threads.backgroundWork',
   'thread.snapshot',
   'threads.approvalRules',
+  'threads.senders',
   'threads.get',
   'threads.list',
   'workflows.list',

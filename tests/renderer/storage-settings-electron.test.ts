@@ -6,7 +6,8 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { formatBytes } from '../../src/shared/storage'
-import { CLEANUP_COPY, EXTRA_TRIM_COPY, SPARE_COPY } from '../../src/renderer/lib/storageCopy'
+import { ARCHIVED_FILES_COPY, CLEANUP_COPY, EXTRA_TRIM_COPY, SPARE_COPY } from '../../src/renderer/lib/storageCopy'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 const MB = 1024 * 1024
 
@@ -23,7 +24,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     writeFileSync(join(directory, 'index.html'), '<!doctype html><meta charset="utf-8"><style>body{margin:0}*{box-sizing:border-box}</style><link rel="stylesheet" href="entry.css"><div id="root"></div><script src="entry.js"></script>')
     const env = { ...process.env, MOUSSE_STORAGE_SETTINGS_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-6000) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-6000) })
@@ -180,6 +181,11 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     // A reply that fails validation is refused before anything is drawn.
     expect(report.usage.malformed).toMatchObject({ table: false, rows: 0, none: 'No usage to show.' })
     expect(report.usage.malformed.text).toBe('This computer: Unavailable · Sent an unreadable reply')
+
+    // The files of archived threads go only once confirmed, with their size said; the numbers are measured again.
+    expect(report.usage.archivedFiles).toMatchObject({ calls: 0, removed: 1, refreshed: [{ refresh: true }] })
+    expect(report.usage.archivedFiles.dialog).toContain(ARCHIVED_FILES_COPY.title)
+    expect(report.usage.archivedFiles.dialog).toContain(ARCHIVED_FILES_COPY.body(formatBytes(18 * MB)))
 
     // Selecting a row goes somewhere.
     // A measured thread that is no longer in the thread list is a label, not a link.

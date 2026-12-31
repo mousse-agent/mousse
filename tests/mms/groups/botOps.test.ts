@@ -1,48 +1,63 @@
+/**
+ * What is left of a bot in a Group: its revocation, and the withdrawal of a request that waits. Personal bots act in no
+ * Group (issue #4247), so everything else a window or a caller of an earlier version could ask is refused, whatever the
+ * Group client offers: no bot is added, bound, approved, shown differently, given a tool, asked or posts there.
+ */
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import {
   GROUP_BOT_METHODS,
+  GROUP_BOT_NOTES_METHODS,
   GROUP_CHAT_METHODS,
   GROUP_EDIT_METHODS
 } from '../../../src/shared/groups'
 import { PLATFORM_REQUEST_METHODS } from '../../../src/main/ipc/registerGuiIpc'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import {
+  registerGroupBotNotes,
   registerGroupCapabilities,
   registerGroupMethods
 } from '../../../src/mms/groups/registerMethods'
 import { validInput, validReply } from '../../../src/mms/groups/validation'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry } from '../../../src/mms/protocol/domainRegistry'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const groupId = 'a'.repeat(32)
 const botId = 'b'.repeat(32)
 const channelId = 'c'.repeat(32)
 const messageId = 'd'.repeat(32)
 const memberId = 'e'.repeat(32)
-const publicKey = '04' + '1'.repeat(128)
 const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS]
 
 // Shapes of mousse-spaces #60 and #65's stdio frames.
-const prepare = { groupId, opId: 'prep-1', name: 'Helper' }
-const register = { groupId, opId: 'bot-1', expectedRevision: '4', name: 'Helper' }
-const registerFor = { ...register, ownerMemberId: memberId, publicKey }
-const approve = { groupId, opId: 'app-1', expectedRevision: '5', botId, publicKey }
 const remove = { groupId, opId: 'bot-2', expectedRevision: '5', botId }
-const setLook = { groupId, opId: 'look-1', expectedRevision: '5', botId, look: 'v1|teal|glasses|mousse|round|white' }
-const feed = { groupId, botId }
-const reply = { groupId, botId, opId: 'reply-1', channelId, text: 'On it' }
-const replyOp = { groupId, botId, opId: 'reply-1' }
-const mention = (cursor: string) => ({
-  cursor,
-  channelId,
-  messageId,
-  memberId,
-  sequence: '3',
-  text: 'help please'
-})
+/** What the Group client still offers, and an earlier version of Mousse asked, by the shape it had. */
+const publicKey = '04' + '1'.repeat(128)
+const retired: [string, unknown][] = [
+  ['groups.bots.prepare', { groupId, opId: 'prep-1', name: 'Helper' }],
+  ['groups.bots.register', { groupId, opId: 'bot-1', expectedRevision: '4', name: 'Helper' }],
+  ['groups.bots.approve', { groupId, opId: 'app-1', expectedRevision: '5', botId, publicKey }],
+  ['groups.bots.look', { groupId, opId: 'look-1', expectedRevision: '5', botId, look: 'v1|teal|glasses|mousse|round|white' }],
+  ['groups.bots.mentions', { groupId, botId }],
+  ['groups.bots.reply', { groupId, botId, opId: 'reply-1', channelId, text: 'On it' }],
+  ['groups.bots.reply.status', { groupId, botId, opId: 'reply-1' }],
+  ['groups.bots.list', { groupId }],
+  ['groups.bots.bindings', { groupId }],
+  ['groups.bots.bindings.set', { groupId, botId, mousseBotId: 'inv', allowed: [memberId] }],
+  ['groups.bots.bindings.remove', { groupId, botId }],
+  ['groups.bots.bindings.tools', { groupId, botId, tools: ['web'] }],
+  ['groups.bots.presence', { groupId }],
+  ['groups.bots.own.remove', remove],
+  ['groups.bots.memory.list', { groupId, mousseBotId: 'inv' }],
+  ['groups.bots.memory.clear', { groupId, mousseBotId: 'inv' }]
+]
+const forwarded = retired.slice(0, 8).map(([method]) => method)
+const local = {
+  connection: { id: 'w', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } }
+} as never
 
 class Child extends EventEmitter {
   requests: { id: number; op: string; input: unknown }[] = []
@@ -60,349 +75,194 @@ class Child extends EventEmitter {
 }
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-describe('Group bot ops: inputs', () => {
-  it('accepts each exact input and refuses anything more, including a key', () => {
-    const good: [string, unknown][] = [
-      ['groups.bots.prepare', prepare],
-      ['groups.bots.register', register],
-      ['groups.bots.register', registerFor],
-      ['groups.bots.approve', approve],
+describe('Group bot ops', () => {
+  it('accept each exact input and refuse anything more', () => {
+    for (const [method, input] of [
       ['groups.bots.remove', remove],
-      ['groups.bots.look', setLook],
       ['groups.info', { groupId, includeLook: true }],
-      ['groups.open', { groupId, channelId, includeMeta: true }],
-      ['groups.history', { groupId, channelId, before: '2', includeMeta: true }],
-      ['groups.bots.list', { groupId }],
-      ['groups.bots.pending', { groupId }],
-      ['groups.bots.mentions', feed],
-      ['groups.bots.mentions', { ...feed, after: '12' }],
-      ['groups.bots.reply', reply],
-      ['groups.bots.reply.status', replyOp]
-    ]
-    for (const [method, input] of good)
-      expect(validInput(method as never, input), method).toBe(true)
-    const bad: [string, unknown][] = [
-      ['groups.bots.prepare', { ...prepare, publicKey }],
-      ['groups.bots.prepare', { ...prepare, name: ' Helper' }],
-      ['groups.bots.register', { ...register, key: 'f'.repeat(64) }],
-      ['groups.bots.register', { ...register, ownerMemberId: memberId }],
-      ['groups.bots.register', { ...register, publicKey }],
-      ['groups.bots.register', { ...register, ownerMemberId: memberId, publicKey: 'f'.repeat(64) }],
-      ['groups.bots.register', { ...register, name: ' Helper' }],
-      ['groups.bots.register', { ...register, opId: 'has space' }],
-      ['groups.bots.approve', { ...approve, publicKey: 'f'.repeat(64) }],
-      ['groups.bots.approve', { ...approve, secret: 'a'.repeat(64) }],
+      ['groups.open', { groupId, channelId }],
+      ['groups.history', { groupId, channelId, before: '2' }],
+      ['groups.bots.pending', { groupId }]
+    ] as const)
+      expect(validInput(method, input), method).toBe(true)
+    for (const [method, input] of [
       ['groups.bots.remove', { ...remove, botId: 'B'.repeat(32) }],
-      ['groups.bots.look', { ...setLook, look: 'v2|teal|glasses|mousse|round|white' }],
-      ['groups.bots.look', { ...setLook, look: 'v1|Teal|glasses|mousse|round|white' }],
-      ['groups.bots.look', { ...setLook, look: 'not-a-look' }],
+      ['groups.bots.remove', { ...remove, opId: 'has space' }],
+      ['groups.bots.remove', { groupId, opId: 'bot-2', botId }],
       ['groups.info', { groupId, includeLook: false }],
-      ['groups.open', { groupId, channelId, includeMeta: false }],
-      ['groups.bots.list', { groupId, botId }],
-      ['groups.bots.mentions', { ...feed, after: '01' }],
-      ['groups.bots.mentions', { ...feed, after: 12 }],
-      ['groups.bots.reply', { ...reply, text: '   ' }],
-      ['groups.bots.reply', { ...reply, mentions: [memberId] }],
-      ['groups.bots.reply.status', { ...replyOp, channelId }]
-    ]
-    for (const [method, input] of bad)
-      expect(validInput(method as never, input), JSON.stringify(input)).toBe(false)
+      ['groups.bots.pending', { groupId, botId }]
+    ] as const)
+      expect(validInput(method, input), JSON.stringify(input)).toBe(false)
   })
-})
 
-describe('Group bot ops: replies', () => {
-  it('accepts the client replies and refuses any that carry a key or answer something else', () => {
-    expect(validReply('groups.bots.prepare', prepare, { groupId, name: 'Helper', publicKey })).toBe(
-      true
-    )
-    expect(validReply('groups.bots.prepare', prepare, { groupId, name: 'Other', publicKey })).toBe(
-      false
-    )
-    expect(
-      validReply('groups.bots.prepare', prepare, {
-        groupId,
-        name: 'Helper',
-        publicKey,
-        secret: 'a'.repeat(64)
-      })
-    ).toBe(false)
-    expect(validReply('groups.bots.register', register, { revision: '5', botId })).toBe(true)
-    expect(validReply('groups.bots.register', registerFor, { revision: '5', botId })).toBe(true)
-    expect(
-      validReply('groups.bots.register', register, { revision: '5', botId, secret: 'x'.repeat(64) })
-    ).toBe(false)
-    expect(validReply('groups.bots.approve', approve, { revision: '6' })).toBe(true)
-    expect(
-      validReply('groups.bots.approve', approve, { revision: '6', secret: 'x'.repeat(64) })
-    ).toBe(false)
+  it('accept the client replies and refuse any that carry a key or answer something else', () => {
     expect(validReply('groups.bots.remove', remove, { revision: '6' })).toBe(true)
-    expect(validReply('groups.bots.look', setLook, { revision: '6' })).toBe(true)
+    // Who wrote an old message and whom it named, and how an old bot looks, are still read.
     expect(
-      validReply('groups.open', { groupId, channelId, includeMeta: true }, {
-        groupId,
-        channelId,
-        head: '2',
-        messages: [
-          { messageId, sequence: '1', memberId, text: 'hi', mentions: [botId] },
-          { messageId: 'f'.repeat(32), sequence: '2', memberId, text: 'hey', botId }
-        ]
-      })
+      validReply('groups.open', { groupId, channelId }, wirePage({ groupId, channelId }, [wireMessage({ sequence: '1', mentions: [botId] }), wireMessage({ sequence: '2', botId })]))
     ).toBe(true)
-    expect(
-      validReply('groups.info', { groupId, includeLook: true }, {
-        groupId,
-        name: 'Atlas',
-        revision: '6',
-        myMemberId: memberId,
-        role: 'owner',
-        membersCanAddChannels: true,
-        membersCanInvite: true,
-        retentionDays: 30,
-        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
-        members: [{ memberId, name: 'Mina', role: 'owner' }],
-        bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false, look: setLook.look }]
-      })
-    ).toBe(true)
-    expect(
-      validReply('groups.info', { groupId, includeLook: true }, {
-        groupId,
-        name: 'Atlas',
-        revision: '6',
-        myMemberId: memberId,
-        role: 'owner',
-        membersCanAddChannels: true,
-        membersCanInvite: true,
-        retentionDays: 30,
-        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
-        members: [{ memberId, name: 'Mina', role: 'owner' }],
-        bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false, look: 'bad' }]
-      })
-    ).toBe(false)
-    const listed = { groupId, bots: [{ botId, name: 'Helper' }] }
-    expect(validReply('groups.bots.list', { groupId }, listed)).toBe(true)
-    expect(
-      validReply(
-        'groups.bots.list',
-        { groupId },
-        { groupId, bots: [{ botId, name: 'Helper', key: 'k' }] }
-      )
-    ).toBe(false)
-    expect(
-      validReply('groups.bots.list', { groupId }, { ...listed, groupId: 'f'.repeat(32) })
-    ).toBe(false)
-    const pending = { groupId, bots: [{ botId, name: 'Helper', ownerMemberId: memberId }] }
-    expect(validReply('groups.bots.pending', { groupId }, pending)).toBe(true)
-    expect(validReply('groups.bots.reply', reply, { messageId, sequence: '7' })).toBe(true)
-    expect(validReply('groups.bots.reply', reply, { messageId, sequence: '0' })).toBe(false)
-    for (const status of [
-      { state: 'committed', messageId, sequence: '7' },
-      { state: 'purged', messageId, sequence: '7' },
-      { state: 'not_committed', messageId }
-    ])
-      expect(validReply('groups.bots.reply.status', replyOp, status), status.state).toBe(true)
-    expect(
-      validReply('groups.bots.reply.status', replyOp, {
-        state: 'not_committed',
-        messageId,
-        sequence: '7'
-      })
-    ).toBe(false)
-    // A lost registration read back through the journal names the new bot.
-    expect(
-      validReply(
-        'groups.commands.status',
-        { groupId, opId: 'bot-1' },
-        {
-          opId: 'bot-1',
-          state: 'committed',
-          result: { revision: '5', botId }
-        }
-      )
-    ).toBe(true)
-  })
-
-  it('accepts mentions only after the start, in order, up to the head, for this bot', () => {
-    const page = {
+    const info = (look: string) => ({
       groupId,
-      botId,
-      start: '10',
-      head: '12',
-      mentions: [mention('11'), mention('12')]
-    }
-    expect(validReply('groups.bots.mentions', feed, page)).toBe(true)
-    expect(
-      validReply('groups.bots.mentions', feed, {
-        ...page,
-        mentions: [{ ...mention('11'), truncated: true }]
-      })
-    ).toBe(true)
-    expect(validReply('groups.bots.mentions', feed, { ...page, mentions: [], head: '10' })).toBe(
-      true
-    )
-    // An `after` past the start reads after it.
-    expect(
-      validReply(
-        'groups.bots.mentions',
-        { ...feed, after: '11' },
-        { ...page, mentions: [mention('12')] }
-      )
-    ).toBe(true)
-    for (const wrong of [
-      { ...page, botId: 'f'.repeat(32) },
-      { ...page, mentions: [mention('10')] },
-      { ...page, mentions: [mention('12'), mention('11')] },
-      { ...page, mentions: [mention('13')] },
-      { ...page, head: '9' },
-      {
-        ...page,
-        mentions: Array.from({ length: 13 }, (_, n) => mention(String(11 + n))),
-        head: '30'
-      },
-      { ...page, mentions: [{ ...mention('11'), authorBotId: botId }] },
-      { ...page, mentions: [{ ...mention('11'), truncated: false }] }
-    ])
-      expect(
-        validReply('groups.bots.mentions', feed, wrong),
-        JSON.stringify(wrong).slice(0, 80)
-      ).toBe(false)
-    expect(
-      validReply(
-        'groups.bots.mentions',
-        { ...feed, after: '11' },
-        { ...page, mentions: [mention('11')] }
-      )
-    ).toBe(false)
+      name: 'Atlas',
+      revision: '6',
+      myMemberId: memberId,
+      role: 'owner',
+      membersCanAddChannels: true,
+      membersCanInvite: true,
+      retentionDays: 30,
+      channels: [{ channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }],
+      members: [{ memberId, name: 'Mina', role: 'owner' }],
+      bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false, look }]
+    })
+    expect(validReply('groups.info', { groupId, includeLook: true }, info('v1|teal|glasses|mousse|round|white'))).toBe(true)
+    expect(validReply('groups.info', { groupId, includeLook: true }, info('bad'))).toBe(false)
+    const waiting = { botId, name: 'Helper', ownerMemberId: memberId }
+    const listed = { groupId, bots: [waiting] }
+    expect(validReply('groups.bots.pending', { groupId }, listed)).toBe(true)
+    expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: [{ ...waiting, key: 'k' }] })).toBe(false)
+    expect(validReply('groups.bots.pending', { groupId }, { ...listed, groupId: 'f'.repeat(32) })).toBe(false)
+    // However many wait.
+    const many = Array.from({ length: 2570 }, (_, i) => ({ ...waiting, botId: i.toString(16).padStart(32, '0') }))
+    expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: many })).toBe(true)
   })
-})
 
-describe('Group bot ops: forwarding', () => {
-  it('forwards a bot op the client advertises, and never sends one it does not', async () => {
+  it('are sent only when the client advertises them, and to local connections only', async () => {
     const child = new Child()
     const groups = new GroupService('p', 'home', vi.fn(), () => child)
-    const call = groups.call('groups.bots.register', register)
+    const call = groups.call('groups.bots.remove', remove)
     child.receive({ re: 1, result: { version: 2, capabilities: [...all, ...GROUP_BOT_METHODS] } })
     await tick()
-    expect(child.requests[1]).toEqual({ id: 2, op: 'groups.bots.register', input: register })
-    child.receive({ re: 2, result: { revision: '5', botId } })
-    await expect(call).resolves.toEqual({ revision: '5', botId })
-    expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_BOT_METHODS]))
+    expect(child.requests[1]).toEqual({ id: 2, op: 'groups.bots.remove', input: remove })
+    child.receive({ re: 2, result: { revision: '6' } })
+    await expect(call).resolves.toEqual({ revision: '6' })
     await groups.close()
 
     const older = new Child()
     const other = new GroupService('p', 'home', vi.fn(), () => older)
-    const refused = other.call('groups.bots.mentions', feed)
+    const refused = other.call('groups.bots.pending', { groupId })
     older.receive({ re: 1, result: { version: 2, capabilities: all } })
     await expect(refused).rejects.toMatchObject({ code: 'unsupported' })
     expect(older.requests.map((r) => r.op)).toEqual(['hello'])
-    expect(await other.capabilities()).not.toContain('groups.bots.list')
+    expect(await other.capabilities()).not.toContain('groups.bots.pending')
     await other.close()
-  })
 
-  it('serves the bot ops to local connections only', async () => {
     const domains = new DomainHandlerRegistry()
     const resolve = vi.fn(async () => new GroupService('one', '', vi.fn(), () => undefined))
     registerGroupMethods(domains, resolve)
     for (const method of GROUP_BOT_METHODS) expect(domains.methods()).toContain(method)
-    const bridge = {
-      connection: {
-        id: 'remote',
-        clientType: 'bridge',
-        capabilities: new Set([CHAT_CAPABILITY]),
-        binding: { profileId: 'one', epoch: 1 }
-      }
-    }
-    await expect(
-      domains.dispatch(bridge as never, 'groups.bots.list', { groupId })
-    ).rejects.toMatchObject({
-      code: 'access_denied'
-    })
+    const bridge = { connection: { id: 'remote', clientType: 'bridge', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 } } }
+    await expect(domains.dispatch(bridge as never, 'groups.bots.pending', { groupId })).rejects.toMatchObject({ code: 'access_denied' })
     expect(resolve).not.toHaveBeenCalled()
   })
 })
 
-describe('Group bot ops: review fixes', () => {
-  it('lets the renderer reach the cross-member bot ops through the platform bridge', () => {
-    for (const method of [
-      'groups.bots.prepare',
-      'groups.bots.register',
-      'groups.bots.approve',
-      'groups.bots.pending',
-      'groups.bots.remove',
-      'groups.bots.look'
-    ] as const)
-      expect(PLATFORM_REQUEST_METHODS.has(method)).toBe(true)
-  })
-
-  it('accepts bot lists of any length', () => {
-    const bots = (n: number) =>
-      Array.from({ length: n }, (_, i) => ({
-        botId: i.toString(16).padStart(32, '0'),
-        name: `Bot ${i}`
-      }))
-    expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(65) })).toBe(true)
-    expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(256) })).toBe(true)
-    expect(validReply('groups.bots.list', { groupId }, { groupId, bots: bots(2570) })).toBe(true)
-    const pending = (n: number) => bots(n).map((b) => ({ ...b, ownerMemberId: memberId }))
-    expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: pending(256) })).toBe(
-      true
-    )
-    expect(validReply('groups.bots.pending', { groupId }, { groupId, bots: pending(2570) })).toBe(
-      true
-    )
-  })
-
-  it('forwards bot ops for hosted Groups to the chat Group client like any other Group', async () => {
-    const domains = new DomainHandlerRegistry()
-    const groups = new GroupService('one', '', vi.fn(), () => undefined)
-    const call = vi.spyOn(groups, 'call').mockResolvedValue({ groupId: 'f'.repeat(32), bots: [] })
-    const managed = 'f'.repeat(32)
-    registerGroupMethods(domains, async () => groups)
-    const local = {
-      connection: {
-        id: 'w',
-        clientType: 'gui',
-        capabilities: new Set([CHAT_CAPABILITY]),
-        binding: { profileId: 'one', epoch: 1 }
-      }
-    }
-    await expect(domains.dispatch(local as never, 'groups.bots.list', { groupId: managed })).resolves.toEqual({
-      groupId: managed,
-      bots: []
+describe('a window or caller of an earlier version', () => {
+  /** The whole local surface, over a client that offers everything it ever did. */
+  function surface(inChannel: string[] = []) {
+    const child = new Child()
+    const answer = (request: { id: number; op: string }) => child.receive({
+      re: request.id,
+      ...(request.op === 'hello' ? { result: { version: 2, capabilities: [...all, ...GROUP_BOT_METHODS, ...forwarded, 'groups.send.mentions'] } }
+        : request.op === 'groups.channels.info' ? { result: { channelId, groupId, name: 'design', isGeneral: false, unread: 0, unreadReplies: 0, revision: '5', memberIds: [memberId], botIds: inChannel, canManage: true, adminsOnly: false, muted: false } }
+          : request.op === 'groups.channels.update' ? { result: { revision: '6', channelId } } : { error: 'unavailable' })
     })
-    expect(call).toHaveBeenCalledWith('groups.bots.list', { groupId: managed }, undefined, true)
+    const write = child.stdin.write.bind(child.stdin)
+    child.stdin.write = ((bytes: Buffer, ...rest: never[]) => {
+      const sent = write(bytes, ...rest)
+      queueMicrotask(() => answer(JSON.parse(bytes.subarray(5).toString())))
+      return sent
+    }) as never
+    const groups = new GroupService('one', 'home', vi.fn(), () => child, () => true, () => true)
+    const domains = new DomainHandlerRegistry()
+    registerGroupMethods(domains, async () => groups)
+    registerGroupCapabilities(domains, async () => groups)
+    registerGroupBotNotes(domains, async () => ({ localBot: () => true, notes: () => undefined }))
+    return { child, groups, domains, asked: () => child.requests.map((request) => request.op) }
+  }
+
+  it.each(retired)('reaches nothing with %s: not in the app, not in the service, not in the client', async (method, input) => {
+    const { groups, domains, asked } = surface()
+    expect(PLATFORM_REQUEST_METHODS.has(method as never)).toBe(false)
+    expect(domains.methods()).not.toContain(method)
+    await expect(domains.dispatch(local, method, input)).rejects.toThrow()
+    await expect(groups.call(method as never, input as never)).rejects.toMatchObject({ code: expect.stringMatching(/invalid|unsupported/) })
+    expect(asked().filter((op) => op !== 'hello')).toEqual([])
+    await groups.close()
   })
 
-  it('offers bot management ops to windows while keeping runner-only ops out', async () => {
+  it('is not told of what is retired, though the client offers it', async () => {
+    const { groups, domains } = surface()
+    const { capabilities } = (await domains.dispatch(local, 'groups.capabilities', {})) as { capabilities: string[] }
+    expect([...capabilities].sort()).toEqual([...all, ...GROUP_BOT_METHODS].sort())
+    await groups.close()
+  })
+
+  it('gives no new channel a bot', async () => {
+    const { groups, domains, asked } = surface()
+    const channel = { groupId, opId: 'c1', expectedRevision: '5', name: 'design', memberIds: [memberId], botIds: [botId] }
+    await expect(domains.dispatch(local, 'groups.channels.create', channel)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(asked()).toEqual([])
+    await groups.close()
+  })
+
+  it.each([
+    ['a bot that is not in it', ['7'.repeat(32)], [botId, '7'.repeat(32)], false],
+    ['any bot, when none is in it', [], [botId], false],
+    ['the bots that are in it, as an edit of its people does', [botId], [botId], true],
+    ['fewer, which takes one out', [botId, '7'.repeat(32)], [botId], true],
+    ['none', [botId], [], true]
+  ])('edits a channel with %s', async (_what, inChannel, botIds, allowed) => {
+    const { groups, domains, asked } = surface(inChannel)
+    const edit = domains.dispatch(local, 'groups.channels.update', { groupId, channelId, opId: 'u1', expectedRevision: '5', name: 'design', memberIds: [memberId], botIds })
+    if (allowed) await expect(edit).resolves.toEqual({ revision: '6', channelId })
+    else await expect(edit).rejects.toMatchObject({ code: 'access_denied' })
+    expect(asked().includes('groups.channels.update')).toBe(allowed)
+    await groups.close()
+  })
+})
+
+/** What the owner's own bots noted in a Group: listed, and deleted (`registerGroupBotNotes`). */
+describe('notes your bots kept in a Group', () => {
+  const account = '1'.repeat(32)
+  type Kept = NonNullable<ReturnType<Awaited<ReturnType<Parameters<typeof registerGroupBotNotes>[1]>>['notes']>>
+  function open(kept?: Partial<Kept>) {
     const domains = new DomainHandlerRegistry()
-    const groups = new GroupService(
-      'one',
-      '',
-      vi.fn(),
-      () => undefined,
-      () => true,
-      () => true
-    )
-    vi.spyOn(groups, 'capabilities').mockResolvedValue([...all, ...GROUP_BOT_METHODS])
-    registerGroupCapabilities(domains, async () => groups)
-    const local = {
-      connection: {
-        id: 'w',
-        clientType: 'gui',
-        capabilities: new Set([CHAT_CAPABILITY]),
-        binding: { profileId: 'one', epoch: 1 }
-      }
-    }
-    const offered = (await domains.dispatch(local as never, 'groups.capabilities', {})) as {
-      capabilities: string[]
-    }
-    expect(offered.capabilities).toEqual([
-      ...all,
-      'groups.bots.prepare',
-      'groups.bots.register',
-      'groups.bots.approve',
-      'groups.bots.remove',
-      'groups.bots.look',
-      'groups.bots.pending'
-    ])
+    const clear = vi.fn()
+    const notes = kept ? { account, bots: () => ['inv', 'gone'], count: () => 2, clear, ...kept } : undefined
+    registerGroupBotNotes(domains, async () => ({ localBot: (id) => id !== 'gone', notes: () => notes }))
+    return { clear, ask: (method: string, input: unknown, context = local) => domains.dispatch(context, method, input) }
+  }
+
+  it('lists the notes of this computer’s bots for the account signed in, those it can’t read as unknown, and none that are empty', async () => {
+    const ask = (kept?: Partial<Kept>) => open(kept).ask('groups.bots.notes', { groupId })
+    expect(await ask({})).toEqual({ account, bots: [{ mousseBotId: 'inv', notes: 2 }] })
+    expect(await ask({ count: () => { throw new Error('locked') } })).toEqual({ account, bots: [{ mousseBotId: 'inv', notes: null }] })
+    expect(await ask({ count: () => 0 })).toEqual({ account, bots: [] })
+    expect(await ask()).toEqual({ bots: [] })
+  })
+
+  it('deletes the notes its owner saw, and nobody else’s', async () => {
+    const own = open({})
+    const input = { groupId, mousseBotId: 'inv', account }
+    await expect(own.ask('groups.bots.notes.clear', input)).resolves.toEqual({})
+    expect(own.clear.mock.calls).toEqual([['inv', groupId]])
+    await expect(own.ask('groups.bots.notes.clear', { ...input, account: '2'.repeat(32) })).rejects.toMatchObject({ code: 'stale_revision' })
+    await expect(own.ask('groups.bots.notes.clear', { ...input, mousseBotId: 'gone' })).rejects.toMatchObject({ code: 'access_denied' })
+    await expect(own.ask('groups.bots.notes.clear', { groupId, mousseBotId: 'inv' })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(open().ask('groups.bots.notes.clear', input)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(own.clear).toHaveBeenCalledTimes(1)
+  })
+
+  it('is for a local window only', async () => {
+    const own = open({})
+    const from = (connection: object, more: object = {}) => ({ connection: { id: 'x', clientType: 'gui', capabilities: new Set([CHAT_CAPABILITY]), binding: { profileId: 'one', epoch: 1 }, ...connection }, ...more }) as never
+    for (const context of [from({ clientType: 'bridge' }), from({ clientType: 'cli' }), from({ bridgeCaller: { node: 'n' } }), from({}, { routedAgent: true })])
+      for (const [method, input] of [['groups.bots.notes', { groupId }], ['groups.bots.notes.clear', { groupId, mousseBotId: 'inv', account }]] as const)
+        await expect(own.ask(method, input, context)).rejects.toMatchObject({ code: 'access_denied' })
+    expect(own.clear).not.toHaveBeenCalled()
+  })
+
+  it('is reached by the window through the app, as the withdrawal of a request is', () => {
+    for (const method of [...GROUP_BOT_NOTES_METHODS, 'groups.bots.pending', 'groups.bots.remove']) expect(PLATFORM_REQUEST_METHODS.has(method as never), method).toBe(true)
   })
 })

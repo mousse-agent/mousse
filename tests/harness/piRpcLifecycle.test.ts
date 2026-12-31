@@ -10,6 +10,7 @@ import type { ProviderRef } from '../../src/mms/run/types'
 import type { ChatImageAttachment } from '../../src/shared/types'
 import { isRetriesExhausted } from '../../src/shared/harness/types'
 import { deliveryControl } from '../support/deliveryControl'
+import { DefinitionTurnRecord } from '../../src/mms/agentDefinitions/definitionTurnRecord'
 import { cleanBase, scratchDir } from './piRpcFixture'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
@@ -79,7 +80,7 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
     providerRef: (ref) => void refs.push(ref), providerMetrics: noop, lineEdits: noop
   }
   const ctl: TurnControl = { delivery: noDelivery(), heartbeat: noop }
-  const host: AdapterHost = { tools: {}, context: { headEntryIdAfterTurn: (text) => text || 'h1' } }
+  const host: AdapterHost = { tools: {} }
   return { input, sink, ctl, host, controller, refs }
 }
 
@@ -89,7 +90,10 @@ function turn(cwd: string, overrides: Partial<TurnInput> = {}) {
  * awaits the turn still sees it.
  */
 const run = (engine: PiRpcEngine, t: ReturnType<typeof turn>) => {
-  const pending = engine.startTurn(t.input, t.sink, t.ctl, t.host)
+  const pending = engine.startTurn(t.input, t.sink, t.ctl, t.host).then((result) => {
+    engine.commitConversation(t.input.threadId, 'h1')
+    return result
+  })
   pending.catch(() => undefined)
   return pending
 }
@@ -229,10 +233,14 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     let swept = false
     const { engine, project } = setup({ sweepHook: async () => { await held; swept = true } })
     await run(engine, turn(project('p')))
+    // Kept warm, then still closing: the thread is not quiet, and another one is.
+    expect(engine.threadQuiet('t')).toBe(false)
     let done = false
     const stopping = engine.stopThread('t').then(() => { done = true })
     await new Promise((resolve) => setTimeout(resolve, 1000))
     expect(done).toBe(false)
+    expect(engine.threadQuiet('t')).toBe(false)
+    expect(engine.threadQuiet('u')).toBe(true)
     let stopped = false
     const shutdown = engine.stop().then(() => { stopped = true })
     await new Promise((resolve) => setTimeout(resolve, 300))
@@ -240,6 +248,7 @@ describe('Pi RPC engine lifecycle (stub Pi)', () => {
     release()
     await Promise.all([stopping, shutdown])
     expect(swept).toBe(true)
+    expect(engine.threadQuiet('t')).toBe(true)
   }, 30_000)
 
   it('Stop for a thread whose process has not spawned yet: nothing spawns afterwards', async () => {
@@ -380,10 +389,10 @@ const toolStep = (runMs = 300) => ({ tools: [{ name: 'bash', args: { command: 'n
 const gapStep = (runMs = 300) => ({ ...toolStep(runMs), endMs: 600 })
 
 /**
- * The thread's questions for a turn that asks before a command (Ask): `allowAfterMs` answers Allow that long after
- * asking; `deaf` neither answers nor lets a steer or a withdrawal end the question. A steer's answer rejects.
+ * The thread's questions for a turn that asks before a command (Ask): `allow` answers every open one with Allow;
+ * `deaf` neither answers nor lets a steer or a withdrawal end the question. A steer's answer rejects.
  */
-function asker(options: { allowAfterMs?: number; deaf?: boolean; allowFirst?: boolean } = {}) {
+function asker(options: { deaf?: boolean; allowFirst?: boolean } = {}) {
   const asked: string[] = []
   const waiting = new Set<(answer: string | undefined) => void>()
   const permission: PermissionPrompter = {
@@ -397,11 +406,10 @@ function asker(options: { allowAfterMs?: number; deaf?: boolean; allowFirst?: bo
       }
       waiting.add(answer)
       wait?.signal?.addEventListener('abort', () => answer(undefined), { once: true })
-      if (options.allowAfterMs !== undefined) setTimeout(() => answer('allow'), options.allowAfterMs)
     })
   }
   const bridge = { mcp: null, turnToken: 'turn-token', sessionInstructions: '', turnPreamble: '', userMcp: 'proxy' as const, permission }
-  return { bridge, asked }
+  return { bridge, asked, allow: () => [...waiting].forEach((answer) => answer('allow')) }
 }
 
 describe('Pi cuts in (stub Pi)', () => {
@@ -451,6 +459,62 @@ describe('Pi cuts in (stub Pi)', () => {
   }
 
   // A cut's continuation carrying a steer's image is proved against the real Pi child (`piRpcSteerCut.test.ts`).
+  it('a call shows while the model writes it, and its announcement fills it in', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ text: 'Publishing now.', writeMs: 50, tools: [{ name: 'publish_applet', args: { title: 'Trends' } }] }]] })
+    const t = turn(cwd)
+    const events: Array<Parameters<TurnSink['tool']>[0]> = []
+    t.sink.tool = (event) => void events.push(event)
+    await run(engine, t)
+    expect(events.map((event) => [event.phase, event.callId, event.writing ?? false])).toEqual([['start', 'call_1', true], ['start', 'call_1', false], ['complete', 'call_1', false]])
+    expect(events[1]!.response).toContain('Trends')
+  }, 30_000)
+
+  it('a use_tool call says which tool it runs while its arguments are still written', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ writeMs: 50, tools: [{ name: 'use_tool', args: { tool: 'publish_applet', arguments: { title: 'Trends' } } }] }]] })
+    const t = turn(cwd)
+    const events: Array<Parameters<TurnSink['tool']>[0]> = []
+    t.sink.tool = (event) => void events.push(event)
+    await run(engine, t)
+    expect(events.filter((event) => event.writing).map((event) => event.activity?.useToolTarget)).toEqual([undefined, 'publish_applet'])
+  }, 30_000)
+
+  it('a person’s steer cuts in while a call is written: the call ends unrun and holds nothing', async () => {
+    const { engine, project } = setup()
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ writeMs: 20_000, tools: [{ name: 'publish_applet' }] }], [{ text: 'ok' }]] })
+    const t = turn(cwd)
+    const h = onHold(t)
+    const pending = run(engine, t)
+    await h.toolStarted()
+    h.steer('make it blue')
+    expect((await pending).aborted).toBeFalsy()
+    expect(promptsIn(cwd)).toEqual(['hi', 'make it blue'])
+    expect(h.record.closed.get('call_1')).toMatch(/^Not run/)
+  }, 30_000)
+
+  it('a request that fails while it writes a call ends that call, and the retry’s call runs', async () => {
+    const { engine, project } = setup()
+    const step = { text: 'Publishing now.', writeMs: 20, tools: [{ name: 'publish_applet' }] }
+    const cwd = project('p', { onPrompt: 'script', runs: [[{ ...step, writeFails: true }, step]] })
+    const t = turn(cwd)
+    const h = onHold(t)
+    const events: Array<Parameters<TurnSink['tool']>[0]> = []
+    const definition = new DefinitionTurnRecord()
+    const { tool, text } = t.sink
+    t.sink.tool = (event) => { events.push(event); definition.tool(event); tool(event) }
+    t.sink.text = (event) => { definition.text(event); text(event) }
+    const result = await run(engine, t)
+    expect(h.record.closed.get('call_1')).toMatch(/^Not run/)
+    // It never ran, so no event of it counts as tool use, its end included.
+    expect(events.filter((event) => event.callId === 'call_1').map((event) => [event.phase, event.writing])).toEqual([['start', true], ['complete', true]])
+    // A custom agent's history has the note once, and only the call that ran.
+    expect(definition.history('hi', 'done').map((entry) => entry.content)).toEqual(['hi', 'Publishing now.', 'done', 'done'])
+    expect(h.record.closed.get('call_2')).toBe('The tool returned successfully.')
+    expect(result.text).toBe('Publishing now.\n\ndone')
+    expect(h.record.texts.filter((text) => text === 'Publishing now.')).toHaveLength(1)
+  }, 30_000)
+
   it('an agent’s steer with an image goes to Pi as a native steer that carries the image', async () => {
     const shot: ChatImageAttachment = { name: 'shot.png', mimeType: 'image/png', data: 'iVBORw0KGgo=' }
     const shotContent = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' }
@@ -812,9 +876,10 @@ describe('Pi cuts in (stub Pi)', () => {
 
     it('a steer while a call waits for approval waits for the person\'s answer: nothing is cut or answered for them, and it goes in after the call', async () => {
       const { engine, project } = setup()
-      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }, { text: 'removed' }], [{ text: 'answered' }]] })
+      // The request after the call waits for the steer, and its reply runs until the cut: Pi cannot finish before either.
+      const cwd = project('p', { onPrompt: 'script', runs: [[{ tools: [gated('rm -rf build')] }, { waitSteer: 'startThenOk', forever: true }], [{ text: 'answered' }]] })
       const t = turn(cwd, { permissionMode: 'ask' })
-      const ask = asker({ allowAfterMs: 1500 })
+      const ask = asker()
       t.host.bridge = ask.bridge
       const h = onHold(t)
       const pending = run(engine, t)
@@ -825,6 +890,7 @@ describe('Pi cuts in (stub Pi)', () => {
       expect(promptsIn(cwd)).toEqual(['hi'])
       expect(commandsIn(cwd)).toEqual(['prompt'])
       // The person allows it on the card: the call runs, and the steer goes in after its result.
+      ask.allow()
       const result = await pending
       expect(result.aborted).toBeFalsy()
       expect(h.record.closed.get('call_1')).not.toMatch(/^Not run/)

@@ -5,13 +5,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GroupBotBridge, memoryBridgeStore } from '../../../src/mms/groups/bots/GroupBotBridge'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { decodeCbor, encodeCbor, type CborMap, type CborValue } from '../../../src/mms/groups/hosted/cbor'
 import { HostedGroups, SpacesTransportError, type SpacesRoute } from '../../../src/mms/groups/hosted/HostedGroups'
-import { provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
-import { childOrigin, ManagedHosted, readIssuers } from '../../../src/mms/groups/hosted/ManagedHosted'
+import { hostedCall } from '../../../src/mms/groups/hosted/methods'
+import { provisionEmptyProfile, provisionHostedProfile, publishExclusive } from '../../../src/mms/groups/pipe'
+import { childOrigin, ManagedHosted, readIssuers, UNREAD_GROUP_NAME } from '../../../src/mms/groups/hosted/ManagedHosted'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const OP = '1'.repeat(32)
 const SPACE = '2'.repeat(32)
@@ -33,13 +34,8 @@ const CAPS = [
   'groups.create.status',
   'groups.pass.supply',
   'groups.issuers.set',
-  'groups.bots.register',
   'groups.bots.remove',
-  'groups.bots.list',
-  'groups.bots.pending',
-  'groups.bots.mentions',
-  'groups.bots.reply',
-  'groups.bots.reply.status'
+  'groups.bots.pending'
 ]
 
 type Req = { id: number; op: string; input: Record<string, unknown> }
@@ -138,10 +134,10 @@ function pinned(home: string, plusIssuers?: string[]) {
   const profile = { version: 1, profileId: '9'.repeat(32), ...(plusIssuers ? { plusIssuers } : {}) }
   writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify(profile))
 }
-function setup(answer: ConstructorParameters<typeof Child>[0], options?: Parameters<typeof helper>[0]) {
+function setup(answer: ConstructorParameters<typeof Child>[0], options?: Parameters<typeof helper>[0], caps = CAPS) {
   const dir = mkdtempSync(join(tmpdir(), 'managed-'))
   dirs.push(dir)
-  const child = new Child(answer)
+  const child = new Child(answer, caps)
   const plus = helper(options)
   const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
   // A chat profile that pins Plus's issuer keys: hosted Groups are ready.
@@ -172,7 +168,7 @@ function creationChild() {
     }
     if (req.op === 'groups.open') {
       if (!open) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
-      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+      return { result: wirePage({ groupId: GROUP, channelId: CHANNEL }, []) }
     }
     return { error: 'unsupported' }
   }
@@ -260,13 +256,89 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code })
   })
 
-  it('retries initialization when the node has not loaded its assignment', async () => {
+  it('goes on with a create once Plus says the Group is prepared, and asks nothing meanwhile', async () => {
     const child = creationChild()
-    let attempts = 0
-    const { managed } = setup(req => req.op === 'groups.create' && ++attempts === 2
-      ? {error:'pass_required'} : child(req))
-    const result = await managed.create({target:'hosted',opId:OP,name:'Atlas',displayName:'Mina'})
-    expect(result.state).toBe('created')
+    let ready = false
+    let asked = 0
+    const { managed } = setup(child, { resolve: () => (asked++, ready ? 200 : 409) })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const request = { target: 'hosted' as const, opId: OP, name: 'Atlas', displayName: 'Mina' }
+      const making = managed.create(request)
+      await vi.waitFor(() => expect(asked).toBe(1))
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(asked).toBe(1)
+      // A word about something else: one more look, and it waits on.
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await vi.waitFor(() => expect(asked).toBe(2))
+      await vi.advanceTimersByTimeAsync(3_000)
+      ready = true
+      managed.heardFromPlus({ live: true, seq: 3 })
+      expect((await making).state).toBe('created')
+      expect(asked).toBe(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('answers pending when Plus does not say it in time or cannot say it, and has the windows go on at its next word', async () => {
+    const child = creationChild()
+    let asked = 0
+    const { managed, groups } = setup(child, { resolve: () => (asked++, 409) })
+    const relist = vi.spyOn(groups, 'relist')
+    const request = { target: 'hosted' as const, opId: OP, name: 'Atlas', displayName: 'Mina' }
+    // No stream: at once.
+    expect((await managed.create(request)).state).toBe('pending')
+    expect(asked).toBe(1)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const making = managed.create(request)
+      await vi.waitFor(() => expect(asked).toBe(2))
+      await vi.advanceTimersByTimeAsync(10_000)
+      expect((await making).state).toBe('pending')
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(asked).toBe(2)
+      // Lost and back with the same number: the answer that was missing may be there now.
+      relist.mockClear()
+      managed.heardFromPlus({ live: false })
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.waitFor(() => expect(relist).toHaveBeenCalledTimes(1))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not look again after the time of a create is over, although Plus said something meanwhile', async () => {
+    let asked = 0
+    const { managed, plus } = setup(creationChild(), { resolve: () => (asked++, 409) })
+    let release = () => undefined as void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const post = plus.transport.post
+    plus.transport.post = async (route, body) => {
+      const reply = await post(route, body)
+      if (route === 'resolve') await held
+      return reply
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await vi.advanceTimersByTimeAsync(10)
+      const making = managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' })
+      await vi.waitFor(() => expect(asked).toBe(1))
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await vi.advanceTimersByTimeAsync(10_000)
+      release()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(asked).toBe(1)
+      expect((await making).state).toBe('pending')
+    } finally {
+      managed.dispose()
+      vi.useRealTimers()
+    }
   })
 
   it('maps the Plus wss origin to the https origin the child takes', () => {
@@ -336,6 +408,18 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(await managed.create({ target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never)).toEqual({ state: 'pending' })
     expect(await managed.status(OP)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
     expect(child.ops().filter((op) => op === 'groups.create')).toHaveLength(2)
+  })
+
+  it.each(['trust_failed', 'access_denied'])('says %s instead of pending, and keeps the operation for another try', async (code) => {
+    const answer = creationChild()
+    let refused = true
+    const { plus, managed } = setup((req) => (refused && req.op === 'groups.pass.supply' ? { error: code } : answer(req)))
+    const request = { target: 'hosted', opId: OP, name: 'Atlas', displayName: 'Mina' } as never
+    expect(await managed.create(request)).toEqual({ state: 'failed', errorCode: code })
+    expect(await managed.status(OP)).toEqual({ state: 'retry' })
+    refused = false
+    expect(await managed.create(request)).toEqual({ state: 'created', groupId: GROUP, channelId: CHANNEL })
+    expect(plus.posted.filter((p) => p.route === 'reserve')).toHaveLength(1)
   })
 
   it('supplies an open pass on pass_required and retries the request once', async () => {
@@ -432,7 +516,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       if (req.op === 'groups.pass.supply') return (supplied = true), { result: {} }
       if (!supplied)
         return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: MEMBER }], error: 'pass_required' }
-      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+      return { result: wirePage({ groupId: GROUP, channelId: CHANNEL }, []) }
     })
     await expect(groups.call('groups.open', { groupId: GROUP, channelId: CHANNEL })).resolves.toMatchObject({ head: '0' })
     const resolve = plus.posted.find((p) => p.route === 'resolve')!.body
@@ -492,7 +576,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       }
       if (req.op === 'groups.pass.supply') return pinned ? { result: {} } : { error: 'pass_invalid' }
       if (!pinned) return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
-      return { result: { groupId: GROUP, channelId: CHANNEL, head: '0', messages: [] } }
+      return { result: wirePage({ groupId: GROUP, channelId: CHANNEL }, []) }
     })
     const { atomicWriteFileSync } = await import('../../../src/mms/data/AtomicFs')
     atomicWriteFileSync(join(dir, 'm2.json'), JSON.stringify({ v: 1, creations: { [OP]: { name: 'A', displayName: 'M', devicePublicKey: DEVICE, spaceId: SPACE, state: 'created', groupId: GROUP, channelId: CHANNEL } } }))
@@ -553,6 +637,61 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     // The same generation is not pushed again.
     await managed.on()
     expect(child.ops().filter((op) => op === 'groups.issuers.set')).toHaveLength(1)
+  })
+
+  it('opens without a trusted server and later acknowledges Plus issuers without replacing the profile', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'empty-groups-'))
+    dirs.push(home)
+    expect(provisionEmptyProfile(home)).toBe(true)
+    const path = join(home, 'groups', 'profile.json')
+    const original = readFileSync(path, 'utf8')
+    expect(JSON.parse(original)).toEqual({ version: 1, profileId: expect.stringMatching(/^[a-f0-9]{32}$/) })
+    expect(provisionEmptyProfile(home)).toBe(false)
+    const child = new Child(req => req.op === 'groups.issuers.set'
+      ? { result: { generation: req.input.generation } } : { error: 'unsupported' })
+    const groups = new GroupService('p', home, () => undefined, () => child, () => true)
+    const managed = new ManagedHosted(join(home, 'groups', 'managed.json'), helper().transport, groups, home,
+      async () => ({ generation: 3, issuers: [SERVER] }))
+    expect(await managed.on()).toBe(true)
+    expect(child.requests.find(row => row.op === 'groups.issuers.set')?.input).toEqual({ issuers: [SERVER], generation: 3 })
+    expect(readFileSync(path, 'utf8')).toBe(original)
+  })
+
+  it('offers invitations on a loopback profile only once the client acknowledges the Plus keys', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'mixed-'))
+    dirs.push(home)
+    mkdirSync(join(home, 'groups'))
+    writeFileSync(join(home, 'groups', 'profile.json'), JSON.stringify({ version: 1, address: '127.0.0.1:8443' }))
+    let generation = 1
+    const child = new Child((req) => {
+      if (req.op === 'groups.list') return { result: { groups: [] } }
+      return { result: { generation } }
+    }, [...CAPS, 'groups.invite'])
+    const changed = vi.fn()
+    const groups = new GroupService('p', home, changed, () => child)
+    const path = join(home, 'groups', 'managed.json')
+    const plus = helper().transport
+    const managed = new ManagedHosted(path, plus, groups, home, async () => ({ generation: 2, issuers: [ISSUER] }))
+    expect(await managed.on()).toBe(false)
+    expect(await groups.capabilities()).not.toContain('groups.invite')
+    expect(await groups.call('groups.list', {})).not.toHaveProperty('hostedInvites')
+    generation = 2
+    expect(await managed.on()).toBe(true)
+    expect(await groups.capabilities()).toContain('groups.invite')
+    expect(changed).toHaveBeenCalledWith('list')
+    expect(await groups.call('groups.list', {})).toMatchObject({ hostedInvites: true })
+    managed.dispose()
+    await groups.close()
+
+    for (const caps of [CAPS, [...CAPS, 'groups.invite']]) {
+      const restarted = new GroupService('p', home, vi.fn(), () => new Child(() => ({ result: { groups: [] } }), caps))
+      const offline = new ManagedHosted(path, plus, restarted, home)
+      const offered = caps.includes('groups.invite')
+      expect((await restarted.capabilities()).includes('groups.invite')).toBe(offered)
+      expect(!!(await restarted.call('groups.list', {})).hostedInvites).toBe(offered)
+      offline.dispose()
+      await restarted.close()
+    }
   })
 
   it('treats stale_generation as done and logs id_conflict without key bytes', async () => {
@@ -800,12 +939,18 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     expect(readFileSync(join(home, 'other.json'), 'utf8')).toBe('hosted')
   })
 
-  it('a failed scheduled fetch re-arms with backoff, and dispose stops it even mid-fetch', async () => {
+  it('a failed fetch of the keys is owed until Plus answers, never tried by time, and dispose stops it even mid-fetch', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(1_000_000)
     const { dir, plus, groups } = setup((req) =>
       req.op === 'groups.issuers.set' ? { result: { generation: req.input.generation } } : { error: 'unsupported' }
     )
+    // What a list from Plus that worked does: `sync` is tested on its own.
+    const heard = () => {
+      const run = managed as unknown as { runSync: () => Promise<unknown> }
+      run.runSync = async () => ({ synced: true, active: 0, pruned: 0 })
+      return managed.sync()
+    }
     let calls = 0
     let failing = false
     let hold: (() => void) | undefined
@@ -819,19 +964,21 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     failing = true
     await vi.advanceTimersByTimeAsync(60_000) // the refresh a minute before expiry fails
     expect(calls).toBe(2)
-    await vi.advanceTimersByTimeAsync(30_000) // backoff floor
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    expect(calls).toBe(2)
+    // Plus is heard of, and still has no keys: owed once more.
+    await heard()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
     expect(calls).toBe(3)
-    await vi.advanceTimersByTimeAsync(60_000) // doubled
-    expect(calls).toBe(4)
     // A fetch in flight when dispose runs never re-arms.
     hold = () => undefined
-    await vi.advanceTimersByTimeAsync(120_000)
-    expect(calls).toBe(5)
+    await heard()
+    expect(calls).toBe(4)
     managed.dispose()
     failing = false
     hold?.()
     await vi.advanceTimersByTimeAsync(3_600_000)
-    expect(calls).toBe(5)
+    expect(calls).toBe(4)
     vi.useRealTimers()
   })
 
@@ -922,154 +1069,233 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     second.dispose()
   })
 
-  it('resolves and supplies a bot pass with the bot public key, and runs GroupBotBridge on a hosted Group', async () => {
-    const botId = 'b'.repeat(32)
-    const memberId = 'e'.repeat(32)
-    const messageId = 'd'.repeat(32)
-    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
-    const botHash = createHash('sha256').update(Buffer.from(botPub, 'hex')).digest('hex')
-    let botPasses = 0
-    let replied: Record<string, unknown> | undefined
-    const { child, plus, groups, managed } = setup((req) => {
+  // The pinned client can ask before a refusal, beside a successful reply or between requests.
+  // Exercise the pipe through an existing bot read, independently of which operations a window may use.
+  const botPublicKey = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
+  const fingerprint = (key: string) => createHash('sha256').update(Buffer.from(key, 'hex')).digest('hex')
+  const botKeyHash = fingerprint(botPublicKey)
+  const need = { ev: 'pass.needed', purpose: 'bot', groupId: GROUP, spaceId: SPACE, botKeyHash, botPublicKey }
+  async function botSetup(answer: ConstructorParameters<typeof Child>[0], caps = CAPS) {
+    const run = setup(answer, undefined, caps)
+    const link = { gen: 1, account: createHash('sha256').update('acct').digest('hex').slice(0, 32) }
+    Object.assign(run.plus.transport, { linkGeneration: () => link.gen, account: () => link.account })
+    await run.managed.onLinkChanged(link.gen, true, 'acct')
+    return { ...run, link }
+  }
+
+  // Hand-authored client frames. A cold approval is refused before it acts until both passes are supplied.
+  const memberNeed = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
+  const decide = 'groups.approvals.decide'
+  const decision = { approvalId: OP, opId: 'a'.repeat(32), digest: 'b'.repeat(64), decision: 'once' }
+  async function coldApproval(events: Frame[], fail?: (req: Req) => string | undefined) {
+    const supplied = new Set<unknown>()
+    const run = await botSetup((req) => {
       if (req.op === 'groups.pass.supply') {
-        if (req.input.purpose === 'bot') botPasses++
+        supplied.add(req.input.purpose)
+        return { result: {}, error: fail?.(req) }
+      }
+      if (req.op !== decide) return { error: 'unsupported' }
+      if (!supplied.has('open') || !supplied.has('bot')) return { events, error: 'pass_required' }
+      return { result: { approvalId: OP, state: 'sent' }, error: fail?.(req) }
+    }, [...CAPS, decide])
+    const session = await run.groups.approvalSession()
+    if (!session) throw Error('No approval session')
+    return {
+      ...run,
+      approve: () => session.call(decide, decision, new AbortController().signal),
+      attempts: () => run.child.requests.filter((req) => req.op === decide).map((req) => req.input),
+      passes: () => run.child.requests.filter((req) => req.op === 'groups.pass.supply').map((req) => req.input.purpose)
+    }
+  }
+
+  it('supplies both keys before the cold approval and never repeats a lost acknowledgement', async () => {
+    for (const lost of [undefined, 'groups.pass.supply', decide]) {
+      const run = await coldApproval([memberNeed, need], (req) => req.op === lost ? 'unavailable' : undefined)
+      try {
+        if (lost) await expect(run.approve()).rejects.toMatchObject({ code: lost === decide ? 'unavailable' : 'pass_required' })
+        else await expect(run.approve()).resolves.toMatchObject({ approvalId: OP, state: 'sent' })
+        const interrupted = lost === 'groups.pass.supply'
+        expect(run.passes()).toEqual(interrupted ? ['open'] : ['open', 'bot'])
+        expect(run.attempts()).toEqual(interrupted ? [decision] : [decision, decision])
+      } finally {
+        run.managed.dispose()
+      }
+    }
+  })
+
+  it('drops the queued member pass if the account changes after the bot pass', async () => {
+    const run = await coldApproval([need, memberNeed])
+    const post = run.plus.transport.post
+    vi.spyOn(run.plus.transport, 'post').mockImplementation(async (route, body) => {
+      const reply = await post(route, body)
+      if (route === 'resolve' && (decodeCbor(body) as CborMap).get(4) === 'open') {
+        let waiting = true
+        run.groups.setGate(() => {
+          if (!waiting) return
+          waiting = false
+          return Promise.resolve().then(() => { run.link.account = 'other' })
+        })
+      }
+      return reply
+    })
+    try {
+      await expect(run.approve()).rejects.toMatchObject({ code: 'stale_generation' })
+      expect(run.passes()).toEqual(['bot'])
+      expect(run.attempts()).toEqual([decision])
+    } finally {
+      run.managed.dispose()
+    }
+  })
+
+  it('checks the whole batch before resolving a member key and recovers on a fresh owner session', async () => {
+    const run = await coldApproval([memberNeed, need])
+    const account = run.link.account
+    try {
+      run.link.account = 'other'
+      await expect(run.approve()).rejects.toMatchObject({ code: 'stale_generation' })
+      expect(run.plus.posted.filter(({ route }) => route === 'resolve')).toHaveLength(0)
+      expect(run.passes()).toEqual([])
+      run.link.account = account
+      const fresh = await run.groups.approvalSession()
+      if (!fresh) throw Error('No approval session')
+      await expect(fresh.call(decide, decision, new AbortController().signal)).resolves.toMatchObject({ state: 'sent' })
+      expect(run.passes()).toEqual(['open', 'bot'])
+    } finally {
+      run.managed.dispose()
+    }
+  })
+
+  it('does not proceed with only a member pass after Plus revokes the bot', async () => {
+    const run = await coldApproval([memberNeed, need])
+    const post = run.plus.transport.post
+    vi.spyOn(run.plus.transport, 'post').mockImplementation(async (route, body) =>
+      route === 'resolve' && (decodeCbor(body) as CborMap).get(4) === 'bot'
+        ? { status: 403, body: encodeCbor(new Map([[1, 'revoked']])) }
+        : post(route, body))
+    try {
+      await expect(run.approve()).rejects.toMatchObject({ code: 'access_denied' })
+      expect(run.passes()).toEqual(['open'])
+      expect(run.attempts()).toEqual([decision])
+    } finally {
+      run.managed.dispose()
+    }
+  })
+
+  it('refreshes cold approvals once on a bot supply without needing a Group watch', async () => {
+    const change = { groupId: GROUP, reason: 'permissions', what: 'approvals' }
+    const { groups, child, managed } = await botSetup(req => {
+      if (req.op !== 'groups.pass.supply') return { error: 'unsupported' }
+      return { events: [{ ev: 'groups.changed', ...change }], result: {} }
+    }, [...CAPS, 'groups.approvals.list'])
+    const notify = vi.fn()
+    const unsubscribe = groups.subscribePrivate(notify)
+    try {
+      const previous = await groups.approvalSession()
+      expect(previous?.lifetime.aborted).toBe(false)
+      child.stdout.emit('data', Buffer.from(jsonFrame(need)))
+      await vi.waitFor(() => expect(notify).toHaveBeenCalledExactlyOnceWith(change))
+      expect(previous?.lifetime.aborted).toBe(true)
+      expect((await groups.approvalSession())?.lifetime.aborted).toBe(false)
+      expect(child.ops().filter(op => op === 'groups.pass.supply')).toHaveLength(1)
+      expect(child.ops()).not.toContain('groups.watch')
+    } finally {
+      unsubscribe()
+      managed.dispose()
+    }
+  })
+
+  it('supplies a hosted bot pass, retries the read and renews the pass beside its result', async () => {
+    const supplies: Frame[] = []
+    const result = { groupId: GROUP, bots: [] }
+    const { groups, plus, managed } = await botSetup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        supplies.push(req.input)
         return { result: {} }
       }
-      if (req.op === 'groups.bots.mentions') {
-        if (botPasses === 0) {
-          return {
-            events: [
-              {
-                ev: 'pass.needed',
-                purpose: 'bot',
-                groupId: GROUP,
-                spaceId: SPACE,
-                botKeyHash: botHash,
-                botPublicKey: botPub
-              }
-            ],
-            error: 'pass_required'
-          }
-        }
-        return {
-          // Simulate early renewal alongside the first successful mentions read.
-          events:
-            botPasses === 1
-              ? [
-                  {
-                    ev: 'pass.needed',
-                    purpose: 'bot',
-                    groupId: GROUP,
-                    spaceId: SPACE,
-                    botKeyHash: botHash,
-                    botPublicKey: botPub
-                  }
-                ]
-              : [],
-          result: {
-            groupId: GROUP,
-            botId,
-            start: '0',
-            head: '1',
-            mentions: [
-              {
-                cursor: '1',
-                channelId: CHANNEL,
-                messageId,
-                memberId,
-                sequence: '1',
-                text: 'hello hosted bot'
-              }
-            ]
-          }
-        }
-      }
-      if (req.op === 'groups.bots.reply') {
-        replied = req.input
-        return { result: { messageId: 'f'.repeat(32), sequence: '2' } }
-      }
-      if (req.op === 'groups.channels.info')
-        return {
-          result: {
-            groupId: GROUP, channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, revision: '1',
-            memberIds: [memberId], botIds: [], canManage: false, adminsOnly: false, muted: false
-          }
-        }
-      if (req.op === 'groups.info')
-        return {
-          result: {
-            groupId: GROUP, name: 'Atlas', revision: '1', myMemberId: memberId, role: 'owner', membersCanAddChannels: false,
-            membersCanInvite: false, retentionDays: 0, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }],
-            members: [{ memberId, name: 'Mina', role: 'owner' }], bots: [{ botId, name: 'Helper', ownerMemberId: memberId, online: false }]
-          }
-        }
-      return { error: 'unsupported' }
+      return supplies.length ? { events: [need], result } : { events: [need], error: 'pass_required' }
     })
-
-    const turns = { mention: vi.fn(async () => ({ reply: 'hosted reply' })) }
-    const bridge = new GroupBotBridge(groups, turns, memoryBridgeStore())
-    const outcome = await bridge.poll({ groupId: GROUP, botId, mousseBotId: 'local-bot', allowed: [memberId] })
-    expect(outcome).toBe('ok')
-    expect(turns.mention).toHaveBeenCalledWith({
-      mousseBotId: 'local-bot',
-      groupBotId: botId,
-      groupId: GROUP,
-      channelId: CHANNEL,
-      messageId,
-      memberId,
-      text: 'hello hosted bot'
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).resolves.toEqual(result)
+    await vi.waitFor(() => expect(supplies).toHaveLength(2))
+    const requests = plus.posted.filter((p) => p.route === 'resolve')
+    expect(requests).toHaveLength(2)
+    for (const { body } of requests) {
+      expect([...body.keys()]).toEqual([1, 2, 3, 4])
+      expect(Buffer.from(body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
+      expect(Buffer.from(body.get(3) as Uint8Array).toString('hex')).toBe(botPublicKey)
+      expect(body.get(4)).toBe('bot')
+    }
+    for (const supply of supplies) expect(supply).toEqual({
+      purpose: 'bot', spaceId: SPACE, botKeyHash, origin: 'https://node.example:8443',
+      serverKey: SERVER, pass: PASS, expires: 1_900_000_000_000
     })
-    expect(replied).toEqual({
-      groupId: GROUP,
-      botId,
-      opId: `group-reply-${messageId}`,
-      channelId: CHANNEL,
-      text: 'hosted reply'
-    })
-
-    // Plus /v1/spaces/resolve received the bot's public key in key 3 and purpose "bot" in key 4.
-    const resolve = plus.posted.find((p) => p.route === 'resolve')!
-    expect(Buffer.from(resolve.body.get(2) as Uint8Array).toString('hex')).toBe(SPACE)
-    expect(Buffer.from(resolve.body.get(3) as Uint8Array).toString('hex')).toBe(botPub)
-    expect(resolve.body.get(4)).toBe('bot')
-    expect(resolve.body.has(5)).toBe(false)
-
-    // Child received groups.pass.supply with purpose "bot" and botKeyHash (no key leaked to reply).
-    const supply = child.requests.find((r) => r.op === 'groups.pass.supply')!
-    expect(supply.input).toEqual({
-      spaceId: SPACE,
-      purpose: 'bot',
-      botKeyHash: botHash,
-      origin: 'https://node.example:8443',
-      serverKey: SERVER,
-      pass: PASS,
-      expires: 1_900_000_000_000
-    })
-
-    // Early renewal beside the mentions result supplies a second bot pass in the background.
-    await vi.waitFor(() => expect(botPasses).toBe(2))
     managed.dispose()
   })
 
-  it('refuses a bot pass.needed whose botPublicKey hash does not match botKeyHash', async () => {
-    const botPub = createECDH('prime256v1').generateKeys('hex', 'uncompressed')
-    const wrongHash = '0'.repeat(64)
-    const { plus, groups, managed } = setup(() => ({
-      events: [
-        {
-          ev: 'pass.needed',
-          purpose: 'bot',
-          groupId: GROUP,
-          spaceId: SPACE,
-          botKeyHash: wrongHash,
-          botPublicKey: botPub
-        }
-      ],
-      error: 'pass_required'
-    }))
-    await expect(groups.call('groups.bots.mentions', { groupId: GROUP, botId: 'b'.repeat(32) })).rejects.toMatchObject({
-      code: 'pass_required'
+  it.each([
+    ['a different hash', { botKeyHash: '0'.repeat(64) }],
+    ['a malformed key', { botPublicKey: DEVICE, botKeyHash: fingerprint(DEVICE) }],
+    ['no Group', { groupId: undefined }],
+    ['no Space', { spaceId: undefined }],
+    ['a device key too', { devicePublicKey: DEVICE }],
+    ['a creation', { creationOpId: OP }],
+    ['an invitation', { inviteId: OP }],
+    ['a join', { joinOpId: OP }],
+    ['bot fields on an open', { purpose: 'open', devicePublicKey: DEVICE }],
+    ['an unknown field', { generation: 1 }]
+  ])('asks Plus for nothing on a bot event with %s', async (_, change) => {
+    const { plus, groups, managed } = await botSetup(() => ({ events: [{ ...need, ...change }], error: 'pass_required' }))
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toMatchObject({ code: 'pass_required' })
+    expect(plus.posted).toHaveLength(0)
+    managed.dispose()
+  })
+
+  it('discards both an in-flight and a queued idle bot renewal when the link generation changes', async () => {
+    const { child, plus, managed, link } = await botSetup(() => ({ result: {} }))
+    const post = plus.transport.post
+    vi.spyOn(plus.transport, 'post').mockImplementationOnce(async (...args) => {
+      const reply = await post(...args)
+      link.gen++
+      return reply
     })
+    for (let i = 0; i < 2; i++) child.stdout.emit('data', Buffer.from(jsonFrame(need)))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toHaveLength(1)
+    expect(child.ops()).not.toContain('groups.pass.supply')
+    managed.dispose()
+  })
+
+  it('drops a bot renewal that waited for the child across a change of account', async () => {
+    const { groups, child, plus, managed, link } = await botSetup(() => ({ result: {} }))
+    let waiting = true
+    groups.setGate(() => {
+      if (!waiting) return
+      waiting = false
+      return Promise.resolve().then(() => { link.gen++ })
+    })
+    child.stdout.emit('data', Buffer.from(jsonFrame(need)))
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(plus.posted.filter((p) => p.route === 'resolve')).toHaveLength(1)
+    expect(child.ops()).not.toContain('groups.pass.supply')
+    managed.dispose()
+  })
+
+  it('does not retry a refused bot read across a change of account during pass supply', async () => {
+    const { groups, child, managed, link } = await botSetup((req) => {
+      if (req.op === 'groups.pass.supply') {
+        link.gen++
+        return { result: {} }
+      }
+      return { events: [need], error: 'pass_required' }
+    })
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toMatchObject({ code: 'stale_generation' })
+    expect(child.ops().filter((op) => op === 'groups.bots.pending')).toHaveLength(1)
+    managed.dispose()
+  })
+
+  it('refuses a hosted bot pass when the linked account differs from the account holding the Groups', async () => {
+    const { plus, groups, managed, link } = await botSetup(() => ({ events: [need], error: 'pass_required' }))
+    link.account = 'other'
+    await expect(groups.call('groups.bots.pending', { groupId: GROUP })).rejects.toMatchObject({ code: 'stale_generation' })
     expect(plus.posted).toHaveLength(0)
     managed.dispose()
   })
@@ -1167,6 +1393,9 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
     let pageCalls = 0
     let cycle = false
+    /** Pages of one Group each, far above the old cap of 32 pages. */
+    let many = 0
+    let stuck = false
     let hold = false
     let heldResolve: ((reply: { status: number; body: Uint8Array }) => void) | undefined
     const transport = {
@@ -1183,6 +1412,26 @@ describe('hosted Groups through the chat Group client (D3)', () => {
           return new Promise<{ status: number; body: Uint8Array }>((resolve) => {
             heldResolve = resolve
           })
+        }
+        if (stuck) {
+          // An empty page with a cursor never seen before, each time.
+          const cursor = Buffer.alloc(16)
+          cursor.writeUInt32BE(pageCalls, 12)
+          return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []], [2, cursor], [3, 1]])) }
+        }
+        if (many) {
+          const at = decoded.has(1) ? Buffer.from(decoded.get(1) as Uint8Array).readUInt32BE(12) : 0
+          const space = (n: number) => { const id = Buffer.alloc(16); id.writeUInt32BE(n + 1, 12); return id }
+          return {
+            status: 200,
+            body: encodeCbor(
+              new Map<number, CborValue>([
+                [1, [new Map<number, CborValue>([[1, space(at)], [2, 'active'], [3, 'member']])]],
+                ...(at + 1 < many ? [[2, space(at)] as [number, CborValue]] : []),
+                [3, 1]
+              ])
+            )
+          }
         }
         if (cycle) {
           // Always return cursor = spaceA to trigger cycle detection.
@@ -1246,8 +1495,23 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       await managed.sync()
       expect(syncedInputs[1]).toMatchObject({ complete: false })
 
-      // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
+      // Every page is read, however many there are, and the scan is complete.
       cycle = false
+      many = 50
+      expect(await managed.sync()).toMatchObject({ synced: true, active: 50 })
+      expect(syncedInputs.at(-1)).toMatchObject({ complete: true })
+      expect((syncedInputs.at(-1)!.spaces as unknown[]).length).toBe(50)
+      many = 0
+
+      // Pages that name nothing new under ever new cursors end the scan, incomplete.
+      stuck = true
+      const callsBefore = pageCalls
+      await managed.sync()
+      expect(pageCalls - callsBefore).toBe(1)
+      expect(syncedInputs.at(-1)).toMatchObject({ complete: false })
+      stuck = false
+
+      // 3. Stale linkGeneration discards result without calling groups.hosted.sync.
       const syncsBefore = syncedInputs.length
       hold = true
       heldResolve = undefined
@@ -1288,7 +1552,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     managed.dispose()
   })
 
-  it('retries hosted discovery after a failed sign-in attempt, stops on unlink/dispose/gen change, and avoids overlapping syncs', async () => {
+  it('tries a discovery that failed again after a pause, asks nothing for a sign-in that ended, and does not overlap syncs', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(1_000_000)
     const spaceA = 'a'.repeat(32)
@@ -1361,36 +1625,34 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       return { generation: 1, issuers: [ISSUER] }
     })
     try {
-      // 1. Sign in while list returns 503 → retries with backoff and succeeds without restart.
+      // 1. Sign in while the list fails, without the stream: it is tried again by itself, and only until it worked.
       await managed.onLinkChanged(gen, true, 'account-a')
       expect(listCalls).toBe(1)
-      expect(syncedInputs).toHaveLength(0)
-
-      // Fails again on first retry (30 s), then succeeds on doubled backoff (60 s).
       failList = 'throw'
-      await vi.advanceTimersByTimeAsync(30_000)
+      await vi.advanceTimersByTimeAsync(1_000)
       expect(listCalls).toBe(2)
-      expect(syncedInputs).toHaveLength(0)
-
       failList = 'ok'
-      await vi.advanceTimersByTimeAsync(60_000)
-      expect(listCalls).toBe(3)
+      await vi.advanceTimersByTimeAsync(2_000)
       expect(syncedInputs).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(listCalls).toBe(3)
       expect(syncedInputs[0]).toMatchObject({
         complete: true,
         spaces: [{ spaceId: spaceA, state: 'active', epoch: 0, owned: true }]
       })
 
-      // 2. Unlink stops any pending retry timer immediately.
+      // 2. Nothing is asked after signing out.
       failList = 'http503'
       await managed.onLinkChanged(++gen, true, 'account-b')
       expect(listCalls).toBe(4)
       linked = false
       await managed.onLinkChanged(++gen, false, undefined)
+      managed.heardFromPlus({ live: true, seq: 9 })
+      managed.requestSync()
       await vi.advanceTimersByTimeAsync(600_000)
       expect(listCalls).toBe(4)
 
-      // 3. Stale generation mid-flight does not arm a retry; issuer failure while linked does retry.
+      // 3. An answer for an earlier sign-in counts for nothing.
       linked = true
       holdList = () => undefined
       const stale = managed.sync()
@@ -1418,7 +1680,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       ])
       expect(listCalls).toBe(6)
 
-      // 5. Issuer failure on a new profile retries when issuers recover.
+      // 5. An issuer failure on a new profile is owed as well.
       failIssuers = true
       const dir2 = mkdtempSync(join(tmpdir(), 'hosted-retry-issuers-'))
       dirs.push(dir2)
@@ -1458,7 +1720,8 @@ describe('hosted Groups through the chat Group client (D3)', () => {
         await managed2.onLinkChanged(gen, true, 'account-b')
         expect(listCalls).toBe(6)
         failIssuers = false
-        await vi.advanceTimersByTimeAsync(30_000)
+        await vi.advanceTimersByTimeAsync(1_000)
+        await vi.waitFor(() => expect(syncedInputs).toHaveLength(3))
         expect(listCalls).toBe(7)
         expect(syncedInputs).toHaveLength(3)
       } finally {
@@ -1473,7 +1736,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it('debounces directory-refresh discovery triggers without overlapping an in-flight sync', async () => {
+  it('asks Plus for a window that opens or comes back only while the stream cannot tell', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
     vi.setSystemTime(2_000_000)
     const spaceA = 'a'.repeat(32)
@@ -1530,18 +1793,28 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       issuers: [ISSUER]
     }))
     try {
+      // No stream (an older Plus, or not connected): each time it opens or comes back, and once for several at a time.
       managed.requestSync()
       managed.requestSync()
       await vi.waitFor(() => expect(listCalls).toBe(1))
-      // Inside debounce window: ignored.
-      await vi.advanceTimersByTimeAsync(5_000)
-      managed.requestSync()
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(listCalls).toBe(1)
-      // Past debounce window: runs again.
-      await vi.advanceTimersByTimeAsync(10_000)
-      managed.requestSync()
-      await vi.waitFor(() => expect(listCalls).toBe(2))
+      await managed.syncShared()
+      expect(listCalls).toBe(2)
+      // Live and nothing new: what is listed is all there is.
+      managed.heardFromPlus({ live: true, seq: 4 })
+      await vi.waitFor(() => expect(listCalls).toBe(3))
+      for (let i = 0; i < 5; i++) {
+        managed.requestSync()
+        managed.heard()
+        expect(await managed.syncShared()).toMatchObject({ synced: true })
+        await vi.advanceTimersByTimeAsync(60_000)
+      }
+      expect(listCalls).toBe(3)
+      // Disconnected: it can't tell again.
+      managed.heardFromPlus({ live: false })
+      await vi.advanceTimersByTimeAsync(3_600_000)
+      expect(listCalls).toBe(3)
+      await managed.syncShared()
+      expect(listCalls).toBe(4)
     } finally {
       managed.dispose()
       await groups.close()
@@ -1649,6 +1922,145 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
+  it('keeps joined Space mapping on sync() unless top-level CBOR key 3 === 1 and the scan is complete', async () => {
+    const spaceX = 'c'.repeat(32)
+    const spaceOther = 'd'.repeat(32)
+    const cursorOne = 'e'.repeat(32)
+    let openAsked = false
+    let respondList!: (reqBody: CborMap) => { status: number; body: Uint8Array }
+    const syncCaps = [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear']
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-space-prune-'))
+    const child = new EventEmitter() as EventEmitter & {
+      requests: Req[]
+      stdin: Writable
+      stdout: PassThrough
+      kill: () => void
+    }
+    child.requests = []
+    child.stdout = new PassThrough()
+    child.kill = vi.fn(() => child.emit('close'))
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        const req = JSON.parse(bytes.subarray(5).toString()) as Req
+        child.requests.push(req)
+        done()
+        queueMicrotask(() => {
+          const out = (v: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(v)))
+          if (req.op === 'hello') return out({ re: req.id, result: { version: req.input.version, capabilities: syncCaps } })
+          if (req.op === 'groups.issuers.set') return out({ re: req.id, result: { generation: req.input.generation } })
+          if (req.op === 'groups.pass.supply') return out({ re: req.id, result: {} })
+          if (req.op === 'groups.list') {
+            if (!openAsked) {
+              openAsked = true
+              out({ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: spaceX, devicePublicKey: DEVICE })
+              return out({ re: req.id, error: 'pass_required' })
+            }
+            return out({ re: req.id, result: { groups: [] } })
+          }
+          if (req.op === 'groups.hosted.sync') {
+            const count = (req.input.spaces as unknown[]).length
+            return out({ re: req.id, result: { active: count, pruned: 0 } })
+          }
+          out({ re: req.id, error: 'unsupported' })
+        })
+      }
+    })
+    const groups = new GroupService('p', dir, vi.fn(), () => child as never, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => 1,
+      post: async (route: SpacesRoute, body: Uint8Array) => {
+        const decoded = decodeCbor(body) as CborMap
+        if (route === 'resolve') {
+          return {
+            status: 200,
+            body: encodeCbor(new Map<number, CborValue>([
+              [1, 'wss://node.example:8443'],
+              [2, Buffer.from(SERVER, 'hex')],
+              [3, 1],
+              [4, Buffer.from(PASS, 'hex')],
+              [5, 1_900_000_000_000]
+            ]))
+          }
+        }
+        if (route === 'list') return respondList(decoded)
+        throw new SpacesTransportError('unsupported')
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({
+      generation: 1,
+      issuers: [ISSUER]
+    }))
+    try {
+      // Seed GROUP -> spaceX via the real open pass.needed event path.
+      await groups.call('groups.list', {})
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 absent, 0, raw CBOR false, and malformed ('1', 2, byte string): mapping must stay.
+      const keepKeys: Array<CborValue | undefined> = [undefined, 0, '1', 2, Buffer.from([1])]
+      for (const key3 of keepKeys) {
+        respondList = () => {
+          const reply = new Map<number, CborValue>([[1, []]])
+          if (key3 !== undefined) reply.set(3, key3)
+          return { status: 200, body: encodeCbor(reply) }
+        }
+        const res = await managed.sync()
+        expect(res.synced).toBe(true)
+        expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+      }
+      // Raw CBOR `{ 1: [], 3: false }`: decoder rejects major type 7, sync fails, mapping stays.
+      respondList = () => ({ status: 200, body: Uint8Array.from([0xa2, 0x01, 0x80, 0x03, 0xf4]) })
+      expect((await managed.sync()).synced).toBe(false)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 === 1 but partial (repeated cursor): mapping must stay.
+      respondList = () => ({
+        status: 200,
+        body: encodeCbor(new Map<number, CborValue>([
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceOther, 'hex')], [2, 'active'], [3, 'member']])]],
+          [2, Buffer.from(cursorOne, 'hex')],
+          [3, 1]
+        ]))
+      })
+      expect((await managed.sync()).synced).toBe(true)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 === 1 but partial (failed second page): mapping must stay.
+      respondList = (reqBody) => {
+        if (!reqBody.has(1)) {
+          return {
+            status: 200,
+            body: encodeCbor(new Map<number, CborValue>([
+              [1, [new Map<number, CborValue>([[1, Buffer.from(spaceOther, 'hex')], [2, 'active'], [3, 'member']])]],
+              [2, Buffer.from(cursorOne, 'hex')],
+              [3, 1]
+            ]))
+          }
+        }
+        return { status: 500, body: encodeCbor(new Map<number, CborValue>([[1, 'internal']])) }
+      }
+      expect((await managed.sync()).synced).toBe(false)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ groupId: GROUP, joining: false })
+
+      // key 3 === 1 and complete (no cursor), spaceX absent: mapping is pruned.
+      respondList = () => ({
+        status: 200,
+        body: encodeCbor(new Map<number, CborValue>([
+          [1, [new Map<number, CborValue>([[1, Buffer.from(spaceOther, 'hex')], [2, 'active'], [3, 'member']])]],
+          [3, 1]
+        ]))
+      })
+      expect((await managed.sync()).synced).toBe(true)
+      expect(managed.joinedGroupFor(spaceX, new Set())).toEqual({ joining: false })
+    } finally {
+      managed.dispose()
+      await groups.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   // Nightly 368 listed Groups with no enrollment gate, and opening one saved a device key the node never bound. The
   // client keeps that key and lists the Group as discovered each time the node refuses it.
   it('hides a refused Group until Plus has let devices enroll on this account, and never hides a joined one', async () => {
@@ -1660,7 +2072,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       role: 'owner',
       membersCanAddChannels: true,
       membersCanInvite: true,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const refused = {
       groupId: 'd'.repeat(32),
@@ -1721,19 +2133,19 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     // Plus lets devices enroll: the Group is offered again.
     enrollment = 1
     await run.managed.sync()
-    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    expect(await run.names()).toEqual(['testmaxx', UNREAD_GROUP_NAME])
     await run.stop()
     // That holds across a restart while Plus can't be reached.
     reachable = false
     run = start()
     await run.managed.sync()
-    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    expect(await run.names()).toEqual(['testmaxx', UNREAD_GROUP_NAME])
     // Enrollment turned off again: this device may have joined it meanwhile, and a joined Group the node refuses for a
     // moment looks the same, so it stays listed.
     reachable = true
     enrollment = undefined
     await run.managed.sync()
-    expect(await run.names()).toEqual(['testmaxx', 'Group 222222'])
+    expect(await run.names()).toEqual(['testmaxx', UNREAD_GROUP_NAME])
     await run.stop()
   })
 
@@ -1798,7 +2210,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(await told()).toBe(0)
       during = undefined
       expect(await told()).toBe(1)
-      expect(await names()).toEqual(['Group aaaaaa', 'Group bbbbbb'])
+      expect(await names()).toEqual([UNREAD_GROUP_NAME, UNREAD_GROUP_NAME])
       expect(await told()).toBe(0)
       // Deleted there, and made again.
       listed = [own]
@@ -1810,32 +2222,14 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       expect(await told()).toBe(1)
       expect(await names()).toEqual([])
       expect(await told()).toBe(0)
-      // Several windows that ask one after another share one answer. After an account switch it is asked anew.
+      // After an account switch it is asked anew.
       asked = 0
-      await managed.syncShared()
-      await managed.syncShared()
-      expect(asked).toBe(0)
       gen++
       enrollment = 1
       changed.mockClear()
       await managed.onLinkChanged(gen, true, 'another account')
       expect(asked).toBe(1)
       expect(changed).toHaveBeenCalledWith('list')
-      // A window that got a shared answer does not wait for its own next turn: Plus is asked once that answer is old.
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
-      await managed.sync()
-      changed.mockClear()
-      asked = 0
-      await vi.advanceTimersByTimeAsync(20_000)
-      await managed.syncShared()
-      await managed.syncShared()
-      listed = [own, made, 'c'.repeat(32)]
-      expect(asked).toBe(0)
-      await vi.advanceTimersByTimeAsync(5_100)
-      expect(asked).toBe(1)
-      expect(changed).toHaveBeenCalledWith('list')
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(1)
     } finally {
       vi.useRealTimers()
       managed.dispose()
@@ -1843,10 +2237,12 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     }
   })
 
-  it('told by another device of a Group, asks Plus until it shows, a few times at most, and not after an account switch', async () => {
+  it('lists the Groups once for each change Plus tells, also one missed while away, and nothing by time while it works', async () => {
     let listed: string[] = []
     let gen = 1
     let asked = 0
+    let hold: Promise<void> | undefined
+    let failing = false
     const dir = mkdtempSync(join(tmpdir(), 'hosted-heard-'))
     dirs.push(dir)
     const child = new Child((req) => {
@@ -1863,45 +2259,494 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       linkGeneration: () => gen,
       post: async () => {
         asked++
+        // What Plus had when it was asked, however late the answer comes.
         const items = listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        const fails = failing
+        await hold
+        if (fails) throw new SpacesTransportError('unreachable')
         return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
       }
     }
     const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
+    const settled = () => vi.advanceTimersByTimeAsync(100)
     try {
-      await managed.sync()
-      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      await managed.onLinkChanged(gen, true, 'account')
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+      managed.heardFromPlus({ live: true, seq: 1 })
+      await settled()
       asked = 0
-      // Plus hears of it a little later than the device that made it does.
-      managed.heard()
-      managed.heard()
-      await vi.advanceTimersByTimeAsync(1_000)
-      expect(asked).toBe(1)
-      expect(changed).not.toHaveBeenCalledWith('list')
-      const told = () => changed.mock.calls.filter(([reason]) => reason === 'list').length
-      await vi.advanceTimersByTimeAsync(4_000)
-      expect(told()).toBe(0)
-      // Two were made. Its host settles a new one every 15 seconds, so they can show one after the other.
+      changed.mockClear()
+      // Longer than every wait there used to be, up to the hourly one.
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(asked).toBe(0)
       listed = ['a'.repeat(32)]
-      await vi.advanceTimersByTimeAsync(5_000)
-      expect(told()).toBe(1)
-      await vi.advanceTimersByTimeAsync(6_000)
-      listed = ['a'.repeat(32), 'b'.repeat(32)]
-      await vi.advanceTimersByTimeAsync(6_000)
-      expect(told()).toBe(2)
-      // It is not asked for without end.
-      await vi.advanceTimersByTimeAsync(120_000)
-      const all = asked
-      expect(all).toBeLessThanOrEqual(6)
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(all)
+      managed.heardFromPlus({ live: true, seq: 2 })
+      await settled()
+      expect([asked, told()]).toEqual([1, 1])
+      // Said twice, or by another device as well: the same change.
+      managed.heardFromPlus({ live: true, seq: 2 })
       managed.heard()
-      gen++
-      await vi.advanceTimersByTimeAsync(120_000)
-      expect(asked).toBe(all)
+      await settled()
+      expect(asked).toBe(1)
+      // Two more changes while an older answer is on its way: exactly one more read, which has both.
+      let release = () => undefined as void
+      hold = new Promise((resolve) => (release = resolve))
+      managed.heardFromPlus({ live: true, seq: 3 })
+      await settled()
+      expect(asked).toBe(2)
+      listed = ['a'.repeat(32), 'b'.repeat(32), 'c'.repeat(32)]
+      managed.heardFromPlus({ live: true, seq: 4 })
+      managed.heardFromPlus({ live: true, seq: 5 })
+      hold = undefined
+      release()
+      await settled()
+      expect([asked, told()]).toEqual([3, 2])
+      // Away, and back with nothing missed; then with something missed.
+      managed.heardFromPlus({ live: false })
+      managed.heardFromPlus({ live: true, seq: 5 })
+      await settled()
+      expect(asked).toBe(3)
+      managed.heardFromPlus({ live: false })
+      listed = [...listed, 'd'.repeat(32)]
+      managed.heardFromPlus({ live: true, seq: 6 })
+      await settled()
+      expect([asked, told()]).toEqual([4, 3])
+      // A change is told while the list for the one before is on its way, and that list fails: once more, for the new one.
+      failing = true
+      hold = new Promise((resolve) => (release = resolve))
+      managed.heardFromPlus({ live: true, seq: 7 })
+      await settled()
+      listed = [...listed, 'e'.repeat(32)]
+      managed.heardFromPlus({ live: true, seq: 8 })
+      failing = false
+      hold = undefined
+      release()
+      await settled()
+      expect([asked, told()]).toEqual([6, 4])
+      // Another account's numbers mean nothing for this one: it is listed even though the number is the same.
+      await managed.onLinkChanged(++gen, true, 'other')
+      asked = 0
+      managed.heardFromPlus({ live: true, seq: 6 })
+      await settled()
+      expect(asked).toBe(1)
     } finally {
       vi.useRealTimers()
       managed.dispose()
+      await groups.close()
+    }
+  })
+
+  /**
+   * A list that fails while Plus's stream is live (#4051). Inputs: how it fails (no answer, busy, a proxy's page, the
+   * client; or refused for good), what comes in a pause or during a try (a word, a window), and what ends it (it worked,
+   * a refusal, signing out, another sign-in, a new helper, dispose).
+   */
+  function failingList(creations: Record<string, unknown> = {}) {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-again-'))
+    dirs.push(dir)
+    writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations }))
+    const [a, b] = ['a'.repeat(32), 'b'.repeat(32)]
+    const refusal = (status: number, code: string) => async () => ({ status, body: encodeCbor(new Map([[1, code]])) })
+    const w = {
+      a,
+      b,
+      listed: [a],
+      gen: 1,
+      linked: true,
+      asked: 0,
+      caps: [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'],
+      clientError: undefined as string | undefined,
+      /** What Plus answers instead of its list. */
+      fails: undefined as (() => Promise<{ status: number; body: Uint8Array }>) | undefined,
+      lost: async () => Promise.reject(new SpacesTransportError('unavailable')),
+      refusal,
+      seq: 1
+    }
+    const row = (space: string) => ({ groupId: space, spaceId: space, name: `Group ${space.slice(0, 6)}`, discovered: true, owned: true, epoch: 0, channels: [] })
+    let stored: string[] = []
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op === 'groups.hosted.clear') return { result: { cleared: 0 } }
+      if (req.op === 'groups.list') return { result: { groups: stored.map(row) } }
+      if (req.op === 'groups.info') return { error: 'unavailable' }
+      if (req.op !== 'groups.hosted.sync') return { error: 'unsupported' }
+      if (w.clientError) return { error: w.clientError }
+      stored = (req.input.spaces as { spaceId: string }[]).map((space) => space.spaceId)
+      return { result: { active: stored.length, pruned: 0 } }
+    }, w.caps)
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    const transport = {
+      available: async () => true,
+      linked: () => w.linked,
+      account: () => 'acc',
+      linkGeneration: () => w.gen,
+      post: async () => {
+        w.asked++
+        if (w.fails) return w.fails()
+        const items = w.listed.map((space) => new Map<number, CborValue>([[1, Buffer.from(space, 'hex')], [2, 'active'], [3, 'owner']]))
+        return { status: 200, body: encodeCbor(new Map<number, CborValue>([[1, items], [3, 1]])) }
+      }
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    return {
+      w,
+      child,
+      groups,
+      managed,
+      told: () => changed.mock.calls.filter(([reason]) => reason === 'list').length,
+      names: async () => (await groups.call('groups.list', {})).groups.map((group) => group.groupId),
+      word: () => managed.heardFromPlus({ live: true, seq: ++w.seq }),
+      /** What a window sends when it comes back to the front (`onFocusSync` in profileGroups.ts). */
+      focus: () => hostedCall(new HostedGroups('p', transport, undefined, managed), 'groups.hosted.sync', {}),
+      settled: () => vi.advanceTimersByTimeAsync(0),
+      /** Signed in, connected and listed, with nothing left to do. */
+      async start() {
+        vi.spyOn(Math, 'random').mockReturnValue(0)
+        await managed.onLinkChanged(w.gen, true, 'account')
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+        managed.heardFromPlus({ live: true, seq: 1 })
+        await vi.advanceTimersByTimeAsync(0)
+        w.asked = 0
+        changed.mockClear()
+      },
+      async stop() {
+        managed.dispose()
+        vi.useRealTimers()
+        vi.restoreAllMocks()
+        await groups.close()
+      }
+    }
+  }
+
+  it('shows Groups made elsewhere although their list failed: it asks again after growing pauses, until it worked', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.lost
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      for (const seconds of [1, 2, 4, 8, 16, 32, 60, 60]) {
+        const before = w.asked
+        await vi.advanceTimersByTimeAsync(seconds * 1_000 - 1)
+        expect(w.asked).toBe(before)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(w.asked).toBe(before + 1)
+      }
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect([w.asked, run.told()]).toEqual([10, 1])
+      // Right again: nothing waits and nothing asks.
+      expect(vi.getTimerCount()).toBe(0)
+      expect(await run.names()).toEqual([w.a, w.b])
+      await vi.advanceTimersByTimeAsync(2 * 3_600_000)
+      expect(w.asked).toBe(10)
+      // The next failure starts with a short pause again.
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(w.asked).toBe(12)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it.each(['a word from Plus', 'a window that reads its Groups', 'a window that comes to the front'] as const)('%s ends the pause, and is not lost during a try that fails', async (what) => {
+    const run = failingList()
+    const { w } = run
+    const hear = () => {
+      if (what === 'a word from Plus') run.word()
+      else if (what === 'a window that reads its Groups') run.managed.requestSync()
+      else void run.focus()
+    }
+    try {
+      await run.start()
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      await vi.advanceTimersByTimeAsync(7_000)
+      expect(w.asked).toBe(4)
+      hear()
+      await run.settled()
+      expect(w.asked).toBe(5)
+      // While a try is on its way: once more right after it, and then a pause again.
+      let lose = () => undefined as void
+      w.fails = () => new Promise((_resolve, reject) => (lose = () => reject(new SpacesTransportError('unavailable'))))
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect(w.asked).toBe(6)
+      hear()
+      await run.settled()
+      expect(w.asked).toBe(6)
+      w.fails = w.lost
+      lose()
+      await run.settled()
+      expect(w.asked).toBe(7)
+      // Settled by it: the pause that was left is over too.
+      w.fails = undefined
+      hear()
+      await run.settled()
+      expect(w.asked).toBe(8)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('words of other devices, however many, end no pause and ask nothing after a refusal', async () => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      managed.heardFromPlus({ live: false })
+      w.fails = w.lost
+      w.listed = [w.a, w.b]
+      managed.heard()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      for (const seconds of [1, 2, 4]) {
+        const before = w.asked
+        for (let i = 0; i < 9; i++) {
+          managed.heard()
+          await vi.advanceTimersByTimeAsync(seconds * 100)
+        }
+        expect(w.asked).toBe(before)
+        await vi.advanceTimersByTimeAsync(seconds * 100)
+        expect(w.asked).toBe(before + 1)
+      }
+      // What they said is in the next list that works, and then one is heard again.
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(8_000)
+      expect([w.asked, await run.names()]).toEqual([5, [w.a, w.b]])
+      w.fails = w.refusal(401, 'unauthorized')
+      managed.heard()
+      await run.settled()
+      expect(w.asked).toBe(6)
+      managed.heard()
+      managed.heard()
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([6, 0])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a window that comes to the front after a refusal has the list tried until it works, also when its own try is lost', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.refusal(401, 'unauthorized')
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([1, 0])
+      w.fails = w.lost
+      expect(await run.focus()).toMatchObject({ synced: false })
+      expect(w.asked).toBe(2)
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(w.asked).toBe(3)
+      expect(await run.names()).toEqual([w.a, w.b])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a window that comes to the front while the list is being refused has it asked once more', async () => {
+    const run = failingList()
+    const { w } = run
+    try {
+      await run.start()
+      let refuse = () => undefined as void
+      const refused = w.refusal(401, 'unauthorized')
+      w.fails = () => new Promise((resolve) => (refuse = () => void refused().then(resolve)))
+      w.listed = [w.a, w.b]
+      run.word()
+      await run.settled()
+      const focus = run.focus()
+      await run.settled()
+      expect(w.asked).toBe(1)
+      w.fails = undefined
+      refuse()
+      await focus
+      await run.settled()
+      expect([w.asked, vi.getTimerCount()]).toEqual([2, 0])
+      expect(await run.names()).toEqual([w.a, w.b])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  type FailingList = ReturnType<typeof failingList>['w']
+  it.each<[string, (w: FailingList) => void, boolean]>([
+    ['Plus is busy', (w) => (w.fails = w.refusal(429, 'rate_limited')), true],
+    ['Plus is down', (w) => (w.fails = w.refusal(503, 'unavailable')), true],
+    ['something in front of Plus answers', (w) => (w.fails = async () => ({ status: 404, body: new TextEncoder().encode('<html>') })), true],
+    ['the client could not save it', (w) => (w.clientError = 'storage_unavailable'), true],
+    ['the sign-in is refused', (w) => (w.fails = w.refusal(401, 'unauthorized')), false],
+    // The other fixed answers of Plus (docs/spaces-api.md) and of the helper (plus/spaces.rs) to this same request.
+    ['Plus does not take this version', (w) => (w.fails = w.refusal(400, 'version')), false],
+    ['Plus calls it malformed', (w) => (w.fails = w.refusal(400, 'invalid')), false],
+    ['Plus finds it too large', (w) => (w.fails = w.refusal(413, 'too_large')), false],
+    ['Plus has Groups switched off', (w) => (w.fails = w.refusal(404, 'not_found')), false],
+    ['Plus failed inside', (w) => (w.fails = w.refusal(500, 'internal')), true],
+    ['the helper finds it too large', (w) => (w.fails = async () => Promise.reject(new SpacesTransportError('too_large'))), false],
+    ['the account has no Plus', (w) => (w.fails = w.refusal(402, 'not_plus')), false],
+    ['the helper is signed out', (w) => (w.fails = async () => Promise.reject(new SpacesTransportError('not_linked'))), false],
+    ['the client cannot do it', (w) => (w.clientError = 'unsupported'), false],
+    ['the client lacks the operations', (w) => w.caps.splice(0, w.caps.length, 'groups.list'), false]
+  ])('when %s, it asks again only if that can pass', async (_what, fail, again) => {
+    const run = failingList()
+    const { w } = run
+    const sync = vi.spyOn(run.managed, 'sync')
+    try {
+      await run.start()
+      fail(w)
+      sync.mockClear()
+      run.word()
+      await run.settled()
+      expect(sync.mock.calls.length).toBe(1)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(sync.mock.calls.length).toBe(again ? 3 : 1)
+      expect(vi.getTimerCount()).toBe(again ? 1 : 0)
+      // Something new is asked for all the same.
+      const lists = sync.mock.calls.length
+      run.word()
+      await run.settled()
+      expect(sync.mock.calls.length).toBe(lists + 1)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it.each(['signing out', 'another account', 'closing the profile'])('%s ends the pause and what was asked for', async (what) => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      expect(vi.getTimerCount()).toBe(1)
+      w.asked = 0
+      if (what === 'closing the profile') managed.dispose()
+      else {
+        w.fails = undefined
+        w.linked = what === 'another account'
+        await managed.onLinkChanged(++w.gen, w.linked, w.linked ? 'other' : undefined)
+      }
+      await run.settled()
+      expect(vi.getTimerCount()).toBe(0)
+      await vi.advanceTimersByTimeAsync(600_000)
+      // The other account's own list, once.
+      expect(w.asked).toBe(what === 'another account' ? 1 : 0)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('tries again for the account signed in now while the last one\'s list never answers', async () => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      w.fails = () => new Promise(() => undefined)
+      run.word()
+      await run.settled()
+      w.fails = w.lost
+      await managed.onLinkChanged(++w.gen, true, 'other')
+      w.asked = 0
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(w.asked).toBe(1)
+      expect(await run.names()).toEqual([w.a])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('a creation and a join go on at each word although the list fails, and not at each try', async () => {
+    const run = failingList({ [OP]: { name: 'Mine', displayName: 'Ana', state: 'reserving', devicePublicKey: DEVICE } })
+    const { w, child } = run
+    const joins = () => child.ops().filter((op) => op === 'groups.info').length
+    try {
+      await run.start()
+      await run.names()
+      await run.settled()
+      const before = [run.told(), joins()]
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      expect([run.told(), joins()]).toEqual([before[0] + 1, before[1] + 1])
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect([run.told(), joins()]).toEqual([before[0] + 1, before[1] + 1])
+      // In a pause as well: neither waits for the list.
+      w.fails = () => new Promise(() => undefined)
+      run.word()
+      await run.settled()
+      expect([run.told(), joins()]).toEqual([before[0] + 2, before[1] + 2])
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('has the windows open a Group made here once a list that failed shows it', async () => {
+    const run = failingList({ [OP]: { name: 'Mine', displayName: 'Ana', state: 'reserving', devicePublicKey: DEVICE } })
+    const { w } = run
+    try {
+      await run.start()
+      w.fails = w.lost
+      run.word()
+      await run.settled()
+      const before = run.told()
+      w.fails = undefined
+      await vi.advanceTimersByTimeAsync(1_000)
+      // No Group is new to the windows, so only the creation has them read again.
+      expect(run.told()).toBe(before + 1)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('does not give a window the list of the last helper once another one runs', async () => {
+    const run = failingList()
+    const { w, managed } = run
+    try {
+      await run.start()
+      expect(await managed.syncShared()).toMatchObject({ synced: true })
+      expect(w.asked).toBe(0)
+      // `EnginePlus.attach`: the generation moves before anything is said, and nobody is signed in until then.
+      w.gen++
+      w.linked = false
+      expect(await managed.syncShared()).toMatchObject({ synced: false })
+      w.linked = true
+      expect(await managed.syncShared()).toMatchObject({ synced: true })
+      expect(w.asked).toBe(1)
+    } finally {
+      await run.stop()
+    }
+  })
+
+  it('takes a burst of lists far above the old limit of 8, answers each, and has no window list again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-busy-'))
+    dirs.push(dir)
+    let release = () => undefined as void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    const child = new Child(() => ({ result: { groups: [] } }), CAPS, (op) => (op === 'groups.list' ? held : undefined))
+    const changed = vi.fn()
+    const groups = new GroupService('p', dir, changed, () => child, () => true, () => true)
+    try {
+      const under = Array.from({ length: 40 }, () => groups.call('groups.list', {}))
+      release()
+      await expect(Promise.all(under)).resolves.toHaveLength(40)
+      // Nothing was refused, so nobody is told to read again.
+      expect(changed).not.toHaveBeenCalled()
+    } finally {
       await groups.close()
     }
   })
@@ -1911,7 +2756,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     dirs.push(dir)
     const row = {
       groupId: GROUP, name: 'Trip', revision: '1', myMemberId: '7'.repeat(32), role: 'member', membersCanAddChannels: true,
-      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      membersCanInvite: true, channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const open = { ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }
     let inside = true
@@ -1955,7 +2800,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       role: 'owner',
       membersCanAddChannels: true,
       membersCanInvite: true,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     })
     const dir = mkdtempSync(join(tmpdir(), 'hosted-account-'))
     dirs.push(dir)
@@ -1989,7 +2834,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
             }
             if (req.op === 'groups.list') return { result: { groups: world.disk.map(row) } }
             if (req.op === 'groups.watch')
-              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, head: world.heads }] } }
+              return { result: { groupId: req.input.groupId, channels: [{ channelId: CHANNEL, place: 'p', head: world.heads }] } }
             if (req.op === 'groups.open' && world.passes)
               return { events: [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE }], error: 'pass_required' }
             return { error: 'unsupported' }
@@ -2280,6 +3125,53 @@ describe('hosted Groups through the chat Group client (D3)', () => {
   })
 
   // Builds before this one let a device join while enrollment was on and kept no note of it.
+  it('says which joined Group a refused one is, by its Space and never by its name, until it is left or another account signs in', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'hosted-joined-id-'))
+    dirs.push(dir)
+    const own = {
+      groupId: GROUP, name: 'Plans', revision: '1', myMemberId: '7'.repeat(32), role: 'owner', membersCanAddChannels: true, membersCanInvite: true,
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
+    }
+    const found = (groupId: string, spaceId: string) => ({ groupId, spaceId, name: 'Plans', discovered: true, owned: true, epoch: 0, channels: [] })
+    // The same Space as the client lists it while its server refuses this device, and one only found here.
+    const [refusedId, newId] = ['d'.repeat(32), 'e'.repeat(32)]
+    let refused = false
+    const child = new Child((req) => {
+      if (req.op === 'groups.issuers.set') return { result: { generation: req.input.generation } }
+      if (req.op !== 'groups.list') return { result: { active: 0, pruned: 0 } }
+      const groups = [refused ? found(refusedId, SPACE) : own, found(newId, 'f'.repeat(32))]
+      // The client asks for a pass under the id of the joined Group before its server can let it in or refuse it.
+      return { events: refused ? [] : [{ ev: 'pass.needed', purpose: 'open', groupId: GROUP, spaceId: SPACE, devicePublicKey: DEVICE }], result: { groups } }
+    }, [...CAPS, 'groups.hosted.sync', 'groups.hosted.clear'])
+    const groups = new GroupService('p', dir, () => undefined, () => child, () => true, () => true)
+    let gen = 1
+    const transport = {
+      available: async () => true,
+      linked: () => true,
+      account: () => 'acc',
+      linkGeneration: () => gen,
+      post: async () => ({ status: 200, body: encodeCbor(new Map<number, CborValue>([[1, []], [3, 1]])) })
+    }
+    const managed = new ManagedHosted(join(dir, 'managed.json'), transport, groups, dir, async () => ({ generation: 1, issuers: [ISSUER] }))
+    const rows = async () => (await groups.call('groups.list', {})).groups.map((g) => [g.groupId, g.spaceId, g.joinedId])
+    const other = [newId, 'f'.repeat(32), undefined]
+    const readable = [[GROUP, SPACE, undefined], other]
+    const unknown = [[refusedId, SPACE, undefined], other]
+    await managed.onLinkChanged(gen, true, 'account-a')
+    for (const ends of ['left', 'another account']) {
+      refused = false
+      await rows()
+      expect(await rows()).toEqual(readable)
+      refused = true
+      expect(await rows()).toEqual([[refusedId, SPACE, GROUP], other])
+      if (ends === 'left') managed.left(GROUP)
+      else await managed.onLinkChanged(++gen, true, 'account-b')
+      expect(await rows()).toEqual(unknown)
+    }
+    managed.dispose()
+    await groups.close()
+  })
+
   it('after an upgrade, a joined Group the node refuses for a moment comes back by itself, and then is never hidden', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     const dir = mkdtempSync(join(tmpdir(), 'hosted-upgrade-'))
@@ -2294,7 +3186,7 @@ describe('hosted Groups through the chat Group client (D3)', () => {
       role: 'member',
       membersCanAddChannels: false,
       membersCanInvite: false,
-      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0 }]
+      channels: [{ channelId: CHANNEL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
     }
     const placeholder = { groupId: 'd'.repeat(32), spaceId: SPACE, name: 'Group 222222', discovered: true, owned: false, epoch: 0, channels: [] }
     let refused = true
@@ -2317,37 +3209,33 @@ describe('hosted Groups through the chat Group client (D3)', () => {
     try {
       let run = start()
       expect(await run.names()).toEqual([])
-      // Still refused at the first look: nothing to show, so the window is left alone.
-      await vi.advanceTimersByTimeAsync(65_000)
+      // Nothing looks again by time.
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      expect(lists).toBe(1)
+      // Still refused when Plus says something changed: nothing to show, so the window is left alone.
+      let seq = 0
+      const moved = async () => {
+        run.managed.heardFromPlus({ live: true, seq: ++seq })
+        await vi.advanceTimersByTimeAsync(100)
+      }
+      await moved()
       expect(lists).toBe(2)
       expect(changed).not.toHaveBeenCalled()
       // Left out of one list altogether, as the client does when access changes while it reads the Group.
       omitted = true
-      await vi.advanceTimersByTimeAsync(260_000)
+      await moved()
       expect(lists).toBe(3)
       omitted = refused = false
-      await vi.advanceTimersByTimeAsync(1_040_000)
+      await moved()
       expect(changed).toHaveBeenCalledTimes(1)
       expect(await run.names()).toEqual(['Plans'])
       // From now on it stays, whatever Plus says about enrollment, and after a restart.
       refused = true
-      expect(await run.names()).toEqual(['Group 222222'])
+      expect(await run.names()).toEqual([UNREAD_GROUP_NAME])
       run.managed.dispose()
       await run.groups.close()
       run = start()
-      expect(await run.names()).toEqual(['Group 222222'])
-      run.managed.dispose()
-      await run.groups.close()
-      // One that stays refused is looked at ever less often, down to once an hour.
-      writeFileSync(join(dir, 'managed.json'), JSON.stringify({ v: 1, creations: {}, issuerGeneration: 1 }))
-      changed.mockClear()
-      run = start()
-      expect(await run.names()).toEqual([])
-      lists = 0
-      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
-      expect(lists).toBeGreaterThan(20)
-      expect(lists).toBeLessThan(30)
-      expect(changed).not.toHaveBeenCalled()
+      expect(await run.names()).toEqual([UNREAD_GROUP_NAME])
       run.managed.dispose()
       await run.groups.close()
     } finally {

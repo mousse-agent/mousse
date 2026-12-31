@@ -30,7 +30,7 @@ gh pr edit <N> --body-file body.md --attach './shot.png#Alt text'
 Every PR that changes UI or behaviour publishes a pull request artifact named `verification-report` (the PR's Artifacts tab; GitHub preview, enabled per account under Feature preview). It holds the proof from a real built app, not unit tests:
 
 - what was built (commit, platform, packaged app or dev build, the CI run when a runner did it);
-- what was clicked or done, step by step, and what happened;
+- what was clicked or done, step by step, which flags or settings differed from the defaults, and what happened;
 - the before and after GIFs or screenshots from that build (a GIF or video when the change moves or takes several steps);
 - what could not be checked.
 

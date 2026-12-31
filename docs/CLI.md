@@ -10,7 +10,7 @@ Headless command-line interface for [Mousse Main Service (MMS)](ARCHITECTURE.md)
 
 ## Profiles, workflows, and browser setup
 
-Use `--profile <id|slug>` to bind personal commands. Provider credentials and model availability remain shared. Published workflows can be invoked from main-agent chat with `/<slug> ...` or `/workflow <slug> ...`; the explicit form resolves Skill name collisions.
+Use `--profile <id|slug>` to bind personal commands. Provider credentials are the profile's own too; only the model catalog is shared. Published workflows can be invoked from main-agent chat with `/<slug> ...` or `/workflow <slug> ...`; the explicit form resolves Skill name collisions.
 
 ```text
 mousse-cli --profile <id-or-slug> workflow list
@@ -76,7 +76,7 @@ mousse-cli --home /var/lib/mousse service run
 ## Quick start (VPS / headless)
 
 ```bash
-# Configure orchestrator provider (secrets -> ~/.mousse/auth.json)
+# Configure orchestrator provider (secrets -> the profile's auth.json)
 mousse-cli config providers --provider openrouter --api-key "$OPENROUTER_API_KEY"
 
 # One-shot orchestrator chat (starts daemon if needed)
@@ -128,7 +128,7 @@ mousse-cli service install --headless       # Linux: add ELECTRON_DISABLE_SANDBO
 | `--mode text\|json` | Output format (default: `text`) |
 | `--provider <id>` | Override orchestrator LLM provider for this run |
 | `--model <id>` | Override orchestrator model |
-| `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in `auth.json`, shared by every profile on this device, never in `mousse.conf`. |
+| `--api-key <key>` | With `--provider`: replaces the saved key of that model provider, which must be added already (`config providers`). The key is saved in the profile's own `auth.json`, never in `mousse.conf`. |
 | `-c`, `--continue` | Continue the most recent thread session |
 | `--session <id>` | Use a specific thread/session id. A thread on another of your computers is named `<computer id>:<thread id>` ([Threads on another computer](#threads-on-another-computer)) |
 | `--home <dir>` | Set `MOUSSE_HOME` (default: `~/.mousse`) |
@@ -227,11 +227,11 @@ mousse-cli automation disable <job-id>
 mousse-cli automation remove <job-id>
 ```
 
-An automation runs as a turn on a thread. `--instance` and `--model` choose the provider instance and model, and `--workspace project|new-worktree|<path>` where it works (`project`, the default, is the project's own checkout: a job there edits the folder you work in, unattended, with no checkpoints or undo. For a Git project, prefer `new-worktree`). `--thread <id>` runs the job on an existing thread with its history and its own workspace. `--manual` makes a job with no clock that runs only with `automation run` (On demand). `automation run` also takes the name of an automation with a CLI trigger, which the Automation manager makes when you ask for one you start from a script. `--tell-me needs_you|look|fyi|every` sets the lowest run level you are notified about (default `look`, Worth a look; a failed run always notifies). `automation list` shows the job's model, and `queued` while a run waits behind a busy thread. `--permission ask|accept_edits|auto|full` sets how much the run may do without asking, never above the mode you hold for the job (the run follows its thread otherwise, up to that limit). A workflow job (a prompt starting with `/`) takes one too: its workflow runs under it, held to the strictest of it, the job's limit and the thread's mode. See "Permission mode and ceiling" in `docs/CONFIGURATION.md`.
+An automation runs as a turn on a thread. `--instance` and `--model` choose the provider instance and model, and `--workspace project|new-worktree|<path>` where it works (`project`, the default, is the project's own checkout: a job there edits the folder you work in, unattended, with no checkpoints or undo. For a Git project, prefer `new-worktree`). `--thread <id>` runs the job on an existing thread with its history and its own workspace. `--manual` makes a job with no clock that runs only with `automation run` (On demand). `automation run` also takes the name of an automation with a CLI trigger, which an agent makes when you ask for one you start from a script. `--tell-me needs_you|look|fyi|every` sets the lowest run level you are notified about (default `look`, Worth a look; a failed run always notifies). `automation list` shows the job's model, and `queued` while a run waits behind a busy thread. `--permission ask|accept_edits|auto|full` sets how much the run may do without asking, never above the mode you hold for the job (the run follows its thread otherwise, up to that limit). A workflow job (a prompt starting with `/`) takes one too: its workflow runs under it, held to the strictest of it, the job's limit and the thread's mode. See "Permission mode and ceiling" in `docs/CONFIGURATION.md`.
 
 ### Jobs agents create
 
-Agents can manage every job of the profile through Mousse's tools (`schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run`, `schedule_delete`): yours, their own and other agents', except across the private line. A removal works like Delete in Automations and shows in the thread's transcript. A job an agent creates is made at once and runs no wider than that agent, can run every minute by default, and shows "added by" its thread. Set the minimum interval in Settings → Agents → Agent access. Agents can set an end with `expiresAt` and move or clear it with `schedule_update`. Keep in Edit details also clears an end. The rules are in `docs/CONFIGURATION.md` (scheduled jobs). These limits bind the Mousse tools. An agent that can run shell commands can reach the daemon's local protocol as you do (`mousse-cli automation ...`), which is what the permission mode of that thread governs.
+Agents can manage every job of the profile through Mousse's tools (`schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run`, `schedule_delete`): yours, their own and other agents', except across the private line. A removal works like Delete in Automations and shows in the thread's transcript. A job an agent creates is made at once and may do no more than that agent, can run every minute by default, and shows "added by" its thread. Set the minimum interval in Settings → Agents → Agent access. Agents can set an end with `expiresAt` and move or clear it with `schedule_update`. Keep in Edit details also clears an end. The rules are in `docs/CONFIGURATION.md` (scheduled jobs). These limits bind the Mousse tools. An agent that can run shell commands can reach the daemon's local protocol as you do (`mousse-cli automation ...`), which is what the permission mode of that thread governs.
 
 ### Webhook trigger
 
@@ -323,11 +323,28 @@ mousse-cli config providers --provider groq --api-key "$GROQ_API_KEY"
 ```
 
 - The provider is added to the profile (running it again changes nothing), then the key is saved.
-- Providers Mousse runs through an agent (Anthropic through Claude Code) are added in Settings → Providers, as that agent.
+- Providers Mousse runs through an agent (Anthropic through Claude Code) are added as that agent (`config providers add claude`, below, or Settings → Providers).
 - Cloud credentials (Amazon Bedrock, Google Vertex) take no key: `--provider amazon-bedrock` checks the environment's credentials and adds the provider only when they are found.
 
 - Provider and model preferences are stored in `mousse.conf` (`settings.provider`).
-- API keys and OAuth tokens are stored in `~/.mousse/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
+- API keys and OAuth tokens are stored in `~/.mousse/profiles/<id>/auth.json` via `ProviderAuthService`, never in `mousse.conf`.
+
+Sign a profile in and out, also over SSH. `--profile` names the profile; without it the default one is used. No other profile changes:
+
+```bash
+mousse-cli --profile bot config providers add claude                  # a sign-in of the profile's own
+mousse-cli --profile bot config providers add claude --this-computer  # the sign-in Claude Code has on this computer
+mousse-cli --profile bot config providers sign-in claude:claude-code-2
+mousse-cli --profile bot config providers sign-out claude:claude-code-2
+```
+
+- `add` takes `claude`, `codex` and `antigravity` (with or without `--this-computer`), `cursor` (Grok Build, always the profile's own), `opencode` (only with `--this-computer`), or a model provider such as `openrouter`. Every `add claude` without `--this-computer` adds one more account. The answer names its id.
+- `sign-in` and `sign-out` take that id. A wrong one lists the ids the profile has. Signing in again when signed in changes nothing.
+- The link or code is shown in the terminal, and a code or address the page gives is pasted there. No browser opens on the computer Mousse runs on. Over SSH use `ssh -t`. Ctrl+C, or a lost connection, cancels the sign-in.
+- `--this-computer` on a computer where the agent is not signed in signs the computer in. `sign-out` never signs the computer out.
+- `--method <id>` picks one of the ways a provider offers, such as `api_key` for `openrouter`, which then asks for the key without showing it.
+- With `--json` each step and the result is one line of JSON on stdout, and answers are read from stdin, one a line.
+- An agent's program must be installed already.
 
 ## service
 
@@ -355,7 +372,7 @@ mousse-cli service install
 |---------|----------------|------------|
 | Core runtime | `MousseMainService` in main process | Same MMS, headless |
 | Config | `~/.mousse/mousse.conf` | Same file |
-| Secrets | `~/.mousse/auth.json` | Same file |
+| Secrets | `~/.mousse/profiles/<id>/auth.json` | Same file |
 | Orchestrator chat | Renderer UI | Interactive TUI (TTY) or `-p` one-shot |
 | Automations | Automations page (the inbox) | `automation` subcommands |
 | Agents | Delegated from a turn, terminals | `agents` subcommands |

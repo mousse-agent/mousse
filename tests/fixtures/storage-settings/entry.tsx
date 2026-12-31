@@ -40,7 +40,9 @@ const daemon = {
     ]
   } as SpareWorktrees,
   /** The next pick is a folder on a drive the daemon refuses. */
-  refusePick: false
+  refusePick: false,
+  /** What the files of archived threads take. */
+  archivedFileBytes: 18 * MB
 }
 const REFUSAL = "This drive (exFAT) can't store file permissions, which Git worktrees need. Pick a folder on an APFS, HFS+, NTFS or ext4 drive."
 /** The folder the scripted folder picker answers with. */
@@ -88,7 +90,8 @@ const localUsage = (fresh: boolean) => daemon.usageMode === 'malformed'
       entries: [
         { kind: 'worktrees', projectId: 'p1', threadId: 't1', bytes: 400 * MB, files: 40 },
         { kind: 'worktrees', projectId: 'p1', threadId: 't2', bytes: 200 * MB, files: 20 },
-        { kind: 'threads', projectId: 'p1', threadId: 't1', bytes: 100 * MB, files: 10 },
+        { kind: 'threads', projectId: 'p1', threadId: 't1', bytes: 60 * MB, files: 8 },
+        { kind: 'threads', part: 'thread-files', projectId: 'p1', threadId: 't1', bytes: 40 * MB, files: 2 },
         { kind: 'browser', projectId: 'p2', bytes: 200 * MB, files: 20 },
         { kind: 'worktrees', projectId: 'p2', threadId: 't3', bytes: 50 * MB, files: 5 },
         // Measured, but no longer in the thread list (deleted since).
@@ -118,6 +121,8 @@ Object.assign(window, {
       policy: async () => ({ policy: daemon.policy }),
       configure: record('storage.configure', (next: StoragePolicy) => { daemon.policy = structuredClone(next); return { policy: daemon.policy } }),
       usage: record('storage.usage', (options?: { refresh?: boolean }) => localUsage(options?.refresh === true)),
+      archivedFiles: async () => ({ bytes: daemon.archivedFileBytes, files: 2 }),
+      removeArchivedFiles: record('storage.removeArchivedFiles', () => { const bytes = daemon.archivedFileBytes; daemon.archivedFileBytes = 0; return { bytes, files: 2 } }),
       worktrees: record('storage.worktrees', () => ({ list: structuredClone(worktreeList) })),
       worktreeAction: record('storage.worktreeAction', worktreeAction),
       worktreeFolder: async () => ({ status: structuredClone(daemon.worktreeFolder) }),
@@ -485,6 +490,18 @@ async function run() {
   daemon.usageMode = 'ok'
   $<HTMLButtonElement>(tid('storage-usage-refresh'))!.click()
   await until(() => $(tid('storage-usage-table')), 'recovered')
+  await settled()
+
+  // Removing the files of archived threads: asked first, with the size; the numbers are read again after.
+  await pick('storage-groupby-select', 'kind')
+  await until(() => $(tid('storage-remove-archived-files')), 'archived files offered')
+  $<HTMLButtonElement>(tid('storage-remove-archived-files'))!.click()
+  await until(() => $(tid('storage-remove-archived-confirm')), 'archived files asked')
+  const askedArchived = { dialog: text('[role="dialog"]'), calls: callsOf('storage.removeArchivedFiles').length }
+  const readsBefore = callsOf('storage.usage').length
+  $<HTMLButtonElement>(tid('storage-remove-archived-confirm'))!.click()
+  await until(() => !$(tid('storage-remove-archived-confirm')) && !$(tid('storage-remove-archived-files')), 'archived files removed')
+  usage.archivedFiles = { ...askedArchived, removed: callsOf('storage.removeArchivedFiles').length, refreshed: callsOf('storage.usage').slice(readsBefore).map((call) => call.args[0]) }
   await settled()
 
   // Selecting a row goes somewhere.

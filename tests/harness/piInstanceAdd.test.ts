@@ -1,7 +1,7 @@
 /**
  * PR 5a-1: a model API is an entry like any other. It is added under a fixed id (`pi:<provider>`),
  * takes its key through `setSecret` or the environment's credentials, and once removed it stays
- * removed in that profile, even while another profile keeps the shared key, until it is added again.
+ * removed in that profile, even where a key for it is found again, until it is added again.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,10 +20,10 @@ afterEach(async () => {
 
 const device = { kind: 'device' } as const
 
-/** One profile: its own instance map over the installation's shared credentials. */
+/** One profile: its own instance map over its own credentials. */
 function profile(credentials: PiInstallationCredentials) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-pi-add-'))
-  let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+  let state: StoredProviderInstances = { instances: {} }
   let writes = 0
   const instances = new ProviderInstanceService({
     store: { read: () => ({ ...state }), write: (next) => { state = { ...next }; writes += 1 } },
@@ -65,23 +65,27 @@ describe('adding a model API', () => {
 })
 
 describe('a removed model API stays removed in its profile', () => {
-  it('add → setSecret → remove → absent while another profile saves the shared key → add again', async () => {
+  it('add → setSecret → remove → absent even where a saved key turns up → add again', async () => {
     const credentials = new PiInstallationCredentials()
     const a = profile(credentials)
-    const b = profile(credentials)
+    const other = new PiInstallationCredentials()
+    const b = profile(other)
+    await b.harness.instances.add({ driver: 'pi', config: { provider: 'openrouter' } })
+    await b.harness.instances.setSecret('pi:openrouter', 'fixture-key-b')
     await a.harness.instances.add({ driver: 'pi', config: { provider: 'openrouter' } })
     await a.harness.instances.setSecret('pi:openrouter', 'fixture-key-a')
     const resolved = a.harness.resolveStored({ instanceId: 'pi:openrouter', model: 'openrouter-model' }, { purpose: 'turn' })
 
     await a.harness.instances.remove('pi:openrouter')
-    // Remove deletes the saved key, as Remove always did (it is shared by the profiles).
+    // Remove deletes this profile's saved key and nothing of another's.
     expect(credentials.logout).toHaveBeenCalledWith('openrouter')
     expect(a.state().removed).toEqual(['pi:openrouter'])
 
-    // Profile B saves the shared key again: B gets the entry, A does not.
-    await b.harness.instances.add({ driver: 'pi', config: { provider: 'openrouter' } })
-    await b.harness.instances.setSecret('pi:openrouter', 'fixture-key-b')
     expect(Object.keys(b.instances.list())).toEqual(['pi:openrouter'])
+    expect(other.keys.get('openrouter')).toBe('fixture-key-b')
+
+    // A saved key without an Add (a removed provider's key given back by the update) brings nothing back.
+    credentials.keys.set('openrouter', 'fixture-found-key')
     expect(Object.keys(a.instances.list())).toEqual([])
     expect(a.instances.get('pi:openrouter')).toBeUndefined()
     expect((await a.harness.instances.snapshots(device)).map((snapshot) => snapshot.instanceId)).toEqual([])
@@ -93,7 +97,7 @@ describe('a removed model API stays removed in its profile', () => {
     expect(await codeOf(() => a.harness.bind(resolved, { mode: 'default' }))).toBe('instance_unknown')
     expect(await codeOf(() => a.harness.instances.setEnabled('pi:openrouter', device, true))).toBe('instance_unknown')
 
-    // Add brings it back in one step, with the key B saved.
+    // Add brings it back in one step, with the key that is saved.
     const added = await a.harness.instances.addInstance({ driver: 'pi', config: { provider: 'openrouter' } })
     expect(added.existed).toBe(false)
     expect(a.state().removed).toEqual([])
@@ -103,10 +107,10 @@ describe('a removed model API stays removed in its profile', () => {
 })
 
 describe('review round 1', () => {
-  it('a failed tombstone write leaves the provider and its shared key as they were', async () => {
+  it('a failed tombstone write leaves the provider and its key as they were', async () => {
     const credentials = new PiInstallationCredentials()
     credentials.keys.set('openrouter', 'fixture-key')
-    let state: StoredProviderInstances = { instances: {}, seedVersion: 1 }
+    let state: StoredProviderInstances = { instances: { 'pi:openrouter': { driver: 'pi', enabled: true } } }
     let failWrites = false
     const instances = new ProviderInstanceService({
       store: {

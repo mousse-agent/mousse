@@ -2,7 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { WORKTREE_CONFIG_NOTICE, type PullRequestListItem, type ResolvedPullRequestSummary } from '../../shared/pullRequests'
 import { useProjectComputerName } from '../hooks/useProjectComputerName'
+import { cannotRunOn } from '../lib/cannotRun'
 import { openThreadFromPullRequest, selectThread } from '../lib/threadActions'
+import { useAppStore } from '../stores/appStore'
 import { Spinner } from './ui/Spinner'
 import { Modal } from './ui/Modal'
 import {
@@ -113,6 +115,9 @@ export function StartFromPullRequestDialog({ projectId, projectName, onClose }: 
   const activeIndex = visible.length === 0 ? -1 : Math.min(active, visible.length - 1)
   const activeItem = activeIndex >= 0 ? visible[activeIndex] : null
   const computerName = useProjectComputerName(projectId)
+  // Its computer may be lowered while this is open (the line above follows the computers).
+  const node = useAppStore((state) => state.projects.find((project) => project.id === projectId)?.node)
+  const refused = cannotRunOn(node)?.reason
   // The list already says to sign in; a typed pull request that fails the same way adds nothing to it.
   const signedOut = list.status === 'signed-out'
   const hint = signInHint(computerName)
@@ -124,7 +129,7 @@ export function StartFromPullRequestDialog({ projectId, projectName, onClose }: 
   }, [activeIndex])
 
   const start = async () => {
-    if (!reference || starting || resolved.status !== 'ready') return
+    if (!reference || starting || refused || resolved.status !== 'ready') return
     setStarting(true)
     setStartError(null)
     try {
@@ -156,7 +161,7 @@ export function StartFromPullRequestDialog({ projectId, projectName, onClose }: 
           <button
             type="button"
             className="btn btn-primary"
-            disabled={!reference || resolved.status !== 'ready' || starting}
+            disabled={!reference || resolved.status !== 'ready' || starting || !!refused}
             aria-busy={starting}
             onClick={() => void start()}
           >
@@ -233,9 +238,9 @@ export function StartFromPullRequestDialog({ projectId, projectName, onClose }: 
         <p className="start-from-pr-note">This pull request is {summary.state}; the thread starts from its last head commit.</p>
       )}
       {resolved.status === 'ready' && resolved.resolved.enablesWorktreeConfig && <p className="start-from-pr-note">{WORKTREE_CONFIG_NOTICE}</p>}
-      {startError && (
+      {(refused || startError) && (
         <p className="start-from-pr-error" role="alert">
-          {startError}
+          {refused ? `${refused}.` : startError}
         </p>
       )}
       <div id={listId} className="start-from-pr-list" role="listbox" aria-label="Open pull requests">

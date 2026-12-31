@@ -330,3 +330,14 @@ describe('Restart service on the Local Network notice', () => {
     expect(readStopRequest(home, first.token)).toBeNull()
   })
 })
+
+describe('the first start of the service at a launch', () => {
+  it('is tried again by the main process when it fails, with no window and nothing that asks for it', async () => {
+    const launched = launchedGui(newHome('mousse-first-start-'), { failFirst: true })
+    const ready = launched.next('ready')
+    await expect(launched.gui.start()).rejects.toThrow()
+    expect(await within(ready)).toBeUndefined()
+    expect(launched.attempts()).toBe(2)
+    await expect(launched.gui.request('threads.list')).resolves.toBeDefined()
+  })
+})

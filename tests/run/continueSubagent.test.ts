@@ -89,6 +89,24 @@ describe('continue_subagent and the title address (issue #142)', () => {
         .toEqual(['agent one', 'agent two', 'person one', 'agent last', 'person two'])
     })
 
+    it('one that may do more than the calling agent gets no more work from it, and still gets its answer', async () => {
+      const { d, steps, out, say, start } = world()
+      steps['go'] = async (tools) => { out.first = await start(tools, 'API reviewer') }
+      await say('go')
+      const child = out.first.childThreadId as string
+      d.store.updateThreadMeta(child, { permissionMode: 'full' })
+      steps['more'] = async (tools) => { out.more = await tools.continueSubagent({ subagent: 'API reviewer', prompt: 'Carry on' }, { toolCallId: 'c1' }) as Json }
+      await say('more')
+      expect(out.more).toMatchObject({ started: false, code: 'ceiling_exceeded', message: 'That thread may do more than this one.' })
+      expect(d.engine.delegations.listForChildThread(child)).toHaveLength(1)
+      const asked = (d.orch as any).questions.requestAnswers([{ id: 'q1', prompt: 'Which?', options: [{ id: 'a', label: 'A' }] }], child) as Promise<Record<string, unknown>>
+      const [pending] = (d.orch as any).questions.listPendingForThread(child)
+      steps['answer'] = async (tools) => { out.answered = await tools.answerSubagent({ subagent: 'API reviewer', requestId: pending.requestId, answers: { q1: 'a' } }, { toolCallId: 'a1' }) as Json }
+      await say('answer')
+      expect(out.answered).toMatchObject({ answered: true })
+      await expect(asked).resolves.toEqual({ q1: 'a' })
+    })
+
     it('a subagent waiting for an answer is never auto-rejected: the caller gets the question, then answers it', async () => {
       const { d, parent, steps, out, say, start } = world()
       steps['go'] = async (tools) => { out.first = await start(tools, 'API reviewer') }

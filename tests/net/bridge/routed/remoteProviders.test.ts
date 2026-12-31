@@ -67,10 +67,10 @@ describe("Settings → Providers of another computer", () => {
     expect(holding).toEqual([])
   }, 60_000)
 
-  it('is refused, in one line, while the other computer does not let this one work there, and nothing changes there', async () => {
+  it('is refused, in one line, while this computer is Off there, and nothing changes there', async () => {
     const saved = vi.spyOn(owner().instances, 'setSecret').mockResolvedValue(snapshot('pi:openai'))
     const toggled = vi.spyOn(owner().instances, 'setEnabled').mockResolvedValue(snapshot('claude'))
-    await t.workOnThreads(false)
+    t.may('off')
     try {
       for (const call of [
         t.dispatch('providers.instances.setSecret', { node: t.node, instanceId: 'pi:openai', value: 'sk-never-sent' }),
@@ -84,24 +84,7 @@ describe("Settings → Providers of another computer", () => {
       expect(saved).not.toHaveBeenCalled()
       expect(toggled).not.toHaveBeenCalled()
     } finally {
-      await t.workOnThreads(true)
-    }
-  }, 60_000)
-
-  it("keeps a computer whose changes the owner turned off to reading the other computer's providers", async () => {
-    vi.spyOn(owner().instances, 'snapshots').mockResolvedValue([snapshot('claude')])
-    const saved = vi.spyOn(owner().instances, 'setSecret').mockResolvedValue(snapshot('pi:openai'))
-    // Checking an entry again starts its agent there: a change, not a read.
-    const rechecked = vi.spyOn(owner().instances, 'recheck').mockResolvedValue(snapshot('claude'))
-    await t.policy({ work: false })
-    try {
-      expect((await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } })).snapshots).toHaveLength(1)
-      await t.refused(t.dispatch('providers.instances.setSecret', { node: t.node, instanceId: 'pi:openai', value: 'sk-never-sent' }))
-      await t.refused(t.dispatch('providers.instances.recheck', { node: t.node, instanceId: 'claude' }))
-      expect(saved).not.toHaveBeenCalled()
-      expect(rechecked).not.toHaveBeenCalled()
-    } finally {
-      await t.policy({ work: true })
+      t.may('full')
     }
   }, 60_000)
 
@@ -241,152 +224,16 @@ describe("Settings → Providers of another computer", () => {
     expect(JSON.stringify(await events(0))).not.toContain(operationId)
   }, 60_000)
 
-  it("changes what an agent runs with there only while that computer lets this one use its terminal", async () => {
-    const configured = vi.spyOn(owner().instances, 'configure').mockResolvedValue(snapshot('claude'))
-    const added = vi.spyOn(owner().instances, 'addInstance').mockResolvedValue({ snapshot: snapshot('acp:x') } as never)
-    // Its name, telemetry and the like need no more than working there.
-    await t.dispatch('providers.instances.configure', { node: t.node, instanceId: 'claude', patch: { displayName: 'Work' } })
-    expect(configured).toHaveBeenCalledTimes(1)
-    // A program, arguments or variables run a command of this computer's choosing there.
-    await t.policy({ terminal: false })
-    for (const [method, params] of [
-      ['providers.instances.configure', { instanceId: 'claude', patch: { binaryPath: '/bin/sh' } }],
-      ['providers.instances.configure', { instanceId: 'claude', patch: { args: ['-c', 'echo'] } }],
-      ['providers.instances.configure', { instanceId: 'claude', patch: { env: { NODE_OPTIONS: '--require x' } } }],
-      ['providers.instances.add', { driver: 'acp', config: { displayName: 'Mine', binaryPath: '/bin/sh' } }]
-    ] as const) {
-      const refused = await t.refused(t.dispatch(method, { node: t.node, ...params }))
-      expect(refused.message).toMatch(/terminal/)
-    }
-    expect(configured).toHaveBeenCalledTimes(1)
-    expect(added).not.toHaveBeenCalled()
-    await t.policy({ terminal: true })
-    try {
-      await t.dispatch('providers.instances.configure', { node: t.node, instanceId: 'claude', patch: { binaryPath: '/bin/sh' } })
-      expect(configured).toHaveBeenLastCalledWith('claude', { binaryPath: '/bin/sh' })
-    } finally {
-      await t.policy({ terminal: false })
-    }
-  }, 60_000)
-
-  it('chooses or installs the program an agent runs there only while that computer lets this one use its terminal', async () => {
-    const configured = vi.spyOn(owner().instances, 'configure').mockResolvedValue(snapshot('acp:reg'))
-    const added = vi.spyOn(owner().instances, 'addInstance').mockResolvedValue({ snapshot: snapshot('acp:reg') } as never)
-    const operation = (instanceId: string) => ({ operationId: `op-${randomUUID()}`, instanceId, kind: 'install' as const })
-    const installed = vi.spyOn(owner().instances, 'install').mockImplementation(async (instanceId) => operation(instanceId))
-    const updated = vi.spyOn(owner().instances, 'update').mockImplementation(async (instanceId) => operation(instanceId))
-    const uninstalled = vi.spyOn(owner().instances, 'removeInstall').mockResolvedValue({ removed: true } as never)
-    // The owner's entries: an ACP registry agent, one with a program of its own, and Claude Code as found.
-    const stored: Record<string, Record<string, unknown>> = {
-      'acp:reg': { source: { kind: 'registry', agentId: 'some-agent', version: '1.0.0', distribution: 'binary' } },
-      'claude:own': { binaryPath: '/opt/tools/claude' },
-      claude: {}
-    }
-    const realGet = t.owner.providerInstances.get.bind(t.owner.providerInstances)
-    vi.spyOn(t.owner.providerInstances, 'get').mockImplementation((id) => (id in stored ? { driver: 'acp', enabled: true, config: stored[id] } : realGet(id)))
-    const source = { kind: 'registry', agentId: 'some-agent', version: '1.0.0', distribution: 'binary' }
-    const choices = [
-      ['providers.instances.add', { driver: 'acp', config: { displayName: 'Some agent', source } }],
-      ['providers.instances.configure', { instanceId: 'acp:reg', patch: { source } }],
-      ['providers.instances.add', { driver: 'codex', config: { displayName: 'Codex 2', setup: 'existing' } }],
-      // The user's own home runs the agent on the PATH there, not the copy Mousse installed.
-      ['providers.instances.configure', { instanceId: 'grok', patch: { home: 'default' } }],
-      ['providers.instances.install', { instanceId: 'acp:reg' }],
-      ['providers.instances.update', { instanceId: 'acp:reg' }],
-      ['providers.instances.install', { instanceId: 'claude:own' }],
-      // Without its downloaded copy, the entry runs whatever program of that name is on the PATH there.
-      ['providers.instances.removeInstall', { instanceId: 'opencode' }]
-    ] as const
-    await t.policy({ terminal: false })
-    for (const [method, params] of choices) {
-      const refused = await t.refused(t.dispatch(method, { node: t.node, ...params }))
-      expect(refused.message, method).toMatch(/terminal/)
-    }
-    expect(added).not.toHaveBeenCalled()
-    expect(configured).not.toHaveBeenCalled()
-    expect(installed).not.toHaveBeenCalled()
-    expect(updated).not.toHaveBeenCalled()
-    expect(uninstalled).not.toHaveBeenCalled()
-    // An agent Mousse finds or installs itself is not this computer's choice of program, and neither is a further entry
-    // in a home of Mousse's or with Codex downloaded by Mousse (what "add another" asks for).
-    await t.dispatch('providers.instances.install', { node: t.node, instanceId: 'claude' })
-    expect(installed).toHaveBeenCalledWith('claude')
-    await t.dispatch('providers.instances.add', { node: t.node, driver: 'claude', config: { displayName: 'Claude Code 2', home: 'private' } })
-    await t.dispatch('providers.instances.add', { node: t.node, driver: 'codex', config: { displayName: 'Codex 2', setup: 'managed' } })
-    expect(added).toHaveBeenCalledTimes(2)
-    added.mockClear()
-
-    await t.policy({ terminal: true })
-    try {
-      for (const [method, params] of choices) await t.dispatch(method, { node: t.node, ...params })
-      expect(added).toHaveBeenCalledTimes(2)
-      expect(configured).toHaveBeenCalledTimes(2)
-      expect(installed).toHaveBeenCalledWith('acp:reg')
-      expect(installed).toHaveBeenCalledWith('claude:own')
-      expect(updated).toHaveBeenCalledWith('acp:reg')
-      expect(uninstalled).toHaveBeenCalledWith('opencode', { force: false })
-    } finally {
-      await t.policy({ terminal: false })
-    }
-  }, 60_000)
-
-  it('never gives a computer without terminal access the values of launch variables or arguments, in any reply', async () => {
-    const secret = `sk-env-${randomUUID()}`
-    const token = `tok-${randomUUID()}`
-    const configured = (instanceId: string) =>
-      ({ ...snapshot(instanceId), config: { home: 'default', args: ['--token', token], env: { OPENAI_API_KEY: secret, LOG_LEVEL: 'debug' } } }) as unknown as InstanceSnapshot
-    vi.spyOn(owner().instances, 'snapshots').mockResolvedValue([configured('claude')])
-    vi.spyOn(owner().instances, 'configure').mockResolvedValue(configured('claude'))
-    vi.spyOn(owner().instances, 'setEnabled').mockResolvedValue(configured('claude'))
-    vi.spyOn(owner().instances, 'recheck').mockResolvedValue(configured('claude'))
-    vi.spyOn(owner().instances, 'addInstance').mockResolvedValue({ snapshot: configured('claude:new') } as never)
-    vi.spyOn(owner().instances, 'refreshAllModels').mockResolvedValue([{ instanceId: 'claude', outcome: 'refreshed', snapshot: configured('claude') }] as never)
-    const { cursor } = await events()
-    const replies = [
-      await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } }),
-      await t.dispatch('providers.instances.configure', { node: t.node, instanceId: 'claude', patch: { displayName: 'Work' } }),
-      await t.dispatch('providers.instances.setEnabled', { node: t.node, instanceId: 'claude', enabled: true }),
-      await t.dispatch('providers.instances.recheck', { node: t.node, instanceId: 'claude' }),
-      await t.dispatch('providers.instances.add', { node: t.node, driver: 'claude', config: { displayName: 'New' } }),
-      await t.dispatch('providers.instances.refreshAllModels', { node: t.node })
-    ]
-    // A change there reaches this computer as a notice only.
-    ownerEmits({ type: 'snapshots', data: { scope: { kind: 'device' }, snapshots: [configured('claude')] } })
-    const notices = await events(cursor)
-    expect(notices.events.map((entry) => entry.kind)).toEqual(['changed'])
-    const seen = JSON.stringify([replies, notices])
-    expect(seen).not.toContain(secret)
-    expect(seen).not.toContain(token)
-    // The names stay, so the page can say which variables are set.
-    expect(replies[0].snapshots[0].config).toMatchObject({ env: { OPENAI_API_KEY: '', LOG_LEVEL: '' }, args: [], launchHidden: true })
-
-    // With terminal access there, the values are as shown on that computer.
-    await t.policy({ terminal: true })
-    try {
-      const open = await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } })
-      expect(open.snapshots[0].config.env.OPENAI_API_KEY).toBe(secret)
-      expect(open.snapshots[0].config.launchHidden).toBeUndefined()
-    } finally {
-      await t.policy({ terminal: false })
-    }
-  }, 60_000)
-
-  it("keeps no launch value in a change's reply, which the owner may answer again after terminal access is gone", async () => {
+  it("keeps no launch value in a change's reply, which the owner may answer again once this computer may do less", async () => {
     const secret = `sk-ledger-${randomUUID()}`
     const configured = { ...snapshot('claude'), config: { home: 'default', args: [], env: { OPENAI_API_KEY: secret } } } as unknown as InstanceSnapshot
     vi.spyOn(owner().instances, 'configure').mockResolvedValue(configured)
     vi.spyOn(owner().instances, 'snapshots').mockResolvedValue([configured])
-    await t.policy({ terminal: true })
-    let reply: any
-    try {
-      // With terminal access the list shows the value, read each time; the change's reply does not.
-      expect((await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } })).snapshots[0].config.env.OPENAI_API_KEY).toBe(secret)
-      reply = await t.dispatch('providers.instances.configure', { node: t.node, instanceId: 'claude', patch: { displayName: 'Work' } })
-    } finally {
-      await t.policy({ terminal: false })
-    }
+    // The list shows the value, read each time; the change's reply does not.
+    expect((await t.dispatch('providers.snapshots', { node: t.node, scope: { kind: 'device' } })).snapshots[0].config.env.OPENAI_API_KEY).toBe(secret)
+    const reply = await t.dispatch('providers.instances.configure', { node: t.node, instanceId: 'claude', patch: { displayName: 'Work' } })
     expect(reply.snapshot.config).toMatchObject({ env: { OPENAI_API_KEY: '' }, launchHidden: true })
-    // What a retry after the revoke is answered with comes from the owner's request ledger: it never held the value.
+    // What a retry after that is answered with comes from the owner's request ledger: it never held the value.
     const holding = filesUnder(homeOf.get(t.owner)!).filter((file) => file.bytes.includes(Buffer.from(secret))).map((file) => file.path)
     expect(holding).toEqual([])
   }, 60_000)
@@ -411,19 +258,6 @@ describe("Settings → Providers of another computer", () => {
     expect(JSON.stringify([shown, changed])).not.toContain('9z8y')
   }, 60_000)
 
-  it("lets a computer the other one keeps to viewing read a Codex entry's model provider there, never agree to one", async () => {
-    vi.spyOn(owner().instances, 'modelRoute').mockReturnValue({ kind: 'chatgpt' })
-    const agreed = vi.spyOn(owner().instances, 'setModelRoute').mockResolvedValue({ kind: 'chatgpt' })
-    await t.policy({ work: false })
-    try {
-      expect((await t.dispatch('providers.instances.modelRoute', { node: t.node, instanceId: 'codex' })).route).toEqual({ kind: 'chatgpt' })
-      await t.refused(t.dispatch('providers.instances.setModelRoute', { node: t.node, instanceId: 'codex', route: null }))
-      expect(agreed).not.toHaveBeenCalled()
-    } finally {
-      await t.policy({ work: true })
-    }
-  }, 60_000)
-
   it("says to update Mousse on a computer too old to read its own Codex provider for this one, and asks it nothing", async () => {
     const client = t.client()
     const realVersions = client.versions.bind(client)
@@ -444,4 +278,75 @@ describe("Settings → Providers of another computer", () => {
     expect(read).not.toHaveBeenCalled()
     expect(agreed).not.toHaveBeenCalled()
   }, 60_000)
+
+  describe('its speech providers', () => {
+    // A provider without a list of models to read: nothing here goes to the internet.
+    const GROQ = 'speech-groq'
+    const connections = async () => (await t.dispatch('providers.speechConnections', { node: t.node })).connections as Array<Record<string, unknown>>
+    const holding = (home: string, key: string) => filesUnder(home).filter((file) => file.bytes.includes(Buffer.from(key))).map((file) => file.path)
+
+    it('connects, changes and disconnects one there; the key is saved on that computer only, and never comes back', async () => {
+      const [first, second] = [`fixture-${randomUUID()}`, `fixture-${randomUUID()}`]
+      const logged: unknown[][] = []
+      for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const)
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args))
+      const eventsBefore = t.events.length
+      expect(await connections()).toEqual([])
+
+      const replies = [await t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: first, replace: false })]
+      const connected = await connections()
+      expect(connected).toEqual([{ id: GROQ, label: 'Groq', use: 'both', own: true }])
+      // A second Connect does not take the place of the key that is there.
+      expect((await t.refused(t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: second, replace: false }))).code).toBe('speech_key_conflict')
+      expect(holding(homeOf.get(t.owner)!, first).map((path) => path.split('/').at(-1))).toEqual(['speech-keys.json'])
+      replies.push(await t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: second, replace: true }))
+      // Only where that computer keeps its keys: its ledger, audit and logs hold neither.
+      expect(holding(homeOf.get(t.owner)!, second).map((path) => path.split('/').at(-1))).toEqual(['speech-keys.json'])
+      expect(holding(homeOf.get(t.owner)!, first)).toEqual([])
+      for (const key of [first, second]) {
+        expect(holding(homeOf.get(t.caller)!, key)).toEqual([])
+        expect(JSON.stringify([replies, connected, t.events.slice(eventsBefore), logged.map((args) => args.map(String))])).not.toContain(key)
+      }
+      expect(t.caller.providerAuth.speechConnections([]).connections).toEqual([])
+
+      await t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: null, replace: true })
+      expect(await connections()).toEqual([])
+      expect(holding(homeOf.get(t.owner)!, second)).toEqual([])
+    }, 60_000)
+
+    it('is refused while this computer has less than Full there, and nothing changes there', async () => {
+      const saved = vi.spyOn(t.owner.providerAuth, 'setSpeechKey')
+      const refreshed = vi.spyOn(t.owner.providerAuth, 'refreshSpeechModels')
+      try {
+        for (const level of ['off', 'read'] as const) {
+          t.may(level)
+          await t.refused(t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: 'fixture-refused', replace: false }))
+          await t.refused(t.dispatch('providers.refreshSpeechModels', { node: t.node, providerId: 'speech-elevenlabs' }))
+        }
+        expect(saved).not.toHaveBeenCalled()
+        expect(refreshed).not.toHaveBeenCalled()
+      } finally {
+        t.may('full')
+      }
+    }, 60_000)
+
+    it('sends no key to a computer from before this, and says to update it', async () => {
+      const client = t.client()
+      const realVersions = client.versions.bind(client)
+      vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
+        const { 'providers.speechConnections': _read, 'providers.setSpeechKey': _save, 'providers.refreshSpeechModels': _refresh, ...older } = await realVersions(node, session)
+        return older
+      })
+      const sent = vi.spyOn(t.session(), 'rpc')
+      const key = `fixture-${randomUUID()}`
+      for (const call of [
+        t.dispatch('providers.speechConnections', { node: t.node }),
+        t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: key, replace: false })
+      ])
+        expect((await t.refused(call)).code).toBe('computer_outdated')
+      expect(JSON.stringify(sent.mock.calls.map(([method, params]) => [method, params]))).not.toContain(key)
+      expect(sent.mock.calls.some(([method]) => String(method).includes('setSpeechKey'))).toBe(false)
+      expect(holding(homeOf.get(t.owner)!, key)).toEqual([])
+    }, 60_000)
+  })
 })

@@ -36,10 +36,27 @@ export const EXTENSION_RENDERER_METHODS: Readonly<Record<string, string>> = {
   'extensions:update-settings': 'extensions.updateSettings',
   'extensions:set-secret': 'extensions.setSecret',
   'extensions:delete-secret': 'extensions.deleteSecret',
+  'extensions:accounts-list': 'extensions.accounts.list',
+  'extensions:accounts-check-status': 'extensions.accounts.checkStatus',
+  'extensions:accounts-start-google-sign-in': 'extensions.accounts.startGoogleSignIn',
+  'extensions:accounts-finish-google-sign-in': 'extensions.accounts.finishGoogleSignIn',
+  'extensions:accounts-connect-app-password': 'extensions.accounts.connectAppPassword',
+  'extensions:accounts-cancel-connect': 'extensions.accounts.cancelConnect',
+  'extensions:accounts-set-default': 'extensions.accounts.setDefault',
+  'extensions:accounts-remove': 'extensions.accounts.remove',
   'extensions:panel-list-sessions': 'extensions.panel.listSessions',
   'extensions:panel-open': 'extensions.panel.open',
   'extensions:panel-close': 'extensions.panel.close'
 }
+
+/**
+ * The calls the Extensions page makes for another computer (`extensions:remote`): what it does for this one but for its
+ * panels and package files. This computer's service sends each to that computer, which takes it only from one with Full.
+ */
+const REMOTE_EXTENSION_METHODS: ReadonlySet<string> = new Set([
+  'extensions.changes',
+  ...Object.values(EXTENSION_RENDERER_METHODS).filter((method) => !method.startsWith('extensions.panel.') && method !== 'extensions.inspectLocal')
+])
 
 /** Daemon methods main calls on a panel's behalf (Slice 4 serves them). */
 export const EXTENSION_PANEL_DAEMON_METHODS = {
@@ -243,6 +260,14 @@ export function registerExtensionIpc(ipc: ExtensionIpcRegistrar, gui: GuiMmsCont
       return result
     })
   }
+
+  // Another computer's extensions. A key in `params` is passed on and never kept or logged here.
+  ipc.handle('extensions:remote', async (event, input) => {
+    const own = owner(event)
+    const { node, method, params } = object(input)
+    if (typeof method !== 'string' || !REMOTE_EXTENSION_METHODS.has(method)) throw new Error('Not an extension call another computer takes.')
+    return daemon<unknown>(own, method, { ...(boundedJson(object(params ?? {}), 1024 * 1024) as object), node: id(node) })
+  })
 
   ipc.handle('extensions:pick-local-package', async (event, input) => {
     const { win } = windowOf(event)

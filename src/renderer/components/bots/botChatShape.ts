@@ -1,4 +1,4 @@
-import { compareLaunched, launchedActive, launchedRecent, launchedGoing, waitsOnOwner, type BotAskCard, type BotChatMessage, type BotChip, type BotLaunchedThread, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
+import { compareLaunched, launchedActive, launchedRecent, launchedGoing, type BotAskCard, type BotChatMessage, type BotChip, type BotLaunchedThread, type BotSummary, type BotWorkItem } from '../../../shared/bots/personal/chat'
 import { guardTextCharacters } from '../../../shared/bots/personal/modelSlots'
 import { botGroupTime } from './messageGroups'
 import { askNoticeText } from '../../../shared/bots/personal/askText'
@@ -8,8 +8,7 @@ import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
-import { showChatOnly } from '../../../shared/chatOnly'
-import { replyPreviewText } from '../../../shared/threadPreview'
+import type { BotLiveRow } from '../../stores/botLiveReplies'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -57,19 +56,20 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
 }
 
 /**
- * One row of the transcript: a message, or a quiet centred line between messages. `of`: the message a line stands in
- * for (an answer the owner tapped), so a reply to it, or a quote of it, finds it there.
+ * One row of the transcript: a message, or a quiet centred line between messages. `sending`: the owner's message is on its
+ * way. `live`: words of a running turn not posted yet, by the key they are drawn under (`withLive`). `of`: the message a
+ * line stands in for (an answer the owner tapped), so a reply to it, or a quote of it, finds it there.
  */
 export type BotChatRow =
-  | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
+  | { kind: 'message'; message: BotChatMessage; sending?: true; live?: string }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
 
-/** A row of this window only: a `/` command's line, or (`cut`) the words of a reply its turn stopped before finishing. */
-export interface BotWindowLine { id: string; at: string; text: string; error?: true; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
+/** A row of this window only: a `/` command's line. */
+export interface BotWindowLine { id: string; at: string; text: string; error?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
 
 /**
- * `rows` with this window's own lines (`notes`, oldest first: the owner's `/` commands, replies cut off) among them by
- * time: each before the first row that came after it, the newest at the end.
+ * `rows` with this window's own lines (`notes`, oldest first: the owner's `/` commands) among them by time: each
+ * before the first row that came after it, the newest at the end.
  */
 export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindowLine[]): BotChatRow[] {
   if (!notes.length) return rows as BotChatRow[]
@@ -84,9 +84,28 @@ export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindow
   return merged
 }
 
-const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
-  ? { kind: 'system', id: note.id, at: note.at, text: note.text, cut: true }
-  : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+const noteRow = (note: BotWindowLine): BotChatRow => ({ kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+
+/**
+ * `rows` with the words of running turns that are not posted yet, each where its message will stand (`BotStore.placeAbove`):
+ * above the first message its owner sent after its words began, else at the end. `quoteOf`: what it answers, as its
+ * message will quote it.
+ */
+export function withLive(rows: BotChatRow[], live: readonly BotLiveRow[], quoteOf: (id: string) => BotChatMessage['replyTo']): BotChatRow[] {
+  if (!live.length) return rows
+  const merged = [...rows]
+  for (const { key, activationId, answers, since, seenAt } of live) {
+    const replyTo = answers === undefined ? undefined : quoteOf(answers)
+    const row: BotChatRow = {
+      kind: 'message', live: key,
+      message: { id: `live:${key}`, seq: -1, at: new Date(Number.isNaN(since) ? seenAt : since).toISOString(), author: 'bot', kind: 'text', text: '', chips: [], activationId, ...(replyTo ? { replyTo } : {}) }
+    }
+    const next = merged.findIndex((other) => (other.kind === 'system' ? other.of !== undefined && Date.parse(other.at) > since
+      : other.message.author === 'owner' && Date.parse(other.message.at) > (other.sending ? seenAt : since)))
+    merged.splice(next < 0 ? merged.length : next, 0, row)
+  }
+  return merged
+}
 
 /** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
 export interface BotExchangeSender { name: string; botId?: string; computer?: string; threadId?: string }
@@ -142,46 +161,6 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
     runs.push(run)
   })
   return runs
-}
-
-/** The seqs of the bot's messages that were unread when the owner came back to its chat: what came while they were away. */
-export interface BotAwaySpan { from: number; to: number }
-
-/** The "While you were away" view among the rows (`awayGroup`): its rows are `start` to `end` (exclusive); `id`, its first message's. */
-export interface BotAwayGroup { id: string; start: number; end: number }
-
-/**
- * Whether a row is an update the owner missed (`awayGroup`): what the bot's work or wake-ups posted in `away` (a report
- * or a notice), never a reply to the owner, unless it needs the owner (the needs-you slot has it), a schedule or a
- * reminder they set brought it (they asked for it), it is an error, or another bot or thread sent it (their own fold).
- */
-const awayUpdate = (row: BotChatRow, away: BotAwaySpan): boolean => row.kind === 'message' && row.message.author === 'bot' &&
-  (row.message.kind === 'run_report' || row.message.kind === 'notice') && row.message.seq >= away.from && row.message.seq <= away.to &&
-  !waitsOnOwner(row.message) && !row.message.scheduled && !row.message.error && !row.message.systemLine && !exchangeSender(row)
-
-/**
- * What came while the owner was away, grouped into one "While you were away" view (docs/plans/bot-one-person.md, "The
- * bot notices you"): the bot's updates in `away` (`awayUpdate`) move together to where the first of them is, each drawn
- * as one line (`awayLine`) that opens into its message. Display only: the messages stay as they are. Fewer than two
- * are not grouped; then the rows are as given.
- */
-export function awayGroup(rows: BotChatRow[], away: BotAwaySpan | undefined): { rows: BotChatRow[]; group?: BotAwayGroup } {
-  if (!away) return { rows }
-  const updates = rows.filter((row) => awayUpdate(row, away))
-  if (updates.length < 2) return { rows }
-  const start = rows.indexOf(updates[0]!)
-  const grouped = new Set(updates)
-  return {
-    rows: [...rows.slice(0, start), ...updates, ...rows.slice(start).filter((row) => !grouped.has(row))],
-    group: { id: (updates[0] as Extract<BotChatRow, { kind: 'message' }>).message.id, start, end: start + updates.length }
-  }
-}
-
-/** An update's line in "While you were away": its opening line, which a report writes to stand on its own. */
-export function awayLine(message: Pick<BotChatMessage, 'text' | 'plainFrom' | 'attachments'>): string {
-  const words = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
-  const first = words.split('\n').map((line) => replyPreviewText(line, 140)).find(Boolean)
-  return first ?? (message.attachments?.length ? (message.attachments.length === 1 ? 'Sent a file' : `Sent ${message.attachments.length} files`) : 'An update')
 }
 
 /** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */
@@ -344,8 +323,13 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
  * writes these from the calls it allowed (shared/bots/personal/chips.ts), never from model text.
  */
 export function stepText(chip: BotChip): string {
-  const text = chip.text.charAt(0).toUpperCase() + chip.text.slice(1)
-  return chip.highlight ? `${text}${chip.thread ? ': ' : ' · '}${chip.highlight}` : text
+  const { text, highlight } = stepWords(chip)
+  return highlight ? `${text}${chip.thread ? ': ' : ' · '}${highlight}` : text
+}
+
+/** The two parts of a step's line: what it did, and what with. */
+export function stepWords(chip: BotChip): { text: string; highlight?: string } {
+  return { text: chip.text.charAt(0).toUpperCase() + chip.text.slice(1), ...(chip.highlight ? { highlight: chip.highlight } : {}) }
 }
 
 /**
@@ -490,3 +474,15 @@ export function carriedTaggable(bots: readonly BotSummary[], botId: string, node
     }))
 }
 
+/** One voice chat's questions of the bot's own accord: those that waited `before` it, and the last one `said` in it. */
+export interface AskedAloud { before: ReadonlySet<string>; said?: string }
+
+/**
+ * Which of the messages that wait on the owner a voice chat says next: nobody reads a list while they talk. One at a
+ * time, the next once the last one said is answered (one still waiting never came into the chat: it is tried again);
+ * what waited before the voice chat stays on the list.
+ */
+export function nextAloud({ before, said }: AskedAloud, open: readonly BotChatMessage[]): string | undefined {
+  if (open.some((message) => message.id === said && !message.waiting)) return undefined
+  return open.find((message) => message.waiting && !before.has(message.id))?.id
+}

@@ -9,6 +9,7 @@ import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync, mkdirSync
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { resolveSecretBinding } from '../../src/mms/secrets/secretBinding'
+import { SecretBindings } from '../../src/mms/secrets/SecretBindings'
 import { SecretVault } from '../../src/mms/secrets/SecretVault'
 import { SecretRequests, secretOutcomeText } from '../../src/mms/secrets/SecretRequests'
 import { createProfileSecretAdapter, deleteProfileSecret } from '../../src/mms/profiles/secrets'
@@ -101,7 +102,8 @@ it('accepts bindings through the bot tool only, while threads keep their origina
 })
 
 it('offers the request cards to phones and other computers, routes /secform, and keeps values out of the ledger match', async () => {
-  const { METHOD_ACCESS } = await import('../../src/shared/net/accessClasses')
+  const { READS, REACHABLE } = await import('../../src/mms/access/reachable')
+  const reachable = (name: string) => REACHABLE.net.has(name) || REACHABLE.engine.has(name)
   const { ROUTED_METHODS, ROUTED_SECRET_KEYS } = await import('../../src/shared/bridge/routed')
   const { SECRET_METHODS } = await import('../../src/shared/secretRequests')
   const { BRIDGE_REMOTE_METHODS, remoteLedgerMatch } = await import('../../src/mms/bridge/remote/capabilities')
@@ -114,14 +116,14 @@ it('offers the request cards to phones and other computers, routes /secform, and
   for (const method of cards) expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, method)).toBe(true)
   expect(remoteLedgerMatch('secrets.requests.answer')!({ threadId: 't', requestId: 'r', value: VALUE, keep: 'thread' })).toEqual({ threadId: 't', requestId: 'r', keep: 'thread' })
   // A phone may keep a key pasted into its chat (bridge only); another computer's window never sends it here.
-  expect(METHOD_ACCESS['secrets.keepPasted']).toBe('work')
+  expect(reachable('secrets.keepPasted') && !READS.has('secrets.keepPasted')).toBe(true)
   expect(Object.hasOwn(BRIDGE_REMOTE_METHODS, 'secrets.keepPasted')).toBe(true)
-  expect(METHOD_ACCESS['routed.secrets.keepPasted']).toBeUndefined()
+  expect(reachable('routed.secrets.keepPasted')).toBe(false)
   expect(ROUTED_METHODS['secrets.keepPasted']).toBeUndefined()
   // Saved secrets themselves (Settings → Secrets) stay on their computer.
   for (const method of SECRET_METHODS.filter((name) => !secform.includes(name) && !cards.includes(name) && name !== 'secrets.keepPasted')) {
-    expect(METHOD_ACCESS[method]).toBeUndefined()
-    expect(METHOD_ACCESS[`routed.${method}`]).toBeUndefined()
+    expect(reachable(method)).toBe(false)
+    expect(reachable(`routed.${method}`)).toBe(false)
     expect(ROUTED_METHODS[method]).toBeUndefined()
   }
 })
@@ -254,10 +256,8 @@ it.each(['old delete', 'failed write'] as const)('does not inherit a binding aft
     vault.store('KEY', VALUE, {threadId:'bot', keep:'saved', binding})
     new OldMetaReader({profileRoot:home, threadAlive:()=>true}).delete('KEY')
   } else {
-    mkdirSync(join(home,'secrets'), {recursive:true})
-    writeFileSync(join(home,'secrets/refs.json'), '{')
-    expect(()=>vault.store('KEY',VALUE,{threadId:'bot',keep:'saved',binding})).toThrow()
-    writeFileSync(join(home,'secrets/refs.json'), '{}')
+    // The binding is written before the value: a value that then fails to be written leaves it on its own.
+    new SecretBindings(home).set('KEY', binding)
   }
   expect(vault.has('KEY')).toBe(true)
   expect(vault.freeName('KEY')).toBe('KEY_2')

@@ -15,7 +15,14 @@ import {
 import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
-import { atlas, savedAgents } from './atlas'
+import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
+import { atlas } from './atlas'
+import { responders } from './responders'
+import { schedules } from './schedules'
+import { phoneBotReview } from './phoneBot'
+import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
+import { atlasChat, posterChat } from './chat'
+import { permissionLog, permissions, type Person } from './permissions'
 import { enableJoin, exampleInvite } from './join'
 
 const params = new URLSearchParams(location.search)
@@ -48,14 +55,100 @@ if (mode === 'requests') {
   api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
   api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
 }
+// A conversation in #design through the app's own store and outbox. `sending=waits` (each until a `sampleChat.release()`) or `fails` for a message written here.
+const sending = params.get('sending')
+const now = Date.now()
+// Who can ask and who can read, as one of the plan's people: `view=permissions&as=priya` (ana, leo, sam or kim).
+const allowed = mode === 'permissions'
+const chat = allowed
+  ? atlasChat(api, { messages: permissionLog(now) })
+  : mode === 'chat'
+  ? atlasChat(api, { messages: posterChat(now), sending: sending === 'waits' || sending === 'fails' ? sending : 'ok' })
+  : undefined
+const asked = allowed ? permissions(api, (params.get('as') ?? 'priya') as Person, now) : undefined
+// `ask=passing`: Leo’s own question waits for a yes before Sam’s bot is asked. `ask=other`: a draft from another device.
+if (asked && params.get('ask') === 'passing')
+  Object.assign(asked.requests[1], {
+    botId: 'ledger', owner: undefined, notice: 'confirm_passing_on', can: ['confirm', 'cancel'],
+    confirm: {
+      digest: 'step-1', ability: 'See when I’m free', toBotId: 'scout', expires: now + 864e5, as: 'asker',
+      input: [{ label: 'From', value: 'Thursday 31 December' }, { label: 'To', value: 'Friday 1 January' }],
+      receivers: [{ memberId: 'sam', name: 'Sam', why: 'bot_owner', botId: 'scout' }, { memberId: 'ana', name: 'Ana', why: 'group_owner' }]
+    }
+  })
+if (asked && params.get('ask') === 'other')
+  for (const [opId, text, botId] of [['d-1', 'What would the new price mean for my budget?', 'ledger'], ['d-2', 'Can we talk before Thursday?', 'scout']])
+    asked.edits.push({ groupId: 'atlas', channelId: 'design', opId, replaces: null, draft: { locked: true, text, mentions: [], memberIds: [], botIds: [botId], audienceVersion: 1 } })
+// `nobots=1`: a new Group, where nobody has added a bot yet.
+if (asked && params.has('nobots')) api.group.bots = []
+// `unread=2`: private messages that were not read yet.
+// `phone=1`: this person asked for one of their bots on their phone.
+if (asked && params.has('phone')) asked.reviews.push(phoneBotReview(asked, now + 9 * 60_000))
+if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unread = Number(params.get('unread'))
+// The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
+// `bot-add` with step=about shows its second step, and with computers=1 another computer to run it on.
+const sampleBots = responders(api)
+// `view=bots`: schedules in each state. The plus beside the heading opens the dialog.
+const sampleSchedules = schedules()
+if (mode.startsWith('bot')) {
+  const at = (hours: number) => new Date(now + hours * 36e5).toISOString()
+  const base = { revision: '1', botId: 'bot-0', paused: false }
+  sampleSchedules.state.byChannel.set('general', [
+    { ...base, id: 's-1', text: 'Which release steps are still open today?', when: { days: [1, 2, 3, 4, 5], time: '09:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, nextAt: at(15) },
+    { ...base, id: 's-2', text: 'Summarize what shipped this week.', when: { days: [5], time: '17:00', timeZone: 'America/New_York' }, paused: true, pausedReason: 'Its bot is no longer in this channel.' },
+    { ...base, id: 's-3', text: 'Any new bug reports?', when: { days: [0, 1, 2, 3, 4, 5, 6], time: '18:30', timeZone: 'Europe/Berlin' }, nextAt: at(20), skipped: { at: at(-4), reason: 'The Group could not be reached.' } }
+  ])
+}
+if (mode.startsWith('bot'))
+  sampleSchedules.state.rollups.set('general', [
+    { id: 'r-1', revision: '1', instanceId: 'openai', model: 'mini', when: { days: [1, 2, 3, 4, 5], time: '17:00', timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }, paused: false, nextAt: new Date(now + 23 * 36e5).toISOString() }
+  ])
+if (params.has('computers')) {
+  sampleBots.state.computers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_studio', name: 'Studio', offline: true }]
+  sampleBots.state.providers.set('nod_laptop', [{ id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Claude Opus' }] }])
+}
+useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
+// `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
+if (mode === 'settings') {
+  api['groups.leave'] = api['groups.delete'] = async () => ({ revision: '1' })
+  api['groups.invite'] = api.enableInvitations()
+  const waiting = [{ requestId: 'r'.repeat(32), displayName: 'Sam Park', comparison: '7f3a91c2b04e', expires: Date.now() + 864e5 }]
+  api['groups.pending.list'] = async ({ groupId }) => ({ groupId, requests: groupId === 'atlas' ? waiting : [] })
+  api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
+  api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
+}
+if (mode.startsWith('bot')) {
+  api.group.bots = api.group.bots.filter((b) => b.botId !== 'notes')
+  const states = ['ready', 'connecting', 'paused', 'unavailable'] as const
+  states.forEach((state, i) =>
+    api.group.bots.push({ botId: 'bot-' + i, name: ['Release helper', 'Notes', 'Docs', 'Triage'][i], ownerMemberId: 'mina', online: true })
+  )
+  sampleBots.state.bots.set('general', states.map((state, i) => ({
+    botId: 'bot-' + i, name: api.group.bots[i + 1].name, instanceId: 'claude', model: 'sonnet',
+    instructions: 'Answer questions about our release steps.', allowed: ['mina', 'jo'], state
+  })))
+  if (params.has('many'))
+    for (let i = 0; i < 40; i++)
+      api.group.members.push({ memberId: (i * 7919 + 4096).toString(16).padStart(8, 'a'), name: i % 9 ? 'Person ' + i : 'Sam', role: 'member' })
+}
 Object.assign(window, {
+  sampleChat: chat,
+  samplePermissions: asked,
+  sampleBots,
   mousse: {
     platformRequest: {
-      async request(method: string) {
+      async request(method: string, input: never) {
+        if (asked && method === 'groups.hosted.state') return { available: false, linked: false, groupsOwner: 'sample', recoveryScope: '', displayName: '' }
+        if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
+        if (asked?.offered.includes(method as never)) return asked.request(method, input)
+        if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
+        if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
+        if (chat && method.startsWith('groups.')) return chat.request(method, input)
+        if (method === 'groups.bots.notes') return { bots: [] }
+        if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
         if (method === 'bots.marks.list') return { marks: {} }
-        if (method === 'agentDefinitions.list') return mode === 'zero' || mode === 'invite-created' ? [] : savedAgents
         throw new Error('Unavailable in this layout preview')
       }
     }
@@ -65,7 +158,6 @@ Object.assign(window, {
 const panels: Record<string, Panel> = {
   create: 'create',
   group: 'group',
-  manage: 'manage',
   channel: 'channel',
   access: 'access',
   offline: 'channel',
@@ -85,10 +177,10 @@ const creating = [
   'pending',
   'pending-slow',
   'failed',
+  'remove',
   'full',
   'refused',
   'latency',
-  'consent',
   'invite-created'
 ].includes(mode)
 const inviting = [
@@ -119,15 +211,11 @@ if (inviting) {
 }
 if (creating) {
   const creation = api.enableCreation()
-  // Both sides, as the services offer them today: none can add agents yet.
-  if (mode === 'new-group' || mode === 'join-side') {
-    enableJoin(api)
-    delete creation.addsAgents
-  }
+  if (mode === 'new-group' || mode === 'join-side') enableJoin(api)
   const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
   if (mode === 'signin') creation.signedIn = false
   if (mode === 'pending' || mode === 'pending-slow') creation['groups.create'] = () => new Promise(() => {})
-  if (mode === 'failed') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })
+  if (mode === 'failed' || mode === 'remove') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'no_capacity' })
   if (mode === 'full') creation.usage = async () => ({ used: 3, limit: 3 })
   if (mode === 'refused') creation['groups.create'] = async () => ({ state: 'failed', errorCode: 'limit' })
   // Made-up service times: ?view=latency&prepare=600&create=4000&read=300
@@ -137,7 +225,7 @@ if (creating) {
     creation['groups.prepare'] = async (input) => (await wait(ms('prepare')), prepare(input))
     creation['groups.create'] = async (input) => (await wait(ms('create')), create(input))
     for (const method of ['groups.info', 'groups.channels.info'] as const) {
-      const read = api[method] as (input: never) => Promise<never>
+      const read = api[method] as unknown as (input: never) => Promise<never>
       api[method] = (async (input: never) => (await wait(ms('read')), read(input))) as never
     }
   }
@@ -145,21 +233,44 @@ if (creating) {
     projects: [{ id: 'project', name: 'Atlas', path: '', createdAt: '', order: 0 }]
   })
 }
-await useGroupsStore.getState().connect('preview', api)
-await useChatsStore
-  .getState()
-  .openGroup('atlas', mode === 'general' ? 'general' : 'design', panels[mode] ?? null)
+const open = () =>
+  useChatsStore.getState().openGroup('atlas', mode === 'general' || mode.startsWith('bot') ? 'general' : 'design', mode === 'bots-group' || mode === 'settings' ? 'group' : mode.startsWith('bot') ? 'channel' : (panels[mode] ?? null))
+if (!chat) {
+  await useGroupsStore.getState().connect('preview', api)
+  if (mode === 'settings') useGroupsStore.setState({ edits: new Set(['groups.channels.create', 'groups.channels.update', 'groups.permissions', 'groups.moderate', 'groups.bots', 'groups.rename', 'groups.policy.set', 'groups.channels.posting', 'groups.channels.mute', 'groups.leave', 'groups.delete']) })
+  await open()
+}
 if (mode === 'collapsed') useGroupsStore.getState().toggle('atlas')
+
+/** Connects the window to the sample chat, as App does for a profile. */
+function SampleChat() {
+  useProfileGroups('preview', true)
+  return null
+}
 
 createRoot(document.getElementById('root')!).render(
   <div className="app" style={{ flexDirection: 'row', background: 'var(--surface-base)' }}>
     <div style={{ width: 264, overflow: 'auto', borderRight: '1px solid var(--ui-line)' }}>
       <ChatsSidebar />
     </div>
+    {chat && <SampleChat />}
     <ChatWorkspace />
     <ChatDialogsHost />
   </div>
 )
+
+if (chat) {
+  while (!useGroupsStore.getState().connected) await new Promise((resolve) => setTimeout(resolve, 20))
+  await open()
+}
+
+if (mode === 'bot-add' || mode === 'bot-edit') {
+  for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Agent settings of Release helper']) {
+    const control = () => [...document.querySelectorAll('button')].find((b) => (b.getAttribute('aria-label') ?? b.textContent) === wanted && !b.disabled && b.ariaDisabled !== 'true')
+    while (!control()) await new Promise((resolve) => setTimeout(resolve, 20))
+    control()!.click()
+  }
+}
 
 // Drive the actual controls. No alternate step or draft props in the renderer.
 if (creating || inviting || joining) {
@@ -194,10 +305,6 @@ if (creating || inviting || joining) {
     await type('Group name', 'atlas-launch')
     await click('.group-creation [aria-label="Project"]')
     await click('[role="option"][data-value="project"]')
-    if (!mode.startsWith('pending') && mode !== 'failed' && mode !== 'refused') {
-      await click('.group-creation [aria-label="Pip"]')
-      await click('.group-creation [aria-label="Scout"]')
-    }
     if (['server', 'review', 'connected'].includes(mode)) {
       await click('.group-selfhost')
       if (mode !== 'server') {
@@ -206,7 +313,8 @@ if (creating || inviting || joining) {
         if (mode === 'connected') await click(primary)
       }
     }
-    if (['signin', 'pending', 'pending-slow', 'failed', 'refused', 'consent'].includes(mode)) await click(primary)
+    if (['signin', 'pending', 'pending-slow', 'failed', 'remove', 'refused'].includes(mode)) await click(primary)
+    if (mode === 'remove') await click('.group-pending-actions .settings-btn')
   }
   if (inviting) {
     if (mode === 'invite-settings') await find('.group-info-actions')

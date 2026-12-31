@@ -1,12 +1,12 @@
 import { findLocalSttModel, type DictationSelection, type LocalSttModel } from '../../shared/dictation'
 import { onlineVoiceAbility } from '../../shared/voiceModels'
 import { profilePreferenceKey } from '../lib/profilePreferences'
-import type { SpeechProviderModel } from '../speechModels/SpeechModelPicker'
+import type { NamedOnlineModel } from '../speechModels/onlineVoiceModels'
 import { recallVoiceAbility, saveVoiceAbility } from '../speechModels/savedAbility'
 
 const PREFERENCE_NAME = 'dictationModel'
 
-export function providerSelection(model: SpeechProviderModel): DictationSelection {
+export function providerSelection(model: NamedOnlineModel): DictationSelection {
   return {
     source: 'provider',
     providerId: model.providerId,
@@ -48,19 +48,22 @@ export function loadDictationSelection(profileId: string): DictationSelection | 
   }
 }
 
+/** Whether a model of this computer or a provider was ever chosen here, also one that was deleted since. */
+export function dictationWasChosen(profileId: string): boolean {
+  try {
+    return localStorage.getItem(profilePreferenceKey(profileId, PREFERENCE_NAME)) !== null
+  } catch {
+    return false
+  }
+}
+
 export function saveDictationSelection(profileId: string, selection: DictationSelection | null): void {
   try {
     const key = profilePreferenceKey(profileId, PREFERENCE_NAME)
-    if (selection) localStorage.setItem(key, JSON.stringify(selection))
-    else localStorage.removeItem(key)
+    // With no model any more, that there was one is kept (`dictationWasChosen`).
+    localStorage.setItem(key, JSON.stringify(selection))
     saveVoiceAbility(profileId, PREFERENCE_NAME, selection?.source === 'provider' ? selection : null)
   } catch {
     /* ignore quota / private mode */
   }
-}
-
-export function sameDictationSelection(a: DictationSelection | null, b: DictationSelection | null): boolean {
-  if (!a || !b) return a === b
-  if (a.source === 'local') return b.source === 'local' && a.modelId === b.modelId
-  return b.source === 'provider' && a.providerId === b.providerId && a.modelId === b.modelId
 }

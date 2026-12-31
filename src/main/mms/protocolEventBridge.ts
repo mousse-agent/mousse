@@ -253,9 +253,7 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'ui.notify': {
-      // The asks other computers made for editor connections changed: windows read the waiting ones again.
       const kind = (event.data as { kind?: unknown } | null)?.kind
-      if (kind === 'remote-editor-ask' || kind === 'remote-editor-asks') broadcast('net:editor-asks', null)
       // The new networking of a profile changed (its switch, helper, a device or its connection): windows read it again.
       if (kind === 'net-engine') {
         const profileId = (event.data as { profileId?: unknown }).profileId
@@ -276,6 +274,11 @@ export function bridgeProtocolEvent(
         const profileId = (event.data as { profileId?: unknown }).profileId
         broadcast('updates:rollout-changed', { profileId: typeof profileId === 'string' ? profileId : undefined })
       }
+      // Same-account computers, cached remote bot lists, or pending remote adds changed (no polling).
+      if (kind === 'groups-computers') {
+        const profileId = (event.data as { profileId?: unknown }).profileId
+        broadcast('groups:computersChanged', { profileId: typeof profileId === 'string' ? profileId : undefined })
+      }
       return true
     }
     case 'net.updated': {
@@ -290,8 +293,10 @@ export function bridgeProtocolEvent(
       return true
     }
     case 'secrets.requests.changed': {
-      // Only the thread id: a window reads the thread's open secret cards itself.
+      // Only the id of the thread, or of a bot of another computer: a window reads its open secret cards itself.
+      const { botId } = (event.data ?? {}) as { botId?: unknown }
       if (threadId != null) broadcast('secrets:requestsChanged', { threadId })
+      else if (typeof botId === 'string') broadcast('secrets:requestsChanged', { botId })
       return true
     }
     case 'secrets.shares.changed': {
@@ -339,8 +344,12 @@ export function bridgeProtocolEvent(
       broadcast('meetings:activeChanged', undefined)
       return true
     }
-    case 'voice.end': {
-      broadcast('speech:voiceEnd', event.data)
+    case 'voiceLearning.changed': {
+      broadcast('speech:learningChanged', undefined)
+      return true
+    }
+    case 'voice.ask': {
+      broadcast('speech:voiceAsk', event.data)
       return true
     }
     case 'settings.changed': {

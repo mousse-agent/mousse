@@ -21,6 +21,7 @@ import {
 import type { NodeDelegation, NodeId, Roster } from '../../../shared/net'
 import { isId } from '../../../shared/net'
 import { routedFilesSupport, type RoutedFilesSupport } from '../../../shared/bridge/threadFiles'
+import { withoutQuoteSourcesNote } from '../../../shared/quoteSources'
 import { REPLY_IMAGE_MARKUP_SINCE } from '../../../shared/replyImages'
 import { parseQualifiedId, qualifyId } from '../../../shared/threadRef'
 import type { MmsProfileServices } from '../../MmsProfileServices'
@@ -48,7 +49,8 @@ import {
 import { RoutedClient, type RoutedClientDeps } from './RoutedClient'
 import { AttachedThreads, type AttachedThreadsOptions } from './attachedThreads'
 import { AttachedTerminals } from './attachedTerminals'
-import { RemoteThreadBrowsers } from './remoteThreadBrowser'
+import { RemoteBrowsers } from './remoteBrowsers'
+import { RemoteGoogleSignIns, SIGN_IN_ANSWERS, SIGN_IN_CANCELS, SIGN_IN_FINISHES, SIGN_IN_STARTS } from './remoteGoogleSignIns'
 import type { RemoteBotBrowserControl, RemoteBotBrowserControlAction, RemoteBotBrowserViewResult } from '../../../shared/bots/personal/remoteBrowser'
 import type { PeerDirectory } from '../peers'
 
@@ -62,7 +64,6 @@ const RESULT_WITH_THREADS = new Set([
   'threads.regenerateTitle',
   'threads.setModel',
   'threads.setWorktreeEnabled',
-  'threads.setPermissionMode',
   'pullRequests.link',
   'pullRequests.startThread',
   'pullRequests.unlink',
@@ -117,7 +118,7 @@ export interface ThreadRouterOptions {
   services: MmsProfileServices
   net: Pick<NetService, 'runtime'>
   /** The other computers and a client for each, over v1 or an engine pairing. */
-  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'gone' | 'onStatus' | 'accountDevices' | 'isEngine' | 'openThreadView'>>
+  peers: Pick<PeerDirectory, 'client' | 'computers' | 'online' | 'name' | 'nextChange'> & Partial<Pick<PeerDirectory, 'cutOff' | 'status' | 'gone' | 'onStatus' | 'onFull' | 'accountDevices' | 'isEngine' | 'openBrowserView'>>
   /** Whether threads route to other computers (`bridgeOn`). */
   enabled(): boolean
   hub: BridgeHub
@@ -180,20 +181,25 @@ export class ThreadRouter implements ThreadRouterPort {
     this.terminals = new AttachedTerminals({ services, client: this.client })
     const peers = options.peers
     // The browsers of those threads, watched and used from a window here on the threads' own wire.
-    this.browsers = peers.openThreadView
-      ? new RemoteThreadBrowsers({
-          open: (node) => peers.openThreadView!(node),
+    this.browsers = peers.openBrowserView
+      ? new RemoteBrowsers({
+          whose: 'thread',
+          computer: (node) => this.computer(node),
+          open: (node) => peers.openBrowserView!(node, 'thread'),
           // Sent at most once: a lost reply is never followed by the same input again.
           call: (node, method, params, signal) => this.client.call(node, method, params, { noRetry: true, ...(signal ? { signal } : {}) })
         })
       : undefined
     this.offStatus = peers.onStatus?.((node) => this.client.statusChanged(node))
+    this.offFull = peers.onFull?.((node) => this.attached.givePlace(node))
     // A window that goes away takes its leases with it.
     this.offClosed = services.domains?.onConnectionClosed((id) => this.connectionClosed(id))
   }
   private offClosed?: () => void
   private readonly offStatus?: () => void
-  private readonly browsers?: RemoteThreadBrowsers
+  private readonly offFull?: () => void
+  private readonly browsers?: RemoteBrowsers
+  private readonly signIns = new RemoteGoogleSignIns()
   /** Window bindings whose end is already watched. */
   private readonly watched = new WeakSet<AbortSignal>()
 
@@ -270,14 +276,15 @@ export class ThreadRouter implements ThreadRouterPort {
   ): Promise<{ result: unknown } | undefined> {
     // `threads.focus` is the router's own method: the handler calls `focus` below. Reordering is an overlay
     // this computer keeps for itself: the handler places the rows of other computers among its own.
-    // `bots.focus`, `bots.remote.file`, `bots.remote.files` and the applet calls are the bot router's (`BotRouter.focus`,
+    // `bots.focus`, `bots.transfer`, `bots.remote.file`, `bots.remote.files` and the applet calls are the bot router's (`BotRouter.focus`, `BotRouter.transfer`,
     // `BotRouter.file`, `BotRouter.folder`, `BotRouter.applet`, `BotRouter.appletSave`); an applet's state is its own words, never ids to route. So are an
     // offered message's Send and state (`BotRouter.offerSend`, `offerState`), which this computer answers alone.
-    if (method === 'threads.focus' || method === 'threads.remote.browserView' || method === 'threads.remote.browserControl' || method === 'bots.focus' || method === 'bots.remote.file' || method === 'bots.remote.files' || method === 'bots.remote.browserView' || method === 'bots.remote.browserControl' || method === 'bots.remote.webPicture' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || method === 'bots.remote.offerSend' || method === 'bots.remote.offerState' || method === 'bots.remote.grantOpen' || method === 'bots.remote.grantEnd' || method === 'bots.remote.grantState' || !isRecord(params)) return undefined
+    if (method === 'threads.focus' || method === 'threads.remote.browserView' || method === 'threads.remote.browserControl' || method === 'bots.focus' || method === 'bots.transfer' || method === 'bots.remote.file' || method === 'bots.remote.files' || method === 'bots.remote.browserView' || method === 'bots.remote.browserControl' || method === 'bots.remote.webPicture' || method === 'bots.remote.applet' || method === 'bots.remote.appletState' || method === 'bots.remote.offerSend' || method === 'bots.remote.offerState' || method === 'bots.remote.grantOpen' || method === 'bots.remote.grantEnd' || method === 'bots.remote.grantState' || !isRecord(params)) return undefined
     // A CLI that names a qualified id is still refused below; a window's drag is the handler's to place.
     if ((method === 'threads.reorder' || method === 'projects.reorder') && ctx.connection?.clientType === 'gui')
       return undefined
-    const row = ROUTED_METHODS[method]
+    // The wait for the browser is this computer's; what it brings goes on as the answer.
+    const row = ROUTED_METHODS[method === SIGN_IN_FINISHES ? SIGN_IN_ANSWERS : method]
     const split = unqualifyRoutedParams(params)
     const target = this.targetNode(row, params)
     // An automation of another computer is named `<node>:<jobId>`, like its threads; a plain id is one of this computer's.
@@ -310,6 +317,15 @@ export class ThreadRouter implements ThreadRouterPort {
     if (!row) throw notAvailableRemotely(computer, method)
     const context: QualifyContext = { ...this.outgoing(node), placeOf: (id) => placeOfComputer(this.options.services, id) }
     const owner = this.ownerParams(method, row, split.params, context)
+    const field = MESSAGE_TEXT_PARAMS[method]
+    const words = field && owner[field]
+    if (field && typeof words === 'string') {
+      const visible = withoutQuoteSourcesNote(words)
+      if (visible !== words) {
+        const versions = await this.client.versionsOrRefusal(node, ctx.connection.lifetime)
+        if ((versions?.['queue.edit'] ?? 0) < 3) owner[field] = visible
+      }
+    }
     // The command line routes as it works here: a first message sent unbound, and no answer to a held chain. Only a
     // window's call carries what a window adds.
     const fromWindow = ctx.connection.clientType === 'gui'
@@ -318,6 +334,21 @@ export class ThreadRouter implements ThreadRouterPort {
       owner[ROUTED_SEND_WINDOW_KEY] = ctx.connection.capabilities.has(FIRST_SEND_BINDING_CAPABILITY) ? 'binds' : 'older'
     // A secret card is answered by a person at a window, as on the computer that runs the thread; never the command line.
     if (SECRET_CARD_ANSWERS.has(method) && !fromWindow) throw new DomainRpcError('forbidden', 'Answer it in a Mousse window.')
+    // Extensions are installed and configured by a person at a window, on whichever computer.
+    // Syncing the catalogs may turn off what they withdraw, so it is a person's too.
+    if (method.startsWith('extensions.') && (row.capability === 'write' || method === 'extensions.syncCatalog') && !fromWindow)
+      throw new DomainRpcError('forbidden', 'Extensions are installed and configured from a Mousse window.')
+    // An extension there signs in to Google in the browser here (`remoteGoogleSignIns.ts`).
+    if (method === SIGN_IN_STARTS || method === SIGN_IN_FINISHES) {
+      if (owner.callback !== undefined || owner.code !== undefined) throw new DomainRpcError('invalid_params', 'The browser’s answer is this computer’s to bring.')
+      const call = (called: string, calledWith: Record<string, unknown>, signal?: AbortSignal) => this.client.call(node, called, calledWith, signal ? { signal } : {})
+      return {
+        result: await (method === SIGN_IN_STARTS
+          ? this.signIns.start(node, owner, call, ctx.connection?.lifetime)
+          : this.signIns.finish(node, owner, call))
+      }
+    }
+    if (method === SIGN_IN_CANCELS) this.signIns.cancel(node, owner)
     // A held chain's answer is a person's at a window only: the owner takes a routed one only with this mark.
     if (method === 'threads.chainHold' && fromWindow) owner[ROUTED_SEND_WINDOW_KEY] = 'person'
 
@@ -635,8 +666,10 @@ export class ThreadRouter implements ThreadRouterPort {
 
   close(): void {
     this.browsers?.close()
+    this.signIns.dispose()
     this.offClosed?.()
     this.offStatus?.()
+    this.offFull?.()
     this.attached.close()
     this.terminals.close()
     this.git.clear()

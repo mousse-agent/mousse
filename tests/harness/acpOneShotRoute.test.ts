@@ -11,12 +11,11 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { acpDriver } from '../../src/mms/harness/drivers/acp'
 import type { Harness } from '../../src/mms/harness/gateway'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { classifyOneShotFailure, ONE_SHOT_INSTRUCTION } from '../../src/mms/harness/oneShot/runner'
 import { extractLimitFromError } from '../../src/mms/models/usageLimits'
 import { dispatchMethod, type HandlerContext } from '../../src/mms/protocol/handlers'
 import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorService'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { getDefaultSettings, type MousseSettings, type TitleOptions } from '../../src/shared/settings'
 import type { Thread } from '../../src/shared/types'
 
@@ -40,7 +39,7 @@ interface Logged { event: string; [key: string]: unknown }
 async function profile(agents: Array<{ name: string; mode?: Mode; answer?: string; program?: string }>) {
   const home = mkdtempSync(join(tmpdir(), 'mousse-acp-one-shot-'))
   homes.push(home)
-  const harness = testHarness({ drivers: [acpDriver()], instances: new ProviderInstanceService(), profileHome: home })
+  const harness = testHarness({ drivers: [acpDriver()], instances: withBuiltInAgents(), profileHome: home })
   harnesses.push(harness)
   const logs: Record<string, string> = {}
   const ids: Record<string, string> = {}

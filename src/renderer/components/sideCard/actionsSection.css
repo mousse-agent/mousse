@@ -57,7 +57,7 @@
   text-align: left;
 }
 
-/* Blocked by another run: dimmed, still focusable. Clicks are ignored in the handler. */
+/* Blocked by another run, or by its computer: dimmed, still focusable. Clicks are ignored in the handler. */
 .side-card-action-run[data-blocked] {
   opacity: 0.6;
   cursor: default;

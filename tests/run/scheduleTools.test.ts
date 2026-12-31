@@ -2,7 +2,7 @@
  * `schedule_list`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_run` and `schedule_delete` through the registry's
  * central check (docs/run-engine/SPEC.md §15.1), over a real scheduled-job store: that an agent sees and changes every job of
  * the profile across the private line only as other thread tools do, what a job records of its creator, that an agent can
- * never raise a job's ceiling above its own mode, how expiry and the cadence floor work, Run now's refusals, and that every change is recorded.
+ * give no work to a job whose runs may do more than itself, how expiry and the cadence floor work, Run now's refusals, and that every change is recorded.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -14,6 +14,8 @@ import { AGENT_JOB_LIMIT_DEFAULTS } from '../../src/shared/agentJobLimits'
 import { BOT_SETTINGS_TOOLS } from '../../src/shared/bots/personal/manifest'
 import { BOT_SETTINGS } from '../../src/shared/bots/personal/mousseSettings'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
+import type { Starter } from '../../src/shared/access'
+import { jobRefusal, type ScheduledJobPlace } from '../../src/shared/jobMode'
 import type { PermissionMode } from '../../src/shared/permissionMode'
 import type { ScheduledJob, Thread } from '../../src/shared/types'
 import { appToolRegistry, appTurn, denied as refusalIn, fakeAppToolHost } from './appToolsFixture'
@@ -49,7 +51,9 @@ describe('the schedule tools (SPEC §15.1)', () => {
     const callerRun = await fx.runningRun('caller')
     const jobs = new ScheduledJobStore(MousseConfigStore.loadProfile(home))
     const state = {
-      limits: { permissionCeiling: 'full' as PermissionMode },
+      /** The mode of the caller's run, and of each thread a job may be bound to (else `accept_edits`). */
+      mode: 'full' as PermissionMode,
+      threadModes: {} as Record<string, PermissionMode>,
       /** The limits on agent jobs a person set (`scheduled.agentJob*`): read at every call. */
       jobLimits: { ...AGENT_JOB_LIMIT_DEFAULTS }
     }
@@ -66,13 +70,16 @@ describe('the schedule tools (SPEC §15.1)', () => {
       list: vi.fn(() => jobs.listJobs()),
       get: vi.fn((id: string) => jobs.getJob(id)),
       validate: vi.fn((): { selection?: never; threadId?: string } => ({})),
-      limits: vi.fn(() => state.limits),
+      callerMode: vi.fn(() => state.mode),
+      refusal: (mode: PermissionMode, job: ScheduledJobPlace) => {
+        return jobRefusal(mode, job, (id = '') => state.threadModes[id] ?? 'accept_edits')
+      },
       create: vi.fn((input: Parameters<ScheduledJobStore['createJob']>[0]) => jobs.createJob(input)),
       update: vi.fn((id: string, patch: Partial<ScheduledJob>) => jobs.updateJob(id, patch)),
       pause: vi.fn((id: string, reason?: string) => jobs.pauseJob(id, reason)),
-      resume: vi.fn((id: string) => jobs.resumeJob(id)),
+      resume: vi.fn((id: string, starter: Starter) => jobs.resumeJob(id, starter)),
       remove: vi.fn((id: string) => jobs.deleteJob(id)),
-      trigger: vi.fn((id: string) => jobs.triggerJob(id)),
+      trigger: vi.fn((id: string, starter: Starter) => jobs.triggerJob(id, starter)),
       wake: woke
     } satisfies AgentScheduleHost
     const recordAgentAction = vi.fn()
@@ -127,32 +134,41 @@ describe('the schedule tools (SPEC §15.1)', () => {
       expect(schedules.validate).toHaveBeenCalledWith(expect.objectContaining({ projectId: 'p1' }))
     })
 
-    it('records the caller\'s limits on the job, asking the owner who is calling', async () => {
+    it('gives a job that makes its own threads the caller\'s mode, and one in a thread none', async () => {
       const { call, result, schedules, stored, state, callerRun } = await world()
-      state.limits = { permissionCeiling: 'accept_edits' }
+      state.mode = 'accept_edits'
       const { job } = await result(call('schedule_create', CREATE))
-      expect(schedules.limits).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'caller', runId: callerRun.runId }))
-      expect(stored(job.id)).toMatchObject({ permissionCeiling: 'accept_edits' })
-      expect(job).toMatchObject({ permissionCeiling: 'accept_edits' })
+      expect(schedules.callerMode).toHaveBeenCalledWith(expect.objectContaining({ threadId: 'caller', runId: callerRun.runId }))
+      expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits' })
+      const bound = await result(call('schedule_create', { ...CREATE, threadId: 'second' }))
+      expect(stored(bound.job.id).permissionMode).toBeUndefined()
     })
 
-    it('takes a permission mode up to the caller\'s own, and refuses a wider one', async () => {
-      const { call, result, stored, state, jobs } = await world()
-      state.limits = { permissionCeiling: 'accept_edits' }
-      const { job } = await result(call('schedule_create', { ...CREATE, permissionMode: 'ask' }))
-      expect(stored(job.id)).toMatchObject({ permissionMode: 'ask', permissionCeiling: 'accept_edits' })
-      const wider = await call('schedule_create', { ...CREATE, name: 'Wider', permissionMode: 'full' })
-      expect(wider).toMatchObject({ isError: true, text: expect.stringContaining('wider than') })
-      expect(jobs.listJobs()).toHaveLength(1)
+    it('makes none in a thread that may do more than the caller', async () => {
+      const { call, state, jobs } = await world()
+      state.mode = 'accept_edits'
+      state.threadModes.second = 'full'
+      expect(await call('schedule_create', { ...CREATE, threadId: 'second' })).toMatchObject({ isError: true, text: expect.stringContaining('That thread may do more than this one.') })
+      expect(jobs.listJobs()).toEqual([])
     })
 
-    it('a bot\'s turn held to another device saves that device on the job, and a reload keeps it', async () => {
-      const { call, result, stored, state } = await world()
-      const heldTo = { botId: 'b1', node: 'n_phone', limit: 'accept_edits' as PermissionMode }
-      state.limits = { permissionCeiling: 'accept_edits', heldTo } as typeof state.limits
-      const { job } = await result(call('schedule_create', CREATE))
-      expect(stored(job.id).heldTo).toEqual(heldTo)
-      expect(new ScheduledJobStore(MousseConfigStore.loadProfile(home!)).getJob(job.id)!.heldTo).toEqual(heldTo)
+    it('keeps one thread of its own unless told to make one each run, which leaves the thread it was in', async () => {
+      const { call, create, stored } = await world()
+      const own = await create()
+      expect(own).toMatchObject({ threadId: null })
+      expect(own).not.toHaveProperty('newThreadEachRun')
+      expect(await create({ newThreadEachRun: true })).toMatchObject({ threadId: null, newThreadEachRun: true })
+      const both = { isError: true, text: expect.stringContaining('threadId or newThreadEachRun, not both') }
+      expect(await call('schedule_create', { ...CREATE, threadId: 'second', newThreadEachRun: true })).toMatchObject(both)
+
+      const bound = await create({ threadId: 'second' })
+      expect(await call('schedule_update', { jobId: bound.id, threadId: 'caller', newThreadEachRun: true })).toMatchObject(both)
+      expect((await call('schedule_update', { jobId: bound.id, newThreadEachRun: true })).isError).toBeUndefined()
+      expect(stored(bound.id)).toMatchObject({ newThreadEachRun: true, permissionMode: 'full' })
+      expect(stored(bound.id).threadId).toBeUndefined()
+      // In a thread again, nothing is left of it.
+      await call('schedule_update', { jobId: bound.id, threadId: 'second' })
+      expect(stored(bound.id).newThreadEachRun).toBeUndefined()
     })
 
     it.each([
@@ -161,7 +177,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       ['a pull request trigger', { threadEvent: { events: ['merged'] } }, /pull request/],
       ['saved keys', { keys: ['GITHUB_TOKEN'] }, /keys/],
       ['an access cap', { accessCap: 'manage' }, /access/],
-      ['a permission ceiling', { permissionCeiling: 'full' }, /set by Mousse/],
+      ['a permission mode', { permissionMode: 'ask' }, /permission/],
       ['a creator', { createdBy: { threadId: 'someone-else' } }, /createdBy/],
       ['a project that does not exist', { projectId: 'p9' }, /no project p9/]
     ])('refuses %s, and makes nothing', async (_name, extra, message) => {
@@ -288,7 +304,7 @@ describe('the schedule tools (SPEC §15.1)', () => {
       ['an invalid interval', { schedule: { kind: 'interval', minutes: 0 } }, /at least 1|positive integer|between 1/],
       ['invalid cron', { schedule: { kind: 'cron', expr: '75 * * * *' } }, /invalid/],
       ['an access cap', { accessCap: 'manage' }, /access/],
-      ['a permission ceiling', { permissionCeiling: 'full' }, /set by Mousse/],
+      ['a permission mode', { permissionMode: 'ask' }, /permission/],
       ['a webhook trigger', { trigger: {} }, /webhook/],
       ['a project that does not exist', { projectId: 'p9' }, /no project p9/],
       ['nothing', {}, /at least one field/]
@@ -303,37 +319,44 @@ describe('the schedule tools (SPEC §15.1)', () => {
     })
   })
 
-  describe('an agent can never raise a job\'s ceiling', () => {
-    it('keeps the narrower limits of a job when a wider caller changes what it does', async () => {
+  describe('a job whose runs may do more than the caller', () => {
+    it('is not changed, resumed or run by it; it may rename, pause and delete it', async () => {
+      const { call, state, stored, personJob, jobs, schedules } = await world()
+      state.mode = 'ask'
+      state.threadModes.second = 'full'
+      const own = personJob({ permissionMode: 'accept_edits' })
+      const bound = personJob({ threadId: 'second' })
+      const looser = { isError: true, text: expect.stringContaining('That thread may do more than this one.') }
+      for (const job of [own, bound]) {
+        const before = stored(job.id)
+        expect(await call('schedule_update', { jobId: job.id, prompt: 'Wipe it' })).toMatchObject(looser)
+        expect(await call('schedule_run', { jobId: job.id })).toMatchObject(looser)
+        expect(stored(job.id)).toEqual(before)
+        expect((await call('schedule_update', { jobId: job.id, name: 'Renamed' })).isError).toBeUndefined()
+        expect((await call('schedule_pause', { jobId: job.id })).isError).toBeUndefined()
+        expect(await call('schedule_update', { jobId: job.id, enabled: true })).toMatchObject(looser)
+        expect(stored(job.id)).toMatchObject({ name: 'Renamed', enabled: false, permissionMode: before.permissionMode })
+        expect((await call('schedule_delete', { jobId: job.id })).isError).toBeUndefined()
+      }
+      expect(schedules.trigger).not.toHaveBeenCalled()
+      expect(jobs.listJobs()).toEqual([])
+    })
+
+    it('a change by a caller that may do as much keeps the job\'s own mode', async () => {
       const { call, create, state, stored } = await world()
-      state.limits = { permissionCeiling: 'ask' }
+      state.mode = 'ask'
       const job = await create()
-      state.limits = { permissionCeiling: 'full' }
+      state.mode = 'full'
       await call('schedule_update', { jobId: job.id, prompt: 'Do something else' })
-      expect(stored(job.id)).toMatchObject({ permissionCeiling: 'ask' })
+      expect(stored(job.id)).toMatchObject({ permissionMode: 'ask', prompt: 'Do something else' })
     })
 
-    it('brings the limits of a job down to a narrower caller', async () => {
+    it('a job taken out of its thread gets the caller\'s mode', async () => {
       const { call, create, state, stored } = await world()
-      const job = await create()
-      expect(stored(job.id)).toMatchObject({ permissionCeiling: 'full' })
-      state.limits = { permissionCeiling: 'accept_edits' }
-      await call('schedule_update', { jobId: job.id, schedule: { kind: 'interval', minutes: 60 } })
-      expect(stored(job.id)).toMatchObject({ permissionCeiling: 'accept_edits' })
-      state.limits = { permissionCeiling: 'full' }
-      await call('schedule_update', { jobId: job.id, prompt: 'again' })
-      expect(stored(job.id)).toMatchObject({ permissionCeiling: 'accept_edits' })
-    })
-
-    it('sets a permission mode up to the job\'s ceiling and the caller\'s, never above', async () => {
-      const { call, create, state, stored } = await world()
-      state.limits = { permissionCeiling: 'accept_edits' }
-      const job = await create({ permissionMode: 'ask' })
-      expect((await call('schedule_update', { jobId: job.id, permissionMode: 'accept_edits' })).isError).toBeUndefined()
-      expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
-      state.limits = { permissionCeiling: 'full' }
-      expect(await call('schedule_update', { jobId: job.id, permissionMode: 'full' })).toMatchObject({ isError: true, text: expect.stringContaining('wider than') })
-      expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits', permissionCeiling: 'accept_edits' })
+      const job = await create({ threadId: 'second' })
+      state.mode = 'accept_edits'
+      expect((await call('schedule_update', { jobId: job.id, threadId: null })).isError).toBeUndefined()
+      expect(stored(job.id)).toMatchObject({ permissionMode: 'accept_edits' })
     })
   })
 
@@ -356,6 +379,16 @@ describe('the schedule tools (SPEC §15.1)', () => {
       }
       expect(schedules.trigger).not.toHaveBeenCalled()
       expect(woke).not.toHaveBeenCalled()
+    })
+
+    it('starts it for whoever started the turn that ran the tool, not for whose job it is', async () => {
+      const { call, create, jobs, schedules } = await world()
+      const job = await create({ schedule: { kind: 'manual' } })
+      const LAPTOP = `nod_${'8'.repeat(26)}` as Starter
+      jobs.updateJob(job.id, { starter: LAPTOP })
+      await call('schedule_run', { jobId: job.id })
+      expect(schedules.trigger).toHaveBeenCalledExactlyOnceWith(job.id, 'local')
+      expect(jobs.getJob(job.id)!.starter).toBe(LAPTOP)
     })
 
     it('never brings back a one-time job that ran, or a job that ran out of time', async () => {

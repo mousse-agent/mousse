@@ -196,7 +196,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
       // What the paused turn said before the limit: kept as the run's text, but not the task's result.
       recordRunResultText(f!.store, f!.engine.getRun(task.childRunId)!, 'Partial: reading the files')
 
-      const sent = await f!.engine.dispatch({ kind: 'send', threadId: 'child-1', clientRequestId: `queue:resume:${task.childRunId}`, source, continuationOfRunId: task.childRunId })
+      const sent = await f!.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'child-1', clientRequestId: `queue:resume:${task.childRunId}`, source, continuationOfRunId: task.childRunId })
       if (sent.status !== 'accepted') throw new Error(`rejected: ${sent.reason}`)
       expect(f!.engine.getRun(sent.runId)!.outcome).toMatchObject({ continuationOf: task.childRunId, resumedFromPause: from })
       // The paused run is over, but the task keeps running: the continuation is live.
@@ -227,6 +227,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
   describe('a follow-up on an existing subagent (issue #142)', () => {
     const followUp = (f: DelegationFixture, parentRunId: string, overrides: Record<string, unknown> = {}) => f.engine.dispatch({
       kind: 'send',
+      starter: 'local',
       threadId: 'child-1',
       clientRequestId: 'follow-up',
       source: 'delegation',
@@ -242,7 +243,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
       const levels = () => f!.engine.delegations.listForChildThread('child-1').map((task) => task.accessLevel)
       const send = async (id: string, accessLevel?: 'lineage' | 'read' | 'manage') => {
         const sent = await f!.engine.dispatch({
-          kind: 'send', threadId: 'child-1', clientRequestId: id, source: 'delegation', prompt: 'again',
+          kind: 'send', starter: 'local', threadId: 'child-1', clientRequestId: id, source: 'delegation', prompt: 'again',
           delegation: { parentThreadId: 'parent', parentRunId: parent.runId, prompt: 'again', wake: 'always', workspace: 'shared', role: 'review', ...(accessLevel ? { accessLevel } : {}) }
         })
         if (sent.status !== 'accepted') throw new Error('send rejected')
@@ -264,7 +265,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
       const narrowed = await followUp(f, parent.runId, { workspace: 'shared', role: 'review', accessLevel: 'read' })
       if (narrowed.status !== 'accepted') throw new Error('send rejected')
       f.finish(narrowed.runId, 'second')
-      const sent = await f.engine.dispatch({ kind: 'send', threadId: 'child-1', clientRequestId: 'typed', source: 'gui', prompt: 'and again' })
+      const sent = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'child-1', clientRequestId: 'typed', source: 'gui', prompt: 'and again' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       expect(f.engine.delegations.getByChildRun(sent.runId)).toMatchObject({ accessLevel: 'read', provider: 'pi:openai', model: 'gpt-x', effort: 'high' })
     })
@@ -323,7 +324,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
 
   describe('a person\'s message in a subagent\'s thread is tracked (issue #142, D2)', () => {
     const send = (f: DelegationFixture, source: string, id = `send:${source}`) =>
-      f.engine.dispatch({ kind: 'send', threadId: 'child-1', clientRequestId: id, source, prompt: 'hello' })
+      f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'child-1', clientRequestId: id, source, prompt: 'hello' })
 
     it.each(['gui', 'cli', 'remote', 'internal'])('a %s message gets a delegation row tied to the parent\'s latest run, with the subagent\'s policy', async (source) => {
       f = delegationFixture()
@@ -365,7 +366,7 @@ describe('RunEngine delegation (SPEC §14.1-§14.2)', () => {
       if (orphaned.status !== 'accepted') throw new Error('send rejected')
       expect(f.engine.delegations.getByChildRun(orphaned.runId)).toBeNull()
       f.gone.clear()
-      const plain = await f.engine.dispatch({ kind: 'send', threadId: 'plain', clientRequestId: 'plain-1', source: 'gui' })
+      const plain = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'plain', clientRequestId: 'plain-1', source: 'gui' })
       if (plain.status !== 'accepted') throw new Error('send rejected')
       expect(f.engine.delegations.getByChildRun(plain.runId)).toBeNull()
     })

@@ -16,6 +16,8 @@ import { resolveSecretBinding } from '../../src/mms/secrets/secretBinding'
  *    profile. Without the bot's chat thread (the control row), the same turn keeps it in the clear.
  */
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -74,11 +76,11 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
   /**
    * `secret_run` as the bot's work (thread `work`) or a thread's agent (thread `home`, as its own) calls it. `policy`:
    * the bot's sandbox for Mousse's runner, as `BotCommandSandbox.runner` reads it; `host`: the secret host (default the
-   * profile's real one).
+   * profile's real one); `name`: `command_run` in place of `secret_run`; `check`: the bot's grant check (default: allowed).
    */
-  const tool = (options: { policy?: BotSandboxPolicy; host?: SecretToolHost } = {}) => {
+  const tool = (options: { policy?: BotSandboxPolicy; host?: SecretToolHost; name?: 'command_run'; check?: () => unknown } = {}) => {
     const host = options.host ?? createSecretToolHost({ vault, requests, scratchRoot: join(base, 'profile', 'secrets', 'run'), baseEnv: { ...process.env, MOUSSE_TEST_AMBIENT: AMBIENT } })
-    const [, run] = secretTools({ secrets: () => host, botHomeOf: (id: string) => (id === 'work' ? 'home' : undefined) } as unknown as AppToolHost)
+    const run = secretTools({ secrets: () => host, botHomeOf: (id: string) => (id === 'work' ? 'home' : undefined) } as unknown as AppToolHost).find((entry) => entry.name === (options.name ?? 'secret_run'))
     const runner = vi.fn(async () => options.policy ?? OPEN)
     const startFailed = vi.fn()
     const runnerFailed = vi.fn()
@@ -90,7 +92,7 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
         modeFacts: { readOnly: false, agent: true, build: false },
         ...(caller === 'bot'
           // The bot's check allows the command (an ordinary one, `commandRisk`).
-          ? { bot: { appTools: new Set(['secret_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: () => ({ ok: true }), sandbox: { policy: OPEN, computer: 'Studio', runner, startFailed, runnerFailed } } }
+          ? { bot: { appTools: new Set(['secret_run', 'command_run']), workspace: { roots: [], access: 'write', writeRoots: [], scratch, files }, check: options.check ?? (() => ({ ok: true })), sandbox: { policy: OPEN, computer: 'Studio', runner, startFailed, runnerFailed } } }
           : { projectPath: files })
       } as never,
       toolCallId: 'c',
@@ -157,6 +159,47 @@ describe('a bot\'s secret command runs as its sandbox says', () => {
     const result = await runWithSecrets({ command: 'true', cwd: files, secrets: [{ name: 'API_TOKEN', value: VALUE, as: 'env' }], mask: secretMasker([{ name: 'API_TOKEN', value: VALUE }])!, scratchRoot: join(base, 'run'), baseEnv: { PATH: `${bin}:/usr/bin:/bin` }, contain: { scratch, folders: { writable: [files, scratch], readOnly: [] }, sandbox: { kind: 'held', revision: 1, network: { kind: 'blocked' } } }, platform: 'linux' })
     expect(result.sandboxFailed).toMatchObject({ reason: 'start_failed', provider: 'Mousse' })
     expect(JSON.stringify(result)).not.toContain(VALUE)
+  })
+
+  describe('command_run, a command of the bot\'s work that its provider can\'t hold itself', () => {
+    const blocked: BotSandboxPolicy = { kind: 'held', revision: 1, network: { kind: 'blocked' } }
+
+    it.runIf(HELD_HERE)('held: its output and exit code are the result; a secret of the bot\'s is masked, and only its folders are written', async () => {
+      const run = tool({ policy: blocked, name: 'command_run' })
+      writeFileSync(join(files, 'note.txt'), `kept ${VALUE}`)
+      const ran = await run({ command: `cat note.txt; printf "|u=%s|t=%s|" "$MOUSSE_TEST_AMBIENT" "$API_TOKEN"; echo no > "${join(base, 'owner', 'written.txt')}"; echo ran > ran.txt; exit 3` }, 'bot')
+      expect(run.runner).toHaveBeenCalledWith('work')
+      expect(ran).toMatchObject({ isError: true, ran: true })
+      expect(ran.text).toContain('Exit code 3.')
+      expect(ran.text).toContain('kept [secret API_TOKEN hidden]')
+      expect(ran.text).toContain('|u=|t=|')
+      expect(existsSync(join(base, 'owner', 'written.txt'))).toBe(false)
+      expect(existsSync(join(files, 'ran.txt'))).toBe(true)
+    })
+
+    it.runIf(HELD_HERE)('held with the network Blocked: it does not reach a server on this computer; Direct does', async () => {
+      const server = createServer((_request, response) => response.end('HERE'))
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const command = `node -e "fetch('http://127.0.0.1:${(server.address() as AddressInfo).port}/').then(async r=>console.log(await r.text()),()=>console.log('none'))"`
+      try {
+        expect((await tool({ policy: blocked, name: 'command_run' })({ command }, 'bot')).text).not.toContain('HERE')
+        const direct = await tool({ policy: { ...blocked, network: { kind: 'direct' } }, name: 'command_run' })({ command }, 'bot')
+        expect(direct.text === 'Exit code 0.\nHERE\n' || /node: (command )?not found/.test(direct.text)).toBe(true)
+      } finally {
+        server.close()
+      }
+    })
+
+    it('ends at its time limit, and a command waiting for the owner\'s OK does not run', async () => {
+      const slow = await tool({ policy: OPEN, name: 'command_run' })({ command: WINDOWS ? 'ping -n 30 127.0.0.1' : 'sleep 30', timeoutSeconds: 1 }, 'bot')
+      expect(slow).toMatchObject({ isError: true, ran: true })
+      expect(slow.text).toContain('Timed out after 1 seconds.')
+      const check = vi.fn(() => ({ ok: false, code: 'wall', reason: 'needs OK', wall: { kind: 'tool', tool: 'shell' } }))
+      const run = tool({ policy: OPEN, name: 'command_run', check })
+      expect(await run({ command: probe() }, 'bot')).toMatchObject({ isError: true })
+      expect(check).toHaveBeenCalledWith(expect.objectContaining({ tool: 'shell', args: { command: probe(), cwd: files } }))
+      expect(existsSync(join(files, 'ran.txt'))).toBe(false)
+    })
   })
 
   it.runIf(HELD_HERE)('held: its secret and none of the owner\'s files or ambient credentials; it writes only its folders', async () => {

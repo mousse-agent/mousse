@@ -446,8 +446,8 @@ describe('the queue once a turn has ended', () => {
   })
 
   it('a Stop of a thread that runs nothing starts none of the messages waiting there: they are held', async () => {
-    orch.enqueueForThread(threadId, 'new')
-    orch.enqueueForThread(threadId, 'typed')
+    orch.enqueueForThread(threadId, 'new', { starter: 'local' })
+    orch.enqueueForThread(threadId, 'typed', { starter: 'local' })
     await orch.stopThread(threadId, 'user')
     await waitFor(idle, 'the thread to be idle')
     await quiet()
@@ -557,7 +557,7 @@ describe('the queue once a turn has ended', () => {
 
     it.skipIf(content === WORKFLOW)('can be edited', async () => {
       await stoppedInSetup()
-      orch.editQueuedItem(threadId, find(content).id, { content: 'edited' })
+      orch.editQueuedItem(threadId, find(content).id, { content: 'edited' }, { starter: 'local' })
       sendNow('edited')
       await drained(['edited', 'typed'])
     })
@@ -597,7 +597,7 @@ describe('the queue once a turn has ended', () => {
     // The rest waits for the message kept for Retry.
     expect(ran).toEqual(['added'])
     expect(waiting()).toEqual([['typed', false]])
-    await orch.retrySetup(threadId)
+    await orch.retrySetup(threadId, { starter: 'local' })
     await drained(['added', 'new', 'typed'])
   })
 
@@ -636,7 +636,7 @@ describe('the queue once a turn has ended', () => {
     await waitFor(() => ran.length > 1 && idle(), 'both messages to run', 3_000).catch(() => undefined)
     await quiet()
     expect(ran).toEqual(['typed', 'added'])
-    await orch.retrySetup(threadId)
+    await orch.retrySetup(threadId, { starter: 'local' })
     await drained(['typed', 'added', 'new'])
   })
 

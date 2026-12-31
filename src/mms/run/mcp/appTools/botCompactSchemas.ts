@@ -1,3 +1,4 @@
+import { BOT_QUESTION_GUIDANCE } from '../../../../shared/bots/personal/questions'
 import type { JsonSchema } from './types'
 
 /**
@@ -32,8 +33,8 @@ const lookUp = (tool: string, what: string) => `For ${what}, read tool_catalogue
 const BOT_COMPACT: Record<string, CompactEntry> = {
   question_ask: {
     description: () => [
-      'Ask your owner a question they answer with a tap: 2 to 5 short choices, or yesNo. Ask only when the answer changes what you do; never for a permission (that is permission_ask).',
-      'In the chat it shows under your reply: end your turn. In work, wait (default true) ends your turn until they answer.',
+      BOT_QUESTION_GUIDANCE,
+      'Give 2 to 5 choices or yesNo. End your turn in chat. In work use wait: false to continue independent steps.',
       lookUp('question_ask', 'several questions at once, cards, defaults, restart/handoff/start choices or threadRequest')
     ].join(' '),
     keep: {
@@ -45,7 +46,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     }
   },
   permission_ask: {
-    description: () => `Ask your owner for a permission you do not have, in one plain sentence, as soon as you need it. In a run, carry on without it and report what you skipped. ${lookUp('permission_ask', 'a server, a budget, let_alone or export_memory')}`,
+    description: () => `Request one missing permission with a brief reason. In a run, carry on without it and report what you skipped. ${lookUp('permission_ask', 'a server, a budget, let_alone or export_memory')}`,
     keep: {
       permission: { loose: { type: 'object', description: '{"tool": "<name>"} or {"files": {"folder", "access"}}.' } },
       reason: 'Why, in one or two sentences for the owner.'
@@ -59,14 +60,15 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     description: (_has, holds) => [
       // kind "subagent" on a run that holds subagents is `subagent_start`: their results come back to this turn, so it
       // waits for them; anywhere else it is the chat's work (`work_start`), which reports by itself.
-      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat, with the whole task in brief (it sees your memory, not this chat). End your turn after starting it.'] : []),
+      ...(!holds('subagent_start') ? ['kind "subagent": start your own work beside the chat (it reads the recent chat and your owner\'s message). Its report goes directly to the chat, so never wait for it.'] : []),
       ...(holds('subagent_start') ? ['kind "subagent": start a subagent for one part of this job, with the whole task in brief; it returns its result to you. Before you report, wait for the ones you need (thread_wait) and stop the rest: one still running when you report is stopped.'] : []),
       lookUp('thread_create', 'kind "thread" (a thread in one of your owner\'s projects), models, slots, asks, retries or other computers')
     ].join(' '),
     keep: {
       kind: { loose: { type: 'string' } },
       title: 'A few words the owner will recognise.',
-      brief: 'kind subagent: the whole task, standing on its own.'
+      brief: 'Leave out unless there is something it can\'t see in the chat, such as what you just looked up. For a part of your own job, the whole task.',
+      worker: 'Prior workId if idle, or "fresh".'
     }
   },
   thread_send: {
@@ -75,12 +77,12 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
       'Send to your work, or to another thread.',
       'intent "note" with runId gives your running work what the owner added or changed.',
       ...(holds('subagent_send') ? ['subagent (its title) sends one of your subagents more work; read what it returned first.'] : []),
-      lookUp('thread_send', 'your owner\'s threads (thread, threadId, queue), attention, interrupts or notify')
+      lookUp('thread_send', 'your owner\'s threads (thread, threadId, ask, queue), attention, interrupts or notify')
     ].join(' '),
     keep: { intent: { loose: { type: 'string' } }, runId: 'The work\'s id (thread_list scope "bot_work").', subagent: 'Its title.', content: 'The message, standing on its own.' }
   },
   memory_save: {
-    description: () => `Save one fact or note to remember in every later turn, under 400 characters. kind owner: about the owner, from what they said; kind note: your own. ${lookUp('memory_save', 'merges and validFrom')}`,
+    description: () => `Save a lasting fact or preference (kind owner, only from what your owner said) or your own note (kind note), up to 400 characters. Runs save run notes only. ${lookUp('memory_save', 'merges and validFrom')}`,
     keep: { text: '', secret: '', kind: '', replaces: 'The ref of the entry this replaces (m12).', expiresAt: 'When it stops being true, like 2026-11-12.' }
   },
   remind: {
@@ -108,7 +110,7 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: { ref: '', before: '', after: '', activationId: '', cursor: '' }
   },
   item_list: {
-    description: () => 'Your items as they stand now: open by default, state closed or all, query for words.',
+    description: () => 'Your items as they stand now: open by default, state closed or all, query for words or an item ID to get evidence refs and related work.',
     keep: { state: { loose: { type: 'string', description: 'open, closed, all, or one state.' } }, query: '', limit: '' }
   },
   asks_save: {
@@ -144,8 +146,12 @@ const BOT_COMPACT: Record<string, CompactEntry> = {
     keep: { path: '' }
   },
   run_report: {
-    description: () => 'Report once, when done, how much this run needs the person, with a one-line summary.',
-    keep: { level: '', summary: '', leftOff: 'Bot schedules: what you checked up to.' }
+    description: () => 'Show this run\'s steps (the whole list, each time one changes), then, when done, its level and its result in a few words.',
+    keep: { steps: '', level: '', summary: '', options: 'With needs_you: up to 3 short answers.', leftOff: 'Bot schedules: what you checked up to.' }
+  },
+  command_run: {
+    description: () => 'Run a shell command in your sandbox, from your files folder. For something long use watch_start.',
+    keep: { command: '', timeoutSeconds: '' }
   },
   work_wait: {
     description: () => `Wait in this work for a time (inMinutes or at), a thread or a pull request, then carry on here. why says what to do then. End your turn after setting it. ${lookUp('work_wait', 'what to wait on')}`,

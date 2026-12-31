@@ -1,7 +1,6 @@
 import type { HeardPart } from '../../shared/heardReply'
 import type { VoiceConversation } from '../../shared/microphone'
 import type { SpeechAttachments } from '../readAloud/speechText'
-import type { ToolCueCategory } from './processingCues'
 
 export interface VoiceSendOptions {
   spoken?: true
@@ -9,6 +8,8 @@ export interface VoiceSendOptions {
   requestId?: string
   /** The words go once this settles. The replies written before them are held back at once all the same. */
   after?: Promise<unknown>
+  /** The words as they are to go once `after` settled: a name may have been taken away meanwhile. */
+  write?: () => string
 }
 
 /** Why an answer will not come soon: a usage limit paused it, it waits in the queue, or its computer is offline. */
@@ -25,14 +26,15 @@ export interface VoiceTargetStatus {
 export interface VoiceReply {
   /** The answer it belongs to: a turn, or the part of a turn written after it read what was said. */
   turnId: string
-  /** The turn itself, when `turnId` names only a part of it. */
-  sourceTurnId?: string
   rowId: string
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
+  /**
+   * The message is written to its end: its words do not change any more (an applet may still be added). Never of a cut
+   * reply. `end`: nor does the next message go on with its last sentence, so that is said however it ends.
+   */
+  final?: true | 'end'
   kind?: 'text' | 'tool'
-  /** For a tool row: what kind of tool, so a wait cue can say what it is doing. */
-  toolCategory?: ToolCueCategory
   threadId?: string
   botId?: string
 }
@@ -51,6 +53,8 @@ export interface VoiceTarget {
    */
   noteHeard(parts: HeardPart[]): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
+  /** Called once a row handed to `onReply` is final, after its text. */
+  onRowFinal?(listener: (rowId: string, final: true | 'end') => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void
   status(): VoiceTargetStatus

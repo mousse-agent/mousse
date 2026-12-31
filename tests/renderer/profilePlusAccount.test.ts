@@ -217,3 +217,59 @@ describe('the profile footer with a Mousse ID profile (username and picture)', (
     expect(trigger().querySelector('strong')?.textContent).toBe('Mousse ID')
   })
 })
+
+describe('the profile button while the service does not say who is signed in', () => {
+  const account = { configured: true, state: 'connected' as const, profile: { username: 'ada.l', revision: 7 } }
+  const status = (extra: object) => ({ enabled: true, on: true, helper: { state: 'running' }, devices: [], approvals: [], ...extra })
+  let changed: (change: { profileId?: string }) => void
+
+  beforeEach(() => {
+    ;(window as unknown as { mousse: { netEngine: unknown } }).mousse.netEngine = { onChanged: (listener: typeof changed) => { changed = listener; return () => undefined } }
+  })
+  const say = async (value: object | undefined) => {
+    request.mockImplementation(async (method: string) => {
+      if (method === 'netEngine.status' && !value) return new Promise(() => undefined)
+      return method === 'netEngine.status' ? value : {}
+    })
+  }
+  const shows = () => trigger().querySelector('strong')?.textContent
+
+  it('keeps the account the last start showed until the service says, then shows what it says', async () => {
+    useAppStore.setState({ knownAccount: { profileId: 'prf_alpha', account } })
+    await say(undefined)
+    await render()
+    expect(shows()).toBe('ada.l')
+    expect(trigger().querySelector('.plus-avatar')).not.toBeNull()
+    // The service answers before its networking has started, then before its helper named the account.
+    for (const starting of [status({ on: false, helper: { state: 'off' } }), status({ helper: { state: 'starting' } }), status({})]) {
+      await say(starting)
+      await act(async () => changed({}))
+      await flush()
+      expect(shows()).toBe('ada.l')
+    }
+    await say(status({ plus: { configured: true, state: 'unlinked' } }))
+    await act(async () => changed({}))
+    await flush()
+    expect(shows()).toBe('Sign in')
+    // The helper restarts: the account signed out of does not come back.
+    await say(status({ helper: { state: 'restarting' } }))
+    await act(async () => changed({}))
+    await flush()
+    expect(host.textContent).not.toContain('ada.l')
+  })
+
+  it('shows the profile alone, never Sign in, when no account is known', async () => {
+    useAppStore.setState({ knownAccount: null })
+    await say(status({ on: false, helper: { state: 'off' } }))
+    await render()
+    expect(shows()).toBe('Work')
+    expect(host.textContent).not.toContain('Sign in')
+  })
+
+  it("never shows another profile's account", async () => {
+    useAppStore.setState({ knownAccount: { profileId: 'prf_beta', account } })
+    await say(undefined)
+    await render()
+    expect(shows()).toBe('Work')
+  })
+})

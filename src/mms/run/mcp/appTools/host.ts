@@ -1,10 +1,11 @@
+import type { Starter } from '../../../../shared/access'
 import type { Ref } from '../../../../shared/ref'
 import type { ThreadRefOpening } from '../../../refs/threadRefs'
 import type { ComputerStatusKind } from '../../../../shared/netEngine/computerStatus'
 import type { BugReportService } from '../../../bugReports/BugReportService'
 import type { AgentJobLimits } from '../../../../shared/agentJobLimits'
+import type { ScheduledJobPlace } from '../../../../shared/jobMode'
 import type { PermissionMode } from '../../../../shared/permissionMode'
-import type { DeviceModeLimit } from '../../../../shared/bridge/deviceLimit'
 import type { GuardrailSettings } from '../../../../shared/settings'
 import type { ModelOverride } from '../../../../shared/providerInstances'
 import type { BotChatSearchEntry, BotChatTranscript } from '../../../../shared/bots/personal/authority'
@@ -29,12 +30,12 @@ import type { RunEngine } from '../../RunEngine'
 import type { AnsweredBy } from '../../ThreadApprovals'
 import type { AgentActor, AgentNotePayload } from '../../types'
 import type { HeldMessage } from '../../AgentChains'
+import type { StarterThread } from '../../ParentMessages'
 import type { AppearanceToolHost } from './appearance'
 import type { SettingsToolHost } from './settings'
-import type { VoiceSettingsToolHost } from './voice'
 import type { DelegationToolsHost } from './delegation'
 import type { LacksReport, LiveRunGate } from './registry'
-import type { AppToolTurn, ToolLedger } from './types'
+import type { AppToolTurn, McpCaller, ToolLedger } from './types'
 import type { SecretToolHost } from './secrets'
 import type { ThreadMonitors } from '../../../monitors/ThreadMonitors'
 import type { TerminalInfo } from '../../../terminals/PtyManager'
@@ -178,8 +179,6 @@ export type AgentRemoteThreadResult =
       title: string
       /** The mode it was set to there; null until that computer confirmed it. */
       permissionMode: PermissionMode | null
-      /** Set when that computer's limit for this one made the mode stricter than the caller's. */
-      modeLimit?: DeviceModeLimit
       model: { instanceId: string; model: string; effort?: string } | null
       /** The run the first message started there. */
       runId?: string
@@ -194,13 +193,15 @@ export type AgentRemoteThreadResult =
   | { status: 'uncertain'; computer: string; message: string }
   | { status: 'refused'; code: string; message: string; computer?: string; candidates?: RemoteProjectCandidate[]; computers?: Array<{ id: string; name: string }>; noEffect?: true }
 
+type ReachedComputer = Extract<RemoteComputerReach, { ok: true }>
+
 /**
  * The thread tools on a thread this computer's agents launched on another computer (issue #1160), named by its qualified
  * id. `reach` decides which threads a caller may reach; every other call takes what it returned. Refusals are thrown with
  * their code (`RemoteThreadRefusal`); a write that computer did not confirm comes back `uncertain`.
  */
 export interface RemoteThreadsHost {
-  reach(callerThreadId: string, threadId: string): RemoteReach
+  reach(caller: Pick<McpCaller, 'threadId' | 'runId'>, threadId: string): RemoteReach
   /** Whether the thread is private, by itself or by the thread its tree started from: it never reaches other computers. */
   localOnly?(threadId: string): boolean
   /** This computer's node, when it has one: an id qualified with it names a thread here. */
@@ -213,13 +214,13 @@ export interface RemoteThreadsHost {
    * Where the user's other computers list a thread whose id there is `id`, from the lists they share with this one
    * (`RemoteLaunchedThreads.homes`): a plain link written there. Asks no computer.
    */
-  homes?(id: string): Array<{ threadId: string; computer: string }>
+  homes?(caller: Pick<McpCaller, 'threadId' | 'runId'>, id: string): Array<{ threadId: string; computer: string }>
   /** `thread_list` and `thread_search` with `computer`: the computer it names, as the caller may list it now, or why not. */
-  computerFor(callerThreadId: string, computer: string): RemoteComputerReach
+  computerFor(caller: Pick<McpCaller, 'threadId' | 'runId'>, computer: string): RemoteComputerReach
   /** The threads that computer shares with this one; a refusal is thrown with its code. */
-  list(callerThreadId: string, target: { node: string; computer: string }, filter: { projectId?: string }): Promise<{ threads: RemoteListedThread[]; projects: Array<{ id: string; name: string }>; activity: Record<string, ThreadActivityState> }>
+  list(callerThreadId: string, target: ReachedComputer, filter: { projectId?: string }): Promise<{ threads: RemoteListedThread[]; projects: Array<{ id: string; name: string }>; activity: Record<string, ThreadActivityState> }>
   /** That computer's search, or why it was not searched. */
-  search(target: { node: string; computer: string; status: ComputerStatusKind }, query: string, limit: number): Promise<RemoteSearchResult>
+  search(target: ReachedComputer, query: string, limit: number): Promise<RemoteSearchResult>
   events(target: RemoteTarget, page: { afterSeq: number; limit: number }): Promise<{ events: ThreadEvent[]; maxSeq: number }>
   messages(target: RemoteTarget, page: { afterIndex: number; limit: number; textOffset: number; textMax: number }): Promise<{ messages: MessageRow[]; total: number; hasMore: boolean }>
   /** `thread_read` view `summary`: the thread record there and its newest runs (newest first), as that computer answers them. */
@@ -242,7 +243,7 @@ export interface RemoteThreadsHost {
    * A schedule tool on that computer's jobs (a marked `scheduled.*` call): what its own tool answers, ids qualified. A
    * refusal is thrown with its code (`RemoteThreadRefusal`); a change whose answer the link lost is `uncertain`.
    */
-  schedules?(target: { node: string; computer: string }, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
+  schedules?(target: ReachedComputer, method: string, params: Record<string, unknown>, options: { actor: AgentActor; idem?: string }): Promise<{ status: 'done'; value: Record<string, unknown> } | RemoteUncertain>
   /**
    * `terminal_read` of a thread there: that computer's own read of its terminals (`pty.agentRead`), with its secrets
    * hidden there and its ids qualified. `isError`: it has no such terminal (the read lists the ones it has).
@@ -253,7 +254,7 @@ export interface RemoteThreadsHost {
    * records the fork as a thread the caller launched there. A refusal is thrown with its code (`RemoteThreadRefusal`);
    * an answer the link lost is `uncertain`, and the same `clientRequestId` learns what became of it.
    */
-  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; modeLimit?: DeviceModeLimit; replayed: boolean } | RemoteUncertain>
+  fork?(target: RemoteTarget, input: { atRunOrdinal?: number | 'latest_stable'; title?: string }, options: { clientRequestId: string; actor: AgentActor }): Promise<{ status: 'done'; threadId: string; computer: string; transferId?: string; permissionMode?: string; replayed: boolean } | RemoteUncertain>
 }
 
 /** A thread an agent created, as the creation decided it (never as the retry's arguments say). */
@@ -287,8 +288,6 @@ export type AgentRunCommandResult =
   /** The run is not the thread's active run (it ended, or never ran): nothing was changed. `runStatus` is the named run's own status. */
   | { status: 'ignored'; reason: string; runId?: string; activeRunId: string | null; runStatus?: string }
   | { status: 'rejected'; reason: string }
-  /** A steer joins a run that is already running under a looser permission mode than the caller's own. */
-  | { status: 'ceiling_exceeded'; callerMode: PermissionMode; targetMode: PermissionMode }
 
 /**
  * What archiving or unarchiving a thread for a personal bot did (`thread_archive`): `changed` is false when the thread
@@ -428,24 +427,22 @@ export interface AgentScheduleHost {
    * message the agent can act on; returns the model as the profile stores it and the thread a worktree names.
    */
   validate(job: ScheduledJobOptionsInput): { selection?: ModelOverride; threadId?: string }
-  /**
-   * What a job created or changed by this caller may run in: the permission mode its run is bound to, whoever started
-   * it. `heldTo`: a bot's turn held to another
-   * device's limit, saved on the job it creates so each run is held to that device then too.
-   */
-  limits(caller: { threadId: string; runId: string }): { permissionCeiling: PermissionMode; heldTo?: ScheduledJob['heldTo'] }
-  create(input: CreateScheduledJobInput): ScheduledJob
-  update(id: string, patch: Partial<ScheduledJob>): ScheduledJob | null
+  /** The mode the caller works in: a job it makes gets it, and one that may do more takes no change or start from it (`refusal`). */
+  callerMode(caller: { threadId: string; runId: string }): PermissionMode
+  refusal(mode: PermissionMode, job: ScheduledJobPlace): string | undefined
+  create(input: CreateScheduledJobInput & { starter: Starter }): ScheduledJob
+  /** `starter`: who the change is from; the job is theirs from then on. */
+  update(id: string, patch: Partial<ScheduledJob> & { starter: Starter }): ScheduledJob | null
   pause(id: string, reason?: string): ScheduledJob | null
   /** Resumes a paused job, as Resume on the Automations page does. */
-  resume(id: string): ScheduledJob | null
+  resume(id: string, starter: Starter): ScheduledJob | null
   /**
    * Deletes the job as Automations' Delete does (`MmsProfileServices.deleteScheduledJob`, the one deletion path): the job
    * and its run history go; a run already started or queued in its thread still runs there. False when it was gone.
    */
   remove(id: string): boolean
-  /** Makes the job due now, as Run now does; a job with a run in flight or waiting is returned as it is. */
-  trigger(id: string): ScheduledJob | null
+  /** Makes the job due now, as Run now does, for `starter`; a job with a run in flight or waiting is returned as it is. */
+  trigger(id: string, starter: Starter): ScheduledJob | null
   /** The scheduler ticks now instead of at the next minute, so a job that was just made due starts within seconds. */
   wake(): void
 }
@@ -599,12 +596,6 @@ export interface AppToolHost extends DelegationToolsHost {
   threadMessages?(threadId: string): ChatMessage[]
   /** This computer's node, once it has one: an id qualified with it names something of this computer. */
   selfNode?(): string | undefined
-  /**
-   * The other computers whose person wrote into run `runId` of `threadId`, as the run's own log recorded them when an
-   * authenticated routed call sent it (`run.sent_from`): the computer that started it first. Empty for a run no other
-   * computer sent to; undefined when the log can't be read.
-   */
-  runSentFrom?(threadId: string, runId: string): string[] | undefined
   /** The questions and approvals the thread's run waits on now (not the open questions it asked without waiting). */
   pendingRequests?(threadId: string): PendingUserQuestions[]
   /** Calls `listener` with the thread each time a question or approval is asked; returns the function that stops it. */
@@ -619,8 +610,8 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   showAgentAction?(target: { threadId: string }, actor: AgentActor, summary: string, options?: { notice?: boolean }): void
   /**
-   * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, run under
-   * the caller's permission mode when that is stricter than the thread's. With `joinRunning` it goes into the reply that
+   * Sends `content` to another thread as `actor`'s message (`thread_send`): labelled as an agent's, and
+   * refused when that thread may do more than the caller's. With `joinRunning` it goes into the reply that
    * runs there at its next safe point, or goes first in the queue when it may not (`AgentSendResult.notJoined`); `false`:
    * first in the queue; left out, at its back. A retry with the same `clientRequestId` returns the first result. `continuation`: a bot's recovery of the run a restart cut off, which the
    * thread continues at most once and never after a Stop (`RunEngine.continuationRefusal`).
@@ -661,6 +652,11 @@ export interface AppToolHost extends DelegationToolsHost {
    * the caller's, and a retry with the same `clientRequestId` continues that one launch. Refusals are returned, not thrown.
    */
   createRemoteThread?(input: AgentRemoteThreadRequest, options: { clientRequestId: string; actor: AgentActor }): Promise<AgentRemoteThreadResult>
+  /** The thread on another computer that started a thread here, as `message_parent` asks it (`ParentMessages`). */
+  starterThread?: {
+    of(threadId: string, runId: string | undefined): (StarterThread & { computer: string }) | undefined
+    ask(node: string, content: string, options: { requestKey: string; actor: AgentActor }): { messageId: string; replayed: boolean; chainNote?: string }
+  }
   /** The thread tools on threads launched on other computers; absent without Bridge's run engine. */
   remoteThreads?: RemoteThreadsHost
   /**
@@ -722,13 +718,12 @@ export interface AppToolHost extends DelegationToolsHost {
    */
   steerRun?(threadId: string, runId: string, text: string, options: { clientRequestId: string; actor: AgentActor; asOwner?: true; joinOnly?: true }): Promise<AgentRunCommandResult>
   /**
-   * A personal bot's note to a thread it started: throws unless its turn may message threads and the thread runs no wider
-   * than the device the owner wrote from may run (`device_limit`).
+   * A personal bot's note to a thread it started: throws unless its turn may message threads.
    */
-  assertBotMayDirect?(threadId: string, actor: AgentActor): void
+  assertBotMayDirect?(actor: AgentActor): void
   /** The profile's scheduled jobs (`schedule_*`); absent: the host registers no schedule tools. */
   schedules?: AgentScheduleHost
-  /** Automation drafts (`automation_*`), read at every call: the Automation manager's and granted bots' tools. */
+  /** Automation drafts (`automation_*`), read at every call: the tools of chats and bots. */
   automations?(): import('./automations').AutomationToolHost | undefined
   /** Computer use (Settings → Computer use), read at every listing and call; absent: its tools are never listed. */
   computerUse?(): import('./computer').ComputerUseToolHost | undefined
@@ -740,8 +735,8 @@ export interface AppToolHost extends DelegationToolsHost {
   profiler?(): import('./profiler').ProfilerToolHost | undefined
   /** The profile's appearance settings (`theme_read`, `theme_set`), read at every call; absent: the tools say themes are unavailable. */
   appearance?(): AppearanceToolHost | undefined
-  /** The profile's voice chat settings (`voice_settings_read`, `voice_settings_set`), read at every call; absent: unavailable. */
-  voice?(): VoiceSettingsToolHost | undefined
+  /** Asks the device the person talks on to read or change its voice chat settings, or to end the voice chat; absent: unavailable. */
+  voice?(): Pick<import('../../voiceAsk').VoiceAsks, 'ask'> | undefined
   /** The profile's settings, for a bot's `settings_read` and `settings_set`; absent: they are never listed. */
   settings?(): SettingsToolHost | undefined
   /** The request `requestId` in any state, or undefined when nobody asked it. */

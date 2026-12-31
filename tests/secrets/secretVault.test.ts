@@ -228,6 +228,23 @@ describe('the secrets a thread asked for', () => {
     expect(vault.value('API_TOKEN_2')).toBe(VALUE)
   })
 
+  // The records say how long each secret is kept and who may use it: replaced from an empty reading, a 24-hour secret
+  // would be kept for good. [file, the write that would replace it]
+  const REPLACING: Array<[string, () => unknown]> = [
+    ['meta.json', () => vault.store('NEXT_KEY', 'next-value', { keep: 'saved', threadId: 't1' })],
+    ['meta.json', () => vault.grant('SAVED_KEY', 't2')],
+    ['shown.json', () => vault.reveal('SAVED_KEY', 't2')]
+  ]
+  it.each(REPLACING)('stops before it replaces a %s it cannot read: %#', async (file, write) => {
+    writeProfileSecret(home, 'SAVED_KEY', VALUE)
+    const path = join(home, 'secrets', file)
+    writeFileSync(path, '{"cut short')
+    const store = readFileSync(join(home, 'secrets', 'refs.json'), 'utf8')
+    expect(write).toThrow('The secret store could not be read.')
+    expect(readFileSync(path, 'utf8')).toBe('{"cut short')
+    expect(readFileSync(join(home, 'secrets', 'refs.json'), 'utf8')).toBe(store)
+  })
+
   it('lets only the threads it was given to use it; Use saved gives a saved one to another thread', async () => {
     await give('t1', 'saved')
     expect(vault.usableIn('API_TOKEN', 't1')).toBe(true)

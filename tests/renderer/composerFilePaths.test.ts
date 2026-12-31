@@ -109,8 +109,9 @@ beforeEach(async () => {
   }
   ownPath = () => ''
   threads = {
-    // A pasted file has no path of its own: the app writes it under the thread's temporary folder.
-    attachmentPath: vi.fn(async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId}/1a2b3c4d-${file.name}`)
+    // A pasted file has no path of its own: the app writes it to the temporary folder, then keeps a copy with the thread.
+    attachmentPath: vi.fn(async (file: File) => `/tmp/mousse-pasted/1/${file.name}`),
+    keepAttachment: vi.fn(async (threadId: string, path: string) => `/kept/${threadId}/${path.split('/').pop()}`)
   }
   const now = new Date().toISOString()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -142,10 +143,9 @@ describe('a video or other file pasted in the composer', () => {
     await type('what happens at 0:03?')
     await pressEnter()
 
-    expect(threads.attachmentPath).toHaveBeenCalledWith(clip, 'thread-a')
     const [threadId, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string; images?: unknown[] }]
     expect(threadId).toBe('thread-a')
-    expect(request.content).toBe('what happens at 0:03?\n\n[Attached files: clip.mp4 (/tmp/mousse-attachments/thread-a/1a2b3c4d-clip.mp4)]')
+    expect(request.content).toBe('what happens at 0:03?\n\n[Attached files: clip.mp4 (/kept/thread-a/clip.mp4)]')
     expect(request.images ?? []).toEqual([])
   })
 
@@ -178,8 +178,8 @@ describe('a screenshot pasted in the composer', () => {
     await pressEnter()
     const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string; images?: Array<{ name: string }> }]
     expect(request.images?.map((image) => image.name)).toEqual(['image-1.png', 'image-2.png'])
-    expect(request.content).toContain('image-1.png (/tmp/mousse-attachments/thread-a/1a2b3c4d-image-1.png)')
-    expect(request.content).toContain('image-2.png (/tmp/mousse-attachments/thread-a/1a2b3c4d-image-2.png)')
+    expect(request.content).toContain('image-1.png (/kept/thread-a/image-1.png)')
+    expect(request.content).toContain('image-2.png (/kept/thread-a/image-2.png)')
   })
 })
 
@@ -194,43 +194,46 @@ describe('an image attached in the composer', () => {
     expect(host.querySelector('.composer-attachments img')).toBeNull()
     await type('and this?')
     await pressEnter()
-    expect(threads.attachmentPath).toHaveBeenCalledWith(heic, 'thread-a')
     const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string; images?: unknown[] }]
-    expect(request.content).toContain('photo.heic (/tmp/mousse-attachments/thread-a/1a2b3c4d-photo.heic)')
+    expect(request.content).toContain('photo.heic (/kept/thread-a/photo.heic)')
     expect(request.images ?? []).toEqual([])
   })
 })
 
-describe('a file picked from outside the thread folder, sent as a copy kept with the thread', () => {
-  const own = '/Users/me/Recordings/x.mp4'
-  const copy = '/tmp/mousse-attachments/thread-a/1a2b3c4d-x.mp4'
-  let clip: File
+describe('a file whose place on this computer is gone when the message is sent', () => {
+  const missing = () => Object.assign(new Error('It is no longer on this computer.'), { code: 'file_not_found' })
+  const contentSent = () => ((orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]?.[1] as { content: string } | undefined)?.content
 
-  beforeEach(() => {
-    clip = new File([new Uint8Array([0, 0, 0, 24])], 'x.mp4', { type: 'video/mp4' })
-    ownPath = (file) => (file === clip ? own : '')
-    threads.attachmentPath = vi.fn(async () => copy)
-    threads.discardAttachmentCopy = vi.fn(async () => true)
-  })
-
-  async function sendClip(text = 'what happens at 0:03?'): Promise<void> {
+  it('a pasted one is written again, as the composer still has it', async () => {
+    let writes = 0
+    threads.attachmentPath = vi.fn(async (file: File) => `/tmp/mousse-pasted/${writes += 1}/${file.name}`)
+    threads.keepAttachment = vi.fn(async (_threadId: string, path: string) => {
+      if (path.includes('/1/')) throw missing()
+      return '/kept/thread-a/notes.txt'
+    })
     await mount()
-    expect(await paste([clip])).toBe(true)
-    await type(text)
+    await paste([new File(['notes'], 'notes.txt', { type: 'text/plain' })])
+    await type('read this')
     await pressEnter()
-  }
-
-  it('names the copy and keeps it once the message is sent', async () => {
-    await sendClip()
-    const [, request] = (orchestrator.sendToThread as ReturnType<typeof vi.fn>).mock.calls[0]! as [string, { content: string }]
-    expect(request.content).toContain(`[Attached files: x.mp4 (${copy})]`)
-    expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
+    expect(contentSent()).toBe('read this\n\n[Attached files: notes.txt (/kept/thread-a/notes.txt)]')
   })
 
-  it('keeps the copy when the send has no answer, as the message may be there', async () => {
-    orchestrator.sendToThread = vi.fn(async () => { throw Object.assign(new Error('No answer'), { code: 'outcome_uncertain' }) })
-    await sendClip()
-    expect(orchestrator.sendToThread).toHaveBeenCalled()
-    expect(threads.discardAttachmentCopy).not.toHaveBeenCalled()
+  it('a picked one keeps the message here and says so; a picked image goes, as the message has it', async () => {
+    ownPath = (file) => `/Downloads/${file.name}`
+    threads.attachmentPath = vi.fn(async (file: File) => ownPath(file))
+    threads.keepAttachment = vi.fn(async () => { throw missing() })
+    await mount()
+    await paste([new File(['%PDF'], 'report.pdf', { type: 'application/pdf' })])
+    await type('read this')
+    await pressEnter()
+    expect(orchestrator.sendToThread).not.toHaveBeenCalled()
+    expect(host.textContent).toContain('It is no longer on this computer.')
+    expect(chipNames()).toContain('report.pdf')
+
+    await act(async () => { host.querySelector<HTMLButtonElement>('.composer-attachments button[aria-label^="Remove"]')!.click() })
+    await paste([png('shot.png')])
+    await settle()
+    await pressEnter()
+    expect(contentSent()).toContain('read this')
   })
 })

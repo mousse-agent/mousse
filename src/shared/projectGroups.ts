@@ -67,3 +67,17 @@ export function projectGroupIds(projects: readonly GroupableProject[]): Map<stri
   for (const [id, group] of groupOf) groupOf.set(id, representative.get(root(group))!.id)
   return groupOf
 }
+
+/**
+ * A project list with the origin already known for the rows that come without one: a service that just
+ * started lists its projects before it has read their repositories, and the groups must not come apart until it has.
+ */
+export function withHeldOrigins(incoming: Project[], held: readonly Project[] = []): Project[] {
+  const byId = new Map(held.map((project) => [project.id, project]))
+  return incoming.map((project) => {
+    const known = byId.get(project.id)
+    return known && known.path === project.path && project.repositoryOrigin === undefined && known.repositoryOrigin !== undefined
+      ? { ...project, repositoryOrigin: known.repositoryOrigin }
+      : project
+  })
+}

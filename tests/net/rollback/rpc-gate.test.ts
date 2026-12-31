@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { allow } from '../../access/modes'
 import { newId, type StreamDescriptor } from '../../../src/shared/net'
 
 const cleanup: Array<() => void | Promise<void>> = []
@@ -30,10 +31,10 @@ async function fixture() {
   await caller.net.request('net.protect', { passphrase: 'rpc-gate-caller' })
   const node = target.net.runtime().identity.self()!.node
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'))
+  allow(target.net.runtime().devices, caller.net.runtime().identity.self()!.node, 'full')
   const session = caller.net.session(node),
-    thread = target.threads.createThread('Retained Bridge result'),
     id = newId('rpc')
-  const result = await session.rpc('threads.get', { threadId: thread.id }, { id, deadlineMs: 5000 })
+  const result = await session.rpc('threads.create', { name: 'Retained Bridge result' }, { id, idem: 'retained', deadlineMs: 5000 })
   expect(await session.rpcResult(id, { deadlineMs: 5000 })).toEqual(result)
   await target.net
     .runtime()

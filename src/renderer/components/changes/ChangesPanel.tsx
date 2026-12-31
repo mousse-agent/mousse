@@ -4,6 +4,7 @@ import { Check, ChevronDown, ChevronRight, MessageSquare, MoreHorizontal } from 
 import { joinReviewPath, type ChatReference } from '../../../shared/chatReferences'
 import type { ReviewFileEntry, ReviewScope } from '../../../shared/review'
 import { AGENT_WORKING_MESSAGE } from '../../../shared/types'
+import { shownServiceThread } from '../../lib/newChats'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
 import { initGitRepository, refreshGitStatus, useGitStatusStore } from '../../stores/gitStatusStore'
@@ -16,6 +17,7 @@ import { isQualifiedId } from '../../../shared/threadRef'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { dismissToastByKey, showToast } from '../ui/Toast'
+import { Checkbox } from '../ui/Tick'
 import { useGitActionRunner } from '../git/useGitActionRunner'
 import { runSync, whileFolder, type SyncRequest } from '../git/gitSyncActions'
 import { IDLE_SYNC_ACTIVITY, syncLabel, syncState, type SyncActivity } from '../git/gitSyncLogic'
@@ -38,6 +40,7 @@ import {
 } from './changesApi'
 import {
   changesKeyAction,
+  isTextInput,
   defaultScope,
   fileSignature,
   hunkLineCounts,
@@ -81,6 +84,7 @@ import { ChangesDiff, type HunkActions, type LineRange } from './ChangesDiff'
 import { ChangesFooter } from './ChangesFooter'
 import { ChangesHeader, type SyncChipModel } from './ChangesHeader'
 import { startDragOut } from '../../lib/fileDragOut'
+import { KeyHelp } from './KeyHelp'
 import { FileJump, type JumpRow } from './FileJump'
 import { MenuButton } from './MenuButton'
 import './changes.css'
@@ -102,14 +106,6 @@ interface Row extends ReviewFileEntry {
   api?: ChangedFile
   /** On Uncommitted: which of Git's two diffs the file is in, so its card reads both ends. */
   parts?: UncommittedParts
-}
-
-function isTextInput(target: EventTarget | null): boolean {
-  const element = target as HTMLElement | null
-  if (!element) return false
-  if (element.isContentEditable) return true
-  const tag = element.tagName
-  return tag === 'TEXTAREA' || (tag === 'INPUT' && !['checkbox', 'radio', 'button'].includes((element as HTMLInputElement).type)) || tag === 'SELECT'
 }
 
 /**
@@ -149,7 +145,8 @@ function readsInOrder(): () => () => boolean {
  * file cards (only the open card renders a diff) and a footer with one next step.
  */
 export function ChangesPanel() {
-  const threadId = useAppStore((s) => s.activeThreadId)
+  const chatId = useAppStore((s) => s.activeThreadId)
+  const threadId = useAppStore(shownServiceThread)
   const thread = useAppStore((s) => s.threads.find((item) => item.id === s.activeThreadId))
   const phase = useAppStore((s) => (s.activeThreadId ? s.turnStates[s.activeThreadId]?.phase : undefined))
   const ignoreWhitespace = useAppStore((s) => s.reviewIgnoreWhitespace)
@@ -163,7 +160,7 @@ export function ChangesPanel() {
   const scopeThreadId = location.workspaceThreadId
   const generation = location.workspaceGeneration
   const gitScope = useMemo(() => gitScopeFor({ projectId: scopeProjectId, workspaceThreadId: scopeThreadId, workspaceGeneration: generation }), [scopeProjectId, scopeThreadId, generation])
-  const stateKey = threadId ?? (folderId ? `folder:${folderId}` : null)
+  const stateKey = chatId ?? (folderId ? `folder:${folderId}` : null)
   const threadState = useChangesStore((s) => (stateKey ? s.byThread[stateKey] : undefined))
   const viewed = useChangesStore((s) => s.viewed)
   const computer = useComputer(thread?.node)
@@ -457,7 +454,7 @@ export function ChangesPanel() {
     onDefaultBranch: (source.lookup as { isDefaultBranch?: boolean } | null)?.isDefaultBranch === true,
     push: model?.pushButton ? { label: model.pushButton.label, count: model.pushButton.count, enabled: model.pushButton.disabledReason === undefined } : null,
     canCreatePullRequest: model?.createRow != null,
-    pullRequest: prRow?.kind === 'found' ? { number: prRow.value, checks: prRow.checks } : null
+    pullRequest: prRow?.kind === 'found' ? { number: prRow.value, url: prRow.url, checks: prRow.checks } : null
   })
   // Hunks are computed with whitespace changes, so Include and Revert wait while the tab ignores whitespace.
   const revertScope = revertAllowed({ scopeId, showsUncommitted, turnRunning: false, apiAvailable: api !== null })
@@ -972,16 +969,12 @@ export function ChangesPanel() {
                 }}
               >
                 {showChecks && included !== null && row.api && (
-                  <input
-                    type="checkbox"
-                    className="changes-row-check"
+                  <Checkbox
                     aria-label={`Include ${row.path}`}
                     checked={included === 'yes'}
                     disabled={!canInclude}
                     title={canInclude ? undefined : offReason ?? undefined}
-                    ref={(element) => {
-                      if (element) element.indeterminate = included === 'partial'
-                    }}
+                    partial={included === 'partial'}
                     onClick={(event) => event.stopPropagation()}
                     onChange={(event) => row.api && void include(row.api, event.target.checked)}
                   />
@@ -1109,16 +1102,7 @@ export function ChangesPanel() {
         onPick={(path) => setOpen(path)}
         onClose={() => setJumpOpen(false)}
       />
-      <Modal open={helpOpen} title="Keyboard shortcuts" onClose={() => setHelpOpen(false)} className="changes-help">
-        <dl className="changes-help-list">
-          {KEY_HELP.map(([key, text]) => (
-            <div key={key} className="changes-help-row">
-              <dt><kbd>{key}</kbd></dt>
-              <dd>{text}</dd>
-            </div>
-          ))}
-        </dl>
-      </Modal>
+      <KeyHelp open={helpOpen} keys={KEY_HELP} onClose={() => setHelpOpen(false)} />
       <Modal open={reverted !== null} title="Restore reverted" onClose={() => setReverted(null)} className="changes-restore">
         {reverted && reverted.length === 0 ? (
           <p className="changes-empty">Nothing to restore</p>

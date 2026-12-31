@@ -4,6 +4,7 @@ import type { Migration } from './ProfileDatabase'
  * The run database's schema (docs/run-engine/SPEC.md §3): the starting schema, version 25, which a new database gets
  * whole, then one step for each later version. A database below the starting schema is refused before it is opened
  * (`OLDEST_SCHEMA` in `ProfileDatabase.ts`). The next step goes at the end with the next version.
+ * Do not add a column to a big table (`thread_events`): SQLite then reads the whole table (STRICT). A step that must sets `readsAll`.
  */
 export const RUN_MIGRATIONS: readonly Migration[] = [
   {
@@ -750,6 +751,7 @@ CREATE TABLE provider_background_work(
     // `packed`: a large event's JSON, compressed (`eventPayload.ts`); null when `payload` holds it, as in every row before
     // this. Adding the column changes no row. `restoreTextPayloads` goes back to 40.
     version: 41,
+    readsAll: true,
     sql: `
 ALTER TABLE thread_events ADD COLUMN packed BLOB;
 `
@@ -778,6 +780,25 @@ CREATE TABLE moved_commands(
   told_turn    TEXT,
   PRIMARY KEY(thread_id, call_id)
 ) STRICT;
+`
+  },
+  {
+    // Who started a run, and the work an inbox row is about (`Starter`): `local`, the node of the computer it came from,
+    // or `unknown`. Rows from before it don't say. `restoreTextPayloads` takes both columns out again.
+    version: 43,
+    sql: `
+ALTER TABLE runs ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE inbox ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+`
+  },
+  {
+    // Who asked for what is kept until another computer takes it (`Starter`): the Stop of a thread launched there, and the
+    // archive and expiry of a subagent there. `restoreTextPayloads` takes the columns out again.
+    version: 44,
+    sql: `
+ALTER TABLE remote_launches ADD COLUMN stop_starter TEXT;
+ALTER TABLE remote_archive ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE remote_expiry ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
 `
   }
 ]

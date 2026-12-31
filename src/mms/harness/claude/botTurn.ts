@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import type { Options, Settings } from '@anthropic-ai/claude-agent-sdk'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { BotAuthority, BotMcpTool } from '../../../shared/bots/personal/authority'
-import { botSandboxRefusal, type BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
+import { BOT_COMMAND_RUN_LINE, botSandboxRefusal, type BotSandboxPolicy } from '../../../shared/bots/personal/sandbox'
 import { claudeSandboxStartFailure } from '../../bots/sandbox/claudeSupport'
 import { claudeHelperFolders } from '../../bots/sandbox/linuxHelpers'
 import { heldToolEnv } from '../../bots/sandbox/mousseRunner'
@@ -137,7 +137,8 @@ export function claudeHeldCommandEnvFile(input: { scratch: string; network: Clau
  *   environment;
  * - `held`: in Claude Code's sandbox (`claudeBotSandbox`), with the network blocked, or open through Mousse's proxy
  *   on `proxyPort` (`sharedBotConnectProxy`);
- * - `unavailable`: Bash is not offered, and the gate refuses every command with `refusal`.
+ * - `unavailable`: Bash is not offered, and the gate refuses every command with `refusal`: the sandbox can't start, or
+ *   Mousse's runner runs them for it (`command_run`, a network Claude Code can't give).
  */
 export type ClaudeCommands =
   | { kind: 'open' }
@@ -156,6 +157,7 @@ export type ClaudeHeldNetwork = { kind: 'blocked' } | { kind: 'open'; proxyPort:
 export function claudeCommands(policy: BotSandboxPolicy, computer: string, proxyPort?: number): ClaudeCommands | undefined {
   if (policy.kind === 'open') return { kind: 'open' }
   if (policy.kind === 'unavailable') return { kind: 'unavailable', refusal: botSandboxRefusal(policy, computer) }
+  if (policy.runner) return { kind: 'unavailable', refusal: BOT_COMMAND_RUN_LINE }
   if (policy.network.kind === 'blocked') return { kind: 'held', network: 'blocked' }
   return proxyPort === undefined ? undefined : { kind: 'held', network: 'open', proxyPort }
 }

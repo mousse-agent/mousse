@@ -8,8 +8,9 @@ import { BOT_SANDBOX_RUNTIME_NAMES, botSandboxAllowanceOf, type BotSandboxGivenN
 export interface BotSandboxSupport {
   runtime: BotSandboxRuntime
   /**
-   * The networks it gives held commands (`gives`), and which of them a saved `open` means here (`open`). The resolver
-   * makes any other choice unavailable (`network_mode`), and hands the probe, `reach` and the launch only what it gives.
+   * The networks it gives held commands (`gives`), and which of them a saved `open` means here (`open`). For any other
+   * choice the resolver takes Mousse's runner (`stand`), or is unavailable (`network_mode`) where that can't give it
+   * either; it hands the probe, `reach` and the launch only what the launcher gives.
    */
   networks: { gives: readonly BotSandboxNetworkKind[]; open: Exclude<BotSandboxNetworkKind, 'blocked'> }
   /**
@@ -68,15 +69,19 @@ export type BotSandboxTarget = { instanceId: string } | { runner: 'mousse' }
 /**
  * The one resolver of a bot's command sandbox on the computer that runs it (docs/plans/bot-sandbox-setting.md). From the
  * owner's setting, the launcher's adapter, and the kind of launch, it gives exactly one `BotSandboxPolicy`, which About,
- * the chat card, the bot's system text and every launch read. Only a successful start is kept; a failed one is probed
- * again at the next turn, at a recheck and after the owner changes the setting, and a real start failure of a launch
- * (`startFailed`) drops what was kept and makes the policy unavailable until it starts again. No Mousse restart.
+ * the chat card, the bot's system text and every launch read. A provider that can't hold commands with the chosen network
+ * itself has them held by Mousse's runner (`stand`), so each choice means the same on every provider. Only a successful
+ * start is kept; a failed one is probed again at the next turn, at a recheck and after the owner changes the setting, and
+ * a real start failure of a launch (`startFailed`) drops what was kept and makes the policy unavailable until it starts
+ * again. No Mousse restart.
  */
 export class BotSandboxResolver {
   /** Successful probes, by launcher key and network. */
   private readonly started = new Set<string>()
   /** The last failure of each launcher and network, kept until a probe starts it. */
   private readonly failed = new Map<string, BotSandboxUnavailable>()
+  /** The launchers and networks whose last probe did not start: a provider's here is held by Mousse's runner (`stand`). */
+  private readonly refused = new Set<string>()
   /** Probes under way, so a burst of launches starts one. */
   private readonly probing = new Map<string, Promise<BotSandboxUnavailable | undefined>>()
 
@@ -86,6 +91,30 @@ export class BotSandboxResolver {
     /** The folder the bot's work runs in (`BotSandboxBot.folder`). */
     folder?(botId: string): string | undefined
   }) {}
+
+  /**
+   * The launcher that holds the commands of `target`: a provider entry's own sandbox where it gives the chosen network,
+   * else Mousse's runner (`runner`), on the computers the runner has a sandbox for. A provider's sandbox whose probe did
+   * not start here is held by the runner too, unless the runner can't start either: then it stays the provider's, with its
+   * card and Repair. Decided without starting anything.
+   */
+  private stand(botId: string, target: BotSandboxTarget, override?: BotSandboxGivenNetwork): { support: BotSandboxSupport | undefined; runner?: true } {
+    const support = this.deps.support(target)
+    const setting = this.deps.setting(botId)
+    if ('runner' in target || !support || setting.sandbox === 'off') return { support }
+    const refused = (launcher: BotSandboxSupport) => this.refused.has(this.keyOf(launcher, override ?? givenNetwork(setting.network, launcher)))
+    const cannot = this.cannotHold(botId, setting, support, override)
+    if (!cannot && !refused(support)) return { support }
+    const runner = this.deps.support({ runner: 'mousse' })
+    if (!runner) return { support }
+    const runnerCannot = this.cannotHold(botId, setting, runner, override)
+    return (cannot ? runnerCannot?.reason !== 'unsupported_os' : !runnerCannot && !refused(runner)) ? { support: runner, runner: true } : { support }
+  }
+
+  /** The launcher whose sandbox `target`'s commands run in now, as its card and waiting work name it (`stand`). */
+  launcher(botId: string, target: BotSandboxTarget): BotSandboxTarget {
+    return this.stand(botId, target).runner ? { runner: 'mousse' } : target
+  }
 
   private keyOf(support: BotSandboxSupport, network: BotSandboxGivenNetwork): string {
     return `${support.runtime}\u0000${support.key}\u0000${network.kind}`
@@ -126,8 +155,8 @@ export class BotSandboxResolver {
   /** `resolve` without the owner's allowances; `network` in place of the one the setting gives. */
   private async resolveWith(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch, override?: BotSandboxGivenNetwork): Promise<BotSandboxPolicy> {
     const setting = this.deps.setting(botId)
-    const support = this.deps.support(target)
-    const early = this.decided(botId, setting, support, launch, override)
+    const { support, runner } = this.stand(botId, target, override)
+    const early = this.decided(botId, setting, support, override)
     if (early) return early
     const network = override ?? givenNetwork(setting.network, support!)
     const key = this.keyOf(support!, network)
@@ -141,9 +170,13 @@ export class BotSandboxResolver {
       const outcome = await probe
       if (outcome) {
         this.failed.set(key, outcome)
+        this.refused.add(key)
         this.started.delete(key)
+        // A provider's that did not start: the runner's turn.
+        if (!runner && this.stand(botId, target, override).runner) return this.resolveWith(botId, target, launch, override)
       } else {
         this.failed.delete(key)
+        this.refused.delete(key)
         this.started.add(key)
       }
     }
@@ -165,27 +198,32 @@ export class BotSandboxResolver {
 
   private resolveNowWith(botId: string, target: BotSandboxTarget, launch: BotSandboxLaunch, override?: BotSandboxGivenNetwork): BotSandboxPolicy {
     const setting = this.deps.setting(botId)
-    const support = this.deps.support(target)
-    const early = this.decided(botId, setting, support, launch, override)
+    const { support, runner } = this.stand(botId, target, override)
+    const early = this.decided(botId, setting, support, override)
     if (early) return early
     const network = override ?? givenNetwork(setting.network, support!)
     const failure = this.failed.get(this.keyOf(support!, network))
     if (failure) return { kind: 'unavailable', revision: setting.revision, ...failure }
-    return { kind: 'held', revision: setting.revision, network, ...(support!.readsAll ? { readsAll: true as const } : {}) }
+    return { kind: 'held', revision: setting.revision, network, ...(support!.readsAll ? { readsAll: true as const } : {}), ...(runner ? { runner } : {}) }
   }
 
   /** Off, a launcher with no sandbox here, or a network it can't give: decided without a probe. */
-  private decided(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport | undefined, _launch: BotSandboxLaunch, override?: BotSandboxGivenNetwork): BotSandboxPolicy | undefined {
+  private decided(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport | undefined, override?: BotSandboxGivenNetwork): BotSandboxPolicy | undefined {
     if (setting.sandbox === 'off') return { kind: 'open', revision: setting.revision }
     if (!support) return { kind: 'unavailable', revision: setting.revision, reason: 'start_failed', provider: 'This provider', repair: 'none' }
+    const cannot = this.cannotHold(botId, setting, support, override)
+    return cannot && { kind: 'unavailable', revision: setting.revision, ...cannot }
+  }
+
+  /** Why `support` can't hold the bot's commands with the chosen network here, whatever it starts: undefined when it may. */
+  private cannotHold(botId: string, setting: BotSandboxSetting, support: BotSandboxSupport, override?: BotSandboxGivenNetwork): BotSandboxUnavailable | undefined {
     const folder = this.deps.folder?.(botId)
     const network = override ?? givenNetwork(setting.network, support)
     const unsupported = support.unsupported?.(network, folder !== undefined ? { folder } : {})
-    if (unsupported) return { kind: 'unavailable', revision: setting.revision, ...unsupported }
+    if (unsupported) return unsupported
     // Never a wider or narrower network in place of the one chosen.
-    if (!support.networks.gives.includes(network.kind))
-      return { kind: 'unavailable', revision: setting.revision, reason: 'network_mode', provider: BOT_SANDBOX_RUNTIME_NAMES[support.runtime], network: network.kind, repair: 'none' }
-    return undefined
+    return support.networks.gives.includes(network.kind) ? undefined
+      : { reason: 'network_mode', provider: BOT_SANDBOX_RUNTIME_NAMES[support.runtime], network: network.kind, repair: 'none' }
   }
 
   /**
@@ -193,7 +231,7 @@ export class BotSandboxResolver {
    * launcher reads as unavailable until a probe starts it again.
    */
   startFailed(botId: string, target: BotSandboxTarget, unavailable: BotSandboxUnavailable): void {
-    const support = this.deps.support(target)
+    const { support } = this.stand(botId, target)
     if (!support) return
     // The owner's command rules for one bot's working folder (`command_rules`) are that bot's, not the launcher's: they
     // are read again at each resolve for the bot's own folder (`unsupported`), so another bot on the launcher never
@@ -211,8 +249,8 @@ export class BotSandboxResolver {
    */
   probed(botId: string, target: BotSandboxTarget): boolean {
     const setting = this.deps.setting(botId)
-    const support = this.deps.support(target)
-    if (this.decided(botId, setting, support, 'work')) return true
+    const { support } = this.stand(botId, target)
+    if (this.decided(botId, setting, support)) return true
     const key = this.keyOf(support!, givenNetwork(setting.network, support!))
     return this.started.has(key) || this.failed.has(key)
   }
@@ -224,7 +262,7 @@ export class BotSandboxResolver {
 
   /** How far a held command of `target` reaches here, for the subagent hold rule; undefined for an unknown launcher. */
   reach(botId: string, target: BotSandboxTarget): BotCommandHold | undefined {
-    const support = this.deps.support(target)
+    const { support } = this.stand(botId, target)
     return support?.reach(givenNetwork(this.deps.setting(botId).network, support))
   }
 }

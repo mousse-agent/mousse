@@ -88,8 +88,12 @@ interface ThreadsContextMenuProps {
   onTrustGitSettings?: () => void
   /** Projects only: start a thread in the project. */
   onNewThread?: () => void
+  /** Why no thread can start in the project now: New thread is greyed out and says it. */
+  newThreadRefused?: string
   /** Projects only: start a thread from one of the project's pull requests. */
   onNewThreadFromPullRequest?: () => void
+  /** The same for one from a pull request, which starts on the computer the menu acts on. */
+  pullRequestRefused?: string
   /** Projects of this computer only: the file manager. */
   reveal?: ProjectOpener
   /** Projects only: copy the folder's path. */
@@ -201,7 +205,9 @@ export function ThreadsContextMenu({
   onProjectSettings,
   onTrustGitSettings,
   onNewThread,
+  newThreadRefused,
   onNewThreadFromPullRequest,
+  pullRequestRefused,
   reveal,
   onCopyPath,
   onCopyReference,
@@ -217,7 +223,7 @@ export function ThreadsContextMenu({
         <div className="threads-context-menu-label" role="presentation">On {target.computerName}</div>
       )}
       {target.type === 'project' && onNewThread && (
-        <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThread}>
+        <button type="button" className="threads-context-menu-item" role="menuitem" aria-disabled={newThreadRefused ? true : undefined} title={newThreadRefused} onClick={newThreadRefused ? undefined : onNewThread}>
           <MessageSquarePlus />
           <span>New thread</span>
         </button>
@@ -329,7 +335,7 @@ export function ThreadsContextMenu({
           {(onNewThread || !target.archived || reveal || onCopyPath) && <Separator />}
           <Submenu icon={<GitBranch />} label="Git">
             {onNewThreadFromPullRequest && (
-              <button type="button" className="threads-context-menu-item" role="menuitem" onClick={onNewThreadFromPullRequest}>
+              <button type="button" className="threads-context-menu-item" role="menuitem" aria-disabled={pullRequestRefused ? true : undefined} title={pullRequestRefused} onClick={pullRequestRefused ? undefined : onNewThreadFromPullRequest}>
                 <GitPullRequest />
                 <span>New thread from a pull request</span>
               </button>
@@ -453,16 +459,16 @@ export interface BotRowMenuTarget {
   offlineComputer?: string
   /**
    * What is set up on the bot itself. `off`: why it can't be from here (a bot of another computer that is offline, or
-   * where this computer has only Use bot access); the items show greyed with it as their tooltip. `builtIn`: a built-in
+   * where this computer has only Use); the items show greyed with it as their tooltip. `builtIn`: a built-in
    * bot (Mousse), which has no Delete.
    */
-  setup?: { paused: boolean; canWall: boolean; off?: string; wallTitle?: string; builtIn?: boolean }
+  setup?: { paused: boolean; wall: { on: boolean; label: string; title: string }; off?: string; builtIn?: boolean }
 }
 
 /**
  * A bot's menu in the Bots list (right-click or the menu key): Pin, Mark as read or unread, Mute and Hide, kept on this
  * computer and working while the bot's computer is offline (except Mark as read of messages counted there); its
- * checklist; and for this computer's bots, About, Rename, Change look, Pause or Resume, Make private and Delete.
+ * checklist; and for this computer's bots, About, Rename, Change look, Pause or Resume, private or not, and Delete.
  */
 export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: number; target: BotRowMenuTarget; onClose: () => void; onAction: (action: BotRowAction) => void }) {
   const item = (action: BotRowAction, icon: ReactNode, label: string, options: { title?: string; off?: string; danger?: boolean } = {}) => (
@@ -496,7 +502,7 @@ export function BotRowMenu({ x, y, target, onClose, onAction }: { x: number; y: 
           {item('rename', <EditRegular />, 'Rename', { off: setup.off })}
           {item('look', <Image />, 'Change look', { off: setup.off })}
           {item('pause', setup.paused ? <Play /> : <Pause />, setup.paused ? 'Resume' : 'Pause', { off: setup.off })}
-          {setup.canWall && item('private', <Lock />, 'Make private', { title: setup.wallTitle ?? 'Only this computer reaches it. Change it in About.', off: setup.off })}
+          {item('private', setup.wall.on ? <Lock /> : <Eye />, setup.wall.label, { title: setup.wall.title, off: setup.off })}
           {!setup.builtIn && <>
             <Separator />
             {item('delete', <DeleteRegular />, 'Delete bot', { danger: true, off: setup.off })}

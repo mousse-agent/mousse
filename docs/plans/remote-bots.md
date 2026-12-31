@@ -20,7 +20,7 @@ The look follows the Threads tab: the same rows, badge and filter.
 4. **A remote bot works like a local one:** live chat with replies streaming in, files and images both ways, asks and cards, Stop, reactions, its applets and its live browser view.
 5. **The bot's computer goes offline:** its bots stay listed from the last copy, greyed, the face dozing under a moon (idle bots already sleep with a "z"; the moon tells the two apart), the badge struck through. The chat opens read-only; Send and every action that needs the bot's computer are disabled with "<Computer> is offline". Nothing is queued. When the computer is back, the chat goes live again.
 6. **Notifications:** another computer's bot notifies here as a local bot does, with the same grouping, sound limits and withdrawal once read, unless the bot is muted here.
-7. **New bot:** "Lives on" offers each computer where this one has Full bot access. When the owner has more than one device, New bot has a Devices step (below).
+7. **New bot:** "Lives on" offers each computer where this one has Full bot access. When the owner has more than one device, New bot has Devices under More options (below).
 8. **Losing access:** when the bot's computer lowers this device to Off, or takes it off the bot's Devices, the bot leaves the list here with its copy, marks and notifications. A message still queued from here is not delivered (existing: "Not delivered: the device it came from can no longer reach me."). An open chat says the bot is no longer there.
 
 An illustrative mockup of the list, filter, offline row and menu was agreed in the planning chat; the real rows reuse `BotRow`, `BotFace` and `ComputerBadgeView`.
@@ -38,28 +38,22 @@ A setting on each device's row in Settings → Devices on the computer that hold
 | **Full** | Everything this computer's own window can, except the few calls kept to that window (below): rename, look, instructions, pause/resume, grant or revoke permissions (answering an ask is a grant), model and rows, schedules, cancel reminders, edit or forget memory, clear the chat, reset, delete, take over the browser, change the bot's Devices, and make new bots here. |
 
 - **Full bot access never widens thread access.** Granting a bot a permission that runs threads in Full access ("Use your threads", or any permission marked as needing Full access) also needs the device's thread ceiling here to be Full access (`limitOf(context) === 'full'`, as today). A device at Full bot access with a lower ceiling can grant everything else.
-- **Kept to this computer's window** (level `local`): exporting memory to a folder (`bots.memory.export`, and answering an `export_memory` ask), and choosing files for a page from this computer's own file dialog (`bots.browser.files`). Local calls keep their client checks: `bots.permissions.set` and `bots.devices.*` still refuse the command line and agents on this computer.
+- **Kept to this computer's window** (level `local`): exporting memory to a folder (`bots.memory.export`, and answering an `export_memory` ask), and choosing files for a page from this computer's own file dialog (`bots.browser.files`). Local calls keep their client checks: `bots.permissions.set` and `bots.private.set` still refuse the command line and agents on this computer.
 - The access presets set it with their other switches: View and chat and Work on threads give **Use**, Full control gives **Full**. It can be changed on its own, which shows the preset as Custom. The bot level is not one of the fields that decide Full control elsewhere (`accessPresetOf` for remote updates, `roleForLevel` for the engine grant role): lowering a Full control device's bot level changes nothing about its threads, updates or connection.
 - The speech methods (`speech.*`), classed with bot chat today, keep their current rule under a class of their own; they do not follow the bot level.
 - A new device starts at **Use**. With each bot's Devices starting at this computer only (below), a new device still reaches no bot until the owner adds it.
 - It replaces the on/off "Bots on this computer" switch (`net_node_policy.bots`) and the computer-wide "Share bots with other devices" switch. Setting every device to Off is what Share bots off did.
 - The bot's own permissions and the rules its creator gave it always hold, whatever the level. A turn started from another device is still held to that device's thread permission ceiling here (`BotOwnerTurn.limit`).
 
-### Which devices reach a bot
+### Who sees a bot
 
-Each bot's Devices choice (About → Devices) stays the second check: the devices that see this bot at all.
-
-- **A new bot reaches only its own computer.** When the owner has more than one device, New bot has a Devices step to tick others. About changes it later.
-- **A bot made from another computer** ("Lives on: Mac mini" chosen on the PC) also reaches the device that made it, ticked and locked in the step, so its maker is never shut out. The Devices step lists the target computer's devices, returned by `bots.model.choices` for that computer (device ids are each computer's own).
-- **The list is explicit.** "All my devices" goes away: a device linked later reaches no existing bot until the owner adds it to that bot.
-- **Existing bots on update:** a bot set to "All my devices" becomes a list of the devices linked at that moment, so no one loses access they had and new devices start outside.
-- A device left out finds no such bot (unchanged): in no list, and every call answers as for a bot that is not there.
+Replaced by `docs/plans/access-by-device.md`: a bot is seen only by devices with Full on its computer, and by the ones it is shared with (`docs/bots.md`, Which devices see a bot). For any other device the bot is not there: in no list, and every call answers as for a bot that does not exist.
 
 ## The shape
 
 | Piece | Owner | Where |
 |---|---|---|
-| A bot's state: definition, chat, asks, memory, files, browser, applets, Devices | The bot's computer | `bots.db`, the files folder, `device-access.json` (as today) |
+| A bot's state: definition, chat, asks, memory, files, browser, applets, whether it is private | The bot's computer | `bots.db`, the files folder, `private.json` |
 | Each device's bot level | The bot's computer | `net_node_policy`, a `bots` level in place of the boolean |
 | The one bot method table | Shared code | `BOT_METHODS` in `src/shared/bots/personal/methods.ts` |
 | Remote bots' rows and their copy on disk | The viewing computer | `RemoteBotRegistry`, fed by each computer's bots feed |
@@ -126,10 +120,10 @@ Opening the app or the Chats tab reads only memory and the copy on disk; it neve
 ## What goes away
 
 - The "Share bots with other devices" switch and the boolean "Bots on this computer" switch (replaced by the bot level).
-- The "All my devices" reach mode (replaced by an explicit list).
+- The "All my devices" reach mode (and the lists of devices that came after it).
 - `RemoteBotsPort` and the hand-written handlers in `remoteBotMethods`, the two `KEYS` tables (`RemoteBots.ts`, `registerMethods.ts`) and the hand-written bot rows in `METHOD_ACCESS`: all generated from `BOT_METHODS`.
 - The `bots_chat` and `bots_manage` access classes (replaced by the levels; `speech.*` gets a class of its own).
-- The refusal of every remote caller in `bots.devices.*` and `bots.permissions.set` (replaced by the Full level; local callers other than the window are still refused).
+- The refusal of every remote caller in `bots.private.set` and `bots.permissions.set` (replaced by the Full level; local callers other than the window are still refused).
 - `bots` in the threads lists stream (replaced by the bots feed).
 - `bots.chat.attachment` (replaced by `bots.chat.file`; it stays until the phone app moves to `bots.chat.file`, #2023).
 - Polling for remote rows; local bots keep `useBotsPolling` until it is replaced separately.

@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Loader2, Reply, Stop, VolumeHigh } from '../lib/icons'
 import { COMPOSER_QUOTE_EVENT, type ComposerQuoteDetail } from '../lib/composerQuotes'
+import { quoteSourceOf } from '../chat/components/agent-elements/quote-source'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
 
 /** Marks a conversation whose selected text can be replied to from its composer. */
@@ -36,11 +37,15 @@ function elementOf(node: Node): Element | null {
   return node instanceof Element ? node : node.parentElement
 }
 
-/** The shown composer nearest to `source`: the one of the same conversation. */
+/**
+ * The shown composer nearest to `source`: the one of the same conversation. It never looks past a chat's own section:
+ * a private conversation sits beside its Group channel, and words of one must not land in the box of the other.
+ */
 function composerFor(source: Element): HTMLTextAreaElement | null {
   for (let node: Element | null = source.parentElement; node; node = node.parentElement) {
     const found = [...node.querySelectorAll<HTMLTextAreaElement>('textarea.composer-input')].find((input) => !input.disabled && !input.closest('[inert]'))
     if (found) return found
+    if (node.matches('.chat-conversation')) return null
   }
   return null
 }
@@ -139,7 +144,11 @@ export function SelectionReplyButton() {
   const target = spot.target
   const reply = target
     ? () => {
-        const detail: ComposerQuoteDetail = { target, text: spot.text }
+        // The composer went or closed since (the channel now lets only admins post): the bar shows what is left.
+        const now = readSpot()
+        if (now?.target !== target) return setSpot(now)
+        const source = now.text === spot.text ? quoteSourceOf(window.getSelection()!.getRangeAt(0), spot.text) : undefined
+        const detail: ComposerQuoteDetail = { target, text: spot.text, ...(source ? { source } : {}) }
         window.dispatchEvent(new CustomEvent(COMPOSER_QUOTE_EVENT, { detail }))
         window.getSelection()?.removeAllRanges()
         setSpot(null)

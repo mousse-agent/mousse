@@ -270,7 +270,11 @@ describe('thread.db maintenance lane and quiesce', () => {
     mkdirSync(dir, { recursive: true })
     // Only quiesce's own wait runs out here: the timer that ends an unanswered checkpoint's worker never fires.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-    const client = new ThreadDbClient({ script: workerScript, syncTimeoutMs: 300 })
+    const client = new ThreadDbClient({ script: workerScript })
+    const held = new Int32Array(new SharedArrayBuffer(4))
+    // Short only while the checkpoint is held: a busy computer may need longer for the worker's start or a save.
+    const usual = (client as unknown as { syncTimeoutMs: number }).syncTimeoutMs
+    Object.defineProperty(client, 'syncTimeoutMs', { get: () => (Atomics.load(held, 0) === 1 ? 300 : usual) })
     try {
       const maintenance = await startedMaintenance(client, join(out, 'abandoned-checkpoint-spare'))
       client.callSync('create', dir)
@@ -278,7 +282,6 @@ describe('thread.db maintenance lane and quiesce', () => {
       client.quiesce(dir)
       const call = maintenance.callCancellable.bind(maintenance)
       let resume: (() => Promise<unknown>) | undefined
-      const held = new Int32Array(new SharedArrayBuffer(4))
       maintenance.callCancellable = (op, args) => {
         if (args[0] !== dir) return call(op, args)
         // Taken by the worker, paused before it opens the database; released by `resume`.
@@ -591,7 +594,7 @@ describe('thread.db maintenance lane and quiesce', () => {
       }
       return false
     }
-    expect(engine.checkpoint(dir, statSync(join(dir, 'thread.db')).ino, swap)).toEqual({ skipped: true })
+    expect(engine.checkpoint(dir, statSync(join(dir, 'thread.db'), { bigint: true }).ino, swap)).toEqual({ skipped: true })
     engine.closeAll()
     expect(swapped).toBe(true)
     expect(readFileSync(join(dir, 'thread.db')).equals(replacement)).toBe(true)
@@ -601,7 +604,7 @@ describe('thread.db maintenance lane and quiesce', () => {
     const dir = join(out, 'checkpoint-missing')
     mkdirSync(dir, { recursive: true })
     const engine = new threadDbEngine.ThreadDbEngine({ idleCloseMs: 0, checkpointOnClose: false })
-    expect(engine.checkpoint(dir, 1)).toEqual({ skipped: true })
+    expect(engine.checkpoint(dir, 1n)).toEqual({ skipped: true })
     expect(existsSync(join(dir, 'thread.db'))).toBe(false)
   })
 

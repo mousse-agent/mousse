@@ -31,8 +31,9 @@ import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { QUESTION_ANSWER_FORGOTTEN_TEXT, QUESTION_WORK_ASKED_TEXT } from '../../src/shared/bots/personal/questions'
 import { capturedRows } from '../../src/mms/bots/memory/capture'
-import { keepToolFiles, keepToolImages, resetToolImages } from '../../src/mms/bots/chat/toolImages'
-import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
+import { keepToolFiles, keepToolImages } from '../../src/mms/bots/chat/toolImages'
+import { remoteBotMessage, remoteBotMethods } from '../../src/mms/bridge/remote/RemoteBots'
+import type { NodeId } from '../../src/shared/net/ids'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -51,7 +52,6 @@ beforeEach(async () => {
 })
 afterEach(() => {
   f.close()
-  resetToolImages()
 })
 
 const call = <T = unknown>(method: string, params: Record<string, unknown>): Promise<T> => domains.dispatch(context, method, params) as Promise<T>
@@ -184,6 +184,24 @@ describe('work that asks', () => {
     expect(f.store.listActivations(botId).filter((row) => row.lane === 'chat')).toHaveLength(chatTurns + 1)
   })
 
+  it('one reply to the message that asked several answers them all: the work goes on once, told each question and the reply once', async () => {
+    const DAY = 'Which day suits you?'
+    const { workId } = await handOff('Flat hunt', 'several')
+    const work = await start(f, workId)
+    await tool('question_ask', work.prepared, work.payload.threadId, { questions: [FLATS, { question: DAY, choices: ['Saturday', 'Sunday'] }] })
+    const bubble = chatOf(f, botId).find((message) => message.questions && message.activationId === workId)!
+    await endTurn(work)
+    const chatTurns = f.store.listActivations(botId).filter((row) => row.lane === 'chat').length
+    const words = 'Flat B, and\nSunday if they can'
+    await f.bots.service.chatSend({ botId, text: words, clientRequestId: 'both', replyTo: bubble.id })
+    await flush()
+    expect(chatOf(f, botId).find((message) => message.id === bubble.id)?.questions?.map((question) => question.status)).toEqual(['answered', 'answered'])
+    expect(f.store.listActivations(botId).filter((row) => row.lane === 'chat')).toHaveLength(chatTurns)
+    const prompt = mainDispatches(workId).at(-1)!.prompt.text
+    expect(prompt).toContain(`1. "${FLATS.question}"\n2. "${DAY}"\nTheir reply: ${words}. Carry on where you left off.`)
+    for (const once of [FLATS.question, DAY, 'Sunday if they can']) expect(prompt.split(once)).toHaveLength(2)
+  })
+
   it('Skip carries the work on without an answer: it hears it was skipped, and nothing is written as the owner’s', async () => {
     const { workId, work, questionId } = await workThatAsks()
     await endTurn(work)
@@ -198,6 +216,83 @@ describe('work that asks', () => {
     // Closed: neither a tap nor another Skip answers it again.
     await expect(tap(questionId, 'Flat B')).rejects.toMatchObject({ code: 'question_answered' })
     await expect(call('bots.questions.skip', { botId, questionId })).rejects.toMatchObject({ code: 'question_answered' })
+  })
+
+  describe('goes on from the device it was answered on', () => {
+    const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+    const PHONE = `nod_${'7'.repeat(26)}` as NodeId
+    const from = (node: NodeId) => ({ node })
+    const cameFrom = (workId: string) => f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter
+    /** As the other computer's call reaches this one. */
+    const remotely = (node: NodeId, method: string, params: Record<string, unknown>) =>
+      Promise.resolve(remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === method)!.handle({ botId, ...params }, { caller: { node, user: 'owner' } } as never))
+    const answers: Array<[string, (asked: Awaited<ReturnType<typeof workThatAsks>>, node: NodeId) => Promise<unknown>]> = [
+      ['a tap', ({ questionId }, node) => remotely(node, 'bots.questions.answer', { questionId, choice: 'Flat B', clientRequestId: `tap-${node}` })],
+      ['a reply in words', ({ bubble }, node) => f.bots.service.chatSend({ botId, text: 'Neither', clientRequestId: `typed-${node}`, replyTo: bubble.id, from: from(node) })],
+      ['Skip', ({ questionId }, node) => remotely(node, 'bots.questions.skip', { questionId })]
+    ]
+
+    it.each(answers)('%s from another computer, also while its turn is still ending and over a restart', async (_how, answer) => {
+      for (const early of [false, true]) {
+        const asked = await workThatAsks('Flat hunt', `w-${early}`)
+        expect(cameFrom(asked.workId)).toBe('local')
+        if (!early) await endTurn(asked.work)
+        await answer(asked, early ? PHONE : LAPTOP)
+        // The turn that still ends stays as it was.
+        if (early) expect(f.store.activation(asked.workId)!.trigger.starter).toBe('local')
+        await restart()
+        if (early) await endTurn(asked.work)
+        await flush()
+        expect(mainDispatches(asked.workId)).toHaveLength(2)
+        expect(cameFrom(asked.workId)).toBe(early ? PHONE : LAPTOP)
+        await finish(f, (await start(f, asked.workId, mainDispatches(asked.workId).at(-1)!.n)).payload, 'completed', { text: 'Booked.' })
+      }
+    })
+
+    it('the chat passing on what they wrote there', async () => {
+      const { workId, work, questionId } = await workThatAsks()
+      await endTurn(work)
+      await f.bots.service.chatSend({ botId, text: 'Go with the second flat', clientRequestId: 'relay', from: from(LAPTOP) })
+      const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+      await start(f, turn.id)
+      expect(f.bots.relayAnswer(botId, turn.id, questionId, 'Flat B')).toMatchObject({ ok: true })
+      await flush()
+      expect(cameFrom(workId)).toBe(LAPTOP)
+    })
+
+    it.each([[LAPTOP, LAPTOP, LAPTOP], [LAPTOP, PHONE, `mixed:${LAPTOP}+${PHONE}`]] as const)('two questions, answered by %s and %s: %s', async (first, second, expected) => {
+      const { workId } = await handOff('Flat hunt', 'w1')
+      const work = await start(f, workId)
+      const { questionId } = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { ...FLATS, wait: false })).text) as { questionId: string }
+      const other = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { question: 'Which day?', choices: ['Friday', 'Saturday'] })).text) as { questionId: string }
+      await endTurn(work)
+      await f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: 'one', from: from(first) })
+      await f.bots.service.answerQuestion({ botId, questionId: other.questionId, choice: 'Friday', clientRequestId: 'two', from: from(second) })
+      await flush()
+      expect(mainDispatches(workId)).toHaveLength(2)
+      expect(cameFrom(workId)).toBe(expected)
+    })
+  })
+
+  it.each([['Skip', 'from both'], ['its time running out', 'from here']] as const)('a default taken by %s from the laptop, then an answer here to the other question: %s', async (how, expected) => {
+    const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+    const { workId } = await handOff('Flat hunt', 'w1')
+    f.store.setStarter(workId, LAPTOP)
+    const work = await start(f, workId)
+    const ask = async (args: Record<string, unknown>) => (JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, args)).text) as { questionId: string }).questionId
+    const minor = await ask({ ...FLATS, choices: ['Flat A', 'Flat B'], wait: false, ifNoAnswer: 'default', default: 'Flat A', after: 30 })
+    const other = await ask({ question: 'Which day?', choices: ['Friday', 'Saturday'] })
+    await endTurn(work)
+    if (how === 'Skip') await remoteBotMethods({ bots: () => f.bots.service }).find((entry) => entry.method === 'bots.questions.skip')!.handle({ botId, questionId: minor }, { caller: { node: LAPTOP, user: 'owner' } } as never)
+    else {
+      f.clock.now += 31 * 60_000
+      await f.bots.deliverDueReminders()
+    }
+    expect(f.store.question(minor)?.status).toBe('defaulted')
+    await tap(other, 'Friday')
+    await flush()
+    expect(mainDispatches(workId)).toHaveLength(2)
+    expect(f.runs.getRun(mainDispatches(workId).at(-1)!.runId!)!.starter).toBe(expected === 'from both' ? `mixed:${LAPTOP}+local` : 'local')
   })
 
   it('answering one piece of work’s question carries on only that one', async () => {
@@ -338,7 +433,7 @@ describe("the bot's browser", () => {
     const said = keepToolImages({ activationId: workId, filesFolder: work.prepared.authority.workspace!.files!, source: 'browser-screenshot', images: [{ data: PNG }], share: false })
     const saved = /Saved in your files folder: (.+?)\. Your owner sees it only when you show it/.exec(said ?? '')?.[1]
     expect(saved, said).toBeDefined()
-    expect(keepToolFiles(workId, [{ name: saved!.split(/[\\/]/).at(-1)!, path: saved! }])).toHaveLength(1)
+    expect(keepToolFiles(work.prepared.authority.waitingFiles!, [{ name: saved!.split(/[\\/]/).at(-1)!, path: saved! }])).toHaveLength(1)
     await tool('question_ask', work.prepared, work.payload.threadId, FLATS)
     const bubble = chatOf(f, botId).find((message) => message.question && message.activationId === workId)!
     expect(bubble.attachments).toEqual([expect.objectContaining({ name: expect.stringMatching(/^browser-screenshot-.+\.png$/) })])

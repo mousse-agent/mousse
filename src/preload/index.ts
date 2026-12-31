@@ -3,11 +3,13 @@ import type { MeetingAudioChunk, MeetingDetail, MeetingRecord, MeetingSegment, M
 import type { GitSetup } from '../shared/gitSetup'
 import type { LocalFilePreview } from '../shared/filePreview'
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron'
+import { GROUP_CONSENT_METHODS } from '../shared/groupPermissions'
 import type { BreachKind, MemoryNotice, MemoryStatus } from '../shared/diagnostics/memory'
 import type { WindowCacheSize } from '../shared/diagnostics/profiler'
 import { RENDERER_ERROR_CHANNEL, type RendererErrorReport } from '../shared/diagnostics/rendererError'
 import { readStartupAppearanceArgument } from '../shared/startupAppearance'
 import { readHomeFolderArgument } from '../shared/homeFolderArgument'
+import { KEPT_ZOOM_ARGUMENT, KEPT_ZOOM_CHANNEL } from '../shared/keptZoom'
 import { MAX_STAGED_FILE_BYTES, stagedFileTooLargeText } from '../shared/attachedFilesMarker'
 import { MAX_DRAG_BYTES, type FileDragAnswer, type FileDragRequest } from '../shared/fileDrag'
 import type { FontRole, LoadedGoogleFont } from '../shared/fontSettings'
@@ -15,11 +17,12 @@ import type { NetStatus } from '../shared/net/local'
 import type { ComputerStatusChange } from '../shared/netEngine/computerStatus'
 import type { ComputerProjectList } from '../shared/bridge/computerProjects'
 import type { ThreadToastPayload } from '../shared/threadToast'
-import type { HandedFileState } from '../shared/handedFiles'
-import type { RemoteAskResult, RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
+import type { HandedFileNow } from '../shared/handedFiles'
+import type { RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
+import type { SpeechConnections } from '../shared/speechProviders'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
 import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
 import type { WindowResizeEdge } from '../shared/windowResize'
@@ -28,9 +31,12 @@ import { WHATS_NEW_IPC, type WhatsNewState } from '../shared/changelog'
 import { REMOTE_UPDATE_IPC, type RemoteUpdateToast } from '../shared/remoteUpdates'
 import { ipcResult } from '../shared/ipcFailure'
 import type {
+  ExtensionAccountsView,
+  ExtensionAppPasswordRequest,
   ExtensionCatalogListRequest,
   ExtensionCatalogListResponse,
   ExtensionConnectionsView,
+  ExtensionGoogleSignInStartRequest,
   ExtensionInstallRequest,
   ExtensionListResponse,
   ExtensionMediaRequest,
@@ -117,6 +123,7 @@ import type {
   MainView,
   OrchestratorResponse,
   PermissionMode,
+  ThreadForkOptions,
   Project,
   PtyCreateRequest,
   PtyCreateResult,
@@ -152,6 +159,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -167,6 +175,11 @@ import type {
   StartPullRequestThreadInput,
   StartPullRequestThreadResult
 } from '../shared/pullRequests'
+import type { IssueRead } from '../shared/issues'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../shared/repositoryLists'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../shared/pullRequestChanges'
 import type { ProfileCreateInput, ProfilePublicDto, ProfileUpdateInput } from '../shared/profiles/types'
 import type { WarmStartView } from '../shared/warmStart'
 import type { MousseSettings, MousseSettingsUpdate, SettingsOptions, ThreadNotificationEvent, TitleOptions } from '../shared/settings'
@@ -191,6 +204,8 @@ import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, Lo
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignInState,
+  HarnessDriverKind,
   InstanceConfigPatch,
   ModelPrefsPatch,
   ProviderAddOption,
@@ -226,6 +241,10 @@ export interface AppInfo {
   llmProvider: string
 }
 
+// Before the page's first script, which would else run at another zoom on a busy computer (`src/main/zoomShortcuts.ts`).
+// Asked for each time, as a page that loads again may have been zoomed since the window opened.
+if (process.argv.includes(KEPT_ZOOM_ARGUMENT)) webFrame.setZoomLevel(ipcRenderer.sendSync(KEPT_ZOOM_CHANNEL) as number)
+
 /**
  * A call to main. A known error it failed with arrives as a value (`shared/ipcFailure.ts`) and is thrown here with its
  * code, message and details, which an error thrown across the IPC boundary would lose.
@@ -234,6 +253,8 @@ const invoke = (channel: string, ...args: unknown[]): ReturnType<typeof ipcRende
   ipcRenderer.invoke(channel, ...args).then(ipcResult)
 
 const platformRequest: PlatformRequestApi['request'] = async <T>(method: PlatformRequestMethod, params?: unknown): Promise<T> => {
+  if (GROUP_CONSENT_METHODS.has(method) && !navigator.userActivation?.isActive)
+    throw { name: 'PlatformRequestError', code: 'not_confirmed', message: 'Confirm the change in Mousse.' }
   try {
     const response = await invoke('platform:request', { method, params }) as PlatformResponse<unknown>
     if (response?.ok) return response.value as T
@@ -267,8 +288,8 @@ let windowCountersProvider: (() => { mountedTurns?: number; mountedRows?: number
  * A composer file's path on this computer: where it is, or, for a pasted file (it has none), a temporary copy the
  * app writes for the bot or thread it is attached in.
  */
-async function attachmentPath(file: File, target: { kind: 'bot' } | { kind: 'thread'; threadId: string | null }): Promise<string> {
-  return webUtils.getPathForFile(file) || invoke('attachments:stage', target, file.name, new Uint8Array(await file.arrayBuffer()))
+async function attachmentPath(file: File, composer: 'bot' | 'thread'): Promise<string> {
+  return webUtils.getPathForFile(file) || invoke('attachments:stage', composer, file.name, new Uint8Array(await file.arrayBuffer()))
 }
 
 /** What main reports about a mounted extension panel guest (`extensions:panel-runtime`). */
@@ -299,7 +320,7 @@ export interface ExtensionsApi {
   list(): Promise<ExtensionListResponse>
   catalog(request?: ExtensionCatalogListRequest): Promise<ExtensionCatalogListResponse>
   media(request: ExtensionMediaRequest): Promise<ExtensionMediaResponse>
-  syncCatalog(request?: { registryId?: string }): Promise<unknown>
+  syncCatalog(request?: { registryId?: string; due?: boolean }): Promise<unknown>
   inspectLocal(request: { path: string }): Promise<unknown>
   install(request: ExtensionInstallRequest): Promise<ExtensionMutationResponse>
   update(request: ExtensionUpdateRequest): Promise<ExtensionMutationResponse>
@@ -314,6 +335,23 @@ export interface ExtensionsApi {
   updateSettings(request: ExtensionSettingsUpdateRequest): Promise<ExtensionSettingsView>
   setSecret(request: { extensionId: string; slot: string; value: string }): Promise<void>
   deleteSecret(request: { extensionId: string; slot: string }): Promise<void>
+  /** An `accounts` setting: answers never carry a token, client secret or app password. */
+  accounts: {
+    list(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
+    checkStatus(request: { extensionId: string; key: string }): Promise<ExtensionAccountsView>
+    /** Checks the key and returns Google's consent page address, for the window to open. */
+    startGoogleSignIn(request: ExtensionGoogleSignInStartRequest): Promise<{ authUrl: string }>
+    /** Waits for the browser sign-in to come back (up to five minutes). */
+    finishGoogleSignIn(request: { extensionId: string; key: string; attemptId: string }): Promise<{ email: string; view: ExtensionAccountsView }>
+    /** Has the extension try the account, and saves it only when it works. */
+    connectAppPassword(request: ExtensionAppPasswordRequest): Promise<ExtensionAccountsView>
+    /** Ends a sign-in or check that is running; nothing of it is saved. */
+    cancelConnect(request: { extensionId: string; attemptId: string }): Promise<{ cancelled: boolean }>
+    setDefault(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
+    remove(request: { extensionId: string; key: string; email: string }): Promise<ExtensionAccountsView>
+  }
+  /** One of the calls above for another computer (`node`) that this one has Full control of, and `extensions.changes`. */
+  remote<T>(node: string, method: string, params: object): Promise<T>
   /** Native picker for sideloading: a `.mousse-ext` file, or an unpacked folder (developer mode). Null when cancelled. */
   pickLocalPackage(request?: { folder?: boolean }): Promise<string | null>
   panel: {
@@ -387,11 +425,26 @@ const api = {
       ipcRenderer.on('groups:forgotten', handler)
       return () => ipcRenderer.removeListener('groups:forgotten', handler)
     },
+    /**
+     * The bots this computer runs in Group `groupId` changed: read them again (`groups.responders.list`). With `node`,
+     * something of the Groups or their bots changed on that other computer (`groups.responders.find`).
+     */
+    onGroupBotsChanged: (cb: (change: { groupId?: string; node?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:bots', handler)
+      return () => ipcRenderer.removeListener('groups:bots', handler)
+    },
     /** A change to a Group this window watches (`groups.watch`), sent on this window's own connection. */
     onGroupWatch: (cb: (event: import('../shared/groups').GroupWatchEvent) => void): (() => void) => {
       const handler = (_: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
       ipcRenderer.on('groups:watch', handler)
       return () => ipcRenderer.removeListener('groups:watch', handler)
+    },
+    /** Same-account computers, cached remote bot lists, or pending remote adds changed. */
+    onGroupComputersChanged: (cb: (change: { profileId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, change: Parameters<typeof cb>[0]) => cb(change)
+      ipcRenderer.on('groups:computersChanged', handler)
+      return () => ipcRenderer.removeListener('groups:computersChanged', handler)
     }
   },
   chatReferences: {
@@ -401,7 +454,7 @@ const api = {
   applets: {
     get: input => invoke('applets:get', input),
     mount: input => invoke('applets:mount', input),
-    visible: input => invoke('applets:visible', input),
+    sight: input => invoke('applets:sight', input),
     appearance: input => invoke('applets:appearance', input),
     unmount: input => invoke('applets:unmount', input),
     export: input => invoke('applets:export', input),
@@ -430,6 +483,17 @@ const api = {
     updateSettings: request => invoke('extensions:update-settings', request),
     setSecret: request => invoke('extensions:set-secret', request),
     deleteSecret: request => invoke('extensions:delete-secret', request),
+    accounts: {
+      list: request => invoke('extensions:accounts-list', request),
+      checkStatus: request => invoke('extensions:accounts-check-status', request),
+      startGoogleSignIn: request => invoke('extensions:accounts-start-google-sign-in', request),
+      finishGoogleSignIn: request => invoke('extensions:accounts-finish-google-sign-in', request),
+      connectAppPassword: request => invoke('extensions:accounts-connect-app-password', request),
+      cancelConnect: request => invoke('extensions:accounts-cancel-connect', request),
+      setDefault: request => invoke('extensions:accounts-set-default', request),
+      remove: request => invoke('extensions:accounts-remove', request)
+    },
+    remote: (node, method, params) => invoke('extensions:remote', { node, method, params }),
     pickLocalPackage: request => invoke('extensions:pick-local-package', request),
     panel: {
       listSessions: request => invoke('extensions:panel-list-sessions', request),
@@ -510,9 +574,9 @@ const api = {
       ipcRenderer.on('orchestrator:openQuestionsChanged', handler)
       return () => ipcRenderer.removeListener('orchestrator:openQuestionsChanged', handler)
     },
-    /** A thread's open secret cards changed (#595); read them with `secrets.requests.list`. Carries no value. */
-    onSecretRequestsChanged: (cb: (payload: { threadId: string }) => void): (() => void) => {
-      const handler = (_: Electron.IpcRendererEvent, payload: { threadId: string }) => cb(payload)
+    /** The open secret cards of a thread, or of a bot of another computer (`botId`), changed (#595): read them again. Carries no value. */
+    onSecretRequestsChanged: (cb: (payload: { threadId?: string; botId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, payload: { threadId?: string; botId?: string }) => cb(payload)
       ipcRenderer.on('secrets:requestsChanged', handler)
       return () => ipcRenderer.removeListener('secrets:requestsChanged', handler)
     },
@@ -786,9 +850,12 @@ const api = {
     /** `root`: an absolute folder the Files panel browses instead of the thread's (this computer's window only). */
     listDir: (dirPath?: string, projectId?: string, threadId?: string | null, root?: string): Promise<FileEntry[]> =>
       invoke('fs:listDir', dirPath, projectId, threadId, root),
-    /** `folder`: the one an open file was read in; the read is refused once the thread works in another. */
-    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string): Promise<FileText> =>
-      invoke('fs:readFile', filePath, projectId, threadId, root, folder),
+    /**
+     * `folder`: the one an open file was read in; the read is refused once the thread works in another. `revision`:
+     * what was read of it before; the text is left out (`unchanged`) while the file still holds that.
+     */
+    readFile: (filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, projectId, threadId, root, folder, revision),
     readAsset: (filePath: string, projectId?: string, threadId?: string | null, root?: string, details?: boolean): Promise<FileAsset> =>
       invoke('fs:readAsset', filePath, projectId, threadId, root, details),
     /** A preview's size and write time (`mtimeMs` absent from an older daemon), without reading it. */
@@ -803,6 +870,14 @@ const api = {
     /** Saves an opened file; `opened` is what the read (or the save before) answered. */
     saveFile: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string): Promise<{ revision: string }> =>
       invoke('fs:saveFile', filePath, content, opened, threadId, root),
+    /**
+     * `readFile` and `saveFile` for a path that came with something else (a pull request): refused when it leads out of
+     * the thread's folder, through a link too, or to a file Git or Mousse takes its settings from.
+     */
+    readContained: (filePath: string, threadId: string): Promise<FileText> =>
+      invoke('fs:readFile', filePath, undefined, threadId, undefined, undefined, undefined, true),
+    saveContained: (filePath: string, content: string, opened: { folder: string; revision: string }, threadId: string): Promise<{ revision: string }> =>
+      invoke('fs:saveFile', filePath, content, opened, threadId, undefined, true),
     /** This computer's drives (or root and volumes) and home folder, for the Files panel's path menu. */
     listDrives: (): Promise<{ home: string; drives: Array<{ path: string; label: string; volume?: string }> }> => invoke('fs:listDrives'),
     search: (
@@ -914,6 +989,11 @@ const api = {
     checkUpstream: (scope: GitScope): Promise<GitUpstreamCheck> =>
       invoke('git:checkUpstream', scope)
   },
+  issues: {
+    /** One issue read by its repository and number, as `pullRequests.view` reads a pull request; the pull request when the number is one. */
+    view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<IssueRead> =>
+      invoke('issues:view', identity, force, threadId)
+  },
   pullRequests: {
     get: (ref: PullRequestRef, branch: string, force?: boolean): Promise<GitPullRequestLookup> =>
       invoke('pullRequests:get', ref, branch, force),
@@ -925,6 +1005,29 @@ const api = {
      */
     view: (identity: PullRequestIdentity, force?: boolean, threadId?: string): Promise<PullRequestDetail> =>
       invoke('pullRequests:view', identity, force, threadId),
+    /** The files a pull request changes, or with `commit` one of its commits. */
+    files: (target: PullRequestTarget, options?: { commit?: string; force?: boolean }): Promise<PullRequestFiles> =>
+      invoke('pullRequests:files', target, options),
+    /** Both sides of one file of that list, as they are at the list's `headSha`. */
+    file: (target: PullRequestTarget, file: { path: string; headSha: string; commit?: string }): Promise<PullRequestFileContent> =>
+      invoke('pullRequests:file', target, file),
+    /** A page of the pull request's commits, newest first; `before` is the page's before it. */
+    commits: (target: PullRequestTarget, options?: { before?: string; force?: boolean }): Promise<PullRequestCommits> =>
+      invoke('pullRequests:commits', target, options),
+    /** Has the title model, else the model of `threadId`, write a guide to the pull request as it is at `headSha`. `id` names the work, for Cancel. */
+    guide: (identity: PullRequestIdentity, work: { id: string; headSha: string; projectId?: string; threadId?: string }): Promise<PullRequestGuide> =>
+      storageInvoke('pullRequests:guide', identity, work),
+    cancelGuide: (id: string): Promise<void> =>
+      invoke('pullRequests:cancelGuide', id),
+    /** The labels or people the pickers of a pull request's or issue's page offer. */
+    choices: (target: PullRequestTarget, what: PullRequestChoiceKind): Promise<PullRequestChoices> =>
+      invoke('pullRequests:choices', target, what),
+    /** The end of a failed check's log; `job` is its `PullRequestCheck.job`. */
+    checkLog: (target: PullRequestTarget, job: string): Promise<PullRequestCheckLog> =>
+      invoke('pullRequests:checkLog', target, job),
+    /** Changes the labels, people, text, draft or state of a pull request or issue; resolves with what is different now. */
+    change: (target: PullRequestTarget, change: PullRequestChange): Promise<PullRequestChanged> =>
+      invoke('pullRequests:change', target, change),
     draft: (scope: PullRequestScope, base?: string): Promise<PullRequestDraft> =>
       invoke('pullRequests:draft', scope, base),
     create: (scope: PullRequestScope, input: PullRequestFormInput): Promise<CreatePullRequestResult> =>
@@ -955,6 +1058,12 @@ const api = {
     /** Where Push goes for a thread linked to a pull request. */
     pushTarget: (threadId: string): Promise<PullRequestPushTarget> =>
       invoke('pullRequests:pushTarget', threadId),
+    /** Links a pull request of the folder's own repository to its thread, in place of the one it had. */
+    link: (threadId: string, number: number): Promise<void> =>
+      invoke('pullRequests:link', threadId, number),
+    /** Takes the thread's link away, and with it the watch. */
+    unlink: (threadId: string): Promise<void> =>
+      invoke('pullRequests:unlink', threadId),
     /** Turns a thread's watch of its pull request off, to notify, or to wake the agent. `number` links that pull request first. */
     watch: (threadId: string, watch: PullRequestWatchMode, number?: number): Promise<PullRequestWatchStatus> =>
       invoke('pullRequests:watch', threadId, watch, number),
@@ -967,6 +1076,11 @@ const api = {
       return () => ipcRenderer.removeListener('pullRequests:updated', handler)
     }
   },
+  repository: {
+    /** The pull requests or issues of the folder's repository, in the parts the GitHub tab shows. */
+    list: (ref: PullRequestRef, request: RepositoryListRequest & { force?: boolean }): Promise<RepositoryListRead> =>
+      invoke('repository:list', ref, request)
+  },
   editors: {
     list: (options?: { refresh?: boolean }): Promise<EditorInfo[]> =>
       invoke('editors:list', options),
@@ -976,9 +1090,7 @@ const api = {
     openRemote: (editorId: string, threadId: string): Promise<RemoteOpenResult> =>
       invoke('editors:openRemote', editorId, threadId),
     /** How this computer reaches the computer that runs a thread, for an editor. */
-    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId),
-    /** Asks the computer that runs a thread to allow editor connections from this one. A person there answers. */
-    askAccess: (threadId: string): Promise<RemoteAskResult> => invoke('editors:askAccess', threadId)
+    remoteRoute: (threadId: string): Promise<RemoteRoute> => invoke('editors:remoteRoute', threadId)
   },
   /** A file or folder of this computer by its absolute path (a bot's file chip or picture); each refuses one that is not there. */
   localFiles: {
@@ -990,6 +1102,8 @@ const api = {
     saveCopy: (path: string): Promise<string | null> => invoke('localFiles:saveCopy', path),
     /** The file's size and write time. */
     stamp: (path: string): Promise<{ size: number; mtimeMs: number }> => invoke('localFiles:stamp', path),
+    /** Whether a file a person sent, kept with its thread at this path, was removed to free space. */
+    removed: (path: string): Promise<boolean> => invoke('localFiles:removed', path),
     /**
      * The drawn preview a bot's files folder keeps for the file as it is now (a PDF's first page), or null; also null
      * when the file is no longer as `expected` (its size and write time) says.
@@ -1029,13 +1143,14 @@ const api = {
   /** The thread's native browser tabs. Main owns them; this window only shows one and asks main to act on it. */
   nativeBrowser: {
     state: (threadId) => invoke('browser:state', threadId),
-    open: (threadId) => invoke('browser:open', threadId),
+    open: (threadId, url) => invoke('browser:open', threadId, url),
     select: (threadId, tabId) => invoke('browser:select', threadId, tabId),
     close: (threadId, tabId) => invoke('browser:close', threadId, tabId),
     navigate: (threadId, tabId, url) => invoke('browser:navigate', threadId, tabId, url),
     history: (threadId, tabId, action) => invoke('browser:history', threadId, tabId, action),
     control: (threadId, tabId, op, epoch) => invoke('browser:control', threadId, tabId, op, epoch),
     pick: (threadId, tabId, on) => invoke('browser:pick', threadId, tabId, on),
+    preview: (threadId, tabId, width) => invoke('browser:preview', threadId, tabId, width),
     place: (placement) => invoke('browser:place', placement),
     onState: (listener) => {
       const handler = (_event: Electron.IpcRendererEvent, state: NativeBrowserState) => listener(state)
@@ -1149,7 +1264,7 @@ const api = {
       return () => ipcRenderer.removeListener('bots:usage', handler)
     },
     /** A composer file's path on this computer: where it is, or, for a pasted one, a temporary copy. */
-    attachmentPath: (file: File): Promise<string> => attachmentPath(file, { kind: 'bot' })
+    attachmentPath: (file: File): Promise<string> => attachmentPath(file, 'bot')
   },
   skills: {
     list: (projectId?: string): Promise<SkillsRegistrySnapshot> =>
@@ -1178,6 +1293,9 @@ const api = {
     usage: (options?: { refresh?: boolean }): Promise<import('../shared/storage').StorageUsageSnapshot> => storageInvoke('storage:usage', options),
     /** Empties this computer's browser cache; sign-ins, cookies and site data stay. */
     clearBrowserCache: (): Promise<{ cleared: number; failed: number }> => storageInvoke('storage:clearBrowserCache'),
+    /** The files kept with archived threads that can be removed; and removing them for good, which answers what went. */
+    archivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:archivedFiles'),
+    removeArchivedFiles: (): Promise<import('../shared/storage').ArchivedThreadFiles> => storageInvoke('storage:removeArchivedFiles'),
     worktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus }> => storageInvoke('storage:worktreeFolder'),
     /** Opens the folder picker; null when the person cancelled it. */
     chooseWorktreeFolder: (): Promise<{ status: import('../shared/storage').WorktreeFolderStatus } | null> => storageInvoke('storage:chooseWorktreeFolder'),
@@ -1297,20 +1415,17 @@ const api = {
       ipcRenderer.on('threads:freshness', handler)
       return () => ipcRenderer.removeListener('threads:freshness', handler)
     },
-    /**
-     * A file attached in a thread's composer as a path on this computer: where it is, or, for a pasted one, a
-     * temporary copy under the thread's folder (`new` before the thread is made). A picked or dropped file from
-     * outside the thread's folder is named by a copy kept with the thread (`keepAttachedFile`), which the thread's
-     * other devices can open; when no copy is kept it keeps its own path.
-     */
-    attachmentPath: async (file: File, threadId?: string | null): Promise<string> => {
-      const own = webUtils.getPathForFile(file)
-      if (own) return threadId ? (invoke('attachments:keep', threadId, own) as Promise<string>).catch(() => own) : own
-      if (file.size > MAX_STAGED_FILE_BYTES) throw new Error(stagedFileTooLargeText(file.name))
-      return attachmentPath(file, { kind: 'thread', threadId: threadId ?? null })
+    /** A file attached in a thread's composer as a path on this computer: its own, or a temporary copy of a pasted one. */
+    attachmentPath: async (file: File): Promise<string> => {
+      if (file.size > MAX_STAGED_FILE_BYTES && !webUtils.getPathForFile(file)) throw new Error(stagedFileTooLargeText(file.name))
+      return attachmentPath(file, 'thread')
     },
-    /** Removes a copy `attachmentPath` kept, for a message that was certainly not sent. False for any other file. */
-    discardAttachmentCopy: (path: string): Promise<boolean> => invoke('attachments:discard', path) as Promise<boolean>,
+    /**
+     * The path a message to a thread of this computer names for the file at `path`: a copy kept with the thread, so it
+     * lasts and the thread's other devices can open it; a file in the thread's folder, and one that isn't copied, keeps
+     * its own path (`thread.keepFile`). Refused (`file_not_found`) when the file is gone.
+     */
+    keepAttachment: (threadId: string, path: string): Promise<string> => invoke('attachments:keep', threadId, path),
     initialize: (): Promise<void> => invoke('threads:initialize'),
     list: (): Promise<Thread[]> => invoke('threads:list'),
     listAll: (): Promise<Thread[]> => invoke('threads:listAll'),
@@ -1325,12 +1440,12 @@ const api = {
      * `opts.node` creates the chat on another of the user's computers (`projectId` is then that computer's, as this computer lists it).
      * `opts.rememberedChoices`: a new chat of this window, which starts with its project's remembered model, mode and checkout.
      * `opts.model` and `opts.permissionMode`: what the composer shows, so the thread is made with them.
+     * `opts.requestId`: a new UUID the thread's id follows from (`threadIdOfRequest`); the same request again is answered
+     * with the same thread.
      * `opts.started` lists it in the sidebar at once, for a chat created to send a message (ignored with `node`).
      */
-    create: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
+    create: (name?: string, projectId?: string, opts?: { requestId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
       invoke('threads:create', name, projectId, opts),
-    createAndSelect: (name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }): Promise<Thread> =>
-      invoke('threads:createAndSelect', name, projectId, opts),
     select: (threadId: string): Promise<void> => invoke('threads:select', threadId),
     /** The window shows the blank new-chat composer: it lets go of the thread it showed. */
     showNone: (): Promise<void> => invoke('threads:showNone'),
@@ -1356,7 +1471,7 @@ const api = {
      * A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id.
      * Another computer's is copied whole to this one (at most 25 MiB) and read from the copy.
      */
-    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset & { changed: boolean }> =>
+    handedFile: (threadId: string, messageId: string, fileId: string): Promise<FileAsset> =>
       invoke('threads:handedFile', threadId, messageId, fileId),
     /**
      * A video a reply of another computer's thread hands the person, copied whole to this computer and streamed from the
@@ -1379,8 +1494,8 @@ const api = {
      */
     saveAttachedFile: (threadId: string, path: string, name: string, shown?: { size: number; mtimeMs?: number; hash?: string }): Promise<string | null> =>
       invoke('threads:saveAttachedFile', threadId, path, name, shown),
-    /** What each file a reply hands is now: as handed, changed since, or no longer there. */
-    handedFileStates: (threadId: string, messageId: string): Promise<{ files: Array<{ id: string; state: HandedFileState }> }> =>
+    /** Whether each file a reply hands can be opened, and on this computer where: the file itself, or its kept copy once it changed or went. */
+    handedFileStates: (threadId: string, messageId: string): Promise<{ files: HandedFileNow[] }> =>
       invoke('threads:handedFileStates', threadId, messageId),
     /**
      * Saves a copy of a handed file where the person picks, read a piece at a time, whatever its size; the path saved to,
@@ -1412,11 +1527,13 @@ const api = {
     compact: (threadId: string, focus?: string): Promise<void> => invoke('threads:compact', threadId, focus),
     /** Stops the thread's running `/compact`; the full history stays. */
     stopCompaction: (threadId: string): Promise<void> => invoke('threads:stopCompaction', threadId),
-    /** `/fork`: a new thread from the thread's latest finished turn, selected. */
-    /** Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`). */
-    fork: (threadId: string, options?: { atRunId?: string }): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
-    /** A side chat of the thread: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
-    newSideChat: (threadId: string): Promise<{ threadId: string }> => invoke('threads:newSideChat', threadId),
+    /**
+     * Forks after the thread's latest finished turn, or after the turn `atRunId` names (a message's `turnId`), and
+     * selects the fork. `permissionMode` and `model` are the fork's own, else it has the thread's.
+     */
+    fork: (threadId: string, options?: ThreadForkOptions): Promise<{ threadId: string }> => invoke('threads:fork', threadId, options),
+    /** Makes a side chat of the thread under the id the window shows it by: a fork of it as it is now, not selected (`Thread.lineage.relationship: 'side'`). */
+    newSideChat: (threadId: string, sideChatId: string, options?: Pick<ThreadForkOptions, 'permissionMode' | 'model'>): Promise<void> => invoke('threads:newSideChat', threadId, sideChatId, options),
     /** Holds a thread of another computer in view while this window shows it unselected (an open side chat), or lets go. */
     focus: (threadId: string, focused: boolean): Promise<void> => invoke('threads:focus', threadId, focused),
     setModel: (
@@ -1436,18 +1553,11 @@ const api = {
     setWorktreeEnabled: (threadId: string, enabled: boolean, picked?: boolean): Promise<Thread | { ok: false; code: 'worktree_locked'; message: string }> =>
       invoke('threads:setWorktreeEnabled', threadId, enabled, picked),
     /**
-     * Sets a new chat's thread's model and then its permission mode, each only while its settings revision is
-     * `ifRevision` and then the one the previous set returned. Never retried; a refusal answers with its code and the
-     * thread as it now is (`computer_outdated`: that computer is too old to set them conditionally).
+     * Sets a new chat's thread's model, only while its settings revision is `ifRevision`. Never retried; a refusal
+     * answers with its code and the thread as it now is.
      */
-    applySettings: (
-      threadId: string,
-      settings: { model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode },
-      ifRevision: number
-    ): Promise<{ ok: true; thread?: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
-      invoke('threads:applySettings', threadId, settings, ifRevision),
-    setPermissionMode: (threadId: string, mode: PermissionMode): Promise<Thread> =>
-      invoke('threads:setPermissionMode', threadId, mode),
+    applyModel: (threadId: string, model: NonNullable<ThreadForkOptions['model']>, ifRevision: number): Promise<{ ok: true; thread: Thread } | { ok: false; code: string; message: string; thread?: Thread }> =>
+      invoke('threads:applyModel', threadId, model, ifRevision),
     /**
      * Archives (`archived`) or unarchives the thread. An archive that would stop what the thread still runs is refused
      * with what that is (`thread_busy`), unless `force` (Stop and archive).
@@ -1596,6 +1706,12 @@ const api = {
       invoke('webTools:clearApiKey', service)
   },
   providers: {
+    /** The providers this computer can use for speech, never their keys. */
+    speechConnections: (): Promise<SpeechConnections> => invoke('providers:speechConnections'),
+    setSpeechKey: (providerId: string, apiKey: string | null, replace: boolean): Promise<void> =>
+      invoke('providers:setSpeechKey', providerId, apiKey, replace),
+    /** Reads a provider's list of speech models again now. How it went comes with the voice models (`VoiceModel.list`). */
+    refreshSpeechModels: (providerId: string): Promise<void> => invoke('providers:refreshSpeechModels', providerId),
     getUsage: () => invoke('providers:getUsage'),
     /** Every provider the usage page shows, with its last reading, before any is read. */
     usageSlots: (): Promise<UsageSlotsResponse> => invoke('providers:usageSlots'),
@@ -1720,6 +1836,9 @@ const api = {
       /** The settings file an entry added with `input` would read, before it is added (Codex's setup choice). */
       addPreview: (input: Pick<AddInstanceInput, 'driver' | 'config'>): Promise<AddPreview> =>
         invoke('providers:instances:addPreview', input),
+      /** Whether this computer's own copy of `driver` is installed and signed in. Starts it to ask: call it only for a page that shows it. */
+      computerSignIns: (input: { driver: HarnessDriverKind }): Promise<ComputerSignInState> =>
+        invoke('providers:instances:computerSignIns', input),
       /**
        * Moves a model API entry to the agent that now serves it; lists the defaults rewritten.
        * `copyKey` gives the agent the entry's saved API key.
@@ -1802,16 +1921,17 @@ const api = {
       ipcRenderer.on('speech:remoteProgress', handler)
       return () => ipcRenderer.removeListener('speech:remoteProgress', handler)
     },
-    /** Fired when a `voice_chat_end` tool call asks to close voice chat for `conversation`. */
-    onVoiceEnd: (
-      cb: (conversation: import('../shared/microphone').VoiceConversation) => void
-    ): (() => void) => {
-      const handler = (
-        _: Electron.IpcRendererEvent,
-        conversation: import('../shared/microphone').VoiceConversation
-      ) => cb(conversation)
-      ipcRenderer.on('speech:voiceEnd', handler)
-      return () => ipcRenderer.removeListener('speech:voiceEnd', handler)
+    /** Fired when an agent's voice tool asks something of the voice chat in one conversation (`voiceAskOf` reads it). */
+    onVoiceAsk: (cb: (ask: unknown) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, ask: unknown) => cb(ask)
+      ipcRenderer.on('speech:voiceAsk', handler)
+      return () => ipcRenderer.removeListener('speech:voiceAsk', handler)
+    },
+    /** Voice Learning's switch, model or words changed, here or from a phone (`voiceLearning.*`). */
+    onLearningChanged: (cb: () => void): (() => void) => {
+      const handler = () => cb()
+      ipcRenderer.on('speech:learningChanged', handler)
+      return () => ipcRenderer.removeListener('speech:learningChanged', handler)
     }
   },
 
@@ -1913,6 +2033,11 @@ const api = {
       invoke('app:getActiveProjectPath', threadId),
     getFilesRoot: (threadId?: string | null, fresh?: boolean): Promise<string> =>
       invoke('app:getFilesRoot', threadId, fresh),
+    /**
+     * Asks Chromium to write what the window keeps in `localStorage` to disk soon, instead of up to a minute later.
+     * The answer says only that it was asked, not that anything is written.
+     */
+    flushStorage: (): Promise<void> => invoke('app:flushStorage'),
     restart: (): Promise<void> => invoke('app:restart'),
     navigateMainView: (view: MainView): Promise<void> =>
       invoke('app:navigateMainView', view),
@@ -1938,6 +2063,15 @@ const api = {
       ipcRenderer.on('notifications:openBot', handler)
       return () => ipcRenderer.removeListener('notifications:openBot', handler)
     },
+    /** A Group message's notification was clicked: open its channel, and the private conversation it is in. */
+    onOpenGroup: (cb: (at: { groupId: string; channelId: string; conversationId?: string; parentId?: string }) => void): (() => void) => {
+      const handler = (_: Electron.IpcRendererEvent, at: Parameters<typeof cb>[0]) => cb(at)
+      ipcRenderer.on('notifications:openGroup', handler)
+      return () => ipcRenderer.removeListener('notifications:openGroup', handler)
+    },
+    /** The Group channel on screen in this window (null: none), so its messages don't notify while it is. */
+    setViewedGroup: (at: { groupId: string; channelId: string } | null): Promise<void> =>
+      invoke('notifications:viewGroup', at),
     /** The bot whose chat this window shows (null: none), so its replies don't notify while it is on screen. */
     setViewedBot: (botId: string | null): Promise<void> =>
       invoke('notifications:viewBot', botId),
@@ -1977,12 +2111,6 @@ const api = {
       const handler = (_: Electron.IpcRendererEvent, status: NetStatus) => cb(status)
       ipcRenderer.on('net:updated', handler)
       return () => ipcRenderer.removeListener('net:updated', handler)
-    },
-    /** Another computer asked this one for editor connections, or an ask was answered or ran out: read the waiting asks again. */
-    onEditorAsks: (cb: () => void): (() => void) => {
-      const handler = () => cb()
-      ipcRenderer.on('net:editor-asks', handler)
-      return () => ipcRenderer.removeListener('net:editor-asks', handler)
     }
   },
   netEngine: {

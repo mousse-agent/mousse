@@ -67,15 +67,13 @@ function overshoot(innerStart: number, innerEnd: number, outerStart: number, out
 }
 
 /**
- * Puts the range where the reader can see it. A fold around it is told to open
- * (`FIND_REVEAL_EVENT`); opening one adds text below the match, so the match
- * stays where it is measured now. Then every scroller between the range and the
- * transcript, innermost first (a code block's own scroller, a table's, an
- * expanded thought's), since only then is the range's rectangle the place the
- * reader sees it; then the transcript.
+ * Shows the range within what holds it, short of the transcript `container`. A
+ * fold around it is told to open (`FIND_REVEAL_EVENT`); opening one adds text
+ * below the match, so the match stays where it is measured now. Then every
+ * scroller between the range and the transcript, innermost first (a code
+ * block's own scroller, a table's, an expanded thought's).
  */
-export function bringIntoView(range: Range, deps: Pick<RevealDeps, "container" | "onProgrammaticScroll">): void {
-  const { container } = deps;
+export function openAround(range: Range, container: HTMLElement): void {
   const start = range.commonAncestorContainer;
   let element: Element | null = start instanceof Element ? start : start.parentElement;
   element?.dispatchEvent(new Event(FIND_REVEAL_EVENT, { bubbles: true }));
@@ -88,13 +86,30 @@ export function bringIntoView(range: Range, deps: Pick<RevealDeps, "container" |
     if (dy !== 0) element.scrollTop += dy;
     if (dx !== 0) element.scrollLeft += dx;
   }
+}
+
+/** Whether the whole range is in view in `container`, clear of its edges. */
+export function fitsInView(range: Range, container: HTMLElement): boolean {
   const rect = range.getBoundingClientRect();
   const box = container.getBoundingClientRect();
-  const fits =
+  return (
     rect.top >= box.top + REVEAL_MARGIN &&
     rect.bottom <= box.bottom - REVEAL_MARGIN &&
-    rect.height <= box.height - 2 * REVEAL_MARGIN;
-  if (fits) return;
+    rect.height <= box.height - 2 * REVEAL_MARGIN
+  );
+}
+
+/**
+ * Puts the range where the reader can see it: in what holds it first
+ * (`openAround`), since only then is the range's rectangle the place the reader
+ * sees it; then in the transcript.
+ */
+export function bringIntoView(range: Range, deps: Pick<RevealDeps, "container" | "onProgrammaticScroll">): void {
+  const { container } = deps;
+  openAround(range, container);
+  if (fitsInView(range, container)) return;
+  const rect = range.getBoundingClientRect();
+  const box = container.getBoundingClientRect();
   const centered = rect.top + rect.height / 2 - (box.top + box.height / 2);
   const delta = rect.height > box.height - 2 * REVEAL_MARGIN ? rect.top - (box.top + REVEAL_MARGIN) : centered;
   if (Math.abs(delta) < 1) return;

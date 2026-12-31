@@ -14,7 +14,7 @@ const BLOCKED: BotSandboxGivenNetwork = { kind: 'blocked' }
 const OPEN: BotSandboxGivenNetwork = { kind: 'public' }
 
 /** A Linux computer whose PATH is `/usr/bin` and whose programs are `files`. */
-function linux(files: string[], options: { run?: ProbeRun | ((program: string) => ProbeRun); wsl1?: boolean; proxy?: () => Promise<unknown>; windowsDrive?: boolean; helpers?: LinuxSandboxHelpers; restricted?: boolean } = {}) {
+function linux(files: string[], options: { run?: ProbeRun | ((program: string) => ProbeRun); wsl1?: boolean; proxy?: () => Promise<unknown>; windowsDrive?: boolean; helpers?: LinuxSandboxHelpers; restricted?: boolean; rootOnly?: string[] } = {}) {
   const run = vi.fn(async (program: string, _args: readonly string[]) => (typeof options.run === 'function' ? options.run(program) : options.run) ?? { code: 0, output: '' })
   const proxy = vi.fn(options.proxy ?? (async () => ({ port: 4242 })))
   const support = claudeSandboxSupport({
@@ -26,7 +26,8 @@ function linux(files: string[], options: { run?: ProbeRun | ((program: string) =
     isFile: (path) => files.includes(path.replace(/\\/g, '/')),
     proxy,
     helpers: options.helpers ?? {},
-    restricted: () => options.restricted === true
+    restricted: () => options.restricted === true,
+    rootOnly: (path) => options.rootOnly?.includes(path) === true
   })
   return { support, run, proxy }
 }
@@ -95,6 +96,17 @@ describe('claudeSandboxSupport: what a probe finds', () => {
   })
 })
 
+it("the bubblewrap probed is the one Claude Code takes, the first only root can change, started the way it starts a command", async () => {
+  const files = ['/usr/bin/bwrap', '/usr/bin/socat']
+  const helpers = { bwrap: '/home/me/mousse/bwrap/bwrap', socat: '/home/me/mousse/socat/socat' }
+  const { support, run } = linux(files, { helpers, rootOnly: ['/usr/bin/bwrap'], run: (program) => (program === '/usr/bin/bwrap' ? { code: 1, output: 'bwrap: No permissions to create a new namespace' } : { code: 0, output: '' }) })
+  expect(await support.probe(BLOCKED)).toMatchObject({ reason: 'userns_blocked' })
+  expect(run.mock.calls.map(([program]) => program)).toEqual(['/usr/bin/bwrap'])
+  expect(run.mock.calls[0]![1].join(' ')).toMatch(/--unshare-net \/usr\/bin\/bwrap --unshare-user .*true$/)
+  // Mousse's own, in a folder of the user's, is used where root has none.
+  expect(await linux(['/usr/bin/socat'], { helpers }).support.probe(BLOCKED)).toBeUndefined()
+})
+
 describe('windowsDriveMounted', () => {
   it('reads WSL\'s Windows drives from /proc/mounts, and nothing else', () => {
     expect(windowsDriveMounted(() => 'C:\\ /mnt/c 9p rw,noatime,aname=drvfs;path=C:\\;uid=1000;gid=1000 0 0\n')).toBe(true)
@@ -117,6 +129,8 @@ describe('claudeSandboxStartFailure: Claude Code\'s words for a sandbox that did
     ['linux', 'Error: sandbox.bwrapPath is set to /opt/bwrap but it is not an executable file. Fix the path in managed settings, or set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0 to disable (loses subprocess isolation).', { reason: 'start_failed', detail: expect.stringContaining('/opt/bwrap') }],
     ['linux', 'Sandbox is required but failed to initialize: sandbox dependencies are missing: socat not installed. Restart to retry.', { reason: 'missing_packages', missing: ['socat'] }],
     ['linux', 'Sandbox is required but failed to initialize: network bridge did not start. Restart to retry.', { reason: 'start_failed', detail: expect.stringContaining('failed to initialize') }],
+    // Ubuntu's AppArmor profile for `/usr/bin/bwrap`: the sandbox starts and refuses the namespace inside it (2.1.358's words).
+    ['linux', 'Exit code 1\napply-seccomp: write /proc/self/setgroups (nested userns is capability-restricted; caller must provide CAP_SYS_ADMIN): Permission denied', { reason: 'start_failed', detail: expect.stringContaining('nested userns') }],
     ['darwin', 'sandbox-exec: sandbox_apply: Operation not permitted', { reason: 'start_failed', detail: 'sandbox-exec: sandbox_apply: Operation not permitted' }],
     ['darwin', 'Error: sandbox required but unavailable: sandbox-exec not found', { reason: 'start_failed' }],
     // A command's own failures are never the sandbox's.

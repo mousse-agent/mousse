@@ -2,6 +2,7 @@ import type { InstanceSnapshot, ModelRefreshResult, ProviderSnapshotsEvent } fro
 import type {
   AddInstanceInput,
   AddPreview,
+  ComputerSignInState,
   BinaryFingerprint,
   BindPolicy,
   CustomModel,
@@ -33,10 +34,10 @@ import type { AgentAccessLevel, LlmProviderOption, TitleListing, TitleListingEnt
 import type { ChatImageAttachment, ChatMode } from '../../shared/types'
 import { findListedModel, modelChoiceOf } from '../../shared/modelChoice'
 import { modelIdWithEffort, type ModelPick } from '../../shared/modelSelection'
-import { parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
+import { levelInstead, parseThinkingSuffixFromModelId, spokenReasoningLevel } from '../../shared/modelVariants'
 import type { LoginSession } from '../providers/LoginSession'
 import type { ProviderInstanceService } from './instanceMap'
-import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnResult, TurnSink } from './adapter'
+import type { AdapterHost, TurnBridge, TurnControl, TurnInput, TurnReplacement, TurnResult, TurnSink } from './adapter'
 import { mcpAttachable, type ChildPreflight, type ChildPreflightContext, type SubagentRefusal } from '../run/policy/featureGates'
 import type { McpAttachmentProvider } from '../run/mcp/MousseMcpServer'
 import type { TurnSettlement } from '../run/mcp/McpCredentials'
@@ -79,9 +80,9 @@ import { budgetLimitsOf, RunCounterBook, type CounterScope, type SpendScope } fr
 import { definitionAuthorityDigest, type DefinitionAuthority } from '../agentDefinitions/definitionGate'
 import {
   effectivePermissionMode,
+  missingPermissionMode,
   normalizePermissionMode,
   supportedPermissionModes,
-  type EffectivePermissionMode,
   type PermissionLimits,
   type PermissionMode
 } from '../../shared/permissionMode'
@@ -215,11 +216,15 @@ export interface HarnessGateway {
    */
   botSandbox(instanceId: string): BotSandboxSupport | undefined
   /**
-   * The permission mode `bind` would record for a thread asking for `requested` (the mode itself, a
-   * stricter fallback with the reason, or a refusal). Reads, binds nothing; used to tell the agent
-   * about a change before the turn is admitted.
+   * Refuses (`permission_mode_unenforceable`) a mode the instance doesn't have now, read as a turn reads it. An unknown
+   * instance refuses nothing here: its turn says what is wrong with it.
    */
-  previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode
+  requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void
+  /**
+   * The mode itself, or the nearest stricter one the instance has: for a mode nobody named for this model (a default, or
+   * the mode of the thread that starts a subagent). With none stricter the mode stays, and its turn is refused.
+   */
+  fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode
   /**
    * Whether the instance can enforce `policy` now (its live caps, the model's spend facts, and
    * whether its runtime holds a bot authority), as turn admission will decide: the bot editor's
@@ -293,6 +298,20 @@ export interface HarnessGateway {
   stopNativeHelper?(instanceId: string, hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active' | 'unsupported'>
   /** Whether any instance keeps a process for the thread between turns now (`ProviderAdapter.hasLiveProcess`). */
   hasLiveProcess?(threadId: string): boolean
+  /**
+   * Whether nothing any instance ran for the thread is left (`ProviderAdapter.threadQuiet`). `instanceIds`: the ones that
+   * ran its turns; each must prove it.
+   */
+  threadQuiet?(threadId: string, instanceIds: readonly string[]): boolean
+  /**
+   * Whether a turn on `resolved` would run now as `binding` did: on the same instance, home, settings, model and effort,
+   * and on an account proven to be the same one. The proof is the last account read in this process, so it asks no
+   * provider and starts nothing; an account nobody read yet, or one its driver is unsure of (`subjectUnsure`), is no
+   * proof. Throws when the instance takes no turns (signed out).
+   */
+  runsAs?(binding: ExecutionBinding, resolved: ResolvedTurnSelection): boolean
+  /** Reads the instance's signed-in account again, so `runsAs` answers for now. */
+  readAccount?(instanceId: string): Promise<void>
   /** Closes the process a bot's chat keeps warm on the thread, on whichever instance holds it (`ProviderAdapter.releaseBotProcess`). */
   releaseBotProcess?(threadId: string): boolean
   /** Whether `instanceId`'s runtime implements native manual compaction (`DriverRuntime.compactConversation`). */
@@ -303,6 +322,8 @@ export interface HarnessGateway {
    * or compacted nothing (`DriverRuntime.compactConversation`).
    */
   compactConversation(request: NativeCompactRequest): Promise<ProviderCheckpoint | null>
+  /** The thread's turn on `instanceId` ended with its history at `headEntryId` (`DriverRuntime.commitConversation`). */
+  commitConversation(request: { threadId: string; instanceId: string; headEntryId: string | null }): void
   /**
    * Drops the thread's native session on `instanceId`, so its next turn starts a new one with the full history
    * (a runtime compaction whose result Mousse did not take).
@@ -336,8 +357,8 @@ export interface HarnessGateway {
    * Automatic naming's index). An instance never checked has no `checkedAt`.
    */
   cachedSnapshots?(scope: ProviderScope): InstanceSnapshot[]
-  /** Whether `model` of the instance is admitted for an Automatic title now (`oneShot/admission.ts`). */
-  admitsOneShot?(instanceId: string, model: string): boolean
+  /** Whether `model` of the instance is admitted for a single request now, an Automatic title unless `op` says (`oneShot/admission.ts`). */
+  admitsOneShot?(instanceId: string, model: string, op?: OneShotOp): boolean
   /** `admitsOneShot` for many models of one instance, reading the instance once. */
   titleAdmitter?(instanceId: string): (model: string) => boolean
   /** Whether the instance's driver has a single-request route at all, admitted or not yet (its check may admit it). */
@@ -356,9 +377,8 @@ export interface BindInput {
   /** Shorthand for `policy.approvals`. */
   approvals?: RunPolicy['approvals']
   /**
-   * The permission mode the thread asks for (its own, narrowed by its lineage's ceiling). The
-   * binding records the mode the instance can enforce: this one, the nearest stricter one, or the
-   * bind is refused with `permission_mode_unenforceable`. Absent reads as the profile default.
+   * The permission mode the turn runs in: its thread's. An instance that cannot enforce exactly it is refused with
+   * `permission_mode_unenforceable`. Absent reads as the profile default.
    */
   permissionMode?: PermissionMode
   /** The turn's working directory, where project settings that limit the modes are read from. */
@@ -475,7 +495,7 @@ export interface HarnessInstances {
   addInstance(input: AddInstanceInput): Promise<{ snapshot: InstanceSnapshot; existed: boolean }>
   /** Saves the entry's secret (`DriverRuntime.setSecret`), then checks it again. The value is never logged or emitted. */
   setSecret(instanceId: string, value: string): Promise<InstanceSnapshot>
-  /** Deletes any instance, built-in ones too; a vendor agent is not seeded again. */
+  /** Deletes any instance, built-in ones too. */
   remove(instanceId: string): Promise<void>
   configure(instanceId: string, patch: InstanceConfigPatch): Promise<InstanceSnapshot>
   /** Turns the instance on or off on this computer. */
@@ -499,9 +519,11 @@ export interface HarnessInstances {
   update(instanceId: string, version?: string): Promise<ProviderOperationStarted>
   /**
    * `method` picks one of the driver's sign-in methods; absent = its default. `options.remote`: started from another of
-   * the user's computers (`LoginSessionOptions.remote`), as the protocol handler reads it from the connection.
+   * the user's computers, which alone gets its prompts and answers them. `options.terminal`: started here from a
+   * terminal, maybe over SSH; the signal cancels it when that terminal is gone. Both open no browser here
+   * (`LoginSessionOptions.remote`). The protocol handler reads them from the connection.
    */
-  signIn(instanceId: string, method?: string, options?: { remote?: boolean }): Promise<ProviderOperationStarted>
+  signIn(instanceId: string, method?: string, options?: { remote?: boolean; terminal?: AbortSignal }): Promise<ProviderOperationStarted>
   /**
    * False when the operation or prompt is no longer waiting, and when it was not started from where the answer comes:
    * a sign-in started from another computer (`options.remote`, read from the connection) takes answers only from such
@@ -531,6 +553,12 @@ export interface HarnessInstances {
   setModelRoute(input: SetModelRouteInput): Promise<ModelRouteView>
   /** The settings file an entry added with `input` would read, before it is added (the Add dialog's setup choice). */
   addPreview(input: Pick<AddInstanceInput, 'driver' | 'config'>): AddPreview
+  /**
+   * Whether the user's own copy of `driver` is installed and signed in on this computer (`HarnessDriver.computerSignIn`),
+   * whatever entries the profile has; `unknown` for an agent without that check. Asked now, each time: it starts the
+   * agent, so only a page that shows the answer calls it. Nothing is added or recorded.
+   */
+  computerSignIns(driver: HarnessDriverKind): Promise<ComputerSignInState>
   refreshModels(instanceId: string): Promise<InstanceSnapshot>
   /**
    * Refreshes the model list of every enabled instance (Settings → Providers → "Refresh models"),
@@ -614,6 +642,11 @@ export interface TurnSpec {
    * runtime's default instructions or are appended to them. Not policy.
    */
   instructions?: { text: string; placement: 'replace' | 'append' }
+  /**
+   * The turn carries history that only the account of its binding may see: that account is read again right before the
+   * runtime is reached, and the turn ends with `binding_stale` unless it is proven to be the same (`runsAs`).
+   */
+  sameAccountOnly?: true
   /** `ephemeral`: the turn runs in a session of its own that is not kept for the thread. Default `thread`. */
   session?: 'thread' | 'ephemeral'
   /**
@@ -660,6 +693,8 @@ export interface TurnAppContext {
    * false, a catalogue turn's texts as they are with the catalogue off (`TurnBridge.catalogueOff`).
    */
   instructions(mcpAttached: boolean, relayAttached?: boolean, catalogue?: boolean): { sessionInstructions: string; turnPreamble: string }
+  /** `TurnBridge.replacement`, given whether the server and the MCP relay were attached. */
+  replacement?(mcpAttached: boolean, relayAttached: boolean): TurnReplacement
   /**
    * The definition authority of the turn's registered app tools (`AppToolTurn.definition`): its one
    * source. The gateway hands the same object to the runtime (`AdapterHost.definition`), so Pi's
@@ -864,6 +899,8 @@ interface ProbeState {
   accountCheck?: Promise<string | undefined>
   /** The signed-in account without its home (`accountFingerprint`), to tell two instances on one account. In memory only. */
   fingerprint?: string
+  /** The account the last read named (`accountIdentity`), when its driver is sure of it. In memory only; absent: no proof. */
+  provenAccount?: string
   /** The last start-up check: what it found, for which executable and config revision. */
   handshake?: { runs: ProbeResult['runs']; fingerprint?: BinaryFingerprint; revision: number }
   /**
@@ -1156,6 +1193,7 @@ export class Harness implements HarnessGateway {
       modelRoute: (instanceId) => this.record(instanceId, { allowDisabled: true }).runtime.modelRoute?.(),
       setModelRoute: (input) => this.setModelRoute(input),
       addPreview: (input) => this.addPreview(input),
+      computerSignIns: (driver) => this.computerSignIns(driver),
       refreshModels: (instanceId) => this.refreshModels(instanceId),
       refreshAllModels: () => this.refreshAllModels(),
       move: (fromInstanceId, toInstanceId, options) => this.move(fromInstanceId, toInstanceId, options),
@@ -1374,8 +1412,7 @@ export class Harness implements HarnessGateway {
     // The attempt runs on the caps of this moment, whatever the runtime reports meanwhile.
     const caps = record ? this.recordCaps(record) : resolved.caps
     const requested = normalizePermissionMode(input.permissionMode)
-    const { effective, supported } = this.resolvePermissionMode(record, caps, requested, input.cwd ?? undefined)
-    if (effective.refused) throw harnessAppError(permissionModeRefusal(effective.reason, supported, resolved.instanceId))
+    this.refuseMissingMode(record, caps, requested, resolved.instanceId, input.cwd ?? undefined)
     const binary = record ? this.probes.get(record.instanceId)?.lastGood?.fingerprint : undefined
     // The model is fixed here: a runtime that resolves `default` itself runs the bound model on
     // dispatch, retry and recovery, whatever its listing says by then.
@@ -1389,9 +1426,8 @@ export class Harness implements HarnessGateway {
       ...input.policy,
       // A caller's own approvals policy (a definition's, a bot's) wins; otherwise Full access is the
       // agent approving its own tools and every other mode asks.
-      approvals: input.policy?.approvals ?? input.approvals ?? (effective.mode === 'full' ? 'grants' : 'ask'),
-      permissionMode: effective.mode,
-      ...(effective.mode !== requested ? { requestedPermissionMode: requested } : {}),
+      approvals: input.policy?.approvals ?? input.approvals ?? (requested === 'full' ? 'grants' : 'ask'),
+      permissionMode: requested,
       origin: input.origin ?? 'interactive'
     })
     const binding: ExecutionBinding = {
@@ -1499,6 +1535,7 @@ export class Harness implements HarnessGateway {
       .then((accountId) => {
         clearTimeout(timer)
         if (state.accountCheck === checking) state.accountCheck = undefined
+        if (!accountId) delete state.provenAccount
         return accountId
       })
     state.accountCheck = checking
@@ -1518,17 +1555,44 @@ export class Harness implements HarnessGateway {
       if (!this.stopped && !state.probing) this.changed(record.instanceId)
     }
     // Signed out: no account to share with another instance any more.
-    if (reading.state === 'signed_out' || reading.state === 'expired') delete state.fingerprint
+    if (reading.state === 'signed_out' || reading.state === 'expired') {
+      delete state.fingerprint
+      delete state.provenAccount
+    }
     return reading.state === 'signed_in' ? this.noteSubject(record, reading.subject) : undefined
   }
 
   /** Records the account `subject` names; a different one than last time moves the generation on. */
   private noteSubject(record: InstanceRecord, subject: string | undefined): string | undefined {
     if (!subject) return undefined
-    this.probeState(record.instanceId).fingerprint = this.counters.accountFingerprint(subject)
+    const state = this.probeState(record.instanceId)
+    state.fingerprint = this.counters.accountFingerprint(subject)
     const accountId = this.counters.accountIdentity(record.env.homeId, subject)
+    if (record.runtime.subjectUnsure?.(subject)) delete state.provenAccount
+    else state.provenAccount = accountId
     this.counters.noteAccount(record.instanceId, accountId)
     return accountId
+  }
+
+  runsAs(binding: ExecutionBinding, resolved: ResolvedTurnSelection): boolean {
+    const record = this.records.get(resolved.instanceId)
+    if (!record || record.stopped || resolved.instanceId !== binding.instanceId || resolved.driver !== binding.driver) return false
+    this.admissionGate(record)
+    const model = record.runtime.concreteModel ? record.runtime.concreteModel(resolved.model) : resolved.model
+    return model === binding.model && resolved.effort === binding.effort && this.onBoundAccount(record, binding)
+  }
+
+  async readAccount(instanceId: string): Promise<void> {
+    const record = this.recordOrUndefined(instanceId)
+    if (record) await this.currentAccount(record)
+  }
+
+  /** Whether the instance still has the home and settings of `binding`, and the account last read is proven to be its. */
+  private onBoundAccount(record: InstanceRecord, binding: ExecutionBinding): boolean {
+    const counters = this.counters.get(binding.instanceId)
+    return record.env.homeId === binding.homeId && counters.configRevision === binding.configRevision &&
+      counters.accountGeneration === binding.accountGeneration && binding.accountId !== undefined &&
+      this.probes.get(binding.instanceId)?.provenAccount === binding.accountId
   }
 
   private probeState(instanceId: string): ProbeState {
@@ -1628,6 +1692,12 @@ export class Harness implements HarnessGateway {
         if (preparedImages) {
           this.refuseStopped(record, entry)
           priorImageCount += preparedImages.length
+        }
+        // Setting up awaits: the account may have changed since the binding was made.
+        if (spec.sameAccountOnly) {
+          await this.currentAccount(record)
+          this.refuseStopped(record, entry)
+          if (!this.onBoundAccount(record, spec.binding)) this.staleBinding(spec.binding, 'the signed-in account')
         }
         const input: TurnInput = {
           ...spec.input,
@@ -1799,8 +1869,8 @@ export class Harness implements HarnessGateway {
     return admit(op, binding, this.admissionView)
   }
 
-  admitsOneShot(instanceId: string, model: string): boolean {
-    return isPlan(this.admitOneShot('thread_title', { kind: 'model', instanceId, model }))
+  admitsOneShot(instanceId: string, model: string, op: OneShotOp = 'thread_title'): boolean {
+    return isPlan(this.admitOneShot(op, { kind: 'model', instanceId, model }))
   }
 
   /** A view that reads one entry once, for admitting many of its models in one pass (a listing, Automatic's index). */
@@ -2052,7 +2122,7 @@ export class Harness implements HarnessGateway {
         missing: ['toolControl'],
         instanceId: binding.instanceId
       })
-    const stale = (what: string) => harnessFail('binding_stale', `This run started before ${what} of this provider changed, so it cannot continue on it. Send the message again.`, binding.instanceId)
+    const stale = (what: string) => this.staleBinding(binding, what)
     if (record.env.homeId !== binding.homeId) stale('the home')
     if (this.counters.get(binding.instanceId).configRevision !== binding.configRevision) stale('the settings')
     const binary = this.probes.get(binding.instanceId)?.lastGood?.fingerprint
@@ -2083,6 +2153,10 @@ export class Harness implements HarnessGateway {
     } catch (error) {
       console.warn('[harness] could not drop a native session', { instanceId: binding.instanceId, error: errorText(error) })
     }
+  }
+
+  private staleBinding(binding: ExecutionBinding, what: string): never {
+    return harnessFail('binding_stale', `This run started before ${what} of this provider changed, so it cannot continue on it. Send the message again.`, binding.instanceId)
   }
 
   /**
@@ -2140,21 +2214,30 @@ export class Harness implements HarnessGateway {
     }
   }
 
-  /**
-   * The mode a turn asking for `requested` runs in on this instance: the modes it supports come from
-   * its tool control and from what limits them right now (read at this moment, never cached with the
-   * runtime facts, so an edit to the user's Claude settings applies to the next turn).
-   */
-  private resolvePermissionMode(record: InstanceRecord | undefined, caps: HarnessCaps, requested: PermissionMode, cwd?: string): { effective: EffectivePermissionMode; supported: PermissionMode[] } {
-    const limits = record ? this.permissionLimitsOf(record, cwd) : undefined
-    const supported = supportedPermissionModes(caps, limits)
-    const agent = record ? this.displayName(record) : 'This provider'
-    return { effective: effectivePermissionMode(requested, supported, { agent, ...(limits ? { limits } : {}) }), supported }
+  requirePermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): void {
+    const record = this.modeRecord(instanceId)
+    if (record) this.refuseMissingMode(record, this.recordCaps(record), mode, record.instanceId, cwd ?? undefined)
   }
 
-  previewPermissionMode(resolved: ResolvedTurnSelection, requested: PermissionMode, cwd?: string | null): EffectivePermissionMode {
-    const record = this.recordOrUndefined(resolved.instanceId)
-    return this.resolvePermissionMode(record, record ? this.recordCaps(record) : resolved.caps, requested, cwd ?? undefined).effective
+  /**
+   * A model without the mode is refused, never run in another one. The modes it has come from its tool control and from
+   * what limits them right now (never cached with the runtime facts, so an edit to the user's Claude settings applies to
+   * the next turn).
+   */
+  private refuseMissingMode(record: InstanceRecord | undefined, caps: HarnessCaps, mode: PermissionMode, instanceId: string, cwd?: string): void {
+    const limits = record ? this.permissionLimitsOf(record, cwd) : undefined
+    const supported = supportedPermissionModes(caps, limits)
+    if (!supported.includes(mode))
+      throw harnessAppError(permissionModeRefusal(missingPermissionMode(record ? this.displayName(record) : 'This provider', mode, supported, limits), supported, instanceId))
+  }
+
+  fitPermissionMode(instanceId: string | undefined, mode: PermissionMode, cwd?: string | null): PermissionMode {
+    const record = this.modeRecord(instanceId)
+    return record ? effectivePermissionMode(mode, supportedPermissionModes(this.recordCaps(record), this.permissionLimitsOf(record, cwd ?? undefined))).mode ?? mode : mode
+  }
+
+  private modeRecord(instanceId: string | undefined): InstanceRecord | undefined {
+    return instanceId ? this.recordOrUndefined(this.movedTarget(instanceId) ?? instanceId) : undefined
   }
 
   /** What limits the instance's permission modes right now; a runtime that reports nothing is unlimited. */
@@ -2361,6 +2444,18 @@ export class Harness implements HarnessGateway {
     return false
   }
 
+  threadQuiet(threadId: string, instanceIds: readonly string[]): boolean {
+    if (this.stopped) return false
+    // A runtime being stopped, or that could not be, may still run what it started.
+    if ([...this.runtimeStops.keys()].some((record) => instanceIds.includes(record.instanceId)) || instanceIds.some((id) => this.stopBarriers.has(id))) return false
+    // An instance with no runtime has run nothing since this daemon started, or its runtime was stopped.
+    return [...this.records.values(), ...this.retired].every((record) => {
+      if ([...record.turns.values()].some((turn) => turn.threadId === threadId)) return false
+      const quiet = record.runtime.adapter.threadQuiet?.(threadId)
+      return instanceIds.includes(record.instanceId) ? quiet === true : quiet !== false
+    })
+  }
+
   releaseBotProcess(threadId: string): boolean {
     let released = false
     for (const record of this.records.values()) {
@@ -2410,6 +2505,10 @@ export class Harness implements HarnessGateway {
     const record = this.recordOrUndefined(request.instanceId)
     const runtime = record?.runtime
     return runtime?.compactConversation ? runtime.compactConversation(request) : null
+  }
+
+  commitConversation(request: { threadId: string; instanceId: string; headEntryId: string | null }): void {
+    this.recordOrUndefined(request.instanceId)?.runtime.commitConversation?.(request.threadId, request.headEntryId)
   }
 
   forgetConversation(request: { threadId: string; instanceId: string }): void {
@@ -2535,6 +2634,7 @@ export class Harness implements HarnessGateway {
         turnToken: app.turnToken,
         sessionInstructions: texts.sessionInstructions,
         turnPreamble: texts.turnPreamble,
+        ...(app.replacement ? { replacement: () => app.replacement!(attachment !== null, relay !== undefined) } : {}),
         ...(app.skillsSnapshot ? { skillsSnapshot: app.skillsSnapshot } : {}),
         ...(binding.policy.tools ? { toolPolicy: binding.policy.tools } : {}),
         userMcp: record.driver.userMcp ?? 'native',
@@ -2621,7 +2721,7 @@ export class Harness implements HarnessGateway {
     const listed = findListedModel(this.recordOrUndefined(instanceId)?.runtime.models() ?? [], model)
     const levels = listed?.efforts ?? []
     if (effort && (effort === 'off' || !levels.length || levels.includes(effort))) return effort
-    return listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined
+    return levelInstead(instanceId, effort, levels, listed?.defaultEffort && levels.includes(listed.defaultEffort) ? listed.defaultEffort : undefined)
   }
 
   spokenReasoningLevel(instanceId: string, model: string, effort?: string): string | undefined {
@@ -2853,7 +2953,7 @@ export class Harness implements HarnessGateway {
       const models = visible.models.map((model) => ({ ...model, title: this.titleListingOf(instanceId, model.id, view) }))
       const { toolControl, autoPermissionMode } = this.recordCaps(record)
       const limits = this.permissionLimitsOf(record)
-      const listed = { ...visible, models, instanceId, caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
+      const listed = { ...visible, models, instanceId, modes: supportedPermissionModes({ toolControl, autoPermissionMode }, limits), caps: { toolControl, autoPermissionMode }, ...(limits ? { permissionLimits: limits } : {}) }
       // In the order the pickers have always shown: model APIs (fixed-id entries) by name, then agents.
       ;(record.driver.instanceIdFor ? apis : agents).push(listed)
     }
@@ -2957,6 +3057,15 @@ export class Harness implements HarnessGateway {
   }
 
   /**
+   * Waits for the login shell's PATH. With `again` the stored PATH is also read again, so a CLI installed, moved or
+   * removed since Mousse started is seen as it is now.
+   */
+  private async currentSearchPath(again: boolean): Promise<void> {
+    await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+    if (again) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+  }
+
+  /**
    * Single-flight probe of one instance; a timeout keeps the last good values (stale). `handshake`
    * (Add, Recheck, after install) also runs the runtime's start-up check, which records its facts.
    */
@@ -2970,10 +3079,8 @@ export class Harness implements HarnessGateway {
     let detectedSignIn = false
     let listedModels = false
     const run = async () => {
-      await Promise.race([this.shellPath, new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
-      // A forced check (Recheck, after an install, before an update) reads the stored PATH again, so a CLI
-      // installed, moved or removed since Mousse started is seen as it is now.
-      if (force) await Promise.race([this.refreshSearchPath(), new Promise((resolve) => setTimeout(resolve, SHELL_PATH_WAIT_MS).unref?.())])
+      // A forced check: Recheck, after an install, before an update.
+      await this.currentSearchPath(force)
       if (this.stopped) return
       const record = this.record(instanceId, { allowDisabled: true })
       const override = record.config.binaryPath
@@ -3113,7 +3220,8 @@ export class Harness implements HarnessGateway {
         canSignOut: Boolean(runtime.signOut) && (auth.state === 'signed_in' || auth.state === 'expired') && (this.ownsSignIn(record) || auth.ownedByMousse === true),
         ...(runtime.signIn && auth.canSignIn ? { canSignIn: true } : {}),
         ...(runtime.adoptApiKey ? { canTakeKey: true } : {}),
-        ...(auth.credential ? { credential: auth.credential } : {})
+        ...(auth.credential ? { credential: auth.credential } : {}),
+        ...(auth.billedByUse ? { billedByUse: true as const } : {})
       },
       ...(update ? { update } : {}),
       ...(rollback ? { rollback } : {}),
@@ -3366,14 +3474,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * Whether Mousse owns the instance's sign-in: a private home, a Mousse-managed agent, or a pi
-   * provider key Mousse stores, or a driver whose sign-in is always Mousse's (Antigravity's Google
-   * session, whichever executable runs). The built-in CLIs use the user's own terminal login.
+   * provider key Mousse stores. The built-in CLIs use the user's own terminal login.
    */
   private ownsSignIn(record: InstanceRecord): boolean {
-    if (record.entry.driver === 'pi' || record.driver.ownsSignIn) return true
-    // One sign-in per computer: Mousse's own copy uses the user's sign-in too.
+    if (record.entry.driver === 'pi' || record.env.home) return true
+    // This computer's sign-in: Mousse's own copy uses it too.
     if (record.driver.sharedSignIn) return false
-    if (record.env.home) return true
     return Boolean(record.runtime.managed?.()) && !record.config.binaryPath
   }
 
@@ -3455,24 +3561,29 @@ export class Harness implements HarnessGateway {
     const entries = this.instanceMap.list()
     const hasOne = Object.values(entries).some((entry) => entry.driver === driver.kind)
     if (hasOne && !driver.multiInstance) return harnessFail('unsupported', `${driver.label} supports one instance in this version.`)
-    // The first instance of an agent runs on the user's own setup (their CLI and its sign-in), under
-    // the driver's usual id; further ones are other accounts with private homes.
+    // The first instance of an agent runs on the user's own setup (their CLI and its sign-in), under the driver's usual
+    // id, unless a home of its own is asked for; further ones are other accounts with private homes.
     const ownSetup = defaultInstanceId(driver.kind)
     // An entry that must have a home of its own (a managed Codex) is never the user's own setup,
     // and does not count as one.
     const rule = privateHomeRule(driver, driver.decodeConfig(patch as Record<string, unknown>))
-    const hasOwnSetup = Object.values(entries).some((entry) => entry.driver === driver.kind && privateHomeRule(driver, driver.decodeConfig(entry.config)) !== 'required')
+    const hasOwnSetup = Object.values(entries).some((entry) => {
+      if (entry.driver !== driver.kind) return false
+      const config = driver.decodeConfig(entry.config)
+      return config.home !== 'private' && privateHomeRule(driver, config) !== 'required'
+    })
     // A driver whose home depends on the setup has one entry on the user's own setup at most.
     if (driver.privateHomeFor && rule === 'forbidden' && hasOwnSetup)
       return harnessFail('unsupported', `${driver.label} on your own setup is already added. Add one Mousse manages for another account.`)
-    const useOwnSetup = rule !== 'required' && ownSetup !== undefined && !hasOwnSetup && !Object.prototype.hasOwnProperty.call(entries, ownSetup)
+    const wantsOwnHome = patch.home === 'private' && rule !== 'forbidden'
+    const useOwnSetup = !wantsOwnHome && rule !== 'required' && ownSetup !== undefined && !hasOwnSetup && !Object.prototype.hasOwnProperty.call(entries, ownSetup)
     let instanceId = useOwnSetup ? ownSetup : ''
     let named = patch
     if (!useOwnSetup) {
-      // A further entry the caller did not name is "<Label> 2", "<Label> 3", ... (the first name no entry has).
+      // An entry the caller did not name is "<Label>", else "<Label> 2", "<Label> 3", ... (the first name no entry has).
       if (!patch.displayName?.trim()) {
         const names = Object.entries(entries).map(([id, entry]) => this.storedName(id, entry))
-        named = { ...patch, displayName: nextEntryName(driver.label, names) }
+        named = { ...patch, displayName: names.includes(driver.label) ? nextEntryName(driver.label, names) : driver.label }
       }
       // An id whose state directory is still on disk (a removal that could not delete it) is taken.
       const taken = new Set(Object.keys(entries))
@@ -3513,6 +3624,24 @@ export class Harness implements HarnessGateway {
     return { settingsFile: planned, ...(added ? { addedAs: { instanceId: added[0], displayName: this.storedName(added[0], added[1]) } } : {}) }
   }
 
+  private async computerSignIns(kind: HarnessDriverKind): Promise<ComputerSignInState> {
+    const driver = this.drivers.get(kind)
+    if (!driver?.computerSignIn) return 'unknown'
+    await this.currentSearchPath(true)
+    const enforced = telemetryEnforced(driver, driver.decodeConfig(undefined), undefined)
+    const env = instanceEnv({
+      instanceId: kind,
+      driver: kind,
+      configRevision: 0,
+      searchPath: this.searchPath,
+      ...(enforced?.env ? { enforced: enforced.env } : {}),
+      ...(enforced?.args ? { enforcedArgs: enforced.args } : {})
+    })
+    const findBinary = () => findOnPath(driver.binaryNames, { env: env.env, searchPath: env.searchPath })
+    const signal = AbortSignal.timeout(this.options.probeTimeouts?.authMs ?? PROBE_TIMEOUTS.authMs)
+    return driver.computerSignIn({ env, findBinary, signal }).catch(() => 'unknown')
+  }
+
   /** The settings file an entry of `driver` with `stored` config reads (as `vendorSettingsTarget` finds it), and whether the user's CLI reads it too. */
   private settingsFileOf(driver: HarnessDriver, instanceId: string, stored: Record<string, unknown>): { path: string; shared: boolean } | undefined {
     if (!driver.settingsFile) return undefined
@@ -3538,7 +3667,6 @@ export class Harness implements HarnessGateway {
       if (!driver.instanceIdFor || !driver.verifyAmbient) return harnessFail('unsupported', `${driver.label} has no cloud credentials to check.`)
       const instanceId = driver.instanceIdFor(patch)
       await this.removing.get(instanceId)
-      // Read before the check: the credential it saves seeds the entry on the next read.
       const existed = Object.prototype.hasOwnProperty.call(this.instanceMap.list(), instanceId)
       const verified = await driver.verifyAmbient(patch)
       if (!verified.success) return harnessFail('signed_out', verified.error || 'Could not verify the credentials.', instanceId)
@@ -3597,9 +3725,16 @@ export class Harness implements HarnessGateway {
     const record = this.record(instanceId, { allowDisabled: true })
     if (!record.runtime.setSecret) return harnessFail('unsupported', `${this.displayName(record)} takes no API key.`, instanceId)
     await record.runtime.setSecret(value)
+    this.keepEntry(record)
     await this.credentialsChanged(instanceId)
     this.emitSnapshots({ kind: 'device' })
     return this.snapshot(instanceId, { kind: 'device' })
+  }
+
+  /** A model API someone signed in to by its id alone (`pi:<provider>`, never added) becomes an entry of the profile. */
+  private keepEntry(record: InstanceRecord): void {
+    if (Object.prototype.hasOwnProperty.call(this.instanceMap.list(), record.instanceId) || this.instanceMap.isRemoved(record.instanceId)) return
+    this.instanceMap.setEntry(record.instanceId, record.entry)
   }
 
   /**
@@ -3665,7 +3800,7 @@ export class Harness implements HarnessGateway {
         this.deleteRemoved()
       })]
     })
-    // Then the saved key of a model API is deleted (it is shared by the profiles). The entry stays
+    // Then the saved key of a model API is deleted. The entry stays
     // removed whatever happens; a failure is reported once the removal is done. An Add of the same
     // id meanwhile calls off the folder's deletion above.
     let signOutFailure: unknown
@@ -3815,11 +3950,12 @@ export class Harness implements HarnessGateway {
 
   /**
    * The one check every dispatch passes (`bind`, every attempt in `admitTurn`, `oneShot`): the
-   * instance is not signed out in Mousse, and a program whose abilities were proven for one
-   * executable is still that executable.
+   * instance is not signed out in Mousse, and one this profile has no sign-in for starts nothing.
    */
   private admissionGate(record: InstanceRecord): void {
     this.refuseSignedOut(record)
+    if (record.runtime.notSignedIn?.())
+      harnessFail('signed_out', `${this.displayName(record)} is not signed in in this profile. Sign in in Settings → Providers.`, record.instanceId)
   }
 
   /** Stores the instance's config (one write) and keeps the record's copy in step with it. */
@@ -4460,12 +4596,13 @@ export class Harness implements HarnessGateway {
     return this.install(instanceId, 'rollback', offer.command, version)
   }
 
-  private async signIn(instanceId: string, method?: string, options: { remote?: boolean } = {}): Promise<ProviderOperationStarted> {
+  private async signIn(instanceId: string, method?: string, options: { remote?: boolean; terminal?: AbortSignal } = {}): Promise<ProviderOperationStarted> {
     const record = this.record(instanceId, { allowDisabled: true })
     const runtime = record.runtime
     // Signed out in Mousse on the user's own sign-in (their CLI's home): reconnecting only clears the
-    // flag. No sign-in runs; when the agent itself is signed out, the card shows its command.
-    const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record)
+    // flag. No sign-in runs; when the agent itself is signed out, the card shows its command. A
+    // `sharedSignIn` driver's own sign-in checks that itself, and signs in only when it has to.
+    const reconnecting = this.isSignedOut(record) && !this.ownsSignIn(record) && !(record.driver.sharedSignIn && runtime.signIn)
     if (!reconnecting && !runtime.signIn) return harnessFail('unsupported', 'This provider has no sign-in.', instanceId)
     if ([...this.operations.values()].some((entry) => entry.started.instanceId === instanceId && entry.started.kind === 'sign_in'))
       return harnessFail('operation_busy', 'A sign-in is already running for this provider.', instanceId)
@@ -4487,7 +4624,9 @@ export class Harness implements HarnessGateway {
     const modelsBefore = runtime.modelsRefreshedAt?.()
     const listingInProgress = this.modelRefreshes.has(instanceId)
     let refreshModels = false
-    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true })
+    const session = new LoginSessionImpl(started.operationId, { remote: options.remote === true || options.terminal !== undefined })
+    const gone = () => session.abort.abort()
+    options.terminal?.addEventListener('abort', gone, { once: true })
     const operation: Operation = {
       started,
       session,
@@ -4508,6 +4647,7 @@ export class Harness implements HarnessGateway {
             // A sign-in Mousse owns clears a sign-out only once it succeeded.
             const current = this.recordOrUndefined(instanceId) ?? record
             if (this.isSignedOut(current)) this.storeConfig(current, { ...this.storedConfig(current), signedOutInMousse: false })
+            this.keepEntry(current)
             // A completed sign-in may be another account: sessions made before it are not resumed.
             this.counters.bumpAccount(instanceId)
             // Its verification (a `session/new`) may have listed the account's models and modes.
@@ -4522,6 +4662,7 @@ export class Harness implements HarnessGateway {
         })
         .catch((error) => this.emit({ type: 'operation', data: { ...started, phase: 'failed', error: { code: 'protocol', message: errorText(error), instanceId } } }))
         .finally(() => {
+          options.terminal?.removeEventListener('abort', gone)
           this.operations.delete(started.operationId)
           this.deleteRemoved()
           // A check already running read the credentials from before the sign-in: wait for it, then

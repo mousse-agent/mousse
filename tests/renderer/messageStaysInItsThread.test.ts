@@ -117,7 +117,8 @@ beforeEach(async () => {
   const written = new Promise<void>((resolve) => { staged = resolve })
   orchestrator = { isTurnActive: vi.fn(async () => false), sendToThread: vi.fn(async () => ({ message: '', actions: [] })) }
   threads = {
-    attachmentPath: async (_file: File) => { await written; return '/tmp/mousse-attachments/shot.png' },
+    attachmentPath: async (_file: File) => { await written; return '/tmp/mousse-pasted/1/shot.png' },
+    keepAttachment: async (_threadId: string, path: string) => path,
     select: vi.fn(async () => undefined)
   }
   actions = {}

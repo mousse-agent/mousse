@@ -63,6 +63,16 @@ describe('disk usage view', () => {
     expect(usageView([ready(parts)], { by: 'project', onClearBrowserCache: noop })).not.toContain('storage-usage-part')
   })
 
+  it('lists the files in threads under Threads, with the removal and its size only where something can be removed', () => {
+    const MB = 1024 ** 2
+    const files = snapshot({ entries: [{ kind: 'threads', bytes: 60 * MB, files: 1 }, { kind: 'threads', part: 'thread-files', bytes: 40 * MB, files: 1 }] })
+    const html = usageView([ready(files)], { by: 'kind', archivedFileBytes: 18 * MB, onRemoveArchivedFiles: noop })
+    const parts = [...html.matchAll(/<tr[^>]*data-testid="storage-usage-part"[\s\S]*?<\/tr>/g)].map(([row]) => text(row))
+    expect(parts).toEqual(['Files in threads Remove from archived threads… 18.0 MB 40.0 MB 40%'])
+    expect(usageView([ready(files)], { by: 'kind', archivedFileBytes: 0, onRemoveArchivedFiles: noop })).not.toContain('storage-remove-archived-files')
+    expect(usageView([ready(files)], { by: 'kind' })).not.toContain('storage-remove-archived-files')
+  })
+
   it('draws one arc and one table row per group, shows the total once, and has no separate legend', () => {
     const html = usageView([ready(snapshot())])
     const arcs = [...html.matchAll(/data-testid="storage-donut-arc"[^>]*data-key="([^"]+)"/g)].map((match) => match[1])

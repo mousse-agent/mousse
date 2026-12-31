@@ -1,6 +1,5 @@
 import { NetError } from '../../shared/net/errors'
 import type { NodeDelegation, NodeId, Roster } from '../../shared/net'
-import type { BridgeNodePolicy } from '../../shared/net/local'
 import type { ComputerStatus } from '../../shared/netEngine/computerStatus'
 import type { SelfUpdateReport } from '../../shared/updates'
 import type { ComputerId } from '../../shared/ref'
@@ -24,7 +23,6 @@ export interface PeerRow {
   name?: string
   caps: string[]
   kind: string
-  policy: BridgeNodePolicy
   self: boolean
   keeper: boolean
   connection: string
@@ -81,8 +79,10 @@ export interface EngineDirectoryPort {
   computerStatus?(node: NodeId): ComputerStatus | undefined
   /** Hears each computer whose status changed, or went with its pairing. */
   onComputerStatus?(listener: (node: NodeId) => void): () => void
-  /** Opens one live view of a thread's browser there (a bulk `mousse.rpc` stream); `peer_offline` when not connected. */
-  openThreadView?(node: NodeId): EngineStream
+  /** Hears each computer to which something that stays open waits for a place (`EngineConnection.onFull`). */
+  onFull?(listener: (node: NodeId) => void): () => void
+  /** Opens one live view of a thread's or bot's browser there (a bulk stream); `peer_offline` when not connected. */
+  openBrowserView?(node: NodeId, whose: 'thread' | 'bot'): EngineStream
   online(node: NodeId): boolean
 }
 
@@ -156,7 +156,7 @@ export class PeerDirectory {
   }
 
   /**
-   * The owner's other devices: v1's roster (not revoked, not this one) and the engine pairings that are serving, or
+   * The devices paired with this computer: v1's roster (not revoked, not this one) and the engine pairings that are serving, or
    * would be with the engine on. Undefined unless both are known: a device missing from it is gone, never only unread.
    */
   accountDevices(): NodeId[] | undefined {
@@ -165,8 +165,8 @@ export class PeerDirectory {
   }
 
   /**
-   * The owner's other devices that can be read now. `complete`: all of them; otherwise (the engine still starting, its
-   * pairings or v1's roster unreadable) one that is missing may be one of the owner's all the same.
+   * The paired devices that can be read now. `complete`: all of them; otherwise (the engine still starting, its
+   * pairings or v1's roster unreadable) one that is missing may be paired all the same.
    */
   membership(): { devices: NodeId[]; complete: boolean } {
     const engine = this.options.engine()
@@ -205,7 +205,7 @@ export class PeerDirectory {
     }
   }
 
-  /** Display only. An alternate route still owns its policy and cached data. */
+  /** Display only. An alternate route still owns its cached data. */
   alternateRoutes(eligible: ReadonlySet<NodeId>): ReadonlySet<NodeId> {
     return this.engine()?.alternateRoutes?.(eligible) ?? new Set()
   }
@@ -305,14 +305,14 @@ export class PeerDirectory {
   }
 
   /**
-   * One live view of a thread's browser on `node`, on the thread lane: an engine pairing's alone; `peer_offline` when it
-   * is not connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
+   * One live view of a thread's or a bot's browser on `node`: an engine pairing's alone; `peer_offline` when it is not
+   * connected, `incompatible_peer` for a pairing of the older transport, which has no such stream.
    */
-  openThreadView(node: NodeId): EngineStream {
+  openBrowserView(node: NodeId, whose: 'thread' | 'bot'): EngineStream {
     const engine = this.options.engine()
-    if (!engine?.isEngine(node) || !engine.openThreadView) throw new NetError('incompatible_peer')
+    if (!engine?.isEngine(node) || !engine.openBrowserView) throw new NetError('incompatible_peer')
     if (!engine.on()) throw new NetError('peer_offline')
-    return engine.openThreadView(node)
+    return engine.openBrowserView(node, whose)
   }
 
   /** A client for calls to `node`; `peer_offline` when none is open. */
@@ -345,6 +345,11 @@ export class PeerDirectory {
   /** Hears each engine pairing whose status changed. */
   onStatus(listener: (node: NodeId) => void): () => void {
     return this.options.engine()?.onComputerStatus?.(listener) ?? (() => undefined)
+  }
+
+  /** Hears each engine pairing to which something that stays open waits for a place. */
+  onFull(listener: (node: NodeId) => void): () => void {
+    return this.options.engine()?.onFull?.(listener) ?? (() => undefined)
   }
 
   /**

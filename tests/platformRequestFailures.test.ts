@@ -43,7 +43,7 @@ const guiMms = {
 const inert = (base: object = {}): object => new Proxy(base, { get: (target, key) => key in target ? (target as Record<PropertyKey, unknown>)[key] : () => undefined })
 
 type Answer = { ok: boolean; error?: { code: string; message: string; details?: unknown } }
-const call = (method: string) => handlers.get('platform:request')!({ sender: { id: 7 } }, { method, params: {} }) as Promise<Answer>
+const call = (method: string, params: unknown = {}) => handlers.get('platform:request')!({ sender: { id: 7 } }, { method, params }) as Promise<Answer>
 
 const home = mkdtempSync(join(tmpdir(), 'mousse-platform-failures-'))
 const log = new GuiConnectionLog(home)
@@ -60,6 +60,15 @@ afterAll(() => {
 })
 
 describe('a failed platform request, as the window is answered', () => {
+  it('only who a Group channel or bot is for may be longer than other requests', async () => {
+    const params = { memberIds: Array.from({ length: 20_000 }, (_, n) => n.toString(16).padStart(32, '0')) }
+    guiMms.request.mockResolvedValueOnce({ revision: '2' } as never)
+    expect(await call('groups.channels.update', params)).toEqual({ ok: true, value: { revision: '2' } })
+    guiMms.request.mockClear()
+    expect(await call('groups.send', params)).toMatchObject({ ok: false, error: { code: 'platform_params_too_large' } })
+    expect(guiMms.request).not.toHaveBeenCalled()
+  })
+
   it('anything else is the generic message with a reference, whose redacted cause is in gui-connection.log', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const secret = 'sk-live0123456789abcdefSECRET'

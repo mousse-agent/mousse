@@ -33,6 +33,9 @@ export const SECRET_REQUEST_DETACHED_MS = 24 * 60 * 60 * 1000
 /** What the agent is told when its wait runs out; the transcript row reads it to say the card is still open. */
 export const SECRET_REQUEST_WAITING_TEXT = "Not answered yet. The request stays open in the thread, and you'll get a message here when the person answers or declines it. Carry on with other work, or end your turn."
 
+/** What a bot is told when its owner wrote in the chat while the card was open. Starts as the text above does. */
+export const SECRET_REQUEST_PERSON_WROTE_TEXT = "Not answered yet: your owner wrote to you in the chat instead. Answer their message now; if it is not in this turn yet, end this turn and it comes next. The card stays open for up to a day, or until Mousse restarts, and you are told when they answer or decline it, so do not ask for the same secret again meanwhile."
+
 /** One pending request, as a card shows it. Never holds a value. */
 export interface SecretRequestView {
   binding?: SecretBindingView

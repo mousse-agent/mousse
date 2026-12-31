@@ -14,6 +14,34 @@ const deviceId = 'd'.repeat(32)
 const requestId = 'e'.repeat(32)
 const all = [...GROUP_CHAT_METHODS, ...GROUP_EDIT_METHODS, ...GROUP_SERVER_METHODS]
 
+it('keeps server review separate from trusting the exact key', () => {
+  const locator = 'mousse://spaces/device#msd2_test'
+  const fingerprint = 'f'.repeat(64)
+  const candidateId = 'a'.repeat(32)
+  const reviewed = { candidateId, fingerprint, host: 'groups.example', network: 'public', expires: Date.now() + 60_000 }
+  const trust = { candidateId, fingerprint, operationId: 'trust-1' }
+  expect(validInput('groups.server.review', { locator })).toBe(true)
+  expect(validReply('groups.server.review', { locator }, reviewed)).toBe(true)
+  expect(validInput('groups.server.trust', trust)).toBe(true)
+  expect(validReply('groups.server.trust', trust, { state: 'trusted' })).toBe(true)
+  for (const invalid of [{ locator }, { ...trust, locator }, { ...trust, fingerprint: '00' }, { ...trust, candidateId: '' }])
+    expect(validInput('groups.server.trust', invalid)).toBe(false)
+  for (const invalid of [{ ...reviewed, network: 'unknown' }, { ...reviewed, fingerprint: '00' }, { ...reviewed, locator }])
+    expect(validReply('groups.server.review', { locator }, invalid)).toBe(false)
+  expect(validReply('groups.server.trust', trust, reviewed)).toBe(false)
+})
+
+it('accepts only a device link for the requested Group and never treats it as an approval', () => {
+  const input = { action: 'link', groupId } as const
+  const result = { groupId, locator: 'mousse://device/example', expires: Date.now() + 60000 }
+  expect(validInput('groups.devices', input)).toBe(true)
+  expect(validInput('groups.devices', { ...input, memberId })).toBe(false)
+  expect(validReply('groups.devices', input, result)).toBe(true)
+  for (const wrong of [{ ...result, groupId: memberId }, { ...result, locator: 'bad link' },
+    { ...result, expires: -1 }, { ...result, secret: 'extra' }, { deviceId, revision: '1' }])
+    expect(validReply('groups.devices', input, wrong)).toBe(false)
+})
+
 class Child extends EventEmitter {
   requests: { id: number; op: string; input: unknown }[] = []
   stdin = new Writable({
@@ -80,6 +108,89 @@ describe('private server operations (D4)', () => {
     const add = { action: 'add', operationId: 'n1', group: 'f'.repeat(32), memberId } as const
     expect(validReply('groups.devices', add, { operationId: 'n1', state: 'pending', requestId, comparison: 'ab', expires: 1 })).toBe(true)
     expect(validReply('groups.devices', add, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+    const locator = 'mousse://spaces/device#msd2_test'
+    const linked = { action: 'add', operationId: 'n1', locator } as const
+    expect(validInput('groups.devices', linked)).toBe(true)
+    // A link or the IDs, never both: which of them is meant would not be clear.
+    expect(validInput('groups.devices', { ...linked, group: 'f'.repeat(32), memberId } as never)).toBe(false)
+    expect(validInput('groups.devices', { ...linked, locator: 'two words' })).toBe(false)
+    expect(validReply('groups.devices', linked, { operationId: 'n1', state: 'added', groupId })).toBe(true)
+    expect(validReply('groups.devices', linked, { operationId: 'n2', state: 'added', groupId })).toBe(false)
+    const read = { kind: 'device', host: 'https://spaces.example', fingerprint: 'ab'.repeat(32), expires: 1, trust: 'new' }
+    expect(validReply('groups.join.preview', { locator }, read)).toBe(true)
+    const { trust: _, ...older } = read
+    expect(validReply('groups.join.preview', { locator }, older)).toBe(true)
+    expect(validReply('groups.join.preview', { locator }, { ...read, trust: 'trusted' })).toBe(false)
+  })
+
+  it.each(['invalid_name', 'pairing_failed'])('keeps the native session usable after %s', async code => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    try {
+      const input = { action: 'list', groupId } as const
+      const pending = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, error: code })
+      await expect(pending).rejects.toMatchObject({ code })
+      const next = groups.call('groups.devices', input)
+      await tick()
+      const result = { groupId, group: 'f'.repeat(32), memberId, devices: [], requests: [] }
+      child.receive({ re: 3, result })
+      await expect(next).resolves.toEqual(result)
+    } finally {
+      await groups.close()
+    }
+  })
+
+  it('asks which private server to use and keeps it on a device add, even when the client refuses it', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const server = 'ab'.repeat(32)
+    const input = { action: 'list', groupId, cursor: deviceId, revoked: true } as const
+    const listed = { groupId, group: 'f'.repeat(32), memberId, server, devices: [], requests: [] }
+    try {
+      const list = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, result: listed })
+      await expect(list).resolves.toEqual(listed)
+      expect(child.requests[1].input).toEqual({ ...input, includeServer: true })
+      const add = { action: 'add', operationId: 'n1', group: listed.group, memberId, server } as const
+      const pending = groups.call('groups.devices', add)
+      await tick()
+      expect(child.requests[2].input).toEqual(add)
+      child.receive({ re: 3, error: 'invalid_request' })
+      await expect(pending).rejects.toMatchObject({ code: 'invalid_request' })
+      expect(child.requests).toHaveLength(3)
+      for (const bad of ['https://example.com', server.toUpperCase(), server.slice(2), server + '00']) {
+        expect(validInput('groups.devices', { ...add, server: bad })).toBe(false)
+        expect(validReply('groups.devices', input, { ...listed, server: bad })).toBe(false)
+      }
+    } finally {
+      await groups.close()
+    }
+  })
+
+  it('repeats only a device list in the old format when an older client rejects the extra field', async () => {
+    const child = new Child()
+    const groups = new GroupService('p', 'home', vi.fn(), () => child)
+    const input = { action: 'list', groupId } as const
+    try {
+      const list = groups.call('groups.devices', input)
+      child.receive({ re: 1, result: { version: 2, capabilities: all } })
+      await tick()
+      child.receive({ re: 2, error: 'invalid_request' })
+      const listed = { groupId, group: 'f'.repeat(32), memberId, devices: [], requests: [] }
+      await Promise.all([
+        expect(list).resolves.toEqual(listed),
+        tick().then(() => child.receive({ re: 3, result: listed }))
+      ])
+      expect(child.requests[1].input).toEqual({ ...input, includeServer: true })
+      expect(child.requests[2].input).toEqual(input)
+    } finally {
+      await groups.close()
+    }
   })
 
   it('forwards the operations the client lists and offers them to a window', async () => {

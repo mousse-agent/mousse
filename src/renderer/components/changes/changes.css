@@ -309,14 +309,6 @@
   color: var(--ui-faint);
 }
 
-.changes-row-check {
-  flex: none;
-  width: 13px;
-  height: 13px;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
 .changes-path {
   overflow: hidden;
   flex: 1 1 auto;
@@ -469,9 +461,8 @@
   color: var(--text-primary);
 }
 
-.changes-include input {
-  margin: 0;
-  accent-color: var(--accent);
+.changes-include .tick-box {
+  opacity: 1;
 }
 
 /* A hunk's own Include box while choosing: quieter than the hovered hunk's bar. */
@@ -480,8 +471,7 @@
   padding-block: 1px;
 }
 
-.changes-include[data-off],
-.changes-row-check:disabled {
+.changes-include[data-off] {
   opacity: 0.55;
   cursor: default;
 }

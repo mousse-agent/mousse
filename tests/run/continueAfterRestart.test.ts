@@ -44,7 +44,7 @@ describe('continue after restart (SPEC §16.4)', () => {
     const thread = first.store.createThread('Restart')
     first.orch.setThreadModelOverride(thread.id, PI)
     // A turn is running when the daemon dies.
-    const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+    const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('send rejected')
     first.engine.markStarting(sent.runId)
     first.engine.markRunning(sent.runId)
@@ -69,6 +69,35 @@ describe('continue after restart (SPEC §16.4)', () => {
     expect(replay).toMatchObject({ runId: continued.runId, replayed: true })
     expect(second.engine.listRuns(thread.id)).toHaveLength(2)
     expect(pi.turns).toHaveLength(1)
+  })
+
+  it('threads that go on after a restart all start at once their agents are up, however long each then works', async () => {
+    const dir = setupHome()
+    let end!: () => void
+    const ended = new Promise<void>((resolve) => (end = resolve))
+    const pi = piAdapter(async (input) => {
+      await ended
+      return `did: ${input.prompt}`
+    })
+    const start = pi.startTurn.bind(pi)
+    // The agent takes the request, then works on it for long.
+    pi.startTurn = (input, sink, ctl, host) => {
+      sink.status?.('waiting')
+      return start(input, sink, ctl, host)
+    }
+    const daemon = phase6Daemon(dir, [pi])
+    daemons.push(daemon)
+    const sent = Array.from({ length: 9 }, (_, n) => {
+      const thread = daemon.store.createThread(`Working ${n}`)
+      daemon.orch.setThreadModelOverride(thread.id, PI)
+      return daemon.orch.send('go on', false, { starter: 'local', threadId: thread.id, clientRequestId: `go-on-${n}`, source: 'schedule', origin: 'schedule' })
+    })
+    try {
+      await waitFor(() => pi.turns.length === 9, 'all nine at work', 5_000)
+    } finally {
+      end()
+    }
+    await Promise.all(sent)
   })
 
   describe('the restart note names the commands and subagents a restart cut off (#172)', () => {
@@ -106,7 +135,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       const first = phase6Daemon(dir, [pi], { pid: 1 })
       const thread = first.store.createThread('Cut off')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'before-crash', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(sent.runId)
       first.engine.markRunning(sent.runId)
@@ -173,7 +202,7 @@ describe('continue after restart (SPEC §16.4)', () => {
 
     const claimStart = async (d: Phase6Daemon, threadId: string, content: string, reuseLastUser = false) => {
       await d.worker.stop()
-      const sent = await d.engine.dispatch({ kind: 'send', threadId, clientRequestId: 'before-crash', source: 'gui' })
+      const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: 'before-crash', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       d.engine.outbox.enqueue({
         threadId,
@@ -291,7 +320,7 @@ describe('continue after restart (SPEC §16.4)', () => {
       const first = phase6Daemon(dir, [piAdapter(() => 'unused')], { pid: 1 })
       const thread = first.store.createThread('Uncertain')
       first.orch.setThreadModelOverride(thread.id, PI)
-      const sent = await first.engine.dispatch({ kind: 'send', threadId: thread.id, clientRequestId: 'bash-1', source: 'gui' })
+      const sent = await first.engine.dispatch({ kind: 'send', starter: 'local', threadId: thread.id, clientRequestId: 'bash-1', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       first.engine.markStarting(sent.runId)
       const running = first.engine.markRunning(sent.runId)

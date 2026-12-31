@@ -1,4 +1,5 @@
 import { memo, useMemo, type ReactNode } from 'react'
+import { isPersonsReviewQuestion } from '../../shared/agentMessageWords'
 import type { AgentOrigin, QueuedMessage } from '../../shared/types'
 import { ArrowTurnForward, Trash2 } from '../lib/icons'
 import { mousseToUIMessages } from '../chat/adapters/mousseToUI'
@@ -13,8 +14,8 @@ export const HELD_FOR_CHANGED_HISTORY_TITLE = 'Sends only when you send it. You 
 
 type AgentItem = QueuedMessage & { origin: AgentOrigin }
 
-/** Whether another thread's agent queued it: it waits as a small row, not as a bubble of the person's. */
-export const isAgentItem = (item: QueuedMessage): item is AgentItem => item.origin?.kind === 'agent'
+/** Whether another thread's agent queued it: it waits as a small row, not as a bubble of the person's (a review's question is theirs). */
+export const isAgentItem = (item: QueuedMessage): item is AgentItem => item.origin?.kind === 'agent' && !isPersonsReviewQuestion(item.content, item.origin)
 
 /** The whole queue's order for a new `order` of the person's messages: the agents' ones keep their places. */
 export function queueOrderWith(all: readonly QueuedMessage[], order: readonly string[]): string[] {

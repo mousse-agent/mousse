@@ -1,35 +1,43 @@
 import { createHash } from 'node:crypto'
-import { joinGroupHistory } from '../../shared/groupHistory'
-import type { GroupCachedPage, GroupCalls, GroupForgotten, GroupInfo, GroupMethod, GroupPage, GroupSummary } from '../../shared/groups'
+import { emptyCopy, groupList, isBehind, MAIN_LIST, packCopy, raised, trimmed, unpackCopy, withEvent, withMessages, withPage, withRead, type GroupCopy, type PackedGroupCopy } from '../../shared/groupCopy'
+import type { GroupMessage, GroupMessageCalls, GroupMessagePage, GroupMessagesEvent } from '../../shared/groupMessages'
+import type { GroupCachedPage, GroupCalls, GroupForgotten, GroupInfo, GroupMethod, GroupSummary } from '../../shared/groups'
 import type { MessageVault } from './messageVault'
-import { validCached } from './validation'
+import { validKept, type AckedChannel } from './validation'
 
-/**
- * One channel's file. `meta`: read with message details, so bots' messages are told apart from their owners'. `days`:
- * the Group's retention, 0 for none. `seen`: when this computer first read the messages from each sequence on.
- */
-export type CachedChannel = GroupCachedPage & {
-  v: 1
-  meta: boolean
+type Kept = {
+  groupId: string
+  channelId: string
+  myMemberId: string
+  /** The Group's retention, 0 for none. */
   days: number
   keptUntil: number
-  seen: { from: string; at: number }[]
+  members: GroupInfo['members']
+  bots: GroupInfo['bots']
 }
+type Entry = Kept & { copy: GroupCopy }
+/** One channel's file. */
+export type KeptChannel = Kept & PackedGroupCopy & { v: 3 }
 type Access = { memberId: string; channels: ReadonlySet<string>; info?: GroupInfo }
 
-const HOUR_MS = 3_600_000
-const DAY_MS = 24 * HOUR_MS
+const DAY_MS = 24 * 3_600_000
 /** A channel nobody opened for this long is forgotten. */
 const KEEP_DAYS = 30
 export const CACHED_CHANNELS = 40
 export const CACHED_CHANNEL_BYTES = 256 * 1024
+/** The newest messages kept of each list, and how many messages' replies beside the main list: those read last. */
+export const CACHED_MESSAGES = 240
+const CACHED_REPLIES = 8
+/** Live changes of a channel go to disk together. One that is lost comes again, from the place kept with the messages. */
+const WRITE_MS = 1_000
 const LOCAL = 'local'
 
 const keyOf = (groupId: string, channelId: string) => `${groupId}.${channelId}`
 
 /**
  * The recent messages of the channels a person opened, so a channel shows at once when it is opened again, also after
- * a restart. A copy only: the Group's server decides, and every read is still made and joined to it.
+ * a restart. A copy only: the Group's server decides. Live changes keep it up to date, and after a restart they go on
+ * from the place kept beside the messages.
  *
  * - It answers only for a Group and channel the server listed for this member since Mousse started, and forgets
  *   whatever the server refuses or no longer lists.
@@ -40,11 +48,15 @@ const keyOf = (groupId: string, channelId: string) => `${groupId}.${channelId}`
  */
 export class GroupMessageCache {
   /** Least recently used first. */
-  private entries?: Map<string, CachedChannel>
+  private entries?: Map<string, Entry>
   private readonly access = new Map<string, Access>()
   /** The Groups of a listing still being read, by the cursor of its next page. */
   private readonly listings = new Map<string, { started: number; seen: Set<string> }>()
   private started = 0
+  /** How far the live updates of each watched channel have come. A page from before that is not kept. */
+  private readonly live = new Map<string, { place: string; clock?: string }>()
+  private readonly unwritten = new Set<string>()
+  private writing?: NodeJS.Timeout
   /** `undefined`: signed in, but the account is not known yet, so nothing on disk is read or written. */
   private account: string | undefined = LOCAL
   /** Mousse ID said who is signed in. Until then another account's files are left alone, and not read. */
@@ -75,33 +87,74 @@ export class GroupMessageCache {
     this.account = next
     this.certain = next !== undefined
     this.entries = undefined
+    this.unwritten.clear()
     this.listings.clear()
     if (next !== undefined) this.vault.claim(next)
   }
 
-  read(groupId: string, channelId: string, meta: boolean): GroupCachedPage | null {
+  read(groupId: string, channelId: string): GroupCachedPage | null {
     const access = this.access.get(groupId)
     const entry = this.load().get(keyOf(groupId, channelId))
-    if (!entry || !access?.channels.has(channelId) || entry.meta !== meta) return null
+    if (!entry || !access?.channels.has(channelId)) return null
     if (entry.myMemberId !== access.memberId) {
       this.drop(groupId, channelId)
       return null
     }
     const left = this.expire(entry)
     if (!left) return null
-    const { v: _v, meta: _meta, days: _days, keptUntil: _keptUntil, seen: _seen, ...page } = left
-    return structuredClone({ ...page, ...people(access.info ?? left, left.messages) })
+    const { days: _days, keptUntil: _keptUntil, copy, ...page } = left
+    return structuredClone({ ...page, ...people(access.info ?? left, copy), ...packCopy(copy) })
+  }
+
+  /** From where the live updates of a Group's channels go on: what is kept of each has every change up to there. */
+  places(groupId: string): Record<string, string> {
+    return Object.fromEntries([...this.load().values()].flatMap(({ groupId: of, channelId, copy }) => (of === groupId && copy.place !== undefined ? [[channelId, copy.place]] : [])))
+  }
+
+  /** Live updates of these channels run, for those in `from` on from there. */
+  began(groupId: string, channels: readonly AckedChannel[], from: Record<string, string>): void {
+    for (const { channelId, place, floor, reset } of channels) {
+      const id = keyOf(groupId, channelId)
+      const goesOn = !reset && from[channelId] !== undefined
+      this.live.set(id, { place: goesOn ? from[channelId] : place })
+      const entry = this.load().get(id)
+      if (goesOn && entry?.copy.place !== undefined) {
+        const copy = raised(entry.copy, floor)
+        if (copy !== entry.copy) this.keep(this.named({ ...entry, copy }), true)
+        continue
+      }
+      // What was read before nobody watched: changes since then were not told.
+      if (entry) this.drop(groupId, channelId)
+      if (!reset) continue
+      // The server went back to an earlier state. No answer from before that counts any more.
+      this.epoch++
+      this.onForgotten({ groupId, channelId })
+    }
+  }
+
+  /** Nothing is told of this Group any more. What is kept goes on from its place later. */
+  ended(groupId: string): void {
+    for (const id of [...this.live.keys()]) if (id.startsWith(groupId + '.')) this.live.delete(id)
+  }
+
+  /** What was told live, before any window hears of it. */
+  heard(event: GroupMessagesEvent): void {
+    const id = keyOf(event.groupId, event.channelId)
+    if (this.live.has(id)) this.live.set(id, { place: event.place, clock: event.reason === 'messages' ? event.clock : this.live.get(id)!.clock })
+    const entry = this.load().get(id)
+    if (!entry) return
+    // What somebody removed goes from the disk at once.
+    const gone = event.reason === 'reset' || (event.reason === 'messages' && event.messages.some((m) => m.removed || m.answer?.state === 'removed'))
+    this.keep(this.named({ ...entry, copy: withEvent(entry.copy, event) }), gone)
   }
 
   /** What a call the server answered says about access and messages. `since`: the epoch when the call was made. */
   answered<M extends GroupMethod>(method: M, input: GroupCalls[M][0], reply: GroupCalls[M][1], since: number): void {
     if (method === 'groups.leave' || method === 'groups.delete') return this.forget((input as { groupId: string }).groupId)
+    const of = input as { groupId: string; channelId: string }
     if (since !== this.epoch) {
       // A window may show this answer, and what is not kept here is never taken off its screen: it asks once more.
-      if (method === 'groups.open' || method === 'groups.history') {
-        const { groupId, channelId } = reply as GroupPage
-        this.onForgotten({ groupId, channelId })
-      }
+      if (method === 'groups.open' || method === 'groups.history') this.onForgotten({ groupId: of.groupId, channelId: of.channelId })
       return
     }
     switch (method as GroupMethod) {
@@ -111,7 +164,18 @@ export class GroupMessageCache {
         return this.allow(reply as GroupInfo, reply as GroupInfo)
       case 'groups.open':
       case 'groups.history':
-        return this.keep(reply as GroupPage, !!(input as { includeMeta?: true }).includeMeta, method === 'groups.history')
+        return this.page(reply as GroupMessagePage, input as { before?: string; after?: string }, method === 'groups.open')
+      case 'groups.messages.read':
+        return this.change(of, (copy) => withRead(copy, reply as GroupMessageCalls['groups.messages.read'][1]))
+      case 'groups.messages.get':
+      case 'groups.messages.edit':
+      case 'groups.messages.remove':
+      case 'groups.messages.answer':
+      case 'groups.react': {
+        const { messages, message } = reply as { messages?: GroupMessage[]; message?: GroupMessage }
+        const now = messages ?? (message ? [message] : [])
+        return this.change(of, (copy) => withMessages(copy, now), now.some((m) => m.removed))
+      }
     }
   }
 
@@ -121,7 +185,7 @@ export class GroupMessageCache {
     const { groupId, channelId } = input as { groupId?: string; channelId?: string }
     if (!groupId) return
     if (method === 'groups.info') return this.forget(groupId)
-    if (channelId && ['groups.channels.info', 'groups.open', 'groups.history'].includes(method)) {
+    if (channelId && ['groups.channels.info', 'groups.open', 'groups.history', 'groups.messages.get'].includes(method)) {
       this.epoch++
       this.drop(groupId, channelId)
       // Told once: a window that reads again after this is refused again.
@@ -143,6 +207,7 @@ export class GroupMessageCache {
   /** Something here went wrong: nothing kept is used any more, so none of it is left behind. */
   wipe(): void {
     this.access.clear()
+    this.unwritten.clear()
     this.entries = new Map()
     this.vault.destroy()
     this.onForgotten({})
@@ -207,7 +272,7 @@ export class GroupMessageCache {
       if (!channels.has(entry.channelId) || entry.myMemberId !== group.myMemberId) this.drop(entry.groupId, entry.channelId)
       else if (info && info.retentionDays !== entry.days) {
         const kept = { ...entry, days: info.retentionDays }
-        this.save(kept)
+        this.keep(kept, true)
         this.expire(kept)
       }
     }
@@ -215,72 +280,101 @@ export class GroupMessageCache {
     else for (const channelId of gone) this.onForgotten({ groupId: group.groupId, channelId })
   }
 
-  private keep(page: GroupPage, meta: boolean, older: boolean): void {
+  /** A page of a channel. Only its newest one begins a copy. */
+  private page(page: GroupMessagePage, asked: { before?: string; after?: string }, newest: boolean): void {
+    // Which send a message was is an answer to the window that asked, and is not kept.
+    const read = { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
     const { groupId, channelId } = page
     const access = this.access.get(groupId)
     if (!access?.channels.has(channelId)) return
-    const known = this.load().get(keyOf(groupId, channelId))
-    const same = known && known.meta === meta && known.myMemberId === access.memberId ? known : undefined
-    // An older page alone would leave out what came after it.
-    if (older && !same) return
-    const joined = same && (older ? joinGroupHistory(page, same) : joinGroupHistory(same, page))
-    if (older && !joined) return
-    const history = joined ?? { head: page.head, ...(page.floor ? { floor: page.floor } : {}), messages: page.messages }
-    const messages = fitted(history.messages)
-    const now = this.now()
-    const next: CachedChannel = {
-      v: 1,
-      groupId,
-      channelId,
-      myMemberId: access.memberId,
-      meta,
-      days: access.info?.retentionDays ?? same?.days ?? 0,
-      keptUntil: now + KEEP_DAYS * DAY_MS,
-      seen: seenSince(same, history.head, now),
-      head: history.head,
-      ...(history.floor ? { floor: history.floor } : {}),
-      ...people(access.info ?? same, messages),
-      messages
-    }
-    // The server removed more. This answer reaches one window; another may still show those, also when they are not kept
-    // here any more.
-    if (same && BigInt(history.floor ?? '0') > BigInt(same.floor ?? '0'))
-      this.onForgotten({ groupId, channelId, before: String(BigInt(history.floor!) + 1n) })
+    const id = keyOf(groupId, channelId)
+    const stored = this.load().get(id)
+    const known = stored?.myMemberId === access.memberId ? this.expire(stored) : undefined
+    if (!known && (!newest || page.parentId !== undefined)) return
+    // While nobody watches, only a page can say that the server went back to an earlier state.
+    const before = !known ? emptyCopy(this.live.get(id)) : newest && !this.live.has(id) && isBehind(known.copy, page) ? emptyCopy({ floor: known.copy.floor }) : known.copy
+    const after = withPage(before, read, asked)
+    if (!after) return
+    // A page around an old message is somebody's look back: what is kept stays the newest part.
+    const list = page.parentId ?? MAIN_LIST
+    const copy = before.lists.get(list)?.live && !after.lists.get(list)?.live ? withMessages(before, read.messages) : after
+    // The server removed more. This answer reaches one window, and another may still show those.
+    if (known && copy.floor !== before.floor) this.onForgotten({ groupId, channelId, before: String(BigInt(copy.floor!) + 1n) })
     const entries = this.load()
-    entries.delete(keyOf(groupId, channelId))
+    entries.delete(id)
     for (const entry of [...entries.values()].slice(0, Math.max(0, entries.size + 1 - CACHED_CHANNELS))) {
       this.drop(entry.groupId, entry.channelId)
       this.onForgotten({ groupId: entry.groupId, channelId: entry.channelId })
     }
+    const next = this.named({
+      groupId, channelId, copy, myMemberId: access.memberId, days: access.info?.retentionDays ?? known?.days ?? 0,
+      keptUntil: this.now() + KEEP_DAYS * DAY_MS, members: known?.members ?? [], bots: known?.bots ?? []
+    })
     // Most reads find nothing new: write again only for a change, or once a day to keep it.
-    if (same && next.keptUntil - same.keptUntil < DAY_MS && unchanged(same, next)) {
-      entries.set(keyOf(groupId, channelId), same)
-      return
-    }
-    this.save(next)
+    if (known && next.keptUntil - known.keptUntil < DAY_MS && packed({ ...known, keptUntil: 0 }) === packed({ ...next, keptUntil: 0 })) return void entries.set(id, known)
+    this.keep(next, true)
   }
 
-  private save(entry: CachedChannel): void {
+  private change({ groupId, channelId }: { groupId: string; channelId: string }, to: (copy: GroupCopy) => GroupCopy, now = false): void {
+    const entry = this.load().get(keyOf(groupId, channelId))
+    if (entry) this.keep({ ...entry, copy: to(entry.copy) }, now)
+  }
+
+  /** With the people and bots its messages name, of those this computer knows. */
+  private named(entry: Entry): Entry {
+    const copy = trimmed(entry.copy, { messages: CACHED_MESSAGES, replies: CACHED_REPLIES, bytes: CACHED_CHANNEL_BYTES })
+    return { ...entry, copy, ...people(this.access.get(entry.groupId)?.info ?? entry, copy) }
+  }
+
+  /** `now`: it goes to disk at once, and not with the changes of the next moment. */
+  private keep(entry: Entry, now = false): void {
     const id = keyOf(entry.groupId, entry.channelId)
     this.load().set(id, entry)
     // Without an OS vault, or for an account not known yet, it is kept in memory alone, under the same limits.
-    if (this.account) this.vault.write(this.account, id, JSON.stringify(entry))
+    if (!this.account) return
+    if (now) {
+      this.unwritten.delete(id)
+      this.vault.write(this.account, id, packed(entry))
+      return
+    }
+    this.unwritten.add(id)
+    this.writing ??= setTimeout(() => this.flush(), WRITE_MS)
+    this.writing.unref?.()
+  }
+
+  /** Writes what waits for it now, as Mousse is about to stop. */
+  flush(): void {
+    clearTimeout(this.writing)
+    this.writing = undefined
+    for (const id of [...this.unwritten]) {
+      const entry = this.entries?.get(id)
+      if (entry) this.keep(entry, true)
+    }
+    this.unwritten.clear()
   }
 
   /** What of a channel is still within its time, and that alone is kept: `undefined` when nothing is. */
-  private expire(entry: CachedChannel): CachedChannel | undefined {
-    const left = within(entry, this.now())
+  private expire(entry: Entry): Entry | undefined {
+    const now = this.now()
+    const left = within(entry, now)
     if (left === entry) return left
-    if (left) this.save(left)
-    else this.drop(entry.groupId, entry.channelId)
     const { groupId, channelId } = entry
-    this.onForgotten({ groupId, channelId, ...(left ? { before: left.messages[0].sequence } : {}) })
+    if (!left) {
+      this.drop(groupId, channelId)
+      // Nothing of it is watched any more, so all of it goes. What is within its time is read again.
+      this.onForgotten({ groupId, channelId })
+      return undefined
+    }
+    this.keep(left, true)
+    this.onForgotten({ groupId, channelId, before: String(BigInt(left.copy.floor!) + 1n) })
     return left
   }
 
   private drop(groupId: string, channelId: string): void {
-    this.load().delete(keyOf(groupId, channelId))
-    if (this.stored) this.vault.delete(keyOf(groupId, channelId))
+    const id = keyOf(groupId, channelId)
+    this.load().delete(id)
+    this.unwritten.delete(id)
+    if (this.stored) this.vault.delete(id)
   }
 
   /** Whether the files on disk are the ones of this account. */
@@ -289,88 +383,62 @@ export class GroupMessageCache {
   }
 
   /** What is kept for this account, read from disk once: at most `CACHED_CHANNELS` files, each bounded. */
-  private load(): Map<string, CachedChannel> {
-    if (this.entries) return this.entries
-    const entries = (this.entries = new Map<string, CachedChannel>())
-    if (this.stored) for (const entry of this.readVault()) entries.set(keyOf(entry.groupId, entry.channelId), entry)
-    return entries
+  private load(): Map<string, Entry> {
+    if (!this.entries) this.entries = new Map((this.stored ? this.readVault() : []).map((entry) => [keyOf(entry.groupId, entry.channelId), entry]))
+    return this.entries
   }
 
   /** The files that are whole and still within their time. Any other is deleted, and one partly past its time is cut. */
-  private readVault(): CachedChannel[] {
+  private readVault(): Entry[] {
     return this.vault.readAll().flatMap(({ id, text }) => {
       const entry = parsed(text)
-      const left = validCached(entry) && id === keyOf(entry.groupId, entry.channelId) ? within(entry, this.now()) : undefined
+      const left = entry && id === keyOf(entry.groupId, entry.channelId) ? within(entry, this.now()) : undefined
       if (!left) this.vault.delete(id)
-      else if (left !== entry) this.vault.rewrite(id, JSON.stringify(left))
+      else if (left !== entry) this.vault.rewrite(id, packed(left))
       return left ?? []
     })
   }
 }
 
-function parsed(text: string): unknown {
+const packed = ({ copy, ...entry }: Entry) => JSON.stringify({ v: 3, ...entry, ...packCopy(copy) } satisfies KeptChannel)
+function parsed(text: string): Entry | undefined {
   try {
-    return JSON.parse(text)
+    const file: unknown = JSON.parse(text)
+    if (!validKept(file)) return undefined
+    const { groupId, channelId, myMemberId, days, keptUntil, members, bots } = file
+    return { groupId, channelId, myMemberId, days, keptUntil, members, bots, copy: unpackCopy(file) }
   } catch {
     return undefined
   }
 }
 
-/**
- * The messages this computer first read less than the Group's retention ago. The server sends no message times, so one
- * already old when first read is known to be past its time only by the next read (`floor`).
- */
-function within(entry: CachedChannel, now: number): CachedChannel | undefined {
+/** The messages the server took less than the Group's retention ago. It takes numbers in the order it takes messages. */
+function within(entry: Entry, now: number): Entry | undefined {
   if (entry.keptUntil <= now) return undefined
   if (!entry.days) return entry
-  const first = entry.seen.findIndex((mark) => mark.at + entry.days * DAY_MS > now)
-  if (first < 0) return undefined
-  if (first === 0) return entry
-  const from = BigInt(entry.seen[first].from)
-  const messages = entry.messages.filter((m) => BigInt(m.sequence) >= from)
-  return messages.length ? { ...entry, ...people(entry, messages), seen: entry.seen.slice(first), messages } : undefined
-}
-
-/** Kept low, so the marks never outgrow the messages. */
-const SEEN_MARKS = 256
-
-/**
- * Marks messages after the ones kept before as read now, to the hour. Older pages are as old as what follows them. The
- * marks of messages no longer kept stay until their time is over: a window may still show those.
- */
-function seenSince(before: CachedChannel | undefined, head: string, now: number) {
-  if (!before) return [{ from: '0', at: now }]
-  const seen = [...before.seen]
-  if (BigInt(head) > BigInt(before.head) && now - seen.at(-1)!.at >= HOUR_MS)
-    seen.push({ from: String(BigInt(before.head) + 1n), at: now })
-  const marks = seen.filter((mark) => BigInt(mark.from) <= BigInt(head))
-  // Without the second one, its messages count from the first one's time: they go sooner, never later.
-  while (marks.length > SEEN_MARKS) marks.splice(1, 1)
-  // A server restored to before every message still marked: what it has is at least as old as those.
-  return marks.length ? marks : [{ from: '0', at: seen[0].at }]
+  const last = now - entry.days * DAY_MS
+  const past = [...entry.copy.messages.values()].filter((m) => m.committed <= last).map((m) => BigInt(m.sequence))
+  if (!past.length) return entry
+  const copy = raised(entry.copy, String(past.reduce((a, b) => (a > b ? a : b))))
+  return groupList(copy).length ? { ...entry, copy, ...people(entry, copy) } : undefined
 }
 
 /** Only the people and bots the messages name: the rest of the roster is not kept. */
-function people(from: Pick<GroupInfo, 'members' | 'bots'> | undefined, messages: GroupPage['messages']) {
-  const members = new Set(messages.map((m) => m.memberId))
-  const bots = new Set(messages.flatMap((m) => [...(m.botId ? [m.botId] : []), ...(m.mentions ?? [])]))
+function people(from: Pick<GroupInfo, 'members' | 'bots'>, { messages }: GroupCopy) {
+  const members = new Set<string>()
+  const bots = new Set<string>()
+  const name = (message: GroupMessage) => {
+    for (const { memberId, botId } of [message, ...(message.replies?.writers ?? [])]) {
+      members.add(memberId)
+      if (botId) bots.add(botId)
+    }
+    for (const id of [...(message.people ?? []), ...(message.removed ? [message.removed.by] : []), ...(message.answer?.by ? [message.answer.by] : []), ...(message.reactions ?? []).flatMap((r) => r.memberIds)]) members.add(id)
+    for (const id of message.mentions ?? []) bots.add(id)
+    if (message.answer?.message) name(message.answer.message)
+  }
+  for (const message of messages.values()) name(message)
   return {
-    members: (from?.members ?? []).filter((m) => members.has(m.memberId)),
-    bots: (from?.bots ?? []).filter((b) => bots.has(b.botId))
+    members: from.members.filter((m) => members.has(m.memberId)),
+    bots: from.bots.filter((b) => bots.has(b.botId))
   }
 }
-
-/** The newest messages that fit one file. */
-function fitted(messages: GroupPage['messages']) {
-  let size = 0
-  let from = messages.length
-  while (from > 0) {
-    size += Buffer.byteLength(JSON.stringify(messages[from - 1]))
-    if (size > CACHED_CHANNEL_BYTES && from < messages.length) break
-    from--
-  }
-  return messages.slice(from)
-}
-
-const unchanged = (before: CachedChannel, after: CachedChannel) =>
-  JSON.stringify({ ...before, keptUntil: 0 }) === JSON.stringify({ ...after, keptUntil: 0 })

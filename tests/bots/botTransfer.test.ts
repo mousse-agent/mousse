@@ -8,15 +8,18 @@
  * - BotRouter orchestration across local->remote, remote->local, remote->remote, mid-transfer offline rollback,
  *   marks migration, and allComputers() visibility states.
  */
-import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
-import { BotDeviceAccessStore } from '../../src/mms/bots/definitions/BotDeviceAccessStore'
+import { evidenceFor } from '../../src/mms/bots/memory/itemEvidence'
+import { decideReview, pendingReviews, relatedItems } from '../../src/mms/bots/memory/itemReviews'
+import { botItem, saveBotItem } from '../../src/mms/bots/memory/items'
+import { BotPrivacyStore } from '../../src/mms/bots/definitions/BotSwitchStore'
 import { BotMarksStore } from '../../src/mms/bots/marks/BotMarksStore'
 import { OwnerAsks } from '../../src/mms/bots/ownerAsks'
 import { BotRouter } from '../../src/mms/bridge/routed/BotRouter'
@@ -24,11 +27,12 @@ import { ROUTED_INLINE_MAX_BYTES } from '../../src/mms/bridge/routed/RoutedClien
 import { remoteBotMethods, type RemoteBotMethod } from '../../src/mms/bridge/remote/RemoteBots'
 import { BOT_FULL_TRUST_PERMISSION } from '../../src/shared/bots/personal/manifest'
 import type { BotModelOption } from '../../src/shared/bots/personal/methods'
-import { BOT_TRANSFER_TTL_MS, type BotTransferImportResult } from '../../src/shared/bots/personal/transfer'
+import { BOT_TRANSFER_CHUNK_BYTES, BOT_TRANSFER_TTL_MS, botTransferParts, type BotTransferImportResult, type BotTransferPart } from '../../src/shared/bots/personal/transfer'
 import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
-import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import { replyPictureFiles } from '../../src/mms/webPictures/replyWebImage'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
 
@@ -50,12 +54,13 @@ function archivedThreadsStay(f: BotFixture): void {
   }
 }
 
-function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
+function makeProfile(options: { modelOptions?: BotModelOption[]; extensionAccounts?: Record<string, string[]> } = {}) {
   const accessDir = mkdtempSync(join(tmpdir(), 'bot-transfer-access-'))
-  const access = new BotDeviceAccessStore(accessDir)
-  access.snapshot([], [])
+  const privacy = new BotPrivacyStore(accessDir)
+  const extensionAccounts = options.extensionAccounts ?? {}
   const fixture = botFixture({
-    deviceAccess: access,
+    privacy,
+    extensionAccounts: { read: async () => ({ ...extensionAccounts }), write: async (_botId, accounts) => { Object.assign(extensionAccounts, accounts) } },
     realPurge: true,
     ...(options.modelOptions ? { modelOptions: async () => options.modelOptions! } : {})
   })
@@ -65,18 +70,18 @@ function makeProfile(options: { modelOptions?: BotModelOption[] } = {}) {
     fixture.close()
     rmSync(accessDir, { recursive: true, force: true })
   })
-  return { fixture, access, memory }
+  return { fixture, privacy, memory, extensionAccounts }
 }
 
-async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { callerLimit?: 'full' | 'auto' | 'ask'; rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
+async function transferDirect(source: BotFixture, target: BotFixture, botId: string, transferId: string, options: { rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown> } = {}) {
   const prepared = await stageTo(source, target, botId, transferId, options.rewrite)
   const committed = await target.bots.service.transferImportCommit(transferId, {
     bundleSize: prepared.bundleSize,
     bundleSha256: prepared.bundleSha256,
     fileCount: prepared.files.length,
-    ...(options.callerLimit ? { callerLimit: options.callerLimit } : {})
+    ...(prepared.private ? { private: true as const } : {}),
   })
-  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit')
+  const finalized = await source.bots.service.transferFinalize(botId, transferId, 'commit', 'local')
   return { prepared, committed: importedOf(committed), finalized }
 }
 
@@ -85,42 +90,18 @@ async function transferDirect(source: BotFixture, target: BotFixture, botId: str
  * bundle as another build would have written it (staged whole, with its own size and hash).
  */
 async function stageTo(source: BotFixture, target: BotFixture, botId: string, transferId: string, rewrite?: (bundle: Record<string, unknown>) => Record<string, unknown>) {
-  let prepared = await source.bots.service.transferPrepare(botId, transferId)
-  // Stream bundle in chunks
-  let offset = 0
-  const parts: Buffer[] = []
-  for (;;) {
-    const chunk = source.bots.service.transferRead(botId, transferId, 'bundle', undefined, offset)
-    if (rewrite) parts.push(Buffer.from(chunk.dataB64, 'base64'))
-    else target.bots.service.transferImportStage(transferId, {
-      kind: 'bundle',
-      size: prepared.bundleSize,
-      offset: chunk.offset,
-      dataB64: chunk.dataB64
-    })
-    if (chunk.done) break
-    offset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
-  }
+  let prepared = await source.bots.service.transferPrepare(botId, transferId, 'local')
+  const read = (part: { kind: 'bundle' | 'file'; path?: string; offset: number }) => source.bots.service.transferRead(botId, transferId, part.kind, part.path, part.offset).dataB64
+  let bundle: Buffer | undefined
   if (rewrite) {
-    const bytes = Buffer.from(JSON.stringify(rewrite(JSON.parse(Buffer.concat(parts).toString('utf8')) as Record<string, unknown>)), 'utf8')
-    target.bots.service.transferImportStage(transferId, { kind: 'bundle', size: bytes.length, offset: 0, dataB64: bytes.toString('base64') })
-    prepared = { ...prepared, bundleSize: bytes.length, bundleSha256: createHash('sha256').update(bytes).digest('hex') }
+    const parts = [...botTransferParts(prepared)].filter((part) => part.kind === 'bundle')
+    const written = Buffer.concat(parts.map((part) => Buffer.from(read(part), 'base64'))).toString('utf8')
+    bundle = Buffer.from(JSON.stringify(rewrite(JSON.parse(written) as Record<string, unknown>)), 'utf8')
+    prepared = { ...prepared, bundleSize: bundle.length, bundleSha256: createHash('sha256').update(bundle).digest('hex') }
   }
-  // Stream every file in chunks
-  for (const file of prepared.files) {
-    let fileOffset = 0
-    for (;;) {
-      const chunk = source.bots.service.transferRead(botId, transferId, 'file', file.path, fileOffset)
-      target.bots.service.transferImportStage(transferId, {
-        kind: 'file',
-        path: file.path,
-        size: file.size,
-        offset: chunk.offset,
-        dataB64: chunk.dataB64
-      })
-      if (chunk.done) break
-      fileOffset = chunk.offset + Buffer.from(chunk.dataB64, 'base64').length
-    }
+  for (const part of botTransferParts(prepared)) {
+    const dataB64 = bundle && part.kind === 'bundle' ? bundle.subarray(part.offset, part.offset + BOT_TRANSFER_CHUNK_BYTES).toString('base64') : read(part)
+    target.bots.service.transferImportStage(transferId, { ...part, dataB64 })
   }
   return prepared
 }
@@ -209,6 +190,39 @@ describe('personal bot transfer engine', () => {
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_sandboxmoves01')
     expect(dst.fixture.store.sandboxSetting(botId)).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
     expect((await dst.fixture.bots.service.sandboxGet(botId)).setting).toEqual({ sandbox: 'on', network: { kind: 'blocked' }, servers: 'ask', revision: 1 })
+  })
+
+  it('what it asked of its own accord still waits on the list there, not in the chat', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Asks', reply: 'Hello.' })
+    await src.fixture.bots.threadMessage(botId, 'thread-1', { message: 'The build is green.', title: 'Build', requestKey: 'k' })
+    await flush()
+    const { payload } = await start(src.fixture, src.fixture.store.activationByKey('threadmsg:thread-1:k')!.id)
+    src.fixture.bots.tools.questions!.ask(botId, payload.activationId, [{ spec: { question: 'Ship it?', choices: [{ label: 'Yes' }, { label: 'No' }], other: true } }])
+    await finish(src.fixture, payload, 'completed', { text: 'It is ready.' })
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_waitingquestion')
+    expect(dst.fixture.bots.service.openMessages(botId)).toMatchObject([{ waiting: true, question: { words: 'Ship it?' } }])
+    expect(chatOf(dst.fixture, botId).map((message) => message.text)).toEqual(['Hello.'])
+  })
+
+  it('shows the pictures of its messages there once their files are gone', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId, firstActivation } = await createBot(src.fixture, { name: 'Pictures' })
+    const chart = join(src.fixture.bots.filesFolder(botId), 'chart.png')
+    const bytes = Buffer.from('89504e470d0a1a0a63686172740a', 'hex')
+    mkdirSync(src.fixture.bots.filesFolder(botId), { recursive: true })
+    writeFileSync(chart, bytes)
+    const { payload } = await start(src.fixture, firstActivation)
+    await finish(src.fixture, payload, 'completed', { text: `![Chart](${chart})` })
+    const shown = (f: BotFixture) => chatOf(f, botId).flatMap((message) => replyPictureFiles(message.text))
+    await vi.waitFor(() => expect(shown(src.fixture)).not.toContain(chart))
+    rmSync(chart)
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_shownpictures1')
+    expect(shown(dst.fixture)).toHaveLength(1)
+    expect(shown(dst.fixture)[0]).toContain(dst.fixture.bots.filesFolder(botId))
+    expect(readFileSync(shown(dst.fixture)[0]!)).toEqual(bytes)
   })
 
   it('moves config, permissions, chat, memory, open items, files, schedules, and reminders cleanly and retires the source copy', async () => {
@@ -336,6 +350,7 @@ describe('personal bot transfer engine', () => {
     src.fixture.scheduler.pauseJob(sched2.jobId)
     const reminderId = 'rem_00000000-0000-0000-0000-000000000042'
     src.fixture.store.insertReminder({
+      starter: 'local',
       id: reminderId,
       botId,
       dueAt: '2026-11-08T09:00:00.000Z',
@@ -446,7 +461,213 @@ describe('personal bot transfer engine', () => {
     expect(() => notices(src.fixture)).not.toThrow()
   })
 
-  it('rolls back cleanly on corrupt checksum or fullTrust thread-ceiling refusal, preserving source pause state', async () => {
+  /**
+   * Row numbers change with the move, and here every old number names some other row where the bot lands: the destination
+   * has rows already, and another bot's rows sit between the bot's own. Inputs: a ref whose row moved, is redacted or is
+   * gone, on a claim (source, itemSource, supersedes), a review (open, given, settled) and the chat's own records.
+   */
+  describe('row numbers that change with the move', () => {
+    async function scenario() {
+      const [src, dst] = [makeProfile(), makeProfile()]
+      const { botId } = await createBot(src.fixture, { name: 'Example', reply: 'Hello.' })
+      let count = 0
+      const add = (text: string) => src.memory.append({ botId, kind: 'tool_result', who: 'tool', external: true, sourceKey: `r${++count}`, text })!
+      const other = (memory: BotMemoryStore) => memory.append({ botId: 'other', kind: 'tool_result', who: 'tool', sourceKey: `o${++count}`, text: 'Row of another bot' })!
+      for (let index = 0; index < 4; index++) other(dst.memory)
+      for (let index = 0; index < 6; index++) add(`Filler ${index}`)
+      const ask = (text: string) => {
+        const id = `m${++count}`
+        src.memory.append({ botId, kind: 'owner_msg', lane: 'chat', who: 'owner', sourceKey: `bm:${id}`, text: `${text}, please` })
+        return new OwnerAsks(src.fixture.store).save(botId, id, `chat-${id}`, [text], src.memory)[0]!
+      }
+      const claim = (on: { ask: string; item: string }, op: 'found' | 'reliesOn', text: string, source: number, supersedes?: number) => {
+        other(src.memory)
+        const saved = saveBotItem(src.memory, botId, { lane: 'run', activationId: 'work', id: on.item, evidence: { ask: on.ask, outside: false, [op]: { claim: text, source: `j${source}`, ...(supersedes ? { supersedes: `j${supersedes}` } : {}) } } })
+        if ('error' in saved) throw new Error(saved.reason)
+        return Number(saved.evidence![op]!.slice(1))
+      }
+      const version = (memory: BotMemoryStore, id: string) => `${id}@${botItem(memory, botId, id)!.rev}`
+      const rowOf = (memory: BotMemoryStore, text: string) => {
+        const rows = memory.journal(botId).filter((row) => row.text === text)
+        expect(rows).toHaveLength(1)
+        return rows[0]!
+      }
+      const reviews = (memory: BotMemoryStore) => memory.db.statement("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'review:*' ORDER BY key").all(botId)
+        .map((row) => [String(row.key), JSON.parse(String(row.value))] as const)
+      return { src, dst, botId, add, ask, claim, version, rowOf, reviews }
+    }
+
+    it('claims and their reviews name the same rows there, and can be settled, forgotten and moved back', async () => {
+      const { src, dst, botId, add, ask, claim, version, rowOf, reviews } = await scenario()
+      const [research, pricing, copy] = [ask('Research rivals'), ask('Decide prices'), ask('Write the signup page')]
+      const settled = claim(research, 'found', 'One rival has a free plan.', add('Page about the free plan'))
+      const target = version(src.memory, pricing.item)
+      decideReview(src.memory, botId, research.item, research.ask, { finding: `j${settled}`, items: [target] })
+      const wrong = claim(copy, 'found', 'Signup takes two steps.', add('First signup test'))
+      claim(copy, 'found', 'Signup takes three steps.', add('Second signup test'), wrong)
+      claim(pricing, 'reliesOn', 'A free plan is normal here.', settled)
+
+      const check = (memory: BotMemoryStore) => {
+        const at = (text: string) => rowOf(memory, text)
+        const [first, open, old, reliance] = ['One rival has a free plan.', 'Signup takes three steps.', 'Signup takes two steps.', 'A free plan is normal here.'].map(at)
+        expect(first!.json).toMatchObject({ v: 1, source: at('Page about the free plan').seq, itemSource: at('Research rivals, please').seq, item: research.item, ask: research.ask })
+        expect(old!.json).toMatchObject({ source: at('First signup test').seq })
+        expect(open!.json).toMatchObject({ source: at('Second signup test').seq, supersedes: old!.seq, itemSource: at('Write the signup page, please').seq })
+        expect(reliance!.json).toMatchObject({ source: first!.seq })
+        expect(new Map(reviews(memory))).toEqual(new Map<string, unknown>([
+          [`review:${first!.seq}:${research.item}`, { v: 1, rev: first!.json!.rev, status: 'consumed', targets: [target] }],
+          [`review:${first!.seq}:${pricing.item}`, { v: 1, rev: Number(target.split('@')[1]), status: 'pending' }],
+          [`review:${open!.seq}:${copy.item}`, { v: 1, rev: open!.json!.rev, status: 'pending' }]
+        ]))
+        expect(relatedItems(memory, botId, pricing.item).items.find((entry) => entry.item.startsWith(`${research.item}@`))!.why).toEqual([`your j${reliance!.seq} cites its j${first!.seq}`])
+        return { first: first!, open: open! }
+      }
+      const before = check(src.memory)
+      await transferDirect(src.fixture, dst.fixture, botId, 'trf_evidencethere1')
+      const after = check(dst.memory)
+      // The old numbers do name other rows of this bot here, so a ref kept as it was would have been wrong unseen.
+      for (const seq of [before.first.seq, before.open.seq, Number(before.first.json!.source), Number(before.open.json!.supersedes)]) expect(dst.memory.journalRow(botId, seq)).toBeDefined()
+      expect(after.first.seq).not.toBe(before.first.seq)
+
+      await transferDirect(dst.fixture, src.fixture, botId, 'trf_evidenceback02')
+      const back = check(src.memory)
+      expect(decideReview(src.memory, botId, copy.item, copy.ask, { finding: `j${back.open.seq}`, items: [] })).not.toHaveProperty('error')
+      // Forgetting the page takes the finding, what relied on it and its reviews, and nothing else.
+      const kept = src.memory.journal(botId).filter((row) => !row.redactedAt).map((row) => row.text)
+      src.memory.forget(botId, { refs: [`j${rowOf(src.memory, 'Page about the free plan').seq}`], by: 'chat' })
+      const left = src.memory.journal(botId).filter((row) => !row.redactedAt && row.kind !== 'redaction').map((row) => row.text)
+      expect(kept.filter((text) => !left.includes(text)).sort()).toEqual(['A free plan is normal here.', 'One rival has a free plan.', 'Page about the free plan'])
+      expect(reviews(src.memory).map(([key]) => key)).toEqual([`review:${back.open.seq}:${copy.item}`])
+    })
+
+    it('a ref whose row is gone names no row there, and Forget there never reaches another one through it', async () => {
+      const { src, dst, botId, add, ask, claim, rowOf, reviews } = await scenario()
+      const [research, pricing, slides] = [ask('Research rivals'), ask('Decide prices'), ask('Prepare slides')]
+      const [lost, alsoLost] = [add('Reply that was dropped'), add('Another that was dropped')]
+      claim(research, 'found', 'One rival has a free plan.', lost)
+      claim(pricing, 'found', 'Prices end in nine.', alsoLost)
+      claim(slides, 'reliesOn', 'The deck has ten pages.', alsoLost)
+      const replaced = claim(research, 'reliesOn', 'Plans are monthly.', add('Page about plans'))
+      claim(research, 'reliesOn', 'Plans are yearly.', add('Newer page about plans'), replaced)
+      const removed = add('Row that was removed')
+      src.memory.forget(botId, { refs: [`j${removed}`], by: 'chat' })
+      const neighbour = add('Neighbouring row')
+      const gone = [lost, alsoLost, replaced, Number(rowOf(src.memory, 'Decide prices, please').seq)]
+      for (const seq of gone) src.memory.db.statement('DELETE FROM bot_journal WHERE seq = ?').run(seq)
+      const missing = add('Last row, dropped')
+      src.memory.db.statement('DELETE FROM bot_journal WHERE seq = ?').run(missing)
+      // Reviews of a finding that is gone, that was removed, or that is no finding.
+      for (const seq of [missing, removed, neighbour]) src.memory.setState(botId, `review:${seq}:${pricing.item}`, { v: 1, rev: 1, status: 'pending' })
+      src.memory.setState(botId, 'progress:nightly', { text: 'Read up to page 9', seq: missing })
+      src.memory.setState(botId, 'chat_summary', { v: 1, throughSeq: missing, lines: ['kept', 'lost'], sources: [neighbour, missing],
+        text: `Digest of 7 Nov (j${neighbour}–j${neighbour}; not read whole: j${neighbour})`, digests: [{ id: 'd1', fromSeq: neighbour, throughSeq: missing, seq: missing, unread: `j${missing}, j${neighbour}, j${neighbour}–j${missing}`, fingerprint: 'x', headline: 'Rivals', text: `Digest (j${neighbour}, j${missing})`, firstAt: '2026-11-07T09:00:00.000Z', lastAt: '2026-11-07T09:00:00.000Z' }] })
+      await transferDirect(src.fixture, dst.fixture, botId, 'trf_missingrefs001')
+
+      const [first, second, newer] = ['One rival has a free plan.', 'Prices end in nine.', 'Plans are yearly.'].map((text) => rowOf(dst.memory, text))
+      for (const row of [first!, second!]) expect(dst.memory.journalRow(botId, Number(row.json!.source))).toBeUndefined()
+      expect(newer!.json).toMatchObject({ v: 1, source: rowOf(dst.memory, 'Newer page about plans').seq })
+      expect(newer!.json).not.toHaveProperty('supersedes')
+      expect(second!.json).not.toHaveProperty('itemSource')
+      expect(botItem(dst.memory, botId, pricing.item)!.source).toBeUndefined()
+      const refs = evidenceFor(dst.memory, botId, botItem(dst.memory, botId, pricing.item)!)
+      expect(refs).toMatchObject([{ ref: `j${second!.seq}`, unverified: true }])
+      expect(refs[0]).not.toHaveProperty('source')
+      // A finding without its source still lets the ask finish; an assumption without one is looked at again first.
+      const finished = (item: string) => saveBotItem(dst.memory, botId, { id: item, state: 'done', lane: 'chat' })
+      expect(finished(slides.item)).toMatchObject({ error: 'refused' })
+      expect(finished(pricing.item)).toMatchObject({ item: { state: 'done' } })
+      // Two lost sources are not one shared source.
+      expect(relatedItems(dst.memory, botId, research.item).items.map((entry) => entry.why)).toEqual([['recent, no recorded link'], ['recent, no recorded link']])
+      // The findings themselves are here, still to settle.
+      expect(reviews(dst.memory).map(([key]) => key).sort()).toEqual([`review:${first!.seq}:${research.item}`, `review:${second!.seq}:${pricing.item}`].sort())
+      expect(pendingReviews(dst.memory, botId, { id: pricing.item, state: 'todo' })).toEqual({ match: [`j${second!.seq}`], recheck: [] })
+      const last = rowOf(dst.memory, 'Neighbouring row')
+      expect(dst.memory.getState(botId, 'progress:nightly')).toEqual({ text: 'Read up to page 9' })
+      const summary = dst.memory.getState<{ throughSeq: number; sources: number[]; digests: Array<Record<string, unknown>> }>(botId, 'chat_summary')!
+      expect(summary).toMatchObject({ throughSeq: last.seq, sources: [last.seq, 0], text: `Digest of 7 Nov (j${last.seq}–j${last.seq}; not read whole: j${last.seq})` })
+      expect(summary.digests[0]).toMatchObject({ fromSeq: last.seq, throughSeq: last.seq, unread: `j${last.seq}, j${last.seq}–j${last.seq}`, text: `Digest (j${last.seq}, j0)` })
+      expect(summary.digests[0]).not.toHaveProperty('seq')
+      dst.memory.forget(botId, { refs: [`j${first!.seq}`], by: 'chat' })
+      expect(rowOf(dst.memory, 'Neighbouring row').redactedAt).toBeFalsy()
+      expect(rowOf(dst.memory, 'Prices end in nine.').redactedAt).toBeFalsy()
+      expect(reviews(dst.memory).map(([key]) => key)).toEqual([`review:${second!.seq}:${pricing.item}`])
+    })
+  })
+
+  it('its digests cite the same messages there, so a Forget there reaches the rules they carried on', async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    // Rows of another bot there: the numbers of this one's change.
+    const other = await createBot(target.fixture, { name: 'Other' })
+    for (let n = 0; n < 5; n++) target.memory.append({ botId: other.botId, kind: 'notice', who: 'bot', sourceKey: `other${n}`, text: `Other ${n}` })
+    const { botId } = await createBot(source.fixture)
+    const add = (sourceKey: string, text: string, json?: Record<string, unknown>) => source.memory.append({ botId, kind: 'notice', lane: 'chat', who: 'bot', sourceKey, text, ...(json ? { json } : {}) })!
+    const [rule, kept] = [add('m1', 'Please phone me after twelve only'), add('m2', 'Please sign as Ada')]
+    const chatted = add('m3', 'The locker is green')
+    const text = `Standing constraints:\n- Ring in the afternoon (j${rule}).\n- Sign as Ada (j${kept}).\nDecisions:\n- none\nOpen threads:\n- none\nFinished work:\n- none\nKey facts:\n- The locker is green, see j${chatted}.pdf (j${kept}, i4 and j${chatted}).`
+    add('digest:d2:x', `My digest of the chat, j${chatted}–j${chatted}.\nHeadline: Lockers\n${text}`, { op: 'digest', id: 'd2', fromSeq: chatted, throughSeq: chatted })
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_digestrefs0001')
+    const row = (words: string) => target.memory.journal(botId).find((entry) => entry.text.includes(words))!
+    const [there, digest] = [row('Please phone me'), row('My digest')]
+    expect(there.seq).not.toBe(rule)
+    const locker = row('The locker is green').seq
+    expect(digest.text).toContain(`Ring in the afternoon (j${there.seq}).`)
+    expect(digest.text).toContain(`My digest of the chat, j${locker}–j${locker}.`)
+    expect(digest.text).toContain(`see j${chatted}.pdf (j${row('sign as Ada').seq}, i4 and j${locker}).`)
+    expect(digest.json).toMatchObject({ fromSeq: locker, throughSeq: locker })
+    target.memory.forget(botId, { refs: [`j${there.seq}`], by: 'chat' })
+    expect(target.memory.search(botId, { query: 'afternoon' })).toEqual([])
+    expect(target.memory.search(botId, { query: 'sign Ada' }).map((hit) => hit.kind)).toContain('chat digest')
+  })
+
+  it("its conversations stay behind: none is bound where it goes, and one it left can't be gone on in when it comes back", async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(source.fixture)
+    const { id } = await source.fixture.bots.activate({ botId, input: 'Compare the ferries', clientRequestId: 'job' })
+    const turn = await start(source.fixture, id)
+    await finish(source.fixture, turn.payload, 'completed', { text: 'The noon one.' })
+    const { threadId } = turn.payload
+    const before = source.fixture.store.sessionStamp(botId)
+    expect(source.fixture.store.workerSession(botId, threadId)).toBeDefined()
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_sessionsthere01')
+    expect(target.fixture.store.all("SELECT key FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'worker_session:%'", botId)).toEqual([])
+    expect(target.fixture.store.sessionEnded(botId, before, 'history')).toBe(true)
+    await transferDirect(target.fixture, source.fixture, botId, 'trf_sessionsback002')
+    expect(source.fixture.store.workerSession(botId, threadId)).toBeUndefined()
+    expect(source.fixture.store.runSessionEnded(botId, turn.payload.runId)).toBe(true)
+  })
+
+  it('a private bot is private on the computer it moves to, before anybody lists it there; any other isn\'t', async () => {
+    const [source, target] = [makeProfile(), makeProfile()]
+    const [hidden, shown] = [(await createBot(source.fixture, { name: 'Diary', reply: 'Hi.' })).botId, (await createBot(source.fixture, { name: 'Notes', reply: 'Hi.' })).botId]
+    source.privacy.set(hidden, true)
+    const listed: boolean[] = []
+    target.fixture.bots.events.on('changed', () => { if (target.fixture.bots.botIds().includes(hidden)) listed.push(target.privacy.private(hidden)) })
+    await transferDirect(source.fixture, target.fixture, hidden, 'trf_private1')
+    await transferDirect(source.fixture, target.fixture, shown, 'trf_private2')
+    expect([target.privacy.private(hidden), target.privacy.private(shown)]).toEqual([true, false])
+    // One kept from some device is private there too, whose devices are others.
+    for (const [index, choice] of [{ mode: 'chosen' as const, nodes: ['cmp_phone'] }, { mode: 'all' as const, except: ['cmp_phone'] }].entries()) {
+      const { botId } = await createBot(source.fixture, { name: `Some ${index}`, reply: 'Hi.' })
+      source.privacy.setDeviceChoice(botId, choice)
+      await transferDirect(source.fixture, target.fixture, botId, `trf_private${index + 3}`)
+      expect(target.privacy.private(botId)).toBe(true)
+    }
+    expect(listed.length && listed.every(Boolean)).toBe(true)
+    // Nothing of it stays behind.
+    expect(source.privacy.none()).toBe(true)
+  })
+
+  it("a bot limited to some of an extension's accounts stays limited on the computer it moves to", async () => {
+    const [source, target] = [makeProfile({ extensionAccounts: { 'acme.mail': ['orders@tinyteashop.example'], 'acme.notes': [] } }), makeProfile()]
+    const { botId } = await createBot(source.fixture, { name: 'Mira', reply: 'Hi.' })
+    await expect(transferDirect(source.fixture, target.fixture, botId, 'trf_accounts1', { rewrite: (bundle) => ({ ...bundle, extensionAccounts: { 'acme.mail': 'all' } }) })).rejects.toMatchObject({ code: 'transfer_invalid' })
+    await source.fixture.bots.service.transferFinalize(botId, 'trf_accounts1', 'abort', 'local')
+    expect(target.extensionAccounts).toEqual({})
+    await transferDirect(source.fixture, target.fixture, botId, 'trf_accounts2')
+    expect(target.extensionAccounts).toEqual({ 'acme.mail': ['orders@tinyteashop.example'], 'acme.notes': [] })
+  })
+
+  it('rolls back cleanly on corrupt checksum, preserving source pause state', async () => {
     const src = makeProfile()
     const dst = makeProfile()
     const { botId } = await createBot(src.fixture, { name: 'Guard Bot', reply: 'Ready' })
@@ -454,11 +675,11 @@ describe('personal bot transfer engine', () => {
     src.fixture.bots.service.pause(botId)
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
 
-    // Case A: corrupt bundle checksum fails target commit and aborts cleanly
+    // A corrupt bundle checksum fails target commit and aborts cleanly
     const t1 = 'trf_corruptsha01'
-    const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1)
+    const prep1 = await src.fixture.bots.service.transferPrepare(botId, t1, 'local')
     const chunk1 = src.fixture.bots.service.transferRead(botId, t1, 'bundle', undefined, 0)
-    dst.fixture.bots.service.transferImportStage(t1, { kind: 'bundle', size: prep1.bundleSize, offset: 0, dataB64: chunk1.dataB64 })
+    dst.fixture.bots.service.transferImportStage(t1, { kind: 'bundle', size: prep1.bundleSize, filesBytes: 0, offset: 0, dataB64: chunk1.dataB64 })
     await expect(
       dst.fixture.bots.service.transferImportCommit(t1, {
         bundleSize: prep1.bundleSize,
@@ -467,71 +688,11 @@ describe('personal bot transfer engine', () => {
       })
     ).rejects.toMatchObject({ code: 'transfer_corrupt' })
     dst.fixture.bots.service.transferImportAbort(t1)
-    const abort1 = await src.fixture.bots.service.transferFinalize(botId, t1, 'abort')
+    const abort1 = await src.fixture.bots.service.transferFinalize(botId, t1, 'abort', 'local')
     expect(abort1.retired).toBe(false)
     // Target has no partial bot; source is intact and still paused by owner
     expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
-
-    // Case B: callerLimit 'auto' refuses importing a fullTrust bot
-    const t2 = 'trf_ceilingrefuse02'
-    const prep2 = await src.fixture.bots.service.transferPrepare(botId, t2)
-    let offset = 0
-    for (;;) {
-      const ch = src.fixture.bots.service.transferRead(botId, t2, 'bundle', undefined, offset)
-      dst.fixture.bots.service.transferImportStage(t2, { kind: 'bundle', size: prep2.bundleSize, offset: ch.offset, dataB64: ch.dataB64 })
-      if (ch.done) break
-      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
-    }
-    await expect(
-      dst.fixture.bots.service.transferImportCommit(t2, {
-        bundleSize: prep2.bundleSize,
-        bundleSha256: prep2.bundleSha256,
-        fileCount: prep2.files.length,
-        callerLimit: 'auto'
-      })
-    ).rejects.toMatchObject({ code: 'forbidden' })
-    dst.fixture.bots.service.transferImportAbort(t2)
-    await src.fixture.bots.service.transferFinalize(botId, t2, 'abort')
-    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
-    expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
-  })
-
-  it('checks every live grant against the caller\'s ceiling, not only the first', async () => {
-    const src = makeProfile()
-    const dst = makeProfile()
-    const { botId } = await createBot(src.fixture, { name: 'Two Grants', reply: 'Ready' })
-    src.fixture.bots.service.setPermission(botId, BOT_FULL_TRUST_PERMISSION, true)
-    const tId = 'trf_twogrants01'
-    const prep = await src.fixture.bots.service.transferPrepare(botId, tId)
-    const parts: Buffer[] = []
-    let offset = 0
-    for (;;) {
-      const ch = src.fixture.bots.service.transferRead(botId, tId, 'bundle', undefined, offset)
-      parts.push(Buffer.from(ch.dataB64, 'base64'))
-      if (ch.done) break
-      offset = ch.offset + Buffer.from(ch.dataB64, 'base64').length
-    }
-    // A bundle with a safe live grant first and the Allow everything one after it: the store takes the newest.
-    const bundle = JSON.parse(Buffer.concat(parts).toString('utf8')) as { grants: Array<{ digest: string; revokedAt: string | null; manifest: Record<string, unknown> }> }
-    const full = bundle.grants.find((g) => g.revokedAt === null && g.manifest.fullTrust === true)
-    expect(full).toBeDefined()
-    const { fullTrust: _fullTrust, ...safeManifest } = full!.manifest
-    const safe = { ...full!, digest: `${full!.digest}-safe`, manifest: safeManifest }
-    bundle.grants = [safe, ...bundle.grants]
-    const bytes = Buffer.from(JSON.stringify(bundle), 'utf8')
-    dst.fixture.bots.service.transferImportStage(tId, { kind: 'bundle', size: bytes.length, offset: 0, dataB64: bytes.toString('base64') })
-    await expect(
-      dst.fixture.bots.service.transferImportCommit(tId, {
-        bundleSize: bytes.length,
-        bundleSha256: createHash('sha256').update(bytes).digest('hex'),
-        fileCount: prep.files.length,
-        callerLimit: 'auto'
-      })
-    ).rejects.toMatchObject({ code: 'forbidden' })
-    dst.fixture.bots.service.transferImportAbort(tId)
-    await src.fixture.bots.service.transferFinalize(botId, tId, 'abort')
-    expect(dst.fixture.bots.service.list().bots).toHaveLength(0)
   })
 
   it('keeps a transfer alive while it is read, and leaves the source paused when it is never finalized', async () => {
@@ -539,7 +700,7 @@ describe('personal bot transfer engine', () => {
     const { botId } = await createBot(src.fixture, { name: 'Orphan Bot', reply: 'Hi' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     const tId = 'trf_orphaned01'
-    await src.fixture.bots.service.transferPrepare(botId, tId)
+    await src.fixture.bots.service.transferPrepare(botId, tId, 'local')
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
 
     // A read inside the time limit restarts it: a long transfer that keeps streaming does not expire.
@@ -554,7 +715,47 @@ describe('personal bot transfer engine', () => {
     expect(src.fixture.store.registry(botId)?.pausedReason).toBe('owner')
     expect(src.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
     // The lock is released, so the owner can move it again.
-    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02')).resolves.toMatchObject({ botId })
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_orphanedretry02', 'local')).resolves.toMatchObject({ botId })
+  })
+
+  it('takes a file larger than 50 MB, its chunks a little out of order and some twice, and keeps nothing staged', async () => {
+    const [src, dst] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(src.fixture, { name: 'Film Bot', reply: 'Hi' })
+    mkdirSync(src.fixture.bots.filesFolder(botId), { recursive: true })
+    const film = randomBytes(51 * 1024 * 1024 + 5)
+    writeFileSync(join(src.fixture.bots.filesFolder(botId), 'film.mp4'), film)
+    const id = 'trf_largefile01'
+    const prepared = await src.fixture.bots.service.transferPrepare(botId, id, 'local')
+    const take = (part: Omit<BotTransferPart, 'dataB64'>) =>
+      dst.fixture.bots.service.transferImportStage(id, { ...part, dataB64: src.fixture.bots.service.transferRead(botId, id, part.kind, part.path, part.offset).dataB64 })
+    const parts = [...botTransferParts(prepared)]
+    const bundle = parts.filter((part) => part.kind === 'bundle')
+    const file = parts.filter((part) => part.path === 'film.mp4')
+    for (const part of bundle) take(part)
+    // One far ahead of the rest is refused: a caller can't make the disk here hold a file of holes.
+    expect(() => take(file.at(-1)!)).toThrow('out of order')
+    for (let at = 0; at < file.length; at += 4) for (const part of file.slice(at, at + 4).reverse()) take(part)
+    take(file[7]!)
+    for (const part of parts.filter((other) => other.kind === 'file' && other.path !== 'film.mp4')) take(part)
+    await dst.fixture.bots.service.transferImportCommit(id, { bundleSize: prepared.bundleSize, bundleSha256: prepared.bundleSha256, fileCount: prepared.files.length })
+    expect(readFileSync(join(dst.fixture.bots.filesFolder(botId), 'film.mp4')).equals(film)).toBe(true)
+    expect(readdirSync(join(dst.fixture.profile, 'bots', 'transfer-staging'))).toEqual([])
+  })
+
+  it('a computer without room for the files refuses the move before they are sent, counting the other moves under way', async () => {
+    const [src, dst] = [makeProfile(), makeProfile()]
+    const { botId } = await createBot(src.fixture, { name: 'Film Bot', reply: 'Hi' })
+    const GB = 1024 ** 3
+    ;(dst.fixture.bots.transfer as unknown as { freeBytes: () => number }).freeBytes = () => 10 * GB
+    const { bundleSize } = await src.fixture.bots.service.transferPrepare(botId, 'trf_noroom0001', 'local')
+    const { dataB64 } = src.fixture.bots.service.transferRead(botId, 'trf_noroom0001', 'bundle', undefined, 0)
+    const open = (id: string, filesBytes: number) => dst.fixture.bots.service.transferImportStage(id, { kind: 'bundle', size: bundleSize, offset: 0, dataB64, filesBytes })
+    expect(() => open('trf_noroom0002', 9 * GB)).toThrow("The computer has 10 GB free, which isn't enough for this. Free up some space there and try again.")
+    open('trf_noroom0003', 5 * GB)
+    expect(() => open('trf_noroom0004', 5 * GB)).toThrow('10 GB free')
+    // It can't send more than it said.
+    expect(() => dst.fixture.bots.service.transferImportStage('trf_noroom0003', { kind: 'file', path: 'a.bin', size: 6 * GB, offset: 0, dataB64: Buffer.alloc(BOT_TRANSFER_CHUNK_BYTES).toString('base64') })).toThrow('exceeds')
+    expect(readdirSync(join(dst.fixture.profile, 'bots', 'transfer-staging'))).toEqual(['trf_noroom0003'])
   })
 
   it('refuses to move a files folder that is a link, or a file whose path is too long, and leaves the bot as it was', async () => {
@@ -567,7 +768,7 @@ describe('personal bot transfer engine', () => {
     const deep = join(folder, ...Array.from({ length: 6 }, () => 'd'.repeat(90)))
     mkdirSync(deep, { recursive: true })
     writeFileSync(join(deep, 'notes.txt'), 'keep me', 'utf8')
-    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_longpath01')).rejects.toMatchObject({ code: 'transfer_invalid' })
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_longpath01', 'local')).rejects.toMatchObject({ code: 'transfer_invalid' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     expect(readFileSync(join(deep, 'notes.txt'), 'utf8')).toBe('keep me')
     rmSync(join(folder, 'd'.repeat(90)), { recursive: true, force: true })
@@ -579,7 +780,7 @@ describe('personal bot transfer engine', () => {
     rmSync(folder, { recursive: true, force: true })
     symlinkSync(outside, folder, 'junction')
     cleanups.push(() => rmSync(folder, { force: true, recursive: true }))
-    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_linkroot02')).rejects.toMatchObject({ code: 'transfer_invalid' })
+    await expect(src.fixture.bots.service.transferPrepare(botId, 'trf_linkroot02', 'local')).rejects.toMatchObject({ code: 'transfer_invalid' })
     expect(src.fixture.store.registry(botId)?.pausedReason).toBeFalsy()
     expect(readFileSync(join(outside, 'private.txt'), 'utf8')).toBe('not the bot\'s')
   })
@@ -592,10 +793,9 @@ describe('BotRouter.transfer orchestration', () => {
   const guiCtx = { connection: { id: 'win-1', clientType: 'gui' } } as unknown as HandlerContext
   const rpcCtxFor = (caller: NodeId) => ({ caller: { node: caller, user: 'usr_1' }, signal: new AbortController().signal }) as unknown as RpcContext
 
-  function makePeerRpc(profile: ReturnType<typeof makeProfile>, callerLimit: 'full' | 'auto' = 'full') {
+  function makePeerRpc(profile: ReturnType<typeof makeProfile>) {
     const methods = remoteBotMethods({
-      bots: () => profile.fixture.bots.service,
-      deviceLimit: () => callerLimit
+      bots: () => profile.fixture.bots.service
     })
     const byName = new Map<string, RpcMethod>(methods.map((m) => [m.method, m]))
     return async (method: string, params: Record<string, unknown>, caller: NodeId) => {
@@ -632,7 +832,7 @@ describe('BotRouter.transfer orchestration', () => {
           if (!onlineNodes.has(node)) throw new DomainRpcError('computer_offline', 'Computer is offline.')
           // The source's removal reaches this computer's feed before finalize answers: the feed drops the old ref's marks.
           if (method === 'bots.transfer.finalize' && params.action === 'commit') marks.dropBots(node, [params.botId as string])
-          if (failNextImportOn === node && method === 'bots.transfer.import' && params.op === 'stage') {
+          if (failNextImportOn === node && method === 'bots.transfer.part') {
             failNextImportOn = null
             throw new DomainRpcError('computer_offline', 'Connection dropped mid-transfer.')
           }
@@ -646,10 +846,10 @@ describe('BotRouter.transfer orchestration', () => {
         rows: () => [],
         onChange: () => () => {},
         computers: () => [
-          { node: NODE_B, name: 'Laptop', level: 'full' },
-          { node: NODE_C, name: 'Studio', level: 'full' }
+          { node: NODE_B, name: 'Laptop', reached: true },
+          { node: NODE_C, name: 'Studio', reached: true }
         ],
-        levelOn: (node) => (node === NODE_B || node === NODE_C ? 'full' : undefined),
+        reaches: (node) => node === NODE_B || node === NODE_C,
         chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
@@ -686,7 +886,7 @@ describe('BotRouter.transfer orchestration', () => {
     // 2. Local -> Remote (NODE_B)
     const toB = await router.transfer(guiCtx, botId, NODE_B)
     expect(toB.bot.id).toBe(qualifyId(NODE_B, botId))
-    expect(toB.bot.lives).toEqual({ node: NODE_B, name: 'Laptop', level: 'full' })
+    expect(toB.bot.lives).toEqual({ node: NODE_B, name: 'Laptop' })
     expect(toB.previousBotId).toBe(botId)
     expect(local.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(false)
     expect(peerB.fixture.bots.service.list().bots.some((b) => b.id === botId)).toBe(true)
@@ -728,6 +928,42 @@ describe('BotRouter.transfer orchestration', () => {
     router.close()
   })
 
+  it('moves a private bot with a file over 50 MB to another computer, a few chunks at a time and none kept as a request', async () => {
+    const [local, peerB] = [makeProfile(), makeProfile()]
+    const rpcB = makePeerRpc(peerB)
+    const calls: Array<{ method: string; write: boolean }> = []
+    let [flying, most] = [0, 0]
+    const router = new BotRouter({
+      client: {
+        callBot: async (_node: NodeId, method: string, params: Record<string, unknown>, { write }: { write: boolean }) => {
+          calls.push({ method, write })
+          most = Math.max(most, ++flying)
+          await new Promise((resolve) => setImmediate(resolve))
+          try {
+            return await rpcB(method, params, SELF)
+          } finally {
+            flying -= 1
+          }
+        }
+      },
+      registry: { row: () => undefined, rows: () => [], onChange: () => () => {}, computers: () => [], reaches: () => true, chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] } },
+      localBots: () => local.fixture.bots.service,
+      online: () => true, name: () => 'Laptop', self: () => SELF, enabled: () => true, emit: () => {}
+    } as unknown as ConstructorParameters<typeof BotRouter>[0])
+    const { botId } = await createBot(local.fixture, { name: 'Film Bot', reply: 'Hi' })
+    local.privacy.set(botId, true)
+    mkdirSync(local.fixture.bots.filesFolder(botId), { recursive: true })
+    const film = randomBytes(51 * 1024 * 1024)
+    writeFileSync(join(local.fixture.bots.filesFolder(botId), 'film.mp4'), film)
+
+    await router.transfer(guiCtx, botId, NODE_B)
+    expect(readFileSync(join(peerB.fixture.bots.filesFolder(botId), 'film.mp4')).equals(film)).toBe(true)
+    expect(peerB.privacy.private(botId)).toBe(true)
+    expect(most).toBe(4)
+    expect(calls.filter(({ write }) => write).map(({ method }) => method)).toEqual(['bots.transfer.import'])
+    router.close()
+  })
+
   it('asks the target again when its commit reply is lost, and never resumes the source while the commit is unknown', async () => {
     const local = makeProfile()
     const peerB = makeProfile()
@@ -750,8 +986,8 @@ describe('BotRouter.transfer orchestration', () => {
         rows: () => [],
         onChange: () => () => {},
         // Studio is online but turned bot access off: no bot feed (`offline` in the registry) and no level.
-        computers: () => [{ node: NODE_B, name: 'Laptop', level: 'full' }, { node: NODE_C, name: 'Studio', offline: true }],
-        levelOn: (node) => (node === NODE_B ? 'full' : undefined),
+        computers: () => [{ node: NODE_B, name: 'Laptop', reached: true }, { node: NODE_C, name: 'Studio', offline: true }],
+        reaches: (node) => node === NODE_B,
         chats: { open: () => ({ close: () => {} }), live: () => true, writing: () => [], messages: () => [] }
       },
       localBots: () => local.fixture.bots.service,
@@ -763,7 +999,7 @@ describe('BotRouter.transfer orchestration', () => {
     })
     expect(router.allComputers(guiCtx)).toEqual([
       { id: NODE_B, name: 'Laptop' },
-      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full control on Studio.' }
+      { id: NODE_C, name: 'Studio', unavailable: 'Needs Full on Studio.' }
     ])
 
     // One lost reply: asking again finds the committed bot, and the move finishes with one copy.

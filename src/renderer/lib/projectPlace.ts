@@ -1,6 +1,7 @@
 import type { NodeId } from '../../shared/net'
 import type { Project, Thread } from '../../shared/types'
 import { HERE } from './addToMachine'
+import { cannotStartIn, type CannotRun } from './cannotRun'
 import { workspaceWithProject, type ComposerWorkspace, type ProjectChoices } from './newThread'
 import { newThreadCheckout, type ProjectGroup } from './projectGroups'
 
@@ -26,10 +27,11 @@ export function newThreadPlace(
   return first || picked.localOnly ? first : on(picked.node) ?? newThreadCheckout(group, threads)
 }
 
-/** Why no thread can start in a project now, when none of its computers can run it. */
-export function groupUnavailable(group: Pick<ProjectGroup, 'members'>): 'Offline' | 'Not shared' | undefined {
-  if (group.members.some((project) => !project.offline && !project.notShared)) return undefined
-  return group.members.some((project) => project.offline) ? 'Offline' : 'Not shared'
+/** Why no thread can start in a project now, when none of its computers can run it, with each one's reason. `fix`: waiting helps on none. */
+export function groupUnavailable(group: Pick<ProjectGroup, 'members'>): CannotRun | undefined {
+  const whys = group.members.flatMap((project) => cannotStartIn(project) ?? [])
+  if (!whys.length || whys.length < group.members.length) return undefined
+  return { note: whys[0]!.note, reason: [...new Set(whys.map(({ reason }) => reason))].join('. '), ...(whys.every(({ fix }) => fix) ? { fix: true } : {}) }
 }
 
 /**

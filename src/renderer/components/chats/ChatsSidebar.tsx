@@ -21,7 +21,7 @@ import { Collapse } from '../ui/Collapse'
 import { useReplyPreviews } from '../../lib/replyPreviewSetting'
 import { BotRowMenu, type BotRowAction, type BotRowMenuTarget } from '../ThreadsContextMenu'
 import { setBotChecklistHidden, useBotChecklistHidden } from '../bots/botChecklistSetting'
-import { botSetupBlock, botWallTitle } from '../bots/botSetup'
+import { botSetupBlock, privateEntry } from '../bots/botSetup'
 import { ComputerBadgeView } from '../ComputerBadge'
 import { offlineLabel, useComputer } from '../../lib/computers'
 import { ThreadSpeechIndicator, useSpeakingBotId } from '../../readAloud/ThreadSpeechIndicator'
@@ -36,10 +36,6 @@ import '../../styles/bots.css'
 
 const NO_MARKS: BotMarks = Object.freeze({})
 
-export function ChatAvatar({ name }: { name: string }) {
-  const color = [...name].reduce((value, char) => value + char.charCodeAt(0), 0) % 5
-  return <span className={`chat-avatar chat-color-${color}`} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
-}
 /**
  * A sidebar section's heading. Its title folds the section; each section remembers its choice for the profile, and all
  * start open.
@@ -119,20 +115,17 @@ function botRowAction(bot: BotSummary, action: BotRowAction, checklistHidden: bo
   else if (action === 'about') void useChatsStore.getState().openBot(bot.id).then(() => { if (useChatsStore.getState().activeBotId === bot.id) useBotsStore.setState({ aboutOpen: true }) })
   else if (action === 'rename' || action === 'look' || action === 'delete') useBotsStore.setState({ dialog: { kind: action, botId: bot.id }, error: null })
   else if (action === 'pause') void (summaryPresence(bot).state === 'paused' ? store.resume(bot.id) : store.pause(bot.id))
-  else if (action === 'private') void store.makePrivate(bot.id)
+  else if (action === 'private') void store.setPrivate(bot.id, privateEntry(bot).on)
 }
 
 /**
- * The setup items of a bot's menu. A bot of another computer has them where this computer has Full bot access there,
- * greyed with why where it has not or that computer is offline. Make private there keeps the bot to its own computer
- * and this one (its list of devices is not shown here, so it is always offered).
+ * The setup items of a bot's menu. A bot of another computer has them where this computer has Full there,
+ * greyed with why where it has not or that computer is offline.
  */
 function botSetupTarget(bot: BotSummary): NonNullable<BotRowMenuTarget['setup']> {
   const paused = summaryPresence(bot).state === 'paused'
-  const builtIn = bot.builtIn ? { builtIn: true } : {}
-  if (!bot.lives) return { paused, canWall: bot.reach !== undefined && bot.reach !== 'this_computer', ...builtIn }
   const off = botSetupBlock(bot)
-  return { paused, canWall: true, wallTitle: botWallTitle(bot.lives.name), ...(off ? { off } : {}), ...builtIn }
+  return { paused, wall: privateEntry(bot), ...(off ? { off } : {}), ...(bot.builtIn ? { builtIn: true } : {}) }
 }
 
 /** A bot row's menu, kept outside the row's hover card. Closing it returns the focus to the row unless it moved on. */
@@ -172,6 +165,50 @@ function BotPinButton({ bot, pinned }: { bot: BotSummary; pinned: boolean }) {
   </span>
 }
 
+function GroupsSection({ active, searchQuery, searching }: { active: boolean; searchQuery: string; searching: boolean }) {
+  const groupSession = useGroupsStore((s) => s.connected)
+  const creation = useGroupsStore((s) => s.creation)
+  const join = useGroupsStore((s) => s.join)
+  const pendingGroups = useGroupCreations((s) => s.items.length)
+  const profileChat = useGroupsStore((s) => s.chat)
+  // Networking is off and would bring Group creation: Create or Join offers to turn it on.
+  const { status: engine } = useEngineStatus()
+  const networkingFirst = !creation && plusWhenOn(engine)
+  const turningOn = useGroupsNetworking((s) => s.busy)
+  const networkingError = useGroupsNetworking((s) => s.error)
+  // While it turns on, or did not bring creation in time, Create or Join still says so and can wait again.
+  const networkingOffered = !creation && !!engine && plusAllowed(engine) && (!engine.on || turningOn || !!networkingError)
+  const canAddGroup = !!creation || !!join || networkingOffered
+  // Networking came on another way (Settings): what was said about turning it on goes. Only on that change, so a
+  // timeout said after this window turned it on stays until creation comes.
+  const wasNetworkingFirst = useRef(networkingFirst)
+  useEffect(() => {
+    if (wasNetworkingFirst.current && !networkingFirst && !turningOn) networkingNoLongerOff()
+    wasNetworkingFirst.current = networkingFirst
+  }, [networkingFirst, turningOn])
+  const addGroup = () => useChatsStore.setState({ newChatOpen: true })
+  const groupCount = useGroupsStore((s) => s.groups.length)
+  const groupsRefreshing = useGroupsStore((s) => s.refreshing)
+  const groupsError = useGroupsStore((s) => s.listError ?? (s.target ? null : s.error))
+  const [groupsOpen, toggleGroups] = useSectionOpen('groups')
+  const [searchOpen, setSearchOpen] = useState(true)
+  useEffect(() => { setSearchOpen(true) }, [searchQuery])
+  const showGroupsSection = searching ? searchOpen : groupsOpen
+  const onToggleGroups = () => {
+    if (searching) setSearchOpen(!searchOpen)
+    else toggleGroups()
+  }
+  return (
+    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{canAddGroup && <button aria-label="Create or Join" title="Create or Join" aria-busy={turningOn || undefined} onClick={addGroup}><Plus size={15} /></button>}</span></SectionHeading>
+      <Collapse open={showGroupsSection} itemCount={groupCount + pendingGroups + (networkingOffered && networkingError ? 1 : 0)}>
+        {networkingOffered && networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
+        {groupSession && <GroupsTree active={active} searchQuery={searchQuery} />}
+        {!groupCount && !groupsRefreshing && !groupsError && !pendingGroups && <p className="chat-empty-hint">{searching ? 'No matching groups' : canAddGroup ? 'No groups yet. Press + to create or join one.' : 'No groups yet'}</p>}
+      </Collapse>
+    </section>
+  )
+}
+
 export function ChatsSidebar() {
   // Only what the workspace shows is chosen: the list looked at from a thread marks no bot. A bot being opened
   // shows as chosen from the click on (`openingBotId`).
@@ -193,8 +230,8 @@ export function ChatsSidebar() {
   const [botMenu, setBotMenu] = useState<BotMenuAt | null>(null)
   const [filterOpen, setFilterOpen] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
-  const [searchSectionOverride, setSearchSectionOverride] = useState<Partial<Record<'bots' | 'groups', boolean>>>({})
-  useEffect(() => { setSearchSectionOverride({}) }, [searchQuery])
+  const [searchOpen, setSearchOpen] = useState(true)
+  useEffect(() => { setSearchOpen(true) }, [searchQuery])
   const searchWords = useMemo(() => queryWords(searchQuery), [searchQuery])
   const searching = searchWords.length > 0
   const { botMatches } = useSidebarSearchMatches(searchQuery)
@@ -231,40 +268,10 @@ export function ChatsSidebar() {
   const computers = useMemo(() => botComputers(bots), [bots])
   const hidden = hiddenBotCount(bots, marks)
   const [botsOpen, toggleBots] = useSectionOpen('bots')
-  const groupSession = useGroupsStore((s) => s.connected)
-  const creation = useGroupsStore((s) => s.creation)
-  const join = useGroupsStore((s) => s.join)
-  const pendingGroups = useGroupCreations((s) => s.items.length)
-  const profileChat = useGroupsStore((s) => s.chat)
-  // Networking is off and would bring Group creation: Create or Join offers to turn it on.
-  const { status: engine } = useEngineStatus()
-  const networkingFirst = !creation && plusWhenOn(engine)
-  const turningOn = useGroupsNetworking((s) => s.busy)
-  const networkingError = useGroupsNetworking((s) => s.error)
-  // While it turns on, or did not bring creation in time, Create or Join still says so and can wait again.
-  const networkingOffered = !creation && !!engine && plusAllowed(engine) && (!engine.on || turningOn || !!networkingError)
-  const canAddGroup = !!creation || !!join || networkingOffered
-  // Networking came on another way (Settings): what was said about turning it on goes. Only on that change, so a
-  // timeout said after this window turned it on stays until creation comes.
-  const wasNetworkingFirst = useRef(networkingFirst)
-  useEffect(() => {
-    if (wasNetworkingFirst.current && !networkingFirst && !turningOn) networkingNoLongerOff()
-    wasNetworkingFirst.current = networkingFirst
-  }, [networkingFirst, turningOn])
-  const addGroup = () => useChatsStore.setState({ newChatOpen: true })
-  const groupCount = useGroupsStore((s) => s.groups.length)
-  const groupsRefreshing = useGroupsStore((s) => s.refreshing)
-  const groupsError = useGroupsStore((s) => s.listError ?? (s.target ? null : s.error))
-  const [groupsOpen, toggleGroups] = useSectionOpen('groups')
-  const showBotsSection = searching ? (searchSectionOverride.bots ?? true) : botsOpen
-  const showGroupsSection = searching ? (searchSectionOverride.groups ?? true) : groupsOpen
+  const showBotsSection = searching ? searchOpen : botsOpen
   const onToggleBots = () => {
-    if (searching) setSearchSectionOverride((prev) => ({ ...prev, bots: !showBotsSection }))
+    if (searching) setSearchOpen(!searchOpen)
     else toggleBots()
-  }
-  const onToggleGroups = () => {
-    if (searching) setSearchSectionOverride((prev) => ({ ...prev, groups: !showGroupsSection }))
-    else toggleGroups()
   }
   return <div className="chats-sidebar-content">
     <div className="chats-sidebar-search">
@@ -308,13 +315,7 @@ export function ChatsSidebar() {
       </Collapse>
       {filterOpen && <BotsFilterMenu anchorRef={filterButton} filter={effectiveBotFilter(filter, bots)} computers={computers} hidden={hidden} onChange={(change) => useBotsStore.getState().setFilter(change)} onClose={closeFilter} />}
     </section>
-    <section aria-label="Groups"><SectionHeading title="Groups" open={showGroupsSection} onToggle={onToggleGroups}><span className="chat-section-actions">{profileChat && <button aria-label="Refresh Groups" title="Refresh Groups" onClick={() => void useGroupsStore.getState().refresh()}><RefreshCw size={15} /></button>}{canAddGroup && <button aria-label="Create or Join" title="Create or Join" aria-busy={turningOn || undefined} onClick={addGroup}><Plus size={15} /></button>}</span></SectionHeading>
-      <Collapse open={showGroupsSection} itemCount={groupCount + pendingGroups + (networkingOffered && networkingError ? 1 : 0)}>
-        {networkingOffered && networkingError && <p className="chat-empty-hint" role="alert">{networkingError}</p>}
-        {groupSession && <GroupsTree active={chatsWorkspace && !opening} searchQuery={searchQuery} />}
-        {!groupCount && !groupsRefreshing && !groupsError && !pendingGroups && <p className="chat-empty-hint">{searching ? 'No matching groups' : canAddGroup ? 'No groups yet. Press + to create or join one.' : 'No groups yet'}</p>}
-      </Collapse>
-    </section>
+    <GroupsSection active={chatsWorkspace && !opening} searchQuery={searchQuery} searching={searching} />
     {/* A right-click on another row opens its menu as this one hears it and closes: only this menu's own closes it. */}
     {botMenu && <BotRowMenuAt key={`${botMenu.botId}:${botMenu.x}:${botMenu.y}`} at={botMenu} onClose={() => setBotMenu((shown) => (shown === botMenu ? null : shown))} />}
   </div>

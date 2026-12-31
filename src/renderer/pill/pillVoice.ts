@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { AudioLevels } from '../speech/audioLevels'
 import type { VoiceSession, VoiceSessionSnapshot } from '../voice/VoiceSession'
 import { currentPillBot } from './pillBots'
+import { keepMissing } from './pillDictation'
 import { meetingHoldsPill } from './pillMeeting'
 import { usePillStore } from './pillStore'
 import { onPillHidden, pillShown } from './pillVisibility'
@@ -63,7 +64,7 @@ export function startPillVoice(): void {
     return
   }
   const mine = ++generation
-  usePillVoiceStore.setState({ snapshot: { state: 'starting', partial: '', levels: null }, notice: null })
+  usePillVoiceStore.setState({ snapshot: { state: 'starting', words: null, levels: null }, notice: null })
   startQuickChatVoice(bot.id)
   usePillStore.getState().setMode('voice')
   void (async () => {
@@ -102,7 +103,7 @@ export function startPillVoice(): void {
         // The session ended itself: the microphone was refused or is held by another use, or capture failed.
         session = null
         stopWith(next.error ? { text: next.error } : null)
-      }, (error) => { if (!session) usePillVoiceStore.setState({ notice: { text: error } }) })
+      }, (error) => { if (!session) usePillVoiceStore.setState({ notice: { text: error } }) }, keepMissing)
       session = created
       stopSpeakerLevels = runtime.watchSpeakerLevels((speakerLevels) => usePillVoiceStore.setState({ speakerLevels }))
       await created.start()

@@ -21,6 +21,7 @@ import { savedSessionFile } from '../src/mms/harness/vendors/claude/savedSession
 import { setup } from './harness/piRpcEngineFixture'
 import { lifecycleHarness } from './fixtures/resource-lifecycle-harness'
 import type { MmsProfileServices } from '../src/mms/MmsProfileServices'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 
 const NO_CATALOG: ModelCatalog = { format: 1, revision: 0, models: [] }
 const scratch: string[] = []
@@ -132,7 +133,7 @@ describe('a deleted thread\'s agent sessions', () => {
   /** A run of `threadId` on Claude Code, as the run engine records it, its attempt naming `sessionId`. */
   const ranOn = (services: MmsProfileServices, threadId: string, sessionId: string): void => {
     const store = services.runEngine.store
-    const run = store.createRun({ threadId, source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId, source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     store.setAttemptStatus({ attemptId: attempt.attemptId, status: 'completed', providerRef: { provider: 'claude-subscription', instanceId: 'claude', model: 'sonnet', sessionId } })
     store.casRunStatus({ runId: run.runId, expectedEpoch: run.epoch, status: 'completed', patch: { completedAt: new Date().toISOString() } })
@@ -141,6 +142,7 @@ describe('a deleted thread\'s agent sessions', () => {
   it('go with a person\'s Delete, by the sessions its runs recorded; another thread\'s and an archived thread\'s stay', async () => {
     const f = await lifecycleHarness()
     try {
+      withBuiltInAgents(f.services.providerInstances)
       const thread = f.services.threads.createThread('No project')
       const another = f.services.threads.createThread('Another thread')
       const archived = f.services.threads.createThread('Archived, not deleted')

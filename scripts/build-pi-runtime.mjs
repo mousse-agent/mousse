@@ -28,7 +28,7 @@ export const PI_EXTENSION_FILE = 'mousse-extension.js'
 export const PI_EXTENSION_PACKAGE = `${JSON.stringify({ private: true, type: 'commonjs' }, null, 2)}
 `
 
-/** Modules Pi hands to extensions (its `virtualModules`); everything else must be a Node built-in. */
+/** Modules Pi hands to extensions (its `virtualModules`); other imports must be built-ins or bundled here. */
 const PI_PROVIDED = /^(?:@earendil-works\/[^/]+|typebox|@sinclair\/typebox)(?:\/|$)/
 
 /**
@@ -46,9 +46,11 @@ export function getPiExtensionBuildOptions(projectRoot = root, options = {}) {
       setup(api) {
         api.onResolve({ filter: /^[^./]/ }, (args) => {
           if (args.kind === 'entry-point' || isAbsolute(args.path)) return undefined
+          // Bundle the Gateway SDK and its dependencies. Only Pi modules resolve at runtime.
+          if (args.path === '@ai-sdk/gateway' || args.importer.split(/[\\/]/).includes('node_modules')) return undefined
           if (PI_PROVIDED.test(args.path)) return { path: args.path, external: true }
           if (args.path.startsWith('node:') || builtinModules.includes(args.path)) return { path: args.path, external: true }
-          return { errors: [{ text: `Mousse's Pi extension may import only Node built-ins and Pi's own modules: ${args.path}` }] }
+          return { errors: [{ text: `Unsupported import in Mousse's Pi extension: ${args.path}` }] }
         })
       }
     }]

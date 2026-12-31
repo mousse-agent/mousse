@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
@@ -25,6 +25,8 @@ export interface ProfileDatabaseOptions {
    * while a live daemon owner is running. Defaults to `true`.
    */
   owner?: boolean
+  /** The steps `migrate` will apply: one that `readsAll` and is due has the file read into memory before it is opened. */
+  migrations?: readonly Migration[]
   /** How often the WAL is checked for a background checkpoint (0 disables the timer). */
   checkpointIntervalMs?: number
   /** Starts the checkpoint worker; tests pass one that throws. */
@@ -34,6 +36,8 @@ export interface ProfileDatabaseOptions {
 export interface Migration {
   version: number
   sql: string
+  /** It makes SQLite read a big table whole. */
+  readsAll?: boolean
 }
 
 /**
@@ -42,30 +46,36 @@ export interface Migration {
  */
 export const OLDEST_SCHEMA: Readonly<Record<string, number>> = { run: 25, bots: 13 }
 
-/**
- * Refuses `<profileHome>/<name>/<name>.db` when its schema is older than `OLDEST_SCHEMA`, or when it has tables but no
- * schema version, before anything writes to it: the database and its WAL are only read. A missing or empty file is a new
- * database. SQLite's own error for a file it cannot read is passed on.
- */
-function refuseOldDatabase(profileHome: string, name: string): void {
-  const path = join(profileHome, name, `${name}.db`)
-  if (!statSync(path, { throwIfNoEntry: false })) return
+/** Opens a profile's database only to read it, before the profile itself does. */
+export function openReadOnly(path: string): DatabaseSync {
   // What a crash left in the WAL counts, so SQLite reads it. That makes the scratch file `-shm`, which holds no data;
   // avoiding it would take a copy of a database of several GB. Without a WAL, `immutable` keeps SQLite from making any file.
   const url = pathToFileURL(path)
   if (!statSync(`${path}-wal`, { throwIfNoEntry: false })?.size) url.searchParams.set('immutable', '1')
   const database = new DatabaseSync(url, { readOnly: true })
+  database.exec('PRAGMA busy_timeout=5000')
+  return database
+}
+
+/**
+ * Refuses `<profileHome>/<name>/<name>.db` when its schema is older than `OLDEST_SCHEMA`, or when it has tables but no
+ * schema version, before anything writes to it: the database and its WAL are only read. A missing or empty file is a new
+ * database. SQLite's own error for a file it cannot read is passed on. Returns the schema version, 0 for a new database.
+ */
+function refuseOldDatabase(profileHome: string, name: string): number {
+  const path = join(profileHome, name, `${name}.db`)
+  if (!statSync(path, { throwIfNoEntry: false })) return 0
+  const database = openReadOnly(path)
   let version: number
   let tables: number
   try {
-    database.exec('PRAGMA busy_timeout=5000')
     version = Number(database.prepare('PRAGMA user_version').get()!.user_version)
     tables = Number(database.prepare('SELECT count(*) AS n FROM sqlite_master').get()!.n)
   } finally {
     database.close()
   }
-  if (version === 0 ? tables === 0 : version >= (OLDEST_SCHEMA[name] ?? 1)) return
-  fail(
+  if (version === 0 ? tables === 0 : version >= (OLDEST_SCHEMA[name] ?? 1)) return version
+  return fail(
     'data_too_old',
     version === 0
       ? `Mousse did not open this profile because it does not recognize the data in ${path}, which it left unchanged.`
@@ -84,6 +94,27 @@ export function refuseOldProfile(profileHome: string): void {
       refuseOldDatabase(profileHome, name)
     } catch (error) {
       if (error instanceof RunStoreError) throw error
+    }
+  }
+}
+
+/**
+ * Reads a database file and its WAL once from start to end, so the system has them in memory. `quick_check` reads every
+ * page in the order of the tables: on a file of 700 MB that is not in memory that takes 17 s, and 1 s after this. Closing
+ * the file drops every lock this process holds on it (POSIX), so never call it while the process has the database open.
+ */
+function readWhole(path: string): void {
+  const buffer = Buffer.allocUnsafe(4 * 1024 * 1024)
+  for (const name of [path, `${path}-wal`]) {
+    try {
+      const file = openSync(name, 'r')
+      try {
+        while (readSync(file, buffer, 0, buffer.length, null) > 0);
+      } finally {
+        closeSync(file)
+      }
+    } catch {
+      // No WAL, or SQLite says what is wrong with the file.
     }
   }
 }
@@ -147,7 +178,10 @@ export class ProfileDatabase {
     }
     const shouldCheck = this.shouldRunQuickCheck(name, existed, options.forceQuickCheck === true)
     try {
-      refuseOldDatabase(profile, name)
+      const schema = refuseOldDatabase(profile, name)
+      const readsAll = shouldCheck || (schema > 0 && options.migrations?.some((step) => step.readsAll && step.version > schema))
+      // Only the owner: an inspection may share its process with the owner, which has the database open.
+      if (readsAll && this.owner) readWhole(this.path)
       this.database = new DatabaseSync(this.path)
     } catch (error) {
       throw this.translate(error)

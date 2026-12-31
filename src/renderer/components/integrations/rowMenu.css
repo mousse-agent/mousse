@@ -6,6 +6,8 @@
 
 .row-menu {
   min-width: 148px;
+  max-height: var(--floating-max-height);
+  overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--ui-line-strong);
   border-radius: var(--ui-control-radius, 8px);
@@ -19,6 +21,7 @@
 .row-menu-item {
   display: block;
   width: 100%;
+  flex: none;
   height: 28px;
   padding: 0 10px;
   border: 0;
@@ -32,9 +35,17 @@
 }
 
 .row-menu-item:hover:not(:disabled),
-.row-menu-item:focus-visible { background: var(--ui-hover); outline: none; }
+.row-menu-item:focus-visible,
+.row-menu-item[data-chosen]:focus { background: var(--ui-hover); outline: none; }
+/* Reduced motion gives every element a very short transition, visibility included: an item still fading in takes no focus. */
+:is(.row-menu, .row-menu *) { transition-property: none; }
 .row-menu-item.danger { color: var(--danger, #e07a8a); }
 .row-menu-item:disabled { opacity: 0.45; cursor: default; }
+
+.row-menu-item.has-icon { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+.row-menu-item.has-icon svg { flex: none; color: var(--text-secondary); }
+.row-menu-item.has-icon.danger svg { color: inherit; }
+.row-menu-line { flex: none; height: 1px; margin: 4px 3px; background: var(--ui-line); }
 
 /* Two-line rows (rule 15 in settings.css): the name, then a quieter line of what it does or needs. */
 .row-menu-item.has-detail {
@@ -46,6 +57,17 @@
   min-height: 40px;
   padding-block: 5px;
 }
+/* With an icon, both lines start after it. */
+.row-menu-item.has-detail.has-icon {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr);
+  align-content: center;
+  column-gap: 8px;
+  white-space: normal;
+}
+.row-menu-item.has-detail.has-icon > :is(.row-menu-item-label, .row-menu-item-detail) { grid-column: 2; }
+.row-menu-item.has-detail.has-icon > svg { grid-row: 1; }
+.row-menu-item[aria-disabled='true'] svg { opacity: 0.45; }
 .row-menu-item-detail { color: var(--text-secondary); font-size: 12px; }
 .row-menu-item[aria-disabled='true'] { cursor: default; }
 .row-menu-item[aria-disabled='true'] .row-menu-item-label { opacity: 0.45; }

@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, relative } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -8,6 +8,9 @@ import { MousseMainService } from '../src/mms/MousseMainService'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { MmsWorkflowAgents } from '../src/mms/platform/MmsWorkflowAgents'
 import { defaultAgentSettings } from '../src/shared/agents/defaults'
+import { permissionModeFixed } from '../src/shared/permissionMode'
+import { answerApproval, handleApprovalCommand, type ApprovalClient } from '../src/cli/interactive/approvals'
+import { dispatchMethod, type HandlerContext } from '../src/mms/protocol/handlers'
 import type { ExecutionActor, ExecutionContext, ExecutionPolicyLayer, ExecutionPolicySnapshot } from '../src/shared/execution/types'
 import type { StartWorkflowRequest, WorkflowBundle, WorkflowRunManifest } from '../src/shared/workflows'
 import { providerResponse } from './fixtures/agent-platform/agent-runtime-policy/helpers'
@@ -134,6 +137,7 @@ function startRequest(f: Fixture, record: ReturnType<typeof publishWorkflow>, ex
     revisionId: record.head!.revisionId,
     actor: { kind: 'workflow', definitionId: record.definitionId, definitionRevision: record.semanticHash },
     source: 'gui',
+    starter: 'local',
     input: {},
     installationPolicy: {
       allowedTools: ['workflow.node', 'workflow.agent'],
@@ -170,6 +174,7 @@ function runningManifest(f: Fixture, request: StartWorkflowRequest, policy: Exec
     cancellationId: randomUUID(),
     actor,
     source: request.source,
+    starter: request.starter,
     state: 'running',
     journalSeq: 1,
     limits: {},
@@ -244,6 +249,77 @@ describe('production workflow Agent/Instruction adapter', () => {
       expect(snapshot.result).toEqual({ summary: 'user-ok' })
       expect(JSON.stringify(f.captured[0])).toContain('PINNED_SYSTEM')
       expect(JSON.stringify(f.captured[0])).not.toContain('CHANGED_DRAFT')
+    } finally { await f.close() }
+  }, 30_000)
+
+  /** Starts a workflow with one agent of its own, from the command line, in the fixture's empty thread; new threads start in Full. */
+  const startInEmptyThread = async (f: Fixture) => {
+    f.services.settings.set({ permissions: { ...f.services.settings.get().permissions, defaultMode: 'full' } })
+    f.outputs.push(providerResponse([{ type: 'text', text: '{"summary":"ok"}' }], 'stop'))
+    const created = f.services.platform.agentDefinitions.createDraft({ settings: agentSettings('Own Rules', f.modelRef), systemPrompt: 'OWN' })
+    f.services.platform.agentDefinitions.publish(created.id, created.draftHash)
+    const record = publishWorkflow(f, { id: 'agent', type: 'agent', version: 1, config: { agent: { kind: 'user', definitionId: created.id }, instructions: 'Return a summary' } })
+    return f.services.platform.workflowRuns.start({
+      profileId: f.alice.id, definitionId: record.definitionId, requestId: randomUUID(), input: {}, threadId: f.thread.id
+    }, { source: 'cli', connectionId: 'cli', starter: 'local' })
+  }
+
+  it('fixes the mode of an empty thread it is started in, and runs in that', async () => {
+    const f = await fixture()
+    try {
+      expect(permissionModeFixed(f.services.threads.getThread(f.thread.id)!)).toBe(false)
+      const started = await startInEmptyThread(f)
+      const target = f.services.threads.getThread(f.thread.id)!
+      expect(permissionModeFixed(target)).toBe(true)
+      expect([started.manifest.permissionMode, target.permissionMode]).toEqual(['full', 'full'])
+      await waitState(f, started.manifest.runId, 'succeeded')
+    } finally { await f.close() }
+  }, 30_000)
+
+  it('saves the thread of an agent with its own definition in the mode its turn runs in', async () => {
+    const f = await fixture()
+    try {
+      await waitState(f, (await startInEmptyThread(f)).manifest.runId, 'succeeded')
+      const own = f.services.threads.listAllThreads().find((thread) => thread.name.startsWith('Workflow agent ') && thread.id !== f.thread.id)!
+      const run = f.services.runEngine.listRuns(own.id).at(-1)!
+      expect(own.permissionMode).toBe(f.services.runEngine.bindingForRun(run.runId)!.policy.permissionMode)
+    } finally { await f.close() }
+  }, 30_000)
+
+  it('a workflow in an Ask thread asks there before its agent writes a file, however long, and the CLI answers it (#338)', async () => {
+    const f = await fixture()
+    try {
+      const { orchestrator, questions, threads } = f.services
+      threads.updateThreadMeta(f.thread.id, { permissionMode: 'ask' })
+      const write = (path: string) => providerResponse([{ type: 'toolCall', id: randomUUID(), name: 'write', arguments: { path, content: 'Written.\n'.repeat(1000) } }], 'toolUse')
+      f.outputs.push(write('refused.md'), write('allowed.md'), providerResponse([{ type: 'text', text: 'Done' }], 'stop'))
+      const written = () => readdirSync(f.services.getProfileHomeDir(), { recursive: true }).map(String).filter((path) => path.endsWith('.md')).map((path) => path.split('/').at(-1))
+      const record = publishWorkflow(f, { id: 'agent', type: 'agent', version: 1, config: { agent: { kind: 'main' }, instructions: 'Write the notes.' } })
+      await orchestrator.send(await f.services.platform.workflowChat.prepare(f.thread.id, { content: `/${record.compiled.slug}`, requestId: randomUUID() }, 'gui', 'local'), false, { threadId: f.thread.id, source: 'gui' })
+      const [{ runId }] = await f.services.platform.workflowRuns.runtime.list({ profileId: f.alice.id })
+      /** The next question on the thread, or none once the run ended without one. */
+      const asked = () => vi.waitFor(async () => {
+        const [card] = questions.listShownForThread(f.thread.id)
+        if (!card) expect((await f.services.platform.workflowRuns.runtime.get(runId, { profileId: f.alice.id })).manifest.state).toMatch(/succeeded|failed/)
+        return card
+      }, { timeout: 10_000, interval: 25 })
+
+      const first = await asked()
+      expect({ asked: first?.questions[0]!.prompt, written: written() }).toEqual({ asked: 'Allow the agent to write this file?\nrefused.md', written: [] })
+      const cli: ApprovalClient = { request: (method, params) => dispatchMethod({ mms: f.services } as unknown as HandlerContext, method as never, params) as never }
+      // Only a person answers it, an answer to another question is none, and a looser thread does not loosen the run that already started.
+      expect(questions.settle(first!.requestId, { approval: 'approve' }, { kind: 'agent', threadId: f.thread.id } as never)).toMatchObject({ ok: false, reason: 'person_only' })
+      await expect(cli.request('orchestrator.answerQuestions', { requestId: first!.requestId, answers: { permission: 'approve' } })).rejects.toThrow('Pick Allow this action or Reject')
+      threads.updateThreadMeta(f.thread.id, { permissionMode: 'full' })
+      expect(await handleApprovalCommand('/deny', cli, f.thread.id)).toBe('Answered: reject')
+
+      const second = await asked()
+      expect({ asked: second?.questions[0]!.prompt, written: written() }).toEqual({ asked: 'Allow the agent to write this file?\nallowed.md', written: [] })
+      expect(JSON.stringify(f.captured.at(-1))).toContain('The user rejected this write call')
+      expect(await answerApproval(cli, second!.requestId, 'approve')).toEqual({ ok: true })
+      expect(await asked()).toBeUndefined()
+      expect((await f.services.platform.workflowRuns.runtime.get(runId, { profileId: f.alice.id })).manifest.state).toBe('succeeded')
+      expect(written()).toEqual(['allowed.md'])
     } finally { await f.close() }
   }, 30_000)
 

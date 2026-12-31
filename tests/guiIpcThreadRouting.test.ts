@@ -53,6 +53,7 @@ import { phase6Daemon, piAdapter, PI } from './run/phase6Fixture'
 import { ipcResult } from '../src/shared/ipcFailure'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../src/shared/bots/personal/remoteFiles'
 import { HANDED_FILE_SAVE_PIECE_BYTES } from '../src/main/ipc/handedFiles'
+import { FILE_TEXT_MAX_BYTES } from '../src/shared/fileAssets'
 
 const NODE = 'nod_0123456789abcdefghjkmnpqrs'
 const REMOTE = qualifyId(NODE, 'thread-1')
@@ -452,12 +453,11 @@ describe('selecting a thread on another computer', () => {
 describe('a side chat of a thread on another computer', () => {
   it('is forked there as a side chat, and held in view while a window shows it', async () => {
     const side = qualifyId(NODE, 'side-1')
-    request.mockImplementationOnce(async (method: string, params?: unknown) => {
-      calls.push({ method, params })
-      return { threadId: side }
-    })
-    await expect(invoke('threads:newSideChat', REMOTE)).resolves.toEqual({ threadId: side })
-    expect(sent('thread.fork').map((call) => call.params)).toEqual([expect.objectContaining({ sourceThreadId: REMOTE, sideChat: true })])
+    await invoke('threads:newSideChat', REMOTE, side, { permissionMode: 'ask' })
+    // Under the id the window shows it by, as that computer names it; asked again, it is the same request.
+    expect(sent('thread.fork').map((call) => call.params)).toEqual([
+      { sourceThreadId: REMOTE, atRunOrdinal: 'latest_stable', sideChat: true, forkId: 'side-1', clientRequestId: 'side-1', permissionMode: 'ask' }
+    ])
 
     await invoke('threads:focus', side, true)
     await invoke('threads:focus', side, false)
@@ -495,14 +495,21 @@ describe('a chat is created on another computer', () => {
     ])
   })
 
-  it('makes a thread here with the model and mode the composer shows; another computer gets them set afterwards', async () => {
+  it('makes a thread, here or on another computer, with the model and mode the composer shows', async () => {
     const model = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
     await invoke('threads:create', undefined, 'project-1', { worktreeEnabled: true, model, permissionMode: 'ask' })
     await invoke('threads:create', undefined, qualifyId(NODE, 'project-1'), { worktreeEnabled: true, model, permissionMode: 'ask', node: NODE })
     expect(sent('threads.create').map((call) => call.params)).toEqual([
       { name: 'New Chat', projectId: 'project-1', worktreeEnabled: true, model, permissionMode: 'ask' },
-      { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, node: NODE }
+      { name: 'New Chat', projectId: qualifyId(NODE, 'project-1'), worktreeEnabled: true, node: NODE, model, permissionMode: 'ask' }
     ])
+  })
+
+  it('forks in the mode and on the model a window names', async () => {
+    const model = { instanceId: 'codex', llmProvider: 'openai-codex', model: 'gpt' }
+    request.mockImplementation(async (method: string, params?: unknown) => { calls.push({ method, params }); return { threadId: 'forked', threads: [] } })
+    await invoke('threads:fork', 't1', { permissionMode: 'ask', model })
+    expect(sent('thread.fork')[0]!.params).toMatchObject({ sourceThreadId: 't1', atRunOrdinal: 'latest_stable', permissionMode: 'ask', model })
   })
 
   it('sends the base branch of a new worktree to the computer that makes it, this one or another', async () => {
@@ -615,22 +622,22 @@ describe('a long thread of another computer', () => {
       request.mockImplementation(async (method: string, params?: unknown) => {
         calls.push({ method, params })
         const { offset, length } = params as { offset: number; length: number }
-        return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, offset, data: bytes.subarray(offset, offset + length).toString('base64'), changed: true }
+        return { mimeType: 'application/octet-stream', size: bytes.length, mtimeMs: 1, offset, data: bytes.subarray(offset, offset + length).toString('base64') }
       })
       binding = vi.spyOn(guiMms, 'getWindowBindingForSender').mockReturnValue({ profileId: 'work', epoch: 1 } as never)
     })
     afterEach(() => binding.mockRestore())
 
-    it('is copied from that computer by the reply and the file’s id, read from the copy with whether it changed, and the copy reused', async () => {
-      const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
-      expect({ bytes: Buffer.from(file.data), changed: file.changed }).toEqual({ bytes, changed: true })
+    it('is copied from that computer by the reply and the file’s id, read from the copy, and the copy reused', async () => {
+      const file = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array }
+      expect(Buffer.from(file.data)).toEqual(bytes)
       expect(sent('thread.handedFile').map((call) => call.params)).toEqual([
         { threadId: REMOTE, messageId: 'message-4', fileId: 'hf_1', offset: 0, length: REMOTE_BOT_FILE_PAGE_BYTES }
       ])
       calls.length = 0
-      // Opened again: only its first page is asked, to see it is still that version, and it still says it changed.
-      const again = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array; changed: boolean }
-      expect({ bytes: Buffer.from(again.data), changed: again.changed }).toEqual({ bytes, changed: true })
+      // Opened again: only its first page is asked, to see it is still that version.
+      const again = (await invoke('threads:handedFile', REMOTE, 'message-4', 'hf_1')) as { data: Uint8Array }
+      expect(Buffer.from(again.data)).toEqual(bytes)
       expect(sent('thread.handedFile')).toHaveLength(1)
       await invoke('threads:handedFileStates', REMOTE, 'message-4')
       expect(sent('thread.handedFileStates').map((call) => call.params)).toEqual([{ threadId: REMOTE, messageId: 'message-4' }])
@@ -638,7 +645,7 @@ describe('a long thread of another computer', () => {
 
     it('plays a video from its copy, and copies nothing for a file that is not a video', async () => {
       const media = (await invoke('threads:handedFileMedia', REMOTE, 'message-4', 'hf_clip', '/home/them/clip.mp4')) as { url: string; mimeType: string; size: number }
-      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length, changed: true })
+      expect(media).toMatchObject({ mimeType: 'video/mp4', size: bytes.length })
       expect(typeof media.url).toBe('string')
       expect(sent('thread.handedFile').map((call) => call.params)).toEqual([expect.objectContaining({ fileId: 'hf_clip', offset: 0 })])
       calls.length = 0
@@ -987,9 +994,9 @@ describe('editing a queued message', () => {
   })
 })
 
-describe("a new chat's settings on another computer (threads:applySettings)", () => {
+describe("a new chat's model on another computer (threads:applyModel)", () => {
   const model = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' }
-  /** Answers the conditional sets in order from `answers`, and `threads.get` with the thread as it now is. */
+  /** Answers the sets in order from `answers`, and `threads.get` with the thread as it now is. */
   function owner(answers: Array<(params: { ifRevision?: number }) => unknown>, now: unknown = { id: REMOTE, permissionMode: 'ask', settingsRevision: 7 }) {
     const queue = [...answers]
     request.mockImplementation(async (method: string, params?: unknown) => {
@@ -999,36 +1006,20 @@ describe("a new chat's settings on another computer (threads:applySettings)", ()
     })
   }
 
-  it('sets the model and then the mode, each on the revision the last one returned', async () => {
-    owner([
-      () => ({ thread: { id: REMOTE, settingsRevision: 1 } }),
-      () => ({ thread: { id: REMOTE, permissionMode: 'ask', settingsRevision: 2 } })
-    ])
-    expect(await invoke('threads:applySettings', REMOTE, { model, permissionMode: 'ask' }, 0)).toEqual({ ok: true, thread: { id: REMOTE, permissionMode: 'ask', settingsRevision: 2 } })
+  it('sets the model on the revision the window last had', async () => {
+    owner([() => ({ thread: { id: REMOTE, settingsRevision: 1 } })])
+    expect(await invoke('threads:applyModel', REMOTE, model, 0)).toEqual({ ok: true, thread: { id: REMOTE, settingsRevision: 1 } })
     expect(sent('threads.setModel').map((call) => call.params)).toEqual([{ threadId: REMOTE, model, ifRevision: 0 }])
-    expect(sent('threads.setPermissionMode').map((call) => call.params)).toEqual([{ threadId: REMOTE, mode: 'ask', ifRevision: 1 }])
   })
 
-  it('race: a mode set elsewhere during the model set refuses the mode, and answers with the thread as it now is', async () => {
-    owner([
-      () => ({ thread: { id: REMOTE, settingsRevision: 1 } }),
-      () => { throw new MmsProtocolError('thread_settings_changed', "This thread's model or permissions changed since it was read.") }
-    ])
-    expect(await invoke('threads:applySettings', REMOTE, { model, permissionMode: 'full' }, 0)).toEqual({
+  it('answers a refusal with its code and the thread as it now is', async () => {
+    owner([() => { throw new MmsProtocolError('thread_settings_changed', "This thread's model or permissions changed since it was read.") }])
+    expect(await invoke('threads:applyModel', REMOTE, model, 0)).toEqual({
       ok: false,
       code: 'thread_settings_changed',
       message: "This thread's model or permissions changed since it was read.",
       thread: { id: REMOTE, permissionMode: 'ask', settingsRevision: 7 }
     })
-  })
-
-  it('an older computer is refused before anything is set there, and so is one that answers without a revision', async () => {
-    owner([() => { throw new MmsProtocolError('computer_outdated', 'Update Mousse on Studio to do this.') }])
-    expect(await invoke('threads:applySettings', REMOTE, { permissionMode: 'ask' }, 0)).toMatchObject({ ok: false, code: 'computer_outdated' })
-    owner([() => ({ thread: { id: REMOTE } })])
-    expect(await invoke('threads:applySettings', REMOTE, { model, permissionMode: 'ask' }, 0)).toMatchObject({ ok: false, code: 'computer_outdated' })
-    // The mode was never sent after the answer without a revision.
-    expect(sent('threads.setPermissionMode')).toHaveLength(1)
   })
 })
 
@@ -1351,12 +1342,21 @@ describe('the Files tab of a thread on another computer', () => {
     const opened = { folder: '/there/app', revision: 'v1' }
     const read = nextThroughRouter(() => ({ content: 'remote text', ...opened }))
     await expect(invoke('fs:readFile', 'src/notes.md', undefined, REMOTE)).resolves.toEqual({ content: 'remote text', ...opened })
-    expect(read).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/notes.md' }, expect.any(Object))
+    expect(read).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'src/notes.md', maxBytes: FILE_TEXT_MAX_BYTES }, expect.any(Object))
     const saved = nextThroughRouter(() => ({ path: 'src/notes.md', revision: 'v2' }))
     // A file can hold what a message would carry: thread references are written as they are, not renamed for that computer.
     const text = `notes\n[Mousse references data="${encodeURIComponent(JSON.stringify([{ id: 'r', kind: 'thread', title: 'T', threadId: 'local-1' }]))}"]\n  Thread ID: local-1\n[/Mousse references]\n`
     await expect(invoke('fs:saveFile', 'src/notes.md', text, opened, REMOTE)).resolves.toMatchObject({ revision: 'v2' })
     expect(saved).toHaveBeenCalledWith(NODE, 'files.save', { threadId: 'thread-1', path: 'src/notes.md', content: text, ...opened }, expect.any(Object))
+  })
+
+  it('holds the path of a pull request to its folder: said to this computer, and what another one does anyway', async () => {
+    await invoke('fs:readFile', 'a.txt', undefined, 'local-thread', undefined, undefined, undefined, true)
+    await invoke('fs:saveFile', 'a.txt', 'x', OPENED, 'local-thread', undefined, true)
+    expect(calls.map(({ params }) => (params as { contained?: boolean }).contained)).toEqual([true, true])
+    const there = nextThroughRouter(() => ({ content: '', ...OPENED }))
+    await invoke('fs:readFile', 'a.txt', undefined, REMOTE, undefined, undefined, undefined, true)
+    expect(there).toHaveBeenCalledWith(NODE, 'files.read', { threadId: 'thread-1', path: 'a.txt', maxBytes: FILE_TEXT_MAX_BYTES }, expect.any(Object))
   })
 
   it('sends the saves of tabs saved together one at a time, so a large one never meets another there', async () => {

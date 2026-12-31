@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { CopyButton } from '../settings/IconButtons'
 import type { SshHostKeyView } from '../../../shared/net/local'
+import { Checkbox } from '../ui/Tick'
 
 /** Whether this host key can be trusted from the dialog at all. */
 export const canTrustHostKey = (hostKey: SshHostKeyView) => hostKey.state === 'unknown' || hostKey.state === 'changed'
@@ -43,7 +44,7 @@ export function HostKeyConfirm({ hostKey, busy, onConfirm }: {
       ))}
       {changed && (
         <label className="devices-check">
-          <input type="checkbox" checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)} />
+          <Checkbox checked={acknowledged} disabled={busy} onChange={(event) => setAcknowledged(event.target.checked)} />
           I know why the host key changed
         </label>
       )}

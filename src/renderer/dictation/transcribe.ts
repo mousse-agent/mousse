@@ -1,31 +1,30 @@
-import type { DictationSelection } from '../../shared/dictation'
 import { currentSpeechPreferences, dictationPostProcessOptions } from '../speech/speechPreferences'
-import { listen } from './listen'
+import type { DictationRoute } from '../speech/speechRoute'
+import type { LiveWords } from './liveWords'
+import { writtenAs } from './missingSpeech'
 import { postProcessTranscript } from './postProcess'
 
 /**
  * The finished transcript after this computer's clean-up: credits, fillers (when on) and
- * vocabulary. Runs once per dictation, on the computer that transcribed it: here for a recording
- * or a live capture, and on the serving computer for dictation sent to another computer.
+ * vocabulary. A computer that transcribes for another one cleans up too, but knows only its own names, and not whether
+ * this one leaves fillers out.
  */
-export function postProcessDictation(text: string, selection: DictationSelection | null): string {
-  return postProcessTranscript(text, dictationPostProcessOptions(currentSpeechPreferences(), selection))
+export function postProcessDictation(text: string, route: DictationRoute | null): string {
+  const preferences = currentSpeechPreferences()
+  const model = route?.source === 'remote' ? preferences.remoteModels[route.node]?.dictation?.model : route
+  return postProcessTranscript(text, dictationPostProcessOptions(preferences, model))
 }
 
-/**
- * Turns a recording into cleaned-up text with the model the user picked for dictation. Local models
- * report the raw text so far through `onPartial` as they go; provider models answer once. Aborting
- * `signal` stops a local transcription between segments; a provider request already sent runs to its end.
- * `postProcess: false` returns the model's text as is, for voice chat, whose turns are not dictation.
- */
-export async function transcribeRecording(
-  recording: Blob,
-  selection: DictationSelection,
-  onPartial?: (text: string) => void,
-  signal?: AbortSignal,
-  { postProcess = true }: { postProcess?: boolean } = {}
-): Promise<string> {
-  signal?.throwIfAborted()
-  const text = await listen(selection, recording, onPartial, signal)
-  return postProcess ? postProcessDictation(text, selection) : text
+/** The text of a recording once it is there, cleaned up, also when part of it is missing. */
+export function finishedText(text: Promise<string>, route: DictationRoute | null): Promise<string> {
+  return writtenAs(text, (words) => postProcessDictation(words, route))
+}
+
+/** The words so far with the same clean-up, so they do not change once more when the recording ends. */
+export function postProcessWords(words: LiveWords | null, route: DictationRoute): LiveWords | null {
+  if (!words) return null
+  const text = postProcessDictation(words.settled + words.open, route)
+  const settled = postProcessDictation(words.settled, route)
+  // A term half settled is still open: its clean-up needs both halves.
+  return text.startsWith(settled) ? { settled, open: text.slice(settled.length) } : { settled: '', open: text }
 }

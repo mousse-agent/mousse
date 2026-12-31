@@ -25,7 +25,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
   describe('send', () => {
     it('writes the agent.action event with the run, in the same transaction, without the message text', async () => {
       fx = delegationFixture()
-      const sent = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'a private plan', actor: actor() })
+      const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'a private plan', actor: actor() })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       const events = agentEvents('target')
       expect(events).toHaveLength(1)
@@ -45,15 +45,15 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
         if (input.type === 'agent.action') throw new Error('disk full')
         return original(input)
       }) as typeof original
-      await expect(fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })).rejects.toThrow('disk full')
+      await expect(fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })).rejects.toThrow('disk full')
       expect(fx.engine.listRuns('target')).toEqual([])
       expect(fx.store.getReceipt('send-1')).toBeNull()
     })
 
     it('a retry with the same clientRequestId returns the first run and writes no second event', async () => {
       fx = delegationFixture()
-      const first = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })
-      const again = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor({ runId: 'run:caller:2', toolCallId: 'mcp:call-2' }) })
+      const first = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })
+      const again = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor({ runId: 'run:caller:2', toolCallId: 'mcp:call-2' }) })
       expect(again).toMatchObject({ status: 'accepted', replayed: true, runId: (first as { runId: string }).runId })
       expect(agentEvents('target')).toHaveLength(1)
       expect(fx.engine.listRuns('target')).toHaveLength(1)
@@ -65,7 +65,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       fx.engine.pauseRun({ runId: run.runId, pause: PAUSE })
 
       // Held behind the pause by the engine itself, whether or not its sender asked to queue.
-      const queued = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })
+      const queued = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor() })
       if (queued.status !== 'accepted') throw new Error('send rejected')
       expect(queued.heldByPause).toEqual({ runId: run.runId })
       expect(fx.engine.getRun(run.runId)?.status).toBe('paused')
@@ -74,7 +74,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       expect(fx.engine.getRun(run.runId)?.status).toBe('paused')
 
       // The same message from a person ends the pause, as it always did.
-      const typed = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-2', source: 'gui', prompt: 'x' })
+      const typed = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-2', source: 'gui', prompt: 'x' })
       expect(typed).toMatchObject({ status: 'accepted' })
       expect(fx.engine.getRun(run.runId)?.status).toBe('cancelled')
     })
@@ -138,33 +138,18 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
   }
 
   describe('steer', () => {
-    it('is refused for a run that has not bound its turn yet, and for a run bound to a looser mode than the sender\'s, inside the transaction', async () => {
+    it('is refused for a run that has not bound its turn yet, inside the transaction, and the same id may be used once it has', async () => {
       fx = delegationFixture()
-      const sent = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'start', source: 'gui' })
+      const sent = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'start', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       fx.engine.markStarting(sent.runId)
-      // Starting: no binding, so no mode to compare with. Unknown is never "strictest".
-      for (const ceiling of ['ask', 'full'] as const) {
-        const result = await fx.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 'target', clientRequestId: `steer-${ceiling}`, runId: sent.runId, actor: actor(), ceiling })
-        expect(result, ceiling).toMatchObject({ status: 'rejected', reason: 'steer_target_not_ready' })
-      }
+      const steer = () => fx!.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: 'steer-1', runId: sent.runId, actor: actor() })
+      expect(await steer()).toMatchObject({ status: 'rejected', reason: 'steer_target_not_ready' })
+      expect(agentEvents('target')).toEqual([])
+      expect(fx.store.getReceipt('steer-1')).toBeNull()
       fx.engine.markRunning(sent.runId)
       bindTo(sent.runId, 'full')
-      const tooStrict = await fx.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 'target', clientRequestId: 'steer-ask', runId: sent.runId, actor: actor(), ceiling: 'ask' })
-      expect(tooStrict).toMatchObject({ status: 'rejected', reason: 'ceiling_exceeded' })
-      // Without a ceiling the sender reads as the strictest mode.
-      const none = await fx.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 'target', clientRequestId: 'steer-none', runId: sent.runId, actor: actor() })
-      expect(none).toMatchObject({ status: 'rejected', reason: 'ceiling_exceeded' })
-      expect(agentEvents('target')).toEqual([])
-      // Nothing was stored for a refused command: the same id may be used once the run is bound.
-      expect(fx.store.getReceipt('steer-ask')).toBeNull()
-      const ok = await fx.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 'target', clientRequestId: 'steer-ask', runId: sent.runId, actor: actor(), ceiling: 'full' })
-      expect(ok).toMatchObject({ status: 'accepted' })
-      // A run bound to a stricter mode than the sender's, or to the same one, takes the steer.
-      const strict = await fx.runningRun('strict')
-      bindTo(strict.runId, 'ask')
-      for (const ceiling of ['ask', 'accept_edits', 'full'] as const)
-        expect(await fx.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 'strict', clientRequestId: `steer-strict-${ceiling}`, runId: strict.runId, actor: actor(), ceiling }), ceiling).toMatchObject({ status: 'accepted' })
+      expect(await steer()).toMatchObject({ status: 'accepted' })
     })
 
     it('a steer of a stale run, or of a paused one, is ignored without an agent.action event', async () => {
@@ -174,7 +159,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       const paused = await fx.runningRun('target')
       fx.engine.pauseRun({ runId: paused.runId, pause: PAUSE })
       for (const [id, runId] of [['steer-old', old.runId], ['steer-paused', paused.runId]] as const) {
-        const result = await fx.engine.dispatch({ kind: 'steer', delivery: { text: 'steer' }, threadId: 'target', clientRequestId: id, runId, actor: actor() })
+        const result = await fx.engine.dispatch({ kind: 'steer', delivery: { starter: 'local', text: 'steer' }, threadId: 'target', clientRequestId: id, runId, actor: actor() })
         expect(result, id).toMatchObject({ status: 'ignored', reason: 'run_not_active', activeRunId: null })
       }
       expect(agentEvents('target')).toEqual([])
@@ -187,7 +172,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       fx = delegationFixture()
       const running = await fx.runningRun('target')
       // Admitted while the thread was busy, so nothing paused it then.
-      const queued = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor({ hops: 2 }) })
+      const queued = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'send-1', source: 'mcp', prompt: 'x', actor: actor({ hops: 2 }) })
       if (queued.status !== 'accepted') throw new Error('send rejected')
       expect(fx.engine.getRun(queued.runId)?.outcome).toMatchObject({ sentByAgent: true, agentHops: 2 })
       fx.engine.pauseRun({ runId: running.runId, pause: PAUSE })
@@ -195,7 +180,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       expect(fx.engine.getRun(running.runId)).toMatchObject({ status: 'paused' })
       expect(fx.engine.getRun(queued.runId)?.status).toBe('queued')
       // A person's message queued the same way does end it, as it always did.
-      const typed = await fx.engine.dispatch({ kind: 'send', threadId: 'target', clientRequestId: 'typed', source: 'gui', prompt: 'x' })
+      const typed = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'target', clientRequestId: 'typed', source: 'gui', prompt: 'x' })
       if (typed.status !== 'accepted') throw new Error('send rejected')
       fx.engine.markStarting(typed.runId)
       expect(fx.engine.getRun(running.runId)).toMatchObject({ status: 'cancelled', outcome: { interruptedBy: 'user' } })
@@ -204,7 +189,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
 
   describe('the final text of a run', () => {
     const mcpRun = async (threadId: string, id: string, extra: { continuationOfRunId?: string; source?: string } = {}) => {
-      const sent = await fx!.engine.dispatch({ kind: 'send', threadId, clientRequestId: id, source: extra.source ?? 'mcp', prompt: 'x', ...(extra.continuationOfRunId ? { continuationOfRunId: extra.continuationOfRunId } : {}) })
+      const sent = await fx!.engine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: id, source: extra.source ?? 'mcp', prompt: 'x', ...(extra.continuationOfRunId ? { continuationOfRunId: extra.continuationOfRunId } : {}) })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       return sent
     }
@@ -267,7 +252,7 @@ describe('agent actions in the Run Engine (SPEC §15.1)', () => {
       const parent = await fx.runningRun('parent')
       const child = await fx.delegate(parent.runId, 'call-1')
       fx.finish(child.childRunId, 'the task result')
-      const later = await fx.engine.dispatch({ kind: 'send', threadId: child.childThreadId, clientRequestId: 'later', source: 'mcp', prompt: 'x' })
+      const later = await fx.engine.dispatch({ kind: 'send', starter: 'local', threadId: child.childThreadId, clientRequestId: 'later', source: 'mcp', prompt: 'x' })
       if (later.status !== 'accepted') throw new Error('send rejected')
       fx.finish(later.runId, 'a later note')
       // The delegation still publishes the task's own run.

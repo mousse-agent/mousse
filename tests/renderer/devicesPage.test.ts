@@ -1,257 +1,442 @@
 // @vitest-environment jsdom
 /**
- * Settings → Devices, where a wrong reaction lets something in, cuts something off or leaves half of it behind: who
- * gets an Allow and with what, what Remove takes, turning off the last way, and pairing by a link or a code. How the
- * page looks is checked in the app. The daemon is stubbed at `platformRequest`.
+ * Settings → Devices, where a wrong reaction lets a device in, cuts something off or leaves half of it behind: what a
+ * device may do from when it is let in on, what Remove takes, turning off the last way, and pairing by a link or a code. How the page looks is checked in the app. The daemon is stubbed at `platformRequest`.
  */
-import { act, createElement } from 'react'
-import { afterEach, describe, expect, it } from 'vitest'
-import { accessPreset } from '../../src/shared/net/accessPresets'
-import type { DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
+import { act, createElement, Fragment } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { AccessAsk, AccessHere, AccessThere, DeviceAccess } from '../../src/shared/netEngine/deviceAccess'
 import type { NetEngineApproval, NetEngineInvite, NetEngineRemoval } from '../../src/shared/netEngine/local'
+import type { AccessRow } from '../../src/shared/access'
 import { buildBugReportDraft } from '../../src/shared/bugReports'
 import { useBugReportStore } from '../../src/renderer/stores/bugReportStore'
 import { useUpdateStore } from '../../src/renderer/stores/updateStore'
-import { button, choose, click, daemon, device, flush, LINK, mount, part, soon, text, type, unmount } from './devicesHarness'
+import { useAppStore } from '../../src/renderer/stores/appStore'
+import { button, choice, click, daemon, device, flush, LINK, mount, part, pick, soon, text, tick, type, unmount } from './devicesHarness'
 
 const { EngineDevicesSection } = await import('../../src/renderer/components/netEngine/EngineDevicesSection')
-const { AccountAllowHost } = await import('../../src/renderer/components/netEngine/AccountAllowHost')
+const { AskHost } = await import('../../src/renderer/components/netEngine/AskHost')
+const { dismissToast, isToastShown, ToastHost } = await import('../../src/renderer/components/ui/Toast')
 const { BugReportDialogHost } = await import('../../src/renderer/components/bugReports/BugReportDialog')
 
 afterEach(unmount)
 
 const page = () => mount(createElement(EngineDevicesSection))
 const pill = (name: string) => [...document.querySelectorAll<HTMLButtonElement>('button[data-device-node]')].find((item) => text(item.querySelector('span')) === name)
-/** What a yes gives: the preset's fields. Its bots are picked later. */
-const given = (preset: 'view' | 'work' | 'full') => ({ ...accessPreset(preset).fields })
+/** The card of this computer, which says what the open device may do on it. */
+const here = () => document.querySelector<HTMLElement>('.dp-side.here')!
+const checked = (within: ParentNode = here()) => [...within.querySelectorAll('[role="radio"][aria-checked="true"]')].map((item) => text(item))
 
 const invite: NetEngineInvite = { invitation: 'inv-link', kind: 'link', way: 'lan', expiresAt: soon() }
 const asking = (request: string, name: string, id: string, extra: Partial<NetEngineApproval> = {}): NetEngineApproval =>
   ({ request, invitation: 'inv-link', name, device: id, identity: 'ff', state: 'connected', ...extra }) as NetEngineApproval
 
 /** What this computer may do on Studio, as the daemon says it. */
-const there = (now: Record<string, unknown>, ask: Record<string, unknown> = { state: 'none' }) =>
-  ({ there: { ...now, ask }, here: { level: 'work', change: 'now' } }) as unknown as DeviceAccess
-const NONE = { kind: 'level', level: 'none', lower: [], raise: ['view', 'work', 'full'] }
-const WORK = { kind: 'level', level: 'work', lower: ['none', 'view'], raise: ['full'] }
+type Now<T = AccessThere> = T extends unknown ? Omit<T, 'ask'> : never
+const there = (now: Now, ask: AccessAsk = { state: 'none' }): DeviceAccess => ({ there: { ...now, ask }, here: { level: 'full', change: 'now' } })
+const OFF: Now = { kind: 'level', level: 'off', raise: ['read', 'full'] }
+const READ: Now = { kind: 'level', level: 'read', raise: ['full'] }
+const FULL: Now = { kind: 'level', level: 'full', raise: [] }
 
 describe('access that is on and does nothing', () => {
-  const here = (more: object) => ({ here: { level: 'work', change: 'now', ...more } }) as unknown as DeviceAccess
-  const card = () => part('What Studio can do on This computer') ?? document.querySelector('.dp-duo')!
+  const uses = (more: Partial<AccessHere>): Pick<DeviceAccess, 'here'> => ({ here: { level: 'full', change: 'now', ...more } })
 
-  it.each<[string, DeviceAccess, boolean]>([
-    ['the other one uses it', here({}), false],
-    ['the other one doesn’t', here({ unused: true }), true]
+  it.each<[string, Pick<DeviceAccess, 'here'>, boolean]>([
+    ['the other one uses it', uses({}), false],
+    ['the other one doesn’t', uses({ unused: true }), true]
   ])('is said, and only then: %s', async (_, access, said) => {
-    daemon({ devices: [device({ node: 'n1', access: { ...there(WORK), ...access } })] })
+    daemon({ devices: [device({ node: 'n1', access: { ...there(FULL), ...access } })] })
     await page()
-    expect(text(card()).includes('Studio doesn’t use this computer yet')).toBe(said)
+    expect(text(document.querySelector('.dp-duo')).includes('It doesn’t use this computer yet')).toBe(said)
   })
 })
 
 describe('what this computer may do on the other one', () => {
   const card = () => part('What you can do on Studio')!
-  const picker = () => part('Your access to Studio')
   const seen = { node: 'n1', name: 'Studio', self: false, revoked: false, caps: [], kind: 'computer', platform: 'linux', state: 'open', source: 'engine', routes: [] }
-  const show = (access: DeviceAccess) => daemon({ devices: [device({ node: 'n1', access })] }, { 'bridge.nodes': () => ({ nodes: [seen] }) })
+  const show = (access: DeviceAccess) =>
+    daemon({ devices: [device({ node: 'n1', access })] }, { 'bridge.nodes': () => ({ nodes: [seen] }) })
+  const asks = () => ['Ask for Read-only', 'Ask for Full'].filter((label) => button(label, card()))
 
-  // Every state the daemon can say, each in words of its own, and whether anything can be picked.
-  it.each<[string, DeviceAccess, boolean, string]>([
-    ['no access', there(NONE), true, 'Someone has to say yes on Studio.'],
-    ['no access and nothing to ask over', there({ ...NONE, raise: [] }), false, 'Studio can’t be asked right now.'],
-    ['a level', there(WORK), true, 'Work on threads'],
-    ['a level of its own', there({ ...WORK, level: 'custom' }), true, 'Custom'],
-    ['not said yet', there({ kind: 'reading' }), false, 'Checking…'],
-    ['said again now', there({ kind: 'reading', last: 'work' }), false, 'Work on threads'],
-    ['away, had a level', there({ kind: 'offline', last: 'work' }), false, 'Work on threads'],
-    ['away, had none', there({ kind: 'offline', last: 'none' }), false, 'Studio isn’t connected right now.'],
-    ['away, never said', there({ kind: 'offline' }), false, 'It shows once Studio is connected.'],
-    ['nobody works there', there({ kind: 'off' }), false, 'No other computer can work on Studio now.'],
-    ['added over SSH from there', there({ kind: 'unavailable', why: 'one_way' }), false, 'Studio added this computer over SSH.'],
-    ['asked', there(NONE, { state: 'waiting', level: 'work' }), false, 'Asked for “Work on threads”. Someone has to say yes on Studio.'],
-    ['asked, and it is away', there({ kind: 'offline', last: 'none' }, { state: 'waiting', level: 'work' }), false, 'Studio isn’t connected right now.'],
-    ['answered no', there(NONE, { state: 'declined', level: 'full' }), true, 'Studio said no to “Full control”.'],
-    ['not answered', there(WORK, { state: 'expired', level: 'full' }), true, 'No one on Studio answered about “Full control”.']
+  // Every state the daemon can say, each in words of its own, and what can be asked for.
+  it.each<[string, DeviceAccess, string[], string]>([
+    ['off', there(OFF), ['Ask for Read-only', 'Ask for Full'], 'Off'],
+    ['off, and nothing to ask over', there({ ...OFF, raise: [] }), [], 'Off'],
+    ['reading', there(READ), ['Ask for Full'], 'Read-only'],
+    ['all of it', there(FULL), [], 'Full'],
+    ['not said yet', there({ kind: 'reading' }), [], 'Checking…'],
+    ['said again now', there({ kind: 'reading', last: 'read' }), [], 'Read-only'],
+    ['away, had a level', there({ kind: 'offline', last: 'read' }), [], 'Read-only'],
+    ['away, never said', there({ kind: 'offline' }), [], 'Not known yet'],
+    ['added over SSH from there', there({ kind: 'unavailable', why: 'one_way' }), [], 'It added this computer over SSH'],
+    ['asked', there(READ, { state: 'waiting', level: 'full' }), [], 'Asked for Full. Someone has to say yes on Studio.'],
+    ['asked, and it is away', there({ kind: 'offline', last: 'off' }, { state: 'waiting', level: 'full' }), [], 'Studio isn’t connected right now.'],
+    ['answered no', there(READ, { state: 'declined', level: 'full' }), [], 'Studio said no to Full.'],
+    ['not answered', there(READ, { state: 'expired', level: 'full' }), [], 'No one on Studio answered about Full.']
   ])('says what holds: %s', async (_, access, can, line) => {
     show(access)
     await page()
     expect(text(card())).toContain(line)
-    expect(!!picker()).toBe(can)
+    expect(asks()).toEqual(can)
   })
 
-  it('asks for more, and changes nothing by itself', async () => {
-    const d = show(there(NONE))
+  it('asks for more, and takes the request back', async () => {
+    const d = show(there(OFF))
     await page()
-    await choose('Your access to Studio', 'View and chat')
-    expect(d.called('netEngine.access.ask')).toEqual([{ node: 'n1', level: 'view' }])
-    expect(d.called('netEngine.access.lower')).toEqual([])
-  })
-
-  it('gives some up only after saying who can raise it again', async () => {
-    const d = show(there(WORK))
-    await page()
-    await choose('Your access to Studio', 'View and chat')
-    expect(text(card())).toContain('Only someone on Studio can raise it again.')
+    await click(button('Ask for Full', card()))
+    expect(d.called('netEngine.access.ask')).toEqual([{ node: 'n1', level: 'full' }])
+    await d.change({ devices: [device({ node: 'n1', access: there(OFF, { state: 'waiting', level: 'full' }) })] })
     await click(button('Cancel', card()))
-    expect(d.called('netEngine.access.lower')).toEqual([])
-    await choose('Your access to Studio', 'No access')
-    await click(button('Give it up', card()))
-    expect(d.called('netEngine.access.lower')).toEqual([{ node: 'n1', level: 'none', running: 'ask' }])
-    expect(d.called('netEngine.access.ask')).toEqual([])
-  })
-
-  it('takes a request back, and puts away an answer that was read', async () => {
-    const d = show(there(NONE, { state: 'waiting', level: 'work' }))
-    await page()
-    await click(button('Cancel', card()))
-    await d.change({ devices: [device({ node: 'n1', access: there(NONE, { state: 'declined', level: 'work' }) })] })
+    await d.change({ devices: [device({ node: 'n1', access: there(OFF, { state: 'declined', level: 'full' }) })] })
     await click(button('OK', card()))
     expect(d.called('netEngine.access.cancel')).toEqual([{ node: 'n1' }, { node: 'n1' }])
   })
 
   it('keeps a request that can be taken back while the pairing itself is in the way', async () => {
-    const d = show(there({ kind: 'unavailable', why: 'link' }, { state: 'waiting', level: 'work' }))
+    const d = show(there({ kind: 'unavailable', why: 'link' }, { state: 'waiting', level: 'full' }))
     await page()
-    expect(text(card())).toContain('Asked for “Work on threads”.')
+    expect(text(card())).toContain('Asked for Full.')
     await click(button('Cancel', card()))
     expect(d.called('netEngine.access.cancel')).toEqual([{ node: 'n1' }])
   })
 
   it('offers its update as before while more access is asked for', async () => {
     const behind = { ...seen, version: '0.3.0', olderThanThis: true, update: { channel: 'stable', self: true, requests: true } }
-    daemon({ devices: [device({ node: 'n1', access: there(WORK, { state: 'waiting', level: 'full' }) })] }, {
+    daemon({ devices: [device({ node: 'n1', access: there(READ, { state: 'waiting', level: 'full' }) })] }, {
       'bridge.nodes': () => ({ nodes: [behind] })
     })
     useUpdateStore.setState({ currentVersion: '0.3.1' })
     await page()
     expect(button('Update')).toBeTruthy()
   })
-
-  it('is shown as it is now as soon as the daemon hears it changed', async () => {
-    const d = show(there(WORK))
-    await page()
-    expect(text(card())).toContain('Work on threads')
-    await d.change({ devices: [device({ node: 'n1', access: there({ kind: 'level', level: 'full', lower: ['none', 'view', 'work'], raise: [] }) })] })
-    expect(text(card())).toContain('Full control')
-  })
 })
 
 describe('a device asks to be let in', () => {
-  it('answers the one that was picked when two ask on the same link, with the access picked for it', async () => {
-    const d = daemon({
-      devices: [device({ node: 'n1' })],
-      invites: [invite],
-      approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071'), asking('r-desk', 'Desktop', '1111222233334444')]
-    })
+  const box = (name: string) => part(name)
+  const laptop = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')
+  const desktop = asking('r-desk', 'Desktop', '1111222233334444')
+  const phone = { kind: 'account', request: 'account-aa-bb', identity: '04aa', device: 'a1b2c3d4e5f67890', name: 'Pixel', platform: 'android', endpoint: 'bb', since: 1 } as NetEngineApproval
+  const projects = [{ id: 'prj_a', name: 'Alpha' }, { id: 'prj_b', name: 'Beta' }]
+
+  it('answers the one that was picked when two ask on the same link, with the mode it was given', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [laptop, desktop] })
     await page()
-    await click(pill('Laptop'))
-    expect(text()).toContain('0a1b 2c3d 4e5f 6071')
-    await choose('Access', 'Full control')
-    await click(pill('Desktop'))
-    expect(text()).toContain('1111 2222 3333 4444')
-    await click(button('Allow', document.querySelector('.dp-duo')))
-    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-desk', yes: true, access: given('work') }])
+    expect(text(box('Laptop'))).toContain('0a1b 2c3d 4e5f 6071')
+    await pick('Full', box('Laptop'))
+    expect(text(box('Desktop'))).toContain('1111 2222 3333 4444')
+    await pick('Off', box('Desktop'))
+    await click(button('Allow', box('Desktop')))
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-desk', yes: true, access: { level: 'off' } }])
   })
 
-  it('a no gives no access', async () => {
-    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')] })
+  // A yes that says less than it gives would let a device do more than was meant.
+  it('lets nothing in while no mode is picked, nor to read while no project is ticked', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [laptop] }, {}, { tickable: projects })
     await page()
-    await click(button('Don’t allow'))
+    const pressed = async () => {
+      await click(button('Allow', box('Laptop')))
+      return d.called('netEngine.approve').length
+    }
+    expect(checked(box('Laptop')!)).toEqual([])
+    expect(await pressed()).toBe(0)
+    await click(choice('Read-only', box('Laptop')!))
+    expect(tick('All projects', box('Laptop')!)!.checked).toBe(true)
+    await click(tick('All projects', box('Laptop')!))
+    expect(await pressed()).toBe(0)
+    await click(tick('Beta', box('Laptop')!))
+    expect(await pressed()).toBe(1)
+    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true, access: { level: 'read', projects: ['prj_b'] } }])
+  })
+
+  it('a no gives no mode', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [laptop] })
+    await page()
+    await pick('Full', box('Laptop'))
+    await click(button('Don’t allow', box('Laptop')))
     expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: false }])
   })
 
   it('after a yes it asks nothing again while the device is away, and Cancel takes the yes back', async () => {
-    const d = daemon({
-      devices: [device({ node: 'n1' })],
-      invites: [invite],
-      approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { state: 'away', decision: 'allowed' } as never)]
-    })
+    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [{ ...laptop, state: 'away', decision: 'allowed' } as never] })
     await page()
-    await click(pill('Laptop'))
     expect(button('Allow')).toBeUndefined()
-    await click(button('Cancel', document.querySelector('.dp-duo')))
+    await click(button('Cancel'))
     expect(d.called('netEngine.invite.cancel')).toEqual([{ invitation: 'inv-link' }])
   })
 
-  it('a phone of the Mousse ID gets the same answer here as on the card over the app', async () => {
-    const request = 'account-aa-bb'
-    const approval = { kind: 'account', request, identity: '04aa', device: 'a1b2c3d4e5f67890', name: 'Pixel', platform: 'android', endpoint: 'bb', since: 1 } as NetEngineApproval
-    const d = daemon({ devices: [device({ node: 'n1' })], approvals: [approval] })
-    await page()
+  it('a phone of the Mousse ID gets the same answer here as in the window over the app, which stays away meanwhile', async () => {
+    const start = () => daemon({ devices: [device({ node: 'n1' })], approvals: [phone] })
+    const answer = { request: 'account-aa-bb', choice: 'allow', access: { level: 'full' } }
+    const over = () => document.querySelector('.access-ask-prompt')
+    useAppStore.setState({ profileId: 'prf_a' })
+    const d = start()
+    await mount(createElement('div', null, createElement(AskHost), createElement(EngineDevicesSection)))
+    expect(over()).toBeNull()
+    // Being on the Mousse ID gives it nothing by itself.
+    expect(button('Allow')!.disabled).toBe(true)
+    await pick('Full', box('Pixel'))
     await click(button('Allow'))
+    expect(d.called('netEngine.account.answer')).toEqual([answer])
     unmount()
-    const e = daemon({ devices: [device({ node: 'n1' })], approvals: [approval] })
-    await mount(createElement(AccountAllowHost))
-    await click(button('Allow'))
-    const [here] = d.called('netEngine.account.answer')
-    const [there] = e.called('netEngine.account.answer')
-    expect(here).toEqual({ request, choice: 'allow', access: given('work') })
-    expect(here!.choice).toEqual(there!.choice)
+    const e = start()
+    await mount(createElement(AskHost))
+    expect(button('Allow', over())!.disabled).toBe(true)
+    await pick('Full', over())
+    await click(button('Allow', over()))
+    expect(e.called('netEngine.account.answer')).toEqual([answer])
   })
 
-  it.each([
-    ['one that does nothing here yet', { level: 'none', change: 'now' }, 'Let Studio use this computer?', 'It asks for “Full control”.'],
-    ['one that wants more', { level: 'work', change: 'now' }, 'Let Studio do more here?', 'It has “Work on threads” and asks for “Full control”.']
-  ] as const)('%s asks for a level: a yes gives that one, unless another is picked', async (_, here, question, line) => {
-    const asks = () => daemon({ devices: [device({ node: 'n1', access: { here } })], accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', level: 'full' }] })
-    const duo = () => document.querySelector('.dp-duo')
-    const d = asks()
+  it('one that asks for more gets the mode that is picked, and nothing with a no', async () => {
+    const start = () =>
+      daemon({ devices: [device({ node: 'n1' })], accessAsks: [{ node: 'n1', request: 'r1', name: 'Studio', level: 'full' }] }, {}, { modes: { n1: { level: 'read' } } })
+    const asked = () => document.querySelector<HTMLElement>('.ask-box')!
+    const d = start()
     await page()
-    expect(text(duo())).toContain(question)
-    expect(text(duo())).toContain(line)
-    await click(button('Allow', duo()))
-    expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: given('full'), running: 'ask' }])
+    expect(text(asked())).toContain('Studio asks for Full')
+    expect(text(asked())).toContain('It has Read-only · all projects')
+    expect(button('Allow', asked())!.disabled).toBe(true)
+    await pick('Full', asked())
+    await click(button('Allow', asked()))
+    expect(d.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: true, access: { level: 'full' } }])
     unmount()
-    const e = asks()
+    const e = start()
     await page()
-    await choose('Access', 'View and chat')
-    await click(button('Allow', duo()))
-    await click(button('Don’t allow', duo()))
-    expect(e.called('netEngine.access.answer').map((params) => [params?.yes, params?.access])).toEqual([[true, given('view')], [false, undefined]])
+    await pick('Full', asked())
+    await click(button('Don’t allow', asked()))
+    expect(e.called('netEngine.access.answer')).toEqual([{ node: 'n1', request: 'r1', yes: false }])
   })
 })
 
-describe('a device that was here before', () => {
-  const custom = { ...given('work'), terminal: true }
+describe('the devices on the Mousse ID', () => {
+  const devices = [
+    device({ node: 'n1', name: 'Pixel', deviceKind: 'phone', fromAccount: true, online: false, state: 'offline' }),
+    device({ node: 'n2', name: 'Laptop', automaticComputer: true }),
+    device({ node: 'n3', name: 'Studio', onAccount: true }),
+    device({ node: 'n4', name: 'Workshop' }),
+    device({ node: 'n5', name: 'New one', automaticComputer: true })
+  ]
+  const names = (label: string) => [...(part(label)?.querySelectorAll('button[data-device-node]') ?? [])].map((item) => text(item))
 
-  it.each([
-    ['Full control', given('full')],
-    ['Custom', custom]
-  ] as const)('asks with the level it had, %s, and a yes that picks nothing leaves it to that', async (label, access) => {
-    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access } as never)
-    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+  it('have a row of their own, the connected ones first, and the ones paired by hand stand below', async () => {
+    daemon({ devices })
     await page()
-    expect(text()).toContain(`It keeps “${label}”.`)
-    await click(pill('Laptop'))
-    expect(text(document.querySelector('.dp-duo'))).toContain(label)
-    await click(button('Allow', document.querySelector('.dp-duo')))
-    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true }])
+    expect(names('On the Mousse ID')).toEqual(['Laptop', 'Studio', 'New one', 'Pixel'])
+    expect(names('Paired by hand')).toEqual(['Workshop'])
   })
 
-  it('gets another level when one is picked', async () => {
-    const approval = asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071', { access: given('full') } as never)
-    const d = daemon({ devices: [device({ node: 'n1' })], invites: [invite], approvals: [approval] })
+  // The Mousse ID alone lets nothing in, and nothing may look as if it were picked.
+  it('a new one is Off with nothing preselected until a mode is picked on its card', async () => {
+    const d = daemon({ devices }, {}, { modes: { n5: { level: 'off', fresh: true } } })
     await page()
-    await click(pill('Laptop'))
-    await choose('Access', 'View and chat')
-    await click(button('Allow', document.querySelector('.dp-duo')))
-    expect(d.called('netEngine.approve')).toEqual([{ request: 'r-lap', yes: true, access: given('view') }])
+    expect(pill('New one')!.title).toContain('Off until you pick what it may do')
+    await click(pill('New one'))
+    expect(checked()).toEqual([])
+    expect(text(here())).toContain('Off until you pick one.')
+    await click(choice('Full', here()))
+    expect(d.called('deviceAccess.set')).toEqual([{ device: 'n5', level: 'full' }])
+    expect(checked()).toEqual(['Full'])
   })
 
-  it('is said when it can do less here than before, until its owner reads it or gives it back', async () => {
-    const d = daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Laptop', hadAccess: given('full') })] })
+  // With networking off nothing is said of its connection, only of its mode.
+  it('stay in that row with networking off', async () => {
+    daemon({ enabled: false, on: false, devices: [] }, {
+      'deviceAccess.list': () => ({
+        devices: [
+          { device: 'n9', name: 'New one', kind: 'computer', direction: 'both', online: false, level: 'off', projects: null, fresh: true, onAccount: true },
+          { device: 'n4', name: 'Workshop', kind: 'computer', direction: 'both', online: false, level: 'full', projects: null }
+        ],
+        tickable: []
+      })
+    })
     await page()
-    expect(text()).toContain('Laptop can do less here than before')
-    await click(button('OK'))
-    expect(d.called('netEngine.accessNotice.dismiss')).toEqual([{ node: 'n2' }])
-    await click(button('Give back “Full control”'))
-    expect(d.called('bridge.policy')).toEqual([{ node: 'n2', ...given('full'), running: 'ask' }])
+    expect(names('On the Mousse ID')).toEqual(['New one'])
+    expect(names('Paired by hand')).toEqual(['Workshop'])
+  })
+})
+
+it('a connected device stands before one that can’t connect with every way off', async () => {
+  daemon({ devices: [device({ node: 'n1', name: 'Attic', state: 'offline', online: false, direction: 'in', waysOff: ['lan', 'relay'] } as never), device({ node: 'n2', name: 'Laptop' })] })
+  await page()
+  expect([...document.querySelectorAll('button[data-device-node]')].map((item) => text(item))).toEqual(['Laptop', 'Attic'])
+})
+
+describe('going from one device to another', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+    delete (HTMLElement.prototype as { animate?: unknown }).animate
+  })
+
+  // Networking answers at once, the modes a moment later: the page is drawn only then.
+  it('moves the cards, however late the modes came, and leaves this computer’s name alone', async () => {
+    const moved: string[] = []
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
+    HTMLElement.prototype.animate = function (this: HTMLElement) {
+      moved.push(`${this.closest('[data-card]')?.getAttribute('data-card')} ${this.className}`)
+      return { cancel: () => undefined, effect: null } as unknown as Animation
+    }
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('device') ? 268 : 150
+    })
+    let told = () => undefined as void
+    const row = (device: string, name: string, kind: AccessRow['kind']): AccessRow => ({ device, name, kind, direction: 'both', online: true, level: 'full', projects: null })
+    const modes = { devices: [row('n1', 'Studio', 'computer'), row('n2', 'Pixel', 'phone')], tickable: [] }
+    daemon({ devices: [device({ node: 'n1' }), device({ node: 'n2', name: 'Pixel', deviceKind: 'phone' })] }, {
+      'deviceAccess.list': () => new Promise((done) => (told = () => done(modes)))
+    })
+    await page()
+    expect(document.querySelector('.dp')).toBeNull()
+    await act(async () => told())
+    await flush()
+    const name = document.querySelector('[data-card="here"] .dp-who')
+    expect(name?.textContent).toContain('This computer')
+    expect(moved).toEqual([])
+    await click(document.querySelector<HTMLElement>('button[data-device-node="n2"]'))
+    expect(moved).toContain('there dp-surface')
+    expect(document.querySelector('[data-card="here"] .dp-who')).toBe(name)
+  })
+})
+
+describe('the mode of a device', () => {
+  const tickable = [{ id: 'app', name: 'App' }, { id: 'site', name: 'Site' }]
+  const start = (mode: Partial<AccessRow>, ends = {}) => daemon({ devices: [device({ node: 'n1' })] }, {}, { modes: { n1: mode }, ends, tickable })
+
+  it('is lowered only after what that ends was said', async () => {
+    const d = start({ level: 'full' }, { turns: 2, schedules: 1 })
+    await page()
+    await click(choice('Off', here()))
+    expect(d.called('deviceAccess.ends')).toEqual([{ device: 'n1', level: 'off' }])
+    expect(text(here())).toContain('Stops 2 turns and 1 schedule.')
+    expect(d.called('deviceAccess.set')).toEqual([])
+    await click(button('Cancel', here()))
+    expect(checked()).toEqual(['Full'])
+    await click(choice('Off', here()))
+    await click(button('Save', here()))
+    expect(d.called('deviceAccess.set')).toEqual([{ device: 'n1', level: 'off' }])
+    expect(checked()).toEqual(['Off'])
+  })
+
+  it('is saved as it is picked when nothing ends, with nothing to press after it', async () => {
+    const d = start({ level: 'read' })
+    await page()
+    for (const [mode, level] of [['Full', 'full'], ['Off', 'off']] as const) {
+      await click(choice(mode, here()))
+      expect(d.called('deviceAccess.set').at(-1)).toEqual({ device: 'n1', level })
+      expect(checked()).toEqual([mode])
+      expect(button('Save', here())).toBeUndefined()
+      expect(button('Cancel', here())).toBeUndefined()
+    }
+  })
+
+  // What the first pick lets the device start isn't known before that pick is through.
+  it.each<[string, boolean, object, string[]]>([
+    ['is saved next', true, {}, ['full', 'off']],
+    ['is saved next after a failed one too', false, {}, ['full', 'off']],
+    ['asks about work that began in between', true, { turns: 2 }, ['full']]
+  ])('a pick made while the one before it is being saved %s', async (_what, works, began, sent) => {
+    const modes: Record<string, Partial<AccessRow>> = { n1: { level: 'read' } }
+    let ends: object = {}
+    let done = () => undefined as void
+    const d = daemon({ devices: [device({ node: 'n1' })] }, {
+      'deviceAccess.ends': () => ends,
+      'deviceAccess.set': (params: unknown) => new Promise((answer, fail) => (done = () => {
+        const { level } = params as { level: AccessRow['level'] }
+        if (level === 'full' && !works) return fail(new Error('It didn’t work.'))
+        modes.n1 = { level }
+        ends = began
+        answer({})
+      }))
+    }, { modes, tickable })
+    await page()
+    await click(choice('Full', here()))
+    await click(choice('Off', here()))
+    expect(d.called('deviceAccess.set')).toEqual([{ device: 'n1', level: 'full' }])
+    expect(checked()).toEqual(['Off'])
+    await act(async () => done())
+    await flush()
+    expect(d.called('deviceAccess.set').map((params) => (params as { level: string }).level)).toEqual(sent)
+    expect(checked()).toEqual(['Off'])
+    expect(!!button('Save', here())).toBe(sent.length === 1)
+  })
+
+  it('goes back to what it is when it can’t be saved, and says why', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })] }, { 'deviceAccess.set': () => Promise.reject(new Error('Turn networking on first.')) }, { modes: { n1: { level: 'read' } }, tickable })
+    await page()
+    await click(choice('Full', here()))
+    expect(text(here())).toContain('Turn networking on first.')
+    expect(checked()).toEqual(['Read-only'])
+    expect(d.called('deviceAccess.set')).toHaveLength(1)
+  })
+
+  it('has its projects under Read-only: all of them until some are ticked, each tick saved', async () => {
+    const d = start({ level: 'full' })
+    await page()
+    expect(part('Projects')).toBeNull()
+    await click(choice('Read-only', here()))
+    expect(tick('App', here())).toBeUndefined()
+    await click(tick('All projects', here()))
+    await click(tick('App', here()))
+    await click(tick('No project', here()))
+    // Never more than the ticks show: with none of them it reads nothing.
+    expect(d.called('deviceAccess.set')).toEqual([null, [], ['app'], ['app', null]].map((projects) => ({ device: 'n1', level: 'read', projects })))
+    expect(pill('Studio')!.title).toContain('Read-only · 1 project and No project')
+  })
+
+  it.each(['Full', 'Off'])('has the same projects ticked again after %s and back', async (between) => {
+    const d = start({ level: 'read', projects: ['app'] })
+    await page()
+    await click(choice(between, here()))
+    await click(choice('Read-only', here()))
+    expect(d.called('deviceAccess.set').at(-1)).toEqual({ device: 'n1', level: 'read', projects: ['app'] })
+    expect([tick('All projects', here())!.checked, tick('App', here())!.checked, tick('Site', here())!.checked]).toEqual([false, true, false])
+  })
+
+  it('keeps All projects when it was picked last, however fast', async () => {
+    let done = () => undefined as void
+    const d = daemon({ devices: [device({ node: 'n1' })] }, { 'deviceAccess.set': () => new Promise((answer) => (done = () => answer({}))) }, { modes: { n1: { level: 'full', ticked: ['app'] } }, tickable })
+    await page()
+    await click(choice('Read-only', here()))
+    await click(tick('All projects', here()))
+    await click(choice('Off', here()))
+    await click(choice('Read-only', here()))
+    expect(tick('All projects', here())!.checked).toBe(true)
+    await act(async () => done())
+    await flush()
+    expect(d.called('deviceAccess.set')).toEqual([['app'], null].map((projects) => ({ device: 'n1', level: 'read', projects })))
+  })
+
+  // Another window changes it between a change here and its Undo.
+  it.each<[string, Partial<AccessRow>, boolean]>([
+    ['nothing else changed', {}, false],
+    ['its mode was changed since', { level: 'off' }, true],
+    ['its projects were changed since', { projects: ['app'] }, true]
+  ])('Undo takes back that change only: %s', async (_what, meanwhile, said) => {
+    const modes: Record<string, Partial<AccessRow>> = { n1: { level: 'full' } }
+    const d = daemon({ devices: [device({ node: 'n1' })] }, {}, { modes, tickable })
+    await mount(createElement(Fragment, null, createElement(EngineDevicesSection), createElement(ToastHost)))
+    await click(choice('Read-only', here()))
+    modes.n1 = { ...modes.n1, ...meanwhile }
+    await click(button('Undo'))
+    expect(text().includes('was changed since.')).toBe(said)
+    act(() => dismissToast())
+    expect(d.called('deviceAccess.set').slice(1)).toEqual(said ? [] : [{ device: 'n1', level: 'full' }])
+  })
+
+  it.each<[AccessHere['change'], string]>([
+    ['offline', 'It needs to be connected first.'],
+    ['link', 'It needs pairing first.'],
+    ['one_way', 'You added it over SSH, so only you use it.']
+  ])('can’t be changed while the device can’t be let in (%s), and the card says why', async (change, line) => {
+    daemon({ devices: [device({ node: 'n1', direction: 'out', access: { ...there(FULL), here: { level: 'off', change } } })] })
+    await page()
+    expect(text(here())).toContain(line)
+    expect([...here().querySelectorAll<HTMLButtonElement>('[role="radio"]')].every((item) => item.disabled)).toBe(true)
   })
 })
 
 describe('before the first device', () => {
   // The page is then only "Add your first device": what it hides can't be undone anywhere else.
-  it('a phone that was blocked can be let ask again, and what needs the owner still shows', async () => {
+  it('a phone that was blocked can be let ask again, and what needs an answer still shows', async () => {
     const d = daemon({
       plus: { configured: true, state: 'connected' },
       account: { state: 'active', phones: [{ id: 'p1', name: 'Pixel', blocked: true }] } as never,
@@ -284,10 +469,18 @@ describe('Remove', () => {
     await click(button('Remove Studio…'))
     expect(d.called('netEngine.remove')).toEqual([])
     await click(button('Remove', part('Remove Studio')))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
+    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1' }])
   })
 
-  it('takes it off the owner’s other computers that have it, unless unticked', async () => {
+  it('says first what it ends', async () => {
+    const d = daemon({ devices: [device({ node: 'n1' })] }, {}, { ends: { terminals: 1 } })
+    await page()
+    await click(button('Remove Studio…'))
+    expect(d.called('deviceAccess.ends')).toEqual([{ device: 'n1', remove: true }])
+    expect(text(part('Remove Studio'))).toContain('Stops 1 terminal.')
+  })
+
+  it('takes it off the other computers that have it, unless unticked', async () => {
     const hosts = [
       { host: 'h1', name: 'Studio PC', grant: 4 },
       { host: 'h2', name: 'NAS', grant: null }
@@ -300,7 +493,7 @@ describe('Remove', () => {
     expect(text(part('Remove Pixel'))).toContain('Also from Studio PC')
     expect(text(part('Remove Pixel'))).not.toContain('NAS')
     await click(button('Remove', part('Remove Pixel')))
-    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', hosts: [{ host: 'h1', grant: 4 }], running: 'ask' }])
+    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1', hosts: [{ host: 'h1', grant: 4 }] }])
 
     unmount()
     const e = daemon(status, plan(hosts))
@@ -308,7 +501,46 @@ describe('Remove', () => {
     await click(button('Remove Pixel…'))
     await click(part('Remove Pixel')!.querySelector<HTMLElement>('input[type="checkbox"]'))
     await click(button('Remove', part('Remove Pixel')))
-    expect(e.called('netEngine.remove')).toEqual([{ node: 'n1', running: 'ask' }])
+    expect(e.called('netEngine.remove')).toEqual([{ node: 'n1' }])
+  })
+
+  it('of a device of the Mousse ID unlinks it here, and says why when it was refused', async () => {
+    const why = "Studio is still here: your Mousse ID couldn't remove it. Try again, or unlink it on the website."
+    let agrees = false
+    const d = daemon(
+      { devices: [device({ node: 'n1', name: 'Studio', fromAccount: true })] },
+      { 'netEngine.remove': () => { if (!agrees) throw new Error(why); return {} } }
+    )
+    await page()
+    await click(button('Unlink Studio…'))
+    expect(text(part('Unlink Studio'))).toContain('It leaves your Mousse ID, so every computer drops it.')
+    await click(button('Unlink', part('Unlink Studio')))
+    expect(d.called('netEngine.remove')).toEqual([{ node: 'n1' }])
+    expect(document.body.textContent).toContain(why)
+    agrees = true
+    await click(button('Unlink Studio…'))
+    await click(button('Unlink', part('Unlink Studio')))
+    expect(document.body.textContent).not.toContain(why)
+  })
+
+  it.each([
+    ['once it is', undefined, true],
+    ['but not while the page still shows it as Removing', 'removing', false]
+  ] as const)('says that it is removed %s', async (_, state, said) => {
+    const devices = [device({ node: 'n1', name: 'Studio', fromAccount: true })]
+    daemon({ devices }, { 'netEngine.remove': () => ({ devices: state ? [{ ...devices[0], state }] : [] }) })
+    dismissToast()
+    await page()
+    await click(button('Unlink Studio…'))
+    await click(button('Unlink', part('Unlink Studio')))
+    expect(isToastShown('devices-change')).toBe(said)
+  })
+
+  it('says that one paired by hand leaves the Mousse ID too, when it is on it', async () => {
+    daemon({ devices: [device({ node: 'n1', name: 'Studio', onAccount: true })] }, plan([]))
+    await page()
+    await click(button('Remove Studio…'))
+    expect(text(part('Remove Studio'))).toContain('It leaves your Mousse ID too, so every computer drops it. To use it again, pair it again.')
   })
 })
 
@@ -408,13 +640,14 @@ describe('Add a device', () => {
     await add()
     await d.change({ approvals: [asking('r-lap', 'Laptop', '0a1b2c3d4e5f6071')] })
     expect(text()).toContain('Let Laptop use this computer?')
-    await click(button('Allow', document.querySelector('.dp-duo')))
+    await pick('Full', part('Laptop'))
+    await click(button('Allow', part('Laptop')))
     await d.change({ approvals: [], devices: [device({ node: 'n1' }), device({ node: 'n9', name: 'Laptop' })] })
     expect(pill('Laptop')?.getAttribute('aria-pressed')).toBe('true')
   })
 
   it('says of a device that never connected neither that it is a computer nor that you could use it', async () => {
-    const d = daemon({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', online: false, access: there({ kind: 'offline', last: 'none' }) })] })
+    const d = daemon({ devices: [device({ node: 'n9', name: 'Pixel', direction: 'in', online: false, access: there({ kind: 'offline', last: 'off' }) })] })
     await page()
     const card = () => text(document.querySelector('[aria-label="What you can do on Pixel"], section[aria-label="Pixel"]'))
     expect(card()).toContain('Not connected yet')
@@ -479,10 +712,13 @@ describe('Add a device', () => {
     expect(button('Connect')!.disabled).toBe(true)
     await act(async () => answer({ kind: 1, name: 'Office', device: id, hostDevice: id, needsConfirm: true, hints: [{ route: 'tcp://192.168.1.20:47100', way: 'lan', eligibility: 'automatic', local: 'interface_present' }] }))
     await flush()
-    expect(text()).toContain('0a1b 2c3d 4e5f 6071 — same as on the other screen?')
+    expect(text()).toContain('0a1b 2c3d 4e5f 6071')
+    expect(text()).toContain('Same on the other screen?')
     expect(d.called('netEngine.join.probe')).toEqual([])
+    expect(button('Connect')!.disabled).toBe(true)
+    await pick('Off')
     await click(button('Connect'))
-    expect(d.called('netEngine.join')).toEqual([{ ticket: LINK, back: false, arrival: 'link', confirmed: id }])
+    expect(d.called('netEngine.join')).toEqual([{ ticket: LINK, access: { level: 'off' }, arrival: 'link', confirmed: id }])
   })
 
   it('says that a link is this computer’s own, with nothing to connect to', async () => {
@@ -509,7 +745,10 @@ describe('Add a device', () => {
     await type(typed(), 'fd00::5')
     await type(document.querySelector<HTMLInputElement>('input[aria-label="The code it shows"]'), 'k7qm 2xpa 9rte')
     await submit()
-    expect(d.called('netEngine.join.direct')).toEqual([{ address: '[fd00::5]:47100', code: 'K7QM-2XPA-9RTE' }])
+    expect(d.called('netEngine.join.direct')).toEqual([])
+    await pick('Full')
+    await submit()
+    expect(d.called('netEngine.join.direct')).toEqual([{ address: '[fd00::5]:47100', code: 'K7QM-2XPA-9RTE', access: { level: 'full' } }])
     await d.change({ directJoins: [{ join: 'j1', flow: 'f', address: '[fd00::5]:47100', step: 'awaiting_approval', shortId: 'a1b2c3d4e5f67890' }] })
     expect(text()).toContain('a1b2 c3d4 e5f6 7890')
     await d.change({ directJoins: [{ join: 'j1', flow: 'f', address: '[fd00::5]:47100', error: 'declined' }] } as never)
@@ -558,6 +797,8 @@ describe('Add a device', () => {
     await click(button('Trust and continue'))
     expect(d.called('netEngine.ssh.trust')).toEqual([{ routeId: 'r1', sha256: 'SHA256:abc', host: 'box.example' }])
     await click([...document.querySelectorAll<HTMLElement>('[role="radio"]')].find((item) => text(item).startsWith('Work')))
+    // What it may do here is picked once it is paired.
+    expect(choice('Full')).toBeUndefined()
     await click(button('Connect'))
     expect(d.called('netEngine.ssh.connect')).toEqual([
       { routeId: 'r1', target: 'me@box.example', host: 'box.example', user: 'me', selector: 'b'.repeat(26) }
@@ -619,74 +860,6 @@ describe('a device whose own side ended the pairing', () => {
     await page()
     expect(text()).toContain('Laptop removed this computer')
     expect(button('Pair again')).toBeUndefined()
-  })
-})
-
-describe('a device whose threads run here', () => {
-  /** The computer asks until it is answered about `work.runs`. */
-  const running = (work: { count: number; runs: string; name?: string }) => {
-    const answered = ({ running }: Record<string, unknown>) => {
-      if ((running as { runs?: string }).runs !== work.runs) throw Object.assign(new Error('Still running.'), { code: 'work_running', details: { ...work } })
-      return {}
-    }
-    return daemon({ devices: [device({ node: 'n1' })] }, { 'bridge.policy': answered, 'netEngine.remove': answered })
-  }
-  const sent = (d: ReturnType<typeof daemon>) => d.called('bridge.policy').map((params) => (params?.running as { then?: string }).then ?? params?.running)
-
-  it('lowering it asks what becomes of them; Cancel changes nothing, and each answer is sent as picked', async () => {
-    const d = running({ count: 1, runs: 'a', name: 'Fix the login' })
-    await page()
-    await choose('Access', 'View and chat')
-    expect(text()).toContain('“Fix the login” from Studio is still running with the access it had.')
-    await click(button('Cancel'))
-    expect(sent(d)).toEqual(['ask'])
-    expect(text()).not.toContain('still running')
-    await choose('Access', 'View and chat')
-    await click(button('Let it finish'))
-    await choose('Access', 'View and chat')
-    await click(button('Stop it'))
-    expect(sent(d)).toEqual(['ask', 'ask', 'finish', 'ask', 'stop'])
-    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', ...given('view'), running: { then: 'stop', runs: 'a' } })
-    expect(document.querySelector('[role="alert"]')).toBeNull()
-  })
-
-  it('asks again, about them all, when another thread began meanwhile', async () => {
-    const work = { count: 1, runs: 'a', name: 'Fix the login' } as { count: number; runs: string; name?: string }
-    const d = running(work)
-    await page()
-    await choose('Access', 'View and chat')
-    Object.assign(work, { count: 2, runs: 'a b', name: undefined })
-    await click(button('Stop it'))
-    expect(text()).toContain('2 threads from Studio are still running with the access it had.')
-    await click(button('Let them finish'))
-    expect(d.called('bridge.policy').map((params) => params?.running)).toEqual(['ask', { then: 'stop', runs: 'a' }, { then: 'finish', runs: 'a b' }])
-    expect(text()).not.toContain('still running')
-  })
-
-  it('removing it asks what becomes of them, and Cancel keeps it', async () => {
-    const d = running({ count: 1, runs: 'a', name: 'Fix the login' })
-    await page()
-    const remove = async () => {
-      await click(button('Remove Studio…'))
-      await click(button('Remove', part('Remove Studio')))
-    }
-    await remove()
-    expect(text()).toContain('“Fix the login” from Studio is still running. Stop it, or remove Studio and let it finish?')
-    await click(button('Cancel'))
-    expect(text()).not.toContain('Studio is removed')
-    await remove()
-    await click(button('Stop it and remove'))
-    expect(d.called('netEngine.remove').map((params) => params?.running)).toEqual(['ask', 'ask', { then: 'stop', runs: 'a' }])
-  })
-
-  it('turning it off says that stops them, and has no way to let them finish', async () => {
-    const d = running({ count: 3, runs: 'a b c' })
-    await page()
-    await click(part('Studio can use this computer'))
-    expect(text()).toContain('3 threads from Studio are still running. Turning Studio off stops them.')
-    expect(button('Let them finish')).toBeUndefined()
-    await click(button('Stop them and turn off'))
-    expect(d.called('bridge.policy').at(-1)).toEqual({ node: 'n1', blocked: true, running: { then: 'stop', runs: 'a b c' } })
   })
 })
 

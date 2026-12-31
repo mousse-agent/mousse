@@ -1,20 +1,29 @@
 import { useEffect } from 'react'
-import type { LocalSttModelId } from '../../shared/dictation'
-import type { LocalTtsModelId } from '../../shared/readAloud'
+import type { DictationSelection, LocalSttModelId } from '../../shared/dictation'
+import type { LocalTtsModelId, ReadAloudSelection } from '../../shared/readAloud'
+import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import { useDictationStore } from '../dictation/dictationStore'
 import { warmLocalEngine as warmLocalDictation } from '../dictation/localEngine'
-import { transcribeRecording } from '../dictation/transcribe'
+import { dictationWasChosen } from '../dictation/selection'
 import { useComputersStore } from '../lib/computers'
 import { synthesizeWithLocalModel, warmLocalEngine as warmLocalReadAloud } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { remoteSpeechCall, transcribeOnRemoteComputer } from '../speech/remoteSpeechClient'
+import { remoteSpeechCall, sendRecording } from '../speech/remoteSpeechClient'
 import { keepSpeechComputers } from '../speech/speechComputers'
 import { currentSpeechPreferences, useSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { learnedNames } from '../voice/learnedNames'
+import { writeVoiceNames, writeVoiceWords } from '../voice/voiceNames'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
 import { useAppStore } from '../stores/appStore'
 import { listenDictation } from './listenDictation'
 import type { PhoneSpeechDeps } from './phoneSpeechJobs'
 import { startPhoneSpeechHost, type SpeechHostRequest } from './startPhoneSpeechHost'
+
+/** Keeps the online model used until now, and the one chosen instead, in this computer's own menu. */
+function remember(kind: PhoneSpeechKind, ...selections: (DictationSelection | ReadAloudSelection | null)[]): void {
+  for (const selection of selections)
+    if (selection?.source === 'provider') useSpeechPreferences.getState().rememberOnline(kind, { providerId: selection.providerId, modelId: selection.modelId })
+}
 
 /** This window's models, choices and preferences, read fresh for every phone request. */
 const windowDeps: PhoneSpeechDeps = {
@@ -24,13 +33,23 @@ const windowDeps: PhoneSpeechDeps = {
     store.syncProfile(useAppStore.getState().profileId)
     return useDictationStore.getState().selection
   },
-  setDictationSelection: (selection) => useDictationStore.getState().setSelection(selection),
+  // A model chosen on this computer runs on it, as one picked in its Settings does: no other computer runs speech for it then.
+  setDictationSelection: (selection) => {
+    remember('dictation', useDictationStore.getState().selection, selection)
+    useDictationStore.getState().setSelection(selection)
+    useSpeechPreferences.getState().setDictationNode(null)
+  },
+  dictationWasChosen: () => dictationWasChosen(useAppStore.getState().profileId),
   readAloudSelection: () => {
     const store = useReadAloudStore.getState()
     store.syncProfile(useAppStore.getState().profileId)
     return useReadAloudStore.getState().selection
   },
-  setReadAloudSelection: (selection) => useReadAloudStore.getState().setSelection(selection),
+  setReadAloudSelection: (selection) => {
+    remember('readAloud', useReadAloudStore.getState().selection, selection)
+    useReadAloudStore.getState().setSelection(selection)
+    useSpeechPreferences.getState().setReadAloudNode(null)
+  },
   preferences: currentSpeechPreferences,
   voiceFor,
   // A device picks among models known to do this; which of the others do is decided on this computer.
@@ -49,19 +68,17 @@ const windowDeps: PhoneSpeechDeps = {
       ? useDictationStore.getState().deleteLocalModel(modelId as LocalSttModelId)
       : useReadAloudStore.getState().deleteLocalModel(modelId as LocalTtsModelId),
   setSpeed: (speed) => useSpeechPreferences.getState().setSpeed(speed),
+  setDictationLanguage: (language) => useSpeechPreferences.getState().setDictationLanguage(language),
   setVoice: (selection, voice) => useSpeechPreferences.getState().setVoice(selection, voice),
   setRemoteModel: (node, kind, model) => useSpeechPreferences.getState().setRemoteModel(node, kind, model),
   onLocalStatus: (kind, listener) =>
     kind === 'dictation' ? window.mousse.dictation.onLocalModelStatus(listener) : window.mousse.readAloud.onLocalModelStatus(listener),
-  transcribe: (...args) => {
-    // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
-    currentSpeechPreferences()
-    return transcribeRecording(...args)
-  },
   listen: (...args) => {
+    // Loads this profile's preferences, so a phone's dictation uses the vocabulary too.
     currentSpeechPreferences()
     return listenDictation(...args)
   },
+  voiceNames: { learned: learnedNames, text: writeVoiceNames, words: writeVoiceWords },
   synthesizeLocal: synthesizeWithLocalModel,
   synthesizeProvider: (request) => window.mousse.readAloud.synthesizeWithProvider(request),
   warmLocal: (kind, modelId, voice) =>
@@ -69,7 +86,7 @@ const windowDeps: PhoneSpeechDeps = {
   // A phone uses the computer this window runs speech on ("Run on"), as this window does.
   route: {
     call: (node, method, params, options) => remoteSpeechCall(node, method, params, options),
-    transcribe: (node, recording, options) => transcribeOnRemoteComputer(node, recording, options),
+    listen: (node, about, onWords) => sendRecording(node, about, onWords),
     name: (node) => useComputersStore.getState().byNode[node]?.name ?? 'the computer chosen to run speech'
   }
 }
@@ -89,5 +106,7 @@ export function PhoneSpeechHost() {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => startPhoneSpeechHost(request, windowDeps, working), [profileId])
   useEffect(() => keepSpeechComputers(), [profileId])
+  // Known before the first voice turn, here or from a phone.
+  useEffect(() => { learnedNames() }, [])
   return null
 }

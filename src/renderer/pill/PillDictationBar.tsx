@@ -5,6 +5,7 @@ import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
 import { PillBead } from './PillBead'
 import { cancelPillDictation, finishPillDictation, usePillDictationStore, type PillDictationPhase } from './pillDictation'
 import type { PillSigns } from './pillStore'
+import { PillWords } from './PillVoiceBar'
 
 const PHASE_TEXT: Record<Exclude<PillDictationPhase, 'recording'>, string> = {
   starting: 'Starting…',
@@ -31,8 +32,8 @@ function RecordingTime({ startedAt }: { startedAt: number }) {
 
 /**
  * Dictation in the pill: the composer's recorder in the composer's shape, as voice chat's bar is. The bot's face, then
- * the red dot, the time and the wave while the microphone is open (rule 8), or what dictation is doing; then Cancel and
- * Done. Nothing here takes focus (rule 10): the text goes to the app in front.
+ * the red dot, the time, the wave and the words as they are heard while the microphone is open (rule 8), or what
+ * dictation is doing; then Cancel and Done. Nothing here takes focus (rule 10): the text goes to the app in front.
  */
 export function PillDictationBar({ name, look, signs, diameter, height, mirrored, style }: {
   name: string
@@ -47,6 +48,7 @@ export function PillDictationBar({ name, look, signs, diameter, height, mirrored
   const phase = usePillDictationStore((store) => store.phase) ?? 'starting'
   const startedAt = usePillDictationStore((store) => store.startedAt)
   const levels = usePillDictationStore((store) => store.levels)
+  const words = usePillDictationStore((store) => store.words)
   const recording = phase === 'recording'
   return (
     <div
@@ -62,7 +64,8 @@ export function PillDictationBar({ name, look, signs, diameter, height, mirrored
         <div className="pill-dictation-live" role="group" aria-label="Recording">
           <span className="pill-dictation-dot" aria-hidden="true" />
           <RecordingTime startedAt={startedAt} />
-          <SpeechHistoryWave levels={levels} className="pill-dictation-wave" />
+          <SpeechHistoryWave levels={levels} className={words ? 'pill-voice-wave' : 'pill-dictation-wave'} />
+          {words && <PillWords words={words} />}
         </div>
       ) : (
         <div className="pill-dictation-live" role="status">

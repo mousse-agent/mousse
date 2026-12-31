@@ -513,6 +513,22 @@ describe('TranscriptAssembler typed activity', () => {
     expect(log.filter((entry) => entry === 'persist!').length).toBe(forced + 1)
   })
 
+  it('a call being written has a row but holds no steer until it is stated whole', () => {
+    const { messages, assembler } = harness()
+    const call = { kind: 'build_tool_call' as const, phase: 'start' as const, callId: 'c1', title: 'Tool bash', summary: '', details: ['Tool: bash'] }
+    assembler.tool({ ...call, writing: true })
+    assembler.tool({ ...call, phase: 'update', writing: true, activity: { writtenTokens: 120 } })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]!.activity?.writtenTokens).toBe(120)
+    expect(assembler.foregroundTools()).toEqual([])
+    expect(assembler.openCalls()).toEqual([])
+    assembler.tool({ ...call, response: '{"command":"npm test"}' })
+    expect(messages).toHaveLength(1)
+    expect(messages[0]!.activity).toMatchObject({ kind: 'command', command: 'npm test', status: 'running' })
+    expect(messages[0]!.activity).not.toHaveProperty('writtenTokens')
+    expect(assembler.foregroundTools()).toMatchObject([{ callId: 'c1', detail: 'npm test' }])
+  })
+
   it('closes calls a new turn finds still open as stopped', () => {
     const { messages, assembler } = harness()
     assembler.tool(piStart('c1', 'bash', { command: 'sleep 9' }))
@@ -974,6 +990,23 @@ describe('TranscriptAssembler text coalescing', () => {
  * drops only a separator the runtime itself put in (`markSyntheticSeparator`), and never opens on whitespace alone.
  */
 describe('CumulativeStream', () => {
+  it('a reply taken back leaves no row, whether text or a tool comes next, and what comes next is whole', () => {
+    for (const tool of [false, true]) {
+      const { messages, assembler } = harness()
+      const stream = new CumulativeStream((phase, content) => assembler.text({ phase, content, contentIndex: 0 }))
+      stream.update('A note.')
+      stream.break()
+      stream.markSyntheticSeparator('A note.'.length)
+      stream.update('A note.\n\nThe wh')
+      stream.rewind('A note.')
+      if (tool) stream.break()
+      stream.markSyntheticSeparator('A note.'.length)
+      stream.update('A note.\n\nThe whole answer.')
+      stream.complete()
+      expect(messages.map((message) => message.content), String(tool)).toEqual(['A note.', 'The whole answer.'])
+    }
+  })
+
   function relay() {
     const events: Array<[string, string]> = []
     const stream = new CumulativeStream((phase, content) => events.push([phase, content]))

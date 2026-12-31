@@ -14,10 +14,12 @@ import { DomainRpcError } from '../../../../src/mms/protocol/domainRegistry'
 import { CommandRejection, RunStoreError } from '../../../../src/mms/run/db/RunStoreError'
 import { ROUTED_AGENT_JOIN_KEY, ROUTED_AGENT_JOIN_SINCE, ROUTED_AGENT_KEY, ROUTED_METHODS, isRoutedReply, routedKeysAt, routedNetMethod, type RoutedReply } from '../../../../src/shared/bridge/routed'
 import { newId } from '../../../../src/shared/net'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { ThreadActionService } from '../../../../src/mms/actions/ThreadActionService'
 import { ThreadWorkspaceManager } from '../../../../src/mms/workspace/ThreadWorkspaceManager'
+import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { cleanup, fixture, resources } from '../hub/fixture'
+import { allow } from '../../../access/modes'
+import { routedOwner } from './routedFixture'
 import { holdTurn, scriptTurns } from './routerFixture'
 
 afterEach(cleanup)
@@ -37,19 +39,13 @@ function repo(): string {
 }
 
 /** The computer that runs the threads, with every routed row registered and one other computer connected. */
-async function owner(
-  options: {
-    maxMode?: PermissionMode
-  } = {}
-) {
+async function owner() {
   const f = await fixture()
-  const { policy } = f
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
-  if (options.maxMode) policy.set(f.callerNode, { maxPermissionMode: options.maxMode })
   new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy,
+    access: f.access,
     audit,
     track: (work) => work
   }).register()
@@ -79,7 +75,7 @@ async function owner(
   }
   const thread = (name = 'A thread', projectId?: string, projectPath?: string) =>
     f.mms.threads.createThread(name, projectId, projectPath, {})
-  return { f, policy, audit, call, ok, thread, protocolEvents }
+  return { f, audit, call, ok, thread, protocolEvents }
 }
 
 describe('the routed methods the owner registers', () => {
@@ -120,19 +116,58 @@ describe('the routed methods the owner registers', () => {
   })
 })
 
+describe('getting a chat ready before somebody speaks, as a phone paired over the newer networking asks', () => {
+  it('makes a thread ready on each call and keeps nothing of it; whoever may only read is refused', async () => {
+    const o = await routedOwner()
+    const prepared = vi.spyOn(o.f.mms.orchestrator, 'prepareThread').mockImplementation(() => undefined)
+    const { id } = o.thread('Voice')
+    const rows = () => (o.f.targetDb.database.prepare('SELECT count(*) AS n FROM net_executions').get() as { n: number }).n
+    const before = rows()
+    expect(await o.ok('thread.prepare', { threadId: id })).toEqual({ ok: true })
+    expect(await o.ok('thread.prepare', { threadId: id })).toEqual({ ok: true })
+    expect(prepared.mock.calls).toEqual([[id], [id]])
+    expect(rows()).toBe(before)
+    expect(o.f.mms.orchestrator.getMessagesForPersistence(id)).toEqual([])
+    const refused = async (params: Record<string, unknown>) => {
+      try {
+        const reply = await o.call('thread.prepare', params)
+        return reply.ok ? 'answered' : reply.error.code
+      } catch (error) {
+        return (error as { code?: string }).code
+      }
+    }
+    expect(await refused({ threadId: 'elsewhere' })).toBe('thread_not_found')
+    expect(await refused({ threadId: id, content: 'hi' })).toBe('bad_request')
+    allow(o.f.devices, o.f.callerNode, 'read')
+    expect(await refused({ threadId: id })).toBe('forbidden')
+    allow(o.f.devices, o.f.callerNode, 'off')
+    expect(await refused({ threadId: id })).toBe('forbidden')
+    expect(prepared).toHaveBeenCalledTimes(2)
+  })
+
+  it("makes a bot's chat ready the same way", async () => {
+    const o = await routedOwner({ bots: {} })
+    const prepared = vi.spyOn(o.bots!.f.bots.service, 'chatPrepare').mockImplementation(() => undefined)
+    const ask = () => o.f.caller().rpc('bots.chat.prepare', { botId: o.bots!.botId }, { id: newId('rpc'), deadlineMs: 20_000 })
+    expect(await ask()).toEqual({ ok: true })
+    expect(prepared.mock.calls).toEqual([[o.bots!.botId]])
+    allow(o.f.devices, o.f.callerNode, 'read')
+    await expect(ask()).rejects.toMatchObject({ code: 'forbidden' })
+    expect(prepared).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('reads and refusals', () => {
   it('answers a refusal the way the owner window gets it, completed in the ledger and not uncertain', async () => {
-    const { call, ok, thread, f, audit } = await owner({ maxMode: 'accept_edits' })
+    const { call, ok, thread, f, audit } = await owner()
     const t = thread()
     const queued = await ok('queue.enqueue', { threadId: t.id, content: 'later' })
-    expect(queued.item).toMatchObject({ content: 'later', permissionMode: 'accept_edits' })
+    expect(queued.item).toMatchObject({ content: 'later' })
 
     // A stale queue revision keeps its code and details.
-    const stale = await call('queue.reorder', {
-      threadId: t.id,
-      orderedIds: [queued.item.id],
-      expectedRevision: 'not-the-revision'
-    })
+    const key = 'reorder-retry-1'
+    const asked = { threadId: t.id, orderedIds: [queued.item.id], expectedRevision: 'not-the-revision' }
+    const stale = await call('queue.reorder', asked, key)
     expect(stale).toEqual({
       ok: false,
       error: expect.objectContaining({
@@ -141,51 +176,20 @@ describe('reads and refusals', () => {
       })
     })
 
-    // The device's limit: a mode above it is refused with the limit named; a stricter mode is set.
-    const above = await call('threads.setPermissionMode', { threadId: t.id, mode: 'full' })
-    expect(above).toEqual({
-      ok: false,
-      error: expect.objectContaining({
-        code: 'permission_mode_above_ceiling',
-        details: expect.objectContaining({ limit: 'accept_edits', reason: 'device_limit' })
-      })
-    })
-    expect(f.mms.threads.getThread(t.id)!.permissionMode).toBeUndefined()
-    expect(
-      (await ok('threads.setPermissionMode', { threadId: t.id, mode: 'ask' })).thread
-    ).toMatchObject({ permissionMode: 'ask' })
-
     // The refusal is a completed request: a retry with the same key gets the same refusal and runs nothing again.
-    const key = 'mode-retry-1'
-    const first = await call('threads.setPermissionMode', { threadId: t.id, mode: 'full' }, key)
-    const rows = audit.recent(100, f.callerNode).length
-    expect(await call('threads.setPermissionMode', { threadId: t.id, mode: 'full' }, key)).toEqual(
-      first
-    )
-    expect(audit.recent(100, f.callerNode).length).toBe(rows)
+    const rows = audit.recent(100, [f.callerNode]).length
+    expect(await call('queue.reorder', asked, key)).toEqual(stale)
+    expect(audit.recent(100, [f.callerNode]).length).toBe(rows)
     const stored = f.targetDb.database
-      .prepare(
-        "SELECT state, result FROM net_executions WHERE target='routed.threads.setPermissionMode' AND trigger=?"
-      )
+      .prepare("SELECT state, result FROM net_executions WHERE target='routed.queue.reorder' AND trigger=?")
       .get(key) as { state: string; result: string }
     expect(stored.state).toBe('completed')
-    expect(JSON.parse(stored.result)).toMatchObject({
-      ok: false,
-      error: { code: 'permission_mode_above_ceiling' }
-    })
-    // The mode change the person made is on the thread's record with the computer that made it.
-    const events = f.mms.runEngine.store.db
-      .statement(
-        "SELECT payload FROM thread_events WHERE thread_id = ? AND type = 'thread.permission_mode'"
-      )
-      .all(t.id) as Array<{ payload: string }>
-    expect(events.map((row) => JSON.parse(row.payload))).toEqual([
-      expect.objectContaining({ to: 'ask', node: f.callerNode })
-    ])
+    expect(JSON.parse(stored.result)).toMatchObject({ ok: false, error: { code: 'revision_mismatch' } })
   }, 60_000)
 
   it("refuses a model id with the effort glued on, with the owner's words, and changes nothing", async () => {
     const { call, thread, f } = await owner()
+    withBuiltInAgents(f.mms.providerInstances)
     const t = thread()
     const key = 'model-suffix-1'
     const reply = await call('threads.setModel', { threadId: t.id, model: { instanceId: 'claude', model: 'claude-opus-4-8:high' } }, key)
@@ -258,32 +262,8 @@ describe('files and the folder of a thread', () => {
 })
 
 describe('a routed call runs as a person on another computer', () => {
-  it('gives a queued message the limit of its device, and a steer that must wait too', async () => {
-    const { ok, thread, f } = await owner({ maxMode: 'ask' })
-    const t = thread()
-    const turn = holdTurn(f.mms, 'Done.')
-    void ok('orchestrator.send', { threadId: t.id, content: 'work' })
-    await turn.entered
-    const queued = await ok('queue.enqueue', { threadId: t.id, content: 'wait' })
-    expect(queued.item.permissionMode).toBe('ask')
-    expect(
-      f.mms.orchestrator.listQueue(t.id).find((item) => item.id === queued.item.id)
-    ).toMatchObject({ permissionMode: 'ask' })
-    const steer = vi
-      .spyOn(f.mms.orchestrator, 'steerThreadOrEnqueue')
-      .mockReturnValue({ steered: false, queued: true })
-    await ok('orchestrator.steer', { threadId: t.id, text: 'also this' })
-    expect(steer).toHaveBeenCalledWith(
-      t.id,
-      'also this',
-      expect.objectContaining({ source: 'gui', permissionMode: 'ask' })
-    )
-    vi.restoreAllMocks()
-    turn.release()
-  }, 60_000)
-
   it("keeps the sender's id on a message it queues, and hands the message's pictures over one at a time, never in an answer", async () => {
-    const { ok, thread, f } = await owner({ maxMode: 'ask' })
+    const { ok, thread, f } = await owner()
     const t = thread()
     const turn = holdTurn(f.mms, 'Done.')
     void ok('orchestrator.send', { threadId: t.id, content: 'work' })
@@ -300,7 +280,7 @@ describe('a routed call runs as a person on another computer', () => {
   }, 60_000)
 
   it('runs a message a phone adds to the queue of an idle thread, first after a Stop, and then what the Stop held', async () => {
-    const { ok, thread, f } = await owner({ maxMode: 'full' })
+    const { ok, thread, f } = await owner()
     const t = thread()
     const ran: string[] = []
     const first = Promise.withResolvers<void>()
@@ -328,7 +308,7 @@ describe('a routed call runs as a person on another computer', () => {
   }, 60_000)
 
   it('brings an archived thread back when a message is added to its queue, and runs it', async () => {
-    const { ok, thread, f } = await owner({ maxMode: 'full' })
+    const { ok, thread, f } = await owner()
     const t = thread()
     const ran: string[] = []
     scriptTurns(f.mms, async ({ prompt }) => { ran.push(prompt); return 'Done.' })
@@ -344,7 +324,7 @@ describe('a routed call runs as a person on another computer', () => {
       native: { runtime: 'claude', instanceId: 'claude', sessionEpoch: 'e1', agentId: 'toolu_1', sendTo: 'helper-a', hostRunId: 'run-1', state: 'running' }
     }]
   ] as const)('queues nothing on the thread that stands in for %s: no turn of it runs here', async (_what, code, marks) => {
-    const { call, thread, f } = await owner({ maxMode: 'full' })
+    const { call, thread, f } = await owner()
     const parent = thread('Lead')
     const relationship = 'native' in marks ? 'native' as const : 'subagent' as const
     const t = f.mms.threads.createThread('Stand-in', undefined, undefined, { ...marks, lineage: { parentThreadId: parent.id, rootThreadId: parent.id, relationship } })
@@ -383,7 +363,7 @@ describe('the profile barrier and the audit', () => {
       { threadId: t.id, turnId: 'turn', conversationBranchId: 'main', workspacePath, presentationMessageStart: 0, presentationMessageEnd: 1 },
       () => writeFileSync(join(workspacePath, 'a.txt'), 'agent\n')
     )
-    const undone = () => audit.recent(100, f.callerNode).filter((row) => row.method === 'actions.undoLatest').length
+    const undone = () => audit.recent(100, [f.callerNode]).filter((row) => row.method === 'actions.undoLatest').length
     const review = await ok('actions.undoLatest', { threadId: t.id })
     expect([review.files, undone()]).toEqual([[{ path: 'a.txt', change: 'changed' }], 0])
     await ok('actions.undoLatest', { threadId: t.id, reviewedDiffSha: review.diffSha })

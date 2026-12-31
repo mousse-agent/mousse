@@ -576,7 +576,7 @@
     {
       "t": "tunnel.close",
       "tunnel": "0123456789abcdef0123456789abcdef",
-      "reason": "editor_off"
+      "reason": "blocked"
     }
   ],
   "events": [

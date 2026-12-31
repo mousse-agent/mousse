@@ -7,6 +7,7 @@ import {
   type RemoteUpdateStatus,
   type RemoteUpdateStep
 } from '../../../shared/remoteUpdates'
+import { updateCall, type UpdateCall } from '../netEngine/page/updateCall'
 import { Modal } from '../ui/Modal'
 import { errorText } from './useDaemonCall'
 
@@ -33,7 +34,7 @@ function remoteUpdateErrorBase(error: RemoteUpdateError | undefined, name: strin
     case 'expired':
       return 'The update timed out. Try again.'
     case 'forbidden':
-      return `Needs Full control on ${name}.`
+      return `Needs Full on ${name}.`
     case 'cancelled':
       return `Cancelled on ${name}.`
     default:
@@ -71,15 +72,15 @@ type View =
   | { step: 'late' }
   | { step: 'error'; text: string }
 
-async function ask(params: Record<string, unknown>): Promise<RemoteUpdateStatus> {
-  const answer = await window.mousse.platformRequest.request<unknown>('net.update.there', params)
-  const status = parseRemoteUpdateStatus(answer)
+async function ask(at: string | undefined, params: UpdateCall): Promise<RemoteUpdateStatus> {
+  const status = parseRemoteUpdateStatus(await updateCall(at, params))
   if (!status) throw new Error('No answer from that computer.')
   return status
 }
 
 /**
- * Updates another of the user's computers to `version` (this computer's): it downloads there first, then the
+ * Updates another of the user's computers to `version` (this computer's, or that of the computer `at`, whose page it is
+ * asked on and which then does the asking): it downloads there first, then the
  * confirmation shows the turns running there, and Install starts the 10-second countdown on its screen. Closing
  * before Install cancels; the dialog then follows it until it runs the new version. With `rollback`, `version` is the
  * one that computer kept from before (it names it itself, and refuses any other), and the same steps put it back.
@@ -90,6 +91,7 @@ export function RemoteUpdateDialog({
   version,
   runs,
   rollback = false,
+  at,
   onClose
 }: {
   node: string
@@ -98,6 +100,7 @@ export function RemoteUpdateDialog({
   /** The version that computer reports now (from the device list), to see it come back updated. */
   runs?: string
   rollback?: boolean
+  at?: string
   onClose: () => void
 }) {
   const [view, setView] = useState<View>({ step: 'asking' })
@@ -110,7 +113,7 @@ export function RemoteUpdateDialog({
     alive.current = true
     void (async () => {
       try {
-        const status = await ask({ node, step: 'prepare', version, ...(rollback ? { rollback: true } : {}) })
+        const status = await ask(at, { node, step: 'prepare', version, ...(rollback ? { rollback: true as const } : {}) })
         if (!alive.current) return
         job.current = status.job
         setView(status.phase === 'failed' ? { step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) } : { step: 'status', status })
@@ -121,14 +124,14 @@ export function RemoteUpdateDialog({
     return () => {
       alive.current = false
     }
-  }, [node, name, version, rollback])
+  }, [at, node, name, version, rollback])
 
   // While it downloads or waits for Install, read its status (and its running turns) about once a second.
   const phase = view.step === 'status' ? view.status.phase : undefined
   useEffect(() => {
     if (!phase || isFinishedPhase(phase) || phase === 'installing') return
     const timer = setInterval(() => {
-      void ask({ node, step: 'status', job: job.current }).then(
+      void ask(at, { node, step: 'status', job: job.current }).then(
         (status) => {
           if (!alive.current) return
           if (status.phase === 'failed' || status.phase === 'cancelled')
@@ -143,7 +146,7 @@ export function RemoteUpdateDialog({
       )
     }, limits.current.pollMs)
     return () => clearInterval(timer)
-  }, [phase, node, name, version])
+  }, [phase, at, node, name, version])
 
   // After the install: it comes back on the new version, or says it has not yet.
   const returning = view.step === 'returning' ? view.since : undefined
@@ -156,12 +159,13 @@ export function RemoteUpdateDialog({
     const timer = setInterval(() => {
       if (Date.now() - returning > limits.current.returnMs) setView({ step: 'late' })
       else {
-        void window.mousse.platformRequest.request('net.update.there', { node, step: 'refresh' }).catch(() => undefined)
-        // A computer whose restart failed comes back on its previous version and answers the request with why.
+        void updateCall(at, { node, step: 'refresh' }).catch(() => undefined)
+        // A computer whose restart failed comes back on its previous version and answers the request with why, and one
+        // that missed an answer before the install may have been told to cancel.
         if (job.current)
-          void ask({ node, step: 'status', job: job.current }).then(
+          void ask(at, { node, step: 'status', job: job.current }).then(
             (status) => {
-              if (alive.current && status.phase === 'failed' && status.error !== 'unknown_job')
+              if (alive.current && isFinishedPhase(status.phase) && status.error !== 'unknown_job')
                 setView({ step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) })
             },
             () => undefined
@@ -169,19 +173,19 @@ export function RemoteUpdateDialog({
       }
     }, Math.max(limits.current.pollMs, 5_000))
     return () => clearInterval(timer)
-  }, [returning, runs, version, node, name])
+  }, [returning, runs, version, at, node, name])
 
   const close = () => {
     // Nothing installed yet: the other computer drops the download request.
     if (view.step === 'status' && (view.status.phase === 'preparing' || view.status.phase === 'ready'))
-      void window.mousse.platformRequest.request('net.update.there', { node, step: 'cancel', job: job.current }).catch(() => undefined)
+      void updateCall(at, { node, step: 'cancel', job: job.current }).catch(() => undefined)
     onClose()
   }
 
   const install = async (turns: number) => {
     setBusy(true)
     try {
-      const status = await ask({ node, step: 'install', job: job.current, runningTurns: turns })
+      const status = await ask(at, { node, step: 'install', job: job.current, runningTurns: turns })
       if (!alive.current) return
       setView(status.phase === 'failed' || status.phase === 'cancelled' ? { step: 'error', text: remoteUpdateErrorText(status.error, name, version, status.detail) } : { step: 'status', status })
     } catch (cause) {

@@ -29,6 +29,8 @@ export interface SlashCommandEnv {
   rename(threadId: string, title: string): Promise<void>
   /** Opens the thread's rename box; false when none is on screen. */
   openRename(threadId: string): boolean
+  /** Archives the thread as the sidebar does; false in the side panel, whose chats have no row there. */
+  archive(threadId: string): Promise<boolean>
   /** The thread's goal (`/goal`): `show` answers with it in words. */
   goal(threadId: string, action: 'show' | 'set' | 'clear', text?: string): Promise<{ text?: string }>
   /** Opens `/secform`'s form over the composer, with the fields read from what was typed. */
@@ -62,6 +64,8 @@ export interface SlashCommand {
   duringTurn?: boolean
   /** Needs a thread that exists. */
   needsThread?: boolean
+  /** Reaches a model: refused by the composer while no AI is connected (`runsWithoutAi`). */
+  needsAi?: boolean
   run(argument: string, env: SlashCommandEnv): Promise<SlashOutcome> | SlashOutcome
 }
 
@@ -73,6 +77,15 @@ function def(name: string): ComposerCommandDef {
   if (!found) throw new Error(`Unknown composer command ${name}`)
   return found
 }
+
+/** `/archive`, and `/settle` for the same. */
+const archiveCommand = (name: 'archive' | 'settle'): SlashCommand => ({
+  def: def(name),
+  needsThread: true,
+  // The archive itself says what still runs, and offers to stop it.
+  duringTurn: true,
+  run: async (_argument, env) => (await env.archive(env.threadId!)) ? DONE : refused(`/${name} works on a thread open in the main view.`)
+})
 
 /** The commands the composer runs itself, by name. `/skills` opens a picker in the composer and is not here. */
 export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
@@ -97,6 +110,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('steer'),
+      needsAi: true,
       withAttachments: true,
       duringTurn: true,
       run: async (argument, env) => {
@@ -127,6 +141,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('compact'),
+      needsAi: true,
       needsThread: true,
       run: async (argument, env) => {
         await env.compact(env.threadId!, argument || undefined)
@@ -143,6 +158,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('sidechat'),
+      needsAi: true,
       needsThread: true,
       // A side chat forks the last finished turn: a running one goes on untouched.
       duringTurn: true,
@@ -160,6 +176,7 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
     },
     {
       def: def('goal'),
+      needsAi: true,
       // A goal set while a turn runs starts after it.
       duringTurn: true,
       run: async (argument, env) => {
@@ -196,9 +213,18 @@ export const SLASH_COMMANDS: ReadonlyMap<string, SlashCommand> = new Map(
         }
         return env.openRename(env.threadId!) ? DONE : refused('Type a title: /rename <title>')
       }
-    }
+    },
+    archiveCommand('archive'),
+    archiveCommand('settle')
   ] satisfies SlashCommand[]).map((command) => [command.def.name, command])
 )
+
+/** Whether a composer value is a command that needs no AI, and is never sent as a message instead. */
+export function runsWithoutAi(text: string): boolean {
+  const parsed = parseComposerCommand(text)
+  const command = parsed && SLASH_COMMANDS.get(parsed.command.name)
+  return Boolean(command && !command.needsAi && (command.def.argument !== 'none' || !parsed.argument))
+}
 
 /**
  * Runs the command a composer value names. Returns null when the value is not one the composer runs,

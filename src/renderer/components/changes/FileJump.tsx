@@ -22,6 +22,9 @@ interface FileJumpProps {
   onClose: () => void
 }
 
+/** Rows drawn; past them the search narrows the list. */
+const ROWS_DRAWN = 200
+
 /** `F` or the file count: type to filter, line totals per file, filters Unviewed · Commented · Included. */
 export function FileJump({ open, rows, showIncluded, onPick, onClose }: FileJumpProps) {
   const [query, setQuery] = useState('')
@@ -64,8 +67,9 @@ export function FileJump({ open, rows, showIncluded, onPick, onClose }: FileJump
           onKeyDown={(event) => {
             if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
               event.preventDefault()
-              if (shown.length === 0) return
-              setActive((index) => (index + (event.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length)
+              const count = Math.min(shown.length, ROWS_DRAWN)
+              if (count === 0) return
+              setActive((index) => (index + (event.key === 'ArrowDown' ? 1 : -1) + count) % count)
             } else if (event.key === 'Enter') {
               event.preventDefault()
               pick(shown[active]?.path)
@@ -93,7 +97,7 @@ export function FileJump({ open, rows, showIncluded, onPick, onClose }: FileJump
         {shown.length === 0 ? (
           <p className="changes-jump-empty">No matching files</p>
         ) : (
-          shown.map((row, index) => (
+          shown.slice(0, ROWS_DRAWN).map((row, index) => (
             <button
               key={row.path}
               type="button"
@@ -113,6 +117,7 @@ export function FileJump({ open, rows, showIncluded, onPick, onClose }: FileJump
             </button>
           ))
         )}
+        {shown.length > ROWS_DRAWN && <p className="changes-jump-empty">{(shown.length - ROWS_DRAWN).toLocaleString('en-US')} more, type to find one</p>}
       </div>
     </Modal>
   )

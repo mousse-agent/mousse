@@ -3,7 +3,8 @@ import { PROJECT_SHELL_AGENT_ID, isProjectShellAgentId } from '../../shared/type
 import { isQualifiedId } from '../../shared/threadRef'
 import { useFilesRoot } from '../hooks/useActiveProjectPath'
 import { createTerminalView, offScreen, type TerminalSize, type TerminalView } from '../lib/terminalView'
-import { threadForSend } from '../lib/executeQuickAction'
+import { threadForTerminal } from '../lib/executeQuickAction'
+import { isUnmadeChat, shownServiceThread } from '../lib/newChats'
 import { composerWorkspaceFor, isNewEmptyThread } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import {
@@ -51,10 +52,14 @@ function localShellFolder(threadId: string | null): string | undefined {
 export function ProjectTerminalPanel() {
   const { root: filesRoot } = useFilesRoot()
   const activeThreadId = useAppStore((s) => s.activeThreadId)
+  // A chat the service has not made yet has no folder: its terminal waits while the first message makes it. One whose
+  // message did not go is made for its terminal, as a new chat's thread is (`threadForTerminal`).
+  const madeThreadId = useAppStore(shownServiceThread)
+  const beingMade = useAppStore((s) => isUnmadeChat(s, s.activeThreadId) && Boolean(s.newChats[s.activeThreadId!]?.sending || isQualifiedId(s.activeThreadId!)))
   // A thread of another computer starts its terminal in its own folder there: this window names none, so the panel
   // waits for no folder, and never offers that computer's path as a folder here.
-  const remoteThread = Boolean(activeThreadId && isQualifiedId(activeThreadId))
-  const terminalCwd = remoteThread ? '' : filesRoot
+  const remoteThread = Boolean(madeThreadId && isQualifiedId(madeThreadId))
+  const terminalCwd = remoteThread || beingMade ? '' : filesRoot
   const ready = remoteThread || Boolean(terminalCwd)
   const mainView = useAppStore((s) => s.mainView)
   // The other computers' terminals are listed only while someone can see the list.
@@ -90,7 +95,7 @@ export function ProjectTerminalPanel() {
   const listOwnerRef = useRef<() => void>(() => {})
 
   useEffect(() => {
-    if (mainView !== 'terminal' || !mainAreaOpen || !activeThreadId || isQualifiedId(activeThreadId)) {
+    if (mainView !== 'terminal' || !mainAreaOpen || !madeThreadId || isQualifiedId(madeThreadId)) {
       setHolders([])
       return
     }
@@ -110,14 +115,14 @@ export function ProjectTerminalPanel() {
       cancelled = true
       clearInterval(timer)
     }
-  }, [mainView, mainAreaOpen, activeThreadId])
+  }, [mainView, mainAreaOpen, madeThreadId])
 
   // A thread of another computer: the terminals already running there (opened in that computer's window, or from
   // another device) are shown beside this window's own, each in a tab that reads its stream. Listing them starts no
   // shell; a terminal some tab here already shows is not added again, and one whose tab was closed here stays closed.
   useEffect(() => {
-    if (mainView !== 'terminal' || !mainAreaOpen || !activeThreadId || !isQualifiedId(activeThreadId)) return
-    const threadId = activeThreadId
+    if (mainView !== 'terminal' || !mainAreaOpen || !madeThreadId || !isQualifiedId(madeThreadId)) return
+    const threadId = madeThreadId
     let cancelled = false
     // Each list (a poll, a Retry) takes the next number; an answer to an older one than the newest answered is stale.
     let started = 0
@@ -133,7 +138,7 @@ export function ProjectTerminalPanel() {
       try {
         list = await window.mousse.pty.list(threadId)
       } catch (error) {
-        // An offline computer, or one whose terminal switch is off: the terminals opened here still work, and a line
+        // An offline computer, or one where this one doesn't have Full: the terminals opened here still work, and a line
         // says why the ones running there are missing, with Retry. The next list tries again on its own too.
         if (current()) setListNotice(terminalListNoticeFor(error))
         return
@@ -157,7 +162,7 @@ export function ProjectTerminalPanel() {
       listOwnerRef.current = () => {}
       setListNotice(null)
     }
-  }, [mainView, mainAreaOpen, activeThreadId])
+  }, [mainView, mainAreaOpen, madeThreadId])
 
   // What was said about one thread's terminal is not said about another's.
   useEffect(() => {
@@ -296,7 +301,7 @@ export function ProjectTerminalPanel() {
             useAppStore.getState().updateProjectTerminalTab(tabId, { ownerThreadId: threadId })
             useAppStore.getState().setActiveProjectTerminalTab(threadId, tabId)
           }
-          const threadId = await threadForSend(state.profileId, moveTab)
+          const threadId = await threadForTerminal(state.profileId, moveTab)
           if (!threadId) return
           if (threadId !== from) moveTab(threadId)
           tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
@@ -350,7 +355,7 @@ export function ProjectTerminalPanel() {
    */
   const reconcileTabSession = useCallback(
     async (tabId: string) => {
-      if (mainView !== 'terminal') return
+      if (mainView !== 'terminal' || beingMade) return
       if (spawningRef.current.has(tabId) || failedRef.current.has(tabId)) return
 
       const tab = useAppStore.getState().projectTerminalTabs.find((entry) => entry.id === tabId)
@@ -393,6 +398,7 @@ export function ProjectTerminalPanel() {
       terminalCwd,
       mainView,
       activeThreadId,
+      beingMade,
       mountTerminal,
       updateProjectTerminalTab,
       spawnShellForTab

@@ -155,9 +155,9 @@ The message carries `files: [{ name, data }]` (`data` is base64), inline or
 staged as one value on `routed.send.open` like `images`. Each file is checked by
 its extension and its first bytes (a PDF must start like a PDF, a `.txt` must be
 text, never SVG, an `.mp4` must start with an MP4 box that fits in the file, a
-`.webm` must have a WebM header), written to the thread's attachment folder
-(`<temp>/mousse-attachments/<threadId>/<unique>-<name>`, kept a week, as a
-file pasted into the composer here), and named in the message's
+`.webm` must have a WebM header), kept in the thread's own folder
+(`<thread folder>/sent-files/mousse-attachments/<threadId>/<hash>-<name>`, as a
+file attached in the composer here), and named in the message's
 `[Attached files: …]` line, so the thread's agent reads it as a file. Nothing
 opens or runs it. A refused message keeps no file; a device that may only read
 cannot send one. The desktop composer sends a remote thread's files this way
@@ -193,9 +193,9 @@ sent). A computer without `sentFiles` gets `files` and the old limit.
 `routed.thread.attachedFile` with `{ threadId, path, offset? }` reads a file
 in that folder back in 40 KiB pages (`name`, `mime`, `size`, `offset`,
 `dataB64`, and `mtimeMs`, when the file was written), for a device that can
-read the thread, from `<temp>` or the thread's `sent-files` folder. A file over
-25 MiB is refused `file_too_large` before any of it is read. Files the user picked from elsewhere on this computer are not
-served by it. Bot chats already take and
+read the thread. It is found by its name in the thread's own folder, and nothing
+outside that folder is served. A file over 25 MiB is refused `file_too_large`
+before any of it is read. Bot chats already take and
 serve files on their own route (`bots.send.open`, `bots.chat.file`).
 
 ### Files a paired device sends to a bot

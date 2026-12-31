@@ -6,12 +6,13 @@ import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
 import { PiRpcEngine, type PiRpcEngineOptions } from '../../src/mms/harness/pi/engine'
 import type { AdapterHost, TurnControl, TurnInput, TurnSink } from '../../src/mms/harness/adapter'
 import { cleanBase, piPackage, scratchDir, startRecorder, testExtension, type RecordedRequest, type Recorder } from './piRpcFixture'
+import type { LocalPin } from '../../src/mms/providers/local/http'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
 // The Pi RPC engine with the real pinned Pi child, Mousse's extension built from source and an
 // OpenAI-compatible mock on 127.0.0.1. Fake key only; nothing leaves the machine.
 
-export type Step = { text?: string; tool?: { name: string; args: Record<string, unknown> }; tools?: Array<{ name: string; args: Record<string, unknown> }>; status?: number }
+export type Step = { text?: string; /** Prompt tokens the server counted (default 10). */ promptTokens?: number; tool?: { name: string; args: Record<string, unknown> }; tools?: Array<{ name: string; args: Record<string, unknown> }>; status?: number }
 
 /** Answers each request with the next step as an OpenAI chat-completions stream. */
 export function script(steps: Step[]) {
@@ -29,7 +30,7 @@ export function script(steps: Step[]) {
     const tools = step.tools ?? (step.tool ? [step.tool] : [])
     for (const [position, tool] of tools.entries())
       chunks.push({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: { tool_calls: [{ index: position, id: `call_${index}_${position}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.args) } }] } }] })
-    chunks.push({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } })
+    chunks.push({ id: 'c', object: 'chat.completion.chunk', choices: [{ index: 0, delta: {}, finish_reason: tools.length ? 'tool_calls' : 'stop' }], usage: { prompt_tokens: step.promptTokens ?? 10, completion_tokens: 5, total_tokens: (step.promptTokens ?? 10) + 5 } })
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     res.end(`${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('')}data: [DONE]\n\n`)
   }
@@ -59,7 +60,7 @@ export interface SetupOptions {
   /** The key the factory's catalogue answers (default `fake-mock-key`). */
   apiKey?: string
   /** A local server's pin on the mock provider (`url`: the recorder's). */
-  pin?: (url: string) => { origin: string; keyless: boolean; extraBody?: Record<string, unknown> }
+  pin?: (url: string) => LocalPin
   /** A local server's model facts (`PiRpcEngineOptions.localModel`). */
   localModel?: PiRpcEngineOptions['localModel']
   /** A local server's list read before its turns (`PiRpcEngineOptions.refreshLocal`). */
@@ -81,7 +82,7 @@ export async function setup(cleanups: Array<() => unknown>, options: SetupOption
   const commands: string[] = []
   const catalogRevision = { value: 1 }
   const spawned: number[] = []
-  const engine = new PiRpcEngine({
+  const create = () => new PiRpcEngine({
     instanceId: 'pi:mock',
     provider: 'mock',
     label: 'Mock',
@@ -115,10 +116,16 @@ export async function setup(cleanups: Array<() => unknown>, options: SetupOption
     ...(options.credentialKind ? { credentialKind: options.credentialKind } : {}),
     ...(options.retry ? { settings: { retry: options.retry } } : { settings: { retry: { enabled: false, maxRetries: 0, baseDelayMs: 10, provider: { maxRetries: 0 } } } })
   })
-  cleanups.push(() => engine.stop())
+  /** The engine of the next daemon, over the same files. */
+  const restart = () => {
+    const engine = create()
+    cleanups.push(() => engine.stop())
+    return engine
+  }
+  const engine = restart()
   const project = join(scratch.dir, 'project')
   mkdirSync(project)
-  return { engine, recorder, commands, project, home, stateDir, catalogRevision, userHome, spawned, scratch: scratch.dir }
+  return { engine, restart, recorder, commands, project, home, stateDir, catalogRevision, userHome, spawned, scratch: scratch.dir }
 }
 
 /** One turn's input, sink, control and host, recording what the sink sees. */
@@ -145,11 +152,9 @@ export function harness(project: string, overrides: Partial<TurnInput> = {}, hos
     lineEdits: () => {}
   }
   const ctl: TurnControl = { delivery: noDelivery(), heartbeat: () => {} }
-  const committed: string[] = []
   const host: AdapterHost = {
     tools: {},
-    context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => (committed.push(text), `user: Say hello\nassistant: ${text}`) },
     ...hostOverrides
   }
-  return { input, sink, ctl, host, events, controller, committed }
+  return { input, sink, ctl, host, events, controller }
 }

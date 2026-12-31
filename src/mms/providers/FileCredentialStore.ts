@@ -148,6 +148,13 @@ export class FileCredentialStore implements CredentialStore {
     })
   }
 
+  /** Saves the credentials this store lacks, in one write. What it has stays as it is. */
+  addMissing(credentials: Iterable<readonly [string, Credential]>): void {
+    const updated = new Map(this.data)
+    for (const [providerId, credential] of credentials) if (!updated.has(providerId)) updated.set(providerId, structuredClone(credential))
+    if (updated.size !== this.data.size) this.persist(updated)
+  }
+
   delete(providerId: string): Promise<void> {
     return this.enqueue(async () => {
       if (!this.data.has(providerId)) return

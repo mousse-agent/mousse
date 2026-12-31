@@ -3,8 +3,7 @@ import { MessageSquare, Pencil, Trash2 } from '../../lib/icons'
 import type { BotSummary } from '../../../shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../../shared/bots/personal/memory'
 import { useBotsStore } from '../../stores/botsStore'
-import { openExternalUrl } from '../PullRequestMarkdown'
-import { safeWebUrl } from '../pullRequestPanelLogic'
+import { openExternalUrl, safeWebUrl } from '../pullRequestPanelLogic'
 import { Segmented } from '../settings/SettingsRow'
 import { SettingsSearch } from '../settings/SettingsSearch'
 import { Modal } from '../ui/Modal'
@@ -77,7 +76,7 @@ function withLinks(text: string): ReactNode {
 }
 
 function MemoryEntry({ bot, entry, focused }: { bot: BotSummary; entry: BotMemoryEntry; focused: boolean }) {
-  // A bot of another computer is read from here at Use; editing or forgetting an entry needs Full bot access there.
+  // A bot of another computer is read from here at Use; editing or forgetting an entry needs Full there.
   const blocked = botSetupBlock(bot)
   const [mode, setMode] = useState<'view' | 'edit' | 'forget'>('view')
   const [words, setWords] = useState(entry.text ?? '')

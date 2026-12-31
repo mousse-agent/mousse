@@ -11,7 +11,7 @@ export function enableJoin(api: ReturnType<typeof atlas>, mode = 'join-private')
   group.name = 'Studio'
   group.myMemberId = 'jo'
   group.role = 'member'
-  group.channels = [{ channelId: 'studio-home', name: 'general', isGeneral: true, unread: 0 }]
+  group.channels = [{ channelId: 'studio-home', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   group.members.push({ memberId: 'jo', name: 'Jo', role: 'member' })
   const list = api['groups.list']
   api['groups.list'] = async (input) => {

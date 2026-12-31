@@ -35,7 +35,7 @@ function stubBridge(): void {
   const sections: Record<string, unknown> = {
     orchestrator: section(orchestrator),
     skills: section({ list: () => Promise.resolve({ skills: [] }) }),
-    threads: section({ attachmentPath: async (_file: File) => { await written; return '/tmp/mousse-attachments/shot.png' } }),
+    threads: section({ attachmentPath: async (_file: File) => { await written; return '/tmp/mousse-pasted/1/shot.png' }, keepAttachment: async (_threadId: string, path: string) => path }),
     fileDrag: section({ pathOf: () => '' }),
     queue: section({ list: async () => [] })
   }

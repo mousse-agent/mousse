@@ -64,9 +64,23 @@ export interface ExtensionMcpLaunch {
   resolveSecret?: (name: string) => string | undefined
 }
 
+/** Who a call to an extension server is for, as the service knows it: never what the agent, window or payload says. */
+export interface ExtensionMcpCaller {
+  ownerKind: 'thread' | 'bot'
+  ownerId: string
+}
+
 export interface ExtensionMcpLaunchResolver {
-  /** The current launch of an extension server, or `undefined` when its extension is no longer active. */
-  resolveLaunch(server: McpServerConfig): ExtensionMcpLaunch | undefined
+  /**
+   * The current launch of an extension server, or `undefined` when its extension is no longer active. With `accounts`,
+   * its secrets hold only those of the extension's accounts.
+   */
+  resolveLaunch(server: McpServerConfig, accounts?: readonly string[]): ExtensionMcpLaunch | undefined
+  /**
+   * The extension's accounts (emails) `caller` may use now, or `undefined` for every account. Without a caller (one
+   * nobody can name, and the tool list all callers share): every account only while nobody is limited, else none.
+   */
+  accountsFor(server: McpServerConfig, caller?: ExtensionMcpCaller): readonly string[] | undefined
 }
 
 export interface ExtensionValueContext {

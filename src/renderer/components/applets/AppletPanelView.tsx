@@ -6,7 +6,7 @@ import { useAppStore } from '../../stores/appStore'
 import './applets.css'
 import { useAppletRuntime } from './useAppletRuntime'
 import { addAppletInputToDraft, appletBot, chatTakesText, exportApplet, requestAppletRepair, showAppletThread, type AppletConversation } from './appletActions'
-import { AppletAwayNote, AppletConversationInput, AppletError, AppletFrame } from './AppletCard'
+import { AppletAwayNote, AppletError, AppletFrame, AppletNoChatNote } from './AppletCard'
 import { errorMessage } from '../../lib/errorText'
 
 type AppletTab = DocumentTab & { applet: NonNullable<DocumentTab['applet']> }
@@ -55,9 +55,14 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
     reference,
     enabled: !sourceOpen,
     restart,
-    bot: conversation?.bot
+    bot: conversation?.bot,
+    onInput: (text) => {
+      if (!addAppletInputToDraft(profileId, threadId, reference, text, conversation)) return false
+      if (!conversation) showAppletThread(threadId)
+      return true
+    }
   })
-  const { setError, ready, conversationInput, setConversationInput } = applet
+  const { setError, ready } = applet
   // The preview's own failure, and its Retry, show only with the preview: Source closes the page, and opening the
   // preview again starts it anew.
   const error = sourceOpen && applet.previewFailed ? null : applet.error
@@ -142,17 +147,7 @@ export function AppletPanelView({ tab, tabs, conversation }: { tab: AppletTab; t
           </div>
         </div>
       )}
-      {conversationInput && (
-        <AppletConversationInput
-          text={conversationInput}
-          onAdd={takesText ? () => {
-            if (!addAppletInputToDraft(profileId, threadId, reference, conversationInput, conversation)) return
-            setConversationInput(null)
-            if (!conversation) showAppletThread(threadId)
-          } : undefined}
-          onDismiss={() => setConversationInput(null)}
-        />
-      )}
+      {applet.inputRefused && !takesText && <AppletNoChatNote />}
     </div>
   )
 }

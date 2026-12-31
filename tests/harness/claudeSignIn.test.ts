@@ -236,7 +236,6 @@ function world(options: WorldOptions = {}) {
         claude: { driver: 'claude', enabled: true },
         [WORK]: privateEntry('Work', binary)
       },
-      instancesSeedVersion: 1
     })
   }
   const instances = new ProviderInstanceService({ store: configInstanceStore(config) })
@@ -310,7 +309,7 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], cwd: string)
       usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
     control: { delivery: noDelivery(), heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+    host: { tools: {} }
   }
 }
 

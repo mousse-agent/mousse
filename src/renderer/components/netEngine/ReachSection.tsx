@@ -9,13 +9,13 @@ import {
 } from '../../../shared/netEngine/local'
 import type { PlatformRequestMethod } from '../../../shared/platform'
 import { Modal } from '../ui/Modal'
+import { tunnelUrl } from '../../../shared/netEngine/pairWays'
 import { classifyIp, parseRoute, routeText } from '../../../shared/netEngine/routes'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { CopyButton } from '../settings/IconButtons'
 import { CloudflareReachRow } from './CloudflareSetup'
 import { LanAccessNotice } from './LanAccessNotice'
-import { tunnelUrl } from './ways'
 
 /** What Test says when the helper could not reach its own route (1b §1.5). */
 export const TEST_FAILED = "Couldn't confirm from this network"

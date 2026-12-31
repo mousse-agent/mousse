@@ -1,6 +1,8 @@
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { botImageSource, fileNameOf, isImageAttachment, isImageFile } from './imageSources'
 import { linkBotPaths } from './botPaths'
+import { attachmentFileName } from '../../../shared/bots/personal/attachments'
+import { isShownFilePath } from '../../../shared/handedFiles'
 import { botFileRef, shownFileRef } from '../../../shared/bots/personal/remoteFiles'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import { localFilePath } from '../../../shared/replyImages'
@@ -104,8 +106,11 @@ export function replyImages(message: Pick<BotChatMessage, 'text' | 'attachments'
     if (!file.path && file.remote) add({ key: `remote-file:${file.remote}`, path: '', name: file.name, place: file.remote })
     else if (file.path) add({ key: file.path, path: file.path, name: file.name, ...(file.remote ? { place: file.remote } : {}) })
   }
+  // A path its words also name as a chip shows once: from the copy kept of the picture (`shown-files`).
+  const kept = new Set(images.flatMap((image) => (image.path && isShownFilePath(image.path) ? [fileNameOf(image.path)] : [])))
+  const shown = images.filter((image) => !(image.chip && image.path && !isShownFilePath(image.path) && kept.has(attachmentFileName(image.path))))
   const text = lines.filter((line): line is string => line !== null).join('\n').replace(/\n{3,}/g, '\n\n').trim()
-  return { images, files, text }
+  return { images: shown, files, text }
 }
 
 /**

@@ -35,6 +35,7 @@ import {
   type BrowserTabOpener
 } from '../../shared/browserHostTransport'
 import { browserSessionOf, browserThreadRefusal, isWebUrl, type BrowserThreadFacts } from '../../shared/nativeBrowser'
+import { untilAborted } from '../git/gitPolicy'
 import { DomainRpcError } from '../protocol/domainRegistry'
 
 export interface BrowserHostConnection {
@@ -99,8 +100,12 @@ interface PendingRequest {
   readonly op: BrowserHostOp
   readonly accept: (result: BrowserHostResult) => boolean
   readonly exclusiveKey?: string
+  /** Lets those that wait for its key go on. */
+  freed?: () => void
   readonly timer: ReturnType<typeof setTimeout>
   readonly emitAbort: AbortController
+  /** Sends it to the host; gone once it is on its way. */
+  send?: () => void
   readonly cleanupSignal?: () => void
   resolve: (value: unknown) => void
   reject: (error: Error) => void
@@ -129,7 +134,8 @@ function asPositiveMs(value: number | undefined, fallback: number): number {
  * Holds at most one authenticated local GUI main connection for this profile. On attach, MMS
  * reconciles the host's live tabs via `listTabs`. Mutations (`openTab`) are authorized against
  * this profile's threads before dispatch, bounded in flight, cancellable, and never replayed
- * across disconnects or reconnects.
+ * across disconnects or reconnects. One more than may be in flight waits its turn, for as long as its
+ * own timeout allows.
  */
 export class BrowserHostTransport {
   readonly controls = new TabControls((id, control) => {
@@ -158,7 +164,8 @@ export class BrowserHostTransport {
   private readonly defaultTimeoutMs: number
   private active: ActiveHostSession | null = null
   private readonly pending = new Map<string, PendingRequest>()
-  private readonly inFlightKeys = new Set<string>()
+  /** The keys in use, each with what settles once it is free. */
+  private readonly inFlightKeys = new Map<string, Promise<void>>()
   /** Sequential page-size changes per tab so captureFrame awaits restoration of desktop layout after hand-back. */
   private readonly sizing = new Map<string, Promise<unknown>>()
   private shutDown = false
@@ -555,7 +562,8 @@ export class BrowserHostTransport {
 
   /**
    * Authorizes `threadId` in this profile and requests one fresh captured frame of `tabId` on demand.
-   * At most one capture may be in flight per tab; never streams or replays across disconnects.
+   * At most one capture may be in flight per tab; never streams or replays across disconnects. An agent's look waits for
+   * the one a watching device has on its way; a device's own is refused, and it asks again.
    */
   async captureFrame(
     threadId: string,
@@ -567,19 +575,19 @@ export class BrowserHostTransport {
     }
     this.authorizeAccess(options.callerThreadId, threadId)
     if (!options.observe) this.watchedAt.set(tabId, Date.now())
-    const pendingSize = this.sizing.get(tabId)
-    if (pendingSize) await pendingSize.catch(() => undefined)
-    const result = await this.dispatchRequest(
+    const exclusiveKey = `capture:${tabId}`
+    const before = () => this.sizing.get(tabId) ?? (options.observe ? this.inFlightKeys.get(exclusiveKey) : undefined)
+    const result = await this.sendAfter(before, options.signal, () => this.dispatchRequest(
       this.requireActiveSession(),
       'captureFrame',
       { threadId, tabId, ...(options.observe ? { observe: true as const } : {}) },
       options,
       {
         accept: (r) => 'frame' in r && r.frame.threadId === threadId && r.frame.tabId === tabId,
-        exclusiveKey: `capture:${tabId}`,
+        exclusiveKey,
         busyMessage: 'A frame capture is already in flight for this tab'
       }
-    )
+    ))
     this.authorizeAccess(options.callerThreadId, threadId)
     return result.frame
   }
@@ -614,7 +622,8 @@ export class BrowserHostTransport {
 
   /**
    * Authorizes `threadId` in this profile and sends one narrow typed input to `tabId` fenced by `documentVersion`.
-   * Bounded to one in-flight input per tab, cancellable, and never replayed across disconnects or reconnects.
+   * Bounded to one in-flight input per tab, cancellable, and never replayed across disconnects or reconnects. Waits for
+   * the tab's picture on its way: a hidden tab takes no input meanwhile.
    */
   async sendInput(
     threadId: string,
@@ -640,18 +649,20 @@ export class BrowserHostTransport {
     if (signIn !== undefined && (parsedInput.kind !== 'text' || !isSignInOrigin(signIn))) {
       throw new BrowserHostTransportError('invalid_request', 'A sign-in password goes with text and its site only')
     }
-    this.authorizeAccess(request.callerThreadId, threadId)
-    const result = await this.dispatchRequest(
-      this.requireActiveSession(),
-      'sendInput',
-      { threadId, tabId, documentVersion, input: parsedInput, ...(focus !== undefined ? { focus } : {}), ...(signIn !== undefined ? { signIn } : {}) },
-      request,
-      {
-        accept: (r) => 'input' in r && r.input.threadId === threadId && r.input.tabId === tabId,
-        exclusiveKey: `input:${tabId}`,
-        busyMessage: 'Input is already in flight for this tab'
-      }
-    )
+    const result = await this.sendAfter(() => this.inFlightKeys.get(`capture:${tabId}`), request.signal, () => {
+      this.authorizeAccess(request.callerThreadId, threadId)
+      return this.dispatchRequest(
+        this.requireActiveSession(),
+        'sendInput',
+        { threadId, tabId, documentVersion, input: parsedInput, ...(focus !== undefined ? { focus } : {}), ...(signIn !== undefined ? { signIn } : {}) },
+        request,
+        {
+          accept: (r) => 'input' in r && r.input.threadId === threadId && r.input.tabId === tabId,
+          exclusiveKey: `input:${tabId}`,
+          busyMessage: 'Input is already in flight for this tab'
+        }
+      )
+    })
     return result.input
   }
 
@@ -867,6 +878,15 @@ export class BrowserHostTransport {
     return this.active
   }
 
+  /**
+   * Sends once `next` has nothing left to wait for, or `signal` aborted (`send` then says so). Each wait ends by itself,
+   * at its request's timeout at the latest. Nothing comes between the last look and the send, so two that wait never both go.
+   */
+  private async sendAfter<T>(next: () => Promise<unknown> | undefined, signal: AbortSignal | undefined, send: () => Promise<T>): Promise<T> {
+    for (let work = next(); work && !signal?.aborted; work = next()) await untilAborted(work, signal).catch(() => undefined)
+    return send()
+  }
+
   private dispatchRequest<Op extends BrowserHostOp>(
     session: ActiveHostSession,
     op: Op,
@@ -892,24 +912,22 @@ export class BrowserHostTransport {
         new BrowserHostTransportError('busy', guard.busyMessage ?? 'A conflicting browser host request is already in flight')
       )
     }
-    if (this.pending.size >= this.maxPendingRequests) {
-      return Promise.reject(new BrowserHostTransportError('busy', 'Too many pending browser host requests'))
-    }
-
     const requestId = `br_${randomBytes(12).toString('base64url')}`
     const emitAbort = new AbortController()
 
     return new Promise<BrowserHostRequestMap[Op]['result']>((resolve, reject) => {
       const cancelRequest = (code: BrowserHostErrorCode, message: string, reason: string): void => {
         if (this.pending.get(requestId) !== entry) return
-        this.removePending(entry)
+        const sent = !entry.send
         entry.emitAbort.abort()
-        if (op === 'openTab') {
+        if (sent && op === 'openTab') {
           this.abandonedOpens.set(requestId, (params as BrowserHostRequestMap['openTab']['params']).threadId)
           // Bounded: an answer that never comes leaves nothing behind for long.
           if (this.abandonedOpens.size > 64) this.abandonedOpens.delete(this.abandonedOpens.keys().next().value!)
         }
-        this.sendBestEffortCancel(session, requestId, reason)
+        // Told before the next one takes its place, so the host never has more than it runs at once.
+        if (sent) this.sendBestEffortCancel(session, requestId, reason)
+        this.removePending(entry)
         reject(new BrowserHostTransportError(code, message))
       }
 
@@ -937,12 +955,9 @@ export class BrowserHostTransport {
           ? { cleanupSignal: () => options.signal?.removeEventListener('abort', onSignalAbort) }
           : {}),
         resolve: (value) => resolve(value as BrowserHostRequestMap[Op]['result']),
-        reject
+        reject,
+        send: () => this.emitRequest(session, entry, message)
       }
-
-      this.pending.set(requestId, entry)
-      if (entry.exclusiveKey) this.inFlightKeys.add(entry.exclusiveKey)
-
       const message = {
         kind: 'request',
         hostSessionId: session.hostSessionId,
@@ -951,27 +966,46 @@ export class BrowserHostTransport {
         params
       } as BrowserHostDownstreamMessage
 
-      void session.connection.emit(message, emitAbort.signal).catch((error: unknown) => {
-        if (this.pending.get(requestId) !== entry) return
-        this.removePending(entry)
-        if (error instanceof DomainRpcError && error.code === 'resource_limit') {
-          reject(new BrowserHostTransportError('busy', 'Browser host transport is busy'))
-          return
+      this.pending.set(requestId, entry)
+      if (entry.exclusiveKey) this.inFlightKeys.set(entry.exclusiveKey, new Promise((free) => { entry.freed = free }))
+      this.sendWaiting()
+    })
+  }
+
+  /** Sends the requests that wait, oldest first, while the host may be given more. */
+  private sendWaiting(): void {
+    // The ones of a host that is gone end with it (`detachSession`).
+    if (!this.active) return
+    const waiting = [...this.pending.values()].filter((entry) => entry.send)
+    const free = this.maxPendingRequests - (this.pending.size - waiting.length)
+    for (const entry of waiting.slice(0, Math.max(0, free))) {
+      const { send } = entry
+      entry.send = undefined
+      send!()
+    }
+  }
+
+  private emitRequest(session: ActiveHostSession, entry: PendingRequest, message: BrowserHostDownstreamMessage): void {
+    void session.connection.emit(message, entry.emitAbort.signal).catch((error: unknown) => {
+      if (this.pending.get(entry.requestId) !== entry) return
+      this.removePending(entry)
+      if (error instanceof DomainRpcError && error.code === 'resource_limit') {
+        entry.reject(new BrowserHostTransportError('busy', 'Browser host transport is busy'))
+        return
+      }
+      if (error instanceof DomainRpcError && error.code === 'connection_closed') {
+        if (this.active === session) {
+          this.detachSession(session, 'Browser host connection closed', { sendCancels: false })
         }
-        if (error instanceof DomainRpcError && error.code === 'connection_closed') {
-          if (this.active === session) {
-            this.detachSession(session, 'Browser host connection closed', { sendCancels: false })
-          }
-          reject(new BrowserHostTransportError('host_disconnected', 'Browser host connection closed'))
-          return
-        }
-        reject(
-          new BrowserHostTransportError(
-            'host_disconnected',
-            error instanceof Error ? error.message : 'Browser host delivery failed'
-          )
+        entry.reject(new BrowserHostTransportError('host_disconnected', 'Browser host connection closed'))
+        return
+      }
+      entry.reject(
+        new BrowserHostTransportError(
+          'host_disconnected',
+          error instanceof Error ? error.message : 'Browser host delivery failed'
         )
-      })
+      )
     })
   }
 
@@ -980,8 +1014,10 @@ export class BrowserHostTransport {
       this.pending.delete(entry.requestId)
     }
     if (entry.exclusiveKey) this.inFlightKeys.delete(entry.exclusiveKey)
+    entry.freed?.()
     clearTimeout(entry.timer)
     entry.cleanupSignal?.()
+    this.sendWaiting()
   }
 
   private sendBestEffortCancel(session: ActiveHostSession, requestId: string, reason: string): void {
@@ -1017,7 +1053,7 @@ export class BrowserHostTransport {
       if (entry.hostSessionId !== session.hostSessionId) continue
       this.removePending(entry)
       entry.emitAbort.abort()
-      if (opts.sendCancels) this.sendBestEffortCancel(session, entry.requestId, 'disconnected')
+      if (opts.sendCancels && !entry.send) this.sendBestEffortCancel(session, entry.requestId, 'disconnected')
       entry.reject(disconnectError)
     }
   }

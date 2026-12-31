@@ -59,6 +59,33 @@ export function manifest(version: string, options: { remote?: boolean } = {}): R
   }
 }
 
+/** `who` says which process answered and which accounts it was given; `wait` never answers. */
+export const ACCOUNTS_ENGINE = String.raw`#!/usr/bin/env node
+import { createInterface } from 'node:readline'
+const send = (message) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n')
+const given = process.env.ACCOUNTS ? JSON.parse(process.env.ACCOUNTS) : { accounts: [] }
+const who = { pid: process.pid, emails: given.accounts.map((account) => account.email), default: given.default ?? null, env: process.env.ACCOUNTS ?? '' }
+const tool = (name) => ({ name, description: name, inputSchema: { type: 'object', properties: {} }, annotations: { readOnlyHint: true } })
+createInterface({ input: process.stdin }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.id === undefined) return
+  if (message.method === 'initialize') send({ id: message.id, result: { protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'engine', version: '1.0.0' } } })
+  else if (message.method === 'tools/list') send({ id: message.id, result: { tools: [tool('who'), tool('wait')] } })
+  else if (message.method === 'tools/call' && message.params.name === 'who') send({ id: message.id, result: { content: [{ type: 'text', text: JSON.stringify(who) }] } })
+  else if (message.method === 'mousse/accounts/check') send({ id: message.id, result: who })
+  else if (message.method === 'ping') send({ id: message.id, result: {} })
+})
+process.stdin.on('end', () => process.exit(0))
+`
+
+/** `acme.tools` with an `accounts` setting that its server gets. */
+export function accountsManifest(): Record<string, any> {
+  const value = manifest('1.0.0')
+  value.contributes.mcpServers = [{ id: 'engine', transport: 'stdio', command: '${extensionRoot}/bin/engine.mjs', env: { ACCOUNTS: '${secret:accounts}' } }]
+  value.contributes.settings = [{ key: 'accounts', label: 'Accounts', kind: 'accounts', accounts: { appPassword: { createUrl: 'https://myaccount.google.com/apppasswords' } } }]
+  return value
+}
+
 export function authorityOf(manifestValue: Record<string, any>): EffectiveAuthority {
   const result = validateExtensionManifest(manifestValue)
   if (!result.ok) throw new Error(result.errors.join('\n'))
@@ -140,7 +167,7 @@ export interface Harness {
   downloads: Map<string, Uint8Array>
   teardowns: Array<{ extensionId: string; reason: TeardownReason; generation: number }>
   reconciles: Array<{ reason: string; extensionIds: string[] }>
-  deletedSecrets: Array<{ extensionId: string; slots: string[] }>
+  deletedSecrets: string[]
   /** Signs and accepts a catalog listing these releases; their ZIPs become downloadable. */
   publish(releases: Release[], options?: { catalogVersion?: number; expiresAt?: string; revocations?: ExtensionRevocationEntry[] }): Promise<void>
   cleanup(): Promise<void>
@@ -187,9 +214,7 @@ export async function createHarness(): Promise<Harness> {
     reconcile: async (reason, extensionIds) => {
       reconciles.push({ reason, extensionIds })
     },
-    deleteSecrets: (extensionId, slots) => {
-      deletedSecrets.push({ extensionId, slots })
-    }
+    deleteSecrets: (extensionId) => { deletedSecrets.push(extensionId) }
   })
   await installer.startup()
   let catalogVersion = 0

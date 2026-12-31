@@ -5,6 +5,7 @@ import { closeMmsContext, openMms } from '../mmsContext'
 import { CONFIG_HELP } from '../help'
 import { promptLine, promptSelect } from './chat'
 import { addProvider, providerAddOptions } from '../providerSetup'
+import { addSignedIn, CommandTerminal, signInProvider, signOutProvider, type SignInClient } from '../providerSignIn'
 
 export async function runConfig(args: ParsedArgs): Promise<void> {
   const { globals, subcommand, positional } = args
@@ -63,6 +64,7 @@ export async function runConfig(args: ParsedArgs): Promise<void> {
 
 async function runConfigProviders(args: ParsedArgs): Promise<void> {
   const { globals, flags } = args
+  if (args.positional.length) return runProviderAction(args)
   // The key is saved below, once the provider is added; the global `--api-key` only replaces one.
   const ctx = await openMms({ ...globals, provider: undefined, model: undefined, apiKey: undefined })
   const client = ctx.client
@@ -106,6 +108,33 @@ async function runConfigProviders(args: ParsedArgs): Promise<void> {
       configured: added.configured
     })
   } finally {
+    await closeMmsContext(ctx)
+  }
+}
+
+/** `config providers add|sign-in|sign-out <provider>`, in the profile `--profile` names. */
+async function runProviderAction({ globals, flags, positional }: ParsedArgs): Promise<void> {
+  const [action, provider] = positional
+  if (action !== 'add' && action !== 'sign-in' && action !== 'sign-out') exitWithError(`Unknown config providers action: ${action}. Use add, sign-in or sign-out.`, globals.mode)
+  if (!provider) exitWithError(`config providers ${action} requires a provider, such as claude or openrouter.`, globals.mode)
+  const method = flagString(flags, 'method')
+  const ctx = await openMms({ ...globals, provider: undefined, model: undefined, apiKey: undefined })
+  const { client, request } = ctx.client
+  const daemon: SignInClient = {
+    request,
+    onEvent: (handler) => client.onEvent(handler),
+    onConnectionClosed: (handler) => client.onConnectionClosed(handler),
+    subscribe: (after) => client.subscribe(after)
+  }
+  const terminal = new CommandTerminal(globals.mode)
+  try {
+    const result =
+      action === 'sign-out' ? await signOutProvider(daemon, provider)
+      : action === 'sign-in' ? await signInProvider(daemon, terminal, provider, method)
+      : await addSignedIn(daemon, terminal, provider, { thisComputer: flags.get('this-computer') === true, ...(method ? { method } : {}) })
+    writeOutput(globals.mode, result, () => result.message)
+  } finally {
+    terminal.close()
     await closeMmsContext(ctx)
   }
 }

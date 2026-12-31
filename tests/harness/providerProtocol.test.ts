@@ -62,6 +62,17 @@ describe('harness provider protocol', () => {
     }
   })
 
+  it('starts a sign-in without a browser here for another computer and for a terminal, which ends it when it is gone', async () => {
+    const signIn = vi.fn(async () => ({ operationId: 'op-1', instanceId: 'claude', kind: 'sign_in' }))
+    const base = context({ signIn } as unknown as Partial<HarnessInstances>)
+    const lifetime = new AbortController().signal
+    const from = (clientType: string) => dispatchMethod({ ...base, connection: { id: clientType, clientType, capabilities: new Set(), lifetime } } as unknown as HandlerContext, 'providers.instances.signIn', { instanceId: 'claude' })
+    for (const [clientType, options] of [['bridge', [{ remote: true }]], ['cli', [{ terminal: lifetime }]], ['gui', []]] as const) {
+      await from(clientType)
+      expect(signIn.mock.calls.at(-1)).toEqual(['claude', undefined, ...options])
+    }
+  })
+
   it('passes registry searches, file deletions and registry sources to the gateway', async () => {
     const search = vi.fn(async () => [])
     const removeInstall = vi.fn(async () => ({ removed: true, bytes: 1 }))

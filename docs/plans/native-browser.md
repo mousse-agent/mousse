@@ -4,7 +4,7 @@ A bot opens a tab on the host PC. A phone must see it before anyone opens the de
 
 ## Ownership
 
-- Electron main owns a single WebContentsView per live tab. The tab has one ID until close. The desktop panel and PiP mount the native view directly. A renderer reload, window close or PiP dismissal returns it to the hidden host. Only closing the tab ends it for all viewers.
+- Electron main owns a single WebContentsView per live tab. The tab has one ID until close. The desktop panel mounts the native view directly; a renderer reload or window close returns it to the hidden host. The collapsed sidebar's PiP is a preview: it shows small pictures of the hidden page, so the page keeps its own size there and shows whole. Only closing the tab ends it for all viewers.
 - MMS derives the session owner from the authenticated profile and thread. Independent threads have separate persistent partitions. A bot and its own threads use that bot's partition. An independent thread created on the user's behalf gets its own. Session sharing alone grants no tab access.
 - Each desktop owns its selection. Opening B for the agent leaves a person on A. The phone and collapsed sidebar PiP follow the agent target. Dismissing PiP lasts until the next sidebar open and close.
 - A remote viewer requests one frame at a time while visible. Closing the viewer stops requests. Viewing alone never grants input. A tunnel can expose a localhost preview separately, but cannot transfer the running document.
@@ -13,15 +13,15 @@ A bot opens a tab on the host PC. A phone must see it before anyone opens the de
 
 ## Desktop control
 
-A free tab accepts local input immediately, and the first click or key takes it for this window (`browser.host.control`, `used`), so no agent takes the keyboard halfway through a word. When an agent or another viewer holds it, Electron places a transparent input shield above the native view. **Take over** in the panel or PiP transfers control to the current window page. **Hand back** lets an interrupted run continue after observing again. Reloading the window ends the takeover and leaves that run paused.
+A free tab accepts local input immediately, and the first click or key takes it for this window (`browser.host.control`, `used`), so no agent takes the keyboard halfway through a word. When an agent or another viewer holds it, Electron places a transparent input shield above the native view. **Take over** in the panel or PiP transfers control to the current window page. The PiP takes no other input: a click on it opens the panel. **Hand back** lets an interrupted run continue after observing again. Reloading the window ends the takeover and leaves that run paused.
 
 Main sends the current document version with the control epoch. If the service first notices a navigation during takeover, it checks that the desktop already showed that document and that the prior epoch still matches. A later navigation or change of holder requires a fresh request.
 
 ## Remote bot access
 
-Use access allows `bots.browser.view` for tabs owned by the selected bot. The host checks access again before delivering each picture part. A Full device also receives the control epoch and whether its current connection holds the tab.
+Use access allows a live `mousse.botview` stream of the tabs owned by the selected bot, and `bots.browser.tab` to show another of them. Full access also allows `hold`, `send`, `resume` and closing a tab. The host checks access again after each lookup of the tabs.
 
-The viewer calls `bots.browser.control` with the displayed tab ID, document version and control epoch. Takeover and hand-back change the epoch. Input requires the same live connection that took control. A newer takeover cancels pending input on that tab. Refresh the picture after a refusal. Never retry a click or text insertion automatically.
+The viewer holds the tab of the last picture it has. Each input names the picture it was made on, and typed text the field it was meant for. A newer takeover cancels pending input on that tab. Never retry a click or text insertion automatically.
 
 ## Agent and viewer handoff
 
@@ -37,22 +37,22 @@ The laptop test in `tests/netEngine/checks/botRouter.test.ts` pairs two local se
 
 ## Implementation and acceptance
 
-1. Verify native tab lifetime, session isolation, hidden painting and independent input with real Electron. Check changing pixels before first show, after hidden navigation and after moving back from PiP on Wayland, macOS and Windows. Test two watched tabs. Check eventual delivery of the changed frame and reject input for an obsolete document.
+1. Verify native tab lifetime, session isolation, hidden painting and independent input with real Electron. Check changing pixels before first show, after hidden navigation and after moving back from the panel on Wayland, macOS and Windows. Test two watched tabs. Check eventual delivery of the changed frame and reject input for an obsolete document.
 2. Verify native sign-in, popup handling, persistence across restart and an authorized read with the spare Gmail account. Keep login data out of test artifacts. Begin with scoped Electron operations. Expose no raw debugger endpoint.
 3. Connect the main host to MMS and the desktop panel. Test overlays, resizing and reload, including when a bot starts before the desktop UI. Close a tab with work pending and verify the agent receives the closure.
 4. Connect the same host to remote clients. Test laptop input in A while the phone controls B, then competing input in B and hand back. Verify that a disconnected viewer cannot send stale events after reconnect.
 
-Native local rendering is required throughout. Do not ship a streamed desktop fallback or restore the previous worker, pilot routes or duplicate bot and thread controllers.
+Native local rendering is required wherever a person uses the page. The PiP's pictures are only a preview: do not ship a streamed desktop fallback or restore the previous worker, pilot routes or duplicate bot and thread controllers.
 
 ## Evidence from the Linux prototype
 
-Electron 44.12.2 on Wayland captured the first frame on a never-shown window but stalled on subsequent captures, including with no navigation. Mounting the live view on a temporary hidden BaseWindow for each requested frame restored painting. The native panel and PiP never use that capture path. The two-tab fixture also passed on X11, where the first sample after an edit can still be the previous frame. Input must be tested against the frame actually displayed.
+Electron 44.12.2 on Wayland captured the first frame on a never-shown window but stalled on subsequent captures, including with no navigation. Mounting the live view on a temporary hidden BaseWindow for each requested frame restored painting. The native panel never uses that capture path; the PiP's preview does, and holds the page awake meanwhile, or each picture would tell the page that it shows and hides again (`NativeTabs.preview`). An agent's own picture or input ends a preview's picture under way. On Linux, Chromium 152 keeps drawing the pictures of a page at the scale of the window the page was made in after it moves to a window of another scale, which misplaced an agent's clicks in the panel on a screen that is not at 1; the app turns the feature behind it off (`STALE_PAGE_SCALE_FEATURE` in `src/shared/chromiumSwitches.ts`). The two-tab fixture also passed on X11, where the first sample after an edit can still be the previous frame. Input must be tested against the frame actually displayed.
 
 On Linux, the native-tabs Electron fixtures run on the headless Ozone platform whatever `DISPLAY` says; only the takeover test uses X11, on a private Xvfb display. Software-only Wayland timed out on the first hidden capture. The hardware-accelerated Wayland experiment passed.
 
 A 400-frame Wayland run at 1024 × 768 produced no stale color samples. Capture took 34 ms at the median and 59 ms at the 95th percentile. This measures a local fixture with simple pages and excludes encoding and transport. In a separate JPEG test, the main process held about 290 MiB after a second idle and returned to 225 MiB after diagnostic garbage collection. Pacing alone did not remove that peak. Keep one capture in flight per tab and measure a real remote session before choosing a frame rate.
 
-In an isolated Linux desktop, the MMS agent browser opened a second local page while the first held an unsaved draft. The panel stayed on the first page. Collapsing it showed the second page in PiP, and opening PiP selected that same live page. Takeover in PiP and repeated hand-back in the panel kept the same live page. Closing the desktop to the tray and reopening it preserved the draft and host connection.
+In an isolated Linux desktop, the MMS agent browser opened a second local page while the first held an unsaved draft. The panel stayed on the first page. Collapsing it showed the second page in PiP, and opening PiP selected that same live page. Takeover in PiP and repeated hand-back in the panel kept the same live page. (PiP mounted the live view then; it shows pictures of it now.) Closing the desktop to the tray and reopening it preserved the draft and host connection.
 
 The Electron restart fixture verified a persistent test preference and isolation from a separate thread. The Gmail probe reached password entry but could not confirm inbox readiness. Real sign-in and restart remain open. No account data belongs in the fixture.
 

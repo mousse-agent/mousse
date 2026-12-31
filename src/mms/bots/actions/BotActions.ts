@@ -1,5 +1,5 @@
 import { actionPlace } from './BotAlone'
-import { BOT_ALONE_HOURLY_CALLS, BOT_ALONE_DAILY_CALLS } from '../../../shared/bots/personal/definition'
+import { BOT_ALONE_HOURLY_CALLS, BOT_ALONE_DAILY_CALLS, type BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { unmistakableCredential } from '../../../shared/secretShapes'
 import { botActionRefusalText, isBotActionRefusalCode, type BotActionRefusalCode } from '../../../shared/bots/personal/actionRefusal'
 import { notice, quoted } from '../../../shared/mousseContext'
@@ -10,11 +10,11 @@ export const BOT_CHAT_ACTION_MS = 60_000
 import { registerHeldCalls } from './lifecycle'
 import { randomUUID } from 'node:crypto'
 import type { MousseSettings } from '../../../shared/settings'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMcpTool } from '../../../shared/bots/personal/authority'
 import type { BotActivationRow, BotStore } from '../store/BotStore'
 import { canonicalJson, shortHash } from '../../integrations/revision'
 import { maskMemoryCredentials } from '../memory/guard'
+import type { ReviewRead } from '../memory/itemReviews'
 import { plainText, type BotMcpCallOutcome } from '../mcp/BotMcp'
 import type { ToolOutcome } from '../../run/mcp/appTools/types'
 
@@ -199,6 +199,7 @@ export function actionContinuation(action: Pick<ActionRow, 'status' | 'result_js
   if (forgotten) return `${line} The saved details of this outcome were removed.`
   return `${line}${['done', 'failed', 'withdrawn', 'expired'].includes(action.status) ? `\n${result?.text ?? 'Carry on without it.'}` : ''}`
 }
+export interface GroupStill { still(): boolean }
 interface Host {
   store: BotStore
   enabled(): boolean
@@ -207,15 +208,28 @@ interface Host {
   refresh(tool?: BotMcpTool, botId?: string): Promise<boolean | void>
   park(row: BotActivationRow): void
   origin(row: BotActivationRow): 'owner' | 'unattended' | undefined
+  /** Where the owner asked, when it was in a chat Group: named on the card. */
+  askedIn?(row: BotActivationRow): string | undefined
+  /**
+   * Only for a call held by a Group's turn: whether the owner may still ask there and still reads alone, as when it was
+   * held. Undefined when that is over; rejects when it can't be checked now. `still` says at any later moment whether
+   * what was checked holds.
+   */
+  group?(row: BotActivationRow): Promise<GroupStill | undefined> | undefined
   schema(tool: BotMcpTool): unknown
   binding(row: BotActivationRow, tool: BotMcpTool): unknown | undefined
   alone?(row: BotActivationRow, tool: BotMcpTool, place: Record<string, unknown> | undefined, args: Record<string, unknown>, dispatch: string): string | undefined
   obsolete(action: ActionRow): boolean
+  /** The findings of other requests that `row`'s running turn has read (they count as settled only once it ends). */
+  readFindings?(row: BotActivationRow): ReviewRead[]
+  /** Why a call made after reading `read` no longer fits its saved request; `words`: its owner's words or a note, which its next turn has. */
+  outdated?(row: BotActivationRow, read: readonly ReviewRead[]): { reason: string; words?: true } | undefined
   post(row: BotActivationRow, id: string, text: string): void
   sentAlone?(): void
   settled(row: BotActivationRow): void
   publish(messageId: string): void
-  ownerAnswered(row: BotActivationRow): void
+  /** The owner answered card `actionId` (inside its transaction), on the device `from` (absent: this computer). */
+  ownerAnswered(row: BotActivationRow, actionId: string, from: BotOwnerTurn | undefined): void
   held(): void
   forgottenRequest(row: BotActivationRow): void
   /**
@@ -227,7 +241,9 @@ interface Host {
   execute(row: BotActivationRow, tool: BotMcpTool, args: Record<string, unknown>, action: ActionRow): Promise<BotMcpCallOutcome>
 }
 const pending = new Set(['open', 'approved', 'running'])
+const outdatedText = (reason: string) => `This request changed since you made this call, so nothing was sent: ${reason}. Check the call against the request as it is now before you ask again.`
 export class BotActionChanged extends Error { constructor(message: string, readonly code = 'bot_action_changed') { super(message) } }
+const groupChanged = () => new BotActionChanged(botActionRefusalText('bot_action_group_changed'), 'bot_action_group_changed')
 const changed = () => new BotActionChanged('This changed since you saw it. Check it again before sending.')
 export class BotActions {
   private warming?: Promise<void>
@@ -240,6 +256,8 @@ export class BotActions {
    */
   private readonly retired = new Map<string, BotActionChanged>()
   private readonly answering = new Set<string>()
+  /** The Group checks of calls that are sending, read once more as the last thing before the server sees them. */
+  private readonly groups = new Map<string, GroupStill>()
   constructor(private readonly host: Host) {
     registerHeldCalls(host.store.db, {
       endWork: (id, to) => this.withdrawWork(id, to),
@@ -352,6 +370,28 @@ export class BotActions {
       if (this.host.obsolete(a as unknown as ActionRow) && this.transition(String(a.id), String(a.status), 'withdrawn', { text: this.host.store.activation(String(a.activation_id))?.trigger.kind === 'schedule' ? 'This schedule or its tool changed since you saw it. Nothing was sent. Carry on without it.' : 'This tool or its permission changed, so nothing was sent. Carry on without it.' }, this.host.store.activation(String(a.activation_id))?.trigger.kind === 'schedule' ? 'bot_action_schedule_changed' : 'bot_action_permission_changed')) this.host.store.db.afterCommit(() => this.finish(a as unknown as ActionRow))
     }
   }
+  private outdated(action: ActionRow): string | undefined {
+    const row = this.host.store.activation(action.activation_id)
+    const reason = row && this.host.outdated?.(row, JSON.parse(action.card_json ?? '{}').read ?? [])?.reason
+    return reason && outdatedText(reason)
+  }
+  /**
+   * The saved request a call was made for changed (its owner's words, a finding, a newer attempt): what waits for Send, or
+   * for its service, is withdrawn, so no tap sends the old arguments, and its work goes on to look again. One that already
+   * connects is refused by its last check (`assertRunning`), and one the server may have seen finishes.
+   */
+  withdrawOutdated(scope: { botId?: string; activationId?: string } = {}): void {
+    for (const action of this.host.store.all("SELECT * FROM bot_actions WHERE kind = 'mcp' AND status IN ('open', 'approved') AND (? IS NULL OR bot_id = ?) AND (? IS NULL OR activation_id = ?)",
+      scope.botId ?? null, scope.botId ?? null, scope.activationId ?? null, scope.activationId ?? null) as unknown as ActionRow[]) this.retireOutdated(action)
+  }
+  private retireOutdated(action: ActionRow): boolean {
+    const text = this.outdated(action)
+    if (!text) return false
+    this.host.store.db.transaction(() => {
+      if (this.transition(action.id, action.status, 'withdrawn', { text }, 'bot_action_binding_changed')) this.host.store.db.afterCommit(() => this.finish(action))
+    })
+    return true
+  }
   get(id: string): ActionRow | undefined { return this.host.store.get('SELECT * FROM bot_actions WHERE id = ?', id) as unknown as ActionRow | undefined }
   forWork(id: string): ActionRow | undefined {
     return this.host.store.get("SELECT * FROM bot_actions WHERE kind = 'mcp' AND activation_id = ? ORDER BY rowid DESC LIMIT 1", id) as unknown as ActionRow | undefined
@@ -415,6 +455,11 @@ export class BotActions {
       return this.refuse(row, refused, refused.status === 'expired' ? 'This expired, so nothing was sent. Carry on without it; do not ask for it again unless your owner writes.' : 'Your owner chose Not now; nothing was sent. Do not ask again unless they write; carry on without it and say in your report what you skipped.')
     const binding = this.host.binding(row, tool)
     if (!binding) return { text: 'This tool changed. Carry on without it.', isError: true }
+    const read = this.host.readFindings?.(row) ?? []
+    const late = this.host.outdated?.(row, read)
+    // A finding is read in this turn (or decided elsewhere), then the call is made again. New words and notes come with the
+    // work's next turn, so that call waits for nothing: it is withdrawn as it is made, with no card.
+    if (late && !late.words) return { text: `Nothing was held or sent: ${late.reason}. If that is not possible now, say in your report what you would have sent and why it waits.`, isError: true }
     const exact = JSON.stringify(args)
     const review = reviewArguments(args, this.host.schema(tool))
     if (exact.length > ACTION_MAX_ARGUMENT_CHARS)
@@ -430,6 +475,7 @@ export class BotActions {
     const capped = !!exception && (Number(counts?.hour) >= BOT_ALONE_HOURLY_CALLS || Number(counts?.day) >= BOT_ALONE_DAILY_CALLS)
     const alone = exception && !capped
     const capNote = capped ? `${this.host.name(row.botId)} has used ${Number(counts?.hour) >= BOT_ALONE_HOURLY_CALLS ? `this action ${counts?.hour} times this hour` : `tools ${counts?.day} times today`}. Send this one too?` : undefined
+    const askedIn = this.host.askedIn?.(row)
     const id = `action_${randomUUID()}`
     const messageId = `bm_${id}`
     this.host.store.db.transaction(() => {
@@ -438,15 +484,17 @@ export class BotActions {
       this.host.store.run(`INSERT INTO bot_actions(id, call_key, bot_id, activation_id, lane, kind, target_json, exec_args,
         args_json, args_digest, binding_json, place_json, bot_note, card_json, status, message_id, expires_at, created_at, answered_at, answered_device)
         VALUES(?, ?, ?, ?, ?, 'mcp', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      id, callKey, row.botId, row.id, row.lane, JSON.stringify({ server: tool.server, tool: tool.tool }), exact, JSON.stringify(review.args), actionDigest(JSON.parse(exact)), JSON.stringify(binding), place ? JSON.stringify(place) : null, null, alone ? null : JSON.stringify({ hasHiddenValues: review.hasHiddenValues, title: capNote ?? readableActionTitle(tool.tool), actionTitle: readableActionTitle(tool.tool), serverName: tool.serverName, ...(invocationId ? { invocationId } : {}) }), alone ? 'approved' : 'open', messageId,
+      id, callKey, row.botId, row.id, row.lane, JSON.stringify({ server: tool.server, tool: tool.tool }), exact, JSON.stringify(review.args), actionDigest(JSON.parse(exact)), JSON.stringify(binding), place ? JSON.stringify(place) : null, null, alone ? null : JSON.stringify({ hasHiddenValues: review.hasHiddenValues, title: capNote ?? readableActionTitle(tool.tool), actionTitle: readableActionTitle(tool.tool), serverName: tool.serverName, ...(askedIn ? { askedIn } : {}), ...(read.length ? { read } : {}), ...(invocationId ? { invocationId } : {}) }), alone ? 'approved' : 'open', messageId,
       // expires_at is retained for older settled rows; open rows have no deadline.
       '9999-12-31T23:59:59.999Z', this.host.store.now(), alone ? this.host.store.now() : null, alone ? exception : null)
       if (alone) return
       // Work waits for the answer; a chat turn ends at once and frees the chat (the card outlives it).
       if (row.lane !== 'chat') this.host.park(row)
+      if (late) { this.transition(id, 'open', 'withdrawn', { text: outdatedText(late.reason) }, 'bot_action_binding_changed'); return }
       this.host.post(row, messageId, `${tool.serverName} · ${tool.tool}\n${review.hasHiddenValues ? 'Hidden values will be sent.\n' : ''}${JSON.stringify(review.args)}`)
     })
     if (alone) return this.runApproved(id).then(() => JSON.parse(this.get(id)?.result_json ?? '{"text":"Nothing was sent.","isError":true}'))
+    if (late) return { text: 'Nothing was held or sent: something was added to this request, or it changed. End your turn now; your next one has it.' }
     this.host.held()
     return { text: 'This call is held for your owner. End your turn now.' }
   }
@@ -518,6 +566,10 @@ export class BotActions {
     const retired = this.retired.get(id)
     if (retired) throw retired
     if (this.host.store.registry(action.bot_id)?.pausedReason === 'owner') throw new BotActionChanged('This bot was paused, so nothing was sent. Carry on without it when resumed.', 'bot_action_owner_paused')
+    // Its request changed while it connected. From here on the server may have it, and a later change never undoes that.
+    const late = this.outdated(action)
+    if (late) throw new BotActionChanged(late, 'bot_action_binding_changed')
+    if (this.groups.get(id)?.still() === false) throw groupChanged()
     this.dispatched.add(id)
   }
   /** Admission may retire stale lifecycle state; it never approves or dispatches the call. */
@@ -543,6 +595,8 @@ export class BotActions {
       throw new BotActionChanged('This changed since you saw it. Nothing was sent.', 'bot_action_schedule_changed')
     }
     if (!action || action.status !== 'open' || action.args_digest !== input.digest || !this.valid(action, true)) throw changed()
+    if (input.answer === 'send' && (settle ? this.retireOutdated(action) : this.outdated(action)))
+      throw new BotActionChanged(botActionRefusalText('bot_action_binding_changed'), 'bot_action_binding_changed')
     if (input.answer === 'send' && !this.host.binding(row!, JSON.parse(action.target_json))) {
       // Admission is synchronous at the bridge. Refuse before effects, then warm for a later tap.
       this.warming ??= Promise.resolve().then(async () => { await this.host.refresh() }).catch(() => {}).finally(() => { this.warming = undefined })
@@ -552,33 +606,48 @@ export class BotActions {
     return action
   }
   /**
-   * `from`: another device's tap (its limit here and its Net node id); the result turn is held to it as a message from
-   * it would be (`BotEngine.actionResultInTx`). Absent: this computer's window.
+   * `from`: another device's tap (its node); the result turn comes from there, as a message from it would
+   * (`BotEngine.actionResultInTx`). Absent: this computer's window.
    */
-  async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
+  async answer(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: BotOwnerTurn }): Promise<{ status: string }> {
     if (this.answering.has(input.actionId)) throw changed()
     this.answering.add(input.actionId)
     try { return await this.answerOnce(input) }
     finally { this.answering.delete(input.actionId) }
   }
-  /** Saves the answering device with the answer, inside its transaction and before the call moves on. */
-  private answeredFrom(id: string, from: { limit: PermissionMode; node?: string } | undefined): void {
-    if (from) this.host.store.run("UPDATE bot_actions SET answered_from_json = ? WHERE id = ? AND status = 'open'", JSON.stringify({ limit: from.limit, ...(from.node ? { node: from.node } : {}) }), id)
+  /** Before a call from a Group's turn is approved: withdrawn when the Group changed, left open when that can't be checked now. */
+  private async askedStill(action: ActionRow): Promise<void> {
+    const row = this.host.store.activation(action.activation_id)
+    const check = row && this.host.group?.(row)
+    if (!check) return
+    const group = await check.catch(() => { throw new BotActionChanged(botActionRefusalText('bot_action_unreachable', { serverName: 'The Group' }), 'bot_action_unreachable') })
+    if (group) return
+    this.withdrawFromGroup(action.id)
+    throw groupChanged()
   }
-  private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
+  private withdrawFromGroup(id: string): void {
+    const action = this.get(id)
+    if (action && this.transition(id, action.status, 'withdrawn', { text: groupChanged().message }, 'bot_action_group_changed')) this.finish(action)
+  }
+  /** Saves the answering device with the answer, inside its transaction and before the call moves on. */
+  private answeredFrom(id: string, from: BotOwnerTurn | undefined): void {
+    if (from) this.host.store.run("UPDATE bot_actions SET answered_from_json = ? WHERE id = ? AND status = 'open'", JSON.stringify({ node: from.node }), id)
+  }
+  private async answerOnce(input: { actionId: string; digest: string; answer: 'send' | 'not_now'; from?: BotOwnerTurn }): Promise<{ status: string }> {
     if (input.answer === 'send') {
       const held = this.get(input.actionId)
       if (held?.status === 'open' && held.args_digest === input.digest && await this.host.refresh(JSON.parse(held.target_json), held.bot_id) === false) {
         const service = JSON.parse(held.card_json ?? '{}').serverName ?? 'The service'
         throw new BotActionChanged(botActionRefusalText('bot_action_unreachable', { serverName: service }), 'bot_action_unreachable')
       }
+      if (held?.status === 'open' && held.args_digest === input.digest) await this.askedStill(held)
     }
     const action = this.checked(input, true)
     if (input.answer === 'not_now') {
       this.host.store.db.transaction(() => {
         this.answeredFrom(action.id, input.from)
         if (!this.transition(action.id, 'open', 'declined', { text: 'Your owner chose Not now; nothing was sent. Carry on without it and say what you skipped.' })) throw changed()
-        this.host.ownerAnswered(this.host.store.activation(action.activation_id)!)
+        this.host.ownerAnswered(this.host.store.activation(action.activation_id)!, action.id, input.from)
       })
       this.finish(action)
       return { status: 'declined' }
@@ -586,7 +655,7 @@ export class BotActions {
     this.host.store.db.transaction(() => {
       this.answeredFrom(action.id, input.from)
       if (!this.transition(action.id, 'open', 'approved')) throw changed()
-      this.host.ownerAnswered(this.host.store.activation(action.activation_id)!)
+      this.host.ownerAnswered(this.host.store.activation(action.activation_id)!, action.id, input.from)
     })
     this.host.held()
     await this.runApproved(action.id, true)
@@ -594,6 +663,19 @@ export class BotActions {
   }
   private async runApproved(id: string, refresh = false): Promise<void> {
     if (refresh) await this.host.refresh()
+    const asked = this.get(id)
+    const from = asked && this.host.store.activation(asked.activation_id)
+    const check = asked?.status === 'approved' && from ? this.host.group?.(from) : undefined
+    if (check) {
+      const group = await check.catch(() => 'unknown' as const)
+      // It keeps waiting, as for a service that can't be reached: tried again later, or never sent once its time is over.
+      if (group === 'unknown') return this.expireDue()
+      if (!group) { if (this.get(id)?.status === 'approved') this.withdrawFromGroup(id); return }
+      return this.sendApproved(id, group)
+    }
+    return this.sendApproved(id)
+  }
+  private async sendApproved(id: string, group?: GroupStill): Promise<void> {
     this.withdrawDisabled()
     const action = this.get(id)
     if (!action || action.status !== 'approved') return
@@ -603,6 +685,7 @@ export class BotActions {
       this.finish(action)
       return
     }
+    if (this.retireOutdated(action)) return
     const row = this.valid(action)
     if (!row) {
       const current = this.host.store.activation(action.activation_id)
@@ -616,6 +699,7 @@ export class BotActions {
     // Separate autocommits: a restart can distinguish approved from a call that may have reached the server.
     if (!action.exec_args || !this.transition(id, 'approved', 'running')) return
     this.executing.add(id)
+    if (group) this.groups.set(id, group)
     try {
       const result = await this.host.execute(row, JSON.parse(action.target_json), JSON.parse(action.exec_args), action)
       // A transport failure can have happened after the server acted. Never promise that retrying is safe.
@@ -626,6 +710,7 @@ export class BotActions {
       this.executing.delete(id)
       this.dispatched.delete(id)
       this.retired.delete(id)
+      this.groups.delete(id)
     }
     if (action.card_json === null) this.host.sentAlone?.()
     this.finish(action)
@@ -645,6 +730,7 @@ export class BotActions {
     this.withdrawDisabled()
     this.host.store.pruneWorkRefusals()
     this.withdrawChanged()
+    this.withdrawOutdated()
     this.expireDue()
     const interrupted = this.host.store.all("SELECT id FROM bot_actions WHERE status IN ('running', 'approved')")
     if (interrupted.length || this.host.store.get("SELECT 1 FROM bot_actions WHERE status = 'open' LIMIT 1")) await this.host.refresh()

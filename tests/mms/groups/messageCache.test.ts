@@ -43,24 +43,28 @@ import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthServ
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import type { SecretCodec } from '../../../src/mms/providers/secretCodec'
 import { registerGroupWatch } from '../../../src/mms/groups/registerMethods'
+import { validKept } from '../../../src/mms/groups/validation'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { groupList, unpackCopy } from '../../../src/shared/groupCopy'
+import type { GroupMessagePage } from '../../../src/shared/groupMessages'
 import { GROUP_CHAT_METHODS, type GroupForgotten } from '../../../src/shared/groups'
+import { wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 // The inputs that decide what is kept and shown again:
 // - order: an answer to a call made before access or the account was lost
 // - access: listed, not listed, another member, channel taken away, offered but not joined, refused, left, watch ended
 // - account: same, signed out, another, not known yet; profile: another home
-// - messages: next page, gap, older page, retention, a server restored from a backup, a re-read, with and without details
+// - messages: next page, gap, older page, retention, a server restored from a backup, a re-read
 // - disk: restart, damaged file, too many channels, too many bytes, too old, unencrypted from an earlier build
 // - OS vault: there, not there, gone since, another OS account's
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const G = hex(0xa1), G2 = hex(0xa2), GENERAL = hex(0xc1), DESIGN = hex(0xc2), ME = hex(0xe1), JO = hex(0xe2)
 const DAY = 86_400_000
 
-/** A Groups server with the paging rules of mousse-spaces-client: 12 messages a page, `limit` past that. */
+/** A Groups server that gives 12 messages a page. What happens live is in `keptLive.test.ts`. */
 function server() {
   const texts = (count: number, tag = 'm') => Array.from({ length: count }, (_, i) => `${tag}${i + 1}`)
   return {
@@ -68,12 +72,16 @@ function server() {
     retentionDays: 0,
     floor: 0,
     denied: new Set<string>(),
+    busy: new Set<string>(),
     discovered: new Set<string>(),
     unreachable: new Map<string, string>(),
     groups: new Map([[G, [GENERAL, DESIGN]], [G2, [GENERAL]]]),
     messages: new Map([[`${G}/${GENERAL}`, texts(3)], [`${G}/${DESIGN}`, texts(2, 'd')], [`${G2}/${GENERAL}`, texts(1, 'x')]]),
     texts,
     ids: 0x1000,
+    now: Date.now as () => number,
+    /** When each message of a channel was written: as it was first seen here. */
+    times: new Map<string, number[]>(),
     asked: [] as string[],
     /** Runs when a call reaches the server, before it answers. */
     reached: undefined as ((op: string) => void) | undefined
@@ -83,7 +91,7 @@ type Server = ReturnType<typeof server>
 
 function reply(s: Server, op: string, input: Record<string, string>): unknown {
   const refuse = (code: string) => ({ error: code })
-  const channel = (id: string) => ({ channelId: id, name: id === GENERAL ? 'general' : `c${id.slice(-4)}`, isGeneral: id === GENERAL, unread: 0 })
+  const channel = (id: string) => ({ channelId: id, name: id === GENERAL ? 'general' : `c${id.slice(-4)}`, isGeneral: id === GENERAL, unread: 0, unreadReplies: 0 })
   const summary = (groupId: string) => ({
     groupId, name: 'Team', revision: '1', myMemberId: s.me, role: 'member', membersCanAddChannels: true, membersCanInvite: false,
     channels: s.groups.get(groupId)!.map(channel)
@@ -93,6 +101,7 @@ function reply(s: Server, op: string, input: Record<string, string>): unknown {
   s.asked.push(op)
   s.reached?.(op)
   if (s.denied.has(op)) return refuse('access_denied')
+  if (s.busy.has(op)) return refuse('busy')
   if (op === 'groups.list') {
     // One Group a page, as the client lists them.
     const ids = [...s.groups.keys()]
@@ -110,17 +119,21 @@ function reply(s: Server, op: string, input: Record<string, string>): unknown {
       }
     }
   if (op === 'groups.leave') return { result: { revision: '2' } }
-  if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: (input.channelIds as unknown as string[]).map((channelId) => ({ channelId, head: '0' })) } }
-  const all = (s.messages.get(`${input.groupId}/${input.channelId}`) ?? []).map((text, i) => ({ messageId: hex(s.ids + i), sequence: String(i + 1), memberId: JO, text }))
-  const head = all.length
-  const kept = all.slice(s.floor)
-  const floor = s.floor ? { floor: String(s.floor) } : {}
-  const page = (messages: typeof all) => ({ result: { groupId: input.groupId, channelId: input.channelId, head: String(head), ...floor, messages } })
-  if (op === 'groups.history') return page(kept.filter((m) => Number(m.sequence) < Number(input.before)).slice(-12))
-  if (input.after === undefined) return page(kept.slice(-12))
-  if (Number(input.after) > head) return refuse('invalid_request')
-  const next = kept.filter((m) => Number(m.sequence) > Number(input.after))
-  return next.length > 12 ? refuse('limit') : page(next)
+  if (op === 'groups.watch') return { result: { groupId: input.groupId, channels: (input.channelIds as unknown as string[]).map((channelId) => ({ channelId, place: 'p', head: '0' })) } }
+  const key = `${input.groupId}/${input.channelId}`
+  const said = s.messages.get(key) ?? []
+  const times = (s.times.get(key) ?? []).slice(0, said.length)
+  s.times.set(key, times)
+  const kept = said.map((text, i) => ({ text, at: (times[i] ??= s.now()), messageId: hex(s.ids + i), sequence: String(i + 1) })).slice(s.floor)
+  const rows = (op === 'groups.history' ? kept.filter((m) => Number(m.sequence) < Number(input.before)) : kept).slice(-12)
+  // The newest message is the first send asked about.
+  const [sent] = (input.clientMessageIds as string[] | undefined) ?? []
+  const messages = rows.map(({ at, ...m }, i) => wireMessage({ ...m, memberId: JO, created: at, committed: at, ...(sent && i === rows.length - 1 ? { clientMessageId: sent } : {}) }))
+  return {
+    result: wirePage(input as never, messages, {
+      head: String(said.length), ...(s.floor ? { floor: String(s.floor) } : {}), ...(rows.length && rows[0] !== kept[0] ? { older: true } : {})
+    }, op === 'groups.history' ? { before: input.before } : {})
+  }
 }
 
 let home: string
@@ -154,6 +167,7 @@ function clientOf(s: Server) {
 function start(s: Server, options: { folder?: string; now?: () => number; codec?: SecretCodec } = {}) {
   const folder = options.folder ?? home
   const child = clientOf(s)
+  if (options.now) s.now = options.now
   const groups = new GroupService('p', folder, vi.fn(), () => child)
   const cache = new GroupMessageCache(new MessageVault(join(folder, 'cache'), () => options.codec ?? (vaultOfThisUser.codec as SecretCodec)), options.now)
   groups.setMessageCache(cache)
@@ -170,8 +184,11 @@ function start(s: Server, options: { folder?: string; now?: () => number; codec?
       do cursor = (await groups.call('groups.list', cursor ? { cursor } : {})).next
       while (cursor)
     },
-    read: (channelId = GENERAL, groupId = G, after?: string) => groups.call('groups.open', { groupId, channelId, ...(after ? { after } : {}) }),
-    texts: (channelId = GENERAL, groupId = G) => groups.cached({ groupId, channelId }).page?.messages.map((m) => m.text) ?? null
+    read: (channelId = GENERAL, groupId = G) => groups.call('groups.open', { groupId, channelId }),
+    texts(channelId = GENERAL, groupId = G) {
+      const page = groups.cached({ groupId, channelId }).page
+      return page ? groupList(unpackCopy(page)).map((m) => m.text) : null
+    }
   }
 }
 /** Reads #general and #design of the first Group and #general of the second. */
@@ -204,9 +221,20 @@ describe('kept Group messages', () => {
       members: [{ memberId: JO, name: 'Jo' }]
     })
     expect(again.texts()).toEqual(['m1', 'm2', 'm3'])
+    expect(again.groups.cached({ groupId: G, channelId: GENERAL }).page?.messages.map((m) => m.committed)).toEqual(s.times.get(`${G}/${GENERAL}`))
     expect(s.asked).toEqual(['groups.list', 'groups.list'])
     // Someone who wrote nothing here is not written to disk.
     expect(readableNow().map((file) => file.text).join()).not.toContain('Silent')
+  })
+
+  it.each(['groups.open', 'groups.history'] as const)('tell only the window that asked which send a message of %s was', async (method) => {
+    const app = await readAll(server())
+    const sent = hex(0x5e)
+    const page = await app.groups.call(method, { groupId: G, channelId: GENERAL, clientMessageIds: [sent], ...(method === 'groups.history' ? { before: '4' } : {}) } as never)
+    expect((page as GroupMessagePage).messages.map((m) => m.clientMessageId)).toEqual([undefined, undefined, sent])
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
+    expect(JSON.stringify(app.groups.cached({ groupId: G, channelId: GENERAL }))).not.toContain(sent)
+    expect(readableNow().map((file) => file.text).join()).not.toContain(sent)
   })
 
   const loseGroup = { [G]: null, [G2]: ['x1'] }
@@ -242,6 +270,26 @@ describe('kept Group messages', () => {
     expect(again.texts()).toBeNull()
   })
 
+  it('forgets a Group when its watch starts, loses access and disconnects in the same turn', async () => {
+    const s = server()
+    const app = await readAll(s)
+    expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
+    s.reached = (op) => {
+      if (op !== 'groups.watch') return
+      // Just after the reply, before the promise for it resumes.
+      queueMicrotask(() => {
+        app.push({ ev: 'groups.changed', groupId: G, reason: 'ended', error: 'access_denied' })
+        app.push({ ev: 'groups.changed', groupId: G, reason: 'message' }) // malformed, stops the client
+      })
+    }
+    const changes = vi.fn()
+    await expect(app.groups.watch({ groupId: G, channelIds: [GENERAL] }, 'w', changes)).rejects.toMatchObject({ code: 'unavailable' })
+    expect(app.texts()).toBeNull()
+    expect(filesOf(G)).toHaveLength(0)
+    expect(changes).toHaveBeenCalledWith({ groupId: G, reason: 'ended', error: 'access_denied' })
+    expect(app.texts(GENERAL, G2)).toEqual(['x1'])
+  })
+
   it.each(['groups.open', 'groups.channels.info', 'the list'])('forget only the channel taken away, told by %s', async (by) => {
     const s = server()
     const app = await readAll(s)
@@ -259,7 +307,9 @@ describe('kept Group messages', () => {
   it('stay through failures that say nothing about access, and an unfinished list', async () => {
     const s = server()
     const app = await readAll(s)
-    await expect(app.read(GENERAL, G, '99')).rejects.toMatchObject({ code: 'invalid_request' })
+    s.busy.add('groups.open')
+    await expect(app.read()).rejects.toMatchObject({ code: 'busy' })
+    s.busy.clear()
     s.unreachable.set(G, 'no_capacity')
     await app.list()
     expect(app.texts()).toEqual(['m1', 'm2', 'm3'])
@@ -332,8 +382,8 @@ describe('kept Group messages', () => {
     expect([app.texts(), files()]).toEqual([null, []])
   })
 
-  it.each<[string, (s: Server, app: ReturnType<typeof start>) => Promise<unknown>, string[]]>([
-    ['the next messages', (s, app) => (s.messages.get(`${G}/${GENERAL}`)!.push('m4'), app.read(GENERAL, G, '3')), ['m1', 'm2', 'm3', 'm4']],
+  it.each<[string, (s: Server, app: ReturnType<typeof start>) => Promise<unknown>, string[] | null]>([
+    ['the next messages', (s, app) => (s.messages.get(`${G}/${GENERAL}`)!.push('m4'), app.read()), ['m1', 'm2', 'm3', 'm4']],
     ['the same page again', (_s, app) => app.read(), ['m1', 'm2', 'm3']],
     ['the latest page after a gap', (s, app) => (s.messages.set(`${G}/${GENERAL}`, s.texts(30)), app.read()), server().texts(30).slice(18)],
     ['older pages that close a gap', async (s, app) => {
@@ -342,17 +392,24 @@ describe('kept Group messages', () => {
       await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '19' })
       await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '7' })
     }, server().texts(30)],
-    ['retention', (s, app) => ((s.floor = 2), app.read(GENERAL, G, '3')), ['m3']],
-    ['retention of everything', (s, app) => ((s.floor = 3), app.read(GENERAL, G, '3')), []],
+    ['nothing of the run before a gap, also when a page of it comes late', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, s.texts(100))
+      await app.read()
+      s.messages.get(`${G}/${GENERAL}`)!.push(...s.texts(300).slice(100))
+      await app.read()
+      await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '89' })
+    }, server().texts(300).slice(288)],
+    ['retention', (s, app) => ((s.floor = 2), app.read()), ['m3']],
+    ['retention of everything', (s, app) => ((s.floor = 3), app.read()), []],
     ['a server restored to an earlier message', (s, app) => (s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2']), app.read()), ['m1', 'm2']],
-    ['a server restored to before its retention removed any', async (s, app) => {
+    ['nothing that retention removed, also from a server restored to before that', async (s, app) => {
       s.floor = 2
       await app.read()
       s.floor = 0
       s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2'])
       await app.read()
-    }, ['m1', 'm2']],
-    ['a server with another history', (s, app) => ((s.ids = 0x9000), s.messages.set(`${G}/${GENERAL}`, ['n1', 'n2']), app.read()), ['n1', 'n2']]
+    }, []],
+    ['a server with another history, shorter than this one', (s, app) => ((s.ids = 0x9000), s.messages.set(`${G}/${GENERAL}`, ['n1', 'n2']), app.read()), ['n1', 'n2']]
   ])('join %s', async (_name, change, expected) => {
     const s = server()
     await change(s, await readAll(s))
@@ -400,17 +457,19 @@ describe('kept Group messages', () => {
     const app = await readAll(s, { now: () => now })
     now += 0.75 * DAY
     s.messages.get(`${G}/${GENERAL}`)!.push('m3')
-    await app.read(GENERAL, G, '2')
+    await app.read()
     now += 0.5 * DAY
     expect(app.texts()).toEqual(['m3'])
     s.messages.set(`${G}/${GENERAL}`, ['m1', 'm2'])
     await app.read()
+    // Their day was over: the backup does not bring them back.
+    expect(app.texts()).toEqual([])
     s.messages.get(`${G}/${GENERAL}`)!.push('n3')
-    expect((await app.read(GENERAL, G, '2')).messages).toHaveLength(1)
-    expect(app.texts()).toEqual(['m1', 'm2', 'n3'])
+    await app.read()
+    expect(app.texts()).toEqual(['n3'])
     const again = start(s, { now: () => now })
     await again.list()
-    expect(again.texts()).toEqual(['m1', 'm2', 'n3'])
+    expect(again.texts()).toEqual(['n3'])
   })
 
   it('never fail a read by a fault of their own, and are not used after one', async () => {
@@ -591,16 +650,11 @@ describe('kept Group messages', () => {
     const app = await readAll(s, { now: () => now })
     now += DAY / 2
     s.messages.get(`${G}/${GENERAL}`)!.push('m4')
-    await app.read(GENERAL, G, '3')
+    await app.read()
     now += DAY / 2
     app.cache.sweep()
     expect(app.told).toEqual(expect.arrayContaining([{ groupId: G, channelId: GENERAL, before: '4' }, { groupId: G, channelId: DESIGN }]))
     expect(app.texts()).toEqual(['m4'])
-  })
-
-  it('are not mixed between reads with and without message details', async () => {
-    const app = await readAll(server())
-    expect(app.groups.cached({ groupId: G, channelId: GENERAL, includeMeta: true }).page).toBeNull()
   })
 
   it('are dropped once the Group would have removed them, or nobody opened the channel for a month', async () => {
@@ -627,7 +681,7 @@ describe('kept Group messages', () => {
     s.messages.get(`${G}/${GENERAL}`)!.push('m4')
     const again = start(s, { now: () => now })
     await again.list()
-    await again.read(GENERAL, G, '3')
+    await again.read()
     expect(again.texts()).toHaveLength(4)
     now += DAY
     again.cache.sweep()
@@ -665,6 +719,92 @@ describe('kept Group messages', () => {
     }
   }, 30_000)
 
+  it('stay the newest 240 of a channel read back to its start, each until its own time is over', async () => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = await readAll(s, { now: () => now })
+    now += DAY / 2
+    s.messages.set(`${G}/${GENERAL}`, s.texts(300))
+    await app.read()
+    for (let before = 289; before > 1; before -= 12) await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: String(before) })
+    expect(app.texts()).toEqual(s.texts(300).slice(60))
+    const again = start(s, { now: () => now })
+    await again.list()
+    expect(again.texts()).toEqual(s.texts(300).slice(60))
+    now += DAY / 2
+    app.cache.sweep()
+    expect(app.told.filter((what) => what.channelId === GENERAL && what.groupId === G)).toEqual([])
+    now += DAY / 2
+    app.cache.sweep()
+    expect([app.told.filter((what) => what.channelId === GENERAL && what.groupId === G), app.texts()]).toEqual([[{ groupId: G, channelId: GENERAL }], null])
+  })
+
+  // What makes room here says nothing about the messages: `before` would take them off every screen.
+  it.each<[string, (s: Server, app: ReturnType<typeof start>) => Promise<unknown>, GroupForgotten[]]>([
+    ['too many messages', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, s.texts(300))
+      await app.read()
+      for (let before = 289; before > 1; before -= 12) await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: String(before) })
+      expect(app.texts()).toHaveLength(240)
+    }, []],
+    ['too many bytes', async (s, app) => {
+      s.messages.set(`${G}/${GENERAL}`, Array.from({ length: 24 }, () => 'x'.repeat(16_000)))
+      await app.read()
+      await app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before: '13' })
+      expect(app.texts()!.length).toBeLessThan(24)
+    }, []],
+    // Nobody watches the channel any more, so windows read it again.
+    ['too many channels', async (s, app) => {
+      const channels = Array.from({ length: CACHED_CHANNELS }, (_, i) => hex(0xf000 + i))
+      s.groups.set(G, [GENERAL, ...channels])
+      await app.list()
+      for (const id of channels) await app.read(id)
+      expect(app.texts()).toBeNull()
+    }, [{ groupId: G, channelId: GENERAL }]]
+  ])('go for %s without a word that their time is over', async (_name, press, told) => {
+    const s = server()
+    s.retentionDays = 30
+    s.groups = new Map([[G, [GENERAL]]])
+    const app = start(s)
+    await app.list()
+    await app.groups.call('groups.info', { groupId: G })
+    await app.read()
+    await press(s, app)
+    expect(app.told).toEqual(told)
+  })
+
+  it.each<[string, (s: Server, app: ReturnType<typeof start>, pass: () => void) => unknown]>([
+    ['their time was over', (_s, app, pass) => (pass(), app.cache.sweep())],
+    ['the server removed them', async (s, app) => {
+      s.floor = 2
+      await app.read(DESIGN)
+      s.floor = 0
+    }],
+    // Every Group keeps #general, so it is another channel that can be lost alone.
+    ['the channel was lost', (s, app) => (s.groups.set(G, [GENERAL]), app.list())],
+    ['the Group was lost', (s, app) => (s.groups.delete(G), app.list())],
+    ['another account signed in', (_s, app) => app.cache.setAccount('jo@example.com')]
+  ])('go from memory and disk when %s, and a server that still answers with them brings none back', async (_name, lose) => {
+    const s = server()
+    s.retentionDays = 1
+    let now = Date.now()
+    const app = start(s, { now: () => now })
+    app.cache.setAccount('mina@example.com')
+    await app.list()
+    await app.groups.call('groups.info', { groupId: G })
+    await app.read(DESIGN)
+    const onDisk = () => readableNow().map((file) => file.text).join()
+    expect([app.texts(DESIGN), onDisk().includes('"d1"')]).toEqual([['d1', 'd2'], true])
+    await lose(s, app, () => (now += DAY))
+    for (let i = 0; i < 2; i++) {
+      expect(app.texts(DESIGN) ?? []).toEqual([])
+      expect(onDisk()).not.toContain('"d1"')
+      await app.read(DESIGN)
+      await app.groups.call('groups.history', { groupId: G, channelId: DESIGN, before: '2' })
+    }
+  })
+
   it('stay within a number of channels and a size', async () => {
     const s = server()
     const channels = Array.from({ length: CACHED_CHANNELS + 2 }, (_, i) => hex(0xf000 + i))
@@ -678,7 +818,7 @@ describe('kept Group messages', () => {
     expect(files()).toHaveLength(CACHED_CHANNELS)
     expect(channels.map((id) => !!app.texts(id))).toEqual(channels.map((_, i) => i >= 2))
     s.messages.get(`${G}/${channels.at(-1)}`)!.push(...Array.from({ length: 12 }, () => 'y'.repeat(16_000)))
-    await app.read(channels.at(-1), G, '12')
+    await app.read(channels.at(-1))
     const kept = app.texts(channels.at(-1))!
     expect(kept.length).toBeLessThan(24)
     expect(Buffer.byteLength(kept.join(''))).toBeLessThanOrEqual(CACHED_CHANNEL_BYTES)
@@ -716,7 +856,7 @@ describe('kept Group messages', () => {
     s.messages.set(`${G}/${GENERAL}`, ['Lunch at the harbour'])
     await app.read()
     s.messages.get(`${G}/${GENERAL}`)!.push('The code is 4711')
-    await app.read(GENERAL, G, '1')
+    await app.read()
     expect(app.texts()).toEqual(['Lunch at the harbour', 'The code is 4711'])
     // The decoder reads them, so they were written.
     expect(readableNow()[0].text).toContain('harbour')
@@ -756,13 +896,13 @@ describe('kept Group messages', () => {
     state.protected = false
     written.length = 0
     s.messages.get(`${G}/${GENERAL}`)!.push('m4')
-    await app.read(GENERAL, G, '3')
+    await app.read()
     expect([existsSync(join(home, 'cache', 'key')), present(), written]).toEqual([false, [], []])
     expect([app.texts(), app.texts(DESIGN)]).toEqual([['m1', 'm2', 'm3', 'm4'], ['d1', 'd2']])
     // Back again: the next message is kept on disk with a new key.
     state.protected = true
     s.messages.get(`${G}/${GENERAL}`)!.push('m5')
-    await app.read(GENERAL, G, '4')
+    await app.read()
     expect(filesOf(G, GENERAL)).toHaveLength(1)
   })
 
@@ -785,10 +925,36 @@ describe('kept Group messages', () => {
     const s = server()
     const app = await readAll(s)
     s.floor = 2
-    await app.read(GENERAL, G, '3')
+    await app.read()
     expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: '3' }])
-    await app.read(GENERAL, G, '3')
+    await app.read()
     expect(app.told).toHaveLength(1)
+  })
+
+  it.each<[string, string, number, string[]]>([
+    ['next to what is kept, without any message', '29', 34, server().texts(40).slice(34)],
+    ['far before what is kept', '20', 5, server().texts(40).slice(28)]
+  ])('go with what an older page says was removed, and stay away when a later answer knows less: a page %s', async (_name, before, floor, left) => {
+    const s = server()
+    s.messages.set(`${G}/${GENERAL}`, s.texts(40))
+    const app = await readAll(s)
+    const older = () => app.groups.call('groups.history', { groupId: G, channelId: GENERAL, before })
+    expect(app.texts()).toEqual(s.texts(40).slice(28))
+    s.floor = floor
+    await older()
+    expect(app.texts()).toEqual(left)
+    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: String(floor + 1) }])
+    s.floor = 0
+    await older()
+    await app.read()
+    expect(app.texts()).toEqual(left)
+    // Told once: what was known before raises nothing again.
+    s.floor = floor
+    await app.read()
+    expect(app.told).toHaveLength(1)
+    const again = start(s)
+    await again.list()
+    expect(again.texts()).toEqual(left)
   })
 
   it('tell every window of a removal, also of messages a long gap replaced here', async () => {
@@ -798,25 +964,9 @@ describe('kept Group messages', () => {
     await app.read()
     expect(app.told).toEqual([])
     s.floor = 3
-    await app.read(GENERAL, G, '30')
-    await app.read(GENERAL, G, '30')
-    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: '4' }])
-    expect(app.texts()).toEqual(s.texts(30).slice(18))
-  })
-
-  it('are still watched for a window that shows them after a long gap replaced them', async () => {
-    const s = server()
-    s.retentionDays = 1
-    let now = Date.now()
-    const app = await readAll(s, { now: () => now })
-    now += DAY / 2
-    s.messages.set(`${G}/${GENERAL}`, s.texts(30))
     await app.read()
-    expect(app.texts()).toEqual(s.texts(30).slice(18))
-    now += DAY / 2
-    app.cache.sweep()
-    // Messages 1 to 3 are not kept any more, and their day is over on every screen.
-    expect(app.told).toContainEqual({ groupId: G, channelId: GENERAL, before: '19' })
+    await app.read()
+    expect(app.told).toEqual([{ groupId: G, channelId: GENERAL, before: '4' }])
     expect(app.texts()).toEqual(s.texts(30).slice(18))
   })
 
@@ -841,6 +991,12 @@ describe('kept Group messages', () => {
     app.cache.sweep()
     expect(app.texts()).toBeNull()
     expect(codec.asked).toBe(0)
+  })
+
+  it('of the build before are not used: they are read again, as they stand now', () => {
+    const message = { messageId: hex(1), sequence: '1', memberId: JO, text: 'm1', created: 1, committed: 2 }
+    const kept = { v: 2, groupId: G, channelId: GENERAL, myMemberId: ME, meta: false, days: 0, keptUntil: 1, seen: [{ from: '0', at: 1, last: 1 }], head: '1', members: [], bots: [], messages: [message] }
+    expect(validKept(kept)).toBe(false)
   })
 
   it('left unencrypted by an earlier build are deleted at once, never read', async () => {

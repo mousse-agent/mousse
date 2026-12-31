@@ -24,7 +24,7 @@ import {
 // `ssh2` is a CommonJS package; its client is used here only as a test peer.
 const library = createRequire(import.meta.url)('ssh2') as {
   Client: new () => SshClient
-  utils: { generateKeyPairSync(type: 'ed25519'): { private: string; public: string } }
+  utils: { generateKeyPairSync(type: 'ed25519'): { private: string; public: string }; parseKey(key: string): unknown }
 }
 
 /** The slice of the `ssh2` client the tests use. */
@@ -106,8 +106,16 @@ export function memoryKeys(): {
   }
 }
 
+/**
+ * A key that reads back. `ssh2` drops the zero bytes a public key starts with, so it can't read about one in 256 of the
+ * keys it writes. `loadEndpointHostKey` keeps none of those either.
+ */
 export function sshKeyPair(): { private: string; public: string } {
-  return library.utils.generateKeyPairSync('ed25519')
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const pair = library.utils.generateKeyPairSync('ed25519')
+    if (!(library.utils.parseKey(pair.private) instanceof Error)) return pair
+  }
+  throw new Error('ssh2 could read back none of the keys it made.')
 }
 
 /** Joins two streams with a hop to a later turn in each direction. */
@@ -215,7 +223,8 @@ export async function endpointBed(options: { host?: ProcessHost } = {}): Promise
       await host.killScope(endpoint.scopeOf(NODE_A))
       await host.killScope(endpoint.scopeOf(NODE_B))
       ;(host as Partial<WindowsProcessHost>).release?.()
-      await rm(root, { recursive: true, force: true })
+      // Windows holds the folder of a program that was just ended a moment longer.
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
     }
   }
 }

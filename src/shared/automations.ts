@@ -11,21 +11,11 @@ import type { JobSchedule, ScheduledEventLogEntry, ScheduledJob, ScheduledJobRun
 
 export const AUTOMATIONS_METHODS = [
   'automations.list', 'automations.keep', 'automations.request.resend', 'automations.keys.list', 'automations.keys.set',
-  'automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.create', 'automations.drafts.answered', 'automations.drafts.setWho', 'automations.drafts.nextWho',
-  'automations.manager.thread', 'automations.manager.turn',
-  'automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.resolve', 'automations.inbox.undo', 'automations.inbox.calibrate', 'automations.tuning.remove'
+  'automations.drafts.turnOn', 'automations.drafts.discard', 'automations.drafts.answered', 'automations.drafts.setWho',
+  'automations.inbox.list', 'automations.inbox.counts', 'automations.inbox.answer', 'automations.inbox.seen', 'automations.inbox.resolve', 'automations.inbox.calibrate', 'automations.tuning.remove'
 ] as const
 export type AutomationsMethod = (typeof AUTOMATIONS_METHODS)[number]
 export const AUTOMATIONS_CAPABILITY = 'automations.v1'
-
-/**
- * How one of the Automation manager's turns stands (`automations.manager.turn`), read by its run id: queued, working,
- * done, failed (with its error), stopped, or waiting for a usage limit. `unknown`: no such run of the manager's thread.
- */
-export interface ManagerTurn {
-  status: 'queued' | 'working' | 'completed' | 'failed' | 'stopped' | 'paused' | 'unknown'
-  error?: string
-}
 
 /**
  * What an automation is, underneath: where its record lives and what opens it. A bot's schedule is a job whose Who is
@@ -249,7 +239,7 @@ export interface AutomationItem {
   last?: AutomationRun
   /** Recent runs, newest first. */
   runs: AutomationRun[]
-  /** The effective permission: the strictest of the automation's mode, its ceiling and its thread's. Absent for a bot, a saved agent or a watch. */
+  /** The mode it runs in: its thread's, or its own when it opens a thread for each run. Absent for a bot, a saved agent or a watch. */
   may?: PermissionMode
   /** A bot's May is its grant, shown in its chat; a saved agent's is what it may use, set in the Library. */
   mayIsGrant?: true
@@ -277,10 +267,9 @@ export interface AutomationItem {
     heldUntil?: string
     log: ScheduledEventLogEntry[]
   }
-  /** A draft a manager wrote: it never runs until Turn on (`automations.drafts.turnOn`). Shown in its own Draft section. */
+  /** A draft: it never runs until Turn on (`automations.drafts.turnOn`). Shown in its own Draft section. */
   draft?: {
     draftId: string
-    managerThreadId?: string
     botId?: string
     /** An agent wrote it in this ordinary chat; its card shows there. */
     originThreadId?: string
@@ -291,8 +280,6 @@ export interface AutomationItem {
     problems: string[]
     ask?: { question: string; options: string[] }
   }
-  /** The Result: a new thread each run, or one thread for every run. */
-  result?: { thread: 'new' | 'reuse' }
   /** `mousse-cli automation run <cliName>` starts it. */
   cliName?: string
   /** Present exactly when the item is in Needs you. */
@@ -301,6 +288,10 @@ export interface AutomationItem {
   /** The computer that owns and runs it. */
   computer: AutomationComputer
 }
+
+/** That an automation is paused, and why when that is known. */
+export const pausedText = ({ pausedBy, pausedReason }: Pick<AutomationItem, 'pausedBy' | 'pausedReason'>): string =>
+  pausedBy === 'bot' ? `${pausedReason ?? 'Paused'} · the bot is paused` : pausedReason ? `Paused: ${pausedReason}` : 'Paused'
 
 /** A computer that owns automations: this one (`local`), or another of the person's computers (`node`). */
 export interface AutomationComputer {
@@ -358,18 +349,8 @@ export function attentionOf(input: { ask?: { text: string; threadId?: string; an
   return undefined
 }
 
-/**
- * What the Automations composer sends the manager (the Automation manager or a bot): the person's words, then the
- * context they picked on one line, so the manager knows the project, the computer, and the draft or automation meant.
- */
-export function managerMessage(input: { text: string; project?: { id: string; name: string }; computer?: string; draftId?: string; automationId?: string }): string {
-  const context = [
-    input.project ? `Project: ${input.project.name} (${input.project.id})` : 'Project: none picked',
-    ...(input.computer ? [`Computer: ${input.computer}`] : []),
-    ...(input.draftId ? [`Draft: ${input.draftId}`] : []),
-    ...(input.automationId ? [`Change automation: ${input.automationId}`] : [])
-  ]
-  return `${input.text.trim()}
-
-[${context.join(' · ')}]`
+/** A quick answer to a draft's question, as the message its writer reads: the answer, then the project and draft it is about. */
+export function draftAnswerMessage(input: { text: string; project?: { id: string; name: string }; draftId: string }): string {
+  const project = input.project ? `${input.project.name} (${input.project.id})` : 'none picked'
+  return `${input.text.trim()}\n\n[Project: ${project} · Draft: ${input.draftId}]`
 }

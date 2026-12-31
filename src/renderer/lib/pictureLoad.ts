@@ -1,3 +1,4 @@
+import { FILE_REMOVED_LABEL } from '../../shared/bridge/threadFiles'
 import { computerFailureKind, computerFailureKindOfCode, computerFailureLine, type ComputerFailureKind } from '../../shared/bridge/computerErrors'
 
 /**
@@ -6,13 +7,13 @@ import { computerFailureKind, computerFailureKindOfCode, computerFailureLine, ty
  *
  * - `idle`: not asked for yet.
  * - `loading`: being read; `attempt` counts the reads after the first.
- * - `waiting`: the last read failed for a passing reason (the computer connecting, busy, or slow to answer); read
- *   again when the wait is over (`due`).
+ * - `waiting`: the last read failed for a passing reason (the computer connecting, busy, or slow to answer, or a call
+ *   lost on the way to a computer that is online); read again when the wait is over (`due`).
  * - `ready`: shown.
- * - `failed`: it can't be shown, and why; read again only when asked to (`again`: its chat read again, its computer
- *   back).
+ * - `failed`: it can't be shown, and why; read again only when asked to (`again`: its chat read again or looked
+ *   at again, its computer back).
  */
-export type PictureFailure = ComputerFailureKind | UpdateSide | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable' | WebPictureFailure
+export type PictureFailure = ComputerFailureKind | UpdateSide | 'missing' | 'outside' | 'not_picture' | 'too_large' | 'unreadable' | 'removed' | WebPictureFailure
 
 /**
  * Which Mousse is too old, when that is known: `update_there`, the computer that has the picture (it lacks the call, or a
@@ -46,7 +47,7 @@ export type PictureLoad =
 export type PictureEvent =
   | { type: 'start' }
   | { type: 'loaded'; url: string }
-  | { type: 'failed'; reason: PictureFailure }
+  | { type: 'failed'; reason: PictureFailure; passing?: boolean }
   | { type: 'due' }
   | { type: 'again' }
 
@@ -66,7 +67,7 @@ export function nextPicture(state: PictureLoad, event: PictureEvent): PictureLoa
     case 'loading':
       if (event.type === 'loaded') return { step: 'ready', url: event.url }
       if (event.type === 'failed') {
-        return PASSING.has(event.reason) && state.attempt < PICTURE_RETRIES
+        return (event.passing || PASSING.has(event.reason)) && state.attempt < PICTURE_RETRIES
           ? { step: 'waiting', reason: event.reason, attempt: state.attempt }
           : { step: 'failed', reason: event.reason }
       }
@@ -90,6 +91,7 @@ const REASON_OF_CODE: Readonly<Record<string, PictureFailure>> = {
   not_found: 'missing',
   file_not_found: 'missing',
   file_unavailable: 'missing',
+  file_gone: 'missing',
   bot_not_found: 'missing',
   thread_not_found: 'missing',
   // A path outside what that computer hands over.
@@ -113,6 +115,8 @@ export function pictureFailure(error: unknown): PictureFailure {
   if (typeof code !== 'string') return 'unreadable'
   // A picture from the web: why, as the computer that fetched it says (here, or the bot's computer).
   if (typeof details?.reason === 'string' && details.reason.startsWith('web_')) return WEB_REASONS[details.reason] ?? 'unreachable'
+  // Its copy went with the files of archived threads (Settings, Storage).
+  if (code === 'file_gone' && details?.reason === 'removed') return 'removed'
   // An SVG, or bytes that are no picture whatever the name says; a file with other names (`linked`) can't be read.
   if (code === 'conflict') return details?.reason === 'linked' ? 'unreadable' : 'not_picture'
   return REASON_OF_CODE[code] ?? computerFailureKindOfCode(code) ?? 'unreadable'
@@ -123,6 +127,8 @@ export function pictureFailureLine(reason: PictureFailure, computer: string): st
   switch (reason) {
     case 'missing':
       return 'File not found'
+    case 'removed':
+      return FILE_REMOVED_LABEL
     case 'outside':
       return 'Not in the bot’s folder'
     case 'not_picture':

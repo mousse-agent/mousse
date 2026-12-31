@@ -238,6 +238,9 @@ function auditLog() {
     record(entry: Row) {
       rows.push(entry)
     },
+    refused(node: NodeId, method: string, outcome: string) {
+      rows.push({ node, method, outcome, kind: 'refused' })
+    },
     has(node: NodeId, method: string) {
       return rows.some((row) => row.node === node && row.method === method && row.kind === 'change')
     },
@@ -523,8 +526,20 @@ describe('a tunnel carries bytes to the far end and back', () => {
   })
 })
 
+describe('how many tunnels a device may have', () => {
+  it('takes sixteen editor windows of one device at once, refuses one more, and takes it once a window closes', async () => {
+    const t = await bed()
+    const windows = await Promise.all(Array.from({ length: 16 }, () => t.open()))
+    expect(t.host.count(CALLER)).toBe(16)
+    expect((await rejection(t.open())).reason).toBe('limit')
+    windows[0]!.close()
+    await until(() => t.host.count(CALLER) === 15, "the closed window's place to come free")
+    await t.open()
+  })
+})
+
 describe('what a tunnel refuses', () => {
-  it.each(['net_off', 'blocked', 'capability', 'setting_off', 'editor_off'] as const)(
+  it.each(['net_off', 'blocked', 'capability'] as const)(
     'refuses with %s, before the far end is touched',
     async (reason) => {
       const t = await bed()
@@ -535,11 +550,8 @@ describe('what a tunnel refuses', () => {
       expect(t.echo.connections).toBe(0)
       expect(t.host.count(CALLER)).toBe(0)
       expect(t.firstOpens).toEqual([])
-      // Only a refusal that tells the owner something is a row; a blocked device cannot fill the audit.
-      const rows = t.hostAudit.rows.filter((row) => row.method === 'editor.open')
-      expect(rows.map((row) => `${row.kind}:${row.outcome}`)).toEqual(
-        reason === 'editor_off' ? ['refused:editor_off'] : []
-      )
+      // Access is the gate's to log.
+      expect(t.hostAudit.rows).toEqual([])
     }
   )
 

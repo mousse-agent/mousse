@@ -4,7 +4,7 @@
  * Mousse's) as a message of its own and spends the ask for good; and `save_owner_name` saves only a name the owner typed
  * in that chat turn.
  */
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -14,7 +14,8 @@ import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { OwnerAddress } from '../../src/mms/settings/OwnerAddress'
-import { botFixture, createBot, finish, start, type BotFixture } from './botFixture'
+import { OWNER_NAME_FALLBACK_QUESTION } from '../../src/shared/ownerAddress'
+import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let owner: OwnerAddress
@@ -91,4 +92,18 @@ describe('save_owner_name', () => {
     expect((await saveName(named.prepared, named.payload.threadId, 'Sam')).text).toBe('Saved. Every bot will use it from its next turn.')
     expect(owner.name()).toBe('Sam')
   })
+})
+
+it('a file handed over beside the name question goes out when the owner writes again, and the last reply of the turn asks', async () => {
+  const quill = await greeting('Quill')
+  await finish(f, quill.payload, 'failed', { outcome: { error: 'boom' } })
+  const turn = await ownerSays(quill.botId, 'Write a plan')
+  const steer = turn.prepared.steer!
+  steer.attached()
+  writeFileSync(join(f.bots.filesFolder(quill.botId), 'plan.md'), 'Day 1')
+  await f.bots.service.chatSend({ botId: quill.botId, text: 'When do we meet?', clientRequestId: 'meet' })
+  steer.accepted(steer.take()!.token, [{ messageId: 't-1', text: 'Your plan: [plan.md](plan.md)\n[[ask-name]] What should I call you?', since: new Date(f.clock.now).toISOString() }])
+  await finish(f, turn.payload, 'completed', { text: 'At three.', messageId: 't-2' })
+  const said = chatOf(f, quill.botId).filter((row) => row.activationId === turn.activation.id && row.author === 'bot')
+  expect(said.map((row) => [row.text, row.attachments?.map((file) => file.name)])).toEqual([['Your plan: plan.md', ['plan.md']], ['At three.', undefined], [OWNER_NAME_FALLBACK_QUESTION, undefined]])
 })

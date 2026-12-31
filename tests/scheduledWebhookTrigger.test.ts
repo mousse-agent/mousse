@@ -203,7 +203,8 @@ describe('scheduled job webhook trigger', () => {
         ['missing signature', signedPost(b.port(), job.id, body)],
         ['malformed signature', signedPost(b.port(), job.id, body, { signature: 'sha256=zz' })],
         ['stale timestamp', signedPost(b.port(), job.id, body, { secret, ts: now - 301 })],
-        ['future timestamp', signedPost(b.port(), job.id, body, { secret, ts: now + 301 })],
+        // Well past the 300 s allowed: the clock goes on until the request is read.
+        ['future timestamp', signedPost(b.port(), job.id, body, { secret, ts: now + 360 })],
         ['no timestamp', send(b.port(), { path: `/hooks/${job.id}`, headers: { 'X-Mousse-Signature': signWebhookBody(secret, now, body) }, body })],
         ['unknown job', signedPost(b.port(), 'no-such-job', body, { secret })],
         ['job with no webhook', signedPost(b.port(), plain.id, body, { secret })]
@@ -387,15 +388,15 @@ describe('scheduled job webhook trigger', () => {
       expect(b.calls[0].ingress.jobId).toBe(job.id)
     })
 
-    it('hands a delivery\'s run the job\'s permission mode and ceiling, which no request can change', async () => {
+    it('hands a delivery\'s run the job\'s permission mode, which no request can change', async () => {
       const b = await boot({ start: true })
-      const { job, secret } = webhookJob(b, { prompt: 'Summarize the repository', permissionMode: 'ask', permissionCeiling: 'accept_edits' })
+      const { job, secret } = webhookJob(b, { prompt: 'Summarize the repository', permissionMode: 'ask' })
       // A body or header that names a mode changes nothing: the run gets what the job holds.
-      const body = JSON.stringify({ permissionMode: 'full', permissionCeiling: 'full' })
+      const body = JSON.stringify({ permissionMode: 'full' })
       expect((await signedPost(b.port(), job.id, body, { secret, headers: { 'X-Permission-Mode': 'full' } })).status).toBe(202)
       await until(() => b.calls.length === 1, 'the run')
 
-      expect(b.calls[0].ingress).toMatchObject({ permissionMode: 'ask', permissionCeiling: 'accept_edits' })
+      expect(b.calls[0].ingress).toMatchObject({ permissionMode: 'ask' })
     })
 
     it('fills placeholders from the body of a real signed request, and the headers and the secret are not reachable', async () => {
@@ -441,7 +442,7 @@ describe('scheduled job webhook trigger', () => {
       const b = await boot({ start: true })
       const slow = b.service.createJob({ name: 'Slow', prompt: 'slow', schedule: { kind: 'manual' } })
       const release = b.hold(slow.id)
-      b.service.triggerJob(slow.id)
+      b.service.triggerJob(slow.id, 'local')
       b.service.wake()
       await until(() => b.calls.some((call) => call.ingress.jobId === slow.id), 'the slow run to start')
 
@@ -557,17 +558,17 @@ describe('scheduled job webhook trigger', () => {
       const { job } = webhookJob(b)
       const accepted = b.store.triggerFromWebhook(job.id, { ts: Math.floor(Date.now() / 1000), sig: 'e'.repeat(64), body: Buffer.from('{"a":1}') })
       if (accepted.kind !== 'accepted') throw new Error('expected accepted')
-      expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId)).toThrow(/waiting to start/)
+      expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId, 'local')).toThrow(/waiting to start/)
       b.store.claimDueJobs()
       b.store.markJobRun(job.id, true, 'ok', undefined, false, b.store.getJob(job.id)!.runClaim!.token)
       b.service.pauseJob(job.id)
-      expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId)).toThrow(/paused/)
-      b.service.resumeJob(job.id)
-      expect(() => b.service.resendWebhook(job.id, 'not-stored')).toThrow(/no longer stored/)
+      expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId, 'local')).toThrow(/paused/)
+      b.service.resumeJob(job.id, 'local')
+      expect(() => b.service.resendWebhook(job.id, 'not-stored', 'local')).toThrow(/no longer stored/)
       expect(b.service.hasWebhookPayload(job.id, accepted.occurrenceId)).toBe(true)
       b.service.disableWebhook(job.id)
       expect(b.service.hasWebhookPayload(job.id, accepted.occurrenceId)).toBe(false)
-      expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId)).toThrow(/no request URL/)
+      expect(() => b.service.resendWebhook(job.id, accepted.occurrenceId, 'local')).toThrow(/no request URL/)
     })
   })
 

@@ -1,15 +1,20 @@
 import { RECOMMENDED_STT_MODEL_ID, findLocalSttModel, type DictationSelection } from '../../shared/dictation'
 import { listsItsVoiceModels } from '../../shared/voiceModels'
+import { currentSpeechPreferences } from '../speech/speechPreferences'
 import { onlineVoiceModels } from '../speechModels/onlineVoiceModels'
-import { localSelection, providerSelection } from './selection'
+import { useAppStore } from '../stores/appStore'
+import { dictationWasChosen, localSelection, providerSelection } from './selection'
 
 /**
- * The model the first recording uses when none is chosen yet: OpenAI's or Groq's first speech-to-text model when one of
+ * The model the very first recording uses, when none was ever chosen: OpenAI's or Groq's first speech-to-text model when one of
  * them is set up (any other provider's is used only once picked), else the recommended local model, downloaded first
  * when it is not on this computer (`onDownloading` names it then). Null when neither can be had: no provider model, and
- * the download failed, was cancelled or could not start. The model dialog opens then.
+ * the download failed, was cancelled or could not start. Also null when the chosen model was deleted or its computer is
+ * no longer paired: another one, which may send the voice to a provider, is then the person's to pick. The model dialog
+ * opens then.
  */
 export async function firstDictationModel(onDownloading: (label: string) => void): Promise<DictationSelection | null> {
+  if (dictationWasChosen(useAppStore.getState().profileId) || currentSpeechPreferences().gone.dictation) return null
   const listed = await onlineVoiceModels('listen').catch(() => [])
   const first = listed.find((model) => !listsItsVoiceModels(model.providerId))
   if (first) return providerSelection(first)

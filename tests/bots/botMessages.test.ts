@@ -84,6 +84,9 @@ describe('who may send', () => {
     expect(work.prepared.authority.appTools.has('bot_send')).toBe(true)
     expect((await tool('bot_send', work.prepared, work.payload.threadId, { bot: 'Alpha', message: 'Login is broken.' })).isError).toBeFalsy()
     expect(messageRows(alpha)).toHaveLength(1)
-    expect((await messageTurn(alpha)).activation.trigger).toMatchObject({ fromBot: { name: 'Plusy', chain: 1 } })
+    const heard = await messageTurn(alpha)
+    expect(heard.activation.trigger).toMatchObject({ fromBot: { name: 'Plusy', chain: 1 } })
+    // A secret that turn asks for is filed under Alpha's own chat, where Alpha's owner answers it.
+    expect(f.bots.homeOf(heard.payload.threadId)).toBe(f.bots.service.secretHome(alpha).threadId)
   })
 })

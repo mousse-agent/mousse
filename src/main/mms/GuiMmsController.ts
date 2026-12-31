@@ -1,6 +1,7 @@
 import { BOT_TELLING_CAPABILITY } from '../../shared/bots/personal/telling'
 import { KEEP_AWAKE_CAPABILITY } from '../../shared/keepAwake'
 import { ERROR_INFO_CAPABILITY } from '../../shared/errors'
+import { GROUP_LARGE_REPLIES } from '../../shared/groupLargeReplies'
 import { connectGuiClient } from './guiDaemonCompatibility'
 /**
  * Production Electron-side MMS client lifecycle.
@@ -68,6 +69,7 @@ import { isExtensionPanelConnectionEvent } from './protocolEventBridge'
 import { isQualifiedId } from '../../shared/threadRef'
 import { localOnlyRefusal } from '../../shared/bridge/computerErrors'
 import type { TurnState } from '../../shared/types'
+import { leftUnanswered } from './requestErrors'
 import { describeLinkError, type GuiConnectionLogSink } from './guiConnectionLog'
 
 /** A window opens a thread at its newest messages; older ones load as it scrolls back (`thread.messages`). */
@@ -315,7 +317,8 @@ const GUI_PLATFORM_CAPABILITIES = [
   // Streamed text comes as appends; the client rebuilds each into the whole message before main sees it.
   MESSAGE_APPEND_CAPABILITY,
   // A turn's end sends only its rows; the window, its side chats and the warm start file merge them.
-  PARTIAL_MESSAGES_CAPABILITY
+  PARTIAL_MESSAGES_CAPABILITY,
+  GROUP_LARGE_REPLIES
 ] as const
 
 export class GuiMmsController extends EventEmitter {
@@ -770,6 +773,23 @@ export class GuiMmsController extends EventEmitter {
   }
 
   /**
+   * What a window asks for while it opens (its profile, its first lists): asked again when the service left it without
+   * an answer, since a service that is still starting answers late. It fails when the service refuses it, or once this
+   * app gave up on the service. How long the window waits quietly is its own limit (App's `OPENING_LIMIT_MS`).
+   */
+  async untilAnswered<T>(ask: () => Promise<T>): Promise<T> {
+    const sender = this.senderAls.getStore()
+    for (;;) {
+      try {
+        return await ask()
+      } catch (error) {
+        if (this.stopWaiting() || this.gaveUp || sender?.isDestroyed() || !leftUnanswered(error)) throw error
+        await sleepAsync(WINDOW_REOPEN_BASE_MS)
+      }
+    }
+  }
+
+  /**
    * Where extension panel commands and live panel events for a window go: main delivers them to the window's mounted
    * guests directly, so a live event never waits on the window's page.
    */
@@ -925,10 +945,28 @@ export class GuiMmsController extends EventEmitter {
         void opening.finally(() => {
           if (this.windowSessionOpenings.get(sender.id) === opening) this.windowSessionOpenings.delete(sender.id)
         }).catch(() => {})
+      } else if (this.reconnectTimer && this.takePersonRequest()) {
+        // Retry, clicked while the opening waits between two tries: the next one starts now.
+        this.clearReconnectTimer()
+        void this.reconnect('retry')
       }
       session = await opening
     }
     return session.client
+  }
+
+  /**
+   * The main connection, for a window that opens. A start that failed is not the window's answer while this app goes on
+   * trying by itself (`retryFailedFirstStart`): the window waits with it, and fails once nothing tries any more.
+   */
+  private async serviceForWindow(): Promise<void> {
+    if (this.client?.connected) return
+    try {
+      await this.start()
+    } catch (error) {
+      while (!this.connected && (this.startPromise || this.reconnecting || this.reconnectTimer)) await sleepAsync(SERVICE_POLL_INTERVAL_MS)
+      if (!this.connected) throw error
+    }
   }
 
   private async openWindowSession(sender: WebContents): Promise<WindowSession> {
@@ -941,9 +979,7 @@ export class GuiMmsController extends EventEmitter {
     }
     sender.once('destroyed', onDestroyed)
     try {
-      if (!this.client || !this.client.connected) {
-        await this.start()
-      }
+      await this.serviceForWindow()
     const owner = this.resolveOwnerToken()
     const endpoint = this.endpointOverride ?? this.resolveEndpoint(readOwnerRecord(this.homeDir)!)
     const windowClient = new LocalMmsClient({

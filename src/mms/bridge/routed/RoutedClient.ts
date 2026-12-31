@@ -1,13 +1,16 @@
+import { ACCESS_VERSION } from '../../../shared/access'
 import { NetError, newId, type NodeId, type RpcId } from '../../../shared/net'
+import { busyError } from '../../../shared/net/busy'
+import { COMPUTER_GROUP_CHANGES, COMPUTER_GROUP_METHODS, COMPUTER_RESPONDER_METHODS, type ComputerGroupMethod, type ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import {
   ROUTED_AGENT_KEY,
-  ROUTED_LARGE_READS,
   ROUTED_RUN_WAIT_DEADLINE_MS,
   ROUTED_LARGE_READS_PER_CALLER,
   ROUTED_METHODS,
   ROUTED_REPLY_BLOB_VERSION,
   ROUTED_STAGE_PART_BYTES,
   ROUTED_STAGED_KEY,
+  isRoutedLargeRead,
   isRoutedPagedReply,
   isRoutedReply,
   routedKeysAt,
@@ -77,7 +80,10 @@ const LONG_METHODS = new Set([
   'actions.redo',
   'actions.revertCode',
   'workspace.restore',
-  'workspace.discardPendingChanges'
+  'workspace.discardPendingChanges',
+  // They download a package there.
+  'extensions.install',
+  'extensions.update'
 ])
 
 export interface RoutedClientDeps {
@@ -202,6 +208,8 @@ interface PeerVersions {
   bots?: Record<string, number>
   /** A paged reply may be read whole on the bulk lane (`replyBlob`). */
   replyBlob?: boolean
+  /** It takes the devices a call's work came from (`ACCESS_VERSION`). */
+  takesStarters?: boolean
 }
 
 function versionsIn(value: unknown): Record<string, number> | undefined {
@@ -213,21 +221,41 @@ function versionsIn(value: unknown): Record<string, number> | undefined {
 
 export class RoutedClient {
   private readonly infoCache = new WeakMap<BridgeClient, Promise<PeerVersions | undefined>>()
-  private readonly large = new Map<
-    NodeId,
-    { running: number; waiting: Array<{ wake: () => void; busy: (error: unknown) => void }> }
-  >()
+  private readonly large = new Map<NodeId, { running: number; waiting: Array<() => void> }>()
   /** The last message call to each thread of each computer (`ORDERED_SENDS`): the next one waits for it. */
   private readonly lastSend = new Map<string, Promise<void>>()
   private readonly sleep: (ms: number, signal: AbortSignal) => Promise<void>
+
+  /** The devices the work behind this client's calls came from, by what every computer knows them by (`forWork`). */
+  private readonly startedFrom?: () => readonly string[]
 
   constructor(private readonly deps: RoutedClientDeps) {
     this.sleep = deps.delay ?? delay
   }
 
-  /** The versions of the routed rows `node` accepts; undefined for a computer from before the API. */
-  async versions(node: NodeId, session?: BridgeClient): Promise<Record<string, number> | undefined> {
-    return (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.routed
+  /**
+   * This client for a piece of work: the same sessions, order and limits, and every call names the devices `startedFrom`
+   * answers when it is made, so the other computer gives it no more than each of them may have there.
+   */
+  forWork(startedFrom: () => readonly string[]): RoutedClient {
+    return Object.create(this, { startedFrom: { value: startedFrom } }) as RoutedClient
+  }
+
+  /** `params` with the devices the work came from. A computer that would not look at them is sent nothing. */
+  private async withStarters(node: NodeId, session: BridgeClient, computer: ComputerRef, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const startedFrom = this.startedFrom?.()
+    if (!startedFrom?.length) return params
+    if (!(await this.guard(node, session, computer, () => this.info(node, session)))?.takesStarters) throw computerOutdated(computer, method, 'startedFrom')
+    return { ...params, startedFrom }
+  }
+
+  /**
+   * The versions of the routed rows `node` accepts; undefined for a computer from before the API. `signal` ends only this
+   * caller's wait: the question goes on for whoever else asked it over this session.
+   */
+  async versions(node: NodeId, session?: BridgeClient, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
+    const over = session ?? (await this.sessionFor(node, this.deps.computer(node), signal))
+    return (await (signal ? this.infoWithSignal(node, over, signal) : this.info(node, over)))?.routed
   }
 
   /**
@@ -261,13 +289,14 @@ export class RoutedClient {
             id: newId('rpc'),
             deadlineMs: 10_000,
             signal: this.deps.signal
-          })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown } | null
+          })) as { routed?: unknown; bots?: unknown; replyBlob?: unknown; access?: unknown } | null
           const routed = versionsIn(info?.routed)
           return routed
             ? {
                 routed,
                 bots: versionsIn(info?.bots),
-                ...(Number.isSafeInteger(info?.replyBlob) && (info!.replyBlob as number) >= ROUTED_REPLY_BLOB_VERSION ? { replyBlob: true } : {})
+                ...(Number.isSafeInteger(info?.replyBlob) && (info!.replyBlob as number) >= ROUTED_REPLY_BLOB_VERSION ? { replyBlob: true } : {}),
+                takesStarters: Number(info?.access) >= ACCESS_VERSION
               }
             : undefined
         } catch (error) {
@@ -282,21 +311,21 @@ export class RoutedClient {
     return remoteCallWaiting('versions', () => held)
   }
 
-  /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */
-  async unsupportedKey(
+  /** The keys of a call that the owner's version of the row accepts, asked over `session`; the first it does not know, or undefined. */
+  private async unsupportedKey(
     node: NodeId,
+    session: BridgeClient,
     method: string,
     row: RoutedRow,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<{ outdated: boolean; key?: string }> {
-    const versions = await this.versions(node)
+    const versions = await this.versions(node, session, signal)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
     for (const [key, value] of Object.entries(params))
       if (value !== undefined && !known.has(key)) return { outdated: true, key }
-    if (method === 'threads.setPermissionMode' && params.mode === 'auto' && version < 2)
-      return { outdated: true, key: 'mode' }
     // The owner knows `files` but not videos in it: it would refuse them only after they were uploaded.
     const videoSince = (ROUTED_VIDEO_FILES_SINCE as Readonly<Record<string, number>>)[method]
     if (videoSince !== undefined && version < videoSince && threadFilesHaveVideo(params[ROUTED_FILES_KEY]))
@@ -315,6 +344,125 @@ export class RoutedClient {
       const session = await this.sessionFor(node, computer, signal)
       return this.guard(node, session, computer, () => this.versions(node, session))
     })
+  }
+
+  private async infoWithSignal(node: NodeId, session: BridgeClient, signal: AbortSignal): Promise<PeerVersions | undefined> {
+    if (signal.aborted) {
+      throw (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+        ? timedOut(this.deps.computer(node))
+        : new DomainRpcError('cancelled', 'The request was cancelled.')
+    }
+    return new Promise<PeerVersions | undefined>((resolve, reject) => {
+      const onAbort = (): void => {
+        reject(
+          (signal.reason as { name?: string } | undefined)?.name === 'TimeoutError'
+            ? timedOut(this.deps.computer(node))
+            : new DomainRpcError('cancelled', 'The request was cancelled.')
+        )
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+      this.info(node, session).then(
+        (value) => {
+          signal.removeEventListener('abort', onAbort)
+          resolve(value)
+        },
+        (error) => {
+          signal.removeEventListener('abort', onAbort)
+          reject(error)
+        }
+      )
+    })
+  }
+
+  /**
+   * Checks whether an online same-account computer offers `groups.computer.personal.list` in `net.info`'s `routed` map.
+   * Never waits on an offline or connecting computer, and honors the caller's bounded `signal`.
+   */
+  async computerGroupVersion(node: NodeId, signal?: AbortSignal): Promise<number | undefined> {
+    const computer = this.deps.computer(node)
+    const status = this.deps.status?.(node)
+    if (status && (status.kind === 'connecting' || statusRefusal(status, computer))) return undefined
+    let session: BridgeClient
+    try {
+      session = this.deps.session(node)
+    } catch {
+      return undefined
+    }
+    const asked = signal ? AbortSignal.any([this.deps.signal, signal]) : this.deps.signal
+    const read = () => this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked))
+    const versions = await read()
+    const offered = versions?.routed?.['groups.computer.personal.list']
+    if (offered !== undefined || asked.aborted) return offered
+    // What B offers can change while connected (access given there, or its Groups client ready later): a remembered
+    // "not offered" is asked once more instead of lasting until they reconnect.
+    this.infoCache.delete(session)
+    return (await read())?.routed?.['groups.computer.personal.list']
+  }
+
+  /**
+   * Calls a same-account computer Group method (`COMPUTER_GROUP_METHODS`, `COMPUTER_RESPONDER_METHODS`) without going through
+   * `ROUTED_METHODS` or the 30s reconnect loop: the asking-side store owns durable retry with the exact same `opId`.
+   * Returns the raw `RoutedReply` envelope so callers handle `not_in_group` / `not_available` directly.
+   */
+  async callComputerGroup(
+    node: NodeId,
+    method: ComputerGroupMethod | ComputerResponderMethod,
+    params: Record<string, unknown>,
+    options: { deadlineMs?: number; signal?: AbortSignal } = {}
+  ): Promise<RoutedReply> {
+    if (!([...COMPUTER_GROUP_METHODS, ...COMPUTER_RESPONDER_METHODS] as string[]).includes(method))
+      throw new DomainRpcError('not_available_remotely', `${method} is not available from another computer.`)
+    const computer = this.deps.computer(node)
+    const status = this.deps.status?.(node)
+    const refused = status && statusRefusal(status, computer)
+    if (refused) throw refused
+    if (status?.kind === 'connecting') throw computerOffline(computer)
+    let session: BridgeClient
+    try {
+      session = this.deps.session(node)
+    } catch (error) {
+      throw translateNetError(error, computer, method) ?? error
+    }
+    const deadlineMs = options.deadlineMs ?? 15_000
+    const asked = AbortSignal.any([
+      this.deps.signal,
+      ...(options.signal ? [options.signal] : []),
+      AbortSignal.timeout(deadlineMs)
+    ])
+    const offers = async () =>
+      ((await this.guard(node, session, computer, () => this.infoWithSignal(node, session, asked)))?.routed?.[method] ?? 0) >= 1
+    const setsBot = COMPUTER_GROUP_CHANGES.has(method) && (COMPUTER_RESPONDER_METHODS as readonly string[]).includes(method)
+    // Before a change it is asked anew: a refusal of one that was sent leaves open whether it was done.
+    if (setsBot) this.infoCache.delete(session)
+    let offered = await offers()
+    if (!offered && !setsBot) {
+      // What it offers is read once for each connection, but these come with access given there meanwhile. Asked once more.
+      this.infoCache.delete(session)
+      offered = await offers()
+    }
+    if (!offered)
+      return { ok: false, error: { code: 'not_available', message: 'This request is unavailable.' } }
+    const adds = COMPUTER_GROUP_CHANGES.has(method)
+    try {
+      const reply = await session.rpc(routedNetMethod(method), params, {
+        id: newId('rpc'),
+        deadlineMs,
+        signal: asked
+      })
+      if (!isRoutedReply(reply)) throw new DomainRpcError('bad_reply', 'The other computer sent an unreadable reply.')
+      return reply
+    } catch (error) {
+      if (this.deps.signal.aborted) throw new DomainRpcError('cancelled', 'Mousse is shutting down.')
+      if (asked.aborted) throw adds ? mayHaveHappened(computer, method) : timedOut(computer)
+      if (error instanceof NetError && error.code === 'deadline_exceeded')
+        throw adds ? mayHaveHappened(computer, method) : timedOut(computer)
+      if (isUnresponsive(error)) throw adds ? mayHaveHappened(computer, method) : stoppedAnswering(computer)
+      if (isLinkLoss(error) || session.state() !== 'open')
+        throw adds ? mayHaveHappened(computer, method) : this.away(node, computer)
+      // Access that ends while a bot is set up there replaces the answer with a refusal: it may be done all the same.
+      if (setsBot) throw mayHaveHappened(computer, method)
+      throw translateNetError(error, computer, method) ?? error
+    }
   }
 
   /** Whether a call to `node` goes out now: its status is not a refusal and a session is open. Asks nothing of it. */
@@ -359,9 +507,22 @@ export class RoutedClient {
     options: RoutedCallOptions
   ): Promise<unknown> {
     const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer, options.signal)
+    let session = await this.sessionFor(node, computer, options.signal)
     const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, params))
+    const supports = () => this.unsupportedKey(node, session, method, row, params, options.signal)
+    let verdict = await this.guard(node, session, computer, () =>
+      supports().catch((error: unknown) => {
+        const lost = (isLinkLoss(error) || session.state() !== 'open') && !isUnresponsive(error)
+        if (!lost || this.deps.gone?.(node) || this.deps.signal.aborted || options.signal?.aborted) throw error
+        return undefined
+      })
+    )
+    if (!verdict) {
+      // Two computers that just connected keep one of their connections and close the other. Nothing of the call was sent
+      // yet, so it goes on over the one that stays, once. A computer that is really away is offline here as before.
+      session = await this.sessionFor(node, computer, options.signal)
+      verdict = await this.guard(node, session, computer, supports)
+    }
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])
@@ -397,17 +558,18 @@ export class RoutedClient {
     asked: AbortSignal
   ): Promise<RoutedReply> {
     const signal = AbortSignal.any([asked, AbortSignal.timeout(totalMs(method))])
-    const release = ROUTED_LARGE_READS.includes(method) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
+    const release = isRoutedLargeRead(method, sent) ? await remoteCallWaiting('largeRead', () => this.enterLargeRead(node, signal, computer)) : undefined
     try {
       const wire: Wire = { net: routedNetMethod(method), durable: !!row.durable, deadlineMs: deadlineOf(method), enveloped: true, ...(options.noRetry ? { noRetry: true } : {}) }
       return await this.invoke(node, computer, method, wire, sent, { ...options, signal })
-    } catch (error) {
-      // The computer said it is busy: the big reads waiting behind this one are told so now, not one pair at a time.
-      if (error instanceof DomainRpcError && error.code === 'rate_limited') release?.(error)
-      throw error
     } finally {
       release?.()
     }
+  }
+
+  /** Whether a message to the thread, or a person's answer in it, is on its way (`inOrder`). */
+  sending(node: NodeId, threadId: string): boolean {
+    return this.lastSend.has(`${node}\n${threadId}`)
   }
 
   /**
@@ -736,14 +898,13 @@ export class RoutedClient {
   }
 
   /**
-   * At most two big reads at once per computer: the owner refuses the third, so the third waits here. The release
-   * given the busy error of a read that ended so tells every read still waiting, which then fails with it.
+   * At most `ROUTED_LARGE_READS_PER_CALLER` big reads at once per computer: the owner refuses one more, so it waits here.
    */
   private async enterLargeRead(
     node: NodeId,
     signal: AbortSignal,
     computer: ComputerRef
-  ): Promise<(busy?: unknown) => void> {
+  ): Promise<() => void> {
     let entry = this.large.get(node)
     if (!entry) this.large.set(node, (entry = { running: 0, waiting: [] }))
     const slots = entry
@@ -754,13 +915,8 @@ export class RoutedClient {
           signal.removeEventListener('abort', give)
           resolve()
         }
-        const busy = (error: unknown): void => {
-          signal.removeEventListener('abort', give)
-          reject(error)
-        }
-        const waiter = { wake, busy }
         const give = (): void => {
-          const at = slots.waiting.indexOf(waiter)
+          const at = slots.waiting.indexOf(wake)
           if (at >= 0) slots.waiting.splice(at, 1)
           reject(
             this.deps.signal.aborted
@@ -776,17 +932,16 @@ export class RoutedClient {
         }
         if (signal.aborted) return give()
         signal.addEventListener('abort', give, { once: true })
-        slots.waiting.push(waiter)
+        slots.waiting.push(wake)
       })
     }
     slots.running += 1
     let released = false
-    return (busy?: unknown) => {
+    return () => {
       if (released) return
       released = true
       slots.running -= 1
-      if (busy !== undefined) for (const waiter of slots.waiting.splice(0)) waiter.busy(busy)
-      else slots.waiting.shift()?.wake()
+      slots.waiting.shift()?.()
       if (!slots.running && !slots.waiting.length) this.large.delete(node)
     }
   }
@@ -866,6 +1021,7 @@ export class RoutedClient {
     const remaining = (): number => Math.max(engineLimits().resultWaitFloorMs, deadlineAt - Date.now())
     const signal = options.signal
     let session = await this.sessionFor(node, computer, signal)
+    params = await this.withStarters(node, session, computer, method, params)
     let afterLoss = false
     for (;;) {
       try {
@@ -1039,9 +1195,9 @@ export class RoutedClient {
     try {
       return await readPagedReply(reply.paged, fetchPage, readWhole)
     } catch (error) {
+      // It gave way to newer answers before it was read: the read is asked again, as one refused as busy is (`invoke`).
       if (error instanceof DomainRpcError && error.code === 'page_expired')
-        // Held for a minute only; the caller asks for it again.
-        throw new DomainRpcError('result_expired', `The answer from ${computer.name} expired before it was read. Try again.`, { method, node })
+        throw busyError({ limit: 'routedPagesCallerBytes', side: 'other_computer' })
       throw error
     }
   }

@@ -1,31 +1,37 @@
 import { withoutChatOnly } from '../../shared/chatOnly'
 import type { VoiceConversation } from '../../shared/microphone'
+import { normalizeSpeechSettings } from '../../shared/settings'
+import { voiceAskOf, type VoiceAsk, type VoiceValues } from '../../shared/voiceAsk'
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
 import { useDictationStore } from '../dictation/dictationStore'
+import type { LiveWords } from '../dictation/liveWords'
+import { MissingSpeech } from '../dictation/missingSpeech'
 import { openMicrophone, type Microphone } from '../dictation/microphone'
 import { holdLocalEngine } from '../readAloud/localEngine'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { hasSpeechAttachments, unmentionedAttachmentReferences, type SpeechAttachments } from '../readAloud/speechText'
+import { hasSpeechAttachments, markdownToSpeechSentences, unmentionedAttachmentReferences, type SpeechAttachments } from '../readAloud/speechText'
 import type { AudioLevels } from '../speech/audioLevels'
 import { claimVoiceChatMicrophone, type VoiceChatMicrophone } from '../speech/microphoneClaim'
-import { currentSpeechPreferences, voiceFor } from '../speech/speechPreferences'
+import { currentSpeechPreferences, takeSettingsSpeed, voiceFor } from '../speech/speechPreferences'
 import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { ipcErrorMessage, normalizeVoiceError } from '../utils/voiceErrors'
-import { cueClipReady, playCue, warmCues } from './cueClips'
-import { ProcessingCues, type CuePlayback } from './processingCues'
+import { answerVoiceAsk } from './noteHeard'
 import { startStreamingSpeaker, type StreamingSpeaker } from './streamingSpeaker'
 import { heardNote } from './unheard'
 import { startVoiceInput, type SpeechEvent, type VoiceInput } from './voiceInput'
+import { writeVoiceNames, writeVoiceWords } from './voiceNames'
 import type { VoiceReply, VoiceStall, VoiceTarget, VoiceTargetStatus } from './voiceTarget'
 import { VoiceTurn } from './voiceTurn'
+import { playWaitingSound } from './waitingSound'
 
 /** What is shown of the session (`VoiceTurn` is where it stands). `needs-you`: a question or an approval waits on screen. */
 export type VoiceSessionState = 'starting' | 'listening' | 'hearing' | 'thinking' | 'speaking' | 'needs-you' | 'muted' | 'ended'
 
 export interface VoiceSessionSnapshot {
   state: VoiceSessionState
-  partial: string
+  /** All the words of the turn being said, null for none. */
+  words: LiveWords | null
   levels: AudioLevels | null
   error?: string
 }
@@ -36,6 +42,8 @@ export interface VoiceSessionOptions {
   onChange: (snapshot: VoiceSessionSnapshot) => void
   /** Voice chat has ended, and the last words said could not be sent. */
   onUnsentAfterEnd?: (error: string) => void
+  /** Part of what was said could not be heard, so none of it is sent. Also comes after the end. */
+  onMissing?: (missing: MissingSpeech) => void
   /** Brief grace period when a closing turn settles with no audio yet, in case a late short reply row is still arriving. */
   endGraceMs?: number
 }
@@ -43,6 +51,19 @@ export interface VoiceSessionOptions {
 const END_LATE_REPLY_GRACE_MS = 400
 /** Words wait at most this long for the note of what was not heard: a computer that does not answer never holds them. */
 const NOTE_HEARD_WAIT_MS = 1_500
+/**
+ * A reply waits at most this long for speech to text to say what was heard over it. A busy service can take minutes. Words
+ * that come later still stop the reply and are sent.
+ */
+const HELD_UNDECIDED_MS = 10_000
+/**
+ * A line that ends a sentence and that nobody has added to for this long is whole, and its last sentence is said. Nothing
+ * else tells: a tool, the next line or the turn's end can come minutes later, while the agent thinks or waits for a command.
+ * A message written to its end needs no wait (`finishRow`).
+ */
+const LINE_WHOLE_MS = 1_000
+/** A reply with no sound for this long is no longer being said: its next words are still written or made into speech. */
+const SILENT_MS = 500
 
 /** Said aloud, once each time, when an answer cannot come by itself. */
 const CARD_NOTICE = "There's a question waiting on your screen."
@@ -56,6 +77,8 @@ interface Reply {
   turnId: string
   rows: Map<string, string>
   suppressed: boolean
+  /** Some of it came out of the speakers. */
+  sounded?: true
   speaker?: StreamingSpeaker
   /** The speech stretches started this turn: a tool call ends one, and the text after it starts the next. */
   stretches: StreamingSpeaker[]
@@ -63,6 +86,10 @@ interface Reply {
   lastProse: string
   /** Row ID and highlight key currently attached to `speaker` (independent of `rows`, which may store empty strings). */
   activeRowId?: string
+  /** What the voice was given of each row, as it reads now. */
+  given: Map<string, string>
+  /** What it was given of the active row before `speaker` began. */
+  givenBefore: string
   activeHighlightKey?: string
 }
 
@@ -71,10 +98,6 @@ const STOP_PHRASE = /\b(?:stop|wait|hold on|pause|quiet|cancel|shut up|never ?mi
 const BARE_STOP = /^(?:(?:ok(?:ay)?|please|no|hey) )?(?:stop|wait|hold on|pause|quiet|cancel|shut up|never ?mind)(?: (?:please|now|it|that))?$/
 /** Sounds of someone listening. Said over a reply, or while one is awaited, they let it carry on. */
 const LISTENING_SOUND = /^(?:(?:ok(?:ay)?|okey|m+|m+h+m+|h+m+|uh ?huh|uh|um|ah|oh|aha|huh) ?)+$/
-
-function endOfTurnMsOf(voice: PillSettings['voice']): number {
-  return voice?.endOfTurnMs ?? DEFAULT_PILL_SETTINGS.voice.endOfTurnMs
-}
 
 function normalizedWords(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}\s']/gu, ' ').replace(/\s+/g, ' ').trim()
@@ -108,23 +131,32 @@ async function atMost(work: Promise<void>, ms: number): Promise<void> {
 export class VoiceSession {
   private readonly lifetime = new AbortController()
   private readonly target: VoiceTarget
-  /** The pause that ends a turn; follows the setting while the session runs. */
-  private endOfTurnMs: number
+  /** The pause that ends a turn and the waiting sound; they follow the settings while the session runs. */
+  private voice: Pick<VoiceValues, 'processingCues' | 'endOfTurnMs'> = DEFAULT_PILL_SETTINGS.voice
   private readonly endGraceMs: number
   private readonly onChange: VoiceSessionOptions['onChange']
   private readonly onUnsentAfterEnd: VoiceSessionOptions['onUnsentAfterEnd']
+  private readonly onMissing: VoiceSessionOptions['onMissing']
   private readonly unsubscribers: Array<() => void> = []
   private microphone: Microphone | undefined
   private microphoneHold: VoiceChatMicrophone | undefined
   /** Keeps a local voice loaded and warm while this session runs, so replies do not wait for it. */
   private voiceHold: (() => void) | undefined
-  /** Stops voicing the first cues ahead (`warmCues`), which runs only until a reply needs the voice. */
-  private stopCueWarm: (() => void) | undefined
   /** The conversation main was last told this voice chat talks in. */
   private toldConversation: string | undefined
   private input: VoiceInput | undefined
   private reply: Reply | undefined
-  private readonly draining = new Set<StreamingSpeaker>()
+  /** The voices that have something to say or still say it, in the order they are heard, with their replies. */
+  private readonly draining = new Map<StreamingSpeaker, Reply | undefined>()
+  /** The replies with no sound yet that words were sent over: they stop once the words are taken, and are read if they are refused. */
+  private untilSent: Reply[] = []
+  /** The voice that was ready to be heard while words were on their way: it waits for them. */
+  private early: StreamingSpeaker | undefined
+  private lineTimer: ReturnType<typeof setTimeout> | undefined
+  private heldTimer: ReturnType<typeof setTimeout> | undefined
+  private silentTimer: ReturnType<typeof setTimeout> | undefined
+  /** When the last utterance ended. */
+  private saidAt = 0
   /** The replies given to the voice whose hearing is not settled: heard to the end, or the agent told (`settleHeard`). */
   private spoken: Reply[] = []
   /** The agent is told that the reply it writes now is not read aloud, whatever it still adds. */
@@ -144,17 +176,16 @@ export class VoiceSession {
   private status: VoiceTargetStatus = { card: false, awaiting: false }
   /** Lines still to be said once it is quiet. */
   private notices: string[] = []
-  private notice: CuePlayback | null = null
-  /** Speaks short updates while a reply is slow to start; undefined when the setting is off. */
-  private readonly cues: ProcessingCues | undefined
-  /** The read-aloud session of the cue being spoken. */
-  private cueRead: object | undefined
-  private cueAudible = false
-  private cueCount = 0
-  /** A tap or the user's voice stopped a cue: no more until the next spoken turn. */
-  private cuesSilenced = false
+  private notice: StreamingSpeaker | null = null
+  private noticeAudible = false
+  /** The words said last are with the agent, and no sound of their answer has come yet. */
+  private unanswered = false
+  /** What the waiting sound comes out of, from the first wait on. */
+  private waitContext: AudioContext | undefined
+  /** Stops the waiting sound, while there is one. */
+  private stopWaitingSound: (() => void) | undefined
   private interruptCandidate = false
-  /** The turn being captured began while a reply or cue was playing, so it can only be an interruption. */
+  /** The turn being captured began while a reply or notice was playing, so it can only be an interruption. */
   private turnBeganWhilePlaying = false
   /** Playback was already under way at the last input sync. */
   private playbackBegun = false
@@ -166,7 +197,7 @@ export class VoiceSession {
   private closed = false
   private toldEnd = false
   private sends = Promise.resolve()
-  private partial = ''
+  private words: LiveWords | null = null
   private error: string | undefined
   /** The agent was asked to close (`voice_chat_end`): stop listening and close once the reply finishes speaking. */
   private endAfterReply = false
@@ -174,15 +205,13 @@ export class VoiceSession {
   private spokeDuringEnd = false
   private endGraceTimer: ReturnType<typeof setTimeout> | undefined
 
-  constructor({ target, settings, onChange, onUnsentAfterEnd, endGraceMs }: VoiceSessionOptions) {
+  constructor({ target, settings, onChange, onUnsentAfterEnd, onMissing, endGraceMs }: VoiceSessionOptions) {
     this.target = target
     this.onUnsentAfterEnd = onUnsentAfterEnd
+    this.onMissing = onMissing
     this.onChange = onChange
-    this.endOfTurnMs = endOfTurnMsOf(settings)
+    this.takeVoice(settings)
     this.endGraceMs = endGraceMs ?? END_LATE_REPLY_GRACE_MS
-    if (settings?.processingCues ?? DEFAULT_PILL_SETTINGS.voice.processingCues) {
-      this.cues = new ProcessingCues({ speak: (phrase) => this.speakCue(phrase), ready: cueClipReady })
-    }
   }
 
   get snapshot(): VoiceSessionSnapshot {
@@ -190,12 +219,12 @@ export class VoiceSession {
     const state = this.closed ? 'ended'
       : !this.input ? 'starting'
       : this.muted ? 'muted'
-      : this.turn.hearing ? 'hearing'
+      : this.turn.hearing && !this.playing ? 'hearing'
       : turn === 'needs-you' ? 'needs-you'
       : this.playing ? 'speaking'
       : turn !== 'listening' || this.draining.size || this.endAfterReply ? 'thinking'
       : 'listening'
-    return { state, partial: this.partial, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }
+    return { state, words: this.words, levels: this.muted ? null : this.microphone?.levels ?? null, error: this.error }
   }
 
   /** Opens the existing picker if a model is needed. The caller can start a new session after selection. */
@@ -204,7 +233,7 @@ export class VoiceSession {
     if (this.started || this.closed) return false
     this.started = true
     // Followed from the first moment, so a change made while the microphone opens counts too.
-    const unfollowSettings = window.mousse?.settings?.onChanged?.(({ pill }) => { this.endOfTurnMs = endOfTurnMsOf(pill?.voice) })
+    const unfollowSettings = window.mousse?.settings?.onChanged?.(({ pill }) => this.takeVoice(pill?.voice))
     if (unfollowSettings) this.unsubscribers.push(unfollowSettings)
     this.publish()
     const dictation = useDictationStore.getState()
@@ -214,23 +243,20 @@ export class VoiceSession {
     readAloud.syncProfile(profileId)
     const preferences = currentSpeechPreferences()
     // A computer chosen to run speech needs no model here: only open a picker when neither is chosen.
-    const selection = speechRoute(preferences.dictationNode, useDictationStore.getState().selection)
+    const selection = speechRoute('dictation', preferences, useDictationStore.getState().selection)
     if (!selection) {
       dictation.openPicker()
       this.end()
       return false
     }
-    const voice = speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)
+    const voice = speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)
     if (!voice) {
       readAloud.openPicker()
       this.end()
       return false
     }
-    // Load the voice while the microphone and speech recognition start, and voice the first cues while it is idle.
-    if (voice.source === 'local') {
-      this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
-      if (this.cues) this.stopCueWarm = warmCues(voice, voiceFor(preferences, voice), preferences.speed)
-    }
+    // Load the voice while the microphone and speech recognition start.
+    if (voice.source === 'local') this.voiceHold = holdLocalEngine(voice.modelId, voiceFor(preferences, voice))
 
     let hold: VoiceChatMicrophone | undefined
     try {
@@ -241,7 +267,12 @@ export class VoiceSession {
           reduceNoise: preferences.reduceNoise,
           isolateVoice: preferences.isolateVoice,
           // The bot's voice plays while the microphone is open: echo cancellation keeps it out of the recording.
-          browserProcessing: true
+          browserProcessing: true,
+          onLost: (error) => {
+            if (this.closed) return
+            this.error = normalizeVoiceError(error).message
+            this.end()
+          }
         })
         if (this.closed) {
           device.stop()
@@ -262,14 +293,19 @@ export class VoiceSession {
       const input = await startVoiceInput({
         selection,
         stream: this.microphone.stream,
-        endOfTurnMs: () => this.endOfTurnMs,
+        endOfTurnMs: () => this.voice.endOfTurnMs,
         signal,
         onSpeech: (event) => this.onSpeech(event),
-        onPartial: (text) => {
+        onWords: (words) => {
           if (!this.turn.hearing || this.closed) return
-          // The reply stops as soon as the words are real; what they are is decided at the pause.
-          if (this.turn.held && interruptsReply(text)) this.dropReply()
-          this.partial = text
+          // Noise that passes for speech can go on for as long as a television does: with no words in it, it holds up no reply.
+          this.turn.apply({ type: words && !isListeningSound(words.settled + words.open) ? 'some-words' : 'no-words' })
+          this.syncHeld()
+          this.syncInput()
+          // The reply stops as soon as the words are settled; what they are is decided at the pause. One with no sound yet has
+          // nothing to stop.
+          if (this.turn.held && this.audible && this.draining.get(this.audible)?.sounded && words && interruptsReply(words.settled)) this.dropReply()
+          this.words = words && writeVoiceWords(words)
           this.publish()
         },
         onError: (error) => {
@@ -285,12 +321,17 @@ export class VoiceSession {
       this.input = input
       this.syncInput()
       this.unsubscribers.push(this.target.onStatus(() => this.followStatus()))
+      this.unsubscribers.push(useReadAloudStore.subscribe((now, before) => { if (now.status !== before.status) this.syncWait() }))
       this.unsubscribers.push(this.target.onReply((reply) => this.receiveReply(reply)))
+      const offFinal = this.target.onRowFinal?.((rowId, final) => this.finishRow(rowId, final))
+      if (offFinal) this.unsubscribers.push(offFinal)
       this.unsubscribers.push(this.target.onTurnEnd((turnId, error, attachments) => this.finishReply(turnId, error, attachments)))
-      const unsubscribeEnd = window.mousse?.speech?.onVoiceEnd?.((conversation) => {
-        if (this.matchesConversation(conversation)) this.requestEnd()
+      const unsubscribeAsk = window.mousse?.speech?.onVoiceAsk?.((value) => {
+        const ask = voiceAskOf(value)
+        // Not done, or not told: the agent hears that nothing was confirmed (`VoiceAsks`).
+        if (ask && this.matchesConversation(ask)) void this.takeAsk(ask).catch((error: unknown) => console.warn('[voice] An agent\'s voice request was not done:', error))
       })
-      if (unsubscribeEnd) this.unsubscribers.push(unsubscribeEnd)
+      if (unsubscribeAsk) this.unsubscribers.push(unsubscribeAsk)
       this.followStatus()
       this.publish()
       return !this.closed
@@ -301,6 +342,28 @@ export class VoiceSession {
     } finally {
       hold?.release()
     }
+  }
+
+  private takeVoice(voice: PillSettings['voice']): void {
+    this.voice = { ...DEFAULT_PILL_SETTINGS.voice, ...voice }
+    this.syncWait()
+  }
+
+  /** Does what an agent's voice tool asks of this voice chat, saved here as Settings saves it, and answers with how it is set now. */
+  private async takeAsk(ask: VoiceAsk): Promise<void> {
+    if (ask.set) {
+      const { speed, ...voice } = ask.set
+      const saved = await window.mousse.settings.set({
+        ...(speed !== undefined ? { speech: { speed } } : {}),
+        ...(Object.keys(voice).length ? { pill: { voice } } : {})
+      })
+      takeSettingsSpeed(saved)
+      this.takeVoice(saved.pill?.voice)
+    }
+    if (ask.end) this.requestEnd()
+    const { processingCues, endOfTurnMs } = this.voice
+    const { speed } = normalizeSpeechSettings({ speed: currentSpeechPreferences().speed as VoiceValues['speed'] })
+    await answerVoiceAsk(ask, { speed, processingCues, endOfTurnMs })
   }
 
   /** Mute works in any state. What was already said is finished and sent first. */
@@ -318,7 +381,7 @@ export class VoiceSession {
    */
   sendNow(): void {
     if (this.closed) return
-    if (this.turn.held) this.dropReply()
+    if (this.turn.held || (this.turn.hearing && this.playing)) this.dropReply()
     if (this.turn.hearing || (!this.playing && this.input?.capturing())) this.sendTurn('now')
     else this.interrupt()
   }
@@ -326,8 +389,7 @@ export class VoiceSession {
   /** Stops this reply's audio. The target's run continues and keeps its transcript. */
   interrupt(): void {
     if (this.closed) return
-    // Stopping a cue silences cues for this turn; the reply still to come plays.
-    if (this.cueAudible && !this.audible) this.cutCues()
+    if (this.noticeAudible) this.cutNotice()
     else this.dropReply()
     this.syncInput()
     this.publish()
@@ -342,7 +404,6 @@ export class VoiceSession {
     if (this.closed || this.endAfterReply) return
     this.finishSaying()
     this.endAfterReply = true
-    this.cuesSilenced = true
     this.notices = []
     this.syncInput()
     this.publish()
@@ -356,12 +417,12 @@ export class VoiceSession {
     this.finishSaying()
     this.closed = true
     this.clearEndGrace()
-    this.stopCueWarm?.()
-    this.cues?.dispose()
     this.notices = []
     this.notice?.abort()
+    clearTimeout(this.lineTimer)
+    clearTimeout(this.silentTimer)
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe()
-    for (const speaker of this.draining) speaker.abort()
+    for (const speaker of this.draining.keys()) speaker.abort()
     this.draining.clear()
     void this.noteUnheard()
     this.reply = undefined
@@ -372,7 +433,7 @@ export class VoiceSession {
     this.microphoneHold = undefined
     this.voiceHold?.()
     this.voiceHold = undefined
-    this.partial = ''
+    this.words = null
     const { input } = this
     this.input = undefined
     const close = (): void => {
@@ -385,6 +446,7 @@ export class VoiceSession {
       void this.sends.finally(close)
     } else close()
     this.publish()
+    void this.waitContext?.close()
   }
 
   private matchesConversation(conversation: VoiceConversation | null | undefined): boolean {
@@ -435,36 +497,49 @@ export class VoiceSession {
       if (this.toldEnd) return
       this.toldEnd = true
     }
-    this.syncCues()
+    this.syncWait()
     this.syncNotices()
+    this.syncLate()
     this.onChange(this.snapshot)
   }
 
-  /** Whether a reply, a cue or a notice is coming out of the speakers. */
+  /** A reply that waits for speech to text, also one that began after the words did, waits until `HELD_UNDECIDED_MS` after them. */
+  private syncLate(): void {
+    clearTimeout(this.heldTimer)
+    if (this.closed || !this.turn.held || this.turn.hearing) return
+    this.heldTimer = setTimeout(() => {
+      if (!this.turn.apply({ type: 'late' })) return
+      this.syncHeld()
+      this.syncInput()
+      this.publish()
+    }, Math.max(0, this.saidAt + HELD_UNDECIDED_MS - Date.now()))
+  }
+
+  /** Whether a reply or a notice is coming out of the speakers. */
   private get playing(): boolean {
-    return Boolean(this.audible && !this.turn.held) || this.cueAudible
+    return Boolean(this.audible && !this.turn.held) || this.noticeAudible
   }
 
   /** Pauses or resumes the reply as the turn says: it is held from the first sound over it until that is decided. */
   private syncHeld(): void {
-    const { held } = this.turn
-    for (const speaker of this.draining) {
+    for (const speaker of this.draining.keys()) {
+      const held = this.turn.held || speaker === this.early
       if (this.paused.has(speaker) === held) continue
       if (held) this.paused.add(speaker)
       else this.paused.delete(speaker)
       speaker.setPaused(held)
     }
+    const reply = this.audible && !this.turn.held ? this.draining.get(this.audible) : undefined
+    if (reply) reply.sounded = true
   }
 
-  private cutCues(): void {
-    this.cuesSilenced = true
-    this.cues?.setWaiting(false)
+  private cutNotice(): void {
     this.notice?.abort()
+    this.noticeAudible = false
   }
 
   /** The reply being said stops for good: nothing more of it is heard, while its run goes on. */
   private dropReply(): void {
-    this.cuesSilenced = true
     if (this.reply) this.reply.suppressed = true
     this.turn.apply({ type: 'stop' })
     this.silence()
@@ -474,7 +549,7 @@ export class VoiceSession {
   /**
    * Tells the agent what was not heard of the replies that stopped now, once for each. `next`: words are about to be
    * sent. Whatever the reply still writes before the agent reads them is not read aloud either, even if nothing of it
-   * is known here. `waited`: they were said while earlier words waited for their note, which told all but a reply that
+   * is known here, or its turn just ended and its words are still on their way (`unanswered`). `waited`: they were said while earlier words waited for their note, which told all but a reply that
    * came since. Returns the note on its way, if there was anything to tell.
    */
   private noteUnheard(next = false, waited = false): Promise<void> | undefined {
@@ -483,7 +558,7 @@ export class VoiceSession {
     // Nothing sounds while words are undecided: a reply let go by a refusal is still one the note said was not heard.
     if (waited && (!replies.length || this.toldBeforeRefusal)) return undefined
     const writing = this.reply !== undefined && replies.includes(this.reply)
-    const rest = !this.toldRest && (writing || (next && this.target.status().awaiting))
+    const rest = !this.toldRest && (writing || (next && (this.target.status().awaiting || this.unanswered)))
     if (rest) this.toldRest = true
     return this.tellHeard(replies, rest)
   }
@@ -506,20 +581,23 @@ export class VoiceSession {
     })
   }
 
-  /** Ends every reply's sound. */
-  private silence(): void {
+  /** Ends every reply's sound, but for `kept` ones. */
+  private silence(kept: readonly Reply[] = []): void {
     this.audible = undefined
-    for (const speaker of this.draining) speaker.abort()
+    for (const [speaker, reply] of this.draining) {
+      if (reply && kept.includes(reply)) continue
+      speaker.abort()
+      this.draining.delete(speaker)
+    }
     this.syncInput()
     this.publish()
   }
 
-  /** The person began to speak: a reply pauses until the words are decided, a cue or notice stops at once. */
+  /** The person began to speak: a reply pauses until the words are decided, a notice stops at once. */
   private hear(): void {
-    if (this.cueAudible && !this.audible) this.cutCues()
+    if (this.noticeAudible) this.cutNotice()
     this.turn.apply({ type: 'hear' })
     this.overReply = this.turn.held
-    if (this.turn.held) this.cuesSilenced = true
     this.syncHeld()
     this.syncInput()
     this.publish()
@@ -535,7 +613,7 @@ export class VoiceSession {
   /** Mute, End and `voice_chat_end` cut what is being said here, so it is still transcribed and sent. */
   private finishSaying(): void {
     this.interruptCandidate = false
-    this.partial = ''
+    this.words = null
     // A sound during playback that was not confirmed as speech is noise.
     if (this.turn.hearing || (!this.playing && this.input?.capturing())) this.sendTurn('cut')
   }
@@ -567,6 +645,7 @@ export class VoiceSession {
 
   /** What the reply wrote so far plays to its end; what it writes later is heard after it. */
   private finishStretch(): void {
+    clearTimeout(this.lineTimer)
     const speaker = this.reply?.speaker
     if (!speaker) return
     this.reply!.speaker = undefined
@@ -588,68 +667,54 @@ export class VoiceSession {
     if (!this.endAfterReply && !this.notices.includes(line)) this.notices.push(line)
   }
 
-  /** Says the next notice once nothing plays, nobody speaks and nothing said is on its way. */
+  /**
+   * Says the next notice once nothing plays, nobody speaks and nothing said is on its way, as replies are said, so a
+   * reply that starts cuts it off. Never in a transcript.
+   */
   private syncNotices(): void {
-    if (!this.notices.length || this.notice || this.closed || !this.input) return
-    if (this.turn.hearing || this.turn.undecided || this.draining.size || this.cueAudible) return
-    this.cues?.setWaiting(false)
-    const notice = this.speakCue(this.notices[0]!)
+    const [line] = this.notices
+    if (!line || this.notice || this.closed || !this.input) return
+    if (this.turn.hearing || this.turn.undecided || this.draining.size) return
+    // Read aloud plays one thing at a time: a message the user chose to hear wins.
+    if (useReadAloudStore.getState().activeKey) return
+    const conversation = this.target.conversation()
+    const notice = startStreamingSpeaker('voice-notice', conversation && 'threadId' in conversation ? conversation.threadId : null, {
+      ...(conversation && 'botId' in conversation ? { botId: conversation.botId } : {}),
+      onPlaying: () => {
+        if (this.closed || this.notice !== notice) return
+        this.noticeAudible = true
+        this.syncInput()
+      },
+      // A notice that fails stays quiet; the reply reports a broken voice.
+      onError: () => {}
+    })
     if (!notice) return
     this.notices.shift()
     this.notice = notice
+    notice.append(line, 'synthetic')
+    notice.finish()
     void notice.done.finally(() => {
       this.notice = null
-      if (!this.closed) this.publish()
+      this.noticeAudible = false
+      if (this.closed) return
+      this.syncInput()
+      this.publish()
     })
   }
 
   /**
-   * Cues play while a spoken turn waits for its first reply words, with nothing else to hear and nobody talking.
-   * Starting a wait schedules the first cue after a delay; ending it stops a cue mid-word.
+   * Makes the quiet waiting sound from when the person has said something until the reply is heard, they speak again, or
+   * it is their turn. A message they have read aloud meanwhile is heard without it, and a reply paused under what they said
+   * waits in silence.
    */
-  private syncCues(): void {
-    if (!this.cues) return
-    const reply = this.reply
-    this.cues.setWaiting(!this.closed && !this.endAfterReply && Boolean(this.input) &&
-      ['deciding', 'sending', 'waiting'].includes(this.turn.state) && !this.notices.length && !this.notice &&
-      !this.cuesSilenced && !reply?.speaker && !reply?.suppressed && !this.draining.size)
-  }
-
-  /**
-   * Speaks one cue in the read-aloud session replies use, so a reply that starts cuts it off. A cue voiced before plays
-   * at once from memory (`playCue`). Never in a transcript.
-   */
-  private speakCue(phrase: string): CuePlayback | null {
-    const readAloud = useReadAloudStore.getState()
-    // Read aloud plays one thing at a time: a message the user chose to hear wins over a cue.
-    if (readAloud.activeKey) return null
-    const conversation = this.target.conversation()
-    const release = (): void => {
-      if (this.cueRead !== read) return
-      this.cueRead = undefined
-      this.cueAudible = false
-      if (!this.closed) this.syncInput()
-    }
-    const read = readAloud.startStreaming(`voice-cue:${++this.cueCount}`, conversation && 'threadId' in conversation ? conversation.threadId : null,
-      (route, options) => playCue(route, phrase, options), {
-        ...(conversation && 'botId' in conversation ? { botId: conversation.botId } : {}),
-        onPlaying: () => {
-          if (this.closed || !read || this.cueRead !== read) return
-          this.cueAudible = true
-          this.syncInput()
-        },
-        // A cue that fails stays quiet; the reply reports a broken voice.
-        onError: () => {}
-      })
-    if (!read) return null
-    this.cueRead = read
-    void read.done.finally(release)
-    return {
-      done: read.done,
-      abort: () => {
-        read.abort()
-        release()
-      }
+  private syncWait(): void {
+    const { card, stalled } = this.status
+    const waits = this.voice.processingCues && !this.closed && !this.endAfterReply && !this.turn.hearing && !this.turn.held && !card && !stalled &&
+      !this.notice && useReadAloudStore.getState().status !== 'playing' && (this.turn.undecided || (this.turn.waiting && this.unanswered))
+    if (waits) this.stopWaitingSound ??= playWaitingSound(this.waitContext ??= new AudioContext())
+    else {
+      this.stopWaitingSound?.()
+      this.stopWaitingSound = undefined
     }
   }
 
@@ -720,11 +785,12 @@ export class VoiceSession {
     // An "okay" answers a question asked aloud, unless a reply plays or is still to come.
     // Nor does a sound that Mute or End cut off before it was known to be speech.
     const { state, waiting, card, undecided } = this.turn
-    const answers = (state === 'hearing' && !waiting && !card && !undecided) || (state === 'listening' && how !== 'cut')
     const overReply = this.overReply || this.turn.held
+    const answers = (state === 'hearing' && !waiting && !card && !undecided && !overReply) || (state === 'listening' && how !== 'cut')
     this.overReply = false
     this.turn.apply({ type: 'pause', id })
-    this.partial = ''
+    this.saidAt = Date.now()
+    this.words = null
     // Cut the audio now (on Send now, once the microphone has let out what it holds). Admit messages in speech order
     // even if a provider responds out of order.
     const input = this.input
@@ -741,7 +807,8 @@ export class VoiceSession {
       const [result] = await text
       if (result.status === 'rejected') {
         this.letReplyGoOn(id)
-        this.fail(result.reason)
+        if (this.onMissing && result.reason instanceof MissingSpeech) this.onMissing(result.reason.written((words) => writeVoiceNames(words)))
+        else this.fail(result.reason)
         return
       }
       const words = result.value.trim()
@@ -751,18 +818,19 @@ export class VoiceSession {
         return
       }
       if (how !== 'now' && overReply && isBareStop(words)) {
-        this.cuesSilenced = true
         if (this.reply) this.reply.suppressed = true
         this.turn.apply({ type: 'stop', id })
         this.silence()
         void this.noteUnheard()
         return
       }
-      // A new message: the reply it was said over is over, and cues may speak again while it waits.
-      if (this.reply) this.reply.suppressed = true
+      // A new message: the reply it was said over is over. One with no sound yet is over once the words are taken.
+      this.untilSent = [...this.draining.values(), this.reply].filter((reply) => reply !== undefined && !reply.sounded && !reply.suppressed) as Reply[]
+      if (this.reply?.sounded) this.reply.suppressed = true
+      const ready = this.audible && this.draining.get(this.audible)
+      if (ready && this.untilSent.includes(ready)) this.early = this.audible
       this.turn.apply({ type: 'words', id })
-      this.cuesSilenced = false
-      this.silence()
+      this.silence(this.untilSent)
       const waited = utterance <= this.waitedFor
       const note = this.noteUnheard(true, waited)
       const toldRest = this.toldRest || (waited && this.toldBeforeRefusal)
@@ -772,8 +840,17 @@ export class VoiceSession {
       // the wait goes right after them.
       const after = note && atMost(note, NOTE_HEARD_WAIT_MS).then(() => { this.waitedFor = this.utteranceCount })
       try {
-        await this.target.send(words, { spoken: true, requestId: id, ...(after ? { after } : {}) })
+        // Only now, so that "wait" and "okay" are known as they were said, and with the names as they are listed at this moment.
+        await this.target.send(writeVoiceNames(words), { spoken: true, requestId: id, ...(after ? { after, write: () => writeVoiceNames(words) } : {}) })
         this.turn.apply({ type: 'saved', id })
+        this.unanswered = true
+        for (const reply of this.untilSent) {
+          reply.suppressed = true
+          for (const speaker of reply.stretches) {
+            speaker.abort()
+            this.draining.delete(speaker)
+          }
+        }
         // A Quick chat has its thread once its first spoken message was taken.
         if (!this.closed) this.tellConversation()
       } catch (error) {
@@ -781,6 +858,10 @@ export class VoiceSession {
         this.turn.apply({ type: 'refused', id, awaiting: this.owed })
         this.fail(error)
       }
+      this.untilSent = []
+      const { early } = this
+      this.early = undefined
+      if (early && this.draining.has(early)) this.sound(early)
       this.followStatus()
     })
     this.publish()
@@ -807,29 +888,39 @@ export class VoiceSession {
     if (this.closed) return
     if (this.reply && this.reply.turnId !== update.turnId) this.finishReply(this.reply.turnId)
     if (!this.reply) this.toldRest = false
-    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: false, stretches: [], lastProse: '' }
+    const reply: Reply = this.reply ??= { turnId: update.turnId, rows: new Map(), suppressed: false, stretches: [], lastProse: '', given: new Map(), givenBefore: '' }
     if (reply.suppressed) return
     const previous = reply.rows.get(update.rowId)
     if (previous === update.text) return
     reply.rows.set(update.rowId, update.text)
     if (update.kind === 'tool') {
-      this.cues?.noteTool(update.toolCategory)
-      // The words before a tool finish playing; once they drain, cues may cover the silent tool wait.
+      // The words before a tool finish playing.
       if (reply.speaker) {
         this.finishStretch()
         this.publish()
       }
       return
     }
-    // Corrections may replace words already sent to playback. Only an extending row adds speech.
-    if (previous !== undefined && !update.text.startsWith(previous)) return
     // Read from the whole row, not from what is new: a `chat-only` block may have opened before a tool ended the speaker.
     const spoken = withoutChatOnly(update.text)
-    const delta = spoken.slice(previous === undefined ? 0 : withoutChatOnly(previous).length)
+    const given = reply.given.get(update.rowId) ?? ''
+    if (spoken.startsWith(given)) this.speakRow(reply, update, spoken, spoken.slice(given.length))
+    else if (!this.rewriteRow(reply, update.rowId, spoken) && update.final === 'end') {
+      // As it was posted it reads otherwise than as it was written: what was not said yet of it is said now.
+      const said = new Set(reply.stretches.flatMap((speaker) => speaker.heard()).map(({ text }) => text))
+      const added = markdownToSpeechSentences(spoken).filter((sentence) => !sentence.synthetic && !said.has(sentence.displayText ?? sentence.text))
+      this.speakRow(reply, update, spoken, added.map(({ text }) => text).join(' '))
+    }
+  }
+
+  /** Gives the voice `delta`, what row `update` says beyond what it was given; `spoken` is then all of it. */
+  private speakRow(reply: Reply, update: VoiceReply, spoken: string, delta: string): void {
+    const given = reply.given.get(update.rowId) ?? ''
     if (!delta) return
     if (spoken.trim()) reply.lastProse = spoken
-    const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.sourceTurnId ?? update.turnId}` : `message:${update.rowId}`
+    const highlightKey = update.botId ? `bot-voice:${update.botId}:${update.rowId}` : `message:${update.rowId}`
     const rowChanged = reply.activeRowId !== undefined && reply.activeRowId !== update.rowId
+    if (!reply.speaker || rowChanged) reply.givenBefore = given
     if (!reply.speaker) {
       const speaker = this.openReplySpeaker(update.turnId, reply, update.threadId ?? null, update.botId, highlightKey)
       if (!speaker) return
@@ -838,9 +929,71 @@ export class VoiceSession {
       reply.speaker.append('', 'tool')
       reply.speaker.setHighlightKey?.(highlightKey)
     }
+    reply.given.set(update.rowId, spoken)
     reply.activeRowId = update.rowId
     reply.activeHighlightKey = highlightKey
     reply.speaker!.append(delta)
+    this.awaitLine()
+  }
+
+  /**
+   * A row no longer begins with what the voice was given of it (it was corrected, or moved into a part only the chat
+   * shows). What the voice was not given yet of its old words is dropped, and it goes on with the new ones. When those do
+   * not begin with what was said, or another row is read by now, the row says nothing more, and this is false.
+   */
+  private rewriteRow(reply: Reply, rowId: string, spoken: string): boolean {
+    if (!reply.speaker || reply.activeRowId !== rowId) return false
+    const rest = spoken.startsWith(reply.givenBefore) ? spoken.slice(reply.givenBefore.length) : ''
+    const goesOn = reply.speaker.rewrite(rest) && spoken.startsWith(reply.givenBefore)
+    if (goesOn) {
+      reply.given.set(rowId, spoken)
+      if (spoken.trim()) reply.lastProse = spoken
+    }
+    if (goesOn && rest.trim()) this.awaitLine()
+    else this.finishStretch()
+    return goesOn
+  }
+
+  private awaitLine(): void {
+    clearTimeout(this.lineTimer)
+    this.lineTimer = setTimeout(() => { if (this.reply?.speaker?.whole()) this.finishStretch() }, LINE_WHOLE_MS)
+  }
+
+  /**
+   * A message written to its end says its last sentence now, with no wait for more of it. One closed in the middle of a
+   * sentence may go on in the next message, so it still waits for that, unless it is the `end`; so does one whose words
+   * the voice was not given.
+   */
+  private finishRow(rowId: string, final: true | 'end'): void {
+    const { reply } = this
+    if (this.closed || !reply || reply.activeRowId !== rowId) return
+    if (reply.given.get(rowId) === withoutChatOnly(reply.rows.get(rowId) ?? '') && (final === 'end' || reply.speaker?.whole())) this.finishStretch()
+  }
+
+  /** The first sound of `speaker`. */
+  private sound(speaker: StreamingSpeaker): void {
+    // Words on their way decide whether it is heard at all.
+    if (!this.turn.apply({ type: 'sound' })) {
+      this.early = speaker
+      this.syncHeld()
+      return
+    }
+    this.audible = speaker
+    clearTimeout(this.silentTimer)
+    this.unanswered = false
+    // Sound heard as the reply becomes audible pauses it until the sound's words decide.
+    if (this.turn.held) this.overReply ||= this.turn.hearing
+    this.syncHeld()
+    this.syncInput()
+    this.publish()
+  }
+
+  /** `speaker` makes no sound now: it is over, or its next words are still to come. */
+  private hush(speaker: StreamingSpeaker): void {
+    if (this.audible !== speaker) return
+    clearTimeout(this.silentTimer)
+    this.audible = undefined
+    this.turn.apply({ type: 'quiet', awaiting: this.owed })
   }
 
   private openReplySpeaker(
@@ -850,28 +1003,24 @@ export class VoiceSession {
     botId?: string,
     highlightKey?: string
   ): StreamingSpeaker | null {
-    // The reply's words are ready: a cue stops before they start, and the voice is theirs.
-    this.stopCueWarm?.()
-    this.cues?.setWaiting(false)
     const stretchIndex = reply?.stretches.length ?? 0
+    // It is heard after what is still being said.
+    const after = [...this.draining.keys()].at(-1)
     const speaker = startStreamingSpeaker(stretchIndex ? `voice:${turnId}:${stretchIndex + 1}` : `voice:${turnId}`, threadId, {
       botId,
       highlightKey,
+      ...(after ? { after } : {}),
       onPlaying: () => {
-        if (this.closed || !speaker || !this.draining.has(speaker)) return
-        // Words on their way end a reply that was only now to be heard.
-        if (!this.turn.apply({ type: 'sound' })) {
-          speaker.abort()
-          return
-        }
-        this.audible = speaker
-        // Sound heard as the reply becomes audible pauses it until the sound's words decide.
-        if (this.turn.held) {
-          this.overReply ||= this.turn.hearing
-          this.syncHeld()
-        }
-        this.syncInput()
-        this.publish()
+        if (!this.closed && speaker && this.draining.has(speaker)) this.sound(speaker)
+      },
+      onIdle: () => {
+        if (!speaker || this.audible !== speaker) return
+        clearTimeout(this.silentTimer)
+        this.silentTimer = setTimeout(() => {
+          this.hush(speaker)
+          this.syncInput()
+          this.publish()
+        }, SILENT_MS)
       },
       onError: (message) => {
         this.error = message
@@ -887,17 +1036,15 @@ export class VoiceSession {
       reply.stretches.push(speaker)
       if (!this.spoken.includes(reply)) this.spoken.push(reply)
     }
-    this.draining.add(speaker)
+    this.draining.set(speaker, reply)
     if (this.endAfterReply) {
       this.clearEndGrace()
       this.spokeDuringEnd = true
     }
     void speaker.done.finally(() => {
-      this.draining.delete(speaker)
-      if (this.audible === speaker) {
-        this.audible = undefined
-        this.turn.apply({ type: 'quiet', awaiting: this.owed })
-      }
+      // Stopped where read aloud is stopped: what waits behind it is not heard either.
+      if (this.draining.delete(speaker) && speaker.signal.aborted) this.silence()
+      this.hush(speaker)
       if (this.closed) return
       this.settleHeard()
       this.settleWait()
@@ -910,9 +1057,11 @@ export class VoiceSession {
 
   private finishReply(turnId: string, error?: string, attachments?: SpeechAttachments): void {
     if (this.closed) return
-    if (error) this.error = error
+    if (error) {
+      this.error = error
+      this.unanswered = false
+    }
     const reply = this.reply?.turnId === turnId ? this.reply : undefined
-    if (reply) this.cues?.forgetTool()
     const refText = !reply?.suppressed && hasSpeechAttachments(attachments)
       ? unmentionedAttachmentReferences(reply?.lastProse ?? '', attachments, 'chat')
       : ''
@@ -924,8 +1073,7 @@ export class VoiceSession {
         const conversation = this.target.conversation()
         const threadId = conversation && 'threadId' in conversation ? conversation.threadId : null
         const botId = conversation && 'botId' in conversation ? conversation.botId : undefined
-        const highlightKey = botId ? `bot-voice:${botId}:${turnId}` : undefined
-        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId, highlightKey)
+        const speaker = this.openReplySpeaker(turnId, reply, threadId, botId, reply?.activeHighlightKey)
         if (speaker) {
           speaker.append(refText, 'synthetic')
           speaker.finish()

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { bridgeRemoteMethodNames } from '../../../../src/mms/bridge/remote/capabilities'
 import { ROUTED_AGENT_KEY, ROUTED_AGENT_ARCHIVE_SINCE, ROUTED_AGENT_FORK_SINCE, ROUTED_AGENT_SCHEDULE_METHODS, ROUTED_AGENT_METHODS, ROUTED_FORBIDDEN_KEYS, routedKeyForbidden, ROUTED_HELD_SEND_METHOD, ROUTED_METHODS, ROUTED_STAGED_KEY, ROUTED_TRANSPORT_METHODS, classifyRoutedMethod, routedKeysAt, routedVersions, type RoutedRow } from '../../../../src/shared/bridge/routed'
 
 const VERSIONS_FILE = fileURLToPath(new URL('./routedVersions.json', import.meta.url))
@@ -104,11 +105,27 @@ const snapshotOf = (table: Readonly<Record<string, RoutedRow>>): Snapshot =>
   )
 
 describe('the routed method table', () => {
+  // `net.info` names the phone methods (`remote`) over both networks, and a phone paired over the newer one calls each as
+  // `routed.<method>`: one without a row is offered and then refused as `forbidden`.
+  it('serves every phone method over the newer networking too, but those named here', () => {
+    const missing = bridgeRemoteMethodNames().filter((method) => !Object.hasOwn(ROUTED_METHODS, method))
+    expect(missing.sort()).toEqual([
+      // Sent as `routed.stage.*` and `routed.page` there.
+      'attachments.stage',
+      'reply.page',
+      // Not served there yet.
+      'secrets.keepPasted',
+      'storage.usage'
+    ].sort())
+  })
+
   it('keeps the Files folder out of the table', () => {
     for (const method of ['files.root', 'files.drives']) {
       expect(ROUTED_METHODS[method]).toBeUndefined()
       expect(classifyRoutedMethod(method)).toMatchObject({ kind: 'local' })
     }
+    // Another device never has a file here copied into a thread by its path (`keepAttachedFile.test.ts`).
+    expect(classifyRoutedMethod('thread.keepFile')).toMatchObject({ kind: 'local' })
     // The folder a shell starts in goes only to a terminal row, which needs the device's terminal switch.
     for (const [method, row] of Object.entries(ROUTED_METHODS))
       for (const key of ROUTED_FORBIDDEN_KEYS)
@@ -155,9 +172,10 @@ describe('the routed method table', () => {
         expect(row.keys).toEqual(expect.arrayContaining(['threadId', 'projectId']))
       if (row.target === 'project') expect(row.keys).toContain('projectId')
       // Everything that changes something goes through the ledger, except numbered terminal input and a thread browser's
-      // hold and input (`live`); reads keep nothing on disk.
+      // hold and input, getting a thread's agent ready and a Google sign-in's start, which carries a key (`live`); reads
+      // keep nothing on disk.
       expect(row.durable, label('durability')).toBe(row.capability !== 'read' && !row.sequenced && !row.live)
-      if (row.live) expect(method.startsWith('browser.view.'), label('live')).toBe(true)
+      if (row.live) expect(method.startsWith('browser.view.') || ['thread.prepare', 'extensions.accounts.startGoogleSignIn'].includes(method), label('live')).toBe(true)
       // Only the terminal rows need the terminal switch.
       expect(Boolean(row.terminal), label('terminal')).toBe(method.startsWith('pty.'))
     }
@@ -245,14 +263,14 @@ describe('the routed method table', () => {
       if (!row.stageable) expect(row.keys, method).not.toContain(ROUTED_STAGED_KEY)
   })
 
-  it('marks an agent\'s call on the seven rows of a remote subagent\'s calls, on threads.archive, on thread.fork and on the schedule rows, from a version an older owner refuses, never dropped', () => {
+  it('marks an agent\'s call on the six rows of a remote subagent\'s calls, on threads.archive, on thread.fork and on the schedule rows, from a version an older owner refuses, never dropped', () => {
     // Rows only an agent calls take the mark always, on a row of its own: an owner without it has no such row. The read
     // of a held message (#2045) and an agent's schedule_list there.
     const agentOnly = Object.entries(ROUTED_METHODS).filter(([, row]) => row.required?.includes(ROUTED_AGENT_KEY)).map(([method]) => method).sort()
     expect(agentOnly).toEqual([ROUTED_HELD_SEND_METHOD, 'scheduled.list'].sort())
     expect(ROUTED_AGENT_SCHEDULE_METHODS['scheduled.list']).toBe(ROUTED_METHODS['scheduled.list'].version)
     const marked = Object.entries(ROUTED_METHODS).filter(([method, row]) => row.keys.includes(ROUTED_AGENT_KEY) && !agentOnly.includes(method)).map(([method]) => method)
-    // `threads.archive`, `thread.fork` and the schedule rows take the mark apart from the seven: an owner without them
+    // `threads.archive`, `thread.fork` and the schedule rows take the mark apart from the six: an owner without them
     // still takes a subagent's marked calls.
     expect(marked.filter((method) => method !== 'threads.archive' && method !== 'thread.fork' && ROUTED_AGENT_SCHEDULE_METHODS[method] === undefined).sort()).toEqual(Object.keys(ROUTED_AGENT_METHODS).sort())
     expect(marked.sort()).toEqual([
@@ -268,8 +286,7 @@ describe('the routed method table', () => {
       'thread.fork',
       'threads.archive',
       'threads.create',
-      'threads.setModel',
-      'threads.setPermissionMode'
+      'threads.setModel'
     ])
     for (const method of marked) {
       const row = ROUTED_METHODS[method]

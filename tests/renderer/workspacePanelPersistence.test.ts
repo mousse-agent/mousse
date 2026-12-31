@@ -9,6 +9,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { BotSummary } from '../../src/shared/bots/personal/chat'
 import { useAppStore } from '../../src/renderer/stores/appStore'
+import { openPullRequestTabs, withPullRequestOpen } from '../../src/renderer/lib/openPullRequests'
+import { surfaceTabItems } from '../../src/renderer/lib/surfaces'
 import { DEFAULT_BOT_PANEL_WIDTH, useBotPanelWidth, usePanelTargetStore } from '../../src/renderer/stores/panelTargetStore'
 import { BotSidePanel, forgetBotSides, useBotSidePanel } from '../../src/renderer/components/bots/BotSidePanel'
 import { useBotTerminals } from '../../src/renderer/stores/botTerminalsStore'
@@ -133,6 +135,36 @@ describe('per-thread workspace persistence', () => {
     })
   })
 
+  it('a new thread keeps the info card as in the thread it is opened from; other threads keep their own', () => {
+    const row = (id: string, startedAt?: string) => ({ id, name: 'New thread', ...(startedAt ? { startedAt } : {}) }) as never
+    const cardIn = (id: string | null, more = {}) => {
+      useAppStore.setState({ activeThreadId: id, ...more })
+      return useAppStore.getState().sideCardOn
+    }
+    const at = '2026-12-01T00:00:00.000Z'
+    useAppStore.setState({
+      threads: [row('closed', at), row('open', at), row('empty'), row('draft')],
+      composerDrafts: { draft: 'half a question' },
+      newChats: {},
+      activeThreadId: 'closed',
+      sideCardOn: false
+    })
+    // The blank composer, the thread made for it, and the chat its first message starts.
+    expect(cardIn(null)).toBe(false)
+    expect(cardIn('made', { threads: [...useAppStore.getState().threads, row('made')] })).toBe(false)
+    expect(cardIn('sent', { newChats: { sent: { thread: row('sent') } } })).toBe(false)
+    expect(cardIn('open')).toBe(true)
+    // An empty thread that New thread opens again follows the thread left, both ways.
+    expect(cardIn('empty')).toBe(true)
+    expect(cardIn('closed')).toBe(false)
+    expect(cardIn('empty')).toBe(false)
+    expect(cardIn('open')).toBe(true)
+    expect(cardIn('empty')).toBe(true)
+    // A draft with text is a thread of its own.
+    expect(cardIn('closed')).toBe(false)
+    expect(cardIn('draft')).toBe(true)
+  })
+
   it('loads legacy workspaces missing width, sideCardOn, and botPanelById with defaults', () => {
     window.localStorage.setItem(keyOf(P2), JSON.stringify({
       mainView: 'files',
@@ -150,6 +182,43 @@ describe('per-thread workspace persistence', () => {
       sideCardOn: true,
       botPanelById: {}
     })
+  })
+})
+
+describe('the pull requests and issues open in a thread', () => {
+  const page = (number: number, kind?: 'issue') => ({ host: 'github.com', nameWithOwner: 'acme/app', number, ...(kind ? { kind } : {}) })
+  const tabs = () => {
+    const { openedSurfaceKinds: opened, openPullRequests, viewedPullRequest } = useAppStore.getState()
+    return surfaceTabItems({ opened, terminals: [], documents: [], pullRequests: openPullRequestTabs({ openPullRequests, viewedPullRequest }) }).map(({ label }) => label)
+  }
+
+  it('come back with it after a reload, and not in another thread', () => {
+    useAppStore.setState({ activeThreadId: 't1', mainAreaOpen: true })
+    for (const open of [{ ...page(7), title: 'Fix the lamp' }, { ...page(9, 'issue'), title: 'The door' }]) {
+      useAppStore.setState((state) => withPullRequestOpen(state, open))
+      useAppStore.getState().openSurfaceKind('pullRequest')
+    }
+    useAppStore.setState({ activeThreadId: 't2' })
+    expect(tabs()).toEqual([])
+    useAppStore.getState().activateProfile(P2)
+    useAppStore.getState().activateProfile(P1)
+    useAppStore.setState({ activeThreadId: 't1' })
+    expect(tabs()).toEqual(['GitHub', '#7 Fix the lamp', '#9 The door'])
+    expect(useAppStore.getState()).toMatchObject({ mainView: 'pullRequest', viewedPullRequest: page(9, 'issue') })
+  })
+
+  it('a panel saved before they had tabs comes back with the one it showed, or with the lists', () => {
+    window.localStorage.setItem(keyOf(P2), JSON.stringify({
+      mainView: 'pullRequest', mainAreaOpen: true, openedSurfaceKinds: ['git', 'pullRequest'], panelThreadId: 'old', viewedPullRequest: page(7),
+      panelByThread: { older: { open: true, view: 'pullRequest', openedSurfaceKinds: ['pullRequest'] } }
+    }))
+    useAppStore.getState().activateProfile(P2)
+    useAppStore.setState({ activeThreadId: 'old' })
+    expect(tabs()).toEqual(['Changes', 'GitHub', '#7'])
+    expect(useAppStore.getState().viewedPullRequest).toEqual(page(7))
+    useAppStore.setState({ activeThreadId: 'older' })
+    expect(tabs()).toEqual(['GitHub'])
+    expect(useAppStore.getState()).toMatchObject({ mainView: 'pullRequest', viewedPullRequest: null })
   })
 })
 

@@ -100,6 +100,25 @@ describe('chat Group join adapter', () => {
     await expect(join['groups.join']({ opId: 'op', candidateId, displayName: 'Jo' })).resolves.toMatchObject({ state: 'pending' })
   })
 
+  it('cannot submit a discarded preview, even when confirmation finishes after Back', async () => {
+    const ready = Promise.withResolvers<{ state: 'ready' }>()
+    const call = async (method: string) => {
+      if (method === 'groups.join.preview') return { kind: 'managed', expires: 99 }
+      if (method === 'groups.join.cancel') return { state: 'cancelled', operationId: 'op' }
+      return { state: 'pending', operationId: 'op' }
+    }
+    const join = chatGroupJoin('chat:p', call as never, () => ({ 'groups.prepare': () => ready.promise }) as never)
+    const operationId = 'op'
+    const { candidateId } = await join['groups.connect']({
+      intent: 'join', locator: 'invitation', operationId, codeHandle: join.protectInput(locator)
+    })
+    const confirm = join['groups.confirm']({ operationId, candidateId, decision: 'connect' })
+    await join['groups.cancel']({ operationId })
+    ready.resolve({ state: 'ready' })
+    await confirm
+    await expect(join['groups.join']({ opId: operationId, candidateId, displayName: 'Jo' })).rejects.toBeTruthy()
+  })
+
   it('shows the client’s server origin as the host the review expects', async () => {
     for (const [origin, host] of [
       ['https://spaces.example:8443', 'spaces.example:8443'],
@@ -154,7 +173,7 @@ describe('chat Group join adapter', () => {
       operationId: 'op', candidateId, state: 'ready'
     })
     expect(codes).toEqual(['PLUS-CODE'])
-    expect(plus['groups.confirm']).toHaveBeenCalledWith({ operationId: 'op', decision: 'sign_in', codeHandle: 'h1' })
+    expect(plus['groups.confirm'].mock.calls[0][0]).toEqual({ operationId: 'op', decision: 'sign_in', codeHandle: 'h1' })
     await expect(join['groups.join']({ opId: 'op', candidateId, displayName: 'Jo' })).resolves.toMatchObject({ state: 'pending' })
     expect(call).toHaveBeenCalledWith('groups.join', { operationId: 'op', locator, displayName: 'Jo' })
     await expect(join['groups.status']({ operationId: 'op', candidateId })).resolves.toEqual({ operationId: 'op', candidateId, state: 'retry' })
@@ -195,18 +214,22 @@ describe('profile port capabilities', () => {
     useProfileGroups(id, true)
     return null
   }
-  async function mount(capabilities: readonly string[] | 'older', down = () => false) {
+  let say: ((reason: 'send' | 'list') => Promise<void>) | undefined
+  async function mount(capabilities: readonly string[] | 'older', down: () => boolean | string = () => false) {
+    let told: ((change: { profileId: string; reason: string }) => void) | undefined
+    say = (reason) => act(async () => told?.({ profileId: 'profile-' + profile, reason }))
     const request = vi.fn(async (method: string) => {
       if (method === 'groups.list') return { groups: [] }
       if (method === 'groups.capabilities') {
-        if (capabilities === 'older') throw coded('method_not_found')
-        if (down()) throw coded('unavailable')
+        if (capabilities === 'older') throw coded('method_not_available')
+        const why = down()
+        if (why) throw coded(why === true ? 'unavailable' : why)
         return { capabilities }
       }
       throw coded('unsupported')
     })
     const bots = fakeBots()
-    installPreload(bots, { platformRequest: { request }, chats: {}, app: {}, netEngine: {} })
+    installPreload(bots, { platformRequest: { request }, chats: { onGroupsChanged: (fn: typeof told) => ((told = fn), () => undefined) }, app: {}, netEngine: {} } as never)
     setBotsClient(bots.client)
     await act(async () => {
       const id = 'profile-' + ++profile
@@ -226,21 +249,72 @@ describe('profile port capabilities', () => {
     expect([...(state.edits ?? [])].sort()).toEqual(['groups.channels.create', 'groups.channels.mute', 'groups.channels.posting', 'groups.channels.update', 'groups.delete', 'groups.leave', 'groups.permissions', 'groups.policy.set'])
   })
 
-  it('asks again what the client can do when that could not be read, so a tag never goes out as plain text', async () => {
+  // Not known is not none: connected without knowing, what the client can do would be missing.
+  it.each(['unavailable', 'busy', 'offline', 'timeout', 'service_timeout', 'invalid_reply'])('connects to nothing while what the client can do is not known (%s), asks again only at a word, and then offers it', async (code) => {
     vi.useFakeTimers()
     try {
       let down = true
-      const request = await mount([...GROUP_CHAT_METHODS, 'groups.send.mentions'], () => down)
-      expect(useGroupsStore.getState().connected).toBe(false)
+      const request = await mount([...GROUP_CHAT_METHODS, 'groups.permissions'], () => down && code)
+      const asked = () => request.mock.calls.filter(([method]) => method === 'groups.capabilities').length
+      const unknown = { connected: false, chat: null }
+      expect(useGroupsStore.getState()).toMatchObject(unknown)
+      await act(async () => vi.advanceTimersByTimeAsync(24 * 3_600_000))
+      expect(asked()).toBe(1)
+      expect(useGroupsStore.getState()).toMatchObject(unknown)
+      // A word that came too early: still not known.
+      await say!('list')
+      expect(asked()).toBe(2)
+      expect(useGroupsStore.getState()).toMatchObject(unknown)
       down = false
-      await act(async () => vi.advanceTimersByTimeAsync(2_000))
-      expect(useGroupsStore.getState()).toMatchObject({ connected: true, sendMentions: true })
-      const asked = request.mock.calls.length
-      await act(async () => vi.advanceTimersByTimeAsync(60_000))
-      expect(request.mock.calls.length).toBe(asked)
+      await say!('list')
+      expect(useGroupsStore.getState()).toMatchObject({ connected: true, edits: new Set(['groups.permissions']) })
+      const all = request.mock.calls.length
+      await act(async () => vi.advanceTimersByTimeAsync(24 * 3_600_000))
+      expect(request.mock.calls.length).toBe(all)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('does not miss a word said while it asks what the client can do', async () => {
+    const first = Promise.withResolvers<boolean>()
+    let asked = 0
+    const request = await mount([...GROUP_CHAT_METHODS, 'groups.permissions'], () => false)
+    act(() => root.render(null))
+    const answers = request.getMockImplementation()!
+    request.mockImplementation(async (method: string) => {
+      if (method === 'groups.capabilities' && ++asked === 1) {
+        await first.promise
+        throw coded('unavailable')
+      }
+      return answers(method)
+    })
+    await act(async () => {
+      const id = 'profile-' + ++profile
+      useChatsStore.getState().activate(id)
+      root.render(createElement(Link, { id }))
+    })
+    await act(async () => undefined)
+    await say!('list')
+    expect(useGroupsStore.getState().connected).toBe(false)
+    await act(async () => first.resolve(true))
+    await act(async () => undefined)
+    expect(asked).toBe(2)
+    expect(useGroupsStore.getState()).toMatchObject({ connected: true, edits: new Set(['groups.permissions']) })
+  })
+
+  it('adds invitations to an open window when the client accepts Plus keys after discovery', async () => {
+    const request = await mount(GROUP_CHAT_METHODS)
+    const { chat } = useGroupsStore.getState()
+    expect(chat).not.toBeNull()
+    expect(useGroupsStore.getState().invitations).toBeNull()
+    const answer = request.getMockImplementation()!
+    request.mockImplementation(async (method) =>
+      method === 'groups.list' ? { groups: [], hostedInvites: true } : answer(method)
+    )
+    await say!('list')
+    expect(useGroupsStore.getState().invitations).not.toBeNull()
+    expect(useGroupsStore.getState().chat).toBe(chat)
   })
 
   it('offers only what was advertised', async () => {

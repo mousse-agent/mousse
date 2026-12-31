@@ -18,6 +18,7 @@ import type {
 import type { EffectClass, ExecutionContext, ExecutionPolicySnapshot, ExecutionSource, ExecutionWorkspaceRevision } from '../../shared/execution/types'
 import type { IntegrationActor } from '../../shared/integrations/actor'
 import { MOUSSE_BUILTIN_TOOLS } from '../../shared/integrations'
+import { normalizePermissionMode } from '../../shared/permissionMode'
 import {
   isPlainObject,
   stableStringify,
@@ -36,11 +37,13 @@ import {
   type WorkflowAgentPin
 } from '../../shared/workflows/agentExecutionBindings'
 import { AgentResolver } from '../agentDefinitions/AgentResolver'
+import { askPersonForStepTool, changedFiles } from '../agentDefinitions/askPerson'
 import { getMousseHomeDir } from '../data/paths'
 import { noteWorktreeUsed } from '../worktree/WorktreeList'
 import type { DefinitionHostBindings } from '../agentDefinitions/definitionRuntime'
 import { StaticAgentIntegrationLookup } from '../agentDefinitions/lookups'
 import {
+  approvalTooLongReason,
   classifyTrustedTool,
   collectUnsupportedRuntimeSettings,
   unsupportedSettingsMessage
@@ -558,10 +561,14 @@ export class MmsWorkflowAgents {
     resolved.grants = this.narrowGrants(resolved.grants, policy)
     const workspace = await this.workspace(context, request.idempotencyKey, resolved, signal, request.workspaceMode !== 'shared')
     if (signal.aborted) throw new DomainRpcError('cancelled', 'Workflow agent call cancelled')
+    // The agent's turn can end while the step goes on (its time ran out, it was stopped): its question goes with it.
+    const turnOver = new AbortController()
     const host: AgentRuntimeHostBindings = {
       workspaceRoots: [workspace.cwd],
       ...(workspace.kind === 'git-worktree' ? { dedicatedWorktreeRoot: workspace.cwd } : {}),
-      approveToolRequest: (approval) => this.approve(approval, signal)
+      // The mode the run was admitted with, as its other steps are held to; none on record is Ask.
+      permissionMode: normalizePermissionMode(manifest.permissionMode),
+      approveToolRequest: (approval) => this.approve(context.threadId, approval, AbortSignal.any([signal, turnOver.signal]))
     }
     try {
       this.writeInvocation({
@@ -601,8 +608,8 @@ export class MmsWorkflowAgents {
       `Workflow agent ${request.idempotencyKey.slice(0, 12)}`,
       context.projectId,
       { parentTaskId: context.threadId, runId: context.runId },
-      // A workflow started in a private thread keeps its agents' threads private too.
-      { localOnly: this.originIsLocalOnly(context.threadId) }
+      // A workflow started in a private thread keeps its agents' threads private too. A definition's turn runs in Ask.
+      { localOnly: this.originIsLocalOnly(context.threadId), permissionMode: 'ask' }
     )
     this.writeInvocation({
       version: 1, profileId: context.profileId, idempotencyKey: request.idempotencyKey,
@@ -628,6 +635,7 @@ export class MmsWorkflowAgents {
         input: userMessage,
         runId: request.idempotencyKey,
         source: agentSource(context.source),
+        starter: manifest.starter,
         // The node's workspace mutation lease is held for the whole call: its mutations run under it.
         host: writer ? withWriter(host, <T>(run: () => Promise<T>) => run()) : host,
         context: {
@@ -643,7 +651,7 @@ export class MmsWorkflowAgents {
           maxElapsedMs: policy.maxElapsedMs
         },
         signal
-      })
+      }).finally(() => turnOver.abort())
       let workspaceRevision = await writer?.complete(result.status === 'completed' ? 'completed' : result.status === 'cancelled' ? 'stopped' : 'failed')
       checkpointed = true
       writer?.release()
@@ -792,23 +800,21 @@ export class MmsWorkflowAgents {
     return { output, tokens, cost, workspaceRevision }
   }
 
-  /** A tool call the agent's grants send to a person: it waits for them, and is withdrawn when the call is cancelled (`signal`). */
-  private async approve(request: AgentRuntimeToolApprovalRequest, signal: AbortSignal) {
+  /**
+   * A tool call that the run's permission mode or the agent's own rules send to a person: it waits for them on the
+   * workflow's thread (`threadId`), and is withdrawn when the agent's turn or the step ends (`signal`).
+   */
+  private async approve(threadId: string, request: AgentRuntimeToolApprovalRequest, signal: AbortSignal) {
     if (this.stopped || signal.aborted) return { status: 'cancelled' as const }
     const argumentsJson = canonicalJson(request.arguments)
-    if (Buffer.byteLength(argumentsJson, 'utf8') > APPROVAL_ARGUMENT_MAX_BYTES || sha256Hex(argumentsJson) !== request.argumentDigest) {
-      return { status: 'denied' as const }
-    }
-    try {
-      const answers = await this.services.questions.requestAnswers([{
-        id: 'approval',
-        prompt: `Allow ${request.canonicalToolName}?\nDigest: ${request.argumentDigest}\nArguments: ${argumentsJson}`,
-        options: [{ id: 'approve', label: 'Allow this action' }, { id: 'reject', label: 'Reject' }]
-      }], request.threadId, { signal })
-      return { status: !this.stopped && !signal.aborted && answers.approval === 'approve' ? 'approved' as const : 'denied' as const, digest: request.argumentDigest }
-    } catch {
-      return { status: 'cancelled' as const }
-    }
+    if (sha256Hex(argumentsJson) !== request.argumentDigest) return { status: 'denied' as const }
+    // A change to a file is asked about by the file, whatever its size. Of any other call the person sees all that runs.
+    if (!changedFiles(request).length && Buffer.byteLength(argumentsJson, 'utf8') > APPROVAL_ARGUMENT_MAX_BYTES) return { status: 'denied' as const, reason: approvalTooLongReason(request) }
+    const approved = await askPersonForStepTool(this.services.questions, threadId, request, signal)
+    if (this.stopped || signal.aborted) return { status: 'cancelled' as const }
+    return approved
+      ? { status: 'approved' as const, digest: request.argumentDigest }
+      : { status: 'denied' as const, reason: `The user rejected this ${request.canonicalToolName} call. Do not retry it unless they ask.` }
   }
 
   private async scope(context: ExecutionContext, policy?: ExecutionPolicySnapshot) {

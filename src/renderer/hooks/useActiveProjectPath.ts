@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { folderRecheckKey, resolveActiveProject, type ActiveProject, type ActiveProjectInput } from '../lib/activeProject'
+import { isUnmadeChat, shownServiceThread } from '../lib/newChats'
 import { isNewEmptyThread, localWorkspaceFor } from '../lib/newThread'
 import { useAppStore } from '../stores/appStore'
 import { isQualifiedId } from '../../shared/threadRef'
@@ -258,19 +259,21 @@ const noChange = (): number => 0
  * Keeps unresolved lookups distinct from a confirmed standalone thread.
  */
 export function useActiveProjectLocation(threadId?: string | null): ActiveProject {
-  const activeThreadId = useAppStore((s) => threadId ?? s.activeThreadId)
+  // A chat the service has not made yet is looked up as a new one: by where its draft sends it.
+  const activeThreadId = useAppStore((s) => threadId ?? shownServiceThread(s))
+  const draftId = useAppStore((s) => threadId ?? s.activeThreadId)
   const profileId = useAppStore((s) => s.profileId)
   const projects = useAppStore((s) => s.projects)
-  const threadProjectId = useAppStore((s) => s.threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null)
-  const isNewChat = useAppStore((s) => s.activeThreadId === activeThreadId && isNewEmptyThread(
+  const threadProjectId = useAppStore((s) => s.threads.find((thread) => thread.id === draftId)?.projectId ?? null)
+  const isNewChat = useAppStore((s) => isUnmadeChat(s, draftId) || s.activeThreadId === draftId && isNewEmptyThread(
     s.activeThreadId,
     s.threads.find((thread) => thread.id === s.activeThreadId),
     s.messages.length
   ))
   const { projectId: draftProjectId, worktreeEnabled: draftWorktree, baseBranch: draftBaseBranch } = useAppStore(useShallow((s) => {
     const { projectId, worktreeEnabled, baseBranch } = localWorkspaceFor(
-      s.composerWorkspaceDrafts[activeThreadId ?? '__blank__'],
-      s.threads.find((thread) => thread.id === activeThreadId),
+      s.composerWorkspaceDrafts[draftId ?? '__blank__'],
+      s.threads.find((thread) => thread.id === draftId),
       s.projects
     )
     return { projectId, worktreeEnabled, baseBranch }
@@ -399,6 +402,14 @@ export async function remoteFilesRoot(profileId: string | null, threadId: string
   return openRoutedFilesRoot(`${profileId}:${threadId}`, threadId, 0, accept)
 }
 
+/** The folder a file link in a thread of this computer is read from. A chat not made yet has its project's. */
+export async function linkFilesRoot(threadId: string | null): Promise<string> {
+  const state = useAppStore.getState()
+  if (!isUnmadeChat(state, threadId)) return window.mousse.app.getFilesRoot(threadId)
+  const { projectId } = state.threads.find((thread) => thread.id === threadId) ?? {}
+  return state.projects.find((project) => project.id === projectId)?.path ?? window.mousse.app.getFilesRoot(null)
+}
+
 /**
  * The folder the Files panel and the terminal name for the selected thread. Empty with `unavailable` when the
  * lookup finished without one, so a panel says why instead of loading forever.
@@ -407,7 +418,7 @@ export async function remoteFilesRoot(profileId: string | null, threadId: string
  * retired come back there; a hidden or warming panel only reads. A thread of this computer is unaffected.
  */
 export function useFilesRoot(restore = false): { root: string; label: string; loading: boolean; unavailable?: string } {
-  const activeThreadId = useAppStore((s) => s.activeThreadId)
+  const activeThreadId = useAppStore(shownServiceThread)
   const profileId = useAppStore((s) => s.profileId)
   const remote = Boolean(activeThreadId && isQualifiedId(activeThreadId))
   const demand = remote && restore

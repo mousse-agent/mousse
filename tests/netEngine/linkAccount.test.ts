@@ -12,6 +12,7 @@ import type { ComputerId } from '../../src/shared/ref'
 import { NetDatabase } from '../../src/mms/net/store/database'
 import { helloProofPort } from '../../src/mms/netEngine/helloProof'
 import { EnginePeerStore, type EnginePeerRow } from '../../src/mms/netEngine/store'
+import { allow, give, modeHere } from '../access/modes'
 import { eventually as waitFor, type Computer } from './checks/harness'
 import { computer, device, fabricOf, leavesUnused, peersOf, sleep, stored } from './linkStateKit'
 
@@ -38,16 +39,16 @@ describe('a hand-made pairing the account lists too', () => {
     owner.fake!.emit({ ev: 'account' })
   }
 
-  it('keeps serving the device under the account grant, at the access its owner gave it', async () => {
+  it('keeps serving the device under the account grant, as the same person\'s', async () => {
     const owner = await computer(fabric, 'keep-owner'),
       caller = await computer(fabric, 'keep-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller, { back: false })
-    owner.mms.net.runtime().policy.set(callerOnOwner, { terminal: true, maxPermissionMode: 'full' })
+    give(owner, callerOnOwner, 'full')
     takeOver(owner, caller, 9401)
     await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9401'))
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
     expect(device(owner, callerOnOwner)?.automaticComputer).toBeUndefined()
-    expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
+    expect(modeHere(owner, callerOnOwner)).toMatchObject({ level: 'full' })
     await fabric.restartHelper(caller)
     await fabric.connect(caller, ownerOnCaller)
     expect(await caller.dispatch('projects.open', { node: ownerOnCaller, path: fabric.folder() })).toBeTruthy()
@@ -74,13 +75,12 @@ describe('a hand-made pairing the account lists too', () => {
     expect(['removed', undefined]).toContain(stored(owner, callerOnOwner)?.state)
   }, 60_000)
 
-  it('is the account’s to end when only the account links it: Remove here is refused, and nothing changes', async () => {
+  it('is gone with the account when only the account links it', async () => {
     const owner = await computer(fabric, 'back-owner'),
       caller = await computer(fabric, 'back-caller')
     takeOver(owner, caller, 9406)
     await eventually(() => expect(devices(owner)).toHaveLength(1))
     const [{ node }] = devices(owner) as [{ node: string }]
-    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
     expect(devices(owner)).toEqual([expect.objectContaining({ node, automaticComputer: true })])
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
     fabric.network.revoke(owner.endpoint, 9406)
@@ -103,7 +103,7 @@ describe('a hand-made pairing the account lists too', () => {
     const owner = await computer(fabric, 'off-owner'),
       caller = await computer(fabric, 'off-caller')
     const { callerOnOwner, ownerOnCaller } = await fabric.pair(owner, caller)
-    owner.mms.net.runtime().policy.set(callerOnOwner, { terminal: true, maxPermissionMode: 'full' })
+    give(owner, callerOnOwner, 'full')
     takeOver(owner, caller, 9405)
     await eventually(() => expect(stored(owner, callerOnOwner)?.grant).toBe('9405'))
     owner.fake!.answer('account.status', () => ({ state: 'signed_out' }))
@@ -118,7 +118,7 @@ describe('a hand-made pairing the account lists too', () => {
       expect(row?.grant).not.toBe('9405')
       expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: caller.endpoint, grant: Number(row!.grant) })])
     })
-    expect(owner.mms.net.runtime().policy.get(callerOnOwner)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
+    expect(modeHere(owner, callerOnOwner)).toMatchObject({ level: 'full' })
     await fabric.connect(caller, ownerOnCaller)
     expect(devices(owner).map((row) => row.node)).toEqual([callerOnOwner])
   }, 60_000)
@@ -165,7 +165,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
       phone = await computer(fabric, `${name}-phone`)
     const { callerOnOwner: node } = await fabric.pair(owner, phone, { back: false })
     peersOf(owner).update(node, { deviceKind: 'phone' })
-    owner.mms.net.runtime().policy.set(node, { terminal: true, maxPermissionMode: 'full' })
+    give(owner, node, 'full')
     const members = [{ identity: phone.endpoint, kind: 'client', platform: 'android', endpoint: 'e1' }]
     owner.fake!.answer('account.status', () => ({ state: 'active', account: 'ab', epoch: 1, sequence: 1 }))
     owner.fake!.answer('account.devices', () => ({ members }))
@@ -177,7 +177,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
       await eventually(() => expect(stored(owner, node)?.grant).toBe(String(grant)))
       return grant
     }
-    /** It is let in under a grant of the pairing's own, at the access its owner gave it. */
+    /** It is let in under a grant of the pairing's own, as the same person\'s. */
     const byHand = (last: number) =>
       eventually(() => {
         const row = stored(owner, node)
@@ -186,7 +186,7 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
         expect(row?.accountGrant).toBeUndefined()
         expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ caller: phone.endpoint, grant: Number(row!.grant) })])
         expect(Number(row!.grant)).not.toBe(last)
-        expect(owner.mms.net.runtime().policy.get(node)).toMatchObject({ terminal: true, maxPermissionMode: 'full' })
+        expect(modeHere(owner, node)).toMatchObject({ level: 'full' })
       })
     return { owner, phone, node, members, allow, byHand }
   }
@@ -234,15 +234,35 @@ describe('a phone paired by hand that signs in to Mousse ID', () => {
     expect(fabric.network.grantsAt(owner.endpoint)).toEqual([])
   }, 60_000)
 
-  it('is gone with the account after a Remove', async () => {
-    const { owner, node, members, allow } = await signedIn('remove')
-    const grant = await allow()
-    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
-    expect(devices(owner)[0]?.fromAccount).toBe(true)
+  it('is off the account too after a Remove, and nothing lets it in again', async () => {
+    const { owner, phone, node, members, allow } = await signedIn('remove')
+    await allow()
+    await owner.dispatch('netEngine.remove', { node }, true)
+    expect(fabric.network.takenOff).toContain(phone.endpoint)
     members.splice(0)
-    fabric.network.revoke(owner.endpoint, grant)
     owner.fake!.emit({ ev: 'account' })
-    await eventually(() => expect(devices(owner)).toEqual([]))
+    await sleep(300)
+    expect(devices(owner)).toEqual([])
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([])
+  }, 60_000)
+
+  it('stays as it was when another computer asks for the Remove', async () => {
+    const { owner, node, allow } = await signedIn('from-afar')
+    const grant = await allow()
+    const before = stored(owner, node)
+    await expect(owner.mms.netEngine.removeDevice(node)).rejects.toMatchObject({ details: { reason: 'managed_by_account' } })
+    expect(stored(owner, node)).toEqual(before)
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ grant })])
+  }, 60_000)
+
+  it('stays as it was, paired by hand and on the account, when the server refuses', async () => {
+    const { owner, node, allow } = await signedIn('stays')
+    const grant = await allow()
+    const before = stored(owner, node)
+    owner.fake!.refuse('account.device.remove', 'rate_limited')
+    await expect(owner.dispatch('netEngine.remove', { node }, true)).rejects.toMatchObject({ details: { reason: 'rate_limited' } })
+    expect(stored(owner, node)).toEqual(before)
+    expect(fabric.network.grantsAt(owner.endpoint)).toEqual([expect.objectContaining({ grant })])
   }, 60_000)
 })
 
@@ -289,13 +309,16 @@ describe('a hand-made pairing whose computers sign in and out', () => {
     expect(stored(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
   }, 60_000)
 
-  it('says it was removed there once a second try is refused too', async () => {
+  it('leaves once a second try is refused too', async () => {
     const { owner, caller, ownerOnCaller, grant, tell, refused } = await signedIn('gone')
     fabric.network.revoke(owner.endpoint, grant)
     await eventually(() => expect(refused).toHaveBeenCalled())
-    expect(device(caller, ownerOnCaller)?.notAccepted).toBeUndefined()
+    expect(device(caller, ownerOnCaller)).toBeDefined()
     tell()
-    await eventually(() => expect(device(caller, ownerOnCaller)?.notAccepted).toBe(true))
+    await eventually(() => {
+      expect(device(caller, ownerOnCaller)).toBeUndefined()
+      expect(caller.mms.netEngine.status().ended).toEqual([expect.objectContaining({ why: 'removed_there' })])
+    })
   }, 60_000)
 
   it('asks nothing about a computer it is paired with already, and still asks about a phone', async () => {

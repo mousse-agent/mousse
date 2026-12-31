@@ -3,9 +3,8 @@
  * details held in memory, every call recorded, and the three bot events pushed by hand.
  */
 import { vi } from 'vitest'
-import { waitsOnOwner, type BotChatMessage, type BotChip, type BotDetail, type BotSummary } from '../../src/shared/bots/personal/chat'
+import { waitsOnOwner, type BotChatMessage, type BotChatQuestion, type BotChip, type BotDetail, type BotSummary } from '../../src/shared/bots/personal/chat'
 import type { BotMemoryEntry } from '../../src/shared/bots/personal/memory'
-import type { BotDevicesView } from '../../src/shared/bots/personal/deviceAccess'
 import type { BotChatGrantView } from '../../src/shared/bots/personal/offers'
 import type { BotComputerChoice, BotElsewhereComputer, BotReplyEvent } from '../../src/shared/bots/personal/methods'
 import type { BotTransferResult } from '../../src/shared/bots/personal/transfer'
@@ -51,8 +50,8 @@ export interface FakeBots {
   live: Record<string, { activationId: string; chip?: BotChip; status?: string }>
   /** Each bot's memory entries, as `bots.memory.list` returns them. */
   memory: Record<string, BotMemoryEntry[]>
-  /** Each bot's Devices (`bots.devices.get`); a bot without one reaches this computer alone and has no other device to pick. */
-  devices: Record<string, BotDevicesView>
+  /** The bots here that take no offered messages. */
+  offersClosed: Set<string>
   /** The marks this computer keeps on bots (`bots.marks.list`), by bot ref. */
   marks: BotMarksByRef
   /** The other computers where this one has Full bot access (`bots.remote.list`'s `computers`): New bot's Lives on. */
@@ -93,19 +92,19 @@ export interface FakeBots {
     usage(event: BotTalkUsageEvent): void
     message(botId: string, message: BotChatMessage): void
     /** `status`: what the activation said it is doing now; absent clears it. */
-    activity(botId: string, chip: BotChip | null, activationId?: string, status?: string): void
+    activity(botId: string, chip: BotChip | null, activationId?: string, status?: string, answers?: string): void
   }
 }
 
 export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, BotChatMessage[]>; details?: Record<string, BotDetail>; memory?: Record<string, BotMemoryEntry[]>; marks?: BotMarksByRef } = {}): FakeBots {
-  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
+  const listeners = { changed: new Set<(e: { botId?: string; reread?: boolean; remote?: boolean; marks?: boolean; grant?: string }) => void>(), message: new Set<(e: { botId: string; message: BotChatMessage }) => void>(), activity: new Set<(e: { botId: string; activationId: string; chip: BotChip | null; status?: string; answers?: string }) => void>(), reply: new Set<(e: BotReplyEvent) => void>(), usage: new Set<(e: BotTalkUsageEvent) => void>() }
   const fake: FakeBots = {
     bots: [...(initial.bots ?? [])],
     chats: { ...(initial.chats ?? {}) },
     details: { ...(initial.details ?? {}) },
     live: {},
     memory: { ...(initial.memory ?? {}) },
-    devices: {},
+    offersClosed: new Set(),
     marks: { ...(initial.marks ?? {}) },
     remoteComputers: [],
     remoteFolders: {},
@@ -134,7 +133,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       reply: (event) => { for (const cb of listeners.reply) cb(event) },
       usage: (event) => { for (const cb of listeners.usage) cb(event) },
       message: (botId, row) => { for (const cb of listeners.message) cb({ botId, message: row }) },
-      activity: (botId, chip, activationId = 'act1', status) => { for (const cb of listeners.activity) cb({ botId, activationId, chip, ...(status ? { status } : {}) }) }
+      activity: (botId, chip, activationId = 'act1', status, answers) => { for (const cb of listeners.activity) cb({ botId, activationId, chip, ...(status ? { status } : {}), ...(answers ? { answers } : {}) }) }
     }
   }
   const find = (botId: string) => {
@@ -148,6 +147,19 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
   const cancelledReminders = new Map<string, NonNullable<BotDetail['reminders']>[number]>()
   const record = <T>(name: string, args: unknown[], result: () => T) => { fake.calls.push([name, ...args]); return Promise.resolve().then(result) }
   let seq = 1000
+  /** One open question settled: the message that asked it as it is now, its other questions as they were. */
+  const settle = (botId: string, questionId: string, change: Partial<BotChatQuestion>) => {
+    const asked = (row: BotChatMessage) => row.questions ?? (row.question ? [row.question] : [])
+    const bubble = (fake.chats[botId] ?? []).find((row) => asked(row).some((entry) => entry.questionId === questionId))
+    const before = bubble && asked(bubble).find((entry) => entry.questionId === questionId)
+    if (!bubble || !before) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
+    if (before.status === 'answered') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
+    const question: BotChatQuestion = { ...before, ...change }
+    const { waiting: _waiting, ...rest } = bubble
+    const next = { ...rest, ...(bubble.question?.questionId === questionId ? { question } : {}), ...(bubble.questions ? { questions: bubble.questions.map((entry) => (entry.questionId === questionId ? question : entry)) } : {}) }
+    fake.chats[botId] = fake.chats[botId]!.map((row) => (row.id === bubble.id ? next : row))
+    return next
+  }
   const shared: SecretShareView[] = []
   fake.client = {
     // A bot with `lives` is one of another computer's: listed by `bots.remote.list`, never by this computer's own list.
@@ -164,8 +176,9 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
         ?? fake.remoteComputers.find((c) => c.node === targetNode)
       const moved: BotSummary = targetNode === 'this_computer'
         ? { ...existing, id: rawId, lives: undefined }
-        : { ...existing, id: `${targetNode}:${rawId}`, lives: { node: targetNode, name: targetChoice?.name ?? targetNode, level: 'full' } }
-      fake.bots = [...fake.bots.filter((entry) => entry.id !== botId && entry.id !== moved.id), moved]
+        : { ...existing, id: `${targetNode}:${rawId}`, lives: { node: targetNode, name: targetChoice?.name ?? targetNode } }
+      // A private bot is listed on its own computer alone.
+      fake.bots = [...fake.bots.filter((entry) => entry.id !== botId && entry.id !== moved.id), ...(moved.private && moved.lives ? [] : [moved])]
       if (fake.chats[botId]) { fake.chats[moved.id] = fake.chats[botId]!; delete fake.chats[botId] }
       if (fake.details[botId]) { fake.details[moved.id] = { ...fake.details[botId]!, summary: moved }; delete fake.details[botId] }
       return { bot: moved, previousBotId: botId, targetNode }
@@ -185,7 +198,7 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       const all = fake.chats[botId] ?? []
       const before = page.beforeSeq === undefined ? all : all.filter((row) => row.seq < page.beforeSeq!)
       // As the service: the newest page also brings every message that waits on the owner, however old.
-      return { messages: before.slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}), ...(page.beforeSeq === undefined ? { open: all.filter(waitsOnOwner) } : {}) }
+      return { messages: before.filter((row) => !row.waiting).slice(-(page.limit ?? 100)), ...(fake.live[botId] ? { live: fake.live[botId] } : {}), ...(page.beforeSeq === undefined ? { open: all.filter(waitsOnOwner) } : {}) }
     })),
     send: vi.fn((botId, text, clientRequestId, attachments, replyTo) => record('send', [botId, text, clientRequestId, attachments, ...(replyTo ? [replyTo] : [])], () => {
       // The service saves the files in the bot's files folder; the row names the copies: by full path on this
@@ -216,6 +229,15 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
     stopWork: vi.fn((botId, workId) => record('stopWork', [botId, workId], () => undefined)),
     markRead: vi.fn((botId, at) => record('markRead', [botId, at], () => undefined)),
     typing: vi.fn((botId) => record('typing', [botId], () => undefined)),
+    bringUp: vi.fn((botId, messageId) => record('bringUp', [botId, ...(messageId ? [messageId] : [])], () => {
+      // As the service, for an owner who just came: the picked one, else the newest, moves to the chat's end.
+      const row = (fake.chats[botId] ?? []).filter((entry) => entry.waiting && (messageId === undefined || entry.id === messageId)).at(-1)
+      if (!row) return undefined
+      const { waiting: _waiting, ...rest } = row
+      const up = { ...rest, seq: ++seq }
+      fake.chats[botId] = [...fake.chats[botId]!.filter((entry) => entry.id !== row.id), up]
+      return up
+    })),
     react: vi.fn((botId, messageId, emoji) => record('react', [botId, messageId, emoji], () => {
       const rows = fake.chats[botId] ?? []
       const at = rows.findIndex((entry) => entry.id === messageId)
@@ -242,32 +264,21 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       fake.chats[botId] = rows.map((entry) => (entry.id === row.id ? next : entry))
       return next
     })),
-    // A tap: the owner's reply (the label) to the question's bubble, and the bubble answered. An answer to a question
-    // work asked belongs to that work (its activation), as the service records it.
     answerAction: vi.fn(async () => ({ status: 'done' })),
-    answerQuestion: vi.fn((botId, questionId, choice, clientRequestId) => record('answerQuestion', [botId, questionId, choice], () => {
-      const rows = fake.chats[botId] ?? []
-      const bubble = rows.find((entry) => entry.question?.questionId === questionId)
-      if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
-      if (bubble.question.status === 'answered') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
+    // A tap or the owner's words on one question: their reply to its bubble, and that question answered. An answer to a
+    // question work asked belongs to that work (its activation), as the service records it.
+    answerQuestion: vi.fn((botId, questionId, answer, clientRequestId) => record('answerQuestion', [botId, questionId, answer], () => {
       // A card's answers sent together are the owner's message listing them, not a tap.
-      const card = Array.isArray(choice) ? choice : undefined
-      const text = card ? card.map((entry, index) => `${index + 1}. ${'choice' in entry ? entry.choice : entry.text.trim()}`).join('\n') : choice as string
-      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, ...(card ? {} : { answer: text, answeredWith: 'choice' as const }) } }
-      const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped: !card }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
-      fake.chats[botId] = [...rows.map((entry) => (entry.id === bubble.id ? next : entry)), reply]
-      return { message: reply, question: next }
+      const card = Array.isArray(answer) ? answer : undefined
+      const text = card ? card.map((entry, index) => `${index + 1}. ${'choice' in entry ? entry.choice : entry.text.trim()}`).join('\n') : 'choice' in answer ? answer.choice : answer.text
+      const tapped = !card && 'choice' in answer
+      const bubble = settle(botId, questionId, { status: 'answered', ...(card ? {} : { answer: text, answeredWith: tapped ? 'choice' : 'text' }) })
+      const reply = message(++seq, { id: `sent:${clientRequestId}`, author: 'owner', text, clientRequestId, replyTo: { id: bubble.id, author: 'bot', text: bubble.text.slice(0, bubble.plainFrom).trim() }, answers: { questionId, tapped }, ...(bubble.activationId ? { activationId: bubble.activationId } : {}) })
+      fake.chats[botId] = [...fake.chats[botId]!, reply]
+      return { message: reply, question: bubble }
     })),
     // Skip writes no message: the question's bubble says it was skipped.
-    skipQuestion: vi.fn((botId, questionId) => record('skipQuestion', [botId, questionId], () => {
-      const rows = fake.chats[botId] ?? []
-      const bubble = rows.find((entry) => entry.question?.questionId === questionId)
-      if (!bubble?.question) throw Object.assign(new Error('This bot has no such question.'), { code: 'question_not_found' })
-      if (bubble.question.status !== 'open') throw Object.assign(new Error('This was already answered.'), { code: 'question_answered' })
-      const next = { ...bubble, question: { ...bubble.question, status: 'answered' as const, skipped: true as const } }
-      fake.chats[botId] = rows.map((entry) => (entry.id === bubble.id ? next : entry))
-      return { question: next }
-    })),
+    skipQuestion: vi.fn((botId, questionId) => record('skipQuestion', [botId, questionId], () => ({ question: settle(botId, questionId, { status: 'answered', skipped: true }) }))),
     setPermission: vi.fn((botId, permissionId, enabled) => record('setPermission', [botId, permissionId, enabled], () => {
       const next = permissionId === 'full_trust' ? { ...detail(botId), fullTrust: enabled } : { ...detail(botId), permissions: detail(botId).permissions.map((item) => item.id === permissionId ? { ...item, enabled } : item) }
       fake.details[botId] = next
@@ -341,25 +352,24 @@ export function fakeBots(initial: { bots?: BotSummary[]; chats?: Record<string, 
       else fake.marks[botId] = next
       return structuredClone(fake.marks)
     })),
-    devices: vi.fn((botId) => record('devices', [botId], () => fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] })),
-    setDevices: vi.fn((botId, access) => record('setDevices', [botId, access], () => {
-      const next = { ...(fake.devices[botId] ?? { devices: [] }), access }
-      delete (next as { unreadable?: true }).unreadable
-      fake.devices[botId] = next
-      // The list says it too, as the service's own summaries do on the home computer.
-      fake.bots = fake.bots.map((bot) => (bot.id === botId && bot.reach !== undefined ? { ...bot, reach: access.mode } : bot))
-      return next
+    setPrivate: vi.fn((botId, on) => record('setPrivate', [botId, on], () => {
+      if (on) fake.offersClosed.add(botId)
+      fake.bots = fake.bots.map((bot) => {
+        if (bot.id !== botId) return bot
+        const { private: _was, ...rest } = bot
+        return on ? { ...rest, private: true as const } : rest
+      })
+      return fake.bots.find((bot) => bot.id === botId)!
     })),
-    // Whether a bot here takes offered messages (issue #2490): open unless set closed.
     setOffers: vi.fn((botId, open) => record('setOffers', [botId, open], () => {
-      const next = { ...(fake.devices[botId] ?? { access: { mode: 'this_computer' as const }, devices: [] }), offers: open }
-      fake.devices[botId] = next
-      return next
+      if (open) fake.offersClosed.delete(botId)
+      else fake.offersClosed.add(botId)
+      return (fake.details[botId] = { ...detail(botId), offers: open })
     })),
     // An offered message's Send and state, as this computer's daemon answers them; a test replaces them to script one.
     offerSend: vi.fn((input) => record('offerSend', [input], () => ({ state: 'delivered' as const, delivered: { to: { botId: input.to, name: fake.bots.find((bot) => bot.id === input.to)?.name ?? input.to }, at: '2026-12-01T10:00:00.000Z' } }))),
     offerState: vi.fn((botId, offerIds) => record('offerState', [botId, offerIds], () => ({
-      recipients: fake.bots.filter((bot) => !bot.lives && fake.devices[bot.id]?.offers !== false).map((bot) => ({ botId: bot.id, name: bot.name })),
+      recipients: fake.bots.filter((bot) => !bot.lives && !fake.offersClosed.has(bot.id)).map((bot) => ({ botId: bot.id, name: bot.name })),
       delivered: {}
     }))),
     // A chat's grant, as this computer's daemon keeps it for this window: open for this window, ended by it, or read.

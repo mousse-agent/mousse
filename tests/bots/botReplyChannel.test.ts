@@ -13,6 +13,7 @@
  * - animatrix-k away: the messages wait, and come once it is back
  * - privacy: the Mac mini never lists Loki, reads only what the outcome says (a name), and no other computer pulls a reply
  */
+import type { BotEngineHost } from '../../src/mms/bots/activation/BotEngine'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { NetError, newId, type NodeId } from '../../src/shared/net'
 import type { RpcContext, RpcMethod } from '../../src/mms/net/contracts'
@@ -70,13 +71,11 @@ function computer(name: string): Computer {
     otherComputersBots: () => c.port,
     // Settings → Devices's name for another computer, as Bridge gives it.
     deviceName: (node) => c.names?.get(node),
-    deviceLimit: () => 'accept_edits',
     offerAccess: { open: (botId) => !c.closed.has(botId) }
   })
   c.methods = remoteBotMethods({
     bots: () => c.f.bots.service,
-    deviceLimit: () => 'accept_edits',
-    reach: { level: () => 'full', canReach: (botId) => !c.hidden.has(botId) }
+    reach: { canReach: (botId) => !c.hidden.has(botId) }
   })
   return c
 }
@@ -140,6 +139,7 @@ beforeEach(async () => {
   outbox = new RemoteBotOutbox({
     registry: { rows: () => rowsOf(pc, mac), onChange: () => () => undefined },
     callBot: (_node, method, params) => callBot(pc, mac, method, params),
+    starterOf: (node) => node,
     receive: (input) => pc.f.bots.receiveOutboxItem(input),
     enabled: () => true
   })
@@ -214,7 +214,7 @@ describe('a reply to a bot that is not shared with this computer', () => {
     expect(fromOrthivo()).toEqual([{ botId: qualifyId(mac.node, orthivo), name: 'Orthivo', message: 'Green since 9:00.' }])
     const turn = await messageTurn(pc, loki)
     // Outside text, never the owner's words: no owner mark, held to the strictest limit, and a fresh exchange.
-    expect(turn.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: qualifyId(mac.node, orthivo), name: 'Orthivo', chain: 1 }, owner: { limit: 'ask' } })
+    expect(turn.activation.trigger).toMatchObject({ kind: 'manual', fromBot: { botId: qualifyId(mac.node, orthivo), name: 'Orthivo', chain: 1 }, starter: mac.node })
     expect(turn.activation.trigger).not.toHaveProperty('ownerBot')
     expect(ownerChatTurn(turn.activation)).toBe(false)
     expect(turn.prepared.prompt.startsWith('<mousse_notice kind="bot_message"')).toBe(true)
@@ -245,14 +245,30 @@ describe("the @ list across computers: bots the Mac mini already knows", () => {
     await lokiKnown()
     reach = statusOf('offline')
     const turn1 = await tagLoki('first', 'm1')
-    const [first] = mac.f.bots.outboxFor(orthivo, pc.node).items
+    const [first] = mac.f.bots.outboxFor(orthivo, pc.node, true).items
     await finish(mac.f, turn1.payload, 'completed', { text: 'Ok.' })
     mac.f.clock.now += gap
     await tagLoki('second', 'm2')
-    const second = mac.f.bots.outboxFor(orthivo, pc.node).items.find((item) => item.id !== first!.id)!
+    const second = mac.f.bots.outboxFor(orthivo, pc.node, true).items.find((item) => item.id !== first!.id)!
     mac.f.bots.outboxOutcome({ botId: orthivo, node: pc.node, id: second.id, state: 'refused' })
     mac.f.bots.outboxOutcome({ botId: orthivo, node: pc.node, id: first!.id, state: 'delivered', name: 'Loki' })
     expect(mac.f.bots.reachable(orthivo).bots).toEqual([])
+  })
+})
+
+describe('what waits of work that other devices had a part in', () => {
+  it('names them to the computer that pulls it, waits for none that would not look at the names, and may stay here', async () => {
+    const got = await lokiWrites()
+    await tool(mac, 'bot_send', got.prepared, got.payload.threadId, { bot: 'Loki', message: 'Green.' })
+    const { host } = mac.f.bots as unknown as { host: Pick<BotEngineHost, 'namesFor'> }
+    host.namesFor = () => [third]
+    expect(mac.f.bots.outboxFor(orthivo, pc.node, true).items).toMatchObject([{ startedFrom: [third] }])
+    expect(await callBot(pc, mac, BOT_OUTBOX_METHOD, { botId: orthivo, readsStarters: true })).toMatchObject({ items: [{ startedFrom: [third] }] })
+    // A Mousse from before this doesn't say that it reads them.
+    expect(await callBot(pc, mac, BOT_OUTBOX_METHOD, { botId: orthivo })).toEqual({ items: [] })
+    // One of the devices has Full here no more.
+    host.namesFor = () => undefined
+    expect(mac.f.bots.outboxFor(orthivo, pc.node, true).items).toEqual([])
   })
 })
 
@@ -263,7 +279,7 @@ describe('privacy', () => {
     expect(mac.port!.list().bots.map((bot) => bot.name)).toEqual([])
     // Another computer of the owner that reaches Orthivo pulls nothing for Loki and can't settle it.
     expect(await callBot(pc, mac, BOT_OUTBOX_METHOD, { botId: orthivo }, third)).toEqual({ items: [] })
-    const id = mac.f.bots.outboxFor(orthivo, pc.node).items[0]!.id
+    const id = mac.f.bots.outboxFor(orthivo, pc.node, true).items[0]!.id
     await expect(callBot(pc, mac, BOT_OUTBOX_OUTCOME_METHOD, { botId: orthivo, id, state: 'delivered', clientRequestId: id }, third)).rejects.toBeTruthy()
     // A computer Orthivo isn't shared with can't pull at all.
     mac.hidden.add(orthivo)

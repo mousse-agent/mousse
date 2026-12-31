@@ -10,13 +10,12 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { TurnSpec } from '../../src/mms/harness/gateway'
 import { checkPolicy, HOST_APPROVALS_UNAVAILABLE, policyDigest } from '../../src/mms/harness/policy'
-import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter } from '../../src/mms/harness/adapter'
 import type { BearerTurn } from '../../src/mms/run/mcp/McpCredentials'
 import type { McpAttachmentProvider } from '../../src/mms/run/mcp/MousseMcpServer'
 import { stableStringify } from '../../src/mms/run/json'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { BindPolicy, ExecutionBinding } from '../../src/shared/harness/types'
 import type { BotAuthority } from '../../src/shared/bots/personal/authority'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
@@ -51,7 +50,7 @@ function setup(options: { botControl?: 'exact' | 'approvals' | 'none'; startTurn
     interrupt: async () => 'not_active'
   }
   const driver = adapterDriver(adapter, { toolControl: 'exact', botControl: options.botControl ?? 'none' })
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: undefined }), write: () => {} } })
+  const instances = withBuiltInAgents()
   const harness = testHarness({ drivers: [driver], instances, profileHome: home })
   const bearers: BearerTurn[] = []
   const mcp: McpAttachmentProvider = {
@@ -71,7 +70,7 @@ function setup(options: { botControl?: 'exact' | 'approvals' | 'none'; startTurn
       input: { runId, attemptId: `${runId}-${attemptOrdinal ?? 1}`, threadId: 'thread-1', cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
       control: { delivery: noDelivery(), heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
+      host: { tools: {} },
       app: { turnToken: 'turn-token', mcpEligible: true, instructions: () => ({ sessionInstructions: 'S', turnPreamble: 'P' }), ...(binding.policy.authority?.kind === 'bot' ? { bot: APP_BOT } : {}) },
       ...(attemptOrdinal ? { attemptOrdinal } : {})
     }

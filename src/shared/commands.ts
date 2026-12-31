@@ -543,7 +543,7 @@ export const COMMANDS: readonly CommandDefinition[] = [
   surfaceCommand('surface.terminal', 'Open Terminal', 'T'),
   surfaceCommand('surface.files', 'Open Files', 'F'),
   surfaceCommand('surface.git', 'Open Changes', 'D'),
-  surfaceCommand('surface.pullRequest', 'Open Pull request', 'P'),
+  surfaceCommand('surface.pullRequest', 'Open GitHub', 'P'),
   surfaceCommand('surface.sideChats', 'Open Side chats', 'S'),
   modelCommand('model.pick1', 1),
   modelCommand('model.pick2', 2),
@@ -628,8 +628,8 @@ export const COMMANDS: readonly CommandDefinition[] = [
   {
     // The composer and the queued messages handle this key themselves (`lib/steerKey.ts`): while a reply runs it
     // does what Enter does not. In a thread set to Queue it sends the composer's text into the reply now; in one set
-    // to Steer it queues it. In an empty composer it sends the next queued message now; on a focused queued message,
-    // that message.
+    // to Steer it queues it. In an empty composer it sends the newest message that waits now; on a focused queued
+    // message, that message.
     id: 'composer.steer',
     title: 'Steer: send into the running reply (queues in Steer mode)',
     category: 'Composer',

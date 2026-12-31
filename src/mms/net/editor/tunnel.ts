@@ -17,11 +17,14 @@ import {
   TUNNEL_WINDOW_BYTES,
   type TunnelFailure,
   type TunnelHostKey,
+  type TunnelKind,
   type TunnelPath,
   type TunnelReason,
+  isTunnelReason,
   tunnelPathOf
 } from '../../../shared/net/tunnel'
 import type { TunnelMessage } from '../../../shared/net/wire'
+import { AccessRefused } from '../../access/AccessGate'
 import type { Clock, SessionTunnelPort, TunnelLink } from '../contracts'
 import type { SqliteBridgeAudit } from '../store/audit'
 import type { EditorEndpointPort, EndpointConnection, EndpointEvent } from './endpoint/port'
@@ -50,10 +53,8 @@ import { isHostKey } from './sshConfig'
  * tunnel therefore cannot become an open proxy.
  *
  * **It is shell access.** An SSH login on that server is a shell as the user. So a tunnel follows the rules
- * of a terminal (docs/net/threat-model.md): the device needs "Works on threads", must not be blocked, the
- * owner's switch for other computers must be on, and its own switch, "Editor connections from this device",
- * must be on (off by default). The same checks run again, on every change, for every live tunnel: a block,
- * the switch going off, the owner's switch going off, a lost grant, a revoke and Net being turned off end
+ * of a terminal (docs/net/threat-model.md): the device needs Full. It is asked again on every change,
+ * for every live tunnel: a device put below Full, a lost grant, a revoke and Net being turned off end
  * every tunnel of the device at once. Each open and each end is audited, with the bytes that went each way
  * and the path.
  */
@@ -69,8 +70,10 @@ const FAR_END_CONNECT_MS = 3_000
 const LINGER_MS = 30_000
 const SEND_RETRY_MS = 25
 const OPEN_WINDOW_MS = 60_000
-/** A kind of refusal is written to the audit at most once in this long for a device. */
-const REFUSAL_ROW_WINDOW_MS = 60_000
+/** That a device's check passed is written to the audit at most once in this long. */
+const CHECK_ROW_WINDOW_MS = 60_000
+/** The refusals of this computer's own that tell the owner something: the device may be here but could not open one. */
+const LOGGED_REFUSALS: ReadonlySet<TunnelReason> = new Set(['no_ssh_server', 'no_host_key', 'host_untrusted', 'limit'])
 /** How long a close or an open waits for room in a full control queue (`rate_limited`) before it gives up. */
 const SEND_PATIENCE_TRIES = 80
 
@@ -86,8 +89,6 @@ const FORCED_ENDS: ReadonlySet<string> = new Set<TunnelReason>([
   'net_off',
   'blocked',
   'capability',
-  'setting_off',
-  'editor_off',
   'access_lost'
 ])
 
@@ -445,6 +446,7 @@ export interface CheckAnswer {
 type EndReason = TunnelEnd | 'timeout' | 'cancelled' | 'offline'
 
 interface Claim {
+  id: string
   node: NodeId
   link: TunnelLink
   cancelled?: TunnelReason
@@ -460,20 +462,33 @@ export interface ClientTunnel {
   transport?: string
   /**
    * Resolves when the tunnel is over, with why (`closed` for an ordinary end, `offline` when the session was
-   * lost, or the other computer's reason: `blocked`, `editor_off`...). The stream itself only ends.
+   * lost, or the other computer's reason: `blocked`, `limit`...). The stream itself only ends.
    */
   closed: Promise<TunnelFailure>
   close(): void
 }
 
+/**
+ * Why `link`'s device may not have a tunnel of `kind` on this computer now, or undefined; the gate's refusal is thrown.
+ * Asked for every open (`opening`: the gate logs its refusal) and for every live tunnel on each change, so it must
+ * reflect the current policy, grants and settings.
+ */
+export type TunnelRefusal = (link: TunnelLink, kind: TunnelKind, opening: boolean) => TunnelReason | undefined
+
+/** `ask`'s answer. Whatever goes wrong while deciding, it is no: a check that fails never lets a tunnel stay open. */
+export function refusalOf(ask: () => TunnelReason | undefined): TunnelReason | undefined {
+  try {
+    return ask()
+  } catch (error) {
+    // `rate_limited`: it is being removed (`AccessGate.held`).
+    return (error instanceof AccessRefused && error.why === 'off') || (error instanceof NetError && error.code === 'rate_limited') ? 'blocked' : 'capability'
+  }
+}
+
 export interface EditorTunnelOptions {
   clock: Clock
-  audit: Pick<SqliteBridgeAudit, 'record' | 'has' | 'countRead'>
-  /**
-   * Why `link`'s device may not have a tunnel on this computer now, or undefined. Read for every open and for
-   * every live tunnel on each change, so it must reflect the current policy, grants and settings.
-   */
-  refusal(link: TunnelLink): TunnelReason | undefined
+  audit: Pick<SqliteBridgeAudit, 'record' | 'has' | 'countRead' | 'refused'>
+  refusal: TunnelRefusal
   /** The transport the session runs on (`direct`, `relay`...), for the path and the audit. */
   transportOf(link: TunnelLink): string | undefined
   /** The first tunnel a device ever opens here (a desktop notification for the owner). */
@@ -524,8 +539,8 @@ export class EditorTunnels implements SessionTunnelPort {
   private readonly checking = new Map<NodeId, number>()
   /** Ids of opens in progress: held from the moment the message is read, before the first await. */
   private readonly reserved = new Set<string>()
-  /** When a row was last written for each kind of refusal of each device. */
-  private readonly refusalRows = new Map<string, number>()
+  /** When a passed check of each device was last written. */
+  private readonly checked = new Map<NodeId, number>()
   private readonly farEnd: ReadonlyArray<{ host: string; port: number }>
   private readonly hostKeyDirectories: readonly string[]
   private readonly trust?: () => Promise<HostTrust>
@@ -626,6 +641,8 @@ export class EditorTunnels implements SessionTunnelPort {
           // that the device is done; what a computer says about why it refused or ended matters to the one that asked.
           if (entry?.link === link)
             this.finish(entry, entry.role === 'host' ? 'closed' : message.reason, false)
+          // Given up on while it is still being opened: it opens nothing later.
+          else if (!entry) for (const claim of this.claims) if (claim.id === message.tunnel && claim.link === link) claim.cancelled ??= 'closed'
           return
         }
       }
@@ -662,17 +679,7 @@ export class EditorTunnels implements SessionTunnelPort {
     if (this.tunnels.has(id) || this.reserved.has(id)) return
     this.reserved.add(id)
     const refuse = (reason: TunnelReason): void => {
-      // A refusal that tells the owner something is a row (at most one of each kind per device a minute): the
-      // device is allowed to be here but could not open one. Refusals for a blocked or switched-off computer are
-      // not rows, so a device cannot fill the audit.
-      if (
-        reason === 'editor_off' ||
-        reason === 'no_ssh_server' ||
-        reason === 'no_host_key' ||
-        reason === 'host_untrusted' ||
-        reason === 'limit'
-      )
-        this.recordRefusal(node, reason)
+      if (LOGGED_REFUSALS.has(reason)) audit.refused(node, 'editor.open', reason)
       this.tell(link, { t: 'tunnel.close', tunnel: id, reason })
     }
     // The rate comes first: a device that is refused still costs this computer something, so how often it may
@@ -681,7 +688,7 @@ export class EditorTunnels implements SessionTunnelPort {
       this.reserved.delete(id)
       return refuse('rate_limited')
     }
-    const gate = this.safeRefusal(link)
+    const gate = this.refusal(link, 'ssh', true)
     if (gate) {
       this.reserved.delete(id)
       return refuse(gate)
@@ -691,7 +698,7 @@ export class EditorTunnels implements SessionTunnelPort {
       return refuse('limit')
     }
     // The slot is taken before anything is awaited, so two opens made at once cannot both pass.
-    const claim: Claim = { node, link }
+    const claim: Claim = { id, node, link }
     this.claims.add(claim)
     let socket: Duplex | undefined
     let keys: TunnelHostKey[]
@@ -726,7 +733,7 @@ export class EditorTunnels implements SessionTunnelPort {
       // Whatever ended the device's right while the far end was being reached ends the open too.
       if (claim.cancelled) return refuse(claim.cancelled)
       if (link.state() !== 'open') return
-      const again = this.safeRefusal(link)
+      const again = this.refusal(link, 'ssh')
       if (again) return refuse(again)
       const transport = this.options.transportOf(link)
       const entry: Entry = {
@@ -803,7 +810,7 @@ export class EditorTunnels implements SessionTunnelPort {
    * A check (`ssh.check`): everything an open would meet, answered, with nothing opened. The same rate-first order,
    * the same gate, a bare connection to the SSH server that is dropped at once, the same host trust and host keys.
    * No tunnel, no `editor.open` row, no first-open notice, and the asks are not counted as opens. A row of its own
-   * (`editor.check`) says what the check found, at most one of each kind per device a minute.
+   * (`editor.check`) says what the check found.
    */
   private async hostCheck(
     link: TunnelLink,
@@ -812,17 +819,11 @@ export class EditorTunnels implements SessionTunnelPort {
     const node = link.peer.node
     const id = message.tunnel
     const refuse = (reason: TunnelReason): void => {
-      if (
-        reason === 'editor_off' ||
-        reason === 'no_ssh_server' ||
-        reason === 'no_host_key' ||
-        reason === 'host_untrusted'
-      )
-        this.recordCheck(node, reason, 'refused')
+      if (LOGGED_REFUSALS.has(reason)) this.options.audit.refused(node, 'editor.check', reason)
       this.tell(link, { t: 'tunnel.close', tunnel: id, reason })
     }
     if (!this.allowCheck(node)) return refuse('rate_limited')
-    const gate = this.safeRefusal(link)
+    const gate = this.refusal(link, 'ssh.check', true)
     if (gate) return refuse(gate)
     this.checking.set(node, (this.checking.get(node) ?? 0) + 1)
     let socket: Socket | undefined
@@ -855,9 +856,9 @@ export class EditorTunnels implements SessionTunnelPort {
         if (!keys.length) return refuse('no_host_key')
       }
       if (link.state() !== 'open') return
-      const again = this.safeRefusal(link)
+      const again = this.refusal(link, 'ssh.check')
       if (again) return refuse(again)
-      this.recordCheck(node, 'ok', 'change')
+      this.recordChecked(node)
       await link
         .sendTunnel({ t: 'tunnel.opened', tunnel: id, hostKeys: keys })
         .catch(() => undefined)
@@ -869,41 +870,12 @@ export class EditorTunnels implements SessionTunnelPort {
     }
   }
 
-  private recordCheck(node: NodeId, outcome: string, kind: 'change' | 'refused'): void {
+  private recordChecked(node: NodeId): void {
     const now = this.options.clock.now()
-    const key = `check ${node} ${outcome}`
-    const last = this.refusalRows.get(key)
-    if (last !== undefined && now - last < REFUSAL_ROW_WINDOW_MS) return
-    if (this.refusalRows.size >= 256)
-      for (const [name, at] of this.refusalRows)
-        if (now - at >= REFUSAL_ROW_WINDOW_MS) this.refusalRows.delete(name)
-    this.refusalRows.set(key, now)
-    this.options.audit.record({ node, method: 'editor.check', outcome, kind })
-  }
-
-  /** At most one row of a kind of refusal per device a minute, so a device that keeps asking cannot fill the audit. */
-  private recordRefusal(node: NodeId, reason: TunnelReason): void {
-    this.recordLimited(`${node} ${reason}`, {
-      node,
-      method: 'editor.open',
-      outcome: reason,
-      kind: 'refused'
-    })
-  }
-
-  /** Writes `row` unless a row with the same `key` was written in the last minute. */
-  private recordLimited(
-    key: string,
-    row: { node: NodeId; method: string; outcome: string; kind: 'refused' }
-  ): void {
-    const now = this.options.clock.now()
-    const last = this.refusalRows.get(key)
-    if (last !== undefined && now - last < REFUSAL_ROW_WINDOW_MS) return
-    if (this.refusalRows.size >= 256)
-      for (const [name, at] of this.refusalRows)
-        if (now - at >= REFUSAL_ROW_WINDOW_MS) this.refusalRows.delete(name)
-    this.refusalRows.set(key, now)
-    this.options.audit.record(row)
+    const last = this.checked.get(node)
+    if (last !== undefined && now - last < CHECK_ROW_WINDOW_MS) return
+    this.checked.set(node, now)
+    this.options.audit.record({ node, method: 'editor.check', outcome: 'ok', kind: 'change' })
   }
 
   /** Whether Mousse's own endpoint can answer editor connections on this computer (not on Windows without its helper). */
@@ -924,8 +896,7 @@ export class EditorTunnels implements SessionTunnelPort {
   }
 
   /**
-   * What an SSH connection on the endpoint did that the owner's audit says, with the device. A refusal is written at
-   * most once a minute of each kind per device, so a device cannot fill the audit with forwards it was refused.
+   * What an SSH connection on the endpoint did that the owner's audit says, with the device.
    */
   recordEndpointEvent(event: EndpointEvent): void {
     const { audit } = this.options
@@ -938,14 +909,8 @@ export class EditorTunnels implements SessionTunnelPort {
       })
       return
     }
-    const outcome = event.kind === 'login_refused' ? event.reason : event.what
-    const method = event.kind === 'login_refused' ? 'editor.login' : 'editor.refused'
-    this.recordLimited(`${method} ${event.node} ${outcome}`, {
-      node: event.node,
-      method,
-      outcome,
-      kind: 'refused'
-    })
+    if (event.kind === 'login_refused') audit.refused(event.node, 'editor.login', event.reason)
+    else audit.refused(event.node, 'editor.refused', event.what)
   }
 
   /**
@@ -1126,12 +1091,12 @@ export class EditorTunnels implements SessionTunnelPort {
   reconcile(): number {
     let ended = 0
     for (const claim of this.claims) {
-      const why = this.safeRefusal(claim.link)
+      const why = this.refusal(claim.link, 'ssh')
       if (why) claim.cancelled ??= why
     }
     for (const entry of [...this.tunnels.values()]) {
       if (entry.role !== 'host') continue
-      const why = this.safeRefusal(entry.link)
+      const why = this.refusal(entry.link, 'ssh')
       if (!why) continue
       // A grant lost while a tunnel was open is not a refusal of a new one.
       this.finish(entry, why === 'capability' ? 'access_lost' : why, true)
@@ -1143,13 +1108,13 @@ export class EditorTunnels implements SessionTunnelPort {
     return ended
   }
 
-  /** Whatever goes wrong while deciding, the answer is no: a check that fails never lets a tunnel stay open. */
-  private safeRefusal(link: TunnelLink): TunnelReason | undefined {
-    try {
-      return this.options.refusal(link)
-    } catch {
-      return 'capability'
-    }
+  /** How many tunnels the devices `nodes` have open to this computer. */
+  openOf(nodes: readonly NodeId[]): number {
+    return [...this.tunnels.values()].filter((entry) => entry.role === 'host' && nodes.includes(entry.node)).length
+  }
+
+  private refusal(link: TunnelLink, kind: TunnelKind, opening = false): TunnelReason | undefined {
+    return refusalOf(() => this.options.refusal(link, kind, opening))
   }
 
   /**

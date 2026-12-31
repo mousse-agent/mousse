@@ -7,7 +7,7 @@ description: Use when explicitly asked to build, publish, or install a nightly p
 
 Use when the user asks for a nightly to be built, published or installed. The job is done when a new nightly prerelease exists on GitHub (and, when asked, runs on the user's machine), not when a run has been started. How nightlies are made is in [releases.md](../../../docs/releases.md): read only "Channels" and "The app version" (the nightly, version and publication parts), not the stable-release, in-app update or contract-version sections. The workflow is `.github/workflows/nightly.yml`.
 
-A request to publish a nightly authorizes merging the PRs that fix what blocks it. Each fix still follows [work](../work/SKILL.md): its own task branch from the fetched default branch, the named test files for the changed code, a PR written for a teammate, and `gh pr merge --match-head-commit <tested SHA>`. It does not authorize merging unrelated open PRs.
+A request to publish a nightly authorizes merging the PRs that fix what blocks it. Each fix follows [work](../work/SKILL.md) through [merge and sync](../work/merge-and-sync.md). It does not authorize merging unrelated open PRs.
 
 ## Start a run
 

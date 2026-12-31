@@ -7,6 +7,8 @@ import { isManagedSource, sourceLabel } from './integrations/integrationUi'
 export interface SuggestionRow {
   key: string
   content: ReactNode
+  /** Its name, when the content is only a picture: read out, and shown on hover. */
+  label?: string
   /** Why the row can't be picked here: it shows greyed with this as its title, and a pick does nothing. */
   disabled?: string
   /** Shown a little faded but still picked: a thread on a computer that is away. */
@@ -27,7 +29,7 @@ interface ComposerSuggestionListProps {
   registerRow?: (index: number, element: HTMLButtonElement | null) => void
 }
 
-/** The listbox every composer picker (`/` commands and skills, `/skills`, `@` mentions, `#` thread tags, a bot's own commands) renders. */
+/** The listbox every composer picker (`/` commands and skills, `/skills`, `@` mentions, `#` thread tags, `:` emoji, a bot's own commands) renders. */
 export function ComposerSuggestionList({
   rows,
   selected,
@@ -59,8 +61,10 @@ export function ComposerSuggestionList({
           aria-selected={index === selected}
           aria-disabled={row.disabled ? true : undefined}
           data-muted={row.muted ? '' : undefined}
-          title={row.disabled}
-          onMouseEnter={() => onHover(index)}
+          aria-label={row.label}
+          title={row.disabled ?? row.label}
+          // Not on enter: a list that opens or scrolls under a resting pointer must keep its own selection for Enter.
+          onMouseMove={() => onHover(index)}
           onClick={() => { if (!row.disabled) onPick(index) }}
         >
           {row.content}

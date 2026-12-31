@@ -29,7 +29,10 @@ import { activeAccountsLabel, UsageAccountsView } from './UsageAccountsView'
 import { UsageResetsChip } from './UsageResetsChip'
 import { soonestCredit, UsageResetButton, UsageResetConfirm, type ResetFlow } from './UsageResetAction'
 import { ipcErrorLine } from '../lib/errorText'
-import type { UsageRowActions } from './UsageRowMenu'
+import { UsageRowMenu, type UsageRowActions } from './UsageRowMenu'
+import { ApiUsageRows, useVirtualLimit, VirtualLimitButton } from './ApiUsageRows'
+import { ApiUsageTrends } from './ApiUsageTrends'
+import { creditUsage } from '../lib/apiUsage'
 import { showToast } from './ui/Toast'
 import { runWithToast } from '../lib/actionToast'
 import { readHiddenUsage, writeHiddenUsage } from '../lib/usageHidden'
@@ -37,9 +40,10 @@ import { onProviderSignInChanged } from '../lib/providerSnapshots'
 import { usageInstanceId } from '../lib/usageSections'
 import { UsageCardSkeleton, UsageCollapsibleSection, UsageListRow, UsageRefreshButton } from './UsageSections'
 import { motionAllowed } from './ui/Collapse'
-import { orderAttention, rememberedSectionOpen, rememberSectionOpen, slotSection, usageOmitted, usageSection } from '../lib/usageSections'
+import { isPlan, needsAttention, orderAttention, rememberedSectionOpen, rememberSectionOpen, usageMissing, usageOmitted } from '../lib/usageSections'
 import { applyAccount, applyFailure, applyPreview, applyProvider, entriesResponse, keepCached, loadingIds as entriesLoading, recentlyRead, refreshEntries, removeEntry, startEntries, type UsageEntry } from '../lib/progressiveUsage'
-import { openProvider } from '../lib/settingsNavigation'
+import { openProvider, openSettingsSection } from '../lib/settingsNavigation'
+import { isSpeechProvider } from '../../shared/speechProviders'
 import '../styles/settings.css'
 import '../styles/usage.css'
 
@@ -75,7 +79,7 @@ function UsageBarRow({ entry, now }: { entry: ProviderUsageWindow; now: number }
 /** The provider's own note, in a few words, with the detail on hover. When the windows were taken is in the header. */
 function UsageNote({ provider }: { provider: ProviderUsage }) {
   const note = shortUsageNote(provider.message)
-  if (!note) return provider.windows.length === 0 && !provider.credit ? <p className="usage-message settings-muted">No usage reported.</p> : null
+  if (!note) return provider.windows.length === 0 && !provider.credit && !provider.apiUsage ? <p className="usage-message settings-muted">No usage reported.</p> : null
   return <p className={`usage-message${provider.status === 'error' ? ' settings-status-bad' : ' settings-muted'}`} data-testid="usage-note" title={note.detail}>{note.text}</p>
 }
 
@@ -114,6 +118,9 @@ interface UsageProviderCardProps {
   refreshable: boolean
   /** Its own read is running. */
   refreshing: boolean
+  /** Its "…" menu (an API key's card), and whether it is hidden from the page and only shown on request. */
+  actions?: UsageRowActions
+  hidden?: boolean
   onManage: (url: string) => void
   onSaveProxyKey?: SaveProxyKey
   onClearProxyKey?: (providerId: string) => Promise<void>
@@ -123,22 +130,25 @@ interface UsageProviderCardProps {
 }
 
 /**
- * One working plan's card: its limit windows, or its accounts' table. Memoized on its props, so one
- * provider's answer during a refresh re-renders that card only.
+ * One provider's card: a plan's limit windows or its accounts' table, or an API key's amounts. Memoized on
+ * its props, so one provider's answer during a refresh re-renders that card only.
  */
-const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = false, provider, computerName, waiting, local, now, canReset, flow, onRefresh, refreshable, refreshing, onManage, onSaveProxyKey, onClearProxyKey, onStartReset, onConfirmReset, onCancelReset }: UsageProviderCardProps) {
+const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = false, provider, computerName, waiting, local, now, canReset, flow, onRefresh, refreshable, refreshing, actions, hidden = false, onManage, onSaveProxyKey, onClearProxyKey, onStartReset, onConfirmReset, onCancelReset }: UsageProviderCardProps) {
   // Several sign-ins (a proxy): a summary strip and a table instead of one bar per window.
   const multi = provider.accounts && provider.accounts.length > 1 ? provider.accounts : undefined
   const refreshThis = () => onRefresh(provider.id)
   // Another computer's card names the account its limits belong to, so the same provider on two computers is told apart.
   const account = !local ? provider.signedInAs?.email ?? (provider as AccountUsage).accountLabel : undefined
   const stale = staleReasonLabel(provider.staleReason)
+  const amounts = provider.apiUsage ?? (provider.credit && creditUsage(provider.credit))
+  const [virtualLimit, saveVirtualLimit] = useVirtualLimit(provider.apiUsage?.limitId ?? provider.id)
+  const canLimit = local && !!provider.apiUsage?.limitId && !!(provider.apiUsage?.counter ?? provider.apiUsage?.mousse)
   return <SettingsGroup
     // A proxy is named in the gear's tooltip, not in the title.
     title={provider.source && !provider.proxy ? `${usageProviderTitle(provider)} · ${provider.source}` : usageProviderTitle(provider)}
     icon={providerLogo(provider.id)}
     description={stale ? <span className="usage-stale-reason" data-testid="usage-stale-reason">{stale}</span> : undefined}
-    titleAction={account || provider.plan || multi || planCreditsLabel(provider.planCredits) || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local)
+    titleAction={account || provider.plan || multi || planCreditsLabel(provider.planCredits) || resetsLabel(provider.resets) || (provider.proxy && onSaveProxyKey && onClearProxyKey && local) || canLimit
       ? <>
           {account && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-account">{account}</span>}
           {provider.plan && <span className="usage-provider-plan settings-muted" data-testid="usage-provider-plan">{provider.plan}</span>}
@@ -151,11 +161,14 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
             onStart={() => onStartReset(provider.id)}
           />}
           {provider.proxy && onSaveProxyKey && onClearProxyKey && local && <UsageSettingsButton provider={provider} onSave={onSaveProxyKey} onClear={onClearProxyKey} onSaved={refreshThis} />}
+          {canLimit && <VirtualLimitButton key={provider.apiUsage!.limitId} label={provider.label} unit={provider.apiUsage!.unit} limit={virtualLimit} onSave={saveVirtualLimit} />}
         </>
       : undefined}
-    className="usage-provider usage-enter"
-    action={computerName || provider.manageUrl || provider.readAt || multi || refreshable
+    className={`usage-provider usage-enter${hidden ? ' is-hidden' : ''}`}
+    action={computerName || provider.manageUrl || provider.readAt || multi || refreshable || actions
       ? <span className="usage-provider-actions">
+          {/* First, so the buttons that always show line up from card to card. */}
+          {actions && <UsageRowMenu provider={provider} hidden={hidden} actions={actions} />}
           <UsageReadAt provider={provider} now={now} />
           {multi && totalResets(multi) > 0 && <span className="usage-provider-active settings-muted" data-testid="usage-resets-total">{totalResets(multi)} reset{totalResets(multi) === 1 ? '' : 's'} across accounts</span>}
           {multi && <span className="usage-provider-active settings-muted" data-testid="usage-accounts-active">{activeAccountsLabel(multi)}</span>}
@@ -173,6 +186,7 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
       : provider.windows.length > 0 && <div className="usage-windows">
           {orderUsageWindows(provider.windows).map((entry) => <UsageBarRow key={entry.id} entry={entry} now={now} />)}
         </div>}
+    {amounts && <ApiUsageRows usage={amounts} limit={canLimit ? virtualLimit : undefined} now={now} />}
     {needsProxyKey(provider) && onSaveProxyKey && local
       ? <ProxyKeyNote provider={provider} onSave={onSaveProxyKey} onSaved={refreshThis} />
       : !multi && !waiting && <UsageNote provider={provider} />}
@@ -232,20 +246,21 @@ export interface SubscriptionUsageViewProps {
   onReconnect?: (instanceId: string) => void
   /** Uses one of a provider's limit resets (Codex); the chip asks first. */
   onUseReset?: (providerId: string, creditId: string | undefined) => Promise<UseLimitResetResponse>
-  /** Providers hidden from this page (Other usage and Needs attention rows), and what their "…" menu does. */
+  /** Providers hidden from this page (API keys and Needs attention rows), and what their "…" menu does. */
   hidden?: ReadonlySet<string>
   rowActions?: UsageRowActions
   /** Usage history over time. With it the page has two tabs: History shows it, Limits the limits. */
   history?: ReactNode
   toolbar?: ReactNode
   providerFamily?: string
-  /** The 5-hour and weekly limits over time, at the top of the Limits tab. */
+  /** The 5-hour and weekly limits over time, at the top of the Limits tab; or an API key's use, with its own title. */
   limitTrends?: ReactNode
+  trendsTitle?: string
   tab?: UsageTab
   onTab?: (tab: UsageTab) => void
 }
 
-export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, remoteStatus, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, toolbar, providerFamily, tab = 'history', onTab }: SubscriptionUsageViewProps) {
+export function SubscriptionUsageView({ usage, loading, failed, now, computers, selected, onSelect, remote, remoteStatus, onRefresh, onRefreshProvider, refreshingIds, onManage, onSaveProxyKey, onClearProxyKey, loadingIds, onReconnect, hidden, rowActions, onUseReset, history, limitTrends, trendsTitle = 'Limit trends', toolbar, providerFamily, tab = 'history', onTab }: SubscriptionUsageViewProps) {
   // One provider read again when the page can, else all of them.
   const refreshOne = useCallback((providerId: string) => (onRefreshProvider ? onRefreshProvider(providerId) : onRefresh()), [onRefreshProvider, onRefresh])
   const [showHidden, setShowHidden] = useState(false)
@@ -285,7 +300,6 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   const startReset = useCallback((providerId: string) => setResetFlow({ providerId, phase: 'confirm' }), [])
   const cancelReset = useCallback(() => setResetFlow(null), [])
   const [trendsOpen, setTrendsOpen] = useState<boolean | undefined>(() => rememberedSectionOpen('trends'))
-  const [otherOpen, setOtherOpen] = useState<boolean | undefined>(() => rememberedSectionOpen('other'))
   const [attentionOpen, setAttentionOpen] = useState<boolean>(() => rememberedSectionOpen('attention') ?? false)
   const readAt = usage ? usageReadingTime(usage.fetchedAt) : undefined
   const picked = computers ? usageSelection(selected ?? ALL_COMPUTERS, [THIS_COMPUTER, ...computers.others.map((other) => other.id)]) : THIS_COMPUTER
@@ -314,22 +328,23 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
   // This computer's own reading (or one merged with it that won as fresher): its controls act here.
   const localRow = (row: { provider: ProviderUsage; computerName?: string }) =>
     !pickedOther && !fromOthers.has(row.provider) && !!usage?.providers.includes(row.provider)
-  // Three sections: working plans as cards; credit balances, API keys, no-data and no-subscription rows in
-  // Other usage; signed out and failing rows in Needs attention. A provider still on its way waits
-  // where its slot suggests.
-  const placed = rows.map((row) => ({ ...row, loading: !!loadingIds?.has(row.provider.id) }))
-    .map((row) => ({ ...row, section: row.loading ? slotSection(row.provider) : usageSection(row.provider) }))
-  const subscriptions = placed.filter((row) => row.section === 'subscription')
-  // Rows hidden from the page wait behind the footer's Show; shown, they stay dimmed.
+  // Every provider has its card: plans first, then API keys, then those without numbers. Signed out and failing
+  // ones are rows in Needs attention.
+  const placed = rows.map((row) => {
+    const loading = !!loadingIds?.has(row.provider.id)
+    return { ...row, loading, failing: needsAttention(row.provider, loading), plan: isPlan(row.provider) }
+  })
+  const plans = placed.filter((row) => row.plan && !row.failing)
+  // What is hidden from the page waits behind the footer's Show; shown, it stays dimmed.
   const isHidden = (row: { provider: ProviderUsage; computerName?: string }) => !row.computerName && !!hidden?.has(row.provider.id)
-  const listed = placed.filter((row) => row.section !== 'subscription')
-  const hiddenCount = listed.filter(isHidden).length
-  const visible = (row: (typeof listed)[number]) => showHidden || !isHidden(row)
-  const others = listed.filter((row) => row.section === 'other' && visible(row))
-  const attention = orderAttention(listed.filter((row) => row.section === 'attention' && visible(row)))
-  const listRow = (kind: 'other' | 'attention', row: (typeof listed)[number]) => <UsageListRow
+  const hideable = placed.filter((row) => !row.plan || row.failing)
+  const hiddenCount = hideable.filter(isHidden).length
+  const shown = hideable.filter((row) => showHidden || !isHidden(row))
+  const others = shown.filter((row) => !row.failing)
+  const cards = [...plans, ...others.filter((row) => !usageMissing(row.provider)), ...others.filter((row) => usageMissing(row.provider))]
+  const attention = orderAttention(shown.filter((row) => row.failing))
+  const listRow = (row: (typeof placed)[number]) => <UsageListRow
     key={row.key}
-    kind={kind}
     provider={row.provider}
     {...(row.computerName ? { computerName: row.computerName } : {})}
     loading={row.loading}
@@ -338,11 +353,9 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
     {...(onReconnect && !pickedOther ? { onReconnect } : {})}
     {...(onRefreshProvider && localRow(row) ? { onRefresh: refreshOne, refreshing: !!refreshingIds?.has(row.provider.id) } : {})}
   />
-  // Collapse Limit trends by default once 3+ subscription cards are shown, so accounts sit above the fold.
-  const trendsShown = trendsOpen ?? (usage !== null && subscriptions.length < 3)
+  // Collapse Limit trends by default once 3+ plan cards are shown, so accounts sit above the fold.
+  const trendsShown = trendsOpen ?? (usage !== null && plans.length < 3)
   const toggleTrends = () => { const next = !trendsShown; setTrendsOpen(next); rememberSectionOpen('trends', next) }
-  const otherShown = otherOpen ?? subscriptions.length === 0
-  const toggleOther = () => { const next = !otherShown; setOtherOpen(next); rememberSectionOpen('other', next) }
   const toggleAttention = () => { const next = !attentionOpen; setAttentionOpen(next); rememberSectionOpen('attention', next) }
   // With history, the limits are one of the page's tabs; without it they are the whole page.
   const showLimits = !history || tab === 'limits'
@@ -396,7 +409,7 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
         {showLimits && <div id="usage-limits-panel" {...(history ? { role: 'tabpanel', 'aria-labelledby': 'usage-limits-tab', className: 'usage-limits' } : {})}>
           {history && limitTrends && <UsageCollapsibleSection
             id="usage-trends"
-            title="Limit trends"
+            title={trendsTitle}
             className="usage-trends-section"
             open={trendsShown}
             onToggle={toggleTrends}
@@ -418,7 +431,7 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
               : providerFamily ? 'No limits reported for this provider.'
                 : pickedOther ? `${pickedName} has no providers with limits.` : 'No subscription providers are connected.'
           }</p>}
-          {subscriptions.map((row) => {
+          {cards.map((row) => {
             const { key, provider, computerName, loading: waiting } = row
             // Proxy controls act on this computer's Claude only.
             const local = localRow(row)
@@ -435,6 +448,7 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
               onRefresh={refreshOne}
               refreshable={!!onRefreshProvider && local}
               refreshing={!!refreshingIds?.has(provider.id)}
+              {...(!row.plan && rowActions && !pickedOther && !computerName ? { actions: rowActions, hidden: isHidden(row) } : {})}
               onManage={onManage}
               {...(onSaveProxyKey ? { onSaveProxyKey } : {})}
               {...(onClearProxyKey ? { onClearProxyKey } : {})}
@@ -443,11 +457,8 @@ export function SubscriptionUsageView({ usage, loading, failed, now, computers, 
               onCancelReset={cancelReset}
             />
           })}
-          {others.length > 0 && <UsageCollapsibleSection id="usage-other" title="Other usage" count={others.length} open={otherShown} onToggle={toggleOther}>
-            {others.map((row) => listRow('other', row))}
-          </UsageCollapsibleSection>}
           {attention.length > 0 && <UsageCollapsibleSection id="usage-attention" title="Needs attention" count={attention.length} open={attentionOpen} onToggle={toggleAttention} dimmed>
-            {attention.map((row) => listRow('attention', row))}
+            {attention.map(listRow)}
           </UsageCollapsibleSection>}
           {remoteNotes.map((note) => <p key={note.id} className="settings-muted usage-remote-note" data-testid="usage-remote-note">{note.text}</p>)}
           {hiddenCount > 0 && <p className="usage-hidden-footer settings-muted" data-testid="usage-hidden-footer">
@@ -711,7 +722,12 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   closeRef.current = onClose
   const refresh = useCallback(() => void loadUsage(), [loadUsage])
   const refreshOne = useCallback((providerId: string) => void refreshProvider(providerId), [refreshProvider])
-  const reconnect = useCallback((instanceId: string) => { closeRef.current(); openProvider(instanceId) }, [])
+  const reconnect = useCallback((instanceId: string) => {
+    closeRef.current()
+    // A speech key is saved in the speech model picker, not in Providers.
+    if (isSpeechProvider(instanceId.replace(/^pi:/, ''))) openSettingsSection('speech', 'speech-read-aloud')
+    else openProvider(instanceId)
+  }, [])
   useEffect(() => {
     mounted.current = true
     const refreshStale = () => void loadUsage({ skipRecent: true })
@@ -746,6 +762,13 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
   // Once a provider reports its accounts individually, its older provider-level reading would double-count them.
   const groupedTrends = scopedTrends.filter((trend) => !accountProviders.includes(trend.id))
   const accountTrends = accountProviders.length > 0 && groupedTrends.every((trend) => usageProviderFamily(trend.id) === usageProviderFamily(accountProviders[0]!))
+  // An API key has no 5-hour or weekly limit to chart: picked in the filter, or without any plan's limits, its use per
+  // day takes the chart instead. Dollars and credits share no scale, so without a pick credits show only on their own.
+  const apiKeys = trendNode ? [] : (usage?.providers ?? []).flatMap((provider) => provider.apiUsage && !hidden.has(provider.id)
+    ? [{ family: usageProviderFamily(provider.id), label: provider.label, usage: provider.apiUsage }] : [])
+  const dollars = apiKeys.filter((key) => key.usage.unit === 'USD')
+  const chartedKeys = providerFamily ? apiKeys.filter((key) => key.family === providerFamily)
+    : trendsShown && currentTrends.length === 0 ? (dollars.length ? dollars : apiKeys) : []
   const unsupportedProvider = providerFamily && !historyAgent ? providers.get(providerFamily) : undefined
   const trendComputer = others.find((other) => other.id === trendNode)?.name ?? 'that computer'
   const trendFailed = trendsShown ? trendRead.failed : undefined
@@ -792,7 +815,13 @@ export function SubscriptionUsagePage({ onClose }: { onClose: () => void }) {
       onProviders={rememberHistoryAgents}
       onToggle={(agent) => updateFilters({ hidden: filters.hidden.includes(agent) ? filters.hidden.filter((id) => id !== agent) : [...filters.hidden, agent] })}
     />}
-    limitTrends={<UsageLimitTrends
+    trendsTitle={chartedKeys.length ? 'Usage trends' : 'Limit trends'}
+    limitTrends={chartedKeys.length ? <ApiUsageTrends
+      keys={chartedKeys}
+      days={trendRange === '24h' ? undefined : trendRange === '7d' ? 7 : 30}
+      now={now}
+      {...(computers && effective === ALL_COMPUTERS ? { source: selfName } : {})}
+    /> : <UsageLimitTrends
       trends={groupedTrends}
       range={trendRange}
       empty={emptyTrends}

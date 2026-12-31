@@ -86,11 +86,12 @@ const focusables = (root: HTMLElement, selector: string) =>
 /**
  * Where focus lands when a dialog opens: the first form field in the body, else its first control,
  * else the dialog itself (give it tabIndex={-1}). Never the header's close button, and never a
- * footer action, so Enter cannot confirm a destructive footer button by accident.
+ * footer action, so Enter cannot confirm a destructive footer button by accident. Nor a choice
+ * nobody has made yet: lit up, its first answer would look chosen.
  */
 export function initialDialogFocus(dialog: HTMLElement): HTMLElement {
   const body = dialog.querySelector<HTMLElement>(':scope > .modal-body') ?? dialog
-  const inBody = (selector: string) => focusables(body, selector).find((item) => !item.closest('.modal-header, .modal-footer'))
+  const inBody = (selector: string) => focusables(body, selector).find((item) => !item.closest('.modal-header, .modal-footer, .settings-seg.unset'))
   return inBody(FIELDS) ?? inBody(FOCUSABLE) ?? dialog
 }
 

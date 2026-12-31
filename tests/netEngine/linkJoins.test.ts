@@ -19,7 +19,7 @@ describe('an unfinished pairing ends by itself', () => {
 
   const waiting = async (owner: Computer, caller: Computer) => {
     const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
-    const joining = caller.dispatch('netEngine.join', { ticket: invite.uri }, true).then(
+    const joining = caller.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true).then(
       () => 'joined',
       () => 'failed'
     )
@@ -59,7 +59,7 @@ describe('an unfinished pairing ends by itself', () => {
       caller = await computer(fabric, 'back-caller')
     const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     await owner.dispatch('netEngine.invite.cancel', { invitation: invite.invitation }, true)
-    await expect(caller.dispatch('netEngine.join', { ticket: invite.uri }, true)).rejects.toThrow()
+    await expect(caller.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true)).rejects.toThrow()
     await eventually(() => expect(caller.mms.netEngine.status().devices).toHaveLength(0))
     expect(caller.mms.netEngine.status().ended).toMatchObject([{ name: 'back-owner computer', why: 'link_over' }])
   }, 60_000)
@@ -89,7 +89,7 @@ describe('an unfinished pairing ends by itself', () => {
       caller = await computer(fabric, 'cancel-caller')
     const hit = crashOnce(caller, 'consented')
     const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
-    await caller.dispatch('netEngine.join', { ticket: invite.uri }, true).catch(() => undefined)
+    await caller.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true).catch(() => undefined)
     expect(hit()).toBe(true)
     expect(rowFor(caller, owner)?.state).toBe('consented')
     await owner.dispatch('netEngine.invite.cancel', { invitation: invite.invitation }, true)
@@ -103,7 +103,7 @@ describe('an unfinished pairing ends by itself', () => {
     const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
     await fabric.away(owner)
     caller.fake!.refuse('join', 'unreachable')
-    await caller.dispatch('netEngine.join', { ticket: invite.uri }, true).catch(() => undefined)
+    await caller.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true).catch(() => undefined)
     await eventually(() => {
       const [row] = caller.mms.netEngine.status().devices
       expect(row).toMatchObject({ unfinished: true, linkValid: true })
@@ -126,6 +126,22 @@ describe('an unfinished pairing ends by itself', () => {
     for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
   }, 60_000)
 
+  it('asks once about a computer whose connection was replaced while it waited, and the Allow lets it in', async () => {
+    const owner = await computer(fabric, 'once-owner'),
+      caller = await computer(fabric, 'once-caller')
+    const { joining, request } = await waiting(owner, caller)
+    const approvals = () => owner.mms.netEngine.status().approvals
+    owner.fake!.replaceJoins()
+    await eventually(() => expect(approvals().at(-1)?.request).not.toBe(request.request))
+    expect(approvals()).toHaveLength(1)
+    await owner.dispatch('netEngine.approve', { request: approvals()[0]!.request, yes: true, access: { level: 'full' } }, true)
+    expect(await joining).toBe('joined')
+    await eventually(() => {
+      for (const on of [owner, caller]) expect(on.mms.netEngine.status().devices).toHaveLength(1)
+      expect(approvals()).toEqual([])
+    })
+  }, 60_000)
+
   it('ends at the time its invitation ends, with nothing pressed', async () => {
     const owner = await computer(fabric, 'time-owner'),
       caller = await computer(fabric, 'time-caller')
@@ -134,7 +150,7 @@ describe('an unfinished pairing ends by itself', () => {
       const invite = await owner.dispatch('netEngine.invite', { way: 'lan' }, true)
       caller.fake!.refuse('join', 'unreachable')
       await fabric.away(owner)
-      await caller.dispatch('netEngine.join', { ticket: invite.uri }, true).catch(() => undefined)
+      await caller.dispatch('netEngine.join', { ticket: invite.uri, access: { level: 'full' } }, true).catch(() => undefined)
       await eventually(() => expect(caller.mms.netEngine.status().devices).toHaveLength(0), 15_000)
     } finally {
       fabric.network.inviteLifetimeSecs = 600

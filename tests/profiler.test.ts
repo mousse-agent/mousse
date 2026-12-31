@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Worker } from 'node:worker_threads'
@@ -267,17 +267,16 @@ describe('the profiler tools', () => {
     expect(fromPrivate.value.hiddenThreads).toEqual({ threads: 3, cachedMb: 5 })
   })
 
-  it('profiler_service_breakdown never names the Automation manager\'s thread or a bot thread\'s subagents', async () => {
+  it('profiler_service_breakdown never names a bot thread\'s subagents', async () => {
     const dir = home()
     const { service } = profilerFixture(dir)
     const entry = (threadId: string): ThreadMemoryEntry => ({ threadId, loaded: true, cached: true, turnRunning: false, cachedBytes: 1048576, idleSeconds: 60 })
     service.threads = () => ({
-      own: [entry('own-1'), entry('automations-1'), entry('bot-1'), entry('bot-sub-1'), entry('bot-sub-sub-1')],
+      own: [entry('own-1'), entry('bot-1'), entry('bot-sub-1'), entry('bot-sub-sub-1')],
       others: { profiles: 0, loadedThreads: 0, cachedThreads: 0, cachedBytes: 0 }
     })
     const extra = {
       'own-1': { projectId: 'p1' },
-      'automations-1': { projectId: 'p1', automationManager: true },
       'bot-1': { projectId: 'p1', botOwned: true },
       // A bot thread's subagents inherit its private flag, not botOwned.
       'bot-sub-1': { projectId: 'p1', lineage: { parentThreadId: 'bot-1', rootThreadId: 'bot-1', relationship: 'subagent' } },
@@ -285,8 +284,8 @@ describe('the profiler tools', () => {
     }
     const { value, outcome } = await call(toolsFor(() => ON, service, undefined, extra), 'profiler_service_breakdown', {}, ctx())
     expect(value.threads.map((row: { threadId: string }) => row.threadId)).toEqual(['own-1'])
-    expect(value.hiddenThreads).toEqual({ threads: 4, cachedMb: 4 })
-    for (const id of ['automations-1', 'bot-']) expect(outcome.text).not.toContain(id)
+    expect(value.hiddenThreads).toEqual({ threads: 3, cachedMb: 3 })
+    expect(outcome.text).not.toContain('bot-')
   })
 
   it('reports an unexpected error class only when it is a known one', async () => {
@@ -370,10 +369,22 @@ describe('the heap summary', () => {
       worker.once('error', reject)
     })
     const summary = await analyseHeapSnapshotFile(file, 10)
+    // The file is several of the pieces it is read in; the same as when it is parsed whole.
+    expect(statSync(file).size).toBeGreaterThan(2 << 20)
+    expect(summary).toEqual(summarizeHeapSnapshot(JSON.parse(readFileSync(file, 'utf8')), 10))
     expect(summary.nodes).toBeGreaterThan(1000)
     expect(summary.byType.map((entry) => entry.type)).toContain('string')
     expect(summary.biggestStrings.length).toBeGreaterThan(0)
     expect(JSON.stringify(summary)).not.toContain('Fix the login page')
+
+    // A buffer over 4 GB keeps its size, and a long text with quotes and brackets moves no name after it.
+    const large = syntheticSnapshot()
+    large.nodes[4 * large.snapshot.meta.node_fields.length + 3] = 5 * 2 ** 30
+    large.strings[4] = `"quoted" [naïve] \\ ${'x'.repeat(100)}`
+    writeFileSync(file, JSON.stringify(large))
+    const read = await analyseHeapSnapshotFile(file, 10)
+    expect(read).toEqual(summarizeHeapSnapshot(large, 10))
+    expect(read.topRetainers.find((entry) => entry.name === 'Map')).toMatchObject({ selfMb: 5120 })
 
     const written: string[] = []
     const result = await takeHeapSummary(dir, 10, { write: (target) => { writeFileSync(target, JSON.stringify(syntheticSnapshot())); written.push(target); return target }, analyse: (target, top) => analyseHeapSnapshotFile(target, top) })

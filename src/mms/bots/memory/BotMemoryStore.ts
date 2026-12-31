@@ -1,6 +1,8 @@
 import { BOT_MESSAGE_ROW_PREFIX } from '../../../shared/bots/personal/botMessages'
 import { heldCalls } from '../actions/lifecycle'
 import { requestJournalRows } from './requestFrames'
+import { discardPromiseChecks } from './items'
+import { endSessionsInTx } from './sessionGeneration'
 import { createHash } from 'node:crypto'
 import type { ProfileDatabase } from '../../run/db/ProfileDatabase'
 import type { BotLane } from '../../../shared/bots/personal/definition'
@@ -39,10 +41,11 @@ import { BOT_ITEM_KEY } from '../../../shared/bots/personal/items'
 import { BOT_USE_TOOL } from '../../../shared/bots/personal/catalogue'
 import { bringsOutside } from '../../../shared/bots/personal/manifest'
 import type { BotJournalInput, BotStoreTx } from '../seams'
-import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, foldChatSummary, isBotMessageHistory, staleDigests } from './chatSummary'
+import { CHAT_DIGEST_KEY, type ChatDigest, type ChatSummaryState, chatFingerprint, digestConstraints, foldChatSummary, isBotMessageHistory, staleDigests, withText, withoutForgottenConstraints } from './chatSummary'
 import { shortChipText } from '../../../shared/bots/personal/chips'
 import { classifyMemorySearchText, guardMemoryText, maskMemoryCredentials, MEMORY_SECRET_DOTS, relativeDateRefusal, secretHider, secretPiece, takeCredential } from './guard'
 import { agoLabel, coreGauge, cut, dayLabel, memoryCapacity, memorySecretMark, runNotesGauge, usedTokens, zonedDayBound } from './render'
+import { quoteSourceLine, sentQuotesOf, type SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * The bot memory store (docs/plans/bot-context.md §3, §6–§8) over `bots.db`: the journal (append,
@@ -355,6 +358,8 @@ export class BotMemoryStore {
   private readonly redactMessage: NonNullable<BotMemoryStoreOptions['redactMessage']>
   private readonly log: NonNullable<BotMemoryStoreOptions['log']>
   private readonly itemListeners = new Set<(botId: string) => void>()
+  private readonly sessionListeners = new Set<(botId: string) => void>()
+  private readonly forgetListeners = new Set<(botId: string) => void>()
   /** Cuts what the searched bot's memory keeps apart: a word only found there matches nothing. */
   private searchCut: (text: string) => string = (text) => text
 
@@ -392,7 +397,28 @@ export class BotMemoryStore {
       this.pairLegacyReplies()
       this.setState('', key, true)
     })
+    this.write(() => {
+      const key = 'chat_summary_constraints_v1'
+      if (this.getState('', key)) return
+      this.renderSavedSummaries()
+      this.setState('', key, true)
+    })
     if (options.checkIndexes !== false) this.checkIndexes()
+  }
+
+  /**
+   * Chat summaries saved while a cancelled constraint came back are written again from their digests. A chat that read
+   * others than those in force starts from a cleared context, as its conversation holds them.
+   */
+  private renderSavedSummaries(): void {
+    for (const row of this.all("SELECT bot_id FROM bot_memory_state WHERE key = 'chat_summary'")) {
+      const botId = String(row.bot_id)
+      const saved = this.getState<ChatSummaryState>(botId, 'chat_summary')
+      if (!Array.isArray(saved?.digests) || !Array.isArray(saved.lines)) continue
+      const summary = withText(saved, this.zone())
+      this.setState(botId, 'chat_summary', summary)
+      if (digestConstraints(saved.text).join('\n') !== digestConstraints(summary.text).join('\n')) this.restartChats(botId)
+    }
   }
 
   /** Runs `listener` after an item row (`item:*`) is saved, forgotten, wiped, or purged for a bot. */
@@ -401,10 +427,32 @@ export class BotMemoryStore {
     return () => { this.itemListeners.delete(listener) }
   }
 
+  /** Runs `listener` once a Forget or a wipe that ended the bot's private conversations is committed. */
+  onSessionsEnded(listener: (botId: string) => void): () => void {
+    this.sessionListeners.add(listener)
+    return () => { this.sessionListeners.delete(listener) }
+  }
+
+  /** In the transaction that removes the source: every private conversation that may hold it ends (`sessionGeneration.ts`). */
+  private endSessions(botId: string, scope: 'source' | 'history'): void {
+    endSessionsInTx(this.db, botId, scope)
+    this.notify(this.sessionListeners, botId)
+  }
+
+  /** Runs `listener` after a Forget, whoever asked for it: messages may have lost their words. */
+  onForget(listener: (botId: string) => void): () => void {
+    this.forgetListeners.add(listener)
+    return () => { this.forgetListeners.delete(listener) }
+  }
+
   private notifyItemsChanged(botId: string): void {
-    if (!this.itemListeners.size || !botId) return
+    this.notify(this.itemListeners, botId)
+  }
+
+  private notify(listeners: ReadonlySet<(botId: string) => void>, botId: string): void {
+    if (!listeners.size || !botId) return
     const fire = () => {
-      for (const listener of this.itemListeners) {
+      for (const listener of listeners) {
         try { listener(botId) } catch { /* a listener never breaks a committed write */ }
       }
     }
@@ -538,15 +586,24 @@ export class BotMemoryStore {
     }
   }
 
+  /** Whether the journal holds `row` as `putCaptured` leaves it once settled: all its words, under its activation. */
+  holdsCaptured(row: BotJournalInput): boolean {
+    return (row.kind === 'notice' ? requestJournalRows(row) : [row]).every((part) => {
+      const kept = this.get('SELECT text, json, activation_id, redacted_at FROM bot_journal WHERE bot_id = ? AND source_key = ?', part.botId, part.sourceKey)
+      return kept !== undefined && !kept.redacted_at && kept.activation_id === (part.activationId ?? null) && !parseJson(kept.json)?.partial
+        && kept.text === (TOOL_KINDS.has(part.kind) ? boundText(part.text).text : part.text)
+    })
+  }
+
   journalRow(botId: string, seq: number): BotJournalRow | undefined {
     const row = this.get('SELECT * FROM bot_journal WHERE bot_id = ? AND seq = ?', botId, seq)
     return row ? journalRowOf(row) : undefined
   }
 
   /** Hides each password this bot's memory keeps in a text written elsewhere: its mark names the entry, or is `mark`. */
-  hiding(botId: string, mark?: string): (text: string) => string {
+  hiding(botId: string, mark?: string, options?: { short?: boolean }): (text: string) => string {
     return secretHider(this.all('SELECT id, secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL ORDER BY length(secret) DESC, row_id DESC', botId)
-      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })))
+      .map((row) => ({ value: row.secret as string, mark: mark ?? memorySecretMark(row.id as string) })), options)
   }
 
   hideSecrets(botId: string, text: string): string {
@@ -782,11 +839,11 @@ export class BotMemoryStore {
    * (`m12`), or one activation's rows page by page. A page holds about 8k tokens at most; a
    * redacted row shows its tombstone. An entry's passwords are given only with `secrets`: every version's, or the current one alone.
    */
-  read(botId: string, input: { ref: string; before?: number; after?: number; secrets?: 'all' | 'current' } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
+  read(botId: string, input: { ref: string; before?: number; after?: number; cursor?: string; secrets?: 'all' | 'current' } | { activationId: string; cursor?: string }): { rows: BotMemoryRow[]; cursor?: string; guidance?: string } | { error: string } {
     const budget = BOT_MEMORY_READ_PAGE_TOKENS * 4
     const hide = this.hiding(botId)
-    const rowOf = (row: BotJournalRow, max: number): BotMemoryRow => {
-      const text = maskMemoryCredentials(hide(row.text))
+    const safeText = (row: BotJournalRow) => maskMemoryCredentials(hide(row.text))
+    const rowOf = (row: BotJournalRow, max: number, text = safeText(row)): BotMemoryRow => {
       return {
         ref: `j${row.seq}`,
         at: row.at,
@@ -813,6 +870,7 @@ export class BotMemoryStore {
     }
     const memory = parseMemoryRef(input.ref)
     if (memory) {
+      if (input.cursor) return { error: 'A memory entry has no more pages.' }
       const versions = this.versions(botId, memory.id)
       if (!versions.length) return { error: `There is no memory entry ${input.ref}.` }
       const guidance = this.copyAdvice(botId, versions.at(-1)!)
@@ -834,15 +892,26 @@ export class BotMemoryStore {
     const seq = Number(/^j(\d+)$/.exec(input.ref.trim())?.[1] ?? NaN)
     const hit = Number.isFinite(seq) ? this.journalRow(botId, seq) : undefined
     if (!hit || hit.kind === 'model_change') return { error: `There is no row ${input.ref}.` }
+    // Offsets refer to the masked text. Re-read the row on every page so Forget takes effect immediately.
+    const text = safeText(hit)
+    const page = input.cursor && /^j(\d+):([1-9]\d*)$/.exec(input.cursor)
+    const offset = page ? Number(page[2]) : 0
+    if (input.cursor && (!page || Number(page[1]) !== seq || offset >= text.length || hit.redactedAt))
+      return { error: 'That cursor does not match the current row.' }
     const around = (n: number | undefined) => Math.min(Math.max(0, Math.floor(n ?? 3)), MAX_BOT_MEMORY_READ_AROUND)
-    const before = this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq < ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq DESC LIMIT ?`,
+    const before = offset ? [] : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq < ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq DESC LIMIT ?`,
       botId, seq, around(input.before)).map(journalRowOf).reverse()
-    const after = this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq > ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq LIMIT ?`,
+    const after = offset ? [] : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq > ? AND kind NOT IN (${HIDDEN_KINDS}) ORDER BY seq LIMIT ?`,
       botId, seq, around(input.after)).map(journalRowOf)
     const neighbours = before.length + after.length
     // The hit gets half the page; its neighbours share the rest.
     const each = neighbours ? Math.max(400, Math.floor(budget / 2 / neighbours)) : budget
-    return { rows: [...before.map((row) => rowOf(row, each)), rowOf(hit, neighbours ? budget / 2 : budget), ...after.map((row) => rowOf(row, each))] }
+    let end = offset + (neighbours ? budget / 2 : budget)
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) end--
+    return {
+      rows: [...before.map((row) => rowOf(row, each)), rowOf(hit, budget, text.slice(offset, end)), ...after.map((row) => rowOf(row, each))],
+      ...(end < text.length ? { cursor: `j${seq}:${end}`, guidance: `Read the rest with ref j${seq} and this cursor.` } : {})
+    }
   }
 
   // -- Memory entries ---------------------------------------------------------------------------
@@ -912,6 +981,15 @@ export class BotMemoryStore {
     const now = this.now()
     if (this.get("SELECT 1 FROM bot_memories WHERE bot_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ? LIMIT 1", botId, now))
       this.write(() => this.run("UPDATE bot_memories SET status = 'expired', reason = 'expired' WHERE bot_id = ? AND status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?", botId, now))
+  }
+
+  /**
+   * Whether an entry's end date passed after `at`. That writes no journal row, and any read may be the one that marks it,
+   * so its date is what tells. One replaced, absorbed or forgotten since is not counted: those say so themselves.
+   */
+  expiredSince(botId: string, at: string): boolean {
+    this.expireMemories(botId)
+    return Boolean(this.get("SELECT 1 FROM bot_memories WHERE bot_id = ? AND status = 'expired' AND expires_at > ? LIMIT 1", botId, at))
   }
 
   versions(botId: string, id: string): BotMemoryVersion[] {
@@ -1120,16 +1198,33 @@ export class BotMemoryStore {
         redactedSeqs.add(row.seq)
       }
       // Rows that hold `text`: the same words inside another row (the owner's message in the thread's
-      // prompt row, with its attached files or a run's report line). Short texts like "yes" are not copies.
+      // prompt row, with its attached files or a run's report line). Short texts like "yes" are not copies, and what a
+      // digest repeats is cut out of it or written again (`dropForgotten`).
       const copiesOf = (text: string, except?: number): BotJournalRow[] => text.trim().length < MIN_COPY_CHARS ? []
-        : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq <> ? AND redacted_at IS NULL AND kind <> 'redaction' AND instr(text, ?) > 0`, botId, except ?? 0, text.trim())
+        : this.all(`SELECT * FROM bot_journal WHERE bot_id = ? AND seq <> ? AND redacted_at IS NULL AND kind <> 'redaction' AND source_key NOT GLOB '${CHAT_DIGEST_KEY}*' AND instr(text, ?) > 0`, botId, except ?? 0, text.trim())
           .map(journalRowOf)
       // The cited rows and their copies first: a memory citing any of them goes too.
       const cited = new Set(seqs)
+      // What was named itself, without the longer rows that only hold it.
+      const named: string[] = []
       for (const seq of seqs) {
         const row = this.journalRow(botId, seq)!
+        if (!row.redactedAt) named.push(row.text)
         const copies = row.redactedAt ? [] : copiesOf(row.text, seq)
         for (const copy of copies) cited.add(copy.seq)
+      }
+      // A finding can support another claim. Follow those links before resolving memory holders,
+      // while all the source ids are still present. The journal is append-only, so sources precede claims.
+      const evidence = this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB 'evidence:*' AND redacted_at IS NULL ORDER BY seq", botId).map(journalRowOf)
+      const claimCopies = (row: BotJournalRow) => row.text.length >= MIN_COPY_CHARS ? copiesOf(row.text, row.seq)
+        : this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND redacted_at IS NULL AND kind <> 'redaction' AND instr(text, ?) AND instr(text, ?)",
+          botId, row.text, `j${row.seq}`).map(journalRowOf).filter((copy) => [...copy.text.matchAll(/\bj(\d+)\b/g)].some((match) => Number(match[1]) === row.seq))
+      const dependsOn = (row: BotJournalRow, gone: ReadonlySet<number>) =>
+        [row.json?.source, row.json?.itemSource, row.json?.supersedes].some((seq) => typeof seq === 'number' && gone.has(seq))
+      for (const row of evidence) {
+        if (!cited.has(row.seq) && !dependsOn(row, cited)) continue
+        cited.add(row.seq)
+        for (const copy of claimCopies(row)) cited.add(copy.seq)
       }
       for (const seq of cited)
         for (const memory of this.all('SELECT DISTINCT id FROM bot_memories WHERE bot_id = ? AND source_seq = ?', botId, seq)) ids.add(memory.id as string)
@@ -1187,6 +1282,7 @@ export class BotMemoryStore {
         for (const op of this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND kind = 'memory_op' AND json_extract(json, '$.memId') = ?", botId, id))
           redact(journalRowOf(op))
         forgottenTexts.push(...texts)
+        named.push(...texts)
         for (const text of texts) {
           copiesOf(text).forEach(redact)
           this.memoryCallsOf(botId, id, text).forEach(redact)
@@ -1196,34 +1292,54 @@ export class BotMemoryStore {
       const progressRows = this.all("SELECT * FROM bot_journal WHERE bot_id = ? AND json_extract(json, '$.op') = 'progress' AND redacted_at IS NULL", botId).map(journalRowOf)
       const matches = (text: string) => [...text.matchAll(/\bj(\d+)\b/g)].some((match) => redactedSeqs.has(Number(match[1])))
         || forgottenTexts.some((forgotten) => forgotten.trim().length >= MIN_COPY_CHARS && text.includes(forgotten.trim().replace(/\s+/g, ' ')))
-      // All versions matter: the latest value may no longer cite what an older note still holds.
-      for (const row of progressRows) if (matches(row.text) || redactedSeqs.has(row.seq)) redact(row)
-      for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key LIKE 'progress:%' OR key LIKE 'progress_pending:%')", botId)) {
-        const progress = parseJson(row.value) as { text?: string; seq?: number } | undefined
-        if (!progress?.text) continue
-        if (matches(progress.text) || (progress.seq !== undefined && redactedSeqs.has(progress.seq))) {
-          this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
-          if (progress.seq !== undefined) {
-            const source = this.journalRow(botId, progress.seq)
-            if (source) redact(source)
+      const removedItems = new Set<string>()
+      // An item, a progress update or a copy may itself be a source of evidence.
+      const cleared = new Set<number>()
+      let changed: boolean
+      do {
+        const before = redactedSeqs.size + removedItems.size
+        for (const row of evidence) {
+          if (cleared.has(row.seq)) continue
+          if (!redactedSeqs.has(row.seq) && !cutSeqs.has(row.seq) && !dependsOn(row, redactedSeqs) && !dependsOn(row, cutSeqs)
+            && !removedItems.has(String(row.json?.item)) && !matches(row.text)) continue
+          cleared.add(row.seq)
+          redact(row)
+          claimCopies(row).forEach(redact)
+          this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:${row.seq}:*`)
+        }
+        // All versions matter: the latest value may no longer cite what an older note still holds.
+        for (const row of progressRows) if (matches(row.text) || redactedSeqs.has(row.seq)) redact(row)
+        for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key LIKE 'progress:%' OR key LIKE 'progress_pending:%')", botId)) {
+          const progress = parseJson(row.value) as { text?: string; seq?: number } | undefined
+          if (!progress?.text) continue
+          if (matches(progress.text) || (progress.seq !== undefined && redactedSeqs.has(progress.seq))) {
+            this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
+            if (progress.seq !== undefined) {
+              const source = this.journalRow(botId, progress.seq)
+              if (source) redact(source)
+            }
           }
         }
-      }
-      // An open item that came from a redacted row, or says what was forgotten, goes with it, and so do the rows that
-      // repeat its words (the call that listed it).
-      let itemsRemoved = false
-      for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'", botId)) {
-        const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number; ownerAsk?: string } | undefined
-        if (!item) continue
-        const words = [item.text, item.note, ...(Array.isArray(item.links) ? item.links : [])].filter((part): part is string => typeof part === 'string' && Boolean(part))
-        if (!(typeof item.source === 'number' && redactedSeqs.has(item.source)) && !matches(words.join('\n'))) continue
-        this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
-        itemsRemoved = true
-        if (item.ownerAsk) this.forgetAskPayloads(botId, item.ownerAsk)
-        if (item.text) copiesOf(item.text).forEach(redact)
-      }
-      if (itemsRemoved) this.notifyItemsChanged(botId)
-      this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { holds: matches, redact })
+        // An open item that came from a redacted row, or says what was forgotten, goes with it, and so do the rows that
+        // repeat its words (the call that listed it).
+        for (const row of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND key >= 'item:' AND key < 'item;'", botId)) {
+          const item = parseJson(row.value) as { text?: string; note?: string; links?: string[]; source?: number; ownerAsk?: string } | undefined
+          if (!item) continue
+          const words = [item.text, item.note, ...(Array.isArray(item.links) ? item.links : [])].filter((part): part is string => typeof part === 'string' && Boolean(part))
+          if (!(typeof item.source === 'number' && redactedSeqs.has(item.source)) && !matches(words.join('\n'))) continue
+          this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, row.key as string)
+          removedItems.add(`i${String(row.key).slice(BOT_ITEM_KEY.length)}`)
+          if (item.ownerAsk) this.forgetAskPayloads(botId, item.ownerAsk)
+          if (item.text) copiesOf(item.text).forEach(redact)
+        }
+        changed = evidence.length > cleared.size && before !== redactedSeqs.size + removedItems.size
+      } while (changed)
+      for (const id of removedItems) this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key GLOB ?", botId, `review:*:${id}`)
+      discardPromiseChecks(this, botId, ({ seq, item }) => redactedSeqs.has(seq) || cutSeqs.has(seq) || removedItems.has(item))
+      if (removedItems.size) this.notifyItemsChanged(botId)
+      this.cutWork(botId, named, evidence.filter((row) => cleared.has(row.seq)))
+      this.notify(this.forgetListeners, botId)
+      this.dropForgotten(botId, new Set([...redactedSeqs, ...cutSeqs]), { rows: redactedSeqs, holds: matches, redact })
       for (const seq of cutSeqs) if (!redactedSeqs.has(seq)) redacted.push(`j${seq}`)
       const memIds = [...ids].sort((a, b) => Number(a.slice(1)) - Number(b.slice(1)))
       const removed = [...memIds, ...redacted]
@@ -1241,9 +1357,70 @@ export class BotMemoryStore {
     })
   }
 
+  /**
+   * What work that has not ended was asked is given to it again once its conversation is gone, so the forgotten words
+   * leave its request, its prompts and its notes too. The rest of each stays: the work goes on with it.
+   */
+  private cutWork(botId: string, forgotten: readonly string[], claims: readonly BotJournalRow[]): void {
+    const phrases = [...forgotten, ...claims.map((row) => row.text)]
+    const words = [...new Set(phrases.map((text) => text.trim()).filter((text) => text.length >= MIN_COPY_CHARS))].sort((a, b) => b.length - a.length)
+    const short = new Map(claims.filter((row) => row.text && row.text.length < MIN_COPY_CHARS).map((row) => [row.seq, row.text]))
+    if ((!words.length && !short.size) || !this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_activations'")) return
+    const cut = (text: string) => {
+      // A short claim needs its citation. A common word alone could change unrelated work.
+      const cited = short.size ? [...text.matchAll(/\bj(\d+)\b/g)].flatMap((match) => short.get(Number(match[1])) ?? []) : []
+      return [...words, ...cited].reduce((left, word) => left.split(word).join('[removed at your request]'), text)
+    }
+    // Recent work exposes the title (or the first line of the request) alongside its result.
+    for (const row of this.all("SELECT id, trigger_json, result, status FROM bot_activations WHERE bot_id = ? AND lane = 'run'", botId)) {
+      const id = row.id as string
+      const trigger = cutJson(row.trigger_json as string, cut)
+      const result = typeof row.result === 'string' ? cut(row.result) : null
+      if (trigger !== row.trigger_json || result !== row.result)
+        this.run('UPDATE bot_activations SET trigger_json = ?, result = ? WHERE id = ?', trigger, result, id)
+      if (row.status === 'done' || row.status === 'failed' || row.status === 'cancelled') continue
+      for (const { table, column } of [{ table: 'bot_dispatches', column: 'prompt_json' }, { table: 'bot_work_notes', column: 'text' }])
+        for (const kept of this.all(`SELECT rowid AS row, ${column} AS words FROM ${table} WHERE activation_id = ?`, id)) {
+          const left = column === 'text' ? cut(kept.words as string) : cutJson(kept.words as string, cut)
+          if (left !== kept.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, left, num(kept.row)!)
+        }
+    }
+  }
+
+  /** Short passwords are safe to match here. A coincidental match loses only the optional context.
+   * Replace the original line before general redaction can change its words. */
+  private cutQuoteContext(botId: string, values: readonly string[]): void {
+    if (!this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'")) return
+    const hide = secretHider(values.map((value) => ({ value, mark: '' })), { short: true })
+    // A selection on another device can still have the original context after Forget.
+    // Keep only the affected message ids, including for short secrets left alone in ordinary text.
+    for (const row of this.all('SELECT id, text FROM bot_messages WHERE bot_id = ?', botId)) {
+      if (hide(row.text as string) !== row.text)
+        this.run("INSERT OR IGNORE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, 'true')", botId, `quote-private:${row.id}`)
+    }
+    for (const row of this.all('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL', botId)) {
+      const sources = JSON.parse(row.quotes_json as string) as SentQuoteSource[]
+      const words = sentQuotesOf(row.text as string)
+      const quotes = sources.map((source) => {
+        const { before = '', after = '', ...place } = source
+        if (hide(before) === before && hide(after) === after) return source
+        const quote = words[source.quote]
+        if (row.activation_id && quote !== undefined) {
+          const journal = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${source.messageId}`)
+          const ref = journal && `j${String(journal.seq)}`
+          replaceQuoteLine(this.db, botId, row.id as string, row.activation_id as string, quoteSourceLine(source, quote, ref), quoteSourceLine(place, quote, ref))
+        }
+        return place
+      })
+      if (quotes.some((quote, i) => quote !== sources[i])) this.run('UPDATE bot_messages SET quotes_json = ? WHERE id = ?', JSON.stringify(quotes), row.id as string)
+    }
+  }
+
   /** Cuts forgotten passwords out of everything `bots.db` keeps of the bot. Returns the seqs of the journal rows that said one. */
   private cutSecrets(botId: string, values: readonly string[]): number[] {
+    if (!values.length) return []
     const cut = secretHider(values.map((value) => ({ value, mark: '[removed at your request]' })))
+    this.cutQuoteContext(botId, values)
     const pieces = values.map(secretPiece).filter((piece) => piece !== undefined)
     if (!pieces.length) return []
     const holds = (column: string) => `(${pieces.map(() => `instr(${column}, ?) > 0`).join(' OR ')})`
@@ -1325,26 +1502,35 @@ export class BotMemoryStore {
   /**
    * After a forget, in its transaction: a digest that used a redacted row or holds forgotten words is marked to be
    * written again (its row in the journal is redacted, and it shows the deterministic lines of what is left until then),
+   * the constraints that came from the forgotten rows (`forgotten.rows`) leave every other digest,
    * the chat summary's lines are folded again from the rows left when one of them came from a redacted row, a digest
    * being prepared is dropped, and every frozen pack is dropped (each may carry a forgotten entry or row), so the
    * activation's next dispatch builds its pack from what is left.
    */
-  private dropForgotten(botId: string, redacted: ReadonlySet<number>, forgotten: { holds: (text: string) => boolean; redact: (row: BotJournalRow) => void }): void {
+  private dropForgotten(botId: string, redacted: ReadonlySet<number>, forgotten: { rows: ReadonlySet<number>; holds: (text: string) => boolean; redact: (row: BotJournalRow) => void }): void {
     let summary = this.getState<ChatSummaryState>(botId, 'chat_summary')
+    // The words may run over several lines of a digest.
+    const holds = (text: string) => forgotten.holds(text.replace(/\s+/g, ' '))
+    const again = new Set<number | undefined>()
     if (summary?.digests?.length) {
       const result = staleDigests(summary, {
+        forgotten: forgotten.rows,
         fingerprintOf: (digest) => chatFingerprint(this.digestRows(botId, digest)),
-        holdsForgotten: forgotten.holds,
+        holdsForgotten: holds,
         rowsOf: (digest) => this.digestRows(botId, digest)
       }, this.zone(), this.now())
-      for (const digest of result.stale) {
-        const row = digest.seq === undefined ? undefined : this.journalRow(botId, digest.seq)
-        if (row) forgotten.redact(row)
-      }
-      if (result.stale.length) {
+      for (const digest of result.stale) again.add(digest.seq)
+      if (result.state !== summary) {
         this.setState(botId, 'chat_summary', result.state)
         summary = result.state
       }
+    }
+    // Their copies in the journal, which search reads: also of digests the summary holds no more.
+    for (const row of this.all('SELECT * FROM bot_journal WHERE bot_id = ? AND source_key GLOB ? AND redacted_at IS NULL', botId, `${CHAT_DIGEST_KEY}*`).map(journalRowOf)) {
+      const { throughSeq = row.seq } = (row.json ?? {}) as { throughSeq?: number }
+      const text = withoutForgottenConstraints(row.text, throughSeq, forgotten.rows)
+      if (again.has(row.seq) || holds(text)) forgotten.redact(row)
+      else if (text !== row.text) this.run('UPDATE bot_journal SET text = ? WHERE seq = ?', text, row.seq)
     }
     const sources = summary?.sources
     // A line of unknown source (a summary from before sources were kept) may come from any folded row.
@@ -1355,10 +1541,17 @@ export class BotMemoryStore {
     }
     // A digest being written may have read what was forgotten: it is dropped, and asked for again from what is left.
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key = 'chat_digest_pending'", botId)
-    this.dropPacks(botId)
     // Privacy beats the cache: the chat's runtime conversations may hold what was forgotten, so both epochs (the owner's
     // and the notices', `ChatSide`) end now and each side's next chat turn starts from a cleared context
     // (docs/plans/bot-context.md §14).
+    this.restartChats(botId)
+    // Its work's conversations may hold it as well.
+    this.endSessions(botId, 'source')
+  }
+
+  /** Drops the bot's frozen packs and both chat epochs: each side's next chat turn starts from a cleared context. */
+  private restartChats(botId: string): void {
+    this.dropPacks(botId)
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN ('chat_epoch', 'chat_epoch:notices')", botId)
   }
 
@@ -1553,6 +1746,7 @@ export class BotMemoryStore {
       // Saved asks retain their item IDs as tombstones. A new item cannot take one after a wipe. Where each relayed owner
       // answer stands stays (`owner-reply:`, no words): what was delivered is removed from its thread, and none is reused.
       this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key NOT IN ('asks-first:introduced', 'items_next') AND substr(key, 1, 7) <> 'cursor:' AND substr(key, 1, 12) <> 'owner-reply:' AND (? = 0 OR (key NOT LIKE 'schedule-said:%' AND key NOT LIKE 'schedule-ended:%' AND key NOT LIKE 'pagecheck:%'))", botId, keepSaved ? 1 : 0)
+      this.endSessions(botId, 'history')
       if (hadItems) this.notifyItemsChanged(botId)
       return removed
     })
@@ -1671,13 +1865,22 @@ function redactQuestionCopies(tx: BotStoreTx, has: (table: string) => boolean, b
   if (question.message_id === messageId && typeof asked === 'string') for (const tool of ['question_ask', 'ask_owner']) redactCalls(tool, "activation_id = ? AND json_extract(json, '$.input.question') = ?", question.activation_id, asked)
 }
 
+// The same quote can be in the initial prompt, a joined turn or its journal copy.
+function replaceQuoteLine(tx: BotStoreTx, botId: string, rowId: string, activationId: string, line: string, text: string): void {
+  const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
+  if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id = ? AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = replace(text, ?, ?) WHERE bot_id = ? AND from_message = ?').run(line, text, botId, rowId)
+  if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND activation_id = ? AND instr(text, ?) > 0').run(line, text, botId, activationId, line)
+}
+
 function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, text: string): void {
   heldCalls(tx)?.forgetMessage(botId, messageId)
   const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
   if (!has('bot_messages')) return
   tx.statement('UPDATE bot_messages SET text = ? WHERE id = ? AND bot_id = ?').run(text, messageId, botId)
   // Nor its cards (issue #1123), with the pictures a gallery of them added to its files: found by the message, not by how
-  // its words read. The pictures themselves stay in the bot's files folder.
+  // its words read. The bot's own picture files stay; the chat's copies of them go (`onForget`).
   if (tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'cards_json'").get()) {
     const row = tx.statement('SELECT attachments_json FROM bot_messages WHERE id = ? AND bot_id = ? AND cards_json IS NOT NULL').get(messageId, botId) as { attachments_json: string | null } | undefined
     if (row) {
@@ -1691,16 +1894,34 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       tx.statement('UPDATE bot_messages SET cards_json = NULL, attachments_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, messageId, botId)
     }
   }
+  // A message that quotes the forgotten one tells the bot the words around the quote: they go from it, and from the
+  // prompts and captured rows of its turn, found by the message that was quoted.
+  if (tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'").get()) {
+    const quoting = tx.statement('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL AND (id = ? OR instr(quotes_json, ?) > 0)')
+      .all(botId, messageId, JSON.stringify(messageId)) as Array<{ id: string; text: string; activation_id: string | null; quotes_json: string }>
+    // As the bot was told of it (`BotStore.messageRef`).
+    const journaled = has('bot_journal') ? tx.statement('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?').get(botId, `bm:${messageId}`) as { seq: number } | undefined : undefined
+    for (const row of quoting) {
+      const sources = JSON.parse(row.quotes_json) as SentQuoteSource[]
+      const kept = row.id === messageId ? [] : sources.filter((source) => source.messageId !== messageId)
+      tx.statement('UPDATE bot_messages SET quotes_json = ? WHERE id = ? AND bot_id = ?').run(kept.length ? JSON.stringify(kept) : null, row.id, botId)
+      const words = sentQuotesOf(row.text)
+      for (const source of sources) {
+        const line = source.messageId === messageId && row.activation_id && words[source.quote] !== undefined ? quoteSourceLine(source, words[source.quote]!, journaled && `j${journaled.seq}`) : undefined
+        if (!line) continue
+        replaceQuoteLine(tx, botId, row.id, row.activation_id!, line, text)
+      }
+    }
+  }
   // Forgetting a message clears its reaction.
   const reactions = Boolean(tx.statement("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'owner_reaction'").get())
   const clearReaction = (id: string) => {
     if (reactions) tx.statement('UPDATE bot_messages SET owner_reaction = NULL, owner_reaction_at = NULL WHERE id = ? AND bot_id = ?').run(id, botId)
   }
   clearReaction(messageId)
-  // A held draft can quote even a one-word owner message. Drop the whole draft by its turn,
-  // before removing other copies, rather than guessing from the length of the quoted text.
+  // The names of the files that wait for that turn's message, or that of the work it asked for, go by their turn.
   if (has('bot_memory_state')) tx.statement(`DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN
-    (SELECT 'draft:' || activation_id FROM bot_messages WHERE bot_id = ? AND id = ? AND author = 'owner')`).run(botId, botId, messageId)
+    (SELECT 'waiting-files:' || activation_id FROM bot_messages WHERE bot_id = ? AND id = ? AND author = 'owner')`).run(botId, botId, messageId)
   // What the forgotten message asked for keeps no copy of its words (docs/plans/bot-always-free.md): a reminder it set
   // is cancelled and its text removed, and work it started keeps neither its brief nor the notes passed to it.
   const redactJournal = (sourceKey: string) => {
@@ -1767,6 +1988,7 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = ? WHERE activation_id = ?').run(text, row.id)
       if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', ?) WHERE activation_id = ?").run(text, row.id)
       redactJournal(`act:${row.id}:start`)
+      if (has('bot_memory_state')) tx.statement('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?').run(botId, `waiting-files:${row.id}`)
     }
   }
 }

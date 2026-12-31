@@ -19,6 +19,7 @@ import {
   CHECK_ROUTE,
   eventually,
   Fabric,
+  freePort,
   ONE_WAY,
   REAL_HELPER,
   step,

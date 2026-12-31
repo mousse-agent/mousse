@@ -100,7 +100,7 @@ const openDialog = async () => {
   const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')].find((entry) => entry.textContent?.startsWith('New project…'))!
   await act(async () => item.click())
 }
-const dialog = () => host.querySelector<HTMLElement>('[role="dialog"][aria-label="New project"]')
+const dialog = () => document.body.querySelector<HTMLElement>('[role="dialog"][aria-label="New project"]')
 const input = () => dialog()!.querySelector<HTMLInputElement>('input')!
 const rowTitles = () => [...dialog()!.querySelectorAll('[role="option"] .thread-search-result-title')].map((title) => title.textContent)
 const press = async (key: string) => {

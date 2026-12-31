@@ -17,8 +17,15 @@ import { canonicalToolName, isBotVariant } from "../../../../../shared/toolAlias
 const MOUSSE_TOOL_PREFIX = "tool-mcp__mousse__";
 const CUSTOM_TOOL_PREFIX = "tool-mcp__custom__";
 
-/** The Mousse tool a part's type names (`tool-mcp__mousse__thread_create` is `thread_create`), else null. */
+/**
+ * The Mousse tool a part's type names (`tool-mcp__mousse__thread_create` is `thread_create`), else null. Pi names it
+ * bare, with no server (`tool-mcp__custom__publish_applet`): that is a Mousse tool when `TOOLS` lists it.
+ */
 export function mousseToolOf(partType: string | undefined): string | null {
+  if (partType?.startsWith(CUSTOM_TOOL_PREFIX)) {
+    const bare = partType.slice(CUSTOM_TOOL_PREFIX.length);
+    return Object.hasOwn(TOOLS, bare) ? bare : null;
+  }
   if (!partType?.startsWith(MOUSSE_TOOL_PREFIX)) return null;
   const name = partType.slice(MOUSSE_TOOL_PREFIX.length);
   return name ? name : null;
@@ -168,6 +175,9 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   automation_ask: ["ask", "you a question"],
   secret_request: ["ask", "you for a secret"],
   secret_run: ["run", "a command with a secret"],
+  secret_list: ["list", "saved secrets"],
+  secret_read: ["read", "a saved secret"],
+  command_run: ["run", "a command"],
   // A bot's settings
   consult: ["ask", "a context thread"],
   use_model: ["change", "the model"],
@@ -234,7 +244,8 @@ export function mousseToolLabels(tool: string, input?: unknown): MousseToolLabel
   const name = isBotVariant(tool) ? tool : canonicalToolName(tool);
   const args = record(input);
   const subagent = args && !isCutInput(args) && SUBAGENT_TOOLS[name] && callsSubagent(name, args) ? SUBAGENT_TOOLS[name] : undefined;
-  const own = subagent ?? TOOLS[name] ?? (family ? ([family[1], family[2]] as const) : undefined);
+  const gives = name === "secret_read" && args && named(args.shareWithThreadId) ? (["give", "a thread a saved secret"] as const) : undefined;
+  const own = subagent ?? gives ?? TOOLS[name] ?? (family ? ([family[1], family[2]] as const) : undefined);
   if (!own) {
     const name = tool.replace(/_/g, " ").trim();
     return { running: `Running ${name} in Mousse`, done: `Ran ${name} in Mousse`, failed: `Couldn't run ${name} in Mousse` };

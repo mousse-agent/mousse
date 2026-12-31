@@ -7,6 +7,7 @@ import {
   SPEECH_REMOTE_PROGRESS_EVENT,
   SPEECH_WHERE_MAX,
   type PhoneSpeechMethod,
+  type PhoneSpeechOptions,
   type SavedSpeechComputer,
   type SpeechComputerNow,
   type SpeechRemoteMethod
@@ -20,6 +21,7 @@ import {
 } from '../bridge/routed/computerErrors'
 import type { BridgeClient, PeerDirectory } from '../bridge/peers'
 import { DomainHandlerRegistry, DomainRpcError, domainObject } from '../protocol/domainRegistry'
+import { refusal } from './SpeechRelay'
 
 const REQUEST_ID = /^[A-Za-z0-9_-]{4,64}$/
 const ALLOWED_SPEECH_METHODS = new Set<string>(Object.values(PHONE_SPEECH_METHODS))
@@ -28,10 +30,16 @@ const ALLOWED_SPEECH_METHODS = new Set<string>(Object.values(PHONE_SPEECH_METHOD
 const DOWNLOAD_DEADLINE_MS = 15 * 60_000
 const MEDIA_DEADLINE_MS = 10 * 60_000
 const DEFAULT_DEADLINE_MS = 60_000
+/** Longer than anyone speaks: a recording has no limit, and one asked for again goes on where it was. */
+const LISTEN_DEADLINE_MS = 12 * 60 * 60_000
+/** A piece of a recording is small and is sent again: a link that went quiet shows soon. */
+const UPLOAD_DEADLINE_MS = 15_000
 
 function deadlineFor(method: PhoneSpeechMethod): number {
   if (method === PHONE_SPEECH_METHODS.download) return DOWNLOAD_DEADLINE_MS
-  if (method === PHONE_SPEECH_METHODS.speak || method === PHONE_SPEECH_METHODS.transcribe) return MEDIA_DEADLINE_MS
+  if (method === PHONE_SPEECH_METHODS.speak) return MEDIA_DEADLINE_MS
+  if (method === PHONE_SPEECH_METHODS.listen) return LISTEN_DEADLINE_MS
+  if (method === PHONE_SPEECH_METHODS.upload) return UPLOAD_DEADLINE_MS
   return DEFAULT_DEADLINE_MS
 }
 
@@ -47,7 +55,7 @@ type EmitProgress = (data: unknown) => Promise<void>
  * refuses the rest, so an event that is refused for that reason waits and is sent again.
  *
  * `lossless` keeps every event (read aloud audio, where a lost part loses the rest of the reading);
- * otherwise only the newest one waiting is kept (download status, dictation partials). `settled`
+ * otherwise only the newest one waiting is kept (download status, the words so far). `settled`
  * resolves once everything was sent, with the first error that lost an event, if any.
  */
 export function createProgressForwarder(emit: EmitProgress, signal: AbortSignal, lossless: boolean, retryMs = PROGRESS_RETRY_MS) {
@@ -106,9 +114,9 @@ export interface SpeechRemotePeersPort {
   whereNow(node: NodeId, device?: string): { now?: NodeId | null; device?: string }
 }
 
-const CHANGE_IT = 'choose another computer in Settings, Speech'
+const CHANGE_IT = 'choose another model in Settings, Speech'
 /** Refusals about the access to threads there, which speech on that computer needs too. */
-const THREAD_ACCESS = new Set(['capability', 'setting_off', 'work_off', 'blocked', 'not_connected'])
+const THREAD_ACCESS = new Set(['capability', 'off', 'read_only', 'blocked', 'not_connected'])
 
 /** The computer is not one of the owner's devices any more. */
 function noLongerPaired(node: NodeId): DomainRpcError {
@@ -135,6 +143,12 @@ function speechError(error: unknown, computer: ComputerRef, method: PhoneSpeechM
           ? `${name} doesn't let this computer use its speech. Allow it there in Settings, Devices, or ${CHANGE_IT}.`
           : undefined
   return words ? new DomainRpcError(said.code, words, said.details) : said
+}
+
+/** Whether a computer's options say a dictation warm-up leaves a running dictation alone. */
+function warmKeepsListening(answer: unknown): boolean {
+  const offer = answer as Partial<PhoneSpeechOptions> | null
+  return offer?.ok === true && offer.kind === 'dictation' && offer.warmKeepsListening === true
 }
 
 interface ActiveCall {
@@ -165,13 +179,16 @@ export function validateSpeechRemoteParams(
       throw new DomainRpcError('invalid_params', 'Name the computers to look for')
     return params
   }
-  const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId'])
+  const params = domainObject(value ?? {}, ['profileId', 'node', 'method', 'params', 'requestId', 'asksFirst'])
   if (typeof params.node !== 'string' || !params.node.trim() || params.node.length > 128)
     throw new DomainRpcError('invalid_params', 'Choose a computer')
   if (typeof params.method !== 'string' || !ALLOWED_SPEECH_METHODS.has(params.method))
     throw new DomainRpcError('invalid_params', 'Not a supported remote speech method')
   if (params.requestId !== undefined && (typeof params.requestId !== 'string' || !REQUEST_ID.test(params.requestId)))
     throw new DomainRpcError('invalid_params', 'Invalid speech request id')
+  // Says nothing here: a window sends it so that a service from before `warmKeepsListening` refuses the call.
+  if (params.asksFirst !== undefined && params.asksFirst !== true)
+    throw new DomainRpcError('invalid_params', 'Invalid speech request')
   let validatedParams: Record<string, unknown>
   try {
     validatedParams = validatePhoneSpeechParams(params.method, params.params ?? {})
@@ -279,6 +296,18 @@ export function registerSpeechRemoteMethods(
             : null
 
         try {
+          if (speechMethod === PHONE_SPEECH_METHODS.warm && speechParams.kind === 'dictation') {
+            // An older Mousse stops a dictation that runs there with another model. The answer counts only for the
+            // connection it came on, since a computer that comes back may be older: from here to the call nothing waits.
+            const { connection: askedOn } = client
+            const offer = await client.rpc(PHONE_SPEECH_METHODS.options, { kind: 'dictation' }, {
+              id: newId('rpc'),
+              deadlineMs: deadlineFor(PHONE_SPEECH_METHODS.options),
+              signal
+            })
+            if (!warmKeepsListening(offer) || signal.aborted || client.state() !== 'open' || client.connection !== askedOn)
+              return refusal('unavailable', `${computer.name} did not say that its dictation goes on while a model loads.`)
+          }
           const answer = await client.rpc(speechMethod, speechParams, {
             id: rpcId,
             ...(capability.mutating ? { idem: randomUUID() } : {}),

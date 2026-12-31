@@ -421,26 +421,25 @@ it('keeps the last good Groups list during an in-flight refresh and after a fail
 })
 
 it.each([
-  ['unavailable', "Could not reach this Group's server right now.", true],
-  ['trust_failed', "Could not verify this Group's server. Check that your computer's clock is accurate.", true],
-  ['pass_required', 'Could not confirm access to this Group right now.', true],
-  ['busy', 'The Group server is busy right now.', true],
-  ['storage_unavailable', 'Local Group storage is unavailable right now.', true],
-  ['unsupported', 'Could not open this channel.', false],
-  ['update_required', 'This Group needs a newer version of Mousse.', false]
+  ['unavailable', 'by itself', "Could not reach this Group's server right now."],
+  ['busy', 'by itself', 'Groups are busy right now.'],
+  ['rate_limited', 'by itself', 'The Group server is busy right now.'],
+  ['storage_unavailable', 'by itself', 'Local Group storage is unavailable right now.'],
+  ['trust_failed', 'at a word', "Could not verify this Group's server. Check that your computer's clock is accurate."],
+  ['pass_required', 'at a word', 'Could not confirm access to this Group right now.'],
+  ['access_denied', 'at a word', 'Could not confirm access to this Group right now.'],
+  ['unsupported', 'never', 'Could not open this channel.'],
+  ['update_required', 'never', 'This Group needs a newer version of Mousse.']
 ] as const)(
-  'keeps a Group listed when opening a channel fails with %s, explains why, and auto-retries only transient errors',
-  async (code, expectedMessage, shouldRetry) => {
+  'keeps a Group listed when opening a channel fails with %s, and opens it %s, explaining why',
+  async (code, opens, expectedMessage) => {
     vi.useFakeTimers()
     try {
       const api = atlas()
       state().activate('channel-fail-' + code)
       await state().connect('channel-fail-' + code, api)
-      const detail = api['groups.channels.info']
-      const spy = vi
-        .spyOn(api, 'groups.channels.info')
-        .mockRejectedValueOnce(Object.assign(new Error(code), { code }))
-        .mockImplementationOnce(detail)
+      // Refused by the Group itself, not only by the channel: that one falls back to general.
+      const spy = vi.spyOn(api, 'groups.info').mockRejectedValueOnce(Object.assign(new Error(code), { code }))
 
       await state().open('atlas', 'design')
       expect(state().groups.map((g) => g.groupId)).toEqual(['atlas', 'second'])
@@ -449,8 +448,14 @@ it.each([
       expect(state().error).toBe(expectedMessage)
       expect(state().error).not.toBe('Could not open this channel. Refresh Groups.')
 
-      await vi.advanceTimersByTimeAsync(2000)
-      if (shouldRetry) {
+      const { channelRetrying } = state()
+      await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+      if (opens !== 'by itself') {
+        expect(spy).toHaveBeenCalledTimes(1)
+        expect(state().resumeOwed('back')).toBe(opens === 'at a word')
+        await vi.advanceTimersByTimeAsync(0)
+      }
+      if (opens !== 'never') {
         expect(spy).toHaveBeenCalledTimes(2)
         expect(state().view?.channel.channelId).toBe('design')
         expect(state().error).toBeNull()
@@ -458,6 +463,7 @@ it.each([
         expect(spy).toHaveBeenCalledTimes(1)
         expect(state().view).toBeNull()
       }
+      expect(channelRetrying).toBe(opens === 'by itself')
     } finally {
       state().activate(null)
       vi.useRealTimers()
@@ -465,9 +471,8 @@ it.each([
   }
 )
 
-it('honors retryAfter, adds jitter, stops retrying when hidden, keeps last good view, and dedupes in-flight opens', async () => {
+it('does a failed open again when its server allows, not while hidden, keeps the last good view, and dedupes in-flight opens', async () => {
   vi.useFakeTimers()
-  const randomSpy = vi.spyOn(Math, 'random').mockReturnValue(1)
   const docTarget = new EventTarget()
   let isHidden = false
   const fakeDoc = Object.defineProperty(docTarget, 'hidden', {
@@ -496,41 +501,111 @@ it('honors retryAfter, adds jitter, stops retrying when hidden, keeps last good 
     held.reject(Object.assign(new Error('rate_limited'), { code: 'rate_limited', retryAfterMs: 5000 }))
     await Promise.all([firstOpen, secondOpen])
 
-    // Last good view stays on screen while retrying, and server retryAfterMs is honored.
+    // The last good view stays on screen. The server said 5 seconds: no word is a reason to ask before that.
     expect(state().view).toEqual(goodView)
-    expect(state().channelError?.message).toBe('The Group server is busy right now.')
-    expect(state().channelRetrying).toBe(true)
-
+    expect(state().channelError).toMatchObject({ message: 'The Group server is busy right now.', retryAfterMs: 5000 })
+    const { channelRetrying } = state()
     detailSpy.mockImplementationOnce(origDetail)
-    await vi.advanceTimersByTimeAsync(4999)
+    expect(state().resumeOwed('back')).toBe(false)
+    await state().reread('told')
+    await vi.advanceTimersByTimeAsync(4_999)
     expect(detailSpy).toHaveBeenCalledTimes(1)
-    await vi.advanceTimersByTimeAsync(1)
+    await vi.advanceTimersByTimeAsync(1_300)
     expect(detailSpy).toHaveBeenCalledTimes(2)
+    expect([channelRetrying, state().channelRetrying]).toEqual([true, false])
     expect(state().channelError).toBeNull()
     expect(state().view?.channel.channelId).toBe('design')
 
-    // While hidden, scheduled retries pause instead of hammering the server, and resume when visible.
+    // While hidden nothing is asked, at a word or by time; coming back is a word.
     detailSpy.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'busy' }))
-    isHidden = true
     await state().open('atlas', 'design')
-    expect(state().channelRetrying).toBe(false)
-    await vi.advanceTimersByTimeAsync(30000)
+    isHidden = true
+    fakeDoc.dispatchEvent(new Event('visibilitychange'))
+    expect(state().resumeOwed('list')).toBe(false)
+    await vi.advanceTimersByTimeAsync(3_600_000)
     expect(detailSpy).toHaveBeenCalledTimes(3)
 
     detailSpy.mockImplementationOnce(origDetail)
     isHidden = false
     fakeDoc.dispatchEvent(new Event('visibilitychange'))
-    expect(state().channelRetrying).toBe(true)
-    // Jitter with Math.random() === 1 extends 1500ms base by +25% (to 1875ms).
-    await vi.advanceTimersByTimeAsync(1500)
-    expect(detailSpy).toHaveBeenCalledTimes(3)
-    await vi.advanceTimersByTimeAsync(375)
+    await vi.advanceTimersByTimeAsync(0)
     expect(detailSpy).toHaveBeenCalledTimes(4)
     expect(state().channelError).toBeNull()
   } finally {
     if (hadDocument) Object.defineProperty(globalThis, 'document', { value: prevDocument, configurable: true })
     else delete (globalThis as { document?: unknown }).document
-    randomSpy.mockRestore()
+    state().activate(null)
+    vi.useRealTimers()
+  }
+})
+
+it.each([
+  ['busy', ['answer'], 2],
+  ['access_denied', ['answer'], 1],
+  // The one that says less comes last.
+  ['access_denied', ['list', 'answer'], 2]
+] as const)('keeps a word that came while the details were read: after %s and %j they were asked for %i times', async (code, words, times) => {
+  vi.useFakeTimers()
+  try {
+    const api = atlas()
+    state().activate('heard')
+    await state().connect('heard', api)
+    const slow = Promise.withResolvers<never>()
+    const spy = vi.spyOn(api, 'groups.info').mockReturnValueOnce(slow.promise)
+    void state().open('atlas', 'design')
+    for (const word of words) expect(state().resumeOwed(word)).toBe(false)
+    slow.reject(Object.assign(new Error(code), { code }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(spy).toHaveBeenCalledTimes(times)
+    expect(state().view?.channel.channelId).toBe(times === 2 ? 'design' : undefined)
+  } finally {
+    state().activate(null)
+    vi.useRealTimers()
+  }
+})
+
+it('says that access is lost only when it was refused again after a word, not after a try by itself', async () => {
+  vi.useFakeTimers()
+  try {
+    const api = atlas()
+    state().activate('refused-later')
+    await state().connect('refused-later', api)
+    const fails = (code: string) => Object.assign(new Error(code), { code })
+    const info = vi.spyOn(api, 'groups.info').mockRejectedValueOnce(fails('busy')).mockRejectedValue(fails('access_denied'))
+    await state().open('atlas', 'design')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(info).toHaveBeenCalledTimes(2)
+    const once = state().error
+    expect(state().resumeOwed('list')).toBe(true)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(info).toHaveBeenCalledTimes(3)
+    expect(once).toContain('Could not confirm access')
+    expect(state().error).toContain('does not have access')
+  } finally {
+    state().activate(null)
+    vi.useRealTimers()
+  }
+})
+
+it.each(['another profile', 'another channel', 'no channel'])('does not go on with a failed read once %s is open', async (what) => {
+  vi.useFakeTimers()
+  try {
+    const api = atlas()
+    state().activate('before')
+    await state().connect('before', api)
+    const info = vi.spyOn(api, 'groups.info').mockRejectedValue(Object.assign(new Error('busy'), { code: 'busy' }))
+    await state().open('atlas', 'design')
+    info.mockRestore()
+    if (what === 'another profile') state().activate('after')
+    else if (what === 'no channel') state().leave()
+    else await state().open('second')
+    const asked = [vi.spyOn(api, 'groups.info'), vi.spyOn(api, 'groups.list'), vi.spyOn(api, 'groups.channels.info')]
+    const { target } = state()
+    await vi.advanceTimersByTimeAsync(24 * 3_600_000)
+    for (const spy of asked) expect(spy).not.toHaveBeenCalled()
+    expect(state().target).toBe(target)
+    expect(state().channelError).toBeNull()
+  } finally {
     state().activate(null)
     vi.useRealTimers()
   }
@@ -569,7 +644,7 @@ it('shows and opens a newly created Group immediately via groups.info without bl
     groupId: 'created-1',
     name: 'NewGroup',
     revision: '1',
-    channels: [{ channelId: 'gen-1', name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: 'gen-1', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   const origInfo = api['groups.info']
   const origDetail = api['groups.channels.info']
@@ -614,7 +689,7 @@ it('does not insert an unverified Group when openReceipt fails on groups.channel
     groupId: 'created-2',
     name: 'PendingGroup',
     revision: '1',
-    channels: [{ channelId: 'gen-2', name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: 'gen-2', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   const origInfo = api['groups.info']
   const origDetail = api['groups.channels.info']
@@ -663,7 +738,7 @@ it('lists discovered-only hosted Groups, enrolls on open, and surfaces terminal 
     role: 'member' as const,
     membersCanAddChannels: false,
     membersCanInvite: false,
-    channels: [{ channelId: genId, name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: genId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   const api = atlas()
   let enrolled = false
@@ -757,4 +832,68 @@ it('says why a Group cannot be opened when it was never read here, and opens it 
   api['groups.list'] = list
   await state().open('atlas')
   expect(state().view?.channel.isGeneral).toBe(true)
+})
+
+it('hides a refused channel before the Group answers, and keeps it hidden when the Group does not', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const group = Promise.withResolvers<never>()
+  api['groups.info'] = () => group.promise
+  api['groups.channels.info'] = async () => {
+    throw { code: 'access_denied' }
+  }
+  const reading = state().reread()
+  await vi.waitFor(() => expect(state().view).toBeNull())
+  group.reject({ code: 'timeout' })
+  await reading
+  refusedInPlace()
+})
+
+it('is ready for the next edit once the newest read is done, also while an older one hangs', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const info = api['groups.info']
+  api['groups.info'] = vi.fn(() => new Promise<never>(() => {}))
+  const saving = state().save(state().view!, { kind: 'mute', muted: true })
+  await vi.waitFor(() => expect(api['groups.info']).toHaveBeenCalled())
+  api['groups.info'] = info
+  await state().reread()
+  await saving
+  expect(state()).toMatchObject({ busy: false, view: { channel: { muted: true } } })
+})
+
+it('shows the newest details when an older read of a change answers last, and stays busy until then', async () => {
+  const api = atlas()
+  state().activate('p')
+  await state().connect('p', api)
+  await state().open('atlas', 'design')
+  const shown = state().view!
+  const info = api['groups.info']
+  const older = Promise.withResolvers<void>()
+  const newer = Promise.withResolvers<void>()
+  api['groups.info'] = async (input) => {
+    const before = await info(input)
+    await older.promise
+    return before
+  }
+  const saving = state().save(shown, { kind: 'rename', name: 'Atlas 2' })
+  await vi.waitFor(() => expect(api.group.name).toBe('Atlas 2'))
+  // What is shown stays, still with the details from before.
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(state()).toMatchObject({ view: shown, busy: true })
+  api['groups.info'] = async (input) => (await newer.promise, info(input))
+  await api['groups.rename']({ groupId: 'atlas', opId: 'elsewhere', expectedRevision: api.group.revision, name: 'Atlas 3' })
+  const again = state().reread()
+  older.resolve()
+  await new Promise((resolve) => setTimeout(resolve))
+  // Another edit now would be made from outdated details.
+  expect(state()).toMatchObject({ view: shown, busy: true })
+  newer.resolve()
+  await Promise.all([saving, again])
+  expect(state().view!.group.name).toBe('Atlas 3')
+  expect(state().busy).toBe(false)
 })

@@ -1,7 +1,7 @@
 /**
  * Two real daemons paired and connected over the engine (`Fabric`, with its fake helpers): `owner` runs the threads and
- * `caller` is the computer whose window works on them. The caller's router is switched on, the owner lets other
- * computers work on its threads, and a call is made the way the protocol server makes it, as a `gui`
+ * `caller` is the computer whose window works on them. Each is one of the other's owner's own. The caller's
+ * router is switched on, and a call is made the way the protocol server makes it, as a `gui`
  * connection of the caller.
  */
 import { expect, onTestFinished, vi } from 'vitest'
@@ -11,7 +11,9 @@ import type { RoutedClient, RoutedClientDeps } from '../../../../src/mms/bridge/
 import type { ComputerStatus, ComputerStatusKind } from '../../../../src/shared/netEngine/computerStatus'
 import type { ThreadRouter } from '../../../../src/mms/bridge/routed/ThreadRouter'
 import type { EngineCaller } from '../../../../src/mms/net/contracts'
-import type { NodePolicyChange } from '../../../../src/mms/net/store/nodePolicy'
+import type { ProjectScope } from '../../../../src/shared/access'
+import type { Level } from '../../../../src/shared/access'
+import { allow, modesOf } from '../../../access/modes'
 import type { DomainConnectionContext } from '../../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../../src/mms/protocol/handlers'
 import type { NodeId } from '../../../../src/shared/net'
@@ -33,6 +35,19 @@ export function scriptTurns(mms: MousseMainService, script: Script): void {
   mms.orchestrator.setHarness(
     testHarness({ adapters: [piAdapter(script)], profileHome: mms.getProfileHomeDir() })
   )
+}
+
+/** An answered approval of a thread and the "Always" rule it made, as the run engine keeps them; its id is `fp-<requestId>`. */
+export function alwaysRule(mms: MousseMainService, threadId: string, requestId: string, answeredBy: unknown): void {
+  const db = mms.runEngine.store.db
+  db.statement(
+    `INSERT INTO approval_requests(request_id, thread_id, instance_id, provider, action, permission_key, fingerprint, questions, answer_path, status, answered_by, created_at)
+     VALUES(?, ?, 'i', 'p', 'command', 'bash', ?, '[]', 'live', 'answered', ?, '2026-01-01T00:00:00Z')`
+  ).run(requestId, threadId, `fp-${requestId}`, JSON.stringify(answeredBy))
+  db.statement(
+    `INSERT INTO approval_rules(thread_id, fingerprint, permission_key, action, summary, granted_under, source_request_id, created_at)
+     VALUES(?, ?, 'bash', 'command', ?, 'accept_edits', ?, '2026-01-01T00:00:00Z')`
+  ).run(threadId, `fp-${requestId}`, `run ${requestId}`, requestId)
 }
 
 /**
@@ -62,12 +77,25 @@ export interface ProtocolEvent {
 
 export type ClientType = 'gui' | 'cli' | 'bridge' | 'test'
 
-export async function linked({ startDaemons = false } = {}) {
+/** `features`: what the helpers say they can do, beside what every one can (`FakeNetwork.features`). */
+export async function linked({ startDaemons = false, features = [] as string[] } = {}) {
   const fabric = new Fabric()
+  if (features.length) {
+    fabric.network.minor = 2
+    fabric.network.bothWays = true
+    fabric.network.features.push(...features)
+  }
   // A lost connection is dialled again by the helper itself, as the real one does.
   fabric.network.keeper = { told: async () => undefined }
   cleanups.push(() => fabric.close())
+  let at = 0
   const computer = async (name: string) => {
+    // Helpers that list features dial by address.
+    if (features.length) {
+      const identity = Buffer.from(`endpoint-${name}`).toString('hex')
+      fabric.network.routes.set(identity, [`tcp://192.168.67.${++at}:47100`])
+      fabric.network.ports.set(identity, 47100)
+    }
     const made = await fabric.computer(name)
     homeOf.set(made.mms, made.home)
     if (startDaemons) await made.mms.start()
@@ -80,6 +108,8 @@ export async function linked({ startDaemons = false } = {}) {
   return {
     ...linkOf({ owner: owner.mms, caller: caller.mms, node, callerNode, events: caller.events }),
     fabric,
+    /** Another computer beside the two, linked to neither. */
+    computer,
     ownerComputer: owner,
     callerComputer: caller,
     /** The caller's own id, as it knows itself. */
@@ -94,10 +124,6 @@ export async function linked({ startDaemons = false } = {}) {
     } satisfies EngineCaller,
     /** The caller's connection to the owner, for a call made below its router. */
     session: () => caller.mms.netEngine.client(node),
-    /** What the owner lets the caller do, changed in the owner's own window. */
-    policy: (change: NodePolicyChange) => owner.dispatch('bridge.policy', { node: callerNode, ...change }, true),
-    /** The owner's "Work on threads from other devices" switch. */
-    workOnThreads: (enabled: boolean) => owner.dispatch('netEngine.workOnThreads', { enabled }, true),
     /** The connection between them is lost, as a path that went; it comes back by itself. */
     dropLink: () => fabric.network.cut(owner.endpoint, caller.endpoint),
     /** Runs `work` while the owner is out of reach, as when it sleeps, and connects to it again after. */
@@ -140,6 +166,17 @@ export function linkOf({
   const insideOwner = owner.bridge as unknown as { routes: OwnerRoutes }
   const router = (caller.bridge as unknown as { router: ThreadRouter }).router
   const client = (): RoutedClient => router.client
+  /**
+   * Watches the calls the caller's work makes to other computers, whichever client of the work makes them. `instead`
+   * answers one itself, with `go` for the real answer; undefined lets it go there.
+   */
+  const watchCalls = (instead: (method: string, params: any, go: () => Promise<unknown>) => Promise<unknown> | undefined = () => undefined) => {
+    const real = router.client.call
+    return vi.spyOn(router.client, 'call').mockImplementation(function (this: RoutedClient, node, method, params, options) {
+      const go = () => real.call(this, node, method, params, options)
+      return instead(method, params, go) ?? go()
+    })
+  }
   /** What the caller's routed client is made with, for a client of a test that changes one part of it. */
   const clientDeps = (): RoutedClientDeps => (router.client as unknown as { deps: RoutedClientDeps }).deps
   /**
@@ -217,12 +254,15 @@ export function linkOf({
     router,
     client,
     clientDeps,
+    watchCalls,
     statusIs,
     connection,
     dispatch,
     thread,
     qualified,
     insideOwner,
+    /** What the caller may do on the owner from now on. It has Full before. */
+    may: (level: Level, projects?: ProjectScope) => allow(modesOf(owner), callerNode, level, projects),
     /** Resolves with the error a call is refused with. */
     refused: async (run: Promise<unknown>): Promise<{ code: string; message: string; details?: unknown }> => {
       try {

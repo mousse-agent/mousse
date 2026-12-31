@@ -44,8 +44,7 @@ describe("a bot's recovery of a run a restart cut off", () => {
     d.orch.setBotThreads({
       roleOf: (threadId) => (threadId === chat.id ? 'activation' : undefined),
       botOf: (threadId) => (threadId === chat.id ? { botId: 'b1', name: 'alpha', look: { colour: 'teal', accessory: 'crown', eyes: 'heart' } } : undefined),
-      ownerTurn: () => ({}),
-      ownerDevice: () => undefined
+      ownerTurn: () => ({})
     })
     const orch = d.orch as unknown as {
       sendToThreadAsAgent(threadId: string, input: { content: string }, options: Record<string, unknown>): Promise<{ runId: string; replayed?: boolean }>
@@ -58,7 +57,7 @@ describe("a bot's recovery of a run a restart cut off", () => {
     const w = world()
     const target = w.d.store.createThread('Cut off', w.project.id)
     w.d.orch.setThreadModelOverride(target.id, PI)
-    const cut = await w.d.engine.dispatch({ kind: 'send', threadId: target.id, clientRequestId: 'before-restart', source: 'gui' })
+    const cut = await w.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: target.id, clientRequestId: 'before-restart', source: 'gui' })
     if (cut.status !== 'accepted') throw new Error('send rejected')
     w.d.engine.markStarting(cut.runId)
     w.d.engine.markRunning(cut.runId)
@@ -98,7 +97,7 @@ describe("a bot's recovery of a run a restart cut off", () => {
     const w = world()
     const target = w.d.store.createThread('Stopped', w.project.id)
     w.d.orch.setThreadModelOverride(target.id, PI)
-    const stopped = await w.d.engine.dispatch({ kind: 'send', threadId: target.id, clientRequestId: 'before-stop', source: 'gui' })
+    const stopped = await w.d.engine.dispatch({ kind: 'send', starter: 'local', threadId: target.id, clientRequestId: 'before-stop', source: 'gui' })
     if (stopped.status !== 'accepted') throw new Error('send rejected')
     w.d.engine.markStarting(stopped.runId)
     w.d.engine.markRunning(stopped.runId)

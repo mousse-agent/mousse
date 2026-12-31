@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import type { UIMessage } from "ai";
 import { useFoldLayout, useRevealFoldOnFind, useTallEnoughToFold } from "./message-fold";
 import { cn } from "./utils/cn";
@@ -6,27 +6,34 @@ import { ImageLightbox } from "./image-lightbox";
 import { MessageVideoModal, MessageVideoTile, promptVideos, type MessageVideoSource } from "./message-video";
 import { isRemoteAttachment } from "./remote-attachments";
 import { AttachedFileViewer } from "../../../components/handedFiles/HandedFileViewer";
-import { MessageFileTile } from "./message-file-tile";
+import { onHandedFileRead } from "../../../components/handedFiles/handedFileReads";
+import { FileTileMark, MessageFileTile } from "./message-file-tile";
 import { fileNameOf } from "../../../components/bots/imageSources";
 import { TranscriptThread } from "./thread-images";
 import { useImageGallery } from "./image-gallery";
 import { userMessageImages, userMessageImageTiles } from "./image-sources";
 import { imageDragItem, startDragOut } from "../../../lib/fileDragOut";
+import { GitHubCard } from "../../../components/GitHubQuotes";
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from "../../../components/ReferencePill";
 import { sentChipName, type SentChip } from "../../../../shared/inlineAttachments";
 import { parseChatReference, type ChatReference } from "../../../../shared/chatReferences";
 import { openFileInPanel } from "../../../utils/chatLinks";
 import { viewKindForPath } from "../../../utils/fileEditor";
+import { FILE_REMOVED_LABEL, fileRemovedText, isSentFilePath } from "../../../../shared/bridge/threadFiles";
 import { parseQualifiedId } from "../../../../shared/threadRef";
 import { Markdown } from "./markdown";
 import { SentChipContext, type SentChipFound } from "./person-markdown";
 import { WithSentQuotes } from "../../../components/QuotePill";
 import { File as FileIcon, IconPhoto } from "../../../lib/icons";
 import { useAppStore } from "../../../stores/appStore";
+import { showToast } from "../../../components/ui/Toast";
 import { showQuote } from "../../../stores/chatNavigationStore";
+import { isLocalOnlyThread } from "../../../../shared/threadLineage";
+import { useLinkCard } from "../../../components/LinkPreview";
 import { sentMessageWords } from "../../../lib/composerReply";
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
-import { AgentMessageRow } from "./agent-message-row";
+import type { TurnSenders } from "../../adapters/mousseToUI";
+import { AgentMessageRow, AutomationPromptRow } from "./agent-message-row";
 import { markdownPreviewText } from "./utils/preview-text";
 
 export type UserMessageProps = {
@@ -164,6 +171,24 @@ function PromptText({ text, chips }: { text: string; chips: SentChipResolver }) 
   );
 }
 
+/** Which of `paths`, files of this computer kept with their thread, were removed to free space, and a call that looks at one again. */
+function useRemovedFiles(paths: string[]): [ReadonlySet<string>, (path: string) => Promise<boolean>] {
+  const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+  const look = useCallback(async (path: string) => {
+    const gone = await (window.mousse?.localFiles?.removed?.(path) ?? Promise.resolve(false)).catch(() => false);
+    if (gone) setRemoved((current) => (current.has(path) ? current : new Set(current).add(path)));
+    return gone;
+  }, []);
+  const key = paths.join("\n");
+  useEffect(() => {
+    if (!key) return;
+    const all = () => { for (const path of key.split("\n")) void look(path); };
+    all();
+    return onHandedFileRead((threadId) => { if (threadId === undefined) all(); });
+  }, [key, look]);
+  return [removed, look];
+}
+
 export const UserMessage = memo(function UserMessage({
   message,
   className,
@@ -180,8 +205,16 @@ export const UserMessage = memo(function UserMessage({
   const textParts = message.parts?.filter(isTextPart) ?? [];
   const text = textParts.map((p) => p.text).join("");
   const agent = agentOriginOfMessage(message);
-  // An agent's message is one small row that opens on it (`AgentMessageRow`), so it has no fold of its own.
-  const foldable = useTallEnoughToFold(textRef, text, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined);
+  const byAutomation = Boolean((message.metadata as { automation?: boolean } | undefined)?.automation);
+  // No site is asked about the words of a private thread, nor about what an agent or an automation wrote. A side chat is
+  // drawn before it is listed here: until its row says otherwise, a thread counts as private.
+  const isPrivate = useAppStore((state) => {
+    const thread = threadId ? state.threads.find((t) => t.id === threadId) : undefined;
+    return !thread || isLocalOnlyThread(thread, state.threads);
+  });
+  const { card, words } = useLinkCard(text, Boolean(transcriptThreadId) && !agent && !byAutomation && !isPrivate);
+  // An agent's message or collapsed automation prompt opens in place (`OpenableRow`), so it has no fold of its own.
+  const foldable = useTallEnoughToFold(textRef, words, PROMPT_FOLD_HEIGHT, undefined, agent !== undefined || byAutomation);
   const folded = foldable && !expanded;
   const foldLayout = useFoldLayout();
   // Find landing on a match in the folded part opens the prompt, so the match is not hidden under the fold.
@@ -204,23 +237,31 @@ export const UserMessage = memo(function UserMessage({
     if (path && viewKindForPath(path) === "video") videos.set(path, { path, filename });
   }
   const otherFiles = files.filter(({ path }) => !path || !videos.has(path));
+  const local = !parseQualifiedId(threadId);
+  const [removed, lookAgain] = useRemovedFiles(local ? files.flatMap(({ path }) => (path && isSentFilePath(path) ? path : [])) : []);
   const selectedVideo = videoPath ? videos.get(videoPath) : undefined;
 
   if (!text && images.length === 0 && files.length === 0 && references.length === 0) return null;
 
   // A turn sent from another of the user's computers says which one.
-  const sentFromName = (message.metadata as { sentFrom?: { name?: unknown } } | undefined)?.sentFrom?.name;
-  const sentFrom = typeof sentFromName === "string" && sentFromName ? sentFromName : undefined;
+  const sentFrom = (message.metadata as { sentFrom?: TurnSenders[string] } | undefined)?.sentFrom;
 
   const lightboxImages = userMessageImages(message);
   // In a conversation its one preview steps through all of the conversation's images; alone, through this prompt's.
   const openImage = (i: number) => (gallery ? gallery.open(lightboxImages[i]!) : setLightboxIndex(i));
-  const openFile = (path: string) => {
+  const openUnlessRemoved = async (path: string) => {
+    if (local && isSentFilePath(path) && (await lookAgain(path))) {
+      showToast({ key: "file-removed", message: fileRemovedText(files.find((file) => file.path === path)?.filename ?? fileNameOf(path)) });
+      return;
+    }
     if (videos.has(path)) setVideoPath(path);
     // A file in the attachment folder of another computer's thread is outside its Files there: copied here and opened.
     else if (isRemoteAttachment(threadId, path)) setAttachedPath(path);
     else openFileInPanel({ path, threadId: threadId ?? undefined });
   };
+  const openFile = (path: string) => void openUnlessRemoved(path);
+  const quoted = references.filter(({ kind }) => kind === "github");
+  const pills = references.filter(({ kind }) => kind !== "github");
   const chipResolver = sentChipResolver(images, files, references, openImage, openFile);
   // In a thread's transcript a quote pill shows the message its words came from, the nearest before this one.
   const showQuoteOf = transcriptThreadId
@@ -231,6 +272,11 @@ export const UserMessage = memo(function UserMessage({
     // A thread on another computer: the chip has nothing to drag.
     if (!started) event.preventDefault();
   };
+
+  /** A file's tile, which says so when the file was removed to free space. */
+  const marked = (key: string, path: string | undefined, name: string, tile: ReactNode) => (path && removed.has(path)
+    ? <div key={key} className="relative shrink-0">{tile}<FileTileMark label={FILE_REMOVED_LABEL} title={fileRemovedText(name)} /></div>
+    : <Fragment key={key}>{tile}</Fragment>);
 
   const content = (
     <>
@@ -284,30 +330,28 @@ export const UserMessage = memo(function UserMessage({
             const attached = files.some(({ path }) => path === video.path);
             const opened = selectedVideo?.path === video.path;
             const thumbnailScope = opened ? "file" : agent ? undefined : "workspace";
-            return (
+            return marked(JSON.stringify([threadId, video.path]), video.path, video.filename, (
               <MessageVideoTile
-                key={JSON.stringify([threadId, video.path])}
                 video={video}
                 threadId={threadId}
                 thumbnailScope={thumbnailScope}
-                onOpen={() => setVideoPath(video.path)}
+                onOpen={() => openFile(video.path)}
                 onDragStart={attached ? (event) => dragFile(event, video.path, video.filename) : undefined}
               />
-            );
+            ));
           })}
           {otherFiles.map((file, i) => {
             const path = file.path;
-            return (
+            return marked(`${file.filename}-${i}`, path, file.filename, (
               <MessageFileTile
-                key={`${file.filename}-${i}`}
                 name={file.filename}
                 path={path}
                 // Only a thread of this computer names files here: another computer's paths are read there, never here.
-                local={Boolean(path) && !parseQualifiedId(threadId)}
+                local={Boolean(path) && local}
                 onOpen={path ? () => openFile(path) : undefined}
                 onDragStart={path ? (event) => dragFile(event, path, file.filename) : undefined}
               />
-            );
+            ));
           })}
         </div>
       )}
@@ -328,12 +372,13 @@ export const UserMessage = memo(function UserMessage({
           onClose={() => setAttachedPath(null)}
         />
       )}
-      {references.length > 0 && (
+      {pills.length > 0 && (
         <div className="flex flex-wrap justify-end gap-2">
-          {references.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
+          {pills.map((reference) => <ChatReferencePill key={reference.id} reference={reference} />)}
         </div>
       )}
-      {text && (
+      {card}
+      {words && (
         <div
           ref={textRef}
           className={cn("chat-user-text wrap-break-word", folded && "is-folded")}
@@ -342,15 +387,22 @@ export const UserMessage = memo(function UserMessage({
           data-part-index="0"
           data-read-aloud-key={`user-${message.id}`}
         >
-          <WithSentQuotes text={text} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
+          <WithSentQuotes text={words} render={(part) => <PromptText text={part} chips={chipResolver} />} onShowQuote={showQuoteOf} />
         </div>
       )}
+      {/* The words name what is below them, as they do for the agent. */}
+      {quoted.map((reference) => <GitHubCard key={reference.id} reference={reference} />)}
     </>
   );
 
   if (agent) {
     const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
     return <AgentMessageRow messageId={message.id} origin={agent} preview={what} className={className}>{content}</AgentMessageRow>;
+  }
+
+  if (byAutomation) {
+    const what = markdownPreviewText(sentMessageWords(text)) || attachmentsPreview(images.length, [...videos.values(), ...otherFiles].map(({ filename }) => filename), references);
+    return <AutomationPromptRow messageId={message.id} preview={what} className={className}>{content}</AutomationPromptRow>;
   }
 
   return (
@@ -373,8 +425,8 @@ export const UserMessage = memo(function UserMessage({
       )}
       </div>
       {sentFrom && (
-        <span className="chat-user-sent-from" title={`Sent from ${sentFrom}`}>
-          from {sentFrom}
+        <span className="chat-user-sent-from">
+          from {sentFrom.device}
         </span>
       )}
     </div>

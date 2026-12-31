@@ -17,6 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import { ThreadMonitors } from '../../src/mms/monitors/ThreadMonitors'
+import type { ProviderBackgroundTask } from '../../src/shared/backgroundWork'
 import { ThreadWakes } from '../../src/mms/wakes/ThreadWakes'
 import { dispatchMethod } from '../../src/mms/protocol/handlers'
 import { appTurn } from './appToolsFixture'
@@ -83,7 +84,6 @@ class ArchivingAdapter implements ProviderAdapter {
     }
     const text = `reply to ${input.prompt}`
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(text)
     return { text, aborted: false, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 
@@ -294,7 +294,7 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
   it('a thread it handed work to is not its work: the thread is archived, and the handed-off run goes on', async () => {
     const w = world()
     const launched = w.d.store.createThread('Launched', w.thread.projectId, undefined, { started: true, createdByThreadId: w.thread.id })
-    const run = w.d.engine.store.createRun({ threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
+    const run = w.d.engine.store.createRun({ starter: 'local', threadId: launched.id, source: 'mcp', outcome: { sentByAgent: true, agentHops: 1 } })
     w.d.engine.markStarting(run.runId)
     w.d.engine.markRunning(run.runId)
     await w.send('archive yourself when done')
@@ -311,6 +311,34 @@ describe('a thread\'s agent archives its own thread when its turn ends', () => {
     await w.send('archive yourself when done')
     await w.idle()
     await afterTurnEnd()
+    expect(w.archived()).toBe(false)
+    expect(w.kept()?.blockers).toEqual([{ kind: 'provider', label: 'Background work' }])
+  })
+
+  // Claude keeps a finished helper listed (`ended`) until the turn that read its result has ended, which clears it.
+  const helper = { id: 'agent-1', kind: 'agent' as const, description: 'Review the change' }
+  const listed = (w: ReturnType<typeof world>, tasks: ProviderBackgroundTask[]) => {
+    w.d.orch.setProviderBackgroundTasks(w.thread.id, tasks)
+    w.d.orch.setProviderBackgroundWork(w.thread.id, tasks.length > 0)
+  }
+
+  it('a helper still running beside a finished one refuses the call', async () => {
+    const w = world()
+    w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }, { ...helper, id: 'agent-2' }])
+    await w.send('archive yourself when done')
+    await w.idle()
+    await afterTurnEnd()
+    expect(w.adapter.answers[0]!.isError).toBe(true)
+    expect(w.archived()).toBe(false)
+  })
+
+  it('a finished helper still owed when the turn ends keeps the thread open', async () => {
+    const w = world()
+    w.adapter.beforeArchive = () => listed(w, [{ ...helper, ended: true }])
+    await w.send('archive yourself when done')
+    await w.idle()
+    await afterTurnEnd()
+    expect(w.adapter.answers[0]!.isError).toBeFalsy()
     expect(w.archived()).toBe(false)
     expect(w.kept()?.blockers).toEqual([{ kind: 'provider', label: 'Background work' }])
   })

@@ -19,8 +19,8 @@ export function atlas() {
     membersCanInvite: false,
     retentionDays: 30,
     channels: [
-      { channelId: 'design', name: 'design', isGeneral: false, unread: 2 },
-      { channelId: 'general', name: 'general', isGeneral: true, unread: 0 }
+      { channelId: 'design', name: 'design', isGeneral: false, unread: 2 , unreadReplies: 0},
+      { channelId: 'general', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }
     ],
     members: [
       { memberId: 'mina', name: 'Mina', role: 'owner' },
@@ -89,7 +89,7 @@ export function atlas() {
       const saved = update(groupId, expectedRevision)
       const channelId = 'channel-' + saved.revision
       channels.set(groupId + '/' + channelId, { memberIds, botIds })
-      g.channels.push({ channelId, name, isGeneral: false, unread: 0 })
+      g.channels.push({ channelId, name, isGeneral: false, unread: 0, unreadReplies: 0 })
       return { ...saved, channelId }
     },
     'groups.channels.update': async ({
@@ -168,7 +168,6 @@ export function atlas() {
       recoveryScope: crypto.randomUUID(),
       displayName: 'Mina',
       servers: true,
-      addsAgents: true,
       protectInput: () => crypto.randomUUID(),
       'groups.prepare': async () => ({ state: 'ready' }),
       'groups.connect': async () => ({
@@ -181,16 +180,6 @@ export function atlas() {
       'groups.confirm': async (input) => {
         if (input.decision === 'connect') return { state: 'ready', serverHandle: 'atlas-server' }
         if (input.decision === 'sign_in') creation.signedIn = true
-        if (input.decision === 'add_agents') {
-          const op = operations.get(input.operationId)!
-          op.group.bots = (op.request.agentIds ?? []).map((botId) => ({
-            botId,
-            name: botId,
-            online: true,
-            ownerMemberId: 'mina'
-          }))
-          op.group.revision = '2'
-        }
         return { state: 'ready' }
       },
       'groups.cancel': async () => ({ state: 'cancelled' }),
@@ -245,6 +234,3 @@ export function atlas() {
     changed: () => notify.forEach((fn) => fn())
   })
 }
-
-/** Saved agents, as `agentDefinitions.list` answers them: each draft was renamed after it was published. */
-export const savedAgents = ['Pip', 'Scout', 'Olive'].map((name) => ({ id: name, name: `${name} draft`, publishedName: name, enabled: true, publishedRevision: '1' }))

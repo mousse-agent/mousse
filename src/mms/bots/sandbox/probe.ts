@@ -29,6 +29,15 @@ function fileExists(path: string): boolean {
   }
 }
 
+/**
+ * What `probeBubblewrap` runs for Claude Code's sandbox: `true` in a user namespace of its own, inside the sandbox. Claude
+ * Code starts each command that way (its `apply-seccomp`), and Ubuntu's AppArmor profile for `/usr/bin/bwrap` lets the
+ * sandbox start but refuses the second namespace, so every command failed after a plain probe had passed.
+ */
+export function nestedUserNamespace(program: string): { args: readonly string[]; command: readonly string[] } {
+  return { args: [], command: [program, '--unshare-user', '--ro-bind', '/', '/'] }
+}
+
 /** Whether this Linux runs in WSL (1 or 2): its kernel names Microsoft. */
 export function isWsl(read: () => string = () => readFileSync('/proc/version', 'utf8')): boolean {
   try {
@@ -146,8 +155,8 @@ export function runProbe(program: string, args: readonly string[], env: NodeJS.P
  * Starts `true` in bubblewrap the way a bot's sandbox starts it: the system read-only, new user and process namespaces,
  * and a network namespace of its own unless the sandbox shares this computer's (`unshareNet`); that is where AppArmor's
  * rule shows, as bubblewrap can't set up the new namespace's loopback. `wrap`: what the sandbox runs its command
- * through, with the files that needs (Mousse's relay, for the public web). Undefined when it ran; the reason when it did
- * not.
+ * through, with the files that needs (Mousse's relay, for the public web; `nestedUserNamespace` for Claude Code).
+ * Undefined when it ran; the reason when it did not.
  */
 export async function probeBubblewrap(program: string, env: NodeJS.ProcessEnv, unshareNet: boolean, provider: string, run: typeof runProbe = runProbe, wrap?: { args: readonly string[]; command: readonly string[] }): Promise<BotSandboxUnavailable | undefined> {
   const args = ['--die-with-parent', '--new-session', '--ro-bind', '/', '/', '--dev', '/dev', '--proc', '/proc', '--unshare-pid', ...(unshareNet ? ['--unshare-net'] : []), ...(wrap?.args ?? []), ...(wrap?.command ?? []), 'true']

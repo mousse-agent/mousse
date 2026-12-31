@@ -11,14 +11,14 @@ The format and the reading rules are in [`docs/providers/model-catalog.md`](../.
 
 ## 1. Check the models live
 
-On a machine signed in to each provider the change touches, with the app running from this checkout:
+Run the app from this checkout. Add each affected provider in the [isolated development home](../work/run-the-app.md).
 
 - **Claude Code** (`claude` route): refresh the entry's models in Settings → Providers. The model picker shows what `supportedModels()` lists and what the older-model check found. For each model added or retired, write down whether it runs, is refused, is remapped to another model, or is unknown (the "Older Claude models" section says how the check decides).
 - **Codex** (`codex` route): refresh the entry's models. They come from the app server's `model/list`. Note each id, the reasoning levels it offers and its default level.
 - **Antigravity** (`antigravity` route): refresh the entry's models and note each id as listed.
 - **Pi providers**: a Pi model matches the catalog by its own `id`, so check the id each Pi provider lists for the model.
 
-Send one short message on each new model to confirm it answers. An id that is not listed live, or that fails to run, does not go in the catalog with that route.
+Send one short message on each new model to confirm it answers. An id that is not listed live, or that fails to run, does not go in the catalog with that route. Nor does a model on a provider you could not sign in to: say it was not checked and leave it out.
 
 ## 2. Edit the catalog
 

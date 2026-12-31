@@ -20,7 +20,7 @@ import { AcpAdapter, type AcpTurnClient } from './acp/adapter'
 import { ensureThreadWorkspace, threadWorkspaceFolder } from '../threadWorkspace'
 import type { AcpChatInput } from '../acp/session'
 import type { OpencodeClient } from '../opencode/client'
-import { OPENCODE_MEMORY_ENV, askForRenewal, usesSignIn, handSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
+import { OPENCODE_MEMORY_ENV, askForRenewal, usesSignIn, handSignIn, hasOpencodeSignIn, opencodeDatabasePath, opencodeOneShotRoute, opencodeSignIns, sealedOpencodeTransport, type HandedSignIn, type OpencodeOneShotCache, type OpencodeSignIn } from '../opencode/oneShot'
 
 /**
  * OpenCode on its own server API (`opencode serve`, `../opencode/`). It runs an executable the user sets, else the copy
@@ -252,6 +252,11 @@ export function opencodeDriver(options: OpencodeDriverOptions = {}): HarnessDriv
     relay: { approvals: 'runtime' },
     standaloneWorkspaces: ({ stateDir }, threadId) => [threadWorkspaceFolder(stateDir, threadId)],
     decodeConfig: (raw) => decodeInstanceConfig(raw, { privateHome: false }),
+    // Read from OpenCode's own database: asking OpenCode would start its server.
+    computerSignIn: async ({ env, findBinary }) => {
+      if (!cliLaunch(findBinary())) return 'not_installed'
+      return (await hasOpencodeSignIn(opencodeDatabasePath(env.env))) ? 'signed_in' : 'signed_out'
+    },
     versionArgs: () => ['--version'],
     caps: () => ({ ...OPENCODE_CAPS }),
     nativeToolNames: (neutral) => OPENCODE_NATIVE_TOOLS[neutral] ?? [],
@@ -559,14 +564,6 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
   const client: AcpTurnClient = {
     // A bot's turn runs on the bots' server; both share the entry's saved sessions, one per thread.
     chat: (input) => (input.unwritten ? unwrittenChat(input) : (input.botAuthority ? botSessions : sessions).chat(input)),
-    commitConversation: (threadId, headEntryId) => {
-      sessions.commitConversation(threadId, headEntryId)
-      botSessions.commitConversation(threadId, headEntryId)
-    },
-    commitInterrupted: (threadId, headEntryId) => {
-      sessions.commitInterrupted(threadId, headEntryId)
-      botSessions.commitInterrupted(threadId, headEntryId)
-    },
     standaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: async (sessionId) => {
@@ -663,6 +660,10 @@ function createOpencodeRuntime(context: DriverContext, options: OpencodeDriverOp
     },
     launchChanged: () => stopServers(),
     credentialsChanged: async () => stopServers(),
+    commitConversation: (threadId, headEntryId) => {
+      sessions.commitConversation(threadId, headEntryId)
+      botSessions.commitConversation(threadId, headEntryId)
+    },
     forgetConversation: (threadId) => {
       sessions.forgetConversation(threadId)
       botSessions.forgetConversation(threadId)

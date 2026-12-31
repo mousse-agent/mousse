@@ -3,6 +3,7 @@ import { harnessAppError } from '../../../../shared/harness/types'
 import { providerTakesImage } from '../../../../shared/imageLimits'
 import { parseListedModelId } from '../../../../shared/modelVariants'
 import { customModelDefinition } from '../../catalog'
+import { piThinkingLevel } from '../../pi/launch'
 import { ONE_SHOT_TASK_TEXT, type OneShotSpec } from '../../driver'
 import { assertAssistantResponseSucceeded, consumeAssistantStream, getCacheSessionId, getReasoningStreamOptions } from './stream'
 
@@ -58,7 +59,7 @@ export async function runPiOneShot(models: PiOneShotModels, providerId: string, 
     systemPrompt: spec.system,
     messages: [{ role: 'user' as const, content, timestamp: Date.now() }]
   }
-  const reasoning = (spec.effort ?? effort ?? 'off') as ThinkingLevel
+  const reasoning = piThinkingLevel(spec.effort ?? effort) as ThinkingLevel
   // One request on the wire: no retry in the provider's SDK client, and Codex over plain HTTP (its WebSocket transport
   // sends again, or falls back to HTTP, after a failure before any output).
   const options = { ...getReasoningStreamOptions(model.api, reasoning, signal, getCacheSessionId(spec.sessionKey), providerId), maxRetries: 0, transport: 'sse' as const }

@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ThreadDbClient } from '../src/mms/data/threadDb/threadDbClient'
 import { ThreadDbStore } from '../src/mms/data/threadDb/threadDbStore'
 import { sqliteFilePath } from '../src/mms/data/sqliteFilePath'
@@ -141,6 +141,26 @@ describe('ThreadDbStore', () => {
     loaded.push({ id: 'bad', role: 'user', content: 'x', timestamp: 'x', big: 10n } as unknown as ChatMessage)
     expect(() => store.save(dir, { messages: loaded })).toThrow()
     expect(store.load(dir).messages.map((m) => m.id)).toEqual(['a'])
+  })
+
+  it('says whether a loaded thread has something unsaved without reading its database, past the cache\'s thread limit too', () => {
+    const dirs = [dir, ...Array.from({ length: 3 }, (_, i) => join(dir, `other-${i}`))]
+    store = new ThreadDbStore(client, { threads: 2, bytes: 1 })
+    store.pinned = () => true
+    const loaded = dirs.map((each) => {
+      if (each !== dir) {
+        mkdirSync(each)
+        client.callSync('create', each)
+      }
+      store.save(each, { messages: [message('a', each)] })
+      return store.load(each).messages
+    })
+    const asked = vi.spyOn(client, 'callSync')
+    expect(dirs.map((each, i) => store.unsaved(each, { messages: loaded[i]! }))).toEqual([false, false, false, false])
+    loaded[0]!.push(message('b', 'new'))
+    expect(store.unsaved(dir, { messages: loaded[0]! })).toBe(true)
+    expect(store.hasState(dir, 'contextState')).toBe(false)
+    expect(asked).not.toHaveBeenCalled()
   })
 
   it('treats a moved or deleted database as missing instead of recreating it', () => {

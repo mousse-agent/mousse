@@ -78,9 +78,8 @@ export interface TurnInput {
   modelPinned: boolean
   mode: ChatMode
   /**
-   * The permission mode the turn runs in: the binding's (the thread's mode, or the nearest stricter
-   * one the instance can enforce). Each adapter enforces it with its runtime's own controls on every
-   * turn.
+   * The permission mode the turn runs in: the thread's, as the binding records it. Each adapter enforces it with its
+   * runtime's own controls on every turn.
    */
   permissionMode: PermissionMode
   /** Set when the thread is a delegated child; adapters apply it on every turn of the thread. */
@@ -96,7 +95,7 @@ export interface TurnInput {
   /**
    * This attempt goes on with a turn whose provider request failed after the provider answered or a tool ran: the
    * runtime's session holds the turn up to that failure (the adapter said so with `TurnSink.sessionKept`), and `prompt`
-   * is only a short note to continue. The adapter resumes that session at `nativeHistory`; it never starts a new one
+   * is only a short note to continue. The adapter resumes that session at `headEntryId`; it never starts a new one
    * with the turn's request in it.
    */
   continuesFailedRequest?: true
@@ -272,7 +271,7 @@ export interface ProviderMetrics {
   /**
    * The turn was to continue the runtime's saved conversation, and the runtime ran it in a new one instead (Claude Code
    * answered a resume with another session, Codex's resume gave another thread or failed). What the conversation held
-   * is not in the new one, unless the turn's prompt carried the history.
+   * is not in the new one, unless the turn's prompt carried the history. Not said of a turn given `TurnBridge.replacement`.
    */
   resumeLost?: true
 }
@@ -359,6 +358,8 @@ export interface TurnDeliveryPort {
    * offer path. True when the adapter accepted a batch (it continues with it as the provider's next turn).
    */
   atBoundary(): Promise<boolean>
+  /** Hold mid-turn offers while they would cut a bot's visible answer. Release as soon as the message ends. */
+  writingReply?(writing: boolean): void
   /**
    * The provider took responsibility for the batch (queued it on its side). `until: 'turn_end'`: it takes it only when
    * its turn ends (a follow-up run, a prompt queued behind the running one); the message still waits, with Interrupt &
@@ -479,6 +480,12 @@ export interface ToolHost {
  * operations that stay with the transcript's owner. Provider clients are adapter dependencies
  * (constructor getters), not host fields, so the host stays provider-neutral.
  */
+/** The preamble and history of a turn that runs in a new conversation (`TurnBridge.replacement`). */
+export interface TurnReplacement {
+  turnPreamble: string
+  history: string
+}
+
 /**
  * What a runtime with its own loop is given of Mousse for one turn (PR 2 §2 `TurnBridge`), minted by
  * the harness gateway: the Mousse MCP server and the turn's bearer, the turn token a `per_call`
@@ -500,6 +507,12 @@ export interface TurnBridge {
   sessionInstructions: string
   /** Prefixed to every prompt: loaded skills, the mode's instructions, the applet catalogue, usable tools. */
   turnPreamble: string
+  /**
+   * What stands in for `turnPreamble` and `TurnInput.priorHistory` when the runtime opens a new conversation instead of
+   * going on in the thread's (its session is gone, or was opened with other session text). Absent: those two are right
+   * for a new conversation too. Set for a bot's chat turn whose preamble holds only what is new (`PreparedBotTurn.replaced`).
+   */
+  replacement?(): TurnReplacement
   /** Discovery already prepared for the turn's project. The native runtime still applies live Settings. */
   skillsSnapshot?: SkillsRegistrySnapshot
   /** The binding's tool allow/deny list (`RunPolicy.tools`), when it has one. */
@@ -549,18 +562,6 @@ export interface AdapterHost {
    * it sends steer images, and falls back to the originals when it fails (`steerImages.ts`). Absent: images go as they are.
    */
   prepareImages?: (images: readonly ChatImageAttachment[]) => Promise<ChatImageAttachment[]>
-  context: {
-    /**
-     * Commits the turn's reply (with metrics reported through `TurnSink.providerMetrics`) and
-     * returns the immutable `ChatMessage.id` head cursor that the runtime stores for session resume.
-     */
-    headEntryIdAfterTurn(text: string, options?: { noReply?: boolean }): string | null
-    /**
-     * The current immutable `ChatMessage.id` head cursor without appending a reply. A runtime that
-     * keeps its session after a stopped or failed turn records this cursor so the next turn resumes.
-     */
-    headEntryIdNow?(): string | null
-  }
 }
 
 /** Per-model facts the orchestrator needs outside a turn (SPEC §13.1 `describe`). */
@@ -623,6 +624,12 @@ export interface ProviderAdapter {
   stopNativeHelper?(hostThreadId: string, agentId: string): Promise<'stopped' | 'not_active'>
   /** Whether the adapter keeps a process for `threadId` between turns now (Claude's live query). */
   hasLiveProcess?(threadId: string): boolean
+  /**
+   * Whether the runtime can prove that nothing it ran for `threadId` is left: no turn starting, running or being
+   * stopped, no background work, and no process kept or still exiting. False: it holds something of the thread.
+   * Synchronous. Undefined or absent: it can't tell.
+   */
+  threadQuiet?(threadId: string): boolean | undefined
   /**
    * Closes the process a bot's chat keeps warm on `threadId` between its turns (its bot was paused or deleted, or its
    * permissions or model changed); one running a turn closes when that turn ends. True when there was one.

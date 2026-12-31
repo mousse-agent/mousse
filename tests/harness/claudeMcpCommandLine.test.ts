@@ -25,7 +25,7 @@
  * test cannot set it without changing the machine; `tests/claudeLiveSessions.test.ts` covers Mousse's handling of the
  * refusal with Claude Code's own words.
  */
-import { execFileSync, spawn as nodeSpawn } from 'node:child_process'
+import { execFileSync, spawn as nodeSpawn, spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import type { AddressInfo, Socket } from 'node:net'
@@ -55,13 +55,17 @@ const NO_BINARY = hasBinary ? '' : ` [skipped: no Claude Code binary at ${BINARY
 const POSIX = process.platform !== 'win32'
 const onPath = (name: string) => (process.env.PATH ?? '').split(':').some((dir) => dir && existsSync(join(dir, name)))
 const runtimeDir = process.env.XDG_RUNTIME_DIR
+/** Whether bubblewrap allows a user namespace inside its sandbox, which Claude Code needs (Ubuntu's AppArmor profile refuses it). */
+function nests(): boolean {
+  return spawnSync('bwrap', ['--ro-bind', '/', '/', '--proc', '/proc', '--unshare-pid', '--unshare-net', 'bwrap', '--unshare-user', '--ro-bind', '/', '/', 'true']).status === 0
+}
 /**
  * Claude Code's sandbox runs (Linux, bubblewrap and socat on PATH) and the user's runtime folder is under `/run`, where a
  * bot's turn keeps its own temporary files: the sandbox's reach can be checked.
  */
-const SANDBOX = process.platform === 'linux' && onPath('bwrap') && onPath('socat') && Boolean(runtimeDir?.startsWith('/run/')) && existsSync(runtimeDir!) &&
+const SANDBOX = process.platform === 'linux' && onPath('bwrap') && onPath('socat') && nests() && Boolean(runtimeDir?.startsWith('/run/')) && existsSync(runtimeDir!) &&
   tmpdir().startsWith(`${homedir()}/`)
-const NO_SANDBOX = SANDBOX ? '' : ' [skipped: needs Linux with bubblewrap and socat on PATH, XDG_RUNTIME_DIR under /run, and TMPDIR under the home folder, where Mousse\'s data is in an install]'
+const NO_SANDBOX = SANDBOX ? '' : ' [skipped: needs Linux with bubblewrap and socat on PATH, user namespaces allowed inside a bubblewrap sandbox, XDG_RUNTIME_DIR under /run, and TMPDIR under the home folder, where Mousse\'s data is in an install]'
 /** Said in the name of a test that needs a POSIX shell (`sleep`, `env`, a `sh` wrapper), skipped on Windows. */
 const NO_POSIX = POSIX ? '' : ' [skipped on Windows: needs a POSIX shell]'
 /**
@@ -730,13 +734,17 @@ describe('MCP credentials are never on Claude Code\'s command line or in its env
       'echo own > own.txt && echo "wrote own"'
     ].join('; ')
     plans.reach[0] = { name: 'Bash', input: { command, description: 'Try what a bot may not read' } }
+    // As long as an install's (`bots/scratch/act_<id>` in a profile): longer than a socket's path may be.
+    const scratch = join(run.dirs.scratch, 'x'.repeat(100))
+    mkdirSync(join(scratch, 'tmp'), { recursive: true })
     const authority = createBotAuthority({ files: NO_FILE_SCOPE,
       activationId: 'act-1', role: 'activation',
-      permissions: { tools: ['read', 'shell'], appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', writeRoots: [run.dirs.files], scratch: run.dirs.scratch, files: run.dirs.files } },
+      permissions: { tools: ['read', 'shell', 'shell_full'], appTools: [], mcp: [], skills: [], workspace: { roots: [], access: 'read', writeRoots: [run.dirs.files], scratch, files: run.dirs.files } },
       waiting: () => false, counters: { charge: vi.fn(() => ({ ok: true as const, count: 1 })) as never },
       time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
     })
-    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'held', network: 'blocked' }, temps: systemTempDirs(), systemPrompt: 'You are a test bot.' }
+    // An install's temporary folders: this test's own holds the bot's folders, which would then be closed to writes.
+    const locked: ClaudeBotTurn = { authority, ledger: run.ledger, cwd: run.dirs.files, commands: { kind: 'held', network: 'blocked' }, temps: ['/tmp', '/var/tmp'], systemPrompt: 'You are a test bot.' }
     const text = await run.service.chat({ threadId: 'bot-thread', cwd: run.dirs.files, model: 'claude-sonnet-4-5', prompt: 'PLAN:reach', permissionMode: 'ask', locked, mcp: null, onText: () => undefined })
     expect(text).toContain('done')
     const said = run.anthropic.results('reach').join('\n')

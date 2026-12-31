@@ -85,7 +85,6 @@ class SteeringAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply ${this.prompts.length}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.headEntryIdAfterTurn(text)
     }
     return { text, aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
@@ -127,7 +126,7 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     const thread = d.store.createThread('Badge', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
     let sends = 0
-    const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}`, awaitMode: 'ack' })
+    const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}`, starter: 'local', awaitMode: 'ack' })
     /** `question_ask` with `wait: false`, through the host call the tool makes. */
     const ask = (questions = BADGE, runId: string | null = d.engine.getActiveRun(thread.id)?.runId ?? null) => d.orch.mcpToolHost().askWithoutWaiting!(thread.id, questions, runId)
     const messages = (daemon = d): ChatMessage[] => daemon.orch.getOrCreateSession(thread.id).messages
@@ -164,6 +163,24 @@ describe('a question asked without waiting (question_ask wait: false)', () => {
     expect(w.answerRows()[0]!.subagentNotice).toEqual([expect.objectContaining({ event: 'answer', requestId: id, answers: [{ prompt: 'Which colour for the badge?', chosen: ['Green'] }] })])
     // The answer is never also a plain message from the person.
     expect(w.messages().filter((message) => message.role === 'user' && !message.subagentNotice && message.content.includes('Green'))).toEqual([])
+  })
+
+  it('the answer to a question the agent waits on is kept with when it was asked, one it does not wait on without', async () => {
+    const w = world()
+    const phone = { mms: { questions: w.d.questions, orchestrator: w.d.orch, threads: w.d.store } } as unknown as HandlerContext
+    const ask = { id: 'colour', prompt: 'Which colour?', options: [{ id: 'green', label: 'Green' }] }
+    const from = Date.now()
+    const answers = w.d.questions.requestAnswers([ask], w.thread.id)
+    const pending = w.d.questions.listPendingForThread(w.thread.id)[0]!
+    const askedAt = Date.parse(pending.askedAt!)
+    expect(askedAt).toBeGreaterThanOrEqual(from)
+    expect(askedAt).toBeLessThanOrEqual(Date.now())
+    await dispatchMethod(phone, 'orchestrator.answerQuestions', { requestId: pending.requestId, answers: { colour: 'green' } })
+    await expect(answers).resolves.toEqual({ colour: 'green' })
+    const open = w.ask()
+    await dispatchMethod(phone, 'orchestrator.answerQuestions', { requestId: open, answers: { colour: 'green' } })
+    const kept = w.messages().filter((message) => message.questionAnswers)
+    expect(kept.map((message) => message.askedAt)).toEqual([pending.askedAt, undefined])
   })
 
   it('an answer from a linked phone (the protocol handler) starts the turn the same way, and adds no second row', async () => {

@@ -20,6 +20,7 @@ export interface InstallationPaths {
   readonly homeDir: string
   readonly installationManifest: string
   readonly mousseConf: string
+  /** Where every profile's keys were before each profile kept its own (`profileKeys.ts`). Kept for one release. */
   readonly authJson: string
   readonly ownerJson: string
   readonly unixSocket: string
@@ -36,6 +37,8 @@ export interface ProfilePaths {
   readonly root: string
   readonly profileManifest: string
   readonly mousseConf: string
+  /** The profile's API keys and sign-ins; its local servers and fetched model lists are kept beside it. */
+  readonly authJson: string
   readonly projectsJson: string
   readonly projectsDir: string
   readonly threadsIndexJson: string
@@ -102,6 +105,7 @@ export function createProfilePaths(installation: InstallationPaths, profileId: s
     root,
     profileManifest: join(root, PROFILE_MANIFEST_NAME),
     mousseConf: join(root, 'mousse.conf'),
+    authJson: join(root, 'auth.json'),
     projectsJson: join(root, 'projects.json'),
     projectsDir: join(root, 'projects'),
     threadsIndexJson: join(root, 'threads-index.json'),

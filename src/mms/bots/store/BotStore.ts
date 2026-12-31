@@ -7,19 +7,20 @@ import { ProfileDatabase, type Migration, type ProfileDatabaseFault } from '../.
 import type { BotActivationStatus, BotActivationTrigger, BotLane, BotManifest, BotModelOverride, BotModelPick, BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { botExtensionSwitch, canonicalManifest } from '../../../shared/bots/personal/manifest'
 import type { ActivationLimits } from './scopes'
-import type { BotThreadRole } from '../../../shared/bots/personal/authority'
+import type { BotThreadRole, BotWaitingFile } from '../../../shared/bots/personal/authority'
 import type { BotAskMode, BotAskRequest, BotEscalationStatus, BotPermissionRequest, BotWallKind } from '../../../shared/bots/personal/escalation'
 import type { BotChatApplet, BotChip, BotError, BotMessageKind } from '../../../shared/bots/personal/chat'
 import type { ProviderSelection } from '../../../shared/harness/types'
+import { readStarter, type Starter } from '../../../shared/access'
 import type { BotStuckRows } from '../../../shared/bots/personal/modelSlots'
-import type { BotGroupQuestion, BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
+import type { BotQuestionAnswer, BotQuestionFollow, BotQuestionLateAnswer, BotQuestionSpec, BotQuestionStatus } from '../../../shared/bots/personal/questions'
 import { keptCardOf, type BotCard } from '../../../shared/bots/personal/cards'
 import { WAKE_LINE_PREFIX, type BotWakeEvent, type BotWakeFired } from '../../../shared/bots/personal/wakes'
 import { BOT_JOB_ENDED, THREAD_MESSAGE_KEY_PREFIX, type BotJob, type BotJobAsker, type BotJobState } from '../../../shared/bots/personal/jobs'
 import { BOT_MEMORY_SCHEMA_SQL, BOT_MEMORY_SECRET_SQL } from '../memory/schema'
 import { cutJson } from '../memory/BotMemoryStore'
+import { bindWorkerSessionInTx, endSessionsInTx, readSessionStamp, WAITING_FILES_KEY, sessionEnded, sessionsFenced, sessionStampInTx, workerSession, type BotSessionStamp, type BotWorkerSession } from '../memory/sessionGeneration'
 import { runProvenance } from '../activation/turnKinds'
-import { deviceToSave, savedDevice, type SavedDevice } from '../../../shared/bots/personal/definition'
 import { MAX_BOT_SANDBOX_ALLOWANCES, isBotSandboxAllowance, isBotSandboxNetwork, type BotSandboxAllowance, type BotSandboxNetwork, type BotSandboxSetting } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxServers } from '../../../shared/bots/personal/localServers'
 import { BOT_FILE_ACCESS_NONE, type BotFileAccessScope, type BotFileAccessSetting } from '../../../shared/bots/personal/fileAccess'
@@ -27,6 +28,7 @@ import { fileAccessScopeOf } from '../files/fileAccessScope'
 import { isGroupMentionRow, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { GroupWords, GroupWordsUnreadable, LOST_WORDS, isProtectedWords, type OpenedWords } from './groupWords'
+import type { SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * `<profileHome>/bots/bots.db` (PR 6 §4): personal bots' grants, threads, activations, dispatches
@@ -428,9 +430,8 @@ CREATE INDEX bot_chain_holds_held ON bot_chain_holds(bot_id, status);
 `
   },
   {
-    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`),
-    // so what it starts later is held to the device too. Older rows have none and start what they started before. The
-    // other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
+    // A reminder, wake or watcher set in a turn held to another device keeps that device and its limit (`BotOwnerTurn`)
+    // until step 31 took limits away. The other v17 columns are added by `V17_ADDED_COLUMNS`, as a build before them already wrote v17.
     version: 17,
     sql: `
 ALTER TABLE bot_reminders ADD COLUMN device_json TEXT;
@@ -596,18 +597,68 @@ CREATE INDEX bot_messages_held ON bot_messages(bot_id, seq) WHERE held IS NOT NU
 ALTER TABLE bot_activations ADD COLUMN read_outside INTEGER NOT NULL DEFAULT 1 CHECK(read_outside IN (0, 1));
 ALTER TABLE bot_reminders ADD COLUMN webhook_rooted INTEGER NOT NULL DEFAULT 0 CHECK(webhook_rooted IN (0, 1));
 `
+  },
+  {
+    // Who started a reminder or wake (`Starter`); one from before: not known.
+    version: 29,
+    sql: `
+ALTER TABLE bot_reminders ADD COLUMN starter TEXT NOT NULL DEFAULT 'unknown';
+`
+  },
+  {
+    // Whether the owner said a message in voice chat (`BotMessageRow.spoken`); one from before: not known, so 0.
+    version: 30,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN spoken INTEGER NOT NULL DEFAULT 0 CHECK(spoken IN (0, 1));
+`
+  },
+  {
+    // What a device may do here is asked on each call (`AccessGate`), so nothing saved is held to a device's limit any more. The
+    // device a reminder was kept with is who started it. `bot_jobs.device_json` stays in a `bots.db` that has it, unread.
+    version: 31,
+    sql: `
+UPDATE bot_reminders SET starter = json_extract(device_json, '$.node')
+  WHERE starter = 'unknown' AND json_valid(device_json) AND json_type(device_json, '$.node') = 'text';
+ALTER TABLE bot_reminders DROP COLUMN device_json;
+ALTER TABLE bot_owner_asks DROP COLUMN permission_limit;
+ALTER TABLE bot_owner_ask_launches DROP COLUMN device_json;
+`
+  },
+  {
+    // What the bot asks of its own accord waits on the list above the message box instead of posting
+    // (docs/plans/bot-asks-one-thing.md). 1: not brought up in the chat yet. It hides the message only while a question
+    // on it is open (`SHOWN_MESSAGE`), so nothing has to clear it when the question closes some other way.
+    version: 32,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0 CHECK(waiting IN (0, 1));
+CREATE INDEX bot_messages_waiting ON bot_messages(bot_id, seq) WHERE waiting = 1;
+`
+  },
+  {
+    // Where the quotes of an owner's message were selected (`BotMessageRow.quotes`); one from before: not known, so NULL.
+    version: 33,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN quotes_json TEXT;
+`
+  },
+  {
+    // A chat turn's words post as they are written, each knowing the thread's row it streamed as (`BotMessageRow.streamedAs`):
+    // no reply is kept back as a draft any more.
+    version: 34,
+    sql: `
+ALTER TABLE bot_messages ADD COLUMN streamed_as TEXT;
+DELETE FROM bot_memory_state WHERE key GLOB 'draft:*';
+`
   }
 ]
 
 /**
  * Columns of v17 that a first build of v17 did not add, added when missing each time `bots.db` opens (`BotStore`), so
  * a profile that build opened gets them too. Empty in an older row: none.
- * - `bot_actions.answered_from_json`: the device a held call was answered from; its result turn is held to it.
- * - `bot_jobs.device_json`: the narrowest device of the turns that took part in a job; its notices are held to it.
+ * - `bot_actions.answered_from_json`: the device a held call was answered from, whose its result turn is.
  */
 const V17_ADDED_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
-  ['bot_actions', 'answered_from_json'],
-  ['bot_jobs', 'device_json']
+  ['bot_actions', 'answered_from_json']
 ]
 
 /** The saved allowances of a sandbox row (`allowances_json`): those this build reads, in order; none for NULL or a bad value. */
@@ -633,7 +684,8 @@ export interface BotSpokenWait {
   activationId: string
   /** The turn's key, from the first message's request. */
   key: string
-  owner: Pick<BotOwnerTurn, 'limit' | 'node'>
+  /** Absent: this computer. */
+  node?: string
   messages: string[]
 }
 
@@ -766,12 +818,22 @@ export interface BotMessageRow {
   questionId?: string
   /** A bot message's cards (`show_card`, a question's card), as the bot made them (`cards_json`, v8); absent for none. */
   cards?: BotCard[]
+  /** An owner's message: where its quotes were selected in this chat (`quotes_json`, v33); absent for none known. */
+  quotes?: SentQuoteSource[]
   /** Telling class (v10); null means this row is never told. Unused until telling is implemented. */
   tell?: 'now' | 'soon' | 'later' | null
   tellAt?: string | null
   toldAt?: string | null
   /** Held while the owner types (v26): not in the chat yet; how it is told once it posts, `quiet` for not at all. */
   held?: 'now' | 'soon' | 'later' | 'quiet'
+  /** Not brought up in the chat yet (v32): while a question on it is open, only the list above the message box has it. */
+  waiting?: true
+  /** It was said in voice chat (v30). Dictated text never carries it. */
+  spoken?: true
+  /** The bot's: the row of its thread these words are (`BotChatMessage.streamedAs`). */
+  streamedAs?: string
+  /** How long the bot worked for it (`WORKED_MS`). Only on a row `message` or `messages` read; absent when unknown. */
+  workedMs?: number
 }
 
 /** One of a bot's questions to its owner (`bot_questions`, v8). */
@@ -786,7 +848,7 @@ export interface BotQuestionRow {
   status: BotQuestionStatus
   /** `sent`: work's answer went out with dispatch `n`, as `line` in its prompt (`markAnswerSent`); a forget drops it. */
   answer: (BotQuestionAnswer & { redacted?: true; sent?: { n: number; line: string } }) | null
-  /** The owner's message that answered it, or that moved past it (`moved_on`). */
+  /** The owner's message that answered it, or that moved past it (`moved_on`, which only older builds wrote). */
   answerMessage: string | null
   answeredAt: string | null
   /** A continuation told the turn about it (a question withdrawn at a wall: "ask it again"). */
@@ -871,11 +933,8 @@ export interface BotReminderRow {
   webhookRooted?: boolean
   /** The work this timer wakes (v11); existing writers leave it null. */
   workId?: string | null
-  /**
-   * The other device the turn that set it was held to (v17): the work or wake it starts is held to that device too
-   * (`BotEngine.deviceOf`). Absent: set on this computer, or before v17. `readOnly`: saved but unreadable.
-   */
-  device?: SavedDevice
+  /** Who started the turn that set it; what it starts is theirs too. */
+  starter: Starter
 }
 
 function jsonOf<T>(value: unknown): T | null {
@@ -885,21 +944,6 @@ function jsonOf<T>(value: unknown): T | null {
   } catch {
     return null
   }
-}
-
-/**
- * A reminder's saved device (v17). None when the column is empty (NULL); one that is there but can't be read (bad JSON,
- * `{}`, an unknown or empty limit) is read-only (`savedDevice`), never this computer's own.
- */
-function deviceOf(value: unknown): { device?: SavedDevice } {
-  if (value === null || value === undefined) return {}
-  let parsed: unknown
-  try {
-    parsed = typeof value === 'string' ? JSON.parse(value) : undefined
-  } catch {
-    parsed = undefined
-  }
-  return { device: savedDevice(parsed ?? 'unreadable') }
 }
 
 function reminderOf(row: Row): BotReminderRow {
@@ -928,7 +972,7 @@ function reminderOf(row: Row): BotReminderRow {
     ownerSet: num(row.owner_set) === null ? null : num(row.owner_set) === 1,
     ownerBegan: num(row.owner_began) === 1,
     webhookRooted: num(row.webhook_rooted) === 1,
-    ...deviceOf(row.device_json)
+    starter: readStarter(row.starter)
   }
 }
 
@@ -952,11 +996,29 @@ function messageOf(row: Row): BotMessageRow {
     tellAt: str(row.tell_at),
     toldAt: str(row.told_at),
     ...(str(row.held) ? { held: row.held as NonNullable<BotMessageRow['held']> } : {}),
+    ...(row.waiting === 1 ? { waiting: true as const } : {}),
     ...(str(row.owner_reaction) && str(row.owner_reaction_at) ? { ownerReaction: { emoji: row.owner_reaction as string, at: row.owner_reaction_at as string } } : {}),
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
-    ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {})
+    ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
+    ...(json<SentQuoteSource[]>(row.quotes_json)?.length ? { quotes: json<SentQuoteSource[]>(row.quotes_json)! } : {}),
+    ...(row.spoken === 1 ? { spoken: true as const } : {}),
+    ...(typeof row.streamed_as === 'string' ? { streamedAs: row.streamed_as } : {}),
+    ...(typeof row.worked_ms === 'number' ? { workedMs: row.worked_ms } : {})
   }
 }
+
+/** The ids of the message dispatch `d` ends with: its reply, or that its work ran out of room (`postRoom`). */
+const messageIdsOf = (d: string): string => `('bm_' || ${d}.activation_id || '_d' || ${d}.n, 'bm_' || ${d}.activation_id || '_room_d' || ${d}.n)`
+
+/**
+ * How long the bot worked for the message a dispatch ended with: that dispatch's measured time, and that of the ones
+ * just before it which posted no message of their own. The time between two dispatches (an ask, a wake, the internet) is
+ * in none of them. Read with the row, by key, so a page of messages stays one query.
+ */
+const WORKED_MS = `(SELECT SUM(d.used_ms) FROM bot_dispatches own JOIN bot_dispatches d ON d.activation_id = own.activation_id AND d.n <= own.n AND d.kind != 'consult'
+  WHERE own.activation_id = bot_messages.activation_id AND bot_messages.id IN ${messageIdsOf('own')}
+    AND NOT EXISTS (SELECT 1 FROM bot_dispatches b JOIN bot_messages said ON said.id IN ${messageIdsOf('b')}
+      WHERE b.activation_id = own.activation_id AND b.n >= d.n AND b.n < own.n)) AS worked_ms`
 
 /** A message's kept cards: each read again as the bot's arguments are, so a damaged or unknown one is dropped. */
 function cardsOf(value: unknown): BotCard[] | undefined {
@@ -1075,6 +1137,13 @@ export interface BotDispatchRow {
   runId: string | null
   threadId: string
   prompt: {
+    /** Work whose idle private conversation this first dispatch took over. */
+    continuedFrom?: string
+    continuedRun?: string
+    /** Access, instructions and model at the start of this private turn. Absent on older turns. */
+    workerScope?: string
+    /** Revision of the updated request shown to this worker at turn start. */
+    askWordingRev?: number
     text: string
     /** Stored updates are told only after model output or a completed dispatch. */
     workTold?: 'pending' | 'output' | 'completed'
@@ -1090,6 +1159,8 @@ export interface BotDispatchRow {
      */
     merged?: string[]
   }
+  /** The bot's session generation when the dispatch was written (`sessionGeneration.ts`); absent on an older build's. */
+  session?: BotSessionStamp
   /** The prompt is a chat Group's and can't be read now: it is never sent. */
   wordsUnreadable?: true
   policyDigest: string
@@ -1301,17 +1372,14 @@ function jobOf(row: Row): BotJob {
 }
 type Param = string | number | null
 
-/** Why a chat Group's turn ended that a restart left without the words it was asked. */
-export const GROUP_WORDS_LOST = 'group_words_lost'
-/** How a turn ends by its owner's Stop, or as the owner took back or changed what it may do; not by a quit of Mousse. */
-const OWNER_ENDED: ReadonlySet<string> = new Set(['stopped', 'grant_replaced', 'grant_revoked'])
+/** The `bot_memory_state` rows that tie an open job to its requests and runs (`BotStore.bindJob`): `job-binding:<job>:<key or run>`. */
+export const JOB_BINDING_KEY = 'job-binding:'
+
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
 const inputPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:input`
 const resultPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:result`
 const promptPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:d${n}`
-const silentPlace = (activationId: string, n: number) => `${GROUP_WORDS_PREFIX}${activationId}:silent:${n}`
-const againPlace = (activationId: string) => `${GROUP_WORDS_PREFIX}${activationId}:again`
 const messagePlace = (id: string) => `${GROUP_WORDS_PREFIX}message:${id}`
 /**
  * What stands where an earlier version of Mousse looks for a Group turn's message. It can't read `group-words:` rows, and
@@ -1327,12 +1395,22 @@ export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE 
   AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
 
 /**
+ * The places left free above each message of the owner's, for words of the bot they read before it that are posted after
+ * it (`placeAbove`). Leave room for a whole transcript without renumbering any message a client has seen.
+ */
+const PLACES_ABOVE_OWNER = 65_536
+
+/** The chat rows only the list above the message box has: not brought up yet (`waiting`), with a question still open. */
+const LISTED_MESSAGE = `(waiting = 1 AND EXISTS (SELECT 1 FROM bot_questions asked WHERE asked.message_id = bot_messages.id AND asked.status = 'open'))`
+
+/**
  * The chat rows the owner sees: every one but an event's line (`outOfSightRow`): a thread's message to the bot, kept
  * for its guard, and the lines older versions posted for a wake-up or a thread's notice. Those events are the bot's to
  * act on, not the owner's to read; only what the bot says shows. A message held while the owner types (`held`) shows
- * once it posts. What a chat Group's turn was asked and said stays in that Group (`NOT_OF_GROUP`).
+ * once it posts. What a chat Group's turn was asked and said stays in that Group (`NOT_OF_GROUP`). One that asks
+ * something of the bot's own accord is on the list above the message box until it is brought up (`LISTED_MESSAGE`).
  */
-const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND ${NOT_OF_GROUP}`
+const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' ESCAPE '\') AND held IS NULL AND NOT ${LISTED_MESSAGE} AND ${NOT_OF_GROUP}`
 
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
@@ -1349,7 +1427,8 @@ const json = <T>(value: unknown): T | null => (typeof value === 'string' ? (JSON
 
 function activationRowOf(row: Row): BotActivationRow {
   const lane = (str(row.lane) ?? 'run') as BotLane
-  const trigger = JSON.parse(row.trigger_json as string) as BotActivationRow['trigger']
+  const read = JSON.parse(row.trigger_json as string) as BotActivationRow['trigger']
+  const trigger = { ...read, starter: readStarter(read.starter) }
   const stored = str(row.provenance)
   return {
     id: row.id as string,
@@ -1399,6 +1478,8 @@ export interface BotSubagentSpec {
    * either name, `subagent_stop` or `thread_stop`) answers the same and never stops a later turn.
    */
   stops?: Array<{ call: string; state: string }>
+  /** The bot's session generation when this turn was started (`BotDispatchRow.session`). */
+  session?: BotSessionStamp
 }
 
 /** A work subagent's turn (`bot_subagent_runs`): its lifecycle and result are the run database's delegation. */
@@ -1457,6 +1538,15 @@ export const NOTICES_THREAD_KEY = '@notices'
  */
 export const GROUPS_THREAD_KEY = '@groups'
 
+/** One dispatch of a work's own thread (`BotStore.workerRuns`). */
+export interface BotWorkerRun {
+  activationId: string
+  n: number
+  runId: string | null
+  started: boolean
+  ended: boolean
+}
+
 /**
  * A bot's thread as the engine reads it: the home thread runs the owner's chat turns, the notices thread the notices'
  * chat turns, and the rest are a run's, a context's or a subagent's (`BotThreadRole`).
@@ -1473,6 +1563,8 @@ function roleOfRow(row: Row): BotThreadKind {
 function dispatchOf(row: Row): BotDispatchRow | undefined {
   // Only a dispatch written by the consult path can attach to a live main turn.
   if (row.kind === 'consult' && row.client_request_id !== `${row.activation_id}:c${row.n}`) return undefined
+  const { session: stamp, ...prompt } = JSON.parse(row.prompt_json as string) as BotDispatchRow['prompt'] & { session?: unknown }
+  const session = readSessionStamp(stamp)
   return {
     activationId: row.activation_id as string,
     n: num(row.n)!,
@@ -1481,7 +1573,8 @@ function dispatchOf(row: Row): BotDispatchRow | undefined {
     clientRequestId: row.client_request_id as string,
     runId: str(row.run_id),
     threadId: row.thread_id as string,
-    prompt: JSON.parse(row.prompt_json as string) as BotDispatchRow['prompt'],
+    prompt,
+    ...(session ? { session } : {}),
     policyDigest: row.policy_digest as string,
     deadlineMs: num(row.deadline_ms),
     prepaidMs: num(row.prepaid_ms),
@@ -1518,7 +1611,13 @@ export class BotStore {
     this.db = new ProfileDatabase({ profileHome: options.profileHome, name: 'bots', ...(options.clock ? { clock: options.clock } : {}), ...(options.fault ? { fault: options.fault } : {}) })
     try {
       this.copyBeforeMigration()
-      this.db.migrate(BOTS_MIGRATIONS)
+      // A preview used v32 for quotes before the waiting list shipped. Run the missing step
+      // as v33 in that database so its saved quotes and migration history stay intact.
+      const preview = this.db.userVersion() === 32 && this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'")
+      const migrations = preview ? BOTS_MIGRATIONS.map((step) =>
+        step.version === 33 ? { ...step, sql: BOTS_MIGRATIONS.find((prior) => prior.version === 32)!.sql } : step
+      ) : BOTS_MIGRATIONS
+      this.db.migrate(migrations)
       this.addMissingColumns()
     } catch (error) {
       this.db.close()
@@ -1653,13 +1752,16 @@ export class BotStore {
   }
 
   /** Creation metadata shares the durable cursor namespace, so clearing memory cannot erase a request's identity. */
-  recordCreation(botId: string, key: string, input: string): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `cursor:${key}`, JSON.stringify(input))
+  recordCreation(botId: string, key: string, first: { input: string; starter: Starter }): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `cursor:${key}`, JSON.stringify({ input: first.input, starter: first.starter }))
   }
 
-  botCreation(key: string): { botId: string; input: string } | undefined {
+  botCreation(key: string): { botId: string; input: string; starter: Starter } | undefined {
     const row = this.get('SELECT bot_id, value FROM bot_memory_state WHERE key = ?', `cursor:${key}`)
-    return row ? { botId: row.bot_id as string, input: JSON.parse(row.value as string) as string } : undefined
+    if (!row) return undefined
+    // One from before kept its words alone.
+    const first = JSON.parse(row.value as string) as string | { input: string; starter?: unknown }
+    return { botId: row.bot_id as string, ...(typeof first === 'string' ? { input: first, starter: 'unknown' } : { input: first.input, starter: readStarter(first.starter) }) }
   }
 
   unfinishedCreations(): Array<{ botId: string; key: string }> {
@@ -1791,22 +1893,31 @@ export class BotStore {
     this.run("DELETE FROM bot_memory_state WHERE bot_id = ? AND key LIKE 'sandbox-needs:%' AND substr(key, 15) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ? AND status = 'blocked' AND end_reason = 'sandbox')", botId, botId)
   }
 
-  /**
-   * That a Group turn used its memory, and every choice of its owner's that let it: kept as long as the turn itself, through a
-   * restart and a cleared history (`cursor:`, which `BotMemoryStore.wipe` keeps), and never moved with the bot.
-   */
-  markGroupMemory(botId: string, activationId: string, choice: string): void {
-    const marked = this.groupMemoryMarks(botId, activationId)
-    if (marked.includes(choice)) return
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', botId, `cursor:group-memory:${activationId}`, JSON.stringify([...marked, choice]))
+  /** What waits for the next message of activation `activationId` now (`toolImages`), in place of what was kept before. */
+  keepWaitingFiles(botId: string, activationId: string, files: readonly BotWaitingFile[]): void {
+    const key = `${WAITING_FILES_KEY}${activationId}`
+    if (files.length) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, this.stateToWrite(activationId, key, files))
+    else this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
   }
 
-  /** Throws when what was kept can't be read. */
-  groupMemoryMarks(botId: string, activationId: string): string[] {
-    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `cursor:group-memory:${activationId}`)
-    const marks: unknown = row ? JSON.parse(String(row.value)) : []
-    if (!Array.isArray(marks) || marks.some((mark) => typeof mark !== 'string')) throw new Error('Unreadable Group memory mark')
-    return marks
+  /** Read only this activation's files. The message transaction consumes them or leaves them for a retry. */
+  waitingFiles(botId: string, activationId: string): BotWaitingFile[] {
+    const key = WAITING_FILES_KEY + activationId
+    const row = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, key)
+    return row ? this.openState<BotWaitingFile[]>(key, String(row.value)) ?? [] : []
+  }
+
+  /** The chat turns that ended while files still waited for their message. */
+  endedChatsWithFiles(): BotActivationRow[] {
+    return this.all(`SELECT a.id FROM bot_memory_state s JOIN bot_activations a ON a.id = substr(s.key, ?) AND a.bot_id = s.bot_id
+      WHERE substr(s.key, 1, ?) = ? AND a.lane = 'chat' AND a.status IN ('done', 'failed', 'cancelled')`, WAITING_FILES_KEY.length + 1, WAITING_FILES_KEY.length, WAITING_FILES_KEY)
+      .flatMap(({ id }) => this.activation(String(id)) ?? [])
+  }
+
+  /** Drops what waited for a message no activation will write now. */
+  dropWaitingFiles(): void {
+    this.run(`DELETE FROM bot_memory_state WHERE substr(key, 1, ?) = ? AND substr(key, ?) NOT IN
+      (SELECT id FROM bot_activations WHERE status NOT IN ('done', 'failed', 'cancelled'))`, WAITING_FILES_KEY.length, WAITING_FILES_KEY, WAITING_FILES_KEY.length + 1)
   }
 
   // -- Grants ----------------------------------------------------------------------------------
@@ -1940,6 +2051,43 @@ export class BotStore {
     return row ? roleOfRow(row) : undefined
   }
 
+  /** A work thread and the one activation that holds it (or held it last); undefined for any other thread. */
+  workThread(threadId: string): { botId: string; activationId: string | null } | undefined {
+    const row = this.get("SELECT bot_id, activation_id FROM bot_threads WHERE thread_id = ? AND role = 'activation'", threadId)
+    return row ? { botId: row.bot_id as string, activationId: str(row.activation_id) } : undefined
+  }
+
+  /** The bot's activations recorded on a work thread that have not ended: at most its holder. */
+  unfinishedWorkOn(botId: string, threadId: string): string[] {
+    return this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND status NOT IN ('done', 'failed', 'cancelled') AND thread_id = ?", botId, threadId).map((row) => String(row.id))
+  }
+
+  /** Only reuse a worker once its side effects and continuations are settled. */
+  workerSettled(id: string): boolean {
+    return !this.unknownCalls(id).length && !this.unreadWorkNotes(id).length && !this.unreadWorkWaits(id).length &&
+      !this.get(`SELECT 1 FROM bot_activations a WHERE a.id = ? AND (
+        EXISTS (SELECT 1 FROM bot_dispatches WHERE activation_id = a.id AND
+          (kind = 'consult' OR ended_at IS NULL OR settled_by IS NULL OR run_id IS NULL OR (child_group IS NOT NULL AND exit_at IS NULL)))
+        OR EXISTS (SELECT 1 FROM bot_spend_reservations WHERE activation_id = a.id AND settled_at IS NULL)
+        OR EXISTS (SELECT 1 FROM bot_overlays WHERE activation_id = a.id)
+        OR EXISTS (SELECT 1 FROM bot_actions WHERE activation_id = a.id AND status IN ('open','approved','running','uncertain'))
+        OR EXISTS (SELECT 1 FROM bot_escalations WHERE activation_id = a.id AND status IN ('open','allowed_once'))
+        OR EXISTS (SELECT 1 FROM bot_questions WHERE activation_id = a.id AND (status = 'open' OR (status IN ('answered','defaulted') AND read_at IS NULL)))
+        OR EXISTS (SELECT 1 FROM bot_reminders WHERE work_id = a.id AND status = 'waiting')
+        OR EXISTS (SELECT 1 FROM bot_subagent_runs WHERE activation_id = a.id)
+        OR EXISTS (SELECT 1 FROM bot_jobs WHERE activation_id = a.id AND ended_at IS NULL)
+        OR EXISTS (SELECT 1 FROM bot_owner_ask_launches WHERE (activation_id = a.id OR work_id = a.id) AND state IN ('reserved','uncertain'))
+        OR EXISTS (SELECT 1 FROM bot_activations child WHERE child.bot_id = a.bot_id AND child.lane = 'run'
+          AND child.status NOT IN ('done','failed','cancelled') AND json_extract(child.trigger_json, '$.from') = a.id)
+      )`, id)
+  }
+
+  /** In the transaction that records the successor and its first dispatch. Never rewrite a dispatch's run binding. */
+  claimWorker(botId: string, threadId: string, previous: string, next: string): boolean {
+    return this.run(`UPDATE bot_threads SET activation_id = ? WHERE thread_id = ? AND bot_id = ?
+      AND role = 'activation' AND activation_id = ?`, next, threadId, botId, previous) === 1
+  }
+
   /** The bot's notices thread (`NOTICES_THREAD_KEY`), once its first notice turn made it. */
   noticesThread(botId: string): string | undefined {
     return str(this.get("SELECT thread_id FROM bot_threads WHERE bot_id = ? AND role = 'home' AND key = ?", botId, NOTICES_THREAD_KEY)?.thread_id) ?? undefined
@@ -2012,9 +2160,14 @@ export class BotStore {
     return this.all(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? AND status IN (${marks}) ORDER BY created_at, rowid`, botId, lane, ...statuses).map((row) => this.activationOf(row))
   }
 
-  /** A lane's newest activation, in the order they were made (two made in the same millisecond keep it). */
-  newestActivation(botId: string, lane: BotLane): BotActivationRow | undefined {
-    const row = this.get('SELECT * FROM bot_activations WHERE bot_id = ? AND lane = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', botId, lane)
+  /**
+   * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
+   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`).
+   */
+  newestOwnChatTurn(botId: string): BotActivationRow | undefined {
+    const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
+      AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
+      ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
 
@@ -2100,6 +2253,16 @@ export class BotStore {
     return this.run('UPDATE bot_activations SET trigger_json = ? WHERE id = ?', JSON.stringify({ ...row.trigger, owner }), id) > 0
   }
 
+  /** The devices the activation comes from, from now on. */
+  setStarter(id: string, starter: Starter): void {
+    this.run("UPDATE bot_activations SET trigger_json = json_remove(json_set(trigger_json, '$.starter', ?), '$.nextStarter') WHERE id = ?", starter, id)
+  }
+
+  /** The devices the activation comes from, from its next turn on; the turn that runs now keeps its own. */
+  setNextStarter(id: string, starter: Starter): void {
+    this.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.nextStarter', ?) WHERE id = ?", starter, id)
+  }
+
   /** A running activation waits for the internet, or no longer does. False when it is not running (or did not wait). */
   setOffline(id: string, offline: boolean): boolean {
     return offline
@@ -2153,7 +2316,7 @@ export class BotStore {
       ended ? 1 : 0, ended ? this.now() : null,
       id, ...from
     ) > 0
-    if (moved && group) this.keepWords(group, resultPlace(id), this.forgetful(id, patch.result!))
+    if (moved && group) this.keepWords(group, resultPlace(id), patch.result!)
     // None now: nor the words of an earlier one.
     const without = moved && patch.result !== undefined && !patch.result ? this.ofGroup(id) : undefined
     if (without) this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', without, resultPlace(id))
@@ -2166,18 +2329,9 @@ export class BotStore {
     if (group && this.wordsAt(group, resultPlace(id))) return
     this.db.transaction(() => {
       const set = this.run("UPDATE bot_activations SET result = ? WHERE id = ? AND status IN ('done', 'paused', 'waiting_grant', 'blocked') AND (result IS NULL OR result = '')", group ? '' : text, id) > 0
-      if (set && group) this.keepWords(group, resultPlace(id), this.forgetful(id, text))
+      if (set && group) this.keepWords(group, resultPlace(id), text)
     })
   }
-
-  /** The runtime of a Group turn's dispatch `n` said that it has no last message. */
-  setSilent(id: string, n: number): void {
-    const group = this.ofGroup(id)
-    if (group) this.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', group, silentPlace(id, n), '{}')
-  }
-
-  /** Whether a Group turn's last message is still on its way in this run of Mousse: the bot engine sets it. */
-  groupWordsOwed?: (activationId: string) => boolean
 
   deleteActivation(id: string): void {
     const group = this.ofGroup(id)
@@ -2316,12 +2470,62 @@ export class BotStore {
   insertDispatch(row: Pick<BotDispatchRow, 'activationId' | 'n' | 'kind' | 'clientRequestId' | 'threadId' | 'prompt' | 'policyDigest'> & { mainN?: number; send?: BotDispatchRow['send'] }): void {
     const prompt = hasWorkUpdates(row.prompt) ? { ...row.prompt, workTold: row.prompt.workTold ?? 'pending' } : row.prompt
     const group = this.ofGroup(row.activationId)
-    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), this.forgetful(row.activationId, prompt.text))
+    if (group) this.keepWords(group, promptPlace(row.activationId, row.n), prompt.text)
+    // Stamped here, whoever writes it: a resend of an earlier prompt runs under the generation of now.
+    const botId = str(this.get('SELECT bot_id FROM bot_activations WHERE id = ?', row.activationId)?.bot_id)
+    const session = botId ? { session: sessionStampInTx(this.db, botId) } : {}
     this.run(
       'INSERT INTO bot_dispatches(activation_id, n, kind, main_n, client_request_id, thread_id, prompt_json, policy_digest, send_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
+      row.activationId, row.n, row.kind, row.mainN ?? null, row.clientRequestId, row.threadId, JSON.stringify({ ...(group ? { ...prompt, text: KEPT_ELSEWHERE, ...APART } : prompt), ...session }), row.policyDigest, row.send && Object.keys(row.send).length ? JSON.stringify(row.send) : null
     )
     this.markWithNotices(row.activationId, row.prompt.merged)
+  }
+
+  // -- Private conversations (`memory/sessionGeneration.ts`) --------------------------------------
+
+  /** The stamp of what starts now. */
+  sessionStamp(botId: string): BotSessionStamp {
+    return this.db.transaction(() => sessionStampInTx(this.db, botId))
+  }
+
+  /** Whether a source of the bot's (or, for `history`, its whole history) went since `stamp` was given. */
+  sessionEnded(botId: string, stamp: BotSessionStamp | undefined, scope: 'source' | 'history' = 'source'): boolean {
+    return sessionEnded(this.db, botId, stamp, scope)
+  }
+
+  /** The same for the run a thread's message belongs to: a dispatch, or a subagent's turn. One nothing names has no stamp. */
+  runSessionEnded(botId: string, runId: string | undefined): boolean {
+    return this.sessionEnded(botId, runId === undefined ? undefined : this.dispatchByRun(runId)?.session ?? readSessionStamp(this.subagentRunByRun(runId)?.spec.session))
+  }
+
+  /**
+   * The dispatches that ran, or are to run, in a work's own thread, oldest first: whose turn each row of it is, also once
+   * another work goes on there. Undefined for any other thread (the chat's, a consult's, a subagent's).
+   */
+  workerRuns(botId: string, threadId: string): BotWorkerRun[] | undefined {
+    if (!this.get("SELECT 1 FROM bot_threads WHERE thread_id = ? AND bot_id = ? AND role = 'activation'", threadId, botId)) return undefined
+    return this.all('SELECT activation_id, n, run_id, started_at, ended_at FROM bot_dispatches WHERE thread_id = ? ORDER BY rowid', threadId)
+      .map((row) => ({ activationId: row.activation_id as string, n: num(row.n)!, runId: str(row.run_id), started: row.started_at !== null, ended: row.ended_at !== null }))
+  }
+
+  /** The thread's conversation when it may be gone on in; undefined when it must start anew (`workerSession`). */
+  workerSession(botId: string, threadId: string): BotWorkerSession | undefined {
+    return workerSession(this.db, botId, threadId)
+  }
+
+  /** In the transaction that starts a dispatch: the thread's conversation is that dispatch's, under its stamp. */
+  bindWorkerSession(botId: string, stamp: BotSessionStamp, session: BotWorkerSession): void {
+    bindWorkerSessionInTx(this.db, botId, stamp, session)
+  }
+
+  /** Whether an unbound thread may still hold a conversation: something ran there, or records of what did are gone. */
+  mayHoldSession(botId: string, threadId: string): boolean {
+    return sessionsFenced(this.db, botId) || Boolean(this.get('SELECT 1 FROM bot_dispatches WHERE thread_id = ? AND started_at IS NOT NULL LIMIT 1', threadId))
+  }
+
+  /** Every private conversation of the bot ends, in the caller's transaction (`resetBot`). */
+  endSessions(botId: string): void {
+    endSessionsInTx(this.db, botId, 'history')
   }
 
   /** The next dispatch number of an activation (main and consult dispatches share one sequence). */
@@ -2442,38 +2646,68 @@ export class BotStore {
    * part of it: that row is kept (and touched), and no second one opens, unless both rows are for different saved asks
    * of the owner: each ask then has its own job on the thread. A follow-up the bot did not hand off (no
    * turn: `activationId` empty, opened when the thread worked again) becomes this hand-off: its turn, request and asker
-   * are this one's. Returns the job's row.
-   * `device`: the device the job is held to from now on (`bot_jobs.device_json`), whichever row it is: the caller
-   * narrows it with the device of the job it joins (`BotEngine.openJob`). None for this computer's own.
+   * are this one's. `runId`: the run its message started or joined, when known. Returns the job's row.
    */
-  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; device?: SavedDevice }): BotJob {
+  openJob(row: Pick<BotJob, 'id' | 'botId' | 'activationId' | 'threadId' | 'title' | 'request' | 'askedBy' | 'ownerAsk'> & { project?: string; runId?: string }): BotJob {
     return this.db.transaction(() => {
       const newest = this.openJobOn(row.botId, row.threadId)
-      // Another of the owner's asks sent to a thread whose job works for an ask still gets a job of its own there, beside
-      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`).
-      const mine = row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk
-        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk)
+      // Another of the owner's asks sent to a thread that works on something else gets a job of its own there, beside
+      // that one: each ask keeps one job and its own report (`bot_jobs_open_by_owner_ask`). A job with no ask becomes the
+      // ask's only when it follows the run the ask's message started, or is from before runs were recorded.
+      const apart = row.ownerAsk && newest && (newest.ownerAsk ? newest.ownerAsk !== row.ownerAsk : !this.jobFollows(newest, row.runId))
+      const mine = apart
+        ? this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND owner_ask_id = ? AND ended_at IS NULL', row.botId, row.threadId, row.ownerAsk!)
         : undefined
-      const open = mine ? jobOf(mine) : row.ownerAsk && newest?.ownerAsk && newest.ownerAsk !== row.ownerAsk ? undefined : newest
+      const open = mine ? jobOf(mine) : apart ? undefined : newest
       const now = this.now()
-      const device = row.device ? JSON.stringify(deviceToSave(row.device)) : null
       // A job keeps the owner's ask it was opened for.
       const ask = open?.ownerAsk ?? row.ownerAsk ?? null
       if (open && open.activationId === '' && row.activationId) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, device, ask, open.id)
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, activation_id = ?, request = ?, asked_by = ?, owner_ask_id = ? WHERE id = ?', now, row.title, row.activationId, row.request, row.askedBy, ask, open.id)
         return this.job(open.id)!
       }
       if (open) {
-        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, device_json = ?, owner_ask_id = ? WHERE id = ?', now, row.title, device, ask, open.id)
+        this.run('UPDATE bot_jobs SET updated_at = ?, title = ?, owner_ask_id = ? WHERE id = ?', now, row.title, ask, open.id)
         return this.job(open.id)!
       }
       this.run(
-        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, device_json, owner_ask_id)
-         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?, ?)`,
-        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, device, ask
+        `INSERT INTO bot_jobs(id, bot_id, activation_id, thread_id, title, project, request, asked_by, state, created_at, updated_at, owner_ask_id)
+         VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'running', ?, ?, ?)`,
+        row.id, row.botId, row.activationId, row.threadId, row.title, row.project ?? null, row.request, row.askedBy, now, now, ask
       )
       return this.job(row.id)!
     })
+  }
+
+  /**
+   * Ties job `job` to a request it made: `key`, its launch or message, and `runId`, the run that took it. Without a run
+   * the row is a marker until the run's own request key, or a later receipt, names it. Kept in the transaction that
+   * attaches the job, and dropped when the job ends (`moveJob`); an ask's launches stay in its ledger.
+   */
+  bindJob(job: Pick<BotJob, 'id' | 'botId'>, bound: { key?: string; runId?: string }): void {
+    const attempt = bound.key ?? bound.runId
+    if (!attempt) return
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value',
+      job.botId, `${JOB_BINDING_KEY}${job.id}:${attempt}`, JSON.stringify({ v: 1, ...(bound.key ? { key: bound.key } : {}), ...(bound.runId ? { run: bound.runId } : { pending: true }) }))
+  }
+
+  /** What `bindJob` kept for the job. A row of an unknown version ties it to nothing. */
+  jobBindings(job: Pick<BotJob, 'id' | 'botId'>): Array<{ key?: string; runId?: string }> {
+    // Every key after `<job>:` sorts before `<job>;`.
+    return this.all('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`).flatMap((row) => {
+      const bound = JSON.parse(String(row.value)) as { v?: unknown; key?: string; run?: string }
+      return bound.v === 1 ? [{ ...(bound.key ? { key: bound.key } : {}), ...(bound.run ? { runId: bound.run } : {}) }] : []
+    })
+  }
+
+  /** Whether an open job follows run `runId`: it is tied to it, or to no run at all (an older build's). */
+  jobFollows(job: Pick<BotJob, 'id' | 'botId'>, runId: string | undefined): boolean {
+    const bound = this.jobBindings(job)
+    return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
+  }
+
+  private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`)
   }
 
   /**
@@ -2507,7 +2741,10 @@ export class BotStore {
    * out to be work of an owner's ask, whose own job takes it over. False when the row is anything else.
    */
   dropObservedFollowUp(id: string): boolean {
-    return this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+    const job = this.job(id)
+    const dropped = this.run("DELETE FROM bot_jobs WHERE id = ? AND activation_id = '' AND owner_ask_id IS NULL AND notices = 0", id) > 0
+    if (dropped && job) this.unbindJob(job)
+    return dropped
   }
 
   /** The bot's jobs of the owner's ask `ownerAsk`, newest first, ended or not. */
@@ -2519,14 +2756,6 @@ export class BotStore {
   openJobOn(botId: string, threadId: string): BotJob | undefined {
     const row = this.get('SELECT * FROM bot_jobs WHERE bot_id = ? AND thread_id = ? AND ended_at IS NULL ORDER BY created_at DESC LIMIT 1', botId, threadId)
     return row ? jobOf(row) : undefined
-  }
-
-  /**
-   * The device job `id` is held to (`bot_jobs.device_json`); one saved that can't be read is read-only (`savedDevice`).
-   * Undefined when none is saved: this computer's own, or a job an older build opened (`BotEngine.jobDevice`).
-   */
-  jobDevice(id: string): SavedDevice | undefined {
-    return deviceOf(this.get('SELECT device_json FROM bot_jobs WHERE id = ?', id)?.device_json).device
   }
 
   job(id: string): BotJob | undefined {
@@ -2566,6 +2795,14 @@ export class BotStore {
     return this.all('SELECT * FROM bot_jobs WHERE ended_at IS NULL ORDER BY created_at LIMIT ?', limit).map(jobOf)
   }
 
+  /** What chat turn `activationId` gave its own work: the title and brief of each it started, and the notes it passed on. */
+  workGiven(botId: string, activationId: string): string[] {
+    return this.all(`SELECT json_extract(trigger_json, '$.title') || ' ' || json_extract(trigger_json, '$.input') AS text FROM bot_activations
+        WHERE bot_id = ? AND lane = 'run' AND json_extract(trigger_json, '$.kind') = 'work' AND json_extract(trigger_json, '$.from') = ?
+      UNION ALL SELECT note.text FROM bot_work_notes note JOIN bot_messages said ON said.id = note.from_message
+        WHERE note.bot_id = ? AND said.activation_id = ?`, botId, activationId, botId, activationId).map((row) => String(row.text))
+  }
+
   /** The bot's newest jobs, by when they last changed; `since`: only those changed after it. */
   recentJobs(botId: string, limit: number, since?: string): BotJob[] {
     return (since
@@ -2579,10 +2816,13 @@ export class BotStore {
    */
   moveJob(id: string, from: BotJobState, state: BotJobState, change: { line?: string; notice?: boolean } = {}): boolean {
     const now = this.now()
-    return this.run(
+    const ended = BOT_JOB_ENDED.has(state)
+    const moved = this.run(
       `UPDATE bot_jobs SET state = ?, line = COALESCE(?, line), updated_at = ?, ended_at = ?, notices = notices + ? WHERE id = ? AND state = ? AND ended_at IS NULL`,
-      state, change.line ?? null, now, BOT_JOB_ENDED.has(state) ? now : null, change.notice ? 1 : 0, id, from
+      state, change.line ?? null, now, ended ? now : null, change.notice ? 1 : 0, id, from
     ) > 0
+    if (moved && ended) this.unbindJob(this.job(id)!)
+    return moved
   }
 
   /** The runtime compacted the turn's context. */
@@ -2758,7 +2998,7 @@ export class BotStore {
     return this.run("UPDATE bot_escalations SET status = 'withdrawn', answered_at = ? WHERE activation_id = ? AND status = 'open'", this.now(), activationId)
   }
 
-  /** Withdraws every open ask of a bot (it was deleted). */
+  /** Withdraws every open ask when a bot is deleted or its grant is revoked. */
   withdrawAsks(botId: string): number {
     return this.run("UPDATE bot_escalations SET status = 'withdrawn', answered_at = ? WHERE bot_id = ? AND status = 'open'", this.now(), botId)
   }
@@ -2819,9 +3059,12 @@ export class BotStore {
    * activation and lane of the latest dispatch that ran on it (a home or context thread serves many).
    */
   captureThreads(): Array<{ threadId: string; botId: string; role: BotThreadKind; activationId: string | null; lastActivation: { id: string; lane: BotLane } | null }> {
+    // Each thread's latest dispatch, found in one pass over them: `bot_dispatches` has no index by thread.
     return this.all(`SELECT t.*, a.id AS last_id, a.lane AS last_lane FROM bot_threads t
       JOIN bot_registry r ON r.bot_id = t.bot_id AND r.deleted_at IS NULL
-      LEFT JOIN bot_activations a ON a.id = (SELECT d.activation_id FROM bot_dispatches d WHERE d.thread_id = t.thread_id ORDER BY d.rowid DESC LIMIT 1)`)
+      LEFT JOIN (SELECT thread_id, MAX(rowid) AS last FROM bot_dispatches GROUP BY thread_id) l ON l.thread_id = t.thread_id
+      LEFT JOIN bot_dispatches d ON d.rowid = l.last
+      LEFT JOIN bot_activations a ON a.id = d.activation_id`)
       .map((row) => ({
         threadId: row.thread_id as string,
         botId: row.bot_id as string,
@@ -2884,7 +3127,7 @@ export class BotStore {
   }
 
   /**
-   * Moves a bot's unfinished activations from one grant to its wider successor ("Allow for this bot"); with `only`, just
+   * Moves a bot's unfinished activations from one grant to its successor; with `only`, just
    * that activation, and the others on the old grant stay where they are.
    */
   regrant(botId: string, fromDigest: string, toDigest: string, revision: string, only?: string): void {
@@ -2899,62 +3142,28 @@ export class BotStore {
 
   /**
    * Inserts a chat row; inside the caller's transaction, so its journal row joins it. False when a
-   * row with the same id or client request id exists already.
+   * row with the same id or client request id exists already. A row takes the next `seq`, or the one given (`placeAbove`).
+   * The owner's leaves `PLACES_ABOVE_OWNER` free before its own.
    */
-  insertMessage(row: Omit<BotMessageRow, 'seq' | 'tell' | 'tellAt' | 'toldAt'>): boolean {
+  insertMessage(row: Omit<BotMessageRow, 'seq' | 'tell' | 'tellAt' | 'toldAt'>, seq: number | null = null): boolean {
     // A tool's chip can quote what was asked. No window shows a Group turn's row, so it keeps none.
     const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId) !== undefined
+    if (row.author === 'owner' && !group) seq = this.nextSeq() + PLACES_ABOVE_OWNER
     const inserted = this.run(
-      'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
+      'INSERT INTO bot_messages(seq, id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken, quotes_json, streamed_as) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      seq, row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
-      row.cards?.length ? JSON.stringify(row.cards) : null
+      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0, row.quotes?.length ? JSON.stringify(row.quotes) : null, row.streamedAs ?? null
     ) > 0
-    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), this.forgetful(row.activationId, row.text))
+    if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), row.text)
     return inserted
   }
 
-  /**
-   * The question a Group turn asked its channel (`BotEngine.askInGroup`), for the Group bridge to post, also after a
-   * restart. Clearing the bot's history takes it, as it takes the turn's words; one the bridge took over is on its way.
-   */
-  saveGroupQuestion(botId: string, activationId: string, question: BotGroupQuestion): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, `group-question:${activationId}`, this.stateToWrite(activationId, `group-question:${activationId}`, question))
-    // The bridge may read one long after its turn ended, while its post waits: kept for 30 days, however many there are.
-    const old = new Date(Date.parse(this.now()) - 30 * 86_400_000).toISOString()
-    this.run("DELETE FROM bot_memory_state WHERE bot_id = ?1 AND key GLOB 'group-question:*' AND substr(key, 16) NOT IN (SELECT id FROM bot_activations WHERE bot_id = ?1 AND (ended_at IS NULL OR ended_at > ?2))", botId, old)
-  }
-
-  groupQuestion(activationId: string): BotGroupQuestion | undefined {
-    const row = this.get("SELECT s.value FROM bot_memory_state s JOIN bot_activations a ON a.bot_id = s.bot_id WHERE a.id = ? AND s.key = 'group-question:' || a.id", activationId)
-    return row ? this.openState<BotGroupQuestion>(`group-question:${activationId}`, String(row.value)) : undefined
-  }
-
-  /**
-   * What a chat turn said, in order: its answer, never a card, a notice or an error. Throws `GroupWordsUnreadable` while
-   * it is kept but can't be read.
-   */
-  turnReplies(activationId: string): string[] {
-    const rows = this.all("SELECT id, text FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND kind = 'text' AND ask_id IS NULL AND error_json IS NULL ORDER BY seq", activationId)
-    const group = this.ofGroup(activationId)
-    if (!group) return rows.map((row) => String(row.text))
-    const said = rows.map((row) => (row.text ? { text: String(row.text) } : this.wordsAt(group, messagePlace(String(row.id))) ?? { text: '' }))
-    if (said.some((words) => 'unreadable' in words && words.unreadable === 'away')) throw new GroupWordsUnreadable()
-    const kept = said.flatMap((words) => ('text' in words ? [words.text] : []))
-    if (kept.length && kept.length === rows.length) return kept
-    // The chat's copy is not there, or lost: the turn's own is written there again (`BotEngine.postGroupReplyLeft`).
-    if (this.activation(activationId)?.wordsUnreadable?.result === 'away') throw new GroupWordsUnreadable()
-    return []
-  }
-
-  /** Takes away the chat row of a Group turn's reply whose words are lost, so that it can be written again. */
-  dropLostReply(row: BotActivationRow, messageId: string): void {
-    const kept = this.wordsAt(row.botId, messagePlace(messageId))
-    if (!kept || 'text' in kept || kept.unreadable !== 'gone') return
-    this.db.transaction(() => {
-      this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, messagePlace(messageId))
-      this.run('DELETE FROM bot_messages WHERE id = ? AND activation_id = ?', messageId, row.id)
-    })
+  /** What the bot's own history calls a chat message (`[j12 · …]` in its chat, `memory_read`); undefined when it has no row of it. */
+  messageRef(botId: string, messageId: string): string | undefined {
+    if (!this.get("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'bot_journal'")) return undefined
+    const row = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${messageId}`)
+    return row ? `j${String(row.seq)}` : undefined
   }
 
   // -- The words of chat Groups (`GroupWords`) ---------------------------------------------------
@@ -2963,18 +3172,6 @@ export class BotStore {
   private ofGroup(activationId: string | null | undefined): string | undefined {
     const row = activationId ? this.get('SELECT bot_id, idempotency_key FROM bot_activations WHERE id = ?', activationId) : undefined
     return row && isGroupTurnKey(String(row.idempotency_key)) ? String(row.bot_id) : undefined
-  }
-
-  /**
-   * What owners had bots forget since Mousse started, and the Group turns the bot had then. An answer of such a turn may
-   * still be on its way, in whichever step of its end: it is cut where it is kept (`forgetful`), as no step can miss that.
-   * A later turn's words are its own: a password may be a word like "done".
-   */
-  private readonly forgotten: { cut: (text: string) => string; turns: ReadonlySet<string> }[] = []
-
-  /** Words of Group turn `turn` without what was forgotten since it began. */
-  private forgetful(turn: string | null | undefined, text: string, json = false): string {
-    return this.forgotten.reduce((words, { cut, turns }) => (!turn || !turns.has(turn) ? words : json ? cutJson(words, cut) : cut(words)), text)
   }
 
   private keepWords(botId: string, place: string, text: string): void {
@@ -3027,7 +3224,7 @@ export class BotStore {
   stateToWrite(activationId: string, key: string, value: unknown): string {
     const plain = JSON.stringify(value)
     const group = this.ofGroup(activationId)
-    return group ? JSON.stringify({ words: this.words.seal(key, this.forgetful(activationId, plain, true)) }) : plain
+    return group ? JSON.stringify({ words: this.words.seal(key, plain) }) : plain
   }
 
   /** What `stateToWrite` kept. Throws while it can't be read; undefined when a restart lost it. */
@@ -3041,43 +3238,8 @@ export class BotStore {
   }
 
   /**
-   * Whether a Group turn can go no further with what is kept of it: it had not ended and what it was asked can't be read,
-   * or it ended and a restart without a vault lost what it said. The Group still has the message, so it is asked again:
-   * once (`markGroupTurnAgain`), and never a turn of an earlier version. One that stopped until its owner decides is not
-   * lost: it stays as it is, and when the owner has it go on, it ends for its lost words (`GROUP_WORDS_LOST`).
-   */
-  groupTurnLost(row: BotActivationRow): boolean {
-    if (!isGroupTurnKey(row.idempotencyKey) || !isApart(row.trigger) || this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, againPlace(row.id))) return false
-    if (row.endReason === GROUP_WORDS_LOST) return true
-    if (!row.endedAt) return (row.status === 'queued' || row.status === 'running') && row.wordsUnreadable?.input !== undefined
-    // Stopped by its owner, or by what the owner took back: that stands.
-    if (row.status === 'cancelled' && OWNER_ENDED.has(row.endReason ?? '')) return false
-    // What it asked its Group, however else it ended and whatever else it said.
-    const asked = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, `group-question:${row.id}`)
-    const words = asked && (JSON.parse(String(asked.value)) as { words?: unknown }).words
-    const question = isProtectedWords(words) ? this.words.open(`group-question:${row.id}`, words) : undefined
-    if (question && 'unreadable' in question && question.unreadable === 'gone') return true
-    if (row.status !== 'done') return false
-    // Its own copy of the answer is there: that is written to the chat again.
-    if (row.result || row.wordsUnreadable?.result === 'away') return false
-    const said = this.all("SELECT id FROM bot_messages WHERE activation_id = ? AND author = 'bot'", row.id)
-    const gone = (id: unknown) => { const kept = this.wordsAt(row.botId, messagePlace(String(id))); return kept !== undefined && 'unreadable' in kept && kept.unreadable === 'gone' }
-    if (said.length) return said.some((message) => gone(message.id))
-    if (row.wordsUnreadable?.result === 'gone') return true
-    // Nothing is there. It said nothing only if its runtime told so: else its answer never came, or is still on its way.
-    const last = this.lastMainDispatch(row.id)?.n
-    const silent = last !== undefined && this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, silentPlace(row.id, last)) !== undefined
-    return !silent && !this.groupWordsOwed?.(row.id)
-  }
-
-  /** Group turn `id` stands in for one that was lost: lost too, it is not asked a third time. */
-  markGroupTurnAgain(botId: string, id: string): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, againPlace(id), '{}')
-  }
-
-  /**
-   * Told of each such cut, in its transaction: a failure undoes it (the Group bridge keeps words of its own,
-   * `GroupBotBridge.forget`). Returns what takes its part back, run when that transaction fails later.
+   * Told of each such cut, in its transaction: a failure undoes it (the saved replies of the bot's Groups hold words of
+   * their own, `forgetSavedReplies`). Returns what takes its part back, run when that transaction fails later.
    */
   onGroupWordsCut?: (botId: string, cut: (text: string) => string) => () => void
 
@@ -3087,39 +3249,26 @@ export class BotStore {
   }
 
   private cutGroupWordsInTx(botId: string, cut: (text: string) => string): void {
-    for (const { key, value } of this.all("SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*')", botId)) {
+    for (const { key, value } of this.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB '${WAITING_FILES_KEY}*')`, botId)) {
       const place = String(key)
       const kept = (JSON.parse(String(value)) as { words?: unknown }).words
       if (!isProtectedWords(kept)) continue
       const opened = this.words.open(place, kept)
       if ('unreadable' in opened) {
-        // It may hold the password, and nothing could tell later: it goes. What still waited for it is asked again.
+        // It may hold the password, and nothing could tell later: it goes.
         if (opened.unreadable === 'away') this.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ words: LOST_WORDS }), botId, place)
         continue
       }
-      // A question or a draft is JSON: only the words in it are cut.
+      // A question is JSON: only the words in it are cut.
       const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
-    const forgotten = { cut, turns: new Set(this.all("SELECT id FROM bot_activations WHERE bot_id = ? AND idempotency_key GLOB 'botmsg:group-*'", botId).map(({ id }) => String(id))) }
-    this.forgotten.push(forgotten)
-    this.db.onRollback(() => this.forgotten.splice(this.forgotten.indexOf(forgotten), 1))
     const undo = this.onGroupWordsCut?.(botId, cut)
     if (undo) this.db.onRollback(undo)
   }
 
-  /** Takes a lost Group turn away with its mention's row, so that the mention can be taken again under its key. */
-  dropLostGroupTurn(row: BotActivationRow, mentionRowId: string): void {
-    for (const { id } of this.all('SELECT id FROM bot_messages WHERE bot_id = ? AND (id = ? OR activation_id = ?)', row.botId, mentionRowId, row.id)) {
-      this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', row.botId, messagePlace(String(id)))
-      this.run('DELETE FROM bot_messages WHERE id = ?', String(id))
-    }
-    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key IN (?, ?)', row.botId, `draft:${row.id}`, `group-question:${row.id}`)
-    this.deleteActivation(row.id)
-  }
-
   message(id: string): BotMessageRow | undefined {
-    const row = this.get('SELECT * FROM bot_messages WHERE id = ?', id)
+    const row = this.get(`SELECT *, ${WORKED_MS} FROM bot_messages WHERE id = ?`, id)
     return row ? this.messageOf(row) : undefined
   }
 
@@ -3167,13 +3316,28 @@ export class BotStore {
   /** A page of a bot's chat, oldest first: the `limit` rows before `beforeSeq` (the newest without it). */
   messages(botId: string, options: { beforeSeq?: number; limit: number }): BotMessageRow[] {
     const rows = options.beforeSeq === undefined
-      ? this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.limit)
-      : this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND seq < ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.beforeSeq, options.limit)
+      ? this.all(`SELECT *, ${WORKED_MS} FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.limit)
+      : this.all(`SELECT *, ${WORKED_MS} FROM bot_messages WHERE bot_id = ? AND seq < ? AND ${SHOWN_MESSAGE} ORDER BY seq DESC LIMIT ?`, botId, options.beforeSeq, options.limit)
     return rows.map((row) => this.messageOf(row)).reverse()
   }
 
-  /** All owner-visible messages of `botId`, oldest first. */
-  /** The messages held while the owner types (`held`), of one bot or of every bot, oldest first. */
+  /** The messages of `botId` only its list has (`LISTED_MESSAGE`), oldest first. */
+  listedMessages(botId: string): BotMessageRow[] {
+    return this.all(`SELECT * FROM bot_messages INDEXED BY bot_messages_waiting WHERE bot_id = ? AND ${LISTED_MESSAGE} ORDER BY seq`, botId).map((row) => this.messageOf(row))
+  }
+
+  /** Message `id` of the bot's chat, when its owner sees it there (`SHOWN_MESSAGE`). */
+  shownMessage(botId: string, id: string): BotMessageRow | undefined {
+    const row = this.get(`SELECT * FROM bot_messages WHERE id = ? AND bot_id = ? AND ${SHOWN_MESSAGE}`, id, botId)
+    return row && this.messageOf(row)
+  }
+
+  /** When the oldest message held for `botId`'s owner (`held`) was written; undefined when none is. */
+  heldSince(botId: string): string | undefined {
+    return str(this.get('SELECT MIN(at) AS at FROM bot_messages INDEXED BY bot_messages_held WHERE bot_id = ? AND held IS NOT NULL', botId)?.at) ?? undefined
+  }
+
+  /** The messages held for the owner (`held`), of one bot or of every bot, oldest first. */
   heldMessages(botId?: string): BotMessageRow[] {
     return (botId === undefined
       ? this.all('SELECT * FROM bot_messages WHERE held IS NOT NULL ORDER BY seq')
@@ -3187,14 +3351,46 @@ export class BotStore {
    * from before a clear never covers a row that comes after it.
    */
   postHeldMessage(id: string, at: string): void {
-    const seq = Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
-      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
-    if (!this.run(`UPDATE bot_messages SET seq = ?, at = ?,
+    this.atEnd((seq) => this.run(`UPDATE bot_messages SET seq = ?, at = ?,
       tell = CASE held WHEN 'quiet' THEN NULL ELSE held END, tell_at = CASE held WHEN 'quiet' THEN NULL ELSE ? END, held = NULL
-      WHERE id = ? AND held IS NOT NULL`, seq, at, at, id)) return
-    this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
+      WHERE id = ? AND held IS NOT NULL`, seq, at, at, id))
   }
 
+  /**
+   * A waiting message comes into the chat (`BotChatProjection.bringUp`): it moves to its end, as the bot says it now. Its
+   * owner is there, so nothing more is told of it. False when it was not waiting.
+   */
+  bringUpMessage(id: string, at: string): boolean {
+    return this.atEnd((seq) => this.run('UPDATE bot_messages SET seq = ?, at = ?, waiting = 0, tell = NULL, tell_at = NULL WHERE id = ? AND waiting = 1', seq, at, id))
+  }
+
+  /**
+   * Where words of the bot that began to show at `since` stand: above the first message its owner sent after that, in
+   * one of the places that message left free (`insertMessage`). Undefined when they sent none, or no place is left.
+   */
+  placeAbove(botId: string, since: string): { seq: number; at: string } | undefined {
+    const next = this.get(`SELECT seq, at FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND at > ? AND ${SHOWN_MESSAGE} ORDER BY seq LIMIT 1`, botId, since)
+    if (!next) return undefined
+    const first = Number(next.seq) - PLACES_ABOVE_OWNER
+    const seq = Math.max(first, Number(this.get('SELECT MAX(seq) AS seq FROM bot_messages WHERE seq < ?', Number(next.seq))?.seq ?? 0) + 1)
+    return seq < Number(next.seq) ? { seq, at: String(next.at) } : undefined
+  }
+
+  /** The next `seq`: from the counter every new row's comes from, never handed out twice, deleted rows included. */
+  private nextSeq(): number {
+    return Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
+      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
+  }
+
+  /** Runs `move` with the next `seq`, which counts as handed out once a row took it. */
+  private atEnd(move: (seq: number) => number): boolean {
+    const seq = this.nextSeq()
+    if (!move(seq)) return false
+    this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
+    return true
+  }
+
+  /** All owner-visible messages of `botId`, oldest first. */
   allShownMessages(botId: string): BotMessageRow[] {
     return this.all(`SELECT * FROM bot_messages WHERE bot_id = ? AND ${SHOWN_MESSAGE} ORDER BY seq ASC`, botId).map((row) => this.messageOf(row))
   }
@@ -3259,9 +3455,9 @@ export class BotStore {
     return row ? this.messageOf(row) : undefined
   }
 
-  /** The bot's messages after the owner's read marker. */
+  /** The bot's messages after the owner's read marker, with those only its list has (`LISTED_MESSAGE`). */
   unread(botId: string, readSeq: number): number {
-    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND ${SHOWN_MESSAGE}`, botId, readSeq)?.n ?? 0)
+    return Number(this.get(`SELECT COUNT(*) AS n FROM bot_messages WHERE bot_id = ? AND author = 'bot' AND seq > ? AND (${SHOWN_MESSAGE} OR (${LISTED_MESSAGE} AND held IS NULL))`, botId, readSeq)?.n ?? 0)
   }
 
   /** The 30-day purge: every row of a bot's asks, activations (with their dispatches, counts and spend), grants and context generations. */
@@ -3323,6 +3519,11 @@ export class BotStore {
   /** The bot's chat questions that are open and shown (their bubble is posted), oldest first. */
   openChatQuestions(botId: string): BotQuestionRow[] {
     return this.all("SELECT * FROM bot_questions WHERE bot_id = ? AND lane = 'chat' AND status = 'open' AND message_id IS NOT NULL ORDER BY created_at, rowid", botId).map(questionOf)
+  }
+
+  /** The bot's shown chat questions that other turns than `activationId` asked and that were answered, skipped or defaulted after `at`. */
+  chatQuestionsSettledSince(botId: string, activationId: string, at: string): BotQuestionRow[] {
+    return this.all("SELECT * FROM bot_questions WHERE bot_id = ? AND activation_id <> ? AND lane = 'chat' AND status IN ('answered', 'defaulted') AND message_id IS NOT NULL AND answered_at > ?", botId, activationId, at).map(questionOf)
   }
 
   /** The bubble carrying a question is posted; `nextAt`: when its first follow-up is due (null: none). */
@@ -3399,16 +3600,13 @@ export class BotStore {
   }
 
   /**
-   * The owner wrote something else: the bot's open, shown chat questions are moved on (closed); the ones moved. Not
-   * `answering`, nor the questions the same turn asked with it (one batch, shown together): answering one leaves the
-   * others open, with their defaults. Nor a thread's question the bot showed (`relay`): the thread still waits on it, so
-   * it stays open until it is answered, skipped or closed there.
+   * Where the owner last wrote in a bot's chat past its questions: the `seq` of their newest message there that answered
+   * none, or 0. What they said and still waits (`holdSpoken`) is not counted: nothing has read it.
    */
-  moveOnQuestions(botId: string, byMessage: string, answering?: Pick<BotQuestionRow, 'id' | 'activationId' | 'dispatchN'>): BotQuestionRow[] {
-    const open = this.openChatQuestions(botId).filter((question) => !question.spec.relay && (!answering ||
-      (question.id !== answering.id && !(question.activationId === answering.activationId && question.dispatchN === answering.dispatchN))))
-    const at = this.now()
-    return open.filter((question) => this.run("UPDATE bot_questions SET status = 'moved_on', answer_message = ?, answered_at = ?, next_at = NULL WHERE id = ? AND status = 'open'", byMessage, at, question.id) > 0)
+  ownerWrotePastSeq(botId: string): number {
+    const waiting = this.spokenWaits(botId).map((wait) => wait.activationId)
+    return num(this.get(`SELECT MAX(seq) AS seq FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND question_id IS NULL
+      AND (activation_id IS NULL OR activation_id NOT IN (${waiting.map(() => '?').join(', ')}))`, botId, ...waiting)?.seq) ?? 0
   }
 
   /** Whether this database holds the memory store's tables: absent where bots run without memory. */
@@ -3459,7 +3657,8 @@ export class BotStore {
    * The bot takes back its own open question (`question_withdraw`, issue #1446): compare-and-set on the question, the bot
    * and the activation that asked it, so no other bot's or other work's question is touched, and an answer that came
    * first is kept. Read at once: it is not one the owner forgot, and no continuation says to ask it again. False when it
-   * was not this caller's open question.
+   * was not this caller's open question. The engine names the activation that asked (`BotEngine.withdrawQuestion`), after
+   * deciding that this caller may.
    */
   withdrawOwnQuestion(id: string, botId: string, activationId: string): boolean {
     const at = this.now()
@@ -3556,13 +3755,12 @@ export class BotStore {
 
   // -- Reminders (bot_reminders, v6): a bot's one-off times; repeating ones are schedules in the shared store --------
 
-  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'device'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'snoozedFrom' | 'workId' | 'device'>>): void {
-    const device = deviceToSave(row.device)
+  insertReminder(row: Omit<BotReminderRow, 'workId' | 'status' | 'deliveredAt' | 'messageId' | 'activationId' | 'wake' | 'event' | 'fired' | 'chain' | 'exchange' | 'snoozedFrom' | 'ownerSet' | 'ownerBegan' | 'webhookRooted'> & Partial<Pick<BotReminderRow, 'wake' | 'event' | 'chain' | 'exchange' | 'ownerSet' | 'ownerBegan' | 'webhookRooted' | 'snoozedFrom' | 'workId'>>): void {
     this.run(
-      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, device_json) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO bot_reminders(id, bot_id, due_at, text, work_title, work_brief, reply_to, created_at, status, wake, event_json, chain, exchange, owner_set, owner_began, webhook_rooted, snoozed_from, work_id, starter) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
       row.id, row.botId, row.dueAt, row.text, row.work?.title ?? null, row.work?.brief ?? null, row.replyTo, row.createdAt,
       row.wake ? 1 : 0, row.event ? JSON.stringify(row.event) : null, row.chain ?? 0, row.exchange ?? 0, row.ownerSet == null ? null : row.ownerSet ? 1 : 0, row.ownerBegan ? 1 : 0, row.webhookRooted ? 1 : 0, row.snoozedFrom ?? null, row.workId ?? null,
-      device ? JSON.stringify(device) : null
+      row.starter
     )
   }
 
@@ -3828,6 +4026,10 @@ export class BotStore {
     return this.run("UPDATE bot_reminders SET event_json = ?, due_at = ? WHERE id = ? AND status = 'waiting' AND wake = 1 AND fired_json IS NULL", JSON.stringify(event), dueAt, id) > 0
   }
 
+  quoteContextForgotten(botId: string, messageId: string): boolean {
+    return !!this.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `quote-private:${messageId}`)
+  }
+
   messageForgotten(botId: string, messageId: string): boolean {
     return !!this.get('SELECT 1 FROM bot_journal WHERE bot_id = ? AND source_key = ? AND redacted_at IS NOT NULL', botId, `bm:${messageId}`)
   }
@@ -3934,6 +4136,12 @@ export class BotStore {
   deleteMessages(botId: string): void {
     this.dropSpokenWaits(botId)
     this.run('DELETE FROM bot_messages WHERE bot_id = ?', botId)
+  }
+
+  /** The words, cards and files of the bot's messages that name `part`, as they are stored. */
+  wordsNaming(botId: string, part: string): string {
+    return this.all("SELECT ifnull(text, '') || char(10) || ifnull(cards_json, '') || char(10) || ifnull(attachments_json, '') AS words FROM bot_messages WHERE bot_id = ? AND instr(words, ?) > 0", botId, part)
+      .map((row) => row.words as string).join('\n')
   }
 
   /** The bot's threads, for the delete and the purge. */

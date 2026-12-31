@@ -1,3 +1,4 @@
+import { readStarter, type Starter } from '../../../shared/access'
 import type { RpcId, NodeId, UserId } from '../../../shared/net'
 import { NetError } from '../../../shared/net'
 import { isEngineCaller, type Clock, type RpcContext, type RpcDispatcher, type RpcMethod } from '../../net/contracts'
@@ -12,6 +13,11 @@ import { REMOTE_MESSAGE_IMAGES_MAX_DATA_CHARS } from '../../../shared/imageLimit
 import { canonicalJson } from '../../net/sync/codec'
 import { ReplyPages } from '../routed/pages'
 import type { RoutedPaged } from '../../../shared/bridge/routed'
+import { REFUSAL_WORDS } from '../../../shared/access'
+import { isReadCall } from '../../access/reachable'
+import { readerAnswer } from '../../access/readerAnswers'
+import { ReaderView, type ReaderServices } from '../../access/readerView'
+import type { AccessGate } from '../../access/AccessGate'
 
 /** A chat mode a remote node may pick: built-in, or one skill. */
 export type RemoteChatMode = string | { type: 'skill'; skillId: string }
@@ -64,7 +70,7 @@ export interface RemoteBackendPort {
    * run's own signal ends only the turn it carries). With `runId`, the run the device saw: a run that has ended or been
    * replaced is left, and so is what started since (`{ ok: false }`).
    */
-  stop?(threadId: string, options?: { runId?: string; key?: string }): Promise<unknown>
+  stop?(threadId: string, caller: Starter, options?: { runId?: string; key?: string }): Promise<unknown>
   /** Whether the thread has a turn that is not a remote run (the desktop's, the CLI's, a channel's, a schedule's), running or paused. */
   isActive?(threadId: string): boolean
 }
@@ -73,6 +79,8 @@ export interface RemoteBackendPort {
 const MESSAGES_PAGE_DEFAULT = 100
 /** A reply larger than this goes out in pages (`reply.page`): one RPC reply carries 63 KiB. */
 const REPLY_INLINE_BYTES = 60 * 1024
+
+const readOnly = (): NetError => new NetError('forbidden', REFUSAL_WORDS.read_only, { details: { reason: 'read_only' } })
 
 /** How long a staged image waits for the send that uses it. */
 export const STAGED_UPLOAD_TTL_MS = 10 * 60 * 1000
@@ -129,7 +137,9 @@ export class RemoteApi {
   private readonly pages: ReplyPages
   constructor(
     private readonly backend: RemoteBackendPort,
-    private readonly clock: Clock
+    private readonly clock: Clock,
+    /** What each device may do: one that may only read is answered from `ReaderView`. */
+    private readonly access?: { services: ReaderServices; gate: Pick<AccessGate, 'of'> }
   ) {
     this.pages = new ReplyPages(clock)
   }
@@ -146,7 +156,11 @@ export class RemoteApi {
         validateRemoteParams(method, params)
         return params
       },
-      handle: (params, context) => this.handle(method, params, context)
+      // A read is never kept as an artifact: a long one goes out in pages.
+      handle: async (params, context) => {
+        const result = await this.handle(method, params, context)
+        return BRIDGE_REMOTE_METHODS[method].mutating || method === 'reply.page' ? result : this.fitted(result, context)
+      }
     }))
   }
   private async handle(
@@ -157,18 +171,35 @@ export class RemoteApi {
     validateRemoteParams(method, params)
     if (context.signal.aborted) throw new NetError('cancelled')
     if (context.deadlineAt <= this.clock.now()) throw new NetError('deadline_exceeded')
+    const level = () => this.access?.gate.of(context.caller).level ?? 'full'
+    if (level() !== 'full' && method !== 'reply.page') return this.answerReader(method, params, context)
+    const result = await this.answer(method, params, context)
+    // A read the device was still allowed when it asked is not answered once it has less.
+    if (level() !== 'full' && !BRIDGE_REMOTE_METHODS[method].mutating && method !== 'reply.page') throw readOnly()
+    return result
+  }
+  /** The same calls from a device that may only read, each written out for a reader. */
+  private answerReader(method: BridgeRemoteMethod, params: Record<string, unknown>, context: RpcContext): Promise<unknown> {
+    const { services, gate } = this.access!
+    if (!isReadCall(method)) throw readOnly()
+    return readerAnswer(new ReaderView(services, () => gate.of(context.caller)), method, params)
+  }
+  /** What the caller may read changed: a reply held for it is asked for again. */
+  dropPages(node: NodeId): void {
+    this.pages.dropCaller(node)
+  }
+  private async answer(method: BridgeRemoteMethod, params: Record<string, unknown>, context: RpcContext): Promise<unknown> {
     if (method === 'thread.snapshot') {
       await this.backend.warm?.(params.threadId as string)
       return this.backend.snapshot(params.threadId as string, { reader: context.caller.node })
     }
     if (method === 'thread.messages') {
       if (!this.backend.messagesBefore) throw new NetError('forbidden')
-      const page = await this.backend.messagesBefore(
+      return this.backend.messagesBefore(
         params.threadId as string,
         params.before as string,
         (params.limit as number | undefined) ?? MESSAGES_PAGE_DEFAULT
       )
-      return this.fitted(page, context)
     }
     if (method === 'reply.page') {
       const page = this.pages.page(context.caller.node, params.id as string, params.index as number)
@@ -273,7 +304,7 @@ export class RemoteApi {
             caller: context.caller.node,
             // Only a v1 caller reaches this method, and the dispatcher admits a v1 caller only once its delegation is
             // verified as the same user in the owner's signed roster (`RpcDispatcher.authorize`). An engine pairing
-            // cannot call it (`ENGINE_OWNER_METHODS`); if one ever did, it would not count as the person.
+            // cannot call it (`REACHABLE`); if one ever did, it would not count as the person.
             verifiedOwner: !isEngineCaller(context.caller),
             onAccepted: () => {
               accepted = true
@@ -308,7 +339,7 @@ export class RemoteApi {
       if (!run && this.ended.get(params.run as RpcId) === threadId && this.backend.isActive?.(threadId)) return { ok: false }
       // The run the device saw, when it says (`activeTurn.runId`): that run alone, never one started since it looked.
       const seen = !own && typeof params.runId === 'string' ? { runId: params.runId, key: context.id } : undefined
-      const stopping = this.backend.stop?.(threadId, seen)
+      const stopping = this.backend.stop?.(threadId, readStarter(context.caller.node), seen)
       // The caller's own remote turn ends with its signal, once the Stop has reached it and holds what waits in the queue.
       if (own) run.abort.abort()
       const stopped = (await stopping) as { ok?: boolean } | undefined
@@ -333,9 +364,7 @@ export class RemoteApi {
     }
     // A thread remembers the device that created it, so every device can list it; and a thread a bot started names the
     // bot only to a device that reaches it, so every result knows who asks.
-    const result = await this.backend.execute(method, params, { node: context.caller.node })
-    // A long list of quick actions can be larger than one RPC reply.
-    return method === 'quickActions.list' ? this.fitted(result, context) : result
+    return this.backend.execute(method, params, { node: context.caller.node })
   }
   /**
    * A reply as it is, or, when it is larger than one RPC reply, where to fetch it in pages: `{ paged }`, with its size,

@@ -83,7 +83,7 @@ The work skill's change tiers ("Size the change") set how much to search, test a
 
 The pre-PR test rule (which files to run, on which commit, and what a failure means) lives in one place: "Verify" in the work skill, run through `node scripts/verify.mjs`. It is not repeated here. Documentation-only changes normally need diff and consistency review, not application tests.
 
-Hosted CI runs basic checks on every PR and push to the default branch: the workflow tools test, typecheck and lint, a build, and the Windows-relevant tests. It does not run the full suite. The full suite can be started by hand from the CI workflow's `workflow_dispatch` trigger, and the nightly and stable release builds run it before publishing (`docs/releases.md`); do not start or wait for it as an extra completion or merge gate unless explicitly requested. Do not wait for the basic checks either unless GitHub requires them; actual GitHub-enforced checks still apply.
+Hosted CI runs basic checks on every PR and push to the default branch: the workflow tools test, typecheck and lint, a build, the Windows-relevant tests, and, when networking files change, the device tests with the real network helper. It does not run the full suite. The full suite can be started by hand from the CI workflow's `workflow_dispatch` trigger, and the nightly and stable release builds run it before publishing (`docs/releases.md`); do not start or wait for it as an extra completion or merge gate unless explicitly requested. Do not wait for the basic checks either unless GitHub requires them; actual GitHub-enforced checks still apply.
 
 ### Prove the cause
 

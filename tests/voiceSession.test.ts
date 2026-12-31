@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { DictationSelection } from '../src/shared/dictation'
 import type { MousseSettings } from '../src/shared/settings'
 import type { ChatMessage } from '../src/shared/types'
+import type { MissingSpeech } from '../src/renderer/dictation/missingSpeech'
 import { VoiceSession } from '../src/renderer/voice/VoiceSession'
 import type { SpeechAttachments } from '../src/renderer/readAloud/speechText'
 import type { SpokenSentence } from '../src/renderer/voice/unheard'
@@ -17,17 +18,21 @@ const mocks = vi.hoisted(() => ({
   openMicrophone: vi.fn(),
   capturePcm: vi.fn(),
   transcribeLocalSamples: vi.fn(),
-  transcribeRecording: vi.fn(),
+  /** `ready`: speech to text also hears what is still being said, about once a second. */
+  engine: 'loading' as 'loading' | 'ready',
+  transcribeWithProvider: vi.fn(),
   transcribeOnRemoteComputer: vi.fn(),
   preferences: {} as Record<string, unknown>,
   startStreamingSpeaker: vi.fn(),
   selection: null as DictationSelection | null,
   ttsSelection: true as unknown,
   readAloudActiveKey: null as string | null,
+  /** Whether a message the person chose is read aloud, and what follows it. */
+  readAloudStatus: 'idle',
+  readAloudChanged: (_now: { status: string }, _before: { status: string }) => {},
   holdLocalEngine: vi.fn(),
-  synthesizeWithLocalModel: vi.fn(),
-  synthesizeWithProvider: vi.fn(),
-  playCue: vi.fn(),
+  /** The waiting sound: how often it began, and whether it goes on. */
+  waits: { begun: 0, on: false },
   sttPicker: vi.fn(),
   ttsPicker: vi.fn()
 }))
@@ -36,19 +41,27 @@ vi.mock('../src/renderer/dictation/dictationStore', () => ({
 }))
 vi.mock('../src/renderer/dictation/microphone', () => ({ openMicrophone: mocks.openMicrophone }))
 vi.mock('../src/renderer/dictation/pcmCapture', () => ({ capturePcm: mocks.capturePcm }))
-vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, warmLocalEngine() {} }))
-vi.mock('../src/renderer/dictation/transcribe', () => ({ transcribeRecording: mocks.transcribeRecording }))
+vi.mock('../src/renderer/dictation/localEngine', () => ({ transcribeLocalSamples: mocks.transcribeLocalSamples, localEngineState: () => mocks.engine, warmLocalEngine() {} }))
+vi.mock('../src/renderer/dictation/providerEngine', async (original) => ({ ...await original<object>(), transcribeWithProvider: mocks.transcribeWithProvider }))
 vi.mock('../src/renderer/speech/remoteSpeechClient', () => ({ transcribeOnRemoteComputer: mocks.transcribeOnRemoteComputer }))
-vi.mock('../src/renderer/voice/cueClips', async (original) => ({ ...await original<object>(), playCue: mocks.playCue }))
+vi.mock('../src/renderer/voice/waitingSound', () => ({
+  playWaitingSound: () => {
+    Object.assign(mocks.waits, { begun: mocks.waits.begun + 1, on: true })
+    return () => { mocks.waits.on = false }
+  }
+}))
 vi.mock('../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
 vi.mock('../src/renderer/readAloud/readAloudStore', () => ({
-  useReadAloudStore: { getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, syncProfile() {}, openPicker: mocks.ttsPicker,
-    startStreaming: (_key: string, _thread: string | null, start: (route: unknown, options: unknown) => unknown, options: unknown) => start(null, options) }) }
+  useReadAloudStore: {
+    getState: () => ({ selection: mocks.ttsSelection, activeKey: mocks.readAloudActiveKey, status: mocks.readAloudStatus, syncProfile() {}, openPicker: mocks.ttsPicker }),
+    subscribe: (listener: typeof mocks.readAloudChanged) => { mocks.readAloudChanged = listener; return () => { mocks.readAloudChanged = () => {} } }
+  }
 }))
-vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine, synthesizeWithLocalModel: mocks.synthesizeWithLocalModel }))
+vi.mock('../src/renderer/readAloud/localEngine', () => ({ holdLocalEngine: mocks.holdLocalEngine }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({
-  currentSpeechPreferences: () => ({ reduceNoise: true, ...mocks.preferences }),
-  voiceFor: () => 'warm-voice'
+  currentSpeechPreferences: () => ({ reduceNoise: true, gone: {}, vocabulary: [], ...mocks.preferences }),
+  voiceFor: () => 'warm-voice',
+  takeSettingsSpeed: (settings: MousseSettings) => { Object.assign(mocks.preferences, settings.speech) }
 }))
 
 class VadWorker extends EventTarget {
@@ -81,6 +94,7 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
   const replies = new Set<(value: VoiceReply) => void>()
   const ends = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   const statuses = new Set<() => void>()
+  const finals = new Set<(rowId: string, final: true | 'end') => void>()
   let status: VoiceTargetStatus = { card: false, awaiting: false }
   const setStatus = (next: Partial<VoiceTargetStatus>): void => {
     status = { ...status, ...next }
@@ -90,6 +104,7 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     send: vi.fn(async () => { status = { ...status, awaiting: true } }),
     noteHeard: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
+    onRowFinal: (listener) => { finals.add(listener); return () => { finals.delete(listener) } },
     onTurnEnd: (listener) => { ends.add(listener); return () => { ends.delete(listener) } },
     status: () => status,
     onStatus: (listener) => { statuses.add(listener); return () => { statuses.delete(listener) } },
@@ -101,8 +116,13 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     reply: (text: string, turnId = 'reply', rowId = turnId) => {
       for (const listener of replies) listener({ turnId, rowId, text, threadId: 'thread' })
     },
-    tool: (turnId = 'reply', rowId = `${turnId}:tool`, toolCategory?: VoiceReply['toolCategory']) => {
-      for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread', ...(toolCategory ? { toolCategory } : {}) })
+    /** The row as it was posted: nothing more of it comes. */
+    posted: (text: string, turnId = 'reply', rowId = turnId) => {
+      for (const listener of replies) listener({ turnId, rowId, text, final: 'end', threadId: 'thread' })
+      for (const listener of finals) listener(rowId, 'end')
+    },
+    tool: (turnId = 'reply', rowId = `${turnId}:tool`) => {
+      for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread' })
     },
     end: (turnId = 'reply', error?: string, attachments?: SpeechAttachments) => {
       status = { ...status, awaiting: false }
@@ -123,8 +143,8 @@ let setHighlightKeyAudio: ReturnType<typeof vi.fn>
 /** What came out of the speakers of the reply being said (`StreamingSpeaker.heard`). */
 let heardAudio: SpokenSentence[]
 let audio: StreamingReadOptions
-/** Every cue and notice said aloud, in order. */
-let cueLines: Array<{ line: string; finish: () => void }>
+/** Every notice said aloud, in order. */
+let notices: Array<{ line: string; finish: () => void }>
 let mic: { stop: ReturnType<typeof vi.fn>; stream: MediaStream; levels: { value: number }; drain: ReturnType<typeof vi.fn>; setEnabled: (enabled: boolean) => void }
 const closePcm = vi.fn()
 /** Audio the worklet captured but has not delivered yet. */
@@ -137,11 +157,17 @@ let settingsListeners = new Set<(settings: MousseSettings) => void>()
 const changePause = (endOfTurnMs: number) => {
   for (const listener of settingsListeners) listener({ pill: { voice: { endOfTurnMs } } } as MousseSettings)
 }
-let voiceEndListeners = new Set<(conversation: { threadId: string } | { botId: string }) => void>()
-const onVoiceEnd = vi.fn((cb: (conversation: { threadId: string } | { botId: string }) => void) => {
-  voiceEndListeners.add(cb)
-  return () => { voiceEndListeners.delete(cb) }
-})
+/** What this computer has saved, as the service keeps it. */
+let saved: MousseSettings
+const saveSettings = vi.fn<(patch: { speech?: object; pill?: { voice?: object } }) => Promise<MousseSettings>>()
+/** What an agent's voice tool asks reaches the window here, and its answers go out here. */
+let voiceAskListeners = new Set<(ask: unknown) => void>()
+const onVoiceAsk = (cb: (ask: unknown) => void) => {
+  voiceAskListeners.add(cb)
+  return () => { voiceAskListeners.delete(cb) }
+}
+const askVoiceChat = (ask: object) => { for (const listener of voiceAskListeners) listener({ askId: 'ask-1', ...ask }) }
+const request = vi.fn()
 
 beforeEach(() => {
   vi.resetAllMocks()
@@ -158,19 +184,29 @@ beforeEach(() => {
     setEnabled: (enabled) => { track.enabled = enabled }
   }
   mocks.selection = { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' }
+  mocks.engine = 'loading'
   mocks.ttsSelection = true
   mocks.preferences = {}
   mocks.readAloudActiveKey = null
+  mocks.readAloudStatus = 'idle'
   claimMicrophone.mockResolvedValue({ token: 7 })
-  voiceEndListeners = new Set()
+  voiceAskListeners = new Set()
+  saved = { pill: { enabled: false, voice: { endOfTurnMs: 800, processingCues: true } } } as MousseSettings
+  saveSettings.mockImplementation(async ({ speech, pill }) => {
+    saved = { ...saved, speech: { ...saved.speech, ...speech }, pill: { ...saved.pill, voice: { ...saved.pill?.voice, ...pill?.voice } } } as MousseSettings
+    return saved
+  })
+  request.mockResolvedValue({ taken: true })
   settingsListeners = new Set()
-  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation, onVoiceEnd }, readAloud: { synthesizeWithProvider: mocks.synthesizeWithProvider }, settings: {
+  vi.stubGlobal('window', { mousse: { speech: { claimMicrophone, releaseMicrophone, voiceConversation, onVoiceAsk }, platformRequest: { request }, settings: {
+    set: saveSettings,
     onChanged: (listener: (settings: MousseSettings) => void) => {
       settingsListeners.add(listener)
       return () => { settingsListeners.delete(listener) }
     }
   } } })
   vi.stubGlobal('Worker', VadWorker)
+  vi.stubGlobal('AudioContext', class { close = async () => {} })
   mocks.openMicrophone.mockResolvedValue(mic)
   mocks.capturePcm.mockImplementation(async (_stream, _rate, onSamples) => {
     receive = onSamples
@@ -184,24 +220,23 @@ beforeEach(() => {
     }
   })
   mocks.transcribeLocalSamples.mockResolvedValue('  Hello there. ')
-  mocks.transcribeRecording.mockResolvedValue('Provider words')
+  mocks.transcribeWithProvider.mockReset().mockResolvedValue('Provider words')
   heardAudio = []
-  cueLines = []
-  mocks.playCue.mockImplementation((_route: unknown, line: string, options: StreamingReadOptions) => {
+  notices = []
+  Object.assign(mocks.waits, { begun: 0, on: false })
+  mocks.startStreamingSpeaker.mockImplementation((key, _thread, options) => {
     const { promise: done, resolve } = Promise.withResolvers<void>()
-    cueLines.push({ line, finish: resolve })
-    queueMicrotask(() => options.onPlaying?.())
-    return { done, abort: resolve }
-  })
-  mocks.startStreamingSpeaker.mockImplementation((_key, _thread, options) => {
+    if (key === 'voice-notice') {
+      queueMicrotask(() => options.onPlaying())
+      return { done, abort: resolve, append: (line: string) => { notices.push({ line, finish: resolve }) }, finish: () => {} }
+    }
     audio = options
-    const { promise: done, resolve } = Promise.withResolvers<void>()
     abortAudio = vi.fn(() => resolve())
     finishAudio = vi.fn(() => resolve())
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
     setHighlightKeyAudio = vi.fn()
-    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
+    return { done, whole: () => true, signal: new AbortController().signal, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
   })
 })
 
@@ -240,17 +275,38 @@ it('waits on Send now for the microphone to let out the end of the turn, which t
   // What arrives while the microphone drains is the end of this turn, not the start of the next.
   frames(2, 0.9)
   frames(25, 0)
-  expect(mocks.transcribeRecording).not.toHaveBeenCalled()
+  expect(mocks.transcribeWithProvider).not.toHaveBeenCalled()
   drained.resolve()
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Provider words', { spoken: true, requestId: expect.any(String) }))
-  const recording = mocks.transcribeRecording.mock.calls[0][0] as Blob
-  expect(recording.size).toBeGreaterThan(44 + 5 * VAD_FRAME_SAMPLES * 2)
+  expect(mocks.transcribeWithProvider).toHaveBeenCalledWith('openai', 'whisper-1', expect.anything(), 16_000)
+  expect(mocks.transcribeWithProvider.mock.calls[0][2].length).toBeGreaterThan(5 * VAD_FRAME_SAMPLES)
 })
 
 /** Lets the capture buffer flush that playback starts, as it does a few milliseconds in. */
 async function afterFlush(): Promise<void> {
   for (let tick = 0; tick < 5; tick++) await Promise.resolve()
 }
+
+it.each([
+  ['listening', { gone: { dictation: 'node_gone' } }, mocks.sttPicker, mocks.ttsPicker],
+  ['speaking', { gone: { readAloud: 'node_gone' } }, mocks.ttsPicker, mocks.sttPicker]
+])('asks for a model instead of using the online one left from before a computer that is gone did the %s', async (_kind, left, asks, other) => {
+  asks.mockClear()
+  other.mockClear()
+  mocks.preferences = left
+  mocks.selection = { source: 'provider', providerId: 'openrouter', modelId: 'scribe', label: 'Scribe' }
+  mocks.ttsSelection = { source: 'provider', providerId: 'openrouter', modelId: 'kokoro', label: 'Kokoro' }
+  mocks.openMicrophone.mockClear()
+  try {
+    const refused = new VoiceSession({ target: chat.target, onChange: () => undefined })
+    expect(await refused.start()).toBe(false)
+    expect(asks).toHaveBeenCalledTimes(1)
+    expect(other).not.toHaveBeenCalled()
+    expect(mocks.openMicrophone).not.toHaveBeenCalled()
+  } finally {
+    mocks.preferences = {}
+  }
+})
 
 it('mutes the track at once, sends what was already said, and ignores VAD results already on the way', async () => {
   const session = await start()
@@ -306,6 +362,69 @@ it('uses a pause changed while voice chat was still opening, and stops following
   expect(settingsListeners.size).toBe(0)
 })
 
+it('ends and says why when its microphone is gone for good, and still sends what was said before', async () => {
+  const session = await start()
+  mocks.transcribeLocalSamples.mockResolvedValueOnce('The last thing')
+  frames(12, 0.9)
+  mocks.openMicrophone.mock.lastCall![0].onLost(Object.assign(new Error('denied'), { name: 'NotAllowedError' }))
+  expect(session.snapshot).toMatchObject({ state: 'ended', error: expect.any(String) })
+  expect(mic.stop).toHaveBeenCalledOnce()
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('The last thing', expect.anything()))
+})
+
+describe('what the agent asks of the voice chat', () => {
+  const inThread = async () => {
+    chat = fakeTarget(() => ({ threadId: 'thread' }))
+    mocks.preferences = { speed: 1 }
+    return start()
+  }
+  const answers = () => request.mock.calls.map(([method, params]) => [method, params.askId, params.values])
+
+  it('answers with how this device is set, changing nothing', async () => {
+    await inThread()
+    askVoiceChat({ threadId: 'thread' })
+    await vi.waitFor(() => expect(answers()).toEqual([['threads.voiceAnswer', 'ask-1', { speed: 1, processingCues: true, endOfTurnMs: 800 }]]))
+    expect(saveSettings).not.toHaveBeenCalled()
+  })
+
+  it('keeps a new speed and pause here, uses them in the open chat, and answers with what was saved', async () => {
+    const session = await inThread()
+    askVoiceChat({ threadId: 'thread', set: { speed: 2, endOfTurnMs: 1500 } })
+    await vi.waitFor(() => expect(answers()).toEqual([['threads.voiceAnswer', 'ask-1', { speed: 2, processingCues: true, endOfTurnMs: 1500 }]]))
+    expect(saved).toMatchObject({ speech: { speed: 2 }, pill: { voice: { endOfTurnMs: 1500, processingCues: true } } })
+    frames(6, 0.9)
+    frames(46, 0)
+    expect(session.snapshot.state).toBe('hearing')
+    frames(1, 0)
+    expect(session.snapshot.state).toBe('thinking')
+  })
+
+  it.each([
+    ['what cannot be saved', () => saveSettings.mockRejectedValueOnce(new Error('disk full')), { speed: 2 }],
+    ['a value it does not have', () => {}, { speed: 9 }]
+  ])('does not answer %s', async (_what, before, set) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await inThread()
+    before()
+    askVoiceChat({ threadId: 'thread', set })
+    askVoiceChat({ threadId: 'thread', askId: 'ask-2' })
+    await vi.waitFor(() => expect(answers()).toEqual([['threads.voiceAnswer', 'ask-2', { speed: 1, processingCues: true, endOfTurnMs: 800 }]]))
+  })
+
+  it('turns the waiting sound off and on while a reply is awaited', async () => {
+    await inThread()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+    expect(mocks.waits.on).toBe(true)
+    askVoiceChat({ threadId: 'thread', set: { processingCues: false } })
+    await vi.waitFor(() => expect(answers()).toHaveLength(1))
+    expect(mocks.waits.on).toBe(false)
+    askVoiceChat({ threadId: 'thread', askId: 'ask-2', set: { processingCues: true } })
+    await vi.waitFor(() => expect(answers()).toHaveLength(2))
+    expect(mocks.waits.on).toBe(true)
+  })
+})
+
 it('keeps the claim until a device that opens after End has stopped', async () => {
   session = new VoiceSession({ target: chat.target, onChange: vi.fn() })
   const opened = Promise.withResolvers<typeof mic>()
@@ -343,31 +462,57 @@ it.each([
   }
 })
 
-it('voices the first cues ahead only with a voice on this computer, and stops the moment a reply needs the voice', async () => {
-  const signals: AbortSignal[] = []
-  mocks.synthesizeWithLocalModel.mockImplementation((_model, _text, { signal }: { signal: AbortSignal }) => {
-    signals.push(signal)
-    return new Promise<void>((resolve) => signal.addEventListener('abort', () => resolve()))
-  })
-  mocks.ttsSelection = { source: 'provider', providerId: 'openai', modelId: 'gpt-4o-mini-tts' }
+it.each([
+  { from: 'a model on this computer', selection: { source: 'local', modelId: 'parakeet-tdt-110m', label: 'Parakeet' } },
+  { from: 'an online model', selection: { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' } }
+])('sends a turn with the names the person listed ($from)', async ({ selection }) => {
+  mocks.selection = selection
+  mocks.preferences = { vocabulary: [{ term: 'Tailscale', soundsLike: [] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue('Connect through Tailskill, um, first.')
+  mocks.transcribeWithProvider.mockResolvedValue('Connect through Tailskill, um, first.')
   await start()
-  session!.end()
-  // A provider voice is paid per request: nothing is voiced ahead.
-  expect(mocks.synthesizeWithProvider).not.toHaveBeenCalled()
-  expect(mocks.synthesizeWithLocalModel).not.toHaveBeenCalled()
-
-  mocks.ttsSelection = { source: 'local', modelId: 'kokoro-82m' }
-  await start()
-  await vi.waitFor(() => expect(mocks.synthesizeWithLocalModel).toHaveBeenCalledOnce())
-  expect(signals[0]!.aborted).toBe(false)
-  chat.reply('The answer.')
-  expect(signals[0]!.aborted).toBe(true)
-  await afterFlush()
-  // The second warm cue never starts once the reply has the voice.
-  expect(mocks.synthesizeWithLocalModel).toHaveBeenCalledOnce()
+  frames(12, 0.9)
+  frames(25, 0)
+  // Only the name changes: a voice turn keeps the words as they were said.
+  await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledWith('Connect through Tailscale, um, first.', expect.anything()))
 })
 
-it('closes after the closing reply finishes playing when voice.end targets this conversation, and ignores others', async () => {
+it.each([
+  { heard: 'Okay.', does: 'lets the reply go on' },
+  { heard: 'Wait.', does: 'stops the reply' }
+])('"$heard" over a reply $does, also when a listed name has that spelling, and is never sent', async ({ heard }) => {
+  mocks.preferences = { vocabulary: [{ term: 'Okta', soundsLike: ['okay'] }, { term: 'Wade', soundsLike: ['wait'] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue(heard)
+  await start()
+  chat.reply('Here is the answer, and it goes on for a while.')
+  audio.onPlaying?.()
+  await afterFlush()
+  frames(12, 0.9)
+  frames(25, 0)
+  if (heard === 'Wait.') await vi.waitFor(() => expect(abortAudio).toHaveBeenCalled())
+  else await vi.waitFor(() => expect(pauseAudio).toHaveBeenLastCalledWith(false))
+  expect(chat.target.send).not.toHaveBeenCalled()
+})
+
+it.each([
+  { heard: 'Okay, okay.', shown: 'Okta, Okta.', stops: false },
+  { heard: 'Wait.', shown: 'Wade.', stops: true }
+])('words still being said count as heard while the listed names are shown ($heard)', async ({ heard, shown, stops }) => {
+  mocks.preferences = { vocabulary: [{ term: 'Okta', soundsLike: ['okay'] }, { term: 'Wade', soundsLike: ['wait'] }] }
+  mocks.transcribeLocalSamples.mockResolvedValue(heard)
+  await start()
+  chat.reply('Here is the answer, and it goes on for a while.')
+  audio.onPlaying?.()
+  await afterFlush()
+  // Long enough for a first piece, then a pause that ends the piece but not the turn.
+  frames(110, 0.9)
+  frames(12, 0)
+  await vi.waitFor(() => expect(session!.snapshot.words?.settled).toBe(shown))
+  expect(abortAudio.mock.calls.length > 0).toBe(stops)
+  expect(chat.target.send).not.toHaveBeenCalled()
+})
+
+it('closes after the closing reply finishes playing when its agent ends voice chat, and ignores the ones of other conversations', async () => {
   chat = fakeTarget(() => ({ threadId: 'thread' }))
   let finishSpeaker!: () => void
   mocks.startStreamingSpeaker.mockImplementationOnce((_key, _thread, options) => {
@@ -379,22 +524,25 @@ it('closes after the closing reply finishes playing when voice.end targets this 
     appendAudio = vi.fn()
     pauseAudio = vi.fn()
     setHighlightKeyAudio = vi.fn()
-    return { done, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
+    return { done, whole: () => true, signal: new AbortController().signal, append: appendAudio, setHighlightKey: setHighlightKeyAudio, abort: abortAudio, setPaused: pauseAudio, finish: finishAudio, heard: () => heardAudio }
   })
   const snapshots: string[] = []
   session = new VoiceSession({ target: chat.target, onChange: (snap) => snapshots.push(snap.state), endGraceMs: 0 })
   await expect(session.start()).resolves.toBe(true)
 
-  // Another conversation's close event leaves this session open.
-  for (const listener of voiceEndListeners) listener({ threadId: 'other-thread' })
-  for (const listener of voiceEndListeners) listener({ botId: 'other-bot' })
+  // Another conversation's agent changes nothing here, and is not answered.
+  askVoiceChat({ threadId: 'other-thread', end: true })
+  askVoiceChat({ botId: 'other-bot', set: { speed: 2 } })
+  await turned()
   expect(session.snapshot.state).toBe('listening')
+  expect(saveSettings).not.toHaveBeenCalled()
+  expect(request).not.toHaveBeenCalled()
 
-  // Simulate a turn in progress, then voice.end arrives before the closing reply finishes.
+  // Simulate a turn in progress, then the ask arrives before the closing reply finishes.
   frames(6, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
-  for (const listener of voiceEndListeners) listener({ threadId: 'thread' })
+  askVoiceChat({ threadId: 'thread', end: true })
   expect(track.enabled).toBe(false)
 
   chat.reply('Closing voice mode.', 'turn-2')
@@ -463,6 +611,17 @@ it('never gives the voice a chat-only block, wherever the reply is cut or a tool
   expect(mocks.startStreamingSpeaker).not.toHaveBeenCalled()
 })
 
+it('a message posted otherwise than it was written: what was not said of it is said, and its last sentence needs no more to come', async () => {
+  await start()
+  chat.reply('Two flats fit. The first is', 't1', 'r1')
+  chat.tool('t1')
+  heardAudio = [{ text: 'Two flats fit.', heard: 'whole' }]
+  chat.posted('Two flats fit.\n\nWhich one do you want', 't1', 'r1')
+  expect(appendAudio.mock.calls.flat().join(' ')).toContain('Which one do you want')
+  expect(appendAudio.mock.calls.flat().join(' ')).not.toContain('Two flats fit')
+  expect(finishAudio).toHaveBeenCalled()
+})
+
 it('switches highlight key when a new row initially arrives empty and later receives text', async () => {
   await start()
   chat.reply('First row.', 't1', 'r1')
@@ -482,7 +641,7 @@ it('still ends cleanly when a closing turn finishes with no spoken reply', async
   frames(6, 0.9)
   frames(25, 0)
   await vi.waitFor(() => expect(chat.target.send).toHaveBeenCalledOnce())
-  for (const listener of voiceEndListeners) listener({ threadId: 'thread' })
+  askVoiceChat({ threadId: 'thread', end: true })
   chat.end('turn-2')
   await vi.waitFor(() => expect(session!.snapshot.state).toBe('ended'))
   expect(session.snapshot.error).toBeUndefined()
@@ -524,6 +683,208 @@ describe('what is said over a reply', () => {
     expect(abortAudio).not.toHaveBeenCalled()
     expect(sentWords()).toEqual([])
     expect(session!.snapshot.state).toBe('speaking')
+  })
+
+  it('a reply whose next words are still to come is not being said, until they are', async () => {
+    const session = await start()
+    chat.setStatus({ awaiting: true })
+    await playing('Let me look.')
+    audio.onIdle?.()
+    // The usual gap between two pieces of its audio.
+    expect(session.snapshot.state).toBe('speaking')
+    await vi.waitFor(() => expect(session.snapshot.state).toBe('thinking'))
+    audio.onPlaying?.()
+    expect(session.snapshot.state).toBe('speaking')
+    expect(abortAudio).not.toHaveBeenCalled()
+  })
+
+  it('noise that stops it again and again, also before its first sound, never costs it or the rest that is still being written', async () => {
+    const session = await start()
+    chat.setStatus({ awaiting: true })
+    chat.reply('Here is the answer,')
+    const voice = { abort: abortAudio, append: appendAudio, pause: pauseAudio }
+    const heard = Promise.withResolvers<string>()
+    mocks.transcribeLocalSamples.mockReturnValueOnce(heard.promise)
+    // A creak: too short to be shown as speech, but it may be a word.
+    frames(3, 0.6)
+    frames(25, 0)
+    audio.onPlaying?.()
+    await turned()
+    expect(voice.pause.mock.calls).toEqual([[true]])
+    chat.reply('Here is the answer, and it goes on for a while.')
+    heard.resolve('')
+    await vi.waitFor(() => expect(session.snapshot.state).toBe('speaking'))
+    for (let stop = 0; stop < 2; stop++) {
+      say('')
+      expect(session.snapshot.state).toBe('thinking')
+      await vi.waitFor(() => expect(session.snapshot.state).toBe('speaking'))
+    }
+    expect(voice.pause.mock.calls.flat()).toEqual([true, false, true, false, true, false])
+    expect(voice.append.mock.calls.flat()).toEqual(['Here is the answer,', ' and it goes on for a while.'])
+    expect(voice.abort).not.toHaveBeenCalled()
+    expect(mocks.startStreamingSpeaker).toHaveBeenCalledOnce()
+    expect(sentWords()).toEqual([])
+  })
+
+  it.each([
+    ['by a tap', (session: VoiceSession) => session.interrupt()],
+    ['by End', (session: VoiceSession) => session.end()]
+  ])('noise decided after the reply was stopped (%s) does not bring it back', async (_what, stop) => {
+    const session = await start()
+    await playing()
+    const heard = Promise.withResolvers<string>()
+    say(heard.promise)
+    stop(session)
+    pauseAudio.mockClear()
+    heard.resolve('')
+    await turned()
+    expect(abortAudio).toHaveBeenCalled()
+    expect(pauseAudio).not.toHaveBeenCalledWith(false)
+    expect(session.snapshot.state).not.toBe('speaking')
+  })
+
+  describe('a sound that goes on, such as people talking far away', () => {
+    beforeEach(() => { mocks.engine = 'ready' })
+    /** About `seconds` of it, with time for speech to text to hear each part. */
+    const sounds = async (seconds: number) => {
+      for (let part = 0; part < seconds * 4; part++) {
+        frames(8, 0.9)
+        await turned()
+      }
+    }
+
+    it.each([
+      ['in the middle of the reply', false],
+      ['from before its first sound', true]
+    ])('%s: with no words in it, the reply plays on under it and is not paused again', async (_when, before) => {
+      const session = await start()
+      mocks.transcribeLocalSamples.mockResolvedValue('')
+      if (before) await sounds(0.5)
+      await playing()
+      if (!before) await sounds(0.5)
+      expect(session.snapshot.state).toBe('hearing')
+      expect(pauseAudio.mock.calls).toEqual([[true]])
+      await sounds(8)
+      expect(session.snapshot.state).toBe('speaking')
+      frames(25, 0)
+      await turned()
+      expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+      expect(session.snapshot.state).toBe('speaking')
+      expect(abortAudio).not.toHaveBeenCalled()
+      expect(sentWords()).toEqual([])
+    })
+
+    it('words said after a while of it pause the reply at once, stop it and are sent once', async () => {
+      const session = await start()
+      mocks.transcribeLocalSamples.mockResolvedValue('')
+      await playing()
+      await sounds(3)
+      expect(session.snapshot.state).toBe('speaking')
+      mocks.transcribeLocalSamples.mockResolvedValue('Can you check tomorrow')
+      while (pauseAudio.mock.lastCall![0] === false) await sounds(0.25)
+      expect(session.snapshot.state).toBe('hearing')
+      frames(25, 0)
+      await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+      expect(sentWords()[0]).toContain('Can you check tomorrow')
+      expect(abortAudio).toHaveBeenCalled()
+      expect(session.snapshot.state).toBe('thinking')
+    })
+
+    it.each(['Okay.', 'Stop.'])('"%s" said over the reply is still no message, though the reply plays on under it', async (words) => {
+      const session = await start()
+      chat.setStatus({ awaiting: true })
+      await playing()
+      mocks.transcribeLocalSamples.mockResolvedValue(words)
+      await sounds(3)
+      frames(25, 0)
+      await turned()
+      expect(sentWords()).toEqual([])
+      expect(abortAudio).toHaveBeenCalledTimes(words === 'Stop.' ? 1 : 0)
+      expect(session.snapshot.state).toBe(words === 'Stop.' ? 'listening' : 'speaking')
+    })
+
+    it.each(['', 'Okay.'])('a reply that ends under it ("%s") leaves voice chat listening, with nothing sent', async (words) => {
+      const session = await start()
+      mocks.transcribeLocalSamples.mockResolvedValue(words)
+      await playing()
+      await sounds(3)
+      chat.end()
+      await turned()
+      frames(25, 0)
+      await turned()
+      expect(sentWords()).toEqual([])
+      expect(session.snapshot.state).toBe('listening')
+    })
+  })
+
+  describe('speech to text that gives no answer for a long time', () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      mocks.selection = { source: 'provider', providerId: 'openai', modelId: 'whisper-1', label: 'Whisper' }
+      mocks.transcribeWithProvider.mockRejectedValue({ details: { status: 429 } })
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    /** Something said over a reply, and the service refusing it as one request too many. */
+    const refused = async () => {
+      const session = await start()
+      await playing()
+      // Its last sentence plays for the whole test.
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(session.snapshot.state).toBe('thinking')
+      expect(pauseAudio.mock.calls).toEqual([[true]])
+      await vi.advanceTimersByTimeAsync(6_000)
+      return session
+    }
+
+    it.each([
+      ['words stop it after all, and are sent once', 'Can you check tomorrow', 1],
+      ['no words leave it playing', '', 0]
+    ])('does not keep the reply silent meanwhile; once it answers, %s', async (_what, words, sent) => {
+      const session = await refused()
+      expect(session.snapshot.state).toBe('speaking')
+      expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+      expect(abortAudio).not.toHaveBeenCalled()
+      mocks.transcribeWithProvider.mockResolvedValue(words)
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(sentWords()).toEqual(sent ? [words] : [])
+      expect(abortAudio).toHaveBeenCalledTimes(sent)
+      expect(pauseAudio.mock.calls).toEqual([[true], [false]])
+    })
+
+    it.each([
+      ['before the ten seconds are over', 6_000],
+      ['after them', 11_000]
+    ])('does not hold a reply for good whose first sound comes %s', async (_when, wait) => {
+      const session = await start()
+      chat.setStatus({ awaiting: true })
+      chat.reply('Here is the answer, and it goes on for a while.')
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(wait)
+      audio.onPlaying?.()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(session.snapshot.state).toBe('speaking')
+      expect(pauseAudio.mock.lastCall).toEqual([false])
+    })
+
+    it('keeps it paused while the person speaks again', async () => {
+      const session = await start()
+      await playing()
+      // Its last sentence plays for the whole test.
+      finishAudio.mockImplementation(() => {})
+      frames(12, 0.9)
+      frames(25, 0)
+      await vi.advanceTimersByTimeAsync(5_000)
+      frames(12, 0.9)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(session.snapshot.state).toBe('hearing')
+      expect(pauseAudio.mock.calls).toEqual([[true]])
+    })
   })
 
   it('a bare "stop" silences the rest of the reply and sends nothing, while the turn goes on; said with nothing to hear it is a message', async () => {
@@ -641,7 +1002,7 @@ describe('what was not heard of a reply', () => {
     const opened = async (first: string) => {
       useAppStore.setState({ profileId: 'profile', activeThreadId: 'thread', messages: [], turnStates: {}, threadActivity: {} })
       send.mockResolvedValue(undefined)
-      session = new VoiceSession({ target: { ...createThreadVoiceTarget('thread', send), noteHeard }, onChange: vi.fn() })
+      session = new VoiceSession({ target: { ...createThreadVoiceTarget(useAppStore, 'thread', send), noteHeard }, onChange: vi.fn() })
       await expect(session.start()).resolves.toBe(true)
       say(first)
       await vi.waitFor(() => expect(send).toHaveBeenCalledOnce())
@@ -848,6 +1209,16 @@ describe('what was not heard of a reply', () => {
     expect(told()).toEqual([[{ heard: 'One.', missed: 'Two.' }]])
   })
 
+  it('says so too when the turn is over and its words are still on their way', async () => {
+    await begin()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+    chat.setStatus({ awaiting: false })
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(2))
+    expect(told()).toEqual([[{ more: true }]])
+  })
+
   it('says that whatever the agent wrote before reading the words went unheard, when no reply was read yet', async () => {
     await begin()
     chat.setStatus({ awaiting: true })
@@ -858,6 +1229,22 @@ describe('what was not heard of a reply', () => {
 })
 
 describe('no word is lost', () => {
+  it('words that wait for the ones before them to be taken are written with the names known when they go', async () => {
+    mocks.preferences = { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] }
+    await start()
+    const taken = Promise.withResolvers<void>()
+    vi.mocked(chat.target.send).mockReturnValueOnce(taken.promise)
+    say('First')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First']))
+    say('Open moose')
+    await turned()
+    // Transcribed by now, and only waiting for the first message.
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    mocks.preferences = { vocabulary: [] }
+    taken.resolve()
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First', 'Open moose']))
+  })
+
   it('two quick utterances arrive in the order they were said, whichever is transcribed first', async () => {
     await start()
     const first = Promise.withResolvers<string>()
@@ -917,8 +1304,30 @@ describe('no word is lost', () => {
   })
 })
 
+describe('a turn with a part that could not be heard', () => {
+  it.each([
+    ['while voice chat goes on', false],
+    ['after End', true]
+  ])('%s: none of it is sent, and its owner gets the sound to hear again', async (_when, ended) => {
+    mocks.preferences = { vocabulary: [{ term: 'Mousse', soundsLike: ['moose'] }] }
+    const onMissing = vi.fn<(missing: MissingSpeech) => void>()
+    session = new VoiceSession({ target: chat.target, onChange: vi.fn(), onMissing })
+    await session.start()
+    const turn = Promise.withResolvers<string>()
+    say(turn.promise)
+    say('And this')
+    if (ended) session.end()
+    turn.reject(new Error('Service unavailable'))
+    await vi.waitFor(() => expect(sentWords()).toEqual(['And this']))
+    expect(onMissing).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ message: 'Service unavailable', heard: '' }))
+    expect(session.snapshot.error).toBeUndefined()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('All of it, moose')
+    expect(await onMissing.mock.calls[0]![0].retry()).toBe('All of it, Mousse')
+  })
+})
+
 describe('waiting', () => {
-  const lines = () => cueLines.map(({ line }) => line)
+  const lines = () => notices.map(({ line }) => line)
 
   it('says once that a question waits on screen, takes words meanwhile, and goes back to waiting once the last card is gone', async () => {
     session = new VoiceSession({ target: chat.target, settings: { endOfTurnMs: 800, processingCues: false }, onChange: vi.fn() })
@@ -926,7 +1335,7 @@ describe('waiting', () => {
     chat.setStatus({ card: true, awaiting: true })
     expect(session.snapshot.state).toBe('needs-you')
     expect(lines()).toEqual(["There's a question waiting on your screen."])
-    cueLines[0]!.finish()
+    notices[0]!.finish()
     await turned()
 
     say('Also check the parking')
@@ -952,7 +1361,7 @@ describe('waiting', () => {
     await turned()
     chat.setStatus({ stalled })
     expect(lines()).toEqual([expect.stringContaining(said)])
-    cueLines[0]!.finish()
+    notices[0]!.finish()
     await turned()
     chat.setStatus({ stalled })
     expect(lines()).toHaveLength(1)
@@ -978,7 +1387,7 @@ describe('waiting', () => {
     expect(finishFirst).toHaveBeenCalled()
     await turned()
     expect(lines()).toEqual([expect.stringContaining(said)])
-    cueLines[0]!.finish()
+    notices[0]!.finish()
     await turned()
     expect(session.snapshot.state).toBe(state)
 
@@ -997,5 +1406,82 @@ describe('waiting', () => {
     chat.end('silent')
     chat.setStatus({ awaiting: false })
     expect(session.snapshot.state).toBe('listening')
+  })
+})
+
+const readAloud = (status: string): void => {
+  const before = { status: mocks.readAloudStatus }
+  mocks.readAloudStatus = status
+  mocks.readAloudChanged({ status }, before)
+}
+
+describe('the waiting sound', () => {
+  it('goes from the end of what is said until the reply is heard, and never while the person speaks', async () => {
+    await start()
+    say('What is on?')
+    expect(session!.snapshot.state).toBe('thinking')
+    expect(mocks.waits).toEqual({ begun: 1, on: true })
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+    await turned()
+    // One wait, not a new one for each step of it.
+    expect(mocks.waits).toEqual({ begun: 1, on: true })
+    frames(12, 0.9)
+    expect(session!.snapshot.state).toBe('hearing')
+    expect(mocks.waits.on).toBe(false)
+    frames(25, 0)
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(2))
+    await turned()
+    expect(mocks.waits).toEqual({ begun: 2, on: true })
+
+    // The words are there, but not heard yet: a slow voice is waited for too.
+    chat.reply('The dentist at nine.')
+    expect(mocks.waits.on).toBe(true)
+    audio.onPlaying?.()
+    expect(mocks.waits.on).toBe(false)
+    // A tool in the middle of the reply is no new wait.
+    chat.tool()
+    await turned()
+    expect(session!.snapshot.state).toBe('thinking')
+    expect(mocks.waits).toEqual({ begun: 2, on: false })
+
+    // New words over the reply are waited for again, while the same run goes on.
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(3))
+    await turned()
+    expect(mocks.waits).toEqual({ begun: 3, on: true })
+    session!.end()
+    expect(mocks.waits.on).toBe(false)
+  })
+
+  it('is quiet while a reply waits under what was said over it', async () => {
+    await start()
+    await playing()
+    const words = Promise.withResolvers<string>()
+    say(words.promise)
+    await turned()
+    expect(session!.snapshot.state).toBe('thinking')
+    expect(mocks.waits.on).toBe(false)
+    words.resolve('Okay.')
+    await vi.waitFor(() => expect(session!.snapshot.state).toBe('speaking'))
+  })
+
+  it.each([
+    ['a question waits on screen', () => chat.setStatus({ card: true }), () => chat.setStatus({ card: false })],
+    ['a usage limit paused it', () => chat.setStatus({ stalled: 'paused' }), undefined],
+    ['another message is read aloud', () => readAloud('playing'), () => readAloud('idle')],
+    ['the agent closes voice chat', () => session!.requestEnd(), undefined]
+  ])('is quiet once %s', async (_what, stop, goOn) => {
+    await start()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(1))
+    await turned()
+    expect(mocks.waits.on).toBe(true)
+    stop()
+    expect(mocks.waits.on).toBe(false)
+    if (!goOn) return
+    notices[0]?.finish()
+    await turned()
+    goOn()
+    expect(mocks.waits.on).toBe(true)
   })
 })

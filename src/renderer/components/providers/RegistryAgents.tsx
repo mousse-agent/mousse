@@ -4,6 +4,7 @@ import type { RegistryAgentView, RemoveInstallResult } from '../../../shared/har
 import { ProviderIcon, registerProviderIcons } from '../../lib/providerIcons'
 import { ProvidersComputerContext, providersApi } from '../../lib/providersComputer'
 import { showToast } from '../ui/Toast'
+import { Checkbox } from '../ui/Tick'
 import { SettingsRow } from '../settings/SettingsRow'
 import type { InstanceActions } from './CliSections'
 import { errorText, useAsyncAction } from './parts'
@@ -167,7 +168,7 @@ export function RegistryAgentRows({
 function ConsentCheck({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange: (checked: boolean) => void }) {
   return (
     <label className="prov-check">
-      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <Checkbox checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       <span>{label}</span>
     </label>
   )

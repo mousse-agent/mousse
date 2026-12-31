@@ -5,8 +5,10 @@ import { fileWorkspaceScope, useFileWorkspaceStore } from '../stores/filesStore'
 import type { TerminalLocation } from './folderLabel'
 import { nativeTabLabel, nativeTabName, type NativeBrowserTab } from '../../shared/nativeBrowser'
 import { openNativeTab, selectNativeTab, threadHasBrowser } from '../stores/nativeBrowserStore'
+import { showSideChat } from '../stores/sideChatsStore'
 import { showToast } from '../components/ui/Toast'
-import { openThread } from './openThread'
+import { openThreadOnScreen } from './openThread'
+import { viewedPullRequestKey, withPullRequestLists, type OpenPullRequest } from './openPullRequests'
 
 export interface SurfaceChoice {
   id: Exclude<MainView, 'subagent' | 'extensionPanel'>
@@ -20,7 +22,7 @@ export const SURFACE_CHOICES: SurfaceChoice[] = [
   { id: 'terminal', label: 'Terminal', commandId: 'surface.terminal' },
   { id: 'files', label: 'Files', commandId: 'surface.files' },
   { id: 'git', label: 'Changes', commandId: 'surface.git' },
-  { id: 'pullRequest', label: 'Pull request', commandId: 'surface.pullRequest' },
+  { id: 'pullRequest', label: 'GitHub', commandId: 'surface.pullRequest' },
   { id: 'sideChats', label: 'Side chats', commandId: 'surface.sideChats' }
 ]
 
@@ -36,8 +38,8 @@ export interface SurfaceTabItem {
   title?: string
   /** The site's icon, for a browser tab that has one. */
   image?: string
-  /** Side chats with one open: the tab reads its title, and a click on the shown tab goes back to the list. */
-  back?: boolean
+  /** An issue, not a pull request. */
+  issue?: boolean
 }
 
 /** One open extension panel session, as a tab strip names it. */
@@ -64,8 +66,8 @@ export function surfaceTabItems(input: {
    * computers (`tabDevices`). Absent: every tab runs where its thread does, which needs no saying.
    */
   devices?: Record<string, string>
-  /** The title of the side chat the Side chats tab shows, when one is open. */
-  openSideChat?: string
+  /** The side chats open in the active thread, each a tab of its own beside the Side chats list. */
+  sideChats?: ReadonlyArray<{ id: string; title: string }>
   /** A subagent open beside the active thread in the side panel, when one is open. */
   openSubagent?: { id: string; title: string }
   /** Extension panels open in the active thread, each a tab of its own (`extensionPanel`, by session). */
@@ -74,6 +76,8 @@ export function surfaceTabItems(input: {
   browsers?: ReadonlyArray<NativeBrowserTab>
   /** The thread runs on another computer: its browser is one tab, that computer's (`RemoteThreadBrowser`). */
   remoteBrowser?: boolean
+  /** The pull requests and issues open in the thread, each a tab of its own beside the lists. */
+  pullRequests?: readonly OpenPullRequest[]
 }): SurfaceTabItem[] {
   const items: SurfaceTabItem[] = []
   input.browsers?.forEach((tab) => {
@@ -84,6 +88,13 @@ export function surfaceTabItems(input: {
     key: `files:${path}`, view: 'files', label: path.replace(/\\/g, '/').split('/').pop() || path,
     title: path, resourceId: path, closable: true
   }))
+  const appendSideChats = () => input.sideChats?.forEach(({ id, title }) => items.push({
+    key: `sideChats:${id}`, view: 'sideChats', label: title, resourceId: id, closable: true
+  }))
+  const appendPullRequests = () => input.pullRequests?.forEach((page) => {
+    const label = [`#${page.number}`, page.title].filter(Boolean).join(' ')
+    items.push({ key: `pullRequest:${viewedPullRequestKey(page)}`, view: 'pullRequest', label, title: `${label} · ${page.nameWithOwner}`, resourceId: viewedPullRequestKey(page), closable: true, ...(page.kind ? { issue: true } : {}) })
+  })
   // Terminal can have tabs created while their thread is in the background.
   const kinds = [...input.opened]
   if (input.terminals.length && !kinds.includes('terminal')) kinds.push('terminal')
@@ -115,13 +126,16 @@ export function surfaceTabItems(input: {
     } else if (kind === 'git') {
       items.push({ key: 'git', view: 'git', label: 'Changes', closable: true })
     } else if (kind === 'pullRequest') {
-      items.push({ key: 'pullRequest', view: 'pullRequest', label: 'Pull request', closable: true })
+      items.push({ key: 'pullRequest', view: 'pullRequest', label: 'GitHub', closable: true })
+      appendPullRequests()
     } else if (kind === 'sideChats') {
-      const open = input.openSideChat
-      items.push({ key: 'sideChats', view: 'sideChats', label: open ?? 'Side chats', closable: true, ...(open ? { back: true, title: `${open} (back to side chats)` } : {}) })
+      items.push({ key: 'sideChats', view: 'sideChats', label: 'Side chats', closable: true })
+      appendSideChats()
     }
   }
   if (!input.opened.includes('files')) appendFiles()
+  if (!input.opened.includes('sideChats')) appendSideChats()
+  if (!input.opened.includes('pullRequest')) appendPullRequests()
   input.documents.forEach((tab) => {
     items.push({
       key: `documents:${tab.id}`,
@@ -190,6 +204,8 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
     const projectId = store.threads.find((thread) => thread.id === threadId)?.projectId
     useFileWorkspaceStore.getState().deactivateFile(fileWorkspaceScope(store.profileId, threadId, projectId))
   }
+  if (kind === 'sideChats' && threadId) showSideChat(threadId, null)
+  if (kind === 'pullRequest') useAppStore.setState(withPullRequestLists)
   if (kind === 'terminal') {
     const visible = store.projectTerminalTabs.filter(
       (tab) => tab.ownerThreadId === threadId || tab.ownerThreadId === null
@@ -204,18 +220,11 @@ export function openSurface(kind: MainView, another = false, options: { local?: 
  * shows only the open thread's browser, so a thread shown beside the open one (a subagent, a side chat) opens first.
  */
 export async function showBrowserTab(threadId: string, tabId: string): Promise<void> {
-  if (useAppStore.getState().activeThreadId !== threadId) {
-    await openThread(threadId)
-    // The panel is each thread's own, so it waits until this one is on screen (or another was opened instead).
-    await new Promise<void>((resolve) => {
-      const check = () => { if (useAppStore.getState().openingThreadId !== threadId) { stop(); resolve() } }
-      const stop = useAppStore.subscribe(check)
-      check()
-    })
-  }
+  // The panel is each thread's own, so it waits until this one is on screen (or another was opened instead).
+  if (!await openThreadOnScreen(threadId)) return
   const store = useAppStore.getState()
   const thread = store.threads.find((entry) => entry.id === threadId)
-  if (!thread || store.activeThreadId !== threadId) return
+  if (!thread) return
   if (thread.node) return store.openSurfaceKind('browser')
   void selectNativeTab(thread.id, tabId).catch(() => {})
   store.setMainView('browser')
@@ -223,10 +232,10 @@ export async function showBrowserTab(threadId: string, tabId: string): Promise<v
 }
 
 /**
- * A new native tab of the active thread, shown in the panel once main has it. A thread of another computer shows that
- * computer's browser of it instead (`RemoteThreadBrowser`): its tabs are that computer's.
+ * A new native tab of the active thread, blank or on `url`, shown in the panel once main has it. A thread of another
+ * computer shows that computer's browser of it instead (`RemoteThreadBrowser`): its tabs are that computer's.
  */
-async function openBrowserTab(): Promise<void> {
+export async function openBrowserTab(url?: string): Promise<void> {
   const { activeThreadId: threadId, profileId, threads } = useAppStore.getState()
   const thread = threads.find((entry) => entry.id === threadId)
   if (thread?.node && threadId?.includes(':')) {
@@ -235,7 +244,7 @@ async function openBrowserTab(): Promise<void> {
   }
   if (!threadId || !threadHasBrowser(threads.find((thread) => thread.id === threadId))) return
   try {
-    await openNativeTab(threadId)
+    await openNativeTab(threadId, url)
   } catch (error) {
     // Main's refusal arrives as plain data with its message (`ipcResult`).
     const message = (error as { message?: unknown } | null)?.message

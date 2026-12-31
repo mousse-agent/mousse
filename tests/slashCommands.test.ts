@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { runSlashCommand, type SlashCommandEnv } from '../src/renderer/lib/slashCommands'
+import { runsWithoutAi, runSlashCommand, type SlashCommandEnv } from '../src/renderer/lib/slashCommands'
 import { composerFailure } from '../src/renderer/components/ComputerNotice'
 
 function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
@@ -18,6 +18,7 @@ function env(overrides: Partial<SlashCommandEnv> = {}): SlashCommandEnv {
     sideChatsShown: true,
     rename: vi.fn(async () => {}),
     openRename: vi.fn(() => true),
+    archive: vi.fn(async () => true),
     goal: vi.fn(async () => ({ text: 'Goal: Ship it' })),
     openSecform: vi.fn(),
     ...overrides
@@ -47,12 +48,26 @@ describe('runSlashCommand', () => {
     expect(await runSlashCommand('/rename Busy', e)).toEqual({ kind: 'done' })
   })
 
+  it.each(['/archive', '/settle'])('%s archives the thread, during a turn too, and never one it was given text about', async (name) => {
+    const e = env({ turnActive: true })
+    expect(await runSlashCommand(name, e)).toEqual({ kind: 'done' })
+    expect(e.archive).toHaveBeenCalledWith('thread-1')
+    const other = env()
+    expect(await runSlashCommand(`${name} the old logs`, other)).toMatchObject({ kind: 'refused' })
+    expect(other.archive).not.toHaveBeenCalled()
+  })
+
   it('keeps the failure a refusal came from, so the composer can offer to update a computer too old for the command', async () => {
     const outdated = { name: 'AppError', code: 'computer_outdated', message: 'Update Mousse on Laptop to do this.', details: { node: 'node-laptop', name: 'Laptop' } }
     const result = await runSlashCommand('/goal Ship it', env({ goal: vi.fn(async () => { throw outdated }) }))
     expect(result).toEqual({ kind: 'refused', message: 'Update Mousse on Laptop to do this.', cause: outdated })
     expect(composerFailure((result as { message: string }).message, (result as { cause?: unknown }).cause)).toEqual({ message: 'Update Mousse on Laptop to do this.', update: 'Laptop' })
   })
+})
+
+it('with no AI, takes the commands that need none, and nothing that would go out as a message', () => {
+  expect(['/new', '/new Trip plan', '/usage', '/rename Trip', '/fork', '/stop', '/archive', '/settle'].filter((text) => !runsWithoutAi(text))).toEqual([])
+  expect(['Hello', '/usage of the car', '/goal Ship it', '/steer left', '/compact', '/sidechat why', '/unknown', '/skills'].filter(runsWithoutAi)).toEqual([])
 })
 
 describe('/secform', () => {

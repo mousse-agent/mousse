@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react'
 import type { ChatMessage } from '../../shared/types'
-import { assistantDisplayText } from '../chat/adapters/mousseToUI'
+import { assistantDisplayText } from '../../shared/stoppedReply'
 import { sameSentMessage } from '../lib/routedSendContent'
 import { useAppStore } from './appStore'
 

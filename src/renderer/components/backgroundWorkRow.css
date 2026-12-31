@@ -89,7 +89,7 @@
   box-shadow: 0 0 0 2px var(--surface-strong);
 }
 
-.background-work-stack > * + * {
+.background-work-stack > :where(:not(:first-child)) {
   margin-left: -6px;
 }
 

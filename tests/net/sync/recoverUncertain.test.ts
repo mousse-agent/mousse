@@ -50,8 +50,7 @@ function computer() {
     // What a computer does as it starts: whatever ran when it stopped is now of unknown outcome.
     executions.recoverAfterRestart(Date.now())
     const rpc = new DurableRpcDispatcher({ db, executions, identity, clock: systemClock })
-    let stop!: () => void
-    const stopped = new Promise<never>((_resolve, reject) => (stop = () => reject(new Error('stopped'))))
+    const stopped = new Promise<never>(() => undefined)
     rpc.register({
       method: 'test.send',
       capability: 'write',
@@ -83,7 +82,7 @@ function computer() {
         progress() {}
       })
     const stateOf = (idem: string) => executions.find({ scope: node, target: 'test.send', trigger: idem })?.state
-    return { call, stateOf, crash, stop }
+    return { call, stateOf, crash }
   }
   return { start, saved, runs: () => runs }
 }

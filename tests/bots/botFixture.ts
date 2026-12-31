@@ -1,3 +1,4 @@
+import { vi } from 'vitest'
 import { STARTING_SANDBOX } from './sandboxSupport'
 import { tellMeOf, type ScheduledJob } from '../../src/shared/types'
 /**
@@ -24,9 +25,8 @@ import { ToolInvocations } from '../../src/mms/run/ToolInvocations'
 import { isBotTurnPayload, type BotTurnPayload, type RunOutcome } from '../../src/mms/run/types'
 import type { BotChip, BotLaunchedThread } from '../../src/shared/bots/personal/chat'
 import type { BotModelPick } from '../../src/shared/bots/personal/definition'
-import type { BotDeviceAccess } from '../../src/shared/bots/personal/deviceAccess'
 import type { ProviderSelection } from '../../src/shared/harness/types'
-import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
+import type { BotTurnWords, PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { BotInternet } from '../../src/mms/bots/activation/connectivity'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import { ScheduledJobStore } from '../../src/mms/scheduled/ScheduledJobStore'
@@ -119,7 +119,7 @@ function migratedDatabases(): Array<[file: string, bytes: Buffer]> {
   return migrated
 }
 
-export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'deviceAccess' | 'deviceLimit' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
+export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatcher' | 'platform' | 'localNetworks' | 'runnerSandbox' | 'privacy' | 'deviceReaches' | 'modelOptions' | 'otherComputersBots' | 'webPictures' | 'applets' | 'offerAccess' | 'deviceName' | 'ownerAddress' | 'settings' | 'threadReply' | 'internet' | 'extensionAccounts'> & { realWipe?: boolean; realPurge?: boolean; codec?: () => SecretCodec } = {}): BotFixture {
   const base = realpathSync(mkdtempSync(join(tmpdir(), 'mousse-bot-p1-')))
   const profile = join(base, 'profile')
   mkdirSync(profile, { recursive: true })
@@ -207,6 +207,7 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
         fixture.packs.push({ lane: 'run', activationId, ...(scheduleId ? { scheduleId } : {}) })
         return `<bot_memory>run pack ${scheduleId ?? 'manual'}</bot_memory>`
       },
+      runPackNow: ({ scheduleId }) => `<bot_memory>run pack ${scheduleId ?? 'manual'}</bot_memory>`,
       afterDispatch: async (event) => {
         fixture.afterDispatch.push({ activationId: event.activationId, lane: event.lane, threadId: event.threadId, endedBy: event.endedBy })
         if (fixture.journalFails.capture) throw Object.assign(new Error('disk full'), { code: 'bot_journal_failed' })
@@ -232,8 +233,8 @@ export function botFixture(options: Pick<BotEngineHost, 'browser' | 'spawnWatche
     },
     memory: {
       list: () => ({ entries: [], gauge: 'core 0/2,000' }),
-      hiding: (botId) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
-        .map((row) => ({ value: String(row.secret), mark: '•••••' }))),
+      hiding: (botId, options) => secretHider(fixture.store.all('SELECT secret FROM bot_memories WHERE bot_id = ? AND secret IS NOT NULL', botId)
+        .map((row) => ({ value: String(row.secret), mark: '•••••' })), options),
       forget: () => ({ redacted: [] }),
       edit: (_botId, id) => { throw Object.assign(new Error(`There is no memory entry ${id}.`), { code: 'not_found' }) },
       export: async () => ({ files: [] }),
@@ -389,14 +390,20 @@ export async function start(f: BotFixture, activationId: string, n = 1): Promise
   return { payload, prepared }
 }
 
+/** A tool call begins in `threadId`, after the assistant rows `said` (id and words), as the thread's own event says it. */
+export function stepAfter(f: BotFixture, threadId: string, ...said: Array<readonly [string, string]>): void {
+  const timestamp = new Date(f.clock.now).toISOString()
+  f.bots.stepStarted(threadId, () => [...said.map(([id, content]) => ({ id, role: 'assistant' as const, content, timestamp })), { id: 'step', role: 'system' as const, kind: 'tool_call' as const, content: '', timestamp }], undefined)
+}
+
 /**
  * The run ends and the executor settles it with its final message; then everything that follows runs. A work
  * subagent's final message is its run's result, kept in the run's terminal write as the orchestrator keeps it, and the
  * reconciler's pass hands what its delegation published to the bots (`deliverBotResults`).
  */
-export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean } = {}): Promise<void> {
+export async function finish(f: BotFixture, payload: BotTurnPayload, status: 'completed' | 'failed' | 'interrupted' = 'completed', options: { text?: string; messageId?: string; outcome?: RunOutcome; unanswered?: boolean; written?: readonly BotTurnWords[] } = {}): Promise<void> {
   f.runs.markTerminal(payload.runId, status, options.outcome, payload.delegationId !== undefined && options.text !== undefined ? { resultText: options.text } : undefined)
-  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}) })
+  f.bots.settle(payload, { ...(options.text !== undefined ? { text: options.text } : {}), ...(options.messageId ? { messageId: options.messageId } : {}), ...(options.unanswered ? { unanswered: true } : {}), ...(options.written ? { written: options.written } : {}) })
   f.runs.deliverBotResults()
   await flush()
 }
@@ -431,12 +438,20 @@ export async function runDispatch(f: BotFixture, activationId: string, n = 1, op
  * A new bot through `bots.create`, its first chat message answered with `reply`. `commands: false`: a bot without Run
  * commands (removed in About), for tests that ask for them.
  */
-export async function createBot(f: BotFixture, options: { name?: string; description?: string; look?: Parameters<BotFixture['bots']['service']['create']>[0]['look']; reply?: string; access?: BotDeviceAccess; clientRequestId?: string; commands?: false } = {}): Promise<{ botId: string; firstActivation: string }> {
-  const { bot } = await f.bots.service.create({ look: options.look ?? { colour: 'teal', accessory: 'cap' },...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}`, ...(options.access ? { access: options.access } : {}) })
+export async function createBot(f: BotFixture, options: { name?: string; description?: string; look?: Parameters<BotFixture['bots']['service']['create']>[0]['look']; reply?: string; clientRequestId?: string; commands?: false } = {}): Promise<{ botId: string; firstActivation: string }> {
+  const { bot } = await f.bots.service.create({ look: options.look ?? { colour: 'teal', accessory: 'cap' },...(options.name ? { name: options.name } : {}), description: options.description ?? 'Check my inbox every morning and tell me what matters.', clientRequestId: options.clientRequestId ?? `create-${Math.random().toString(16).slice(2)}` })
   const first = f.store.listActivations(bot.id).find((activation) => activation.lane === 'chat')!
   if (options.reply !== undefined) await runDispatch(f, first.id, 1, { text: options.reply })
   if (options.commands === false) removeCommands(f, bot.id)
   return { botId: bot.id, firstActivation: first.id }
+}
+
+/**
+ * For tests that keep the owner's chat turn open to call its tools: the updates its answer holds back show at once.
+ * That they wait for it is `botRepliesStay.test.ts`'s.
+ */
+export function showUpdatesAtOnce(): void {
+  vi.spyOn(BotEngine.prototype as unknown as { answeringOwner(botId: string): boolean }, 'answeringOwner').mockReturnValue(false)
 }
 
 /** The bot's Run commands taken away, as About's Remove would: for tests that ask for them. */

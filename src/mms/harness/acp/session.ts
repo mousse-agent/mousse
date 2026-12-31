@@ -45,6 +45,7 @@ import { answerReadOnlyChildPermission } from './readOnlyChild'
 import type { BotAuthority } from '../../../shared/bots/personal/authority'
 import { acpAgentError, acpErrorNoticeReply, acpQuotaReply, acpVerificationReply, agentCancelledError, mayBeNoticeReply, promptStopOutcome } from './stopReason'
 import { ONE_SHOT_INSTRUCTION } from '../oneShot/runner'
+import { holdsHead, withTurn, withTurnEnd, type SessionHead } from '../sessionHead'
 
 /** A subagent's role from its launch arguments; empty when they name none. */
 function subagentRole(rawInput: unknown): string {
@@ -546,10 +547,9 @@ function attended(handlers: AcpClientHandlers, track: { begin(): void; end(): vo
 }
 
 /** `instanceId` is absent on sessions saved before provider instances existed (the default instance). */
-export interface SavedAcpSession {
+export interface SavedAcpSession extends SessionHead {
   sessionId: string
   cwd: string
-  headEntryId?: string | null
   instanceId?: string
   /** Hash of the session instructions the session was given; changed ones are sent again on resume. */
   instructionsHash?: string
@@ -801,12 +801,10 @@ export interface AcpSessionsOptions {
 export class AcpSessions {
   private readonly sessions = new Map<string, AcpProcess>()
   private readonly processes = new Set<AcpProcess>()
+  /** Threads whose agent process exited by itself: what it had started may run on. */
+  private readonly unproven = new Set<string>()
   /** Processes running a turn right now. */
   private readonly turning = new Set<AcpProcess>()
-  /** Per thread, the session a turn that did not finish left resumable, until `commitInterrupted` fingerprints it. */
-  private readonly interrupted = new Map<string, string>()
-  /** Sessions whose live process closed due to idle cap eviction right before `commitConversation`. */
-  private readonly evictedForResume = new Map<string, string>()
   private idleSeq = 0
   private stopped = false
   private liveHost: LiveProcessHost | null = null
@@ -881,6 +879,11 @@ export class AcpSessions {
     this.options.questions.autoRejectPendingForThread(threadId)
     closeAcpConnection(active)
     return 'stopped'
+  }
+
+  /** `ProviderAdapter.threadQuiet`: no agent process of the thread, one still exiting included, and Mousse ended each. */
+  threadQuiet(threadId: string): boolean {
+    return !this.sessions.has(threadId) && !this.unproven.has(threadId) && ![...this.processes].some((process) => process.threadId === threadId)
   }
 
   private hasBackgroundWork(process: AcpProcess): boolean {
@@ -1019,9 +1022,6 @@ export class AcpSessions {
     })
     for (const [threadId, victim] of idle.slice(0, idle.length - cap)) {
       this.disarmIdleClose(victim)
-      if (victim.sessionId && this.options.store.saved(threadId)?.sessionId === victim.sessionId) {
-        this.evictedForResume.set(threadId, victim.sessionId)
-      }
       this.close(victim)
       this.sessions.delete(threadId)
     }
@@ -1453,6 +1453,7 @@ export class AcpSessions {
         markExited()
         if (!active) return
         this.processes.delete(active)
+        if (active.threadId && !active.killed) this.unproven.add(active.threadId)
         this.clearBackgroundState(active)
         this.failContinuation(active, new Error(`${label} exited`))
         if (active.threadId && this.sessions.get(active.threadId) === active) this.sessions.delete(active.threadId)
@@ -1582,31 +1583,14 @@ export class AcpSessions {
     return { models, modes: modes.modes }
   }
 
-  /** Record the committed head entry cursor for the owning turn. */
+  /** The thread's turn ended, finished or not: its saved session, when it holds the turn, now holds the history up to `headEntryId`. */
   commitConversation(threadId: string, headEntryId: string | null): void {
-    const saved = this.options.store.saved(threadId)
-    const evicted = this.evictedForResume.get(threadId)
-    this.evictedForResume.delete(threadId)
-    if (!saved || !(this.sessions.has(threadId) || evicted === saved.sessionId)) return
-    this.options.store.setSaved(threadId, { ...saved, headEntryId })
-  }
-
-  /**
-   * A turn that did not finish (stopped, failed, a usage limit) left its saved session resumable at
-   * `headEntryId`. Only a session `chat` marked for it is updated; anything else stays as it was.
-   */
-  commitInterrupted(threadId: string, headEntryId: string | null): void {
-    const sessionId = this.interrupted.get(threadId)
-    this.interrupted.delete(threadId)
-    this.evictedForResume.delete(threadId)
-    const saved = this.options.store.saved(threadId)
-    if (!sessionId || !saved || saved.sessionId !== sessionId) return
-    this.options.store.setSaved(threadId, { ...saved, headEntryId })
+    const saved = withTurnEnd(this.options.store.saved(threadId), headEntryId)
+    if (saved) this.options.store.setSaved(threadId, saved)
   }
 
   /** Drops the saved session of `threadId`; its next turn starts a new one with the history in the prompt. */
   forgetConversation(threadId: string): void {
-    this.evictedForResume.delete(threadId)
     if (!this.options.store.saved(threadId)) return
     this.options.store.setSaved(threadId, undefined)
   }
@@ -1778,8 +1762,6 @@ export class AcpSessions {
   async chat(input: AcpChatInput): Promise<string> {
     const { label, store, questions, quirks } = this.options
     input.signal?.throwIfAborted()
-    this.interrupted.delete(input.threadId)
-    this.evictedForResume.delete(input.threadId)
     const headNow = input.headEntryId ?? null
     const instanceId = input.instanceId ?? this.options.defaultInstanceId
     // A native session belongs to the instance that opened it; another instance starts fresh.
@@ -1809,7 +1791,7 @@ export class AcpSessions {
     const mcpToken = input.mcp?.token ?? null
     // A new relay catalogue reopens the session too: an agent reads its tool lists when the session opens.
     const relayKey = input.mcp?.relay ? `${input.mcp.relay.url}|${input.mcp.relay.revision}` : null
-    const headMatches = headNow !== null && saved?.headEntryId === headNow
+    const headMatches = holdsHead(saved, headNow)
     if (!claimedContinuation && !active && saved && !botStale && !headMatches) {
       recordSessionReplaced({ provider: label, threadId: input.threadId, reason: 'head_mismatch', previousSessionId: saved.sessionId })
     }
@@ -1970,6 +1952,23 @@ export class AcpSessions {
       for (const entry of read) input.delivery?.consumed(entry.token)
     }
     /**
+     * Saves with the session whether it holds this turn up to here (`SessionHead.midTurn`): any `finished` one, and one
+     * that ends any other way, a restart included, only with an agent that reopens a saved session by `session/resume`
+     * (it keeps the session after a failed or stopped prompt), when the agent holds what Mousse's history then says: a
+     * prompt of this turn reached it (known while the turn runs only once the agent worked on it), the session already
+     * held the conversation before it (resumed or reused) or the agent worked on it (a new session's first prompt
+     * carries the handed-over history, which the agent may not have kept if it never started), and no steer is in doubt
+     * (one a prompt carried that the agent never showed it read goes back and runs again, so Mousse's history lacks
+     * what the agent may hold).
+     */
+    const saveTurn = (end?: 'finished' | 'unfinished'): void => {
+      const kept = store.saved(input.threadId)
+      const reached = promptSent && (worked || (resumed && end === 'unfinished'))
+      const holds = end === 'finished' || (quirks.preferResume === true && reached && steerFailure === undefined && carried.length === 0)
+      if (kept && kept.sessionId === current.sessionId && (kept.headEntryId !== undefined || Boolean(kept.midTurn) !== holds))
+        store.setSaved(input.threadId, withTurn(kept, holds))
+    }
+    /**
      * The turn ends with batches it took: one no prompt carried goes back (held after a Stop); one a prompt carried that
      * the agent never showed it read is uncertain, never sent again on its own.
      */
@@ -2054,8 +2053,10 @@ export class AcpSessions {
       // The agent works on the prompt that carries drained steers: they are read now, before what it writes.
       // An update that may be a cancelled prompt's late one does not count: the carrying prompt's reply reads them then.
       if (prompting && event.sessionUpdate && PROMPT_WORK_UPDATES.has(event.sessionUpdate)) {
+        const news = !worked || carried.length > 0
         worked = true
         readCarried()
+        if (news) saveTurn()
       }
       // Work the agent reports after words it wrote comes after them: words held as a possible notice are shown first.
       if (holdsNotice && event.sessionUpdate && event.sessionUpdate !== 'agent_message_chunk' && PROMPT_WORK_UPDATES.has(event.sessionUpdate)) showText(false, true)
@@ -2262,7 +2263,7 @@ export class AcpSessions {
           current.relayKey = relayKey
           current.mcpServerNames = input.mcp ? mcpServerNames : undefined
           session = undefined
-          if (saved?.cwd === input.cwd && headNow !== null && saved.headEntryId === headNow) {
+          if (saved?.cwd === input.cwd && headMatches) {
             const reopenedId = saved.sessionId
             try {
               let reopened = true
@@ -2283,8 +2284,7 @@ export class AcpSessions {
               }
             } catch (error) {
               if (error instanceof SessionLoadTimeoutError) {
-                // The process is gone and the session forgotten: a fresh one gets the history.
-                this.processes.delete(current)
+                // The process was ended and the session forgotten: a fresh one gets the history.
                 this.turning.delete(current)
                 saved = undefined
                 this.options.notice?.(input.threadId, `${label} did not reopen this chat's session in time, so the chat history was handed to a new session.`)
@@ -2305,9 +2305,7 @@ export class AcpSessions {
           break
         }
         input.signal?.throwIfAborted()
-        // Until the owning turn commits its updated history, this ACP session is
-        // deliberately non-resumable after a crash or a failed/aborted prompt (an
-        // agent that resumes by `session/resume` may be fingerprinted after one: `commitInterrupted`).
+        // Not resumable until it holds this turn (`saveTurn`) and the turn's end is recorded (`commitConversation`).
         // A resumed session keeps the instructions it was given; a new one has none yet.
         current.instructionsHash = resumed ? saved?.instructionsHash : undefined
         const instructions = current.instructionsHash ? { instructionsHash: current.instructionsHash } : {}
@@ -2503,6 +2501,7 @@ export class AcpSessions {
         claimedContinuation.claimed = true
         prompting = true
         promptSent = true
+        saveTurn()
         input.onProviderTurn?.()
         active.activity = watchSilence
         watchSilence()
@@ -2566,13 +2565,8 @@ export class AcpSessions {
           active.cancelRequested = false
           active.activity = watchSilence
           watchSilence()
-          // Any accepted prompt makes the old head cursor stale until commit.
-          const accepted = store.saved(input.threadId)
-          if (accepted) {
-            const { headEntryId: _stale, ...rest } = accepted
-            store.setSaved(input.threadId, rest)
-          }
           promptSent = true
+          saveTurn()
           reply = active.connection.agent.request(methods.agent.session.prompt, { sessionId: active.sessionId,
             prompt: [...blocks.map((block) => ({ type: 'text' as const, text: block })), ...attachments] })
         }
@@ -2731,20 +2725,12 @@ export class AcpSessions {
       // The turn ended as an answer (a reactive continuation's words too): nothing of it is held back.
       showText(true)
       handBack()
+      saveTurn('finished')
       return text
     } catch (error) {
       // A prompt that ended any other way than with agy's notice keeps what it wrote: held words are its own.
       if (error !== verificationFailure) showText(true)
-      // An agent that reopens a saved session by `session/resume` keeps it after a failed or stopped prompt. The next
-      // turn may resume it when the agent holds what Mousse's history then says: a prompt of this turn reached it, the
-      // session already held the conversation before it (resumed or reused) or the agent worked on it (a new session's
-      // first prompt carries the handed-over history, which the agent may not have kept if it never started), and no
-      // steer is in doubt (one a prompt carried that the agent never showed it read goes back and runs again, so
-      // Mousse's history lacks what the agent may hold). The adapter then fingerprints it (`commitInterrupted`).
-      const steerInDoubt = steerFailure !== undefined || carried.length > 0
-      const sessionId = current.sessionId
-      if (quirks.preferResume && promptSent && (resumed || worked) && !steerInDoubt && sessionId && store.saved(input.threadId)?.sessionId === sessionId)
-        this.interrupted.set(input.threadId, sessionId)
+      saveTurn('unfinished')
       // Drained steers no prompt delivered go back; they run as the follow-up.
       handBack()
       this.clearBackgroundState(current)
@@ -2931,7 +2917,6 @@ export class AcpSessions {
       closeAcpConnection(active)
     }
     this.sessions.clear()
-    this.evictedForResume.clear()
   }
 
   stop(): void {

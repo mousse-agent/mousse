@@ -12,15 +12,21 @@ type Call = <M extends HostedGroupMethod>(
   input: HostedGroupCalls[M][0]
 ) => Promise<HostedGroupCalls[M][1]>
 
-// The dialog bounds each call at 10 seconds: a sign-in that finishes later is picked up by the next click.
+// Create waits briefly for the helper. Join follows its own invitation through the account change.
 const SIGN_IN_WAIT_MS = 8000
-const SIGN_IN_POLL_MS = 1500
+
+export interface HostedAdapter extends GroupCreationAdapter {
+  'groups.confirm': (
+    input: Parameters<GroupCreationAdapter['groups.confirm']>[0],
+    joining?: () => boolean
+  ) => Promise<Prepared>
+}
 
 export type HostedCreationOptions = {
   signIn?: () => Promise<void>
   submitCode?: (code: string) => Promise<unknown>
-  sleep?: (ms: number) => Promise<void>
-  now?: () => number
+  /** Calls back when the networking helper's state changes, a sign-in included. Returns how to stop. */
+  onChanged?: (listener: () => void) => (() => void) | undefined
 }
 
 /**
@@ -32,22 +38,40 @@ export function hostedCreation(
   state: HostedGroupsState,
   call: Call,
   options: HostedCreationOptions = {}
-): GroupCreationAdapter {
+): HostedAdapter {
   const {
     signIn = startPlusSignIn,
     submitCode = (code: string) =>
       window.mousse.platformRequest.request('netEngine.plus.code', { code }),
-    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-    now = Date.now
+    onChanged = (listener) => window.mousse.netEngine?.onChanged?.(() => listener())
   } = options
   const inputs = new Map<string, string>()
   const prepare = () => call('groups.hosted.prepare', { draftId: crypto.randomUUID().replaceAll('-', ''), target: 'hosted' })
   async function waitForSignIn(): Promise<Prepared> {
-    const until = now() + SIGN_IN_WAIT_MS
-    for (;;) {
-      const prepared = await prepare()
-      if (prepared.state !== 'sign_in' || now() >= until) return prepared
-      await sleep(SIGN_IN_POLL_MS)
+    let over = false
+    let changed = false
+    let wake = () => undefined as void
+    const tell = () => {
+      changed = true
+      wake()
+    }
+    // Heard from before the first look, so a sign-in that ends during it is not missed.
+    const off = onChanged(tell)
+    const limit = setTimeout(() => {
+      over = true
+      wake()
+    }, SIGN_IN_WAIT_MS)
+    try {
+      for (;;) {
+        changed = false
+        const prepared = await prepare()
+        if (prepared.state !== 'sign_in' || over) return prepared
+        if (!changed) await new Promise<void>((resolve) => (wake = resolve))
+        if (over && !changed) return prepared
+      }
+    } finally {
+      clearTimeout(limit)
+      off?.()
     }
   }
   return {
@@ -63,17 +87,19 @@ export function hostedCreation(
     'groups.prepare': (input) => call('groups.hosted.prepare', input),
     'groups.connect': () =>
       Promise.reject(Object.assign(new Error('Private servers are not available yet'), { code: 'unsupported' })),
-    async 'groups.confirm'(input) {
+    async 'groups.confirm'(input, joining) {
       if (input.decision !== 'sign_in') return { state: 'failed', errorCode: 'unsupported' }
+      const code = input.codeHandle && inputs.get(input.codeHandle)
+      if (input.codeHandle) inputs.delete(input.codeHandle)
       const before = await prepare()
       if (before.state !== 'sign_in') return before
+      // Back, closing the dialog or changing profiles during prepare must not launch a sign-in.
+      if (joining && !joining()) return { state: 'failed', errorCode: 'closed' }
       if (input.codeHandle) {
-        const code = inputs.get(input.codeHandle)
-        inputs.delete(input.codeHandle)
         if (!code) return { state: 'failed', errorCode: 'invalid_request' }
         await submitCode(code)
       } else await signIn()
-      return waitForSignIn()
+      return joining ? before : waitForSignIn()
     },
     'groups.cancel': (input) => call('groups.hosted.cancel', input),
     'groups.create': (input) => call('groups.hosted.create', input),

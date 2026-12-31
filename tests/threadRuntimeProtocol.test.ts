@@ -123,7 +123,7 @@ describe('ThreadRuntime over the protocol', () => {
       tool: { name: 'Bash', input: { command: 'npm test' }, cwd: '/work/app' }
     }
     const startRun = async (threadId: string, key = 'approval-run') => {
-      const sent = await mms.runEngine.dispatch({ kind: 'send', threadId, clientRequestId: key, source: 'gui' })
+      const sent = await mms.runEngine.dispatch({ kind: 'send', starter: 'local', threadId, clientRequestId: key, source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       mms.runEngine.markStarting(sent.runId)
       const run = mms.runEngine.markRunning(sent.runId)

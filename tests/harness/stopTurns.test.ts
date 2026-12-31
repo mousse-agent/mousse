@@ -3,6 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { decodeInstanceConfig, type HarnessDriver } from '../../src/mms/harness/driver'
+import { AcpAdapter } from '../../src/mms/harness/drivers/acp/adapter'
+import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
+import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { claudeCodeDriver } from '../../src/mms/harness/drivers/claudeCode'
 import { createHarnessGateway, type Harness, type TurnSpec } from '../../src/mms/harness/gateway'
 import { instanceStateDir } from '../../src/mms/harness/instances'
@@ -12,7 +15,7 @@ import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { PiStubAdapter } from '../support/piStub'
 import type { ProviderAdapter, TurnInput, TurnResult } from '../../src/mms/harness/adapter'
 import type { ProviderRef } from '../../src/mms/run/types'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { readTranscript, ReplayTransport } from '../../src/mms/run/testkit/ReplayTransport'
 import { replaySdkQuery } from '../../src/mms/run/testkit/sdkQueryReplay'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
@@ -50,7 +53,7 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], options: { t
       usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
     control: { delivery: noDelivery(), heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+    host: { tools: {} }
   }
 }
 
@@ -113,8 +116,7 @@ function multiDriver(make: () => ProviderAdapter): HarnessDriver {
 function fakeHarness(make: () => ProviderAdapter, extraDrivers: HarnessDriver[] = []) {
   const profileHome = tempDir('mousse-stop-')
   let stored: unknown
-  let seedVersion: number | undefined
-  const source = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion }), write: (next) => { stored = next.instances; seedVersion = next.seedVersion } } })
+  const source = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
   const pi = adapterDriver(new PiStubAdapter())
   const harness = testHarness({ drivers: [pi, multiDriver(make), ...extraDrivers], instances: source, profileHome })
   const notices: Array<{ threadId: string; text: string }> = []
@@ -126,6 +128,42 @@ async function startOn(harness: Harness, instanceId: string, options: { threadId
   const binding = await harness.bind(harness.resolveStored({ instanceId, llmProvider: '', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
   return { binding, turn: harness.startTurn(turnSpec(instanceId, binding, options)) }
 }
+
+describe('whether a thread is quiet (`threadQuiet`)', () => {
+  it('not while a turn of it has not settled, whatever its runtime says; then only by the word of every runtime it ran on', async () => {
+    const gate = deferred()
+    const { adapter, script } = gatedAdapter(gate.promise)
+    const { harness } = fakeHarness(() => adapter)
+    const { instanceId } = await harness.instances.add({ driver: 'claude', config: { displayName: 'Work' } })
+    adapter.threadQuiet = () => true
+    const { turn } = await startOn(harness, instanceId, { threadId: 'thread-1', attemptId: 'a1' })
+    await vi.waitFor(() => expect(script.started).toHaveLength(1))
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-2', [instanceId])).toBe(true)
+    gate.resolve()
+    await turn.result
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(true)
+
+    // A runtime that holds something of the thread is believed, though none of its known turns ran there.
+    adapter.threadQuiet = (threadId) => threadId !== 'thread-1'
+    expect(harness.threadQuiet!('thread-1', [])).toBe(false)
+    // One that cannot tell proves nothing for a thread it ran, and is no matter for one it did not.
+    delete adapter.threadQuiet
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-1', [])).toBe(true)
+    adapter.threadQuiet = () => undefined
+    expect(harness.threadQuiet!('thread-1', [instanceId])).toBe(false)
+    expect(harness.threadQuiet!('thread-1', [])).toBe(true)
+    await harness.stop()
+    expect(harness.threadQuiet!('thread-1', [])).toBe(false)
+  })
+
+  it('an agent that is not running, or one with nothing to say of its threads, says it can\'t tell', () => {
+    const acp = { driver: 'opencode', label: 'OpenCode', capabilities: piCapabilities } as never
+    for (const adapter of [new CodexAdapter(() => null), new ClaudeSubscriptionAdapter(() => null), new AcpAdapter(() => null, acp), new AcpAdapter(() => ({ chat: async () => '', configured: () => true }), acp)])
+      expect(adapter.threadQuiet('thread-1')).toBeUndefined()
+  })
+})
 
 describe('stopping chats when an instance is removed or turned off', () => {
   it('removing stops a running turn with the runtime\'s stop and interrupt, tells the thread, and ends it with the typed error', async () => {
@@ -399,7 +437,7 @@ function claudeRig(options: {
   }
   const stored: unknown = { 'claude:work': { driver: 'claude', enabled: true, config: { home: 'private', displayName: 'Work', binaryPath: binary } } }
   let current = stored
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: current, seedVersion: 1 }), write: (next) => { current = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: current }), write: (next) => { current = next.instances } } })
   const services: ClaudeSubscriptionProviderService[] = []
   const stopCalls: string[] = []
   const harness = createHarnessGateway({

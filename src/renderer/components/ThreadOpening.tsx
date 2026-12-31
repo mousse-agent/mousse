@@ -9,6 +9,7 @@ import { ipcErrorLine } from '../lib/errorText'
 import { forgetMessageImageRequests } from '../lib/messageImages'
 import { OPENING_CUE_MS, retryOpenThread } from '../lib/threadActions'
 import { openingCueOf, useAppStore } from '../stores/appStore'
+import { AskFullButton } from './AskFullButton'
 import '../styles/threadOpening.css'
 
 
@@ -109,6 +110,7 @@ function ThreadOpenFailed({ threadId, reason, kind }: { threadId: string; reason
   return (
     <div className="thread-opening-view" role="alert">
       <p className="thread-opening-line" title={detail}>{line}</p>
+      {node && problem === 'denied' && <AskFullButton node={node} className="thread-opening-retry" />}
       <button type="button" className="thread-opening-retry" disabled={retrying || otherOpening} onClick={retry}>
         <RefreshCw size={14} aria-hidden="true" />Retry
       </button>

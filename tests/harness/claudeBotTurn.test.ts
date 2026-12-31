@@ -121,14 +121,14 @@ function ownerService(probe: Probe, result: Record<string, unknown> = { subtype:
     })()
     return Object.assign(generator, { close: vi.fn(), interrupt: vi.fn(async () => {}), ...registering(options) }) as unknown as Query
   }
-  const service = new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
+  const serve = () => new ClaudeSubscriptionProviderService(home, new UserQuestionService(), {
     query,
     // Live processes are on: a bot turn without the chat's key (`BotAuthority.warm`) still never takes one.
     live: true,
     runAuth: async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }),
     launchConfig: () => ({ binaryPath: binary, env: { USER_VARIABLE: 'from-settings' } })
   })
-  return { service, captured }
+  return { service: serve(), serve, captured }
 }
 
 describe('a bot on the owner\'s own Claude Code entry', () => {
@@ -223,6 +223,18 @@ describe('a bot on the owner\'s own Claude Code entry', () => {
     for (const name of Object.keys(excluded)) expect(env, name).not.toHaveProperty(name)
   })
 
+  it('goes on in a copy of its session after a turn whose end the service before did not see', async () => {
+    const root = temp('claude-copy-root-')
+    const { service, serve, captured } = ownerService(async () => {})
+    const locked: ClaudeBotTurn = { authority: authorityFor(['read'], { root, scratch: temp('claude-copy-scratch-') }), cwd: root, commands: { kind: 'unavailable', refusal: 'No commands here.' }, temps: [], systemPrompt: '', ledger: fakeLedger().ledger }
+    const turn = { threadId: 'bot-thread', cwd: root, model: 'sonnet', prompt: 'go', locked, onText: vi.fn() }
+    await service.chat(turn)
+    const next = serve()
+    next.commitConversation('bot-thread', 'h1')
+    await next.chat({ ...turn, headEntryId: 'h1' })
+    expect(captured.filter((options) => options.hooks).at(-1)).toMatchObject({ resume: 'owner-session', forkSession: true, sessionId: expect.any(String) })
+  })
+
   it('runs one query in Claude Code\'s asking mode with the owner\'s sign-in, none of their settings files, and no process of its own to supervise', async () => {
     const root = temp('claude-owner-root-')
     const scratch = temp('claude-owner-scratch-')
@@ -308,7 +320,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
   async function turnOf(row: { policy: BotSandboxPolicy; proxy?: () => Promise<{ port: number }> }) {
     const dirs = folders()
     const failed: BotSandboxUnavailable[] = []
-    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), configured: () => true }
     const adapter = new ClaudeSubscriptionAdapter(() => service as never, () => null, row.proxy ?? (async () => ({ port: 4242 })))
     await adapter.startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(row.policy, failed)) }))
     const turn = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeBotTurn }])[0].locked
@@ -346,7 +358,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
   it('a bot without "Run commands" is offered no Bash and starts no proxy, whatever its sandbox', async () => {
     const dirs = folders()
     const proxy = vi.fn(async () => ({ port: 4242 }))
-    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => dirs.scratch, chat: vi.fn(async () => 'done'), configured: () => true }
     const failed: BotSandboxUnavailable[] = []
     await new ClaudeSubscriptionAdapter(() => service as never, () => null, proxy).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read'], dirs, sandboxOf(HELD_OPEN, failed)) }))
     const turn = (service.chat.mock.calls[0] as unknown as [{ locked: ClaudeBotTurn }])[0].locked
@@ -371,6 +383,9 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
       // Held, commands run with Claude Code's own scrub of credentials. Off, the scrub is off (on Linux it needs
       // bubblewrap and socat, and sandboxes every command), and Mousse's command file unsets the credentials instead.
       expect(options.env?.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB).toBe(policy.kind === 'held' ? '1' : '0')
+      // Its sandbox's sockets go in `TMPDIR` on Linux, and a socket's path is at most 107 bytes: never the scratch folder.
+      if (process.platform === 'linux' && policy.kind === 'held') expect(Buffer.byteLength(join(options.env!.TMPDIR!, `claude-socks-${'0'.repeat(16)}.sock`))).toBeLessThanOrEqual(76)
+      else if (process.platform !== 'win32') expect(options.env?.TMPDIR).toBe(join(dirs.scratch, 'tmp'))
       // Held, Mousse's command file sets up the tools commands run, inside the sandbox: their own settings in the turn's
       // scratch folder, and Mousse's proxy for npm, pip and Node's fetch. Read by a real shell where there is one.
       if (policy.kind === 'held') {
@@ -417,7 +432,7 @@ describe('"run commands" on Claude Code follow the bot\'s command sandbox (docs/
     const failed: BotSandboxUnavailable[] = []
     const startError = new Error("Mousse's tools could not be attached to Claude Code, so this turn did not start. Claude Code ended before Mousse's MCP server was attached. Claude Code said: Error: sandbox required but unavailable: socat not installed sandbox.failIfUnavailable is set — refusing to start without a working sandbox.")
     const chat = vi.fn(async (_input: { locked: ClaudeBotTurn }) => 'done').mockRejectedValueOnce(startError)
-    const service = { standaloneWorkspace: () => dirs.scratch, chat, commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => dirs.scratch, chat, configured: () => true }
     const result = await new ClaudeSubscriptionAdapter(() => service as never, () => null).startTurn(turnInput(dirs.root), sink(), control(), host({ bot: shellAuthority(['read', 'shell'], dirs, sandboxOf(HELD_BLOCKED, failed)) }))
     expect(result.text).toBe('done')
     expect(chat).toHaveBeenCalledTimes(2)
@@ -523,7 +538,7 @@ describe('Claude bot turn: launch options and grant gate', () => {
     const root = temp('claude-bot-root-')
     const scratch = temp('claude-bot-scratch-')
     const files = temp('claude-owner-files-')
-    const service = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), commitConversation: vi.fn(), configured: () => true }
+    const service = { standaloneWorkspace: () => scratch, chat: vi.fn(async () => 'done'), configured: () => true }
     const integrations = { resolve: vi.fn(async () => ({ mcpServers: { github: {} }, warnings: [] })) }
     const owner = new ClaudeSubscriptionAdapter(() => service as never, () => integrations as never)
     const bot = createBotAuthority({ files: NO_FILE_SCOPE,
@@ -600,7 +615,6 @@ function host(extra: Record<string, unknown>) {
   return {
     tools: {},
     bridge: { mcp: null, turnToken: 't', sessionInstructions: 'Mousse instructions', turnPreamble: '', userMcp: 'native' },
-    context: { prepareNativeContext: () => undefined, recoverOverflow: () => null, headEntryIdAfterTurn: () => '' },
     ...extra
   } as never
 }

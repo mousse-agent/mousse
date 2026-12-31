@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { readStarter, type Starter } from '../../shared/access'
 import { str, type Row } from './db/rows'
 import { fail } from './db/RunStoreError'
 import { stableStringify } from './json'
@@ -26,6 +27,7 @@ export class Inbox {
 
   append(input: {
     threadId: string
+    starter: Starter
     runId?: string | null
     kind: InboxKind
     payload: unknown
@@ -35,6 +37,7 @@ export class Inbox {
     return this.db.transaction(() => {
       const record: InboxRecord = {
         inboxId: input.inboxId ?? `inbox:${randomUUID()}`,
+        starter: input.starter,
         threadId: input.threadId,
         runId: input.runId ?? null,
         kind: input.kind,
@@ -45,8 +48,8 @@ export class Inbox {
       }
       this.db
         .statement(
-          `INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at)
-           VALUES(?, ?, ?, ?, ?, ?, ?)`
+          `INSERT INTO inbox(inbox_id, thread_id, run_id, kind, payload, status, created_at, starter)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           record.inboxId,
@@ -55,7 +58,8 @@ export class Inbox {
           record.kind,
           stableStringify(record.payload),
           record.status,
-          record.createdAt
+          record.createdAt,
+          record.starter
         )
       this.recorded(record, 'status')
       return record
@@ -133,12 +137,15 @@ export class Inbox {
       .map(toInbox)
   }
 
-  /** Every `child_question` row that is not acknowledged yet, oldest first (boot: their requests died with the process). */
+  /**
+   * Every `child_question` row that is not acknowledged yet, oldest first (boot: their requests died with the process).
+   * The open rows are found in the index: nearly every row is acknowledged, and reading them all took 1 s of a start.
+   */
   listOpenChildQuestions(): InboxRecord[] {
     return this.db
       .statement(
-        `SELECT * FROM ${CURRENT_INBOX} WHERE kind = 'reconcile_notice' AND json_extract(payload, '$.kind') = 'child_question'
-           AND status <> 'acknowledged' ORDER BY created_at, rowid`
+        `SELECT * FROM ${CURRENT_INBOX} WHERE rowid IN (SELECT rowid FROM inbox WHERE status <> 'acknowledged')
+           AND kind = 'reconcile_notice' AND json_extract(payload, '$.kind') = 'child_question' ORDER BY created_at, rowid`
       )
       .all()
       .map(toInbox)
@@ -407,6 +414,7 @@ export class Inbox {
 function toInbox(row: Row): InboxRecord {
   return {
     inboxId: String(row.inbox_id),
+    starter: readStarter(row.starter),
     threadId: String(row.thread_id),
     runId: str(row.run_id),
     kind: row.kind as InboxKind,

@@ -3,9 +3,9 @@
  * The composer of a thread on another computer works with that computer: `/` and `@` list its skills (the thread's
  * project's too, and a new chat's project's before its thread exists), skills it cannot list say so, `/new` starts the
  * new chat there, the model picker's Add provider opens its Providers, the context popover shows where it compacts, the
- * permission chip waits for that computer's rules and answer, and a file or project of this computer is refused in
+ * permission chip forks the thread into another mode, and a file or project of this computer is refused in
  * plain words. A thread of this computer keeps this computer's. Mounted over a stubbed bridge; that computer answers
- * `bridge.hub.composerOptions` and `threads.setPermissionMode`.
+ * `bridge.hub.composerOptions` and `threads.fork`.
  */
 import { createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -15,6 +15,7 @@ import type { LlmProviderOption, MousseSettings } from '../../src/shared/setting
 import type { ContextUsageSnapshot, Thread } from '../../src/shared/types'
 import { setContextRingInComposer } from '../../src/renderer/lib/contextRingSetting'
 import { resetComputerModelsForTest } from '../../src/renderer/lib/computerModels'
+import { ToastHost } from '../../src/renderer/components/ui/Toast'
 import { act } from './testAct'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -69,7 +70,6 @@ const usage = (): ContextUsageSnapshot => ({ percent: 12, used: 120_000, limit: 
 
 let root: Root
 let host: HTMLElement
-let createAndSelect: ReturnType<typeof vi.fn>
 /** A new chat's thread being made (it never answers: these tests check what happens before). */
 let create: ReturnType<typeof vi.fn>
 let composerOptionsCalls: Array<{ target: string; threadId?: string; projectId?: string }>
@@ -79,8 +79,8 @@ let studioSkills: 'listed' | 'none' | 'unreadable'
 let studioPermission: { defaultMode: string; limit?: string }
 /** Holds the studio's answers to `bridge.hub.composerOptions` until it settles, when set. */
 let studioAnswers: Promise<void> | undefined
-/** The studio's `threads.setPermissionMode`. */
-let setPermissionMode: ReturnType<typeof vi.fn>
+/** The studio's `thread.fork`. */
+let fork: ReturnType<typeof vi.fn>
 
 function stubBridge(): void {
   const pending = () => new Promise(() => undefined)
@@ -99,9 +99,8 @@ function stubBridge(): void {
     }),
     skills: section({ list: () => Promise.resolve({ skills: [localSkill] }) }),
     threads: section({
-      createAndSelect: (...args: unknown[]) => createAndSelect(...args),
       create: (...args: unknown[]) => create(...args),
-      setPermissionMode: (...args: unknown[]) => setPermissionMode(...args)
+      fork: (...args: unknown[]) => fork(...args)
     }),
     orchestrator: section({ getContextUsage: async () => usage(), isTurnActive: async () => false }),
     chatReferences: section({ resolve: async (reference: unknown) => reference }),
@@ -156,14 +155,13 @@ beforeAll(async () => { await import('../../src/renderer/components/Orchestrator
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   Element.prototype.scrollIntoView ??= () => {}
-  createAndSelect = vi.fn(async (_name?: string, _projectId?: string, opts?: { node?: string }) => thread(opts?.node ? `${opts.node}:thread-new` : 'thread-new', opts?.node))
   composerOptionsCalls = []
   create = vi.fn(() => new Promise(() => undefined))
   studioProviders = catalog()
   studioSkills = 'listed'
   studioPermission = { defaultMode: 'ask' }
   studioAnswers = undefined
-  setPermissionMode = vi.fn(() => new Promise(() => undefined))
+  fork = vi.fn(() => new Promise(() => undefined))
   // What another computer offers is read afresh in each test.
   resetComputerModelsForTest()
   stubBridge()
@@ -183,20 +181,21 @@ afterEach(() => {
 const chip = () => host.querySelector<HTMLButtonElement>('.composer-permission-chip')
 
 describe('the permission chip of a thread there', () => {
-  /** Picks `mode` from the chip's menu. */
-  async function pick(mode: string): Promise<void> {
-    await click(chip())
-    await click([...document.querySelectorAll<HTMLButtonElement>('.composer-permission-mode')].find((row) => row.textContent?.includes(mode)))
-  }
+  const rows = () => [...document.querySelectorAll<HTMLButtonElement>('.composer-permission-mode')]
 
-  it('puts the mode back and says why when that computer refuses the pick', async () => {
-    let refuse!: (error: Error) => void
-    setPermissionMode = vi.fn(() => new Promise((_resolve, reject) => { refuse = reject }))
+  it('forks it into another mode, says what stays, and leaves its own mode as it is when that computer refuses', async () => {
+    fork = vi.fn(async () => { throw new Error('Studio lets this device use Ask before acting at most.') })
     await render(REMOTE)
-    await pick('Full access')
-    await act(async () => refuse(new Error('Studio lets this device use Ask before acting at most.')))
+    const toasts = createRoot(document.body.appendChild(document.createElement('div')))
+    act(() => toasts.render(createElement(ToastHost)))
+    await click(chip())
+    expect(rows().map((row) => row.querySelector('.composer-permission-mode-name')?.textContent)).toEqual(['Fork in Auto-accept edits', 'Fork in Full access'])
+    expect(document.querySelector('.composer-permission-stays')?.textContent).toBe('Running subagents and the pull request link stay in this thread.')
+    await click(rows()[1])
     await settle()
+    expect(fork).toHaveBeenCalledWith(REMOTE.id, { permissionMode: 'full' })
     expect(chip()?.getAttribute('aria-label')).toBe('Permissions: Ask before acting')
-    expect(document.body.textContent).toContain('Studio lets this device use Ask before acting at most.')
+    expect(document.querySelector('.ui-toast')?.textContent).toContain('Studio lets this device use Ask before acting at most.')
+    act(() => toasts.unmount())
   })
 })

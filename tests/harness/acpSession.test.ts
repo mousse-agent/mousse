@@ -94,7 +94,17 @@ function scriptedAgent(script: AgentScript) {
         cancel?.()
       })
   })
-  return { ...agentApp, calls, cancels }
+  const scripted = {
+    ...agentApp, calls, cancels,
+    /** Called with each process the agent starts, before anything is sent to it. */
+    onLaunch: undefined as ((child: { kill: (...args: never[]) => unknown }) => void) | undefined,
+    connect: ((request) => {
+      const connection = agentApp.connect(request)
+      scripted.onLaunch?.(connection.child as never)
+      return connection
+    }) as typeof agentApp.connect
+  }
+  return scripted
 }
 
 function core(connect: ReturnType<typeof scriptedAgent>['connect'], options: { closeSessions?: boolean; cancelDeadlineMs?: number; promptSilenceMs?: number; commandSilenceMs?: number; clientFs?: boolean; formElicitation?: boolean; backgroundWork?: boolean; continuationSettleMs?: number; continuationQuietMs?: number; wakeGraceMs?: number; idleCloseMs?: number; delegateIdleCloseMs?: number; maxIdleSessions?: number } = {}) {
@@ -530,9 +540,9 @@ describe('ACP sessions', () => {
       const control = deliveryControl(GENERIC_ACP_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0, on: (event, listener) => questions.on(event, listener), off: (event, listener) => questions.off(event, listener) } })
       const prompts = () => agent.calls.filter((call) => call.method === 'session/prompt').map((call) => (call.params as { prompt: Array<{ text: string }> }).prompt[0].text)
       const sink = control.wrap({ text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, compaction: () => {} } as unknown as TurnSink)
-      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
+      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
       const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
-      const result = adapter.startTurn(input, sink, control.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+      const result = adapter.startTurn(input, sink, control.ctl, {} as unknown as AdapterHost)
       void result.finally(() => control.close()).catch(() => undefined)
       return { control, result, prompts, questions }
     }
@@ -994,12 +1004,12 @@ describe('ACP sessions', () => {
       const bgStates: Array<[string, boolean]> = []
       sessions.setLiveHost({ backgroundWork: (threadId, active) => bgStates.push([threadId, active]) })
       const transcript = transcriptSink()
-      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: GENERIC_ACP_CAPS })
+      const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), configured: () => true }), { driver: 'antigravity', label: 'Antigravity', capabilities: GENERIC_ACP_CAPS })
       await adapter.startTurn(
         { threadId: 't-over', cwd: process.cwd(), instanceId: 'antigravity', model: 'default', mode: 'agent', permissionMode: 'full', prompt: 'go', messages: [], signal: new AbortController().signal } as unknown as TurnInput,
         transcript.sink,
         { heartbeat: vi.fn(), delivery: noDelivery() } as never,
-        { context: { prepareNativeContext: () => undefined, headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost
+        {} as unknown as AdapterHost
       )
       const activity = transcript.messages.find((message) => message.activity?.callId === 'over-1')?.activity
       expect(activity).toMatchObject(row)
@@ -1146,6 +1156,30 @@ describe('ACP sessions', () => {
       expect(namedTasks).toHaveLength(2)
     })
 
+    it('a thread is quiet only once the process Mousse ended has exited; one that exited by itself proves nothing', async () => {
+      const agent = scriptedAgent({ prompt: async () => 'end_turn' })
+      const { sessions } = core(agent.connect)
+      const chat = (threadId: string) => sessions.chat({ threadId, cwd: process.cwd(), model: 'default', prompt: 'hi', bot: true, botAuthority: {} as never, onText: vi.fn() })
+      expect(sessions.threadQuiet('t')).toBe(true)
+      // The bot's turn ends its process, which takes a while to go.
+      let exit!: () => void
+      agent.onLaunch = (child) => {
+        const kill = child.kill.bind(child)
+        child.kill = () => { exit = () => void kill(); return true }
+      }
+      await chat('t')
+      expect(sessions.stopThread('t')).toBe('not_active')
+      expect(sessions.threadQuiet('t')).toBe(false)
+      expect(sessions.threadQuiet('u')).toBe(true)
+      exit()
+      expect(sessions.threadQuiet('t')).toBe(true)
+
+      agent.onLaunch = undefined
+      await sessions.chat({ threadId: 'u', cwd: process.cwd(), model: 'default', prompt: 'hi', onText: vi.fn() })
+      void agent.connections.at(-1)!.connection.child.kill()
+      expect(sessions.threadQuiet('u')).toBe(false)
+    })
+
     it('stopThread kills a process waiting on background work, marks pending tasks stopped, and clears backgroundWork', async () => {
       const agent = scriptedAgent({
         prompt: async (_text, ctx) => {
@@ -1215,7 +1249,6 @@ describe('ACP sessions', () => {
       const adapter = new AcpAdapter(
         () => ({
           chat: (i) => sessions.chat(i),
-          commitConversation: (t, h) => sessions.commitConversation(t, h),
           configured: () => true,
           stopThread: (t) => sessions.stopThread(t)
         }),
@@ -1231,12 +1264,7 @@ describe('ACP sessions', () => {
         usage: vi.fn(),
         providerMetrics: vi.fn()
       }
-      const host: AdapterHost = {
-        context: {
-          prepareNativeContext: () => undefined,
-          headEntryIdAfterTurn: (t) => t
-        }
-      } as unknown as AdapterHost
+      const host = {} as AdapterHost
       const result = await adapter.startTurn(
         {
           runId: 'r1',
@@ -1288,9 +1316,9 @@ describe('ACP rows keep the agent\'s words', () => {
     const { sessions, questions } = core(agent.connect)
     const hold = deliveryControl(GENERIC_ACP_CAPS, { questions: { pending: () => questions.listPendingForThread('t').length > 0 } })
     const transcript = transcriptSink()
-    const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), commitConversation: () => {}, configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
+    const adapter = new AcpAdapter(() => ({ chat: (input) => sessions.chat(input), configured: () => true }), { driver: 'acp', label: 'Fake agent', capabilities: GENERIC_ACP_CAPS })
     const input = { threadId: 't', instanceId: 'acp:fake', llmProvider: '', model: 'default', mode: 'agent', prompt: 'work', cwd: process.cwd(), signal: new AbortController().signal } as unknown as TurnInput
-    const result = adapter.startTurn(input, hold.wrap(transcript.sink), hold.ctl, { context: { headEntryIdAfterTurn: (text: string) => text } } as unknown as AdapterHost)
+    const result = adapter.startTurn(input, hold.wrap(transcript.sink), hold.ctl, {} as unknown as AdapterHost)
     return { hold, result, rows: transcript.rows }
   }
 

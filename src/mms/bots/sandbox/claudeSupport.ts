@@ -2,9 +2,9 @@ import { readFileSync } from 'node:fs'
 import { botSandboxOsName, type BotSandboxGivenNetwork, type BotSandboxPackage, type BotSandboxUnavailable } from '../../../shared/bots/personal/sandbox'
 import type { BotSandboxSupport } from './BotSandboxResolver'
 import { sharedBotConnectProxy } from './connectProxy'
-import { bubblewrapCandidates, linuxSandboxHelpers, probeBubblewrapCandidates, type LinuxSandboxHelpers } from './linuxHelpers'
+import { bubblewrapCandidates, claudeBubblewrapCandidates, linuxSandboxHelpers, probeBubblewrapCandidates, type LinuxSandboxHelpers } from './linuxHelpers'
 import { SANDBOX_EXEC } from './mousseRunner'
-import { isWsl1, linuxStartFailure, missingPackages, onChildPath, probeBubblewrap, runProbe } from './probe'
+import { isWsl1, linuxStartFailure, missingPackages, nestedUserNamespace, onChildPath, probeBubblewrap, runProbe } from './probe'
 
 /** Claude Code, in the owner's words. */
 export const CLAUDE_SANDBOX_PROVIDER = 'Claude Code'
@@ -35,9 +35,9 @@ export function windowsDriveMounted(read: () => string = () => readFileSync('/pr
  * bot-sandbox-setting.md): Seatbelt on macOS, bubblewrap and socat on Linux and WSL 2, none on Windows. The probe
  * starts what Claude Code starts, with the entry's own PATH (Claude Code looks `bwrap` and `socat` up there, never in
  * the extra folders Mousse searches for programs, so a launch puts the ones Mousse ships first there: `claudeHelperFolders`):
- * a harmless command in bubblewrap, or under `sandbox-exec`. With the
- * public web it also starts Mousse's proxy (`sharedBotConnectProxy`), which the sandbox's `network.httpProxyPort`
- * names.
+ * a harmless command in bubblewrap, in a user namespace of its own as Claude Code runs each (`nestedUserNamespace`), or
+ * under `sandbox-exec`. With the public web it also starts Mousse's proxy (`sharedBotConnectProxy`), which the sandbox's
+ * `network.httpProxyPort` names.
  */
 export function claudeSandboxSupport(input: {
   platform: NodeJS.Platform
@@ -55,6 +55,8 @@ export function claudeSandboxSupport(input: {
   helpers?: LinuxSandboxHelpers
   /** Whether AppArmor restricts user namespaces here (`appArmorRestrictsUserns`). */
   restricted?: () => boolean
+  /** Whether only root can change a program (`onlyRootChanges`). */
+  rootOnly?: (path: string) => boolean
 }): BotSandboxSupport {
   const { platform, env } = input
   const run = input.run ?? runProbe
@@ -81,12 +83,12 @@ export function claudeSandboxSupport(input: {
         // The shipped bubblewrap and socat first, then the system's (`linuxHelpers.ts`): the turn puts the shipped ones'
         // folders first on Claude Code's PATH (`claudeHelperFolders`).
         const helpers = input.helpers ?? linuxSandboxHelpers(platform)
-        const candidates = bubblewrapCandidates(env, helpers, input.restricted, input.isFile)
+        const candidates = claudeBubblewrapCandidates(bubblewrapCandidates(env, helpers, input.restricted, input.isFile), input.rootOnly)
         const missing: BotSandboxPackage[] = [...(helpers.socat || onChildPath('socat', env, input.isFile) ? [] : ['socat' as const]), ...(candidates.length ? [] : ['bubblewrap' as const])]
         if (missing.length) return missingPackages(missing, CLAUDE_SANDBOX_PROVIDER)
         if ((input.windowsDrive ?? windowsDriveMounted)()) return { reason: 'start_failed', provider: CLAUDE_SANDBOX_PROVIDER, repair: 'none', detail: CLAUDE_WSL_WINDOWS_DRIVE }
         // Claude Code's sandbox always has a network namespace of its own: the public web goes through its proxy.
-        return (await probeBubblewrapCandidates(candidates, 'claude', (program) => probeBubblewrap(program, env, true, CLAUDE_SANDBOX_PROVIDER, run))) ?? proxyStarts(network)
+        return (await probeBubblewrapCandidates(candidates, 'claude', (program) => probeBubblewrap(program, env, true, CLAUDE_SANDBOX_PROVIDER, run, nestedUserNamespace(program)))) ?? proxyStarts(network)
       }
       if (platform === 'darwin') {
         const result = await run(SANDBOX_EXEC, ['-p', '(version 1)\n(allow default)', '/usr/bin/true'], env)
@@ -111,12 +113,12 @@ export function claudeSandboxSupport(input: {
  * - at its start on Linux, when its subprocess scrub (`CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1`, set only on a turn whose
  *   commands are held) finds no bubblewrap: `bubblewrap is required for subprocess env scrubbing and isolation. …`, or
  *   `sandbox.bwrapPath is set to <path> but it is not an executable file. …`, and it exits 1;
- * - bubblewrap's or `sandbox-exec`'s own words, when the sandbox itself fails to start a command (`bwrap: …`,
- *   `sandbox-exec: …`), before any of the command runs. On WSL, `bwrap: Can't mkdir /mnt/<drive>/…` is the Windows
+ * - bubblewrap's, `sandbox-exec`'s or its own `apply-seccomp`'s words, when the sandbox itself fails to start a command
+ *   (`bwrap: …`, `sandbox-exec: …`, `apply-seccomp: …`, which runs inside bubblewrap and starts the command), before any of the command runs. On WSL, `bwrap: Can't mkdir /mnt/<drive>/…` is the Windows
  *   drive case (`CLAUDE_WSL_WINDOWS_DRIVE`).
  */
 const CLAUDE_REQUIRED = /sandbox required but unavailable:?([^\n]*)|Sandbox is required but failed to initialize:?([^\n]*)|bubblewrap is required for subprocess env scrubbing[^\n]*|sandbox\.bwrapPath is set to [^\n]*/i
-const SANDBOX_PROGRAM_FAILED = /^(bwrap|sandbox-exec): [^\n]+/m
+const SANDBOX_PROGRAM_FAILED = /^(bwrap|sandbox-exec|apply-seccomp): [^\n]+/m
 const WSL_DRIVE_MKDIR = /^bwrap: Can't mkdir \/mnt\/[a-z]\//im
 
 /**

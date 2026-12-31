@@ -39,7 +39,7 @@ function turnSpec(binding: TurnSpec['binding'], attemptId: string, previous?: Tu
       usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
     control: { delivery: noDelivery(), heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+    host: { tools: {} }
   }
 }
 
@@ -95,7 +95,7 @@ function gateway(driver: HarnessDriver, instances: Record<string, unknown>) {
   const profileHome = mkdtempSync(join(tmpdir(), 'mousse-sign-out-'))
   dirs.push(profileHome)
   let stored: unknown = instances
-  const map = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const map = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({ drivers: [driver], instances: map, profileHome })
   harnesses.push(harness)
   return { harness, stored: () => stored as Record<string, { config?: Record<string, unknown> }> }

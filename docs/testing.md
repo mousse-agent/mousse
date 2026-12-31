@@ -53,6 +53,10 @@ Tests check behaviour. They do not measure frame rates, frame timing, motion, th
 
 `node scripts/xdev-e2e.mjs` is opt-in and never part of the suite. It runs three paired computers, an older one and a local relay in Docker, with a fake model server and a fake `gh`, so nothing signs in or leaves the machine. Each check drives a computer through its service connection, injects a fault (delay and loss, a dropped link, a paused, stopped or restarted computer, fewer call slots, an older build), and prints the error kind a window would show and how long it took. `--list` names the checks, `--only` picks some, `--keep` leaves the containers up, and `--down` removes everything it made. `--build --engine <dir>` builds the helper from a local mousse-net checkout's committed HEAD instead of the pinned commit, to check an engine change before it is pinned. The first run builds the images (about 12 GB).
 
+## Devices with the real network helper
+
+Tests that pair computers use the fake helper (`tests/netEngine/fakeHelper.ts`) unless `MOUSSE_NET_HELPER` names a real one. The CI job "Devices with the real network helper" runs `tests/netEngine/checks` and a few other device tests with a debug build of the pinned engine, when networking files change and in every nightly. To run one here, build it in a mousse-net checkout at the commit in `native/net-helper/ENGINE_COMMIT` with `cargo build --locked -p mousse-helper`, and set `MOUSSE_NET_HELPER` to `target/debug/mousse-helper`. A test that needs something only the fake can do is skipped then (`REAL_HELPER` in `tests/netEngine/checks/harness.ts`).
+
 ## What must stay
 
 Some tests are the only place a real boundary is exercised. Shrink their fixtures, do not delete them, and do not replace the boundary with a fake:
@@ -63,7 +67,7 @@ Some tests are the only place a real boundary is exercised. Shrink their fixture
 - **Real TLS and sockets:** `net/link/{secureChannel,mux}`, `net/transports/*`, `net/relay/accounting`, `net/sync/integration`, `net/plus/hosted-tls`, `mmsProtocolServer`, `platformMcpLifecycleDrain`.
 - **Real SQLite:** `net/store/{store,crash}`.
 - **Real Chrome, where the platform allows it:** `platformBrowserWorker.*`, `platformManagedBrowserDrain`, `platformMainBrowserE2E`, `platformScheduledBrowserE2E`.
-- **Named in the Windows CI job** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
+- **Named in the Windows CI job or in "Devices with the real network helper"** (`.github/workflows/ci.yml`): moving or deleting one of those files silently removes it from that job.
 
 ## Known failures
 

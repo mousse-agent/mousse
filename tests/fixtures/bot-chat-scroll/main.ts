@@ -50,6 +50,17 @@ async function main() {
     const { x, y } = await execute<{ x: number; y: number }>('qa.middle()')
     await input.sendCommand('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: 0, deltaY })
   }
+  /**
+   * Turns the wheel while the chat scrolls smoothly after `start`, and returns where the chat was as the wheel reached
+   * it: it goes on scrolling between any look from here and the wheel's arrival.
+   */
+  const wheelOnTheWay = async (deltaY: number, start: () => Promise<unknown>) => {
+    const moves = execute('qa.moves()')
+    await start()
+    await moves
+    await wheel(deltaY)
+    return execute<View>('qa.wheeled()')
+  }
   try {
     // Motion on, against the test app's reduced motion, so Go to latest and a landing scroll smoothly over frames.
     await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
@@ -77,6 +88,8 @@ async function main() {
     const posted = await execute<{ same: boolean; top: number | null }>('qa.posted()')
     const postedView = await view()
 
+    // The bubble grows to the posted words; until then its last lines, the fold's button among them, show under the composer.
+    await until('!document.querySelector(\'[data-turn-key="m161"] .is-easing\')', 'the posted reply grew to its full height')
     // Read down into the long reply and fold it from below: it comes back into view with its first line.
     await execute('qa.toToggle("m161")')
     await settle()
@@ -90,12 +103,9 @@ async function main() {
     const foldedLater = await execute<{ same: boolean; top: number | null }>('qa.posted()')
 
     // Go to latest scrolls smoothly; a wheel turn on the way stops it where the reader is, and it stays there.
-await execute('qa.scroll(1500)')
+    await execute('qa.scroll(1500)')
     await settle()
-        await click('.bot-jump')
-    await execute('qa.frames(2)')
-    const heading = await view()
-    await wheel(-200)
+    const heading = await wheelOnTheWay(-200, () => click('.bot-jump'))
     await settle()
     await delay(400)
     const stoppedEnd = await view()
@@ -114,11 +124,7 @@ await execute('qa.scroll(1500)')
     const both = await view()
 
     // A landing on a message far below: a wheel turn while it scrolls there stops it, and the message is not lit.
-    await execute('qa.open("m158")')
-    const startTop = both.top
-    for (let index = 0; index < 60 && (await view()).top === startTop; index++) await execute('qa.frames(1)')
-    const jumping = await view()
-    await wheel(-200)
+    const jumping = await wheelOnTheWay(-200, () => execute('qa.open("m158")'))
     // Whether it lit at any moment after the wheel.
     let lit = false
     for (let index = 0; index < 90; index++) {
@@ -144,10 +150,17 @@ await execute('qa.scroll(1500)')
     await until('qa.view().lit.length > 0', 'the newest message lit')
     await settle()
     const landedAtEnd = await view()
-    await execute('qa.reply(163)')
+    await execute('qa.reply(163, 16)')
     await until('Boolean(document.querySelector(\'[data-message-id="m163"]\'))', 'the next reply was drawn')
     await settle()
     const followedAfterLanding = await view()
+    // That reply's steps, opened: with them it is taller than the chat. Then closed.
+    await click('[data-turn-key="m163"] .bot-worked')
+    await settle()
+    const stepsOpen = await execute<{ reply: number; time: number; end: number; chat: number }>('qa.steps("m163")')
+    await click('[data-turn-key="m163"] .bot-worked')
+    await settle()
+    const stepsClosed = await view()
     await execute('qa.open("m9999")')
     await delay(1500)
     await settle()
@@ -156,6 +169,13 @@ await execute('qa.scroll(1500)')
     await until('Boolean(document.querySelector(\'[data-message-id="m164"]\'))', 'the reply after the failed landing was drawn')
     await settle()
     const followedAfterFailed = await view()
+
+    // A long message of the owner's, full of quotes, folds: the chat ends where it does under any message.
+    const belowReply = await execute<number>('qa.belowLast()')
+    await execute('qa.ownerQuotes(165)')
+    await until('Boolean(document.querySelector(\'[data-turn-key="m165"] .bot-message-fold-body.is-folded\'))', 'the long message folded')
+    await settle()
+    const belowQuotes = await execute<number>('qa.belowLast()')
 
     // Typing three lines in the composer while at the end keeps the chat at its end, without Go to latest.
     await click('.bot-input-area textarea')
@@ -170,10 +190,53 @@ await execute('qa.scroll(1500)')
     await settle()
     const typedOnThreeLines = await view()
 
+    // With motion on, a new reply at the end glides the chat there.
+    await execute('qa.speed("normal")')
+    await settle()
+    const glided = await execute<number[]>('qa.replyByFrame(166)')
+    const glidedView = await view()
+    const grown = await execute<Array<{ shows: number; top: number }>>('qa.postedAsItGrows(167)')
+    const measured = await execute<{ tops: number[]; measured: number }>('qa.measuredAsItGlides(169)')
+    const sent = await execute<number[]>('qa.replyByFrame(170, true)')
+    await settle()
+    const boxed = await execute<number[]>('qa.drawnAsTheBoxGrows(171)')
+    await settle()
+
+    // The owner types a message and presses Enter `up` px above the chat's end; the bot types, then answers.
+    const sendFrom = async (up: number, seq: number, grown = 0) => {
+      await execute(`qa.tall(${760 - grown})`)
+      await settle()
+      const at = await view()
+      await execute(`qa.scroll(${at.top + at.fromEnd - up})`)
+      await settle()
+      await execute('qa.tall(760)')
+      await settle()
+      const row = (await execute<{ id: string; top: number }>('qa.anchor()'))
+      const place = () => execute<number | null>(`qa.topOf(${JSON.stringify(row.id)})`)
+      await execute(`qa.sending(${seq})`)
+      await click('.bot-input-area textarea')
+      await input.sendCommand('Input.insertText', { text: 'And the second drive?' })
+      for (const type of ['keyDown', 'keyUp'] as const) await input.sendCommand('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, ...(type === 'keyDown' ? { text: '\r' } : {}) })
+      await until(`Boolean(document.querySelector('[data-message-id="m${seq}"]'))`, 'the message was sent')
+      await settle()
+      const sent = { place: await place(), view: await view() }
+      await execute(`qa.typing("act${seq}")`)
+      await settle()
+      const typing = { place: await place(), view: await view() }
+      await execute(`qa.reply(${seq + 1})`)
+      await until(`Boolean(document.querySelector('[data-message-id="m${seq + 1}"]'))`, 'the answer was drawn')
+      await execute('qa.rest()')
+      return { before: row.top, sent, typing, answered: { place: await place(), view: await view() } }
+    }
+    const sentScrolledUp = await sendFrom(700, 172)
+    const sentNearEnd = await sendFrom(30, 174)
+    // Scrolled up, then the chat grew taller, which left its end 30 px away.
+    const sentAsItGrew = await sendFrom(90, 176, 60)
+
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, typedWrap, typedWrapHeight, typedOnThreeLines, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, stepsOpen, stepsClosed, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, boxed, sentScrolledUp, sentNearEnd, sentAsItGrew, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

@@ -1,3 +1,4 @@
+import type { Starter } from '../../shared/access'
 import { v5 as uuidv5 } from 'uuid'
 import type { ModelOverride } from '../../shared/providerInstances'
 import type { ScheduledJobAgent, ScheduledJobWorkspace, ScheduledRunAgent } from '../../shared/types'
@@ -13,9 +14,15 @@ export const WORKFLOW_CHAT_SOURCES: readonly WorkflowChatSource[] = ['gui', 'cli
 export interface ScheduledJobIngress {
   jobId: string
   occurrenceAt: string
+  /** The thread chosen for its runs; absent: the automation makes its own. */
   threadId?: string
   projectId?: string
-  createThread?: boolean
+  /** This run gets a new thread, instead of the one the automation keeps (`opensThreadEachRun`). */
+  newThreadEachRun?: boolean
+  /** The thread the automation made and keeps, if any (`ScheduledJob.ownThreadId`). */
+  ownThreadId?: string
+  /** What a new thread it keeps starts with: its last results, for the end of the run's message. */
+  lastResults?: string
   jobName?: string
   resumeWaiting?: boolean
   onWorkflowPrepared?: (invocationId: string) => void
@@ -24,17 +31,20 @@ export interface ScheduledJobIngress {
   /** A saved agent does the work (`ScheduledJob.agent`): its latest published revision runs the prompt. */
   agent?: ScheduledJobAgent
   workspace?: ScheduledJobWorkspace
-  /** The job's permission mode and ceiling (`ScheduledJob`); the run is the stricter of the two and its thread's mode. */
+  /** The mode of the threads it makes (`ScheduledJob.permissionMode`). */
   permissionMode?: PermissionMode
-  permissionCeiling?: PermissionMode
+  /** Who the job is from (`ScheduledJob.starter`). */
+  starter: Starter
   /** Names the occurrence; the deterministic send receipt is `schedule:<jobId>:<occurrenceKey>`. Defaults to `occurrenceAt`. */
   occurrenceKey?: string
   /** What the claim already recorded, so a retry reuses its thread. */
   claim?: { threadId?: string; runId?: string }
-  /** The occurrence chose its thread (a per-run thread was created, or the bound thread was found). */
-  onThreadChosen?: (threadId: string) => void
+  /** The occurrence chose its thread. `keep`: the automation made it now, for all its runs. */
+  onThreadChosen?: (threadId: string, keep: boolean) => void
   /** The run was admitted (accepted and new), before anything is queued or started. */
   onAdmitted?: (runId: string) => void
+  /** No engine run does this occurrence (a workflow, a saved agent): what its messages on the thread are named by. */
+  onTurn?: (turnId: string) => void
 }
 
 export interface BackgroundWorkflowTurnResult {

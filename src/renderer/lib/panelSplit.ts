@@ -33,12 +33,14 @@ export function mainAreaWidthAtPointer(clientX: number, row: ConversationRow): n
  * The panel area's CSS width and minimum. A saved width wider than the window cannot overflow it: the
  * conversation keeps its 280px minimum and the panel area shrinks (flex). If space is tight, the
  * minimum also shrinks. `100%` is the workspace, which includes the threads sidebar and dividers
- * (`besideWidth` pixels).
+ * (`besideWidth` pixels). `--main-area-width` is that width for the panel's slide (app.css).
  */
-export function mainAreaStyle(width: number | null, besideWidth: number): { width: string; minWidth: string } {
+export function mainAreaStyle(width: number | null, besideWidth: number): { width: string; minWidth: string; '--main-area-width': string } {
   const beside = Math.max(0, Math.round(besideWidth))
+  const own = `${width ?? DEFAULT_MAIN_AREA_WIDTH}px`
   return {
-    width: `${width ?? DEFAULT_MAIN_AREA_WIDTH}px`,
+    width: own,
+    '--main-area-width': own,
     minWidth: `min(${MIN_MAIN_AREA_WIDTH}px, max(0px, 100% - ${beside + MIN_CONVERSATION_WIDTH}px))`
   }
 }

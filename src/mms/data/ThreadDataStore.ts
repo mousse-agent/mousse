@@ -56,8 +56,10 @@ import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
 import { FileLockBusyError, withFileLock } from '../scheduled/fileLock'
 import { DomainRpcError } from '../protocol/domainRegistry'
+import { forkThreadFiles } from '../threadFiles/keepCopy'
 import { pathsEqual } from '../profiles/pathSafety'
 import { sharedThreadDbClient, WORKER_BACKOFF_CODE } from './threadDb/threadDbClient'
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import { INDEX_FILE } from './threadDb/threadIndex'
 import { ThreadDbStore, type CacheRevision, type SaveStats, type ThreadDataChange } from './threadDb/threadDbStore'
 import { withoutWords } from './threadDb/collections'
@@ -122,8 +124,6 @@ interface ThreadMeta {
   unwritten?: true
   /** See `Thread.botOwned`. */
   botOwned?: true
-  /** See `Thread.automationManager`. */
-  automationManager?: true
   /** See `Thread.expiresAt`. */
   expiresAt?: string
   expiryStopsRun?: true
@@ -131,6 +131,8 @@ interface ThreadMeta {
   accessCeiling?: AgentAccessLevel
   workspaceBinding?: SubagentWorkspaceBinding
   scheduledJobId?: string
+  /** See `Thread.archiveAfterRun`. */
+  archiveAfterRun?: true
   /** Opt-in isolated git worktree. OFF by default; undefined treated as false. */
   worktreeEnabled?: boolean
   /** See `Thread.worktreeStartSha`. */
@@ -1135,7 +1137,7 @@ export class ThreadDataStore extends EventEmitter {
 
   /**
    * `lineage`, `modelOverride`, `workspaceBinding` and `scheduledJobId` are written with the first
-   * `meta.json`, so a subagent or a scheduled per-run thread never exists without them. `ownerThreadId` makes the new thread owned by that thread in
+   * `meta.json`, so a subagent or an automation's thread never exists without them. `ownerThreadId` makes the new thread owned by that thread in
    * the lifecycle store: trashing, restoring or purging the owner takes this thread along.
    */
   createThread(
@@ -1172,7 +1174,10 @@ export class ThreadDataStore extends EventEmitter {
       answeredAs?: Thread['answeredAs']
       /** See `Thread.hidden`. */
       hidden?: boolean
+      /** See `Thread.scheduledJobId`. */
       scheduledJobId?: string
+      /** A thread an automation makes for one run: it goes to Archived after it (`Thread.archiveAfterRun`). */
+      archiveAfterRun?: boolean
       /** See `Thread.runsOn`: a remote subagent's stand-in. */
       runsOn?: ThreadRunsOn
       /** See `Thread.native`: a native helper's watch-only mirror. */
@@ -1215,6 +1220,7 @@ export class ThreadDataStore extends EventEmitter {
     meta.settingsRevision = 0
     if (opts?.workspaceBinding) meta.workspaceBinding = structuredClone(opts.workspaceBinding)
     if (opts?.scheduledJobId) meta.scheduledJobId = opts.scheduledJobId
+    if (opts?.archiveAfterRun === true) meta.archiveAfterRun = true
     if (opts?.runsOn) meta.runsOn = structuredClone(opts.runsOn)
     if (opts?.native) meta.native = structuredClone(opts.native)
     if (opts?.localOnly === true || opts?.incognito === true) meta.localOnly = true
@@ -1279,6 +1285,16 @@ export class ThreadDataStore extends EventEmitter {
     // GUI/CLI protocol calls, remote sends, and scheduled jobs.
     this.emit('created', meta)
     return meta
+  }
+
+  /** Gives a staged fork its own copies of the files its messages carry from `sourceThreadId` (`forkThreadFiles`). */
+  async keepForkFiles(id: string, sourceThreadId: string): Promise<void> {
+    const record = this.lifecycleStore.get(id)
+    if (!record?.pendingFork) return
+    const threadDir = record.location
+    const { messages } = this.threadDb().loadLazy(threadDir)
+    const renamed = await forkThreadFiles({ threadId: sourceThreadId, threadDir: this.getThreadDir(sourceThreadId) }, { threadId: id, threadDir }, messages)
+    if (renamed) this.threadDb().save(threadDir, { messages: renamed })
   }
 
   /** Make the staged fork visible only after its lineage, transfer and receipt commit. */
@@ -1423,17 +1439,17 @@ export class ThreadDataStore extends EventEmitter {
    * `botOwned` marks a personal bot's thread (`Thread.botOwned`), also one made before the mark existed.
    * `subagentOf` is the thread that started this one as its subagent: a new thread gets its lineage from it.
    */
-  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; automationManager?: boolean; unwritten?: boolean }): Thread {
+  ensureExecutionThread(executionKey: string, name: string, projectId?: string, ownership?: { parentTaskId: string; runId?: string; subagentOf?: string }, opts?: { localOnly?: boolean; botOwned?: boolean; unwritten?: boolean; permissionMode?: PermissionMode }): Thread {
     const project = projectId ? this.projectManager.getProject(projectId) : undefined
     if (projectId && !project) throw new Error('Execution project is unavailable')
     const id = executionThreadId(executionKey)
     const now = new Date().toISOString()
     const initial: ThreadMeta = { id, name, projectId, createdAt: now, updatedAt: now, startedAt: now, order: this.nextThreadOrder(projectId) }
     if (opts?.localOnly === true) initial.localOnly = true
+    if (opts?.permissionMode) initial.permissionMode = opts.permissionMode
     if (opts?.botOwned === true) initial.botOwned = true
     if (opts?.unwritten === true) initial.unwritten = true
     if (ownership?.subagentOf) initial.lineage = lineageForChild(this.getThread(ownership.subagentOf) ?? { id: ownership.subagentOf })
-    if (opts?.automationManager === true) initial.automationManager = true
     const threadDir = this.resolveThreadDir(initial)
     this.lifecycleStore.registerTask({ taskId: id, location: threadDir, parentTaskId: ownership?.parentTaskId, creating: true })
     this.ensureThreadDir(threadDir)
@@ -1724,7 +1740,7 @@ export class ThreadDataStore extends EventEmitter {
   /** `touch: false` keeps `updatedAt`, for repairs that must not reorder the sidebar. */
   updateThreadMeta(
     id: string,
-    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled'>>,
+    partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled' | 'firstSendPending'>>,
     opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestInfo } = {}
   ): Thread {
     const thread = this.getThread(id)
@@ -1917,6 +1933,7 @@ export class ThreadDataStore extends EventEmitter {
     const now = new Date().toISOString()
     const updated = this.writeThreadMeta(thread, (base) => {
       const next: Thread = { ...base, updatedAt: now }
+      delete next.archiveAfterRun
       if (archived) {
         next.archivedAt = now
         delete next.pinnedAt
@@ -1932,6 +1949,28 @@ export class ThreadDataStore extends EventEmitter {
     return updated
   }
 
+  /**
+   * Whether the thread goes to Archived after an automation's run on it (`Thread.archiveAfterRun`). On wakes an archived
+   * thread for the run, in the same write, so a crash never leaves it open without saying where it came from.
+   */
+  setArchiveAfterRun(id: string, on: boolean): void {
+    const thread = this.getThread(id)
+    if (!thread || (on ? !thread.archivedAt : !thread.archiveAfterRun)) return
+    const updated = this.writeThreadMeta(thread, (base) => {
+      const next: Thread = { ...base }
+      if (on) {
+        delete next.archivedAt
+        next.archiveAfterRun = true
+      } else {
+        delete next.archiveAfterRun
+      }
+      return next
+    })
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    this.emit('list-changed', { id })
+  }
+
   setThreadPinned(id: string, pinned: boolean): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -1943,6 +1982,7 @@ export class ThreadDataStore extends EventEmitter {
       const next: Thread = { ...base, updatedAt: now }
       if (pinned) next.pinnedAt = now
       else delete next.pinnedAt
+      if (pinned) delete next.archiveAfterRun
       return next
     })
 
@@ -2176,7 +2216,8 @@ export class ThreadDataStore extends EventEmitter {
    */
   transcriptStamp(id: string): string | undefined {
     const threadDir = this.getThreadDir(id)
-    return threadDbStampOf(threadDir)
+    // The first read after a clean shutdown can create an empty WAL without changing the transcript.
+    return threadDbStampOf(threadDir, { ignoreEmptyWal: true })
   }
 
   /**
@@ -2701,10 +2742,12 @@ export class ThreadDataStore extends EventEmitter {
     if (thread.startedAt) return true
 
     let hasMessages = false
+    let empty = false
     let threadDir: string | null = null
     try {
       threadDir = this.resolveThreadDir(thread)
       hasMessages = this.messageCountAt(threadDir) > 0
+      empty = !hasMessages
     } catch {
       // Project path may be unavailable; fall through to title-based detection.
     }
@@ -2714,7 +2757,9 @@ export class ThreadDataStore extends EventEmitter {
 
     const updated: ThreadMeta = {
       ...thread,
-      startedAt: thread.updatedAt || new Date().toISOString()
+      startedAt: thread.updatedAt || new Date().toISOString(),
+      // Listed for its title only: its first message is still to come, and chooses its mode.
+      ...(empty ? { firstSendPending: true as const } : {})
     }
     if (threadDir) {
       try {
@@ -2725,6 +2770,7 @@ export class ThreadDataStore extends EventEmitter {
     }
     if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
     thread.startedAt = updated.startedAt
+    if (empty) thread.firstSendPending = true
     this.patchListCache({ ...thread, ...updated })
     return true
   }
@@ -3243,7 +3289,7 @@ export class ThreadDataStore extends EventEmitter {
     const projectName = thread.projectId ? plan.projectNameById.get(thread.projectId) : undefined
     const updatedAt = thread.updatedAt ?? thread.createdAt ?? ''
     for (const message of messages) {
-      const content = showChatOnly(message.content ?? '')
+      const content = showChatOnly(withoutQuoteSourcesNote(message.content ?? ''))
       const lower = content.toLowerCase()
       const exactIndex = lower.indexOf(plan.normalized)
       let index = exactIndex

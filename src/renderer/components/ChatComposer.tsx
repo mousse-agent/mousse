@@ -4,6 +4,9 @@ import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
 import { ComposerReplyBar, type ComposerReplyBarProps } from './ComposerReplyBar'
+import { ComposerLinkPreview } from './LinkPreview'
+import { useLinkPreview, useSettledLink } from '../lib/linkPreviews'
+import { previewLinkIn, withoutLinkPreviews } from '../../shared/linkPreview'
 import { ComposerAskHint, ComposerReviewBar } from './ComposerReviewBar'
 import { ReviewAccountRowContent, ReviewModelRowContent, reviewMenuRows, reviewRowPick, reviewRowPickable, reviewModelDetail, type ReviewMenuRow } from './ReviewModelMenu'
 import { COMPOSER_REVIEW_EVENT, REVIEW_COMPOSER_ATTRIBUTE, findModelMentionAtCaret, parseAskDraft, targetPick, type ComposerReviewDetail, type ComposerReviewTarget } from '../lib/composerReview'
@@ -28,6 +31,7 @@ import {
   filterComposerCommandSuggestions,
   filterSkillSuggestions,
   findInlineSkillToken,
+  findEmojiQueryAtCaret,
   findMentionQueryAtCaret,
   findSlashQueryAtCaret,
   findThreadTagQueryAtCaret,
@@ -44,6 +48,7 @@ import {
   type ComposerSkill,
   type FileMentionItem
 } from '../../shared/composerCommands'
+import { ComposerEmojiStrip } from './ComposerEmojiStrip'
 import { CommandRowContent, ComposerSuggestionList, MarkedText, markQuery, MentionRowContent, SkillRowContent, type SuggestionRow } from './ComposerSuggestionList'
 import { ComposerFooter, STEER_BINDING, formatRecordingTime as formatDuration, isSteerKey, type ComposerRunProps } from './ComposerFooter'
 import { markSteerKey, steersOnEnter, type SendMode } from '../lib/steerKey'
@@ -63,6 +68,7 @@ import { ownFileDrop, startDragOut } from '../lib/fileDragOut'
 import { ChatReferencePill, REFERENCE_ICONS, openChatReference, referenceTitle } from './ReferencePill'
 import { referenceIdOf, threadIdsInText } from '../lib/threadReference'
 import { insertTranscript } from '../dictation/insertTranscript'
+import { findWords } from '../dictation/missingSpeech'
 import { useDictation } from '../dictation/useDictation'
 import { useVoiceChat, type VoiceChat, type VoiceChatSource } from '../voice/useVoiceChat'
 import type { VoiceSessionState } from '../voice/VoiceSession'
@@ -85,7 +91,8 @@ import {
   quoteRegistry,
   quoteTokenAround,
   registerQuote,
-  type ComposerQuoteDetail
+  type ComposerQuoteDetail,
+  type QuoteSource
 } from '../lib/composerQuotes'
 import {
   chipThreadLinks,
@@ -105,6 +112,7 @@ import { threadLink } from '../../shared/threadLink'
 import { parseRef } from '../../shared/ref'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { linkedThreadIdHere, threadComputerState, useComputers, useComputersStore, useSelfComputerKnown } from '../lib/computers'
+import { matchEmoji, useEmoji, type EmojiMatch } from '../lib/emojiSearch'
 import { threadTagDetail, threadTagFooter, threadTagRows, useThreadTagSearch, type ThreadTagRow } from '../lib/threadTags'
 import { openFileInPanel, openLinkedThread } from '../utils/chatLinks'
 import {
@@ -142,6 +150,7 @@ import { BotFace } from './bots/face/BotFace'
 import { admitAttachments, type ChipStatus } from '../lib/attachmentPreparation'
 import { countRender } from '../chat/components/agent-elements/render-counts'
 import { errorText } from '../lib/errorText'
+import { runsWithoutAi } from '../lib/slashCommands'
 import { PastedKeyHint, keyHintSent, useKeyHint, type ComposerKeyHint } from './PastedKeyHint'
 
 export interface AttachedFile {
@@ -185,6 +194,7 @@ const NO_COMMAND_SUGGESTIONS: ComposerCommandSuggestion[] = []
 const NO_THREADS: never[] = []
 const NO_PROJECTS: never[] = []
 const NO_TAG_ROWS: ThreadTagRow[] = []
+const NO_EMOJI: EmojiMatch[] = []
 
 const HAS_TEXT = /\S/
 
@@ -297,16 +307,20 @@ export interface ChatComposerProps {
    * instead of turning it into a text-file attachment (e.g. Spaces Groups, which send text only).
    */
   allowAttachments?: boolean
+  /** Without attachments: a file was pasted or dropped and not taken, so the caller can say why. */
+  onFilesRefused?: () => void
+  /**
+   * The thread or bot this composer writes to, kept with the text quoted here (`registerQuote`), so that only this
+   * conversation's agent is told where in it the text was. Absent: nothing is told.
+   */
+  conversation?: string
+  /** Text quoted into this composer stays out of local storage (`registerQuote`): a Group's messages are not kept there. */
+  quotesInMemory?: boolean
   /**
    * Overrides the default non-empty trimmed check used to enable Send and Enter-to-send (e.g. signed Group text rules
    * that count U+FEFF as content and enforce byte/surrogate limits without trimming).
    */
   isTextValid?: (value: string) => boolean
-  /**
-   * Plain-text `@` mention picker (e.g. Group channels): reuses the composer's suggestion list and keyboard handling
-   * while inserting `@<insertText> ` as plain text rather than a `mousse://bot/<id>` chip token.
-   */
-  plainMentions?: PlainMentionConfig
   /**
    * Receives the inline `@skill` token (if any) so the parent can send this
    * prompt in skill mode without flipping the global chat mode. `steer` is set
@@ -314,10 +328,10 @@ export interface ChatComposerProps {
    */
   onSend: (skillMode?: SkillChatMode, options?: { steer?: boolean }) => void
   /**
-   * The steer chord in an empty composer while a reply runs: sends the next queued message into the reply now.
-   * Returns whether one was sent.
+   * The steer chord in an empty composer while a reply runs: Send now on the newest message that waits (queued, or
+   * steered and not read yet). Returns whether the press was for one.
    */
-  onSteerQueued?: () => boolean
+  onSendNewestNow?: () => boolean
   /** What the send button says it does, when the parent sends somewhere other than the thread (see `ComposerFooter`). */
   sendLabel?: string
   onStop?: () => void
@@ -335,6 +349,12 @@ export interface ChatComposerProps {
    * by Up becomes its chip too.
    */
   mentionBots?: readonly TaggableBot[]
+  /** A Group pick inserts plain text and records its ID separately. Pasting or typing a name never picks it. */
+  groupMentions?: {
+    bots: readonly TaggableBot[]
+    picked: readonly { start: number; end: number }[]
+    pick(value: string, edit: { start: number; end: number; botId: string }): void
+  }
   /** A bot's chat: `@Name` typed for one of `mentionBots`, then a space or a new line, becomes its chip as a pick would. */
   chipTypedBots?: boolean
   /**
@@ -366,6 +386,8 @@ export interface ChatComposerProps {
   attachmentStatus?: ReadonlyMap<string, ChipStatus>
   /** Why Send is held (an attachment still being prepared, or one that can't be sent); Send stays disabled with this tooltip. */
   sendBlocked?: string | null
+  /** No AI is connected: Send takes only a command that needs none (`/new`). */
+  noAi?: boolean
   /**
    * Files attached here are checked as they come (`admitAttachments`): one the message can't take is not attached, and
    * `onRefused` gets a line naming it. `remote`: the thread runs on another computer, which takes the files it takes
@@ -397,6 +419,8 @@ export interface ChatComposerProps {
    * Escape in the box cancels it.
    */
   reply?: ComposerReplyBarProps
+  /** Shows a preview of a video, reel or post linked in the draft, which the sent message shows too. Absent in a private thread. */
+  linkPreviews?: boolean
   /** Changes each time Reply is pressed on a message: the text box takes focus then. */
   replyFocusKey?: number
   /**
@@ -419,35 +443,17 @@ export interface ComposerReviewProps {
   onSubmit: () => void
 }
 
-/** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
-export interface PlainMentionItem {
-  key: string
-  content: ReactNode
-  /** Plain text inserted after `@` when picked (e.g. the bot's name). */
-  insertText: string
-}
-
-export interface PlainMentionConfig {
-  ariaLabel: string
-  /** Finds an active `@query` ending at `caret`. Defaults to `findMentionQueryAtCaret`. */
-  findQuery?: (text: string, caret: number) => { index: number; query: string } | null
-  /** Returns matching rows for `query`. */
-  match: (query: string) => PlainMentionItem[]
-  /** Optional footer shown beneath the listbox rows. */
-  footer?: ReactNode
-}
-
-/** A row of the `@` list: a file or folder, a bot to tag, a plain mention, or a model. Skills are offered by `/`, not here. */
+/** A row of the `@` list: a file or folder, a bot to tag, or a model. Skills are offered by `/`, not here. */
 type ComposerMention =
   | FileMentionItem
   | { kind: 'bot'; bot: TaggableBot }
-  | { kind: 'plain'; item: PlainMentionItem }
   | { kind: 'model'; row: Exclude<ReviewMenuRow, { kind: 'head' }> }
 
 /** Model rows the `@` list shows: a few while nothing is typed, more once a query narrows them. */
 const MODEL_MENTION_ROWS_IDLE = 5
 const MODEL_MENTION_ROWS = 8
 
+/** A chip under the pointer: a thread chip (and whether on its remove mark) or an attachment chip, by its place in its list. */
 interface ChipHit {
   kind: 'thread' | 'attachment'
   index: number
@@ -519,10 +525,13 @@ export function ChatComposer({
   ariaLabel,
   placeholder,
   allowAttachments = true,
+  onFilesRefused,
+  conversation,
+  quotesInMemory = false,
   isTextValid,
-  plainMentions,
   onSend,
-  onSteerQueued,
+  onSendNewestNow,
+  linkPreviews = false,
   sendLabel,
   onStop,
   lastPrompt,
@@ -530,6 +539,7 @@ export function ChatComposer({
   banner,
   keyHint,
   mentionBots,
+  groupMentions,
   chipTypedBots = false,
   searchMentions,
   mentionScope,
@@ -538,7 +548,8 @@ export function ChatComposer({
   extraActions,
   messageLimit = Infinity,
   attachmentStatus,
-  sendBlocked = null,
+  sendBlocked: held = null,
+  noAi = false,
   attachRules,
   connecting: connectingProp,
   sendsWhenConnected = false,
@@ -662,9 +673,20 @@ export function ChatComposer({
     resizeFrameRef.current = null
     const inputElement = composerInputRef.current
     if (!inputElement) return
-    // During voice chat the heard words show as the placeholder while the draft stays empty: they size the box as text.
-    const voiceWords = inputElement.dataset.voiceWords !== undefined ? inputElement.placeholder : ''
-    const next = { value: inputElement.value || voiceWords, width: inputElement.clientWidth }
+    // Live words are in the backdrop alone: the box takes the height of its text, and shows the latest words.
+    const backdrop = backdropRef.current
+    const wordsEnd = backdrop?.querySelector<HTMLElement>('[data-live-words-end]')
+    if (backdrop && wordsEnd) {
+      const { paddingTop, paddingBottom } = getComputedStyle(backdrop)
+      const padding = parseFloat(paddingTop) + parseFloat(paddingBottom)
+      inputElement.style.height = `${(backdrop.firstElementChild as HTMLElement).offsetHeight + padding}px`
+      const end = wordsEnd.offsetTop + wordsEnd.offsetHeight + padding - backdrop.clientHeight
+      if (end > backdrop.scrollTop) backdrop.scrollTop = end
+      draftSizeRef.current = null
+      return
+    }
+    inputElement.style.removeProperty('height')
+    const next = { value: inputElement.value, width: inputElement.clientWidth }
     const last = draftSizeRef.current
     // A field sized by CSS (`field-sizing: content`, as the bot composer is) follows its text on its own. Collapsing it
     // to 0px to measure scrollHeight shrinks the composer for one layout pass and makes Chromium clamp the transcript's
@@ -680,8 +702,7 @@ export function ChatComposer({
       return
     }
     // An empty box is always the shortest. Chromium counts a wrapped placeholder in an empty box's scrollHeight, so an
-    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height. Heard words
-    // are the one placeholder that is measured.
+    // empty box measured while narrow (a side panel opening) would otherwise stay at the tallest height.
     let height = DRAFT_MIN_HEIGHT
     if (next.value) {
       inputElement.style.height = '0px'
@@ -722,7 +743,7 @@ export function ChatComposer({
   const [selectedSuggestion, setSelectedSuggestion] = useState(0)
   // Caret of the text box, or -1 while a range is selected (a range is never a mention).
   // Moving the caret across ordinary text does not trigger a React re-render; state updates only
-  // when entering, moving within, or leaving an `@mention` or mid-message `/skill` query.
+  // when entering, moving within, or leaving an `@mention`, a `:name` or mid-message `/skill` query.
   const caretRef = useRef(0)
   const mentionCaretRef = useRef(0)
   const [caret, setCaretState] = useState(0)
@@ -730,14 +751,12 @@ export function ChatComposer({
   threadTagsOnRef.current = threadTagRefusal !== undefined
   const reviewOnRef = useRef(false)
   reviewOnRef.current = review !== undefined
-  const plainMentionQueryRef = useRef(plainMentions?.findQuery)
-  plainMentionQueryRef.current = plainMentions?.findQuery
   const setCaret = useCallback((next: number, value = inputValueRef.current) => {
     caretRef.current = next
     const inQuery = (at: number) =>
       findMentionQueryAtCaret(value, at) !== null ||
-      (plainMentionQueryRef.current?.(value, at) ?? null) !== null ||
       findSlashQueryAtCaret(value, at) !== null ||
+      findEmojiQueryAtCaret(value, at) !== null ||
       (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
       (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
@@ -760,14 +779,17 @@ export function ChatComposer({
   const dictationRangeRef = useRef<{ start: number; end: number; value: string } | null>(null)
   // Dictated text replaces the selection made before dictation started, even if the caret moved since.
   // If the text changed while recording, that range no longer means the same words, so it goes at the caret.
-  // Then the box gets focus.
-  const insertDictation = (text: string) => {
-    const node = composerInputRef.current
-    const current = node?.value ?? inputValueRef.current
+  const dictationSpot = useCallback((current: string) => {
     const range = dictationRangeRef.current
+    if (range && range.value === current) return range
+    const node = composerInputRef.current
+    return { start: node?.selectionStart ?? current.length, end: node?.selectionEnd ?? current.length }
+  }, [])
+  // The finished text goes there, or `instead` of what was heard of it before, and the box gets focus.
+  const insertDictation = (text: string, instead?: string) => {
+    const current = composerInputRef.current?.value ?? inputValueRef.current
+    const { start, end } = findWords(current, instead) ?? dictationSpot(current)
     dictationRangeRef.current = null
-    const start = range && range.value === current ? range.start : node?.selectionStart ?? current.length
-    const end = range && range.value === current ? range.end : node?.selectionEnd ?? current.length
     const inserted = insertTranscript(current, start, end, text)
     setSuggestionsDismissed(false)
     setSelectedSuggestion(0)
@@ -779,15 +801,16 @@ export function ChatComposer({
       target.setSelectionRange(inserted.caret, inserted.caret)
     })
   }
-  const dictation = useDictation({ disabled: disabled || readOnly, onTranscript: insertDictation })
+  const dictation = useDictation({ disabled: disabled || readOnly, ...(draftKey !== undefined ? { draftKey } : {}), onTranscript: insertDictation })
   const { isRecording, recordingPending, transcribing, recordingDuration } = dictation
   const ownVoiceChat = useVoiceChat(voiceSession ? undefined : voiceChatSource)
   const voiceChat = voiceSession ?? ownVoiceChat
   const voiceState = voiceChat.snapshot?.state ?? null
   const voiceActive = voiceState !== null
-  // Heard words fill the box as they come (measureDraft sizes it to them), and leave it at its shortest when voice ends.
-  const heardWords = voiceActive ? voiceChat.snapshot?.partial ?? '' : ''
-  useLayoutEffect(() => { resizeDraft() }, [heardWords, resizeDraft])
+  // The words heard so far, of voice chat or dictation. The backdrop alone draws them, where the finished text will go:
+  // the draft and what the person types into it stay as they are (measureDraft sizes the box to them).
+  const liveWords = voiceActive ? voiceChat.snapshot?.words ?? null : dictation.words
+  useLayoutEffect(() => { resizeDraft() }, [liveWords, resizeDraft])
   const voiceStateListener = useRef(onVoiceChatStateChange)
   voiceStateListener.current = onVoiceChatStateChange
   useEffect(() => { voiceStateListener.current?.(voiceState) }, [voiceState])
@@ -831,6 +854,12 @@ export function ChatComposer({
     title: dictation.error.message,
     actions: [{ label: 'Retry microphone', icon: <RefreshCw size={14} strokeWidth={1.8} />, disabled: disabled || recordingPending || transcribing, onClick: startDictation }],
     onDismiss: dictation.dismissError
+  } : null)
+  useComposerNotice(dictation.missing ? {
+    tone: 'error',
+    title: dictation.missing.message,
+    actions: [{ label: 'Retry', icon: <RefreshCw size={14} strokeWidth={1.8} />, disabled: isRecording || recordingPending || transcribing, onClick: dictation.hearMissing }],
+    onDismiss: dictation.dismissMissing
   } : null)
   // With the picker disabled, `/skills` stays literal text so it is sent to the agent as a prompt.
   const skillsPickerDisabled = disableSkillsPicker
@@ -904,11 +933,8 @@ export function ChatComposer({
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
   const mentionQuery = !disabled && !readOnly && skillsPickerQuery === null
-    ? (plainMentions
-        ? (plainMentions.findQuery ?? findMentionQueryAtCaret)(input, caret)
-        : findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null))
+    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null)
     : null
-  const plainMentionItems: PlainMentionItem[] = mentionQuery && plainMentions ? plainMentions.match(mentionQuery.query) : []
   const mentionScopeKey = mentionScope?.scopeKey
   currentMentionRef.current = { scopeKey: mentionScopeKey ?? '', query: mentionQuery?.query ?? '' }
   const mentionResult =
@@ -916,41 +942,42 @@ export function ChatComposer({
     isMentionResultCurrent(mentionSearch, { scopeKey: mentionScopeKey, query: mentionQuery.query })
       ? mentionSearch
       : null
-  const fileMentions: FileMentionItem[] = mentionQuery && !plainMentions && mentionResult && !mentionResult.failed
+  const fileMentions: FileMentionItem[] = mentionQuery && mentionResult && !mentionResult.failed
     ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
   // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
-  const botMentions = mentionQuery && !plainMentions && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
+  // Moving back over a choice (or deleting its trailing space) must not pick another bot with the same name.
+  const picked = mentionQuery && groupMentions?.picked.some((span) => mentionQuery.index >= span.start && mentionQuery.index < span.end)
+  const offeredBots = groupMentions?.bots ?? mentionBots
+  const botMentions = mentionQuery && !picked && offeredBots?.length
+    ? matchTaggableBots(offeredBots, mentionQuery.query, groupMentions?.bots.length)
+    : []
   // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
   // model with several accounts opens to them with Right or its chevron, or when the query names one.
   const [modelMentionsOpen, setModelMentionsOpen] = useState<ReadonlySet<string>>(() => new Set())
-  const modelMentions: ComposerMention[] = mentionQuery && !plainMentions && review?.models.length
+  const modelMentions: ComposerMention[] = mentionQuery && review?.models.length
     ? reviewMenuRows(review.models, {
         query: mentionQuery.query,
         expanded: modelMentionsOpen,
         limit: mentionQuery.query ? MODEL_MENTION_ROWS : MODEL_MENTION_ROWS_IDLE
       }).flatMap((row) => (row.kind === 'head' ? [] : [{ kind: 'model' as const, row }]))
     : []
-  const mentionItems: ComposerMention[] = plainMentions
-    ? plainMentionItems.map((item) => ({ kind: 'plain' as const, item }))
-    : [
-        ...modelMentions,
-        ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
-        ...fileMentions
-      ]
-  const mentionFooter = plainMentions
-    ? (plainMentions.footer ?? null)
-    : mentionResult?.failed
-      ? 'File search needs a project'
-      : mentionResult?.indexing
-        ? 'Indexing files…'
-        : mentionResult?.truncated && mentionResult.results.length > 0
-          ? 'First matches only'
-          : null
+  const mentionItems: ComposerMention[] = [
+    ...modelMentions,
+    ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
+    ...fileMentions
+  ]
+  const mentionFooter = mentionResult?.failed
+    ? 'File search needs a project'
+    : mentionResult?.indexing
+      ? 'Indexing files…'
+      : mentionResult?.truncated && mentionResult.results.length > 0
+        ? 'First matches only'
+        : null
   // With nothing to pick and nothing to say the list stays closed, so Enter sends the text as typed.
   const showMentionPicker =
     !disabled && !readOnly && !suggestionsDismissed && mentionQuery !== null &&
-    (plainMentions ? mentionItems.length > 0 : mentionItems.length > 0 || mentionFooter !== null)
+    (mentionItems.length > 0 || mentionFooter !== null)
 
   // `#query` at the caret: the owner's threads to tag, in the same list as `@`. The threads this window lists answer at
   // once; the title search of every computer adds the rest as it comes, and names the computers it did not reach.
@@ -986,7 +1013,16 @@ export function ChatComposer({
   const showSuggestions = !disabled && !suggestionsDismissed && suggestions.length > 0
   const ownSuggestions = commandSuggestions && !showSuggestions && !showSkillsPicker && !showMentionPicker && !showTagPicker ? commandSuggestions(input) : NO_COMMAND_SUGGESTIONS
   const showOwnSuggestions = !disabled && !suggestionsDismissed && ownSuggestions.length > 0
-  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
+
+  // `:name` at the caret: the emoji it matches, in a strip above it. With no match Enter sends the text as typed.
+  const emojiQuery = disabled || readOnly || showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions
+    ? null
+    : findEmojiQueryAtCaret(input, caret)
+  const emojiEntries = useEmoji(emojiQuery !== null)
+  const emojiQueryText = emojiQuery?.query
+  const emojiMatches = useMemo(() => (emojiQueryText === undefined ? NO_EMOJI : matchEmoji(emojiEntries, emojiQueryText)), [emojiEntries, emojiQueryText])
+  const showEmojiPicker = !suggestionsDismissed && emojiMatches.length > 0
+  const pickerOpen = showSuggestions || showSkillsPicker || showMentionPicker || showTagPicker || showOwnSuggestions || showEmojiPicker
   const pickerItemCount = showMentionPicker
     ? mentionItems.length
     : showTagPicker
@@ -995,7 +1031,9 @@ export function ChatComposer({
       ? skillSuggestions.length
       : showOwnSuggestions
         ? ownSuggestions.length
-        : suggestions.length
+        : showEmojiPicker
+          ? emojiMatches.length
+          : suggestions.length
   // Pasted pictures still being read from the clipboard or made smaller: Send waits for them, so each stays with its
   // message. A paste the composer outlives (a thread switched away) never attaches.
   const [pendingPastes, setPendingPastes] = useState(0)
@@ -1050,6 +1088,7 @@ export function ChatComposer({
     setAskAccount(null)
   }
   const textReady = isTextValid ? isTextValid(input) : trimmedInput.length > 0
+  const sendBlocked = held ?? (noAi && (hasAttachments || !runsWithoutAi(input)) ? 'Connect an AI first' : null)
   const canSend =
     (textReady || hasAttachments || Boolean(reviewTarget)) &&
     !isRecording &&
@@ -1248,7 +1287,7 @@ export function ChatComposer({
   const referenceEntry = (reference: ChatReference): AttachmentChipEntry => ({
     key: referenceChipKey(reference.id),
     name: reference.title,
-    kind: reference.kind === 'review-comment' ? 'file' : reference.kind
+    kind: reference.kind === 'review-comment' || reference.kind === 'github' ? 'file' : reference.kind
   })
 
   // Puts chips for `entries` over `start`..`end`, as typing would, when the text has words of its own besides: in an
@@ -1328,10 +1367,7 @@ export function ChatComposer({
     if (!target) return
     target.focus()
     // Typed in, so Undo takes it out again.
-    if (document.execCommand?.('insertText', false, text)) return
-    const start = target.selectionStart ?? target.value.length
-    const end = target.selectionEnd ?? start
-    commitEdit({ value: target.value.slice(0, start) + text + target.value.slice(end), caret: start + text.length })
+    editRange(target, target.selectionStart, target.selectionEnd, text)
   }
 
   const previewPastedText = async (id: string) => {
@@ -1400,6 +1436,11 @@ export function ChatComposer({
         return
       }
       const text = event.clipboardData?.getData('text/plain') ?? ''
+      if (raw.length && !text && onFilesRefused) {
+        event.preventDefault()
+        onFilesRefused()
+        return
+      }
       // A thread link (Copy reference) is pasted as text, unless this chat may not point at that thread.
       const refused = pastedThreadRefusal ? threadIdsInText(text).map(pastedThreadRefusal).find(Boolean) : null
       if (refused) {
@@ -1489,14 +1530,34 @@ export function ChatComposer({
   }
 
   // Put the text box at `edit`: new value, caret after the inserted text, focus kept.
-  const commitEdit = (edit: { value: string; caret: number }) => {
-    onInputChange(edit.value)
+  const commitEdit = (edit: { value: string; caret: number }, change = onInputChange) => {
+    change(edit.value)
     setCaret(edit.caret, edit.value)
     requestAnimationFrame(() => {
       const target = composerInputRef.current
       if (!target) return
       target.focus()
       target.setSelectionRange(edit.caret, edit.caret)
+    })
+    revealCaret()
+  }
+
+  // Scrolls the box to its caret when that is out of view, which the browser does after typing but not after an edit made
+  // here. In a frame of its own after `measureDraft`: the box then has its height, and the backdrop its text and scroll.
+  const revealCaret = () => {
+    resizeDraft()
+    requestAnimationFrame(() => {
+      const node = composerInputRef.current
+      const backdrop = backdropRef.current
+      // Live words are in the backdrop alone, which `measureDraft` keeps on the latest of them.
+      if (!node || !backdrop || node.scrollHeight <= node.clientHeight || backdrop.querySelector('[data-live-words-end]')) return
+      const line = backdropRectAt(node.selectionEnd) ?? backdropRectAt(node.selectionEnd - 1)
+      if (!line) return
+      const box = backdrop.getBoundingClientRect()
+      const by = Math.max(line.bottom - box.bottom, 0) || Math.min(line.top - box.top, 0)
+      if (!by) return
+      node.scrollTop += by
+      backdrop.scrollTop = node.scrollTop
     })
   }
 
@@ -1516,6 +1577,7 @@ export function ChatComposer({
       node.setSelectionRange(caret, caret)
       setCaret(caret, node.value)
     }
+    revealCaret()
   }
 
   // `value`, the text as it is, made `next` as one edit undo takes back (only the stretch that changed is replaced), the
@@ -1725,18 +1787,16 @@ export function ChatComposer({
       setModelMentionsOpen(new Set())
       return
     }
-    // A plain mention inserts `@<name> ` directly as plain text (no chip token).
-    if (item.kind === 'plain') {
-      const gap = input.slice(range.end).startsWith(' ') ? '' : ' '
-      commitEdit(applyMentionPick(input, range, `@${item.item.insertText}${gap}`))
-      setSuggestionsDismissed(true)
-      setSelectedSuggestion(0)
-      return
-    }
     // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
     if (item.kind === 'bot') {
       const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
-      commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
+      if (groupMentions) {
+        const next = applyMentionPick(input, range, `@${item.bot.name}${gap}`)
+        if (input[range.end] === ' ') next.caret++
+        commitEdit(next, (value) => groupMentions.pick(value, { start: range.index, end: range.end, botId: item.bot.id }))
+      } else {
+        commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
+      }
       setSuggestionsDismissed(true)
       setSelectedSuggestion(0)
       return
@@ -1780,6 +1840,15 @@ export function ChatComposer({
     setSelectedSuggestion(0)
   }
 
+  // Picks an emoji of the strip: it goes in place of the `:name`, as one edit undo takes back.
+  const pickEmoji = (match: EmojiMatch | undefined) => {
+    if (!match || !emojiQuery || composingRef.current) return
+    const end = emojiQuery.index + 1 + emojiQuery.query.length
+    replaceDraft(input, input.slice(0, emojiQuery.index) + match.emoji + input.slice(end), emojiQuery.index + match.emoji.length)
+    setSuggestionsDismissed(true)
+    setSelectedSuggestion(0)
+  }
+
   // A skill picked from the `/` list becomes the same inline `@skill` token an `@` pick leaves, so it is never sent
   // as an unknown command.
   const pickSlashSkill = (skill: ComposerSkill) => {
@@ -1787,8 +1856,16 @@ export function ChatComposer({
     applySkill(skill.id, slash.range)
   }
 
+  // The preview the sent message will show; × sends the message without one (`withoutLinkPreviews`).
+  const draftLink = useMemo(() => (linkPreviews ? previewLinkIn(input) : null), [linkPreviews, input])
+  const [dismissedLink, setDismissedLink] = useState<string>()
+  const shownLink = useSettledLink(draftLink && draftLink.address !== dismissedLink ? draftLink : null)
+  const linkPreview = useLinkPreview(shownLink)
+
   const submit = (options?: { steer?: boolean }) => {
     if (!canSend) return
+    if (draftLink && draftLink.address === dismissedLink) onInputChange(withoutLinkPreviews(input))
+    setDismissedLink(undefined)
     // With a review target the message starts that review, never a turn (or a steer) of the thread.
     if (review?.target) {
       recalledRef.current = null
@@ -1818,12 +1895,12 @@ export function ChatComposer({
   }, [])
 
   // Reply on text selected in the conversation: its pill goes in at the caret (or over the selected text).
-  const quoteRef = useRef<(text: string) => void>(() => undefined)
-  quoteRef.current = (text: string) => {
+  const quoteRef = useRef<(text: string, source?: QuoteSource) => void>(() => undefined)
+  quoteRef.current = (text, source) => {
     const node = composerInputRef.current
     if (!node || disabled) return
     const current = node.value
-    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text)))
+    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source, conversation)))
   }
   // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
   const reviewRef = useRef(review)
@@ -1899,7 +1976,7 @@ export function ChatComposer({
   useEffect(() => {
     const onQuote = (event: Event) => {
       const detail = (event as CustomEvent<ComposerQuoteDetail>).detail
-      if (detail?.target === composerInputRef.current) quoteRef.current(detail.text)
+      if (detail?.target === composerInputRef.current) quoteRef.current(detail.text, detail.source)
     }
     window.addEventListener(COMPOSER_QUOTE_EVENT, onQuote)
     return () => window.removeEventListener(COMPOSER_QUOTE_EVENT, onQuote)
@@ -1914,6 +1991,15 @@ export function ChatComposer({
   const skillIndex = skillToken?.index
   const skillLength = skillToken?.length
   const inputBackdrop = useMemo(() => {
+    const spot = dictationSpot(input)
+    const words = liveWords && { ...insertTranscript(input, spot.start, spot.end, liveWords.settled + liveWords.open), open: liveWords.open.trim().length }
+    const text = words?.value ?? input
+    // Live words push what follows them along; a token they replace is gone.
+    const placed = <T extends { start: number; end: number }>(spans: T[]): T[] => !words ? spans : spans.flatMap((span) => {
+      if (span.end <= spot.start) return [span]
+      const by = text.length - input.length
+      return span.start >= spot.end ? [{ ...span, start: span.start + by, end: span.end + by }] : []
+    })
     const chip = skillIndex !== undefined && skillLength !== undefined ? { start: skillIndex, end: skillIndex + skillLength } : null
     const quotes = quoteSpans.map((span) => ({ start: span.index, end: span.index + span.length }))
     const threads = threadChips.map((span, index) => ({
@@ -1937,27 +2023,21 @@ export function ChatComposer({
     const reviews = reviewChips.map((span) => ({ start: span.index, end: span.index + span.length }))
     return (
       <>
-        {renderMarkdownBackdrop(input, chip, quotes, threads, attachments, bots, reviews)}
-        {input.endsWith('\n') ? '\u200B' : null}
+        {renderMarkdownBackdrop(
+          text, placed(chip ? [chip] : [])[0] ?? null, placed(quotes), placed(threads), placed(attachments), placed(bots), placed(reviews),
+          words && { start: words.caret - words.open, end: words.caret }
+        )}
+        {text.endsWith('\n') ? '\u200B' : null}
       </>
     )
-  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover])
+  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover, liveWords, dictationSpot])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
-  // typing would: through insertText, so undo and the input event stay native.
+  // typing would: undo and the input event stay native.
   const continueList = (target: HTMLTextAreaElement): boolean => {
     const edit = listContinuation(target.value, target.selectionStart, target.selectionEnd)
     if (!edit) return false
-    target.setSelectionRange(edit.start, edit.end)
-    const inserted = edit.text
-      ? document.execCommand?.('insertText', false, edit.text)
-      : document.execCommand?.('delete')
-    if (!inserted) {
-      commitEdit({
-        value: target.value.slice(0, edit.start) + edit.text + target.value.slice(edit.end),
-        caret: edit.start + edit.text.length
-      })
-    }
+    editRange(target, edit.start, edit.end, edit.text)
     return true
   }
 
@@ -1998,9 +2078,9 @@ export function ChatComposer({
     }
     if (isImeComposing(keyInfo)) return
 
-    // One keyboard map for all three pickers: arrows, pages and Home/End move, Enter and Tab pick,
-    // Escape closes. With no `@` rows Enter falls through and sends the text as typed.
-    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : null
+    // One keyboard map for every picker: arrows, pages and Home/End move (Left and Right alone in the emoji strip), Enter
+    // and Tab pick, Escape closes. With no `@` rows Enter falls through and sends the text as typed.
+    const picker = showMentionPicker ? 'mention' : showTagPicker ? 'tag' : showSkillsPicker ? 'skills' : showSuggestions ? 'slash' : showOwnSuggestions ? 'own' : showEmojiPicker ? 'emoji' : null
     // Right opens a model's accounts in the `@` list, Left closes them again.
     if (picker === 'mention' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey) {
       const item = mentionItems[selectedSuggestion]
@@ -2022,7 +2102,7 @@ export function ChatComposer({
       }
     }
     if (picker) {
-      const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills' })
+      const action = pickerKeyAction(keyInfo, { count: pickerItemCount, swallowWhenEmpty: picker === 'skills', row: picker === 'emoji' })
       if (action) {
         e.preventDefault()
         if (action.type === 'move') {
@@ -2041,6 +2121,8 @@ export function ChatComposer({
           } else if (picker === 'own') {
             // Tab only fills in; Enter also runs a finished command.
             pickOwnSuggestion(ownSuggestions[selectedSuggestion], e.key !== 'Tab')
+          } else if (picker === 'emoji') {
+            pickEmoji(emojiMatches[selectedSuggestion])
           } else {
             const item = suggestions[selectedSuggestion]
             if (item?.kind === 'skill') {
@@ -2174,11 +2256,13 @@ export function ChatComposer({
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault()
       if (readOnly) return
+      // One press, one action: a held chord's repeats must not go on to stop the command the message now waits for.
+      if (e.repeat && isSteerKey(e, platform)) return
       // During a run Enter follows the thread's send mode and Ctrl+Enter (Cmd+Enter on macOS) does the other one;
       // Alt+Enter, the earlier steer key, still steers. With no run every Enter sends.
-      // With nothing typed, the chord sends the next queued message now, as Send now on it does: also while an
-      // approved command still runs (the turn can be stopped but does not count as running).
-      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSteerQueued?.()) {
+      // With nothing typed, the chord does Send now on the newest message that waits: also while an approved command
+      // still runs (the turn can be stopped but does not count as running).
+      if ((loading || stoppable) && !connecting && isSteerKey(e, platform) && trimmedInput.length === 0 && !hasAttachments && onSendNewestNow?.()) {
         markSteerKey()
         return
       }
@@ -2195,7 +2279,7 @@ export function ChatComposer({
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
     if (disabled || readOnly) return
-    if (((onAddReference || dropThreadsAsLinks) && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || (allowAttachments && event.dataTransfer.types.includes('Files'))) {
+    if (((onAddReference || dropThreadsAsLinks) && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || ((allowAttachments || onFilesRefused) && event.dataTransfer.types.includes('Files'))) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
     }
@@ -2255,6 +2339,25 @@ export function ChatComposer({
     return null
   }
 
+  // Where the character at `offset` is drawn, read from the backdrop too.
+  const backdropRectAt = (offset: number): DOMRect | null => {
+    const backdrop = backdropRef.current
+    if (!backdrop) return null
+    let before = 0
+    const walker = document.createTreeWalker(backdrop, NodeFilter.SHOW_TEXT)
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const length = text.textContent?.length ?? 0
+      if (offset < before + length) {
+        const range = document.createRange()
+        range.setStart(text, offset - before)
+        range.setEnd(text, offset - before + 1)
+        return range.getBoundingClientRect()
+      }
+      before += length
+    }
+    return null
+  }
+
   // A thread dropped where references are not taken goes in as its link's chip at the drop point, else at the caret,
   // with a space either side unless the text has one; a thread this chat may not point at is refused as a paste is.
   const dropThreadLink = (threadId: string, title: string, at: number | null) => {
@@ -2291,7 +2394,7 @@ export function ChatComposer({
       dropThreadLink(reference.threadId, reference.title, at)
       return
     }
-    if (!allowAttachments) return
+    if (!allowAttachments && !onFilesRefused) return
     const files = Array.from(event.dataTransfer.files)
     if (!files.length) return
     event.preventDefault()
@@ -2303,6 +2406,7 @@ export function ChatComposer({
       if (parsed && onAddReference) dropReference(parsed, at)
       return
     }
+    if (!allowAttachments) return onFilesRefused?.()
     // Dropped on the text among words, each file also gets its chip at the drop point.
     const added = addFiles(files)
     if (added?.length && at !== null) placeChips(at, at, added.map(attachmentEntry))
@@ -2416,9 +2520,13 @@ export function ChatComposer({
         </div>
       )}
 
+      {shownLink && linkPreview && (
+        <ComposerLinkPreview link={shownLink} preview={linkPreview} onDismiss={() => { setDismissedLink(shownLink.address); composerInputRef.current?.focus() }} />
+      )}
+
       <div className="composer-input-wrap">
         <div ref={backdropRef} className="composer-input-backdrop" aria-hidden="true">
-          {inputBackdrop}
+          <div className="relative">{inputBackdrop}</div>
         </div>
         <textarea
           ref={composerInputRef}
@@ -2427,12 +2535,12 @@ export function ChatComposer({
           // On an attachment chip the pointer shows where its file is.
           title={chipHover?.kind === 'attachment' && attachmentChips[chipHover.index] ? attachmentChipTitle(attachmentChips[chipHover.index]!) : undefined}
           onChange={(e) => {
-            setSuggestionsDismissed(false)
+            const typed = e.nativeEvent as InputEvent
+            setSuggestionsDismissed(!!groupMentions && (typed.inputType === 'insertFromPaste' || typed.inputType === 'insertFromDrop'))
             setSelectedSuggestion(0)
             setCaret(readCaret(e.target), e.target.value)
             nativeValueRef.current = e.target.value
             // A space or new line typed after a thread link, or a drop, may make a chip (see the effect above).
-            const typed = e.nativeEvent as InputEvent
             if (!selfEditRef.current) {
               const at = e.target.selectionStart - (typed.data?.length ?? 1)
               if (typed.inputType === 'insertFromDrop') pendingChipRef.current = { start: 0, end: e.target.value.length }
@@ -2470,14 +2578,19 @@ export function ChatComposer({
           onScroll={handleInputScroll}
           onPaste={handlePaste}
           onFocus={resizeDraft}
-          onBlur={flushDraft}
-          // During voice chat the box shows the words as they are heard; they are sent as the message, never left in the
-          // draft. It cannot be typed in until voice chat ends.
+          onBlur={() => {
+            flushDraft()
+            if (groupMentions) setSuggestionsDismissed(true)
+          }}
+          // Voice chat sends its words as the message, never leaving them in the draft. The box cannot be typed in until
+          // it ends.
           readOnly={voiceActive || readOnly}
-          data-voice-words={voiceActive && voiceChat.snapshot?.partial ? '' : undefined}
+          data-live-words={liveWords ? '' : undefined}
+          aria-placeholder={liveWords ? liveWords.settled + liveWords.open : undefined}
           aria-label={ariaLabel}
           placeholder={
-            voiceActive ? voiceChat.snapshot?.partial || (voiceState === 'muted' ? 'Muted'
+            liveWords ? ''
+            : voiceActive ? (voiceState === 'muted' ? 'Muted'
               : voiceState === 'needs-you' ? 'Answer above to go on · Esc ends voice chat' : 'Speak · Esc ends voice chat')
             : connecting ? connectingText : placeholder ?? (loading
               ? sendMode === 'steer'
@@ -2488,6 +2601,7 @@ export function ChatComposer({
           rows={3}
           disabled={disabled}
           {...(review ? { [REVIEW_COMPOSER_ATTRIBUTE]: '' } : {})}
+          aria-autocomplete={groupMentions ? 'list' : undefined}
           aria-expanded={pickerOpen}
           aria-controls={pickerOpen ? 'composer-command-suggestions' : undefined}
           aria-activedescendant={
@@ -2500,11 +2614,9 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel={plainMentions ? plainMentions.ariaLabel : modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
+          ariaLabel={groupMentions ? 'Mention a bot' : modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
-            (item): SuggestionRow => item.kind === 'plain'
-              ? { key: item.item.key, content: item.item.content }
-              : item.kind === 'model'
+            (item): SuggestionRow => item.kind === 'model'
               ? item.row.kind === 'model'
                 ? {
                     key: item.row.key,
@@ -2635,6 +2747,16 @@ export function ChatComposer({
         />
       )}
 
+      {showEmojiPicker && emojiQuery && (
+        <ComposerEmojiStrip
+          emoji={emojiMatches}
+          selected={selectedSuggestion}
+          anchor={() => backdropRectAt(emojiQuery.index)}
+          onHover={setSelectedSuggestion}
+          onPick={(index) => pickEmoji(emojiMatches[index])}
+        />
+      )}
+
       {allowAttachments && (
         <input
           ref={fileInputRef}
@@ -2693,6 +2815,7 @@ export function ChatComposer({
           value={input.slice(keyShape.start, keyShape.end)}
           onReplace={onInputChange}
           onSend={() => submit(sendMode === 'steer' ? { steer: true } : undefined)}
+          sendDisabled={!canSend}
         />
       )}
     </div>
@@ -2743,7 +2866,7 @@ export function buildComposerMessageContent(
 function sentChipText(entry: AttachmentChipEntry, attachedFiles: readonly AttachedFile[], references: readonly ChatReference[]): string {
   if (entry.key.startsWith('ref:')) {
     const reference = references.find((item) => referenceChipKey(item.id) === entry.key)
-    if (reference?.kind === 'review-comment') return reference.title
+    if (reference?.kind === 'review-comment' || reference?.kind === 'github') return reference.title
     if (reference) return formatSentChip({ kind: reference.kind, name: reference.title })
     return formatSentChip({ kind: entry.kind, name: entry.name })
   }
@@ -2779,9 +2902,11 @@ function renderMarkdownBackdrop(
   threads: Array<{ start: number; end: number; threadId: string; hover: 'chip' | 'close' | null }> = [],
   attachments: Array<{ start: number; end: number; kind: AttachmentChipEntry['kind']; hover: boolean }> = [],
   bots: Array<{ start: number; end: number; look?: BotLook }> = [],
-  reviews: Array<{ start: number; end: number }> = []
+  reviews: Array<{ start: number; end: number }> = [],
+  /** Live words that may still change. The live words end where they do. */
+  open: { start: number; end: number } | null = null
 ): ReactNode[] {
-  const cuts = [...(chip ? [chip.start, chip.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
+  const cuts = [...(chip ? [chip.start, chip.end] : []), ...(open ? [open.start, open.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
   const nodes: ReactNode[] = []
   for (const span of composerMarkdownSpans(text)) {
     const bounds = [...new Set([span.start, ...cuts.filter((cut) => cut > span.start && cut < span.end), span.end])].sort((a, b) => a - b)
@@ -2834,8 +2959,10 @@ function renderMarkdownBackdrop(
       }
       const classes = span.kinds.map((kind) => MARKDOWN_CLASS[kind])
       if (chip && start >= chip.start && end <= chip.end) classes.push('composer-token-chip')
+      if (open && start >= open.start && end <= open.end) classes.push('live-words-open')
       const piece = text.slice(start, end)
       nodes.push(classes.length ? <span key={start} className={classes.join(' ')}>{piece}</span> : piece)
+      if (end === open?.end) nodes.push(<span key="live-words-end" data-live-words-end="" />)
     }
   }
   return nodes

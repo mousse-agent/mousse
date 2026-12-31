@@ -69,7 +69,7 @@ describe('two Claude Code instances', () => {
       claude: { driver: 'claude', enabled: true, config: { binaryPath: binary } },
       'claude:work': { driver: 'claude', enabled: true, config: { home: 'private', displayName: 'Work', binaryPath: binary } }
     }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = createHarnessGateway({
       profileHome,
       installationHome: profileHome,
@@ -178,6 +178,6 @@ function turnSpec(instanceId: string, binding: TurnSpec['binding'], cwd: string)
       usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop
     },
     control: { delivery: noDelivery(), heartbeat: noop },
-    host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+    host: { tools: {} }
   }
 }

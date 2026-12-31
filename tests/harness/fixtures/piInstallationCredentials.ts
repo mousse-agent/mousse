@@ -1,5 +1,5 @@
 /**
- * Installation-scoped pi-ai credentials for tests: one key store every profile shares, with the
+ * A profile's pi-ai credentials for tests: its key store, with the
  * catalogue and sign-in options a few providers have. Nothing reaches a provider or auth endpoint.
  */
 import { vi } from 'vitest'

@@ -40,8 +40,8 @@ function sinkUsage(usage: CodexTurnUsage): Parameters<TurnSink['usage']>[0] {
 /** The slice of the provider service a turn drives. */
 export type CodexClient = Pick<
   CodexProviderService,
-  'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
-> & Partial<Pick<CodexProviderService, 'commitInterrupted' | 'failedThreadKept' | 'stopThread' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
+  'chat' | 'standaloneWorkspace' | 'configured' | 'interrupt' | 'userSetup'
+> & Partial<Pick<CodexProviderService, 'keepsThread' | 'stopThread' | 'threadQuiet' | 'stopThreadHelpers' | 'stopHelper' | 'botSandboxProgram'>>
 
 /** How Codex 0.162.1 begins the message of a turn its `auth.command` failed (wire test). */
 const TOKEN_COMMAND_FAILED = 'provider auth command '
@@ -222,7 +222,6 @@ export class CodexAdapter implements ProviderAdapter {
     const cwd = (bot ? bot.workspace?.files ?? bot.workspace?.scratch : undefined) ?? input.cwd ?? service.standaloneWorkspace(input.threadId)
     const headEntryId = input.headEntryId ?? null
     const history = input.priorHistory
-    if (input.continuesFailedRequest) service.commitInterrupted?.(input.threadId, headEntryId)
     const streams = promptStreams(sink)
     // One per turn: it follows each call by its id, so a computer use call's row stays held on every event.
     const toolRows = createRuntimeToolMapper({ aborted: () => input.signal.aborted })
@@ -247,7 +246,9 @@ export class CodexAdapter implements ProviderAdapter {
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      ...(host.bridge?.replacement ? { replacement: host.bridge.replacement } : {}),
       headEntryId,
+      ...(input.continuesFailedRequest ? { continuesFailedRequest: true as const } : {}),
       history,
       // SPEC §15.2/§15.3: the Mousse MCP server in the thread's config, the session instructions as
       // developer instructions.
@@ -262,11 +263,11 @@ export class CodexAdapter implements ProviderAdapter {
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
       // Called once Codex read a batch (its `userMessage` item started, or the `turn/start` carrying it was accepted),
       // so the reply row splits there.
-      onSteerRead: () => {
+      onSteerRead: (cut) => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
-        streams.text.break()
+        streams.text.break(cut)
       },
       onText: (text) => {
         progress()
@@ -299,6 +300,10 @@ export class CodexAdapter implements ProviderAdapter {
       },
       onHeartbeat: () => ctl.heartbeat(),
       onLineEdits: (lines) => sink.lineEdits(lines),
+      onCompaction: (phase) => {
+        ctl.heartbeat()
+        sink.compaction(phase)
+      },
       onRetry: (attempt, detail) => {
         ctl.heartbeat()
         sink.retry(attempt, detail)
@@ -315,13 +320,10 @@ export class CodexAdapter implements ProviderAdapter {
     try {
       result = await service.chat(chatInput())
     } catch (error) {
-      // A stopped turn, and one a usage limit ended, keep their Codex thread: the next turn resumes it (the request is in it).
-      // A turn that failed otherwise leaves the record as it was.
       const limited = readUsageLimit(error) !== undefined
-      if ((input.signal.aborted || limited) && host.context.headEntryIdNow) service.commitInterrupted?.(input.threadId, host.context.headEntryIdNow())
-      // A turn that failed otherwise keeps its Codex thread only for a turn that continues it (`continuesFailedRequest`):
-      // the next turn of the thread still starts a fresh one, as before.
-      else if (!input.signal.aborted && service.failedThreadKept?.(input.threadId)) sink.sessionKept?.()
+      // A failed turn keeps its Codex thread only for a turn that continues it (`continuesFailedRequest`): the next turn
+      // of the thread starts a fresh one. After a stop or a usage limit the next turn resumes it.
+      if (!input.signal.aborted && !limited && service.keepsThread?.(input.threadId, providerRef.sessionId)) sink.sessionKept?.()
       // A managed run still reports the failure behind a usage limit to the harness gateway, which maps it itself.
       // The typed limit stays on the mapped error as its cause: that is how the run's pause reads the reset time and window.
       if (this.managedNow() && !input.signal.aborted) {
@@ -367,7 +369,6 @@ export class CodexAdapter implements ProviderAdapter {
       sink.usage(sinkUsage(result.usage))
     } else sink.providerMetrics({ realModelName, totalResponseTimeMs, ...(result.resumeLost ? { resumeLost: true } : {}) })
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(result.text))
     streams.text.complete(result.text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -396,6 +397,10 @@ export class CodexAdapter implements ProviderAdapter {
    */
   async stopThread(threadId: string): Promise<'stopped' | 'not_active'> {
     return (await this.service()?.stopThread?.(threadId)) ?? 'not_active'
+  }
+
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.service()?.threadQuiet?.(threadId)
   }
 
   async stopNativeHelpers(threadId: string): Promise<void> {

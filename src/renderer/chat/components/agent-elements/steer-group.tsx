@@ -1,5 +1,6 @@
 import { memo, type ComponentType, type ComponentProps, type ReactNode } from "react";
 import type { UIMessage } from "ai";
+import type { SteerRowState } from "../../../lib/pendingSteers";
 import { ArrowTurnForward } from "../../../lib/icons";
 import { UserMessage } from "./user-message";
 import { agentOriginOfMessage } from "../../adapters/agentOrigin";
@@ -22,8 +23,8 @@ interface SteerGroupProps {
 }
 
 /** What a message the agent does not have yet waits as. One it has (`taken`) looks like any steered message. */
-function pendingOf(message: UIMessage): "waiting" | "uncertain" | undefined {
-  const state = (message.metadata as { steerState?: "waiting" | "taken" | "uncertain" } | undefined)?.steerState;
+function pendingOf(message: UIMessage): Exclude<SteerRowState, "taken"> | undefined {
+  const state = (message.metadata as { steerState?: SteerRowState } | undefined)?.steerState;
   return state === "taken" ? undefined : state;
 }
 
@@ -50,7 +51,7 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
   // While the turn has not read one of these steers, the label row says what it waits for.
   const steerWait = useSteerWait();
   const wait = steerWait?.wait;
-  const unread = messages.filter((message) => pendingOf(message) === "waiting");
+  const unread = messages.filter((message) => pendingOf(message) === "waiting" || pendingOf(message) === "held");
   const waiting = wait && unread.some((message) => wait.messageIds.includes(message.id)) ? wait : undefined;
   // The provider holds it and names no reason: said only when that lasts (`.is-late`), as it usually goes in at once.
   const holding = !waiting && Boolean(steerWait?.threadId) && unread.length > 0;
@@ -80,7 +81,7 @@ export const SteerGroup = memo(function SteerGroup({ messages, UserMessageCompon
               Steer
             </span>
           )}
-          {waiting ? <SteerWaitLine wait={waiting} threadId={steerWait?.threadId} /> : null}
+          {waiting ? <SteerWaitLine wait={waiting} /> : null}
           {holding ? <span className="steer-hold-wait is-late" title="Goes in at the agent's next step.">· Waiting for next step</span> : null}
         </div>
       )}

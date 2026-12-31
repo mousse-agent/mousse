@@ -11,7 +11,7 @@ import type { runProbe } from './probe'
  * spawn Mousse owns): bubblewrap on Linux, `sandbox-exec` on macOS, none on Windows. `runtime` names who the owner is
  * told can't start it ("Mousse", or "Pi" for Pi's commands). `env`: the command's own environment, whose PATH the
  * probe reads. The public web is given by Mousse's runner on macOS, and on Linux when Mousse ships its relay (`linuxHelpers.ts`);
- * Pi's commands have the network blocked or this computer's.
+ * Pi's own `bash` has the network blocked or this computer's; on Public web Mousse's runner takes its commands (`stand`).
  */
 export function mousseRunnerSupport(input: { platform: NodeJS.Platform; env: NodeJS.ProcessEnv; runtime?: Extract<BotSandboxRuntime, 'mousse' | 'pi'>; run?: typeof runProbe; helpers?: LinuxSandboxHelpers; proxy?: () => Promise<BotConnectProxy> }): BotSandboxSupport {
   const { platform, env } = input

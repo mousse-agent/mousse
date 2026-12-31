@@ -1,5 +1,5 @@
 /**
- * What another of the user's computers did on this one, as the Devices screen shows it.
+ * What another device did on a computer, as the Devices screen shows it.
  *
  * The owner's audit (`bridge_audit`) keeps one row per change a device made here, and the totals of
  * what it read. This file is the shape of what the Devices screen asks for, and the words it uses.
@@ -7,27 +7,13 @@
  * audit, and shown here only as "a folder".
  */
 import type { ApprovalRuleInfo } from '../types'
-import type { NodeId } from '../net/ids'
-
-/**
- * Local methods of this computer's windows. They read this computer's own records (and let a person here answer an
- * ask for editor connections) and are never routed.
- */
-export const BRIDGE_ACTIVITY_METHODS = [
-  'bridge.activity',
-  'bridge.clearDeviceRules',
-  'bridge.messageSenders',
-  'bridge.editorAsks',
-  'bridge.editorAsk.answer'
-] as const
-export type BridgeActivityMethod = (typeof BRIDGE_ACTIVITY_METHODS)[number]
 
 /** How far back the counts in the one-line summary reach. */
 export const DEVICE_ACTIVITY_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 /** Rows of the list under the summary. */
 export const DEVICE_ACTIVITY_ROWS = 40
 
-/** One call a device made here, with the names of the thread and project it was about. */
+/** One call the device made here, with the names of the thread and project it was about. */
 export interface DeviceActivityEntry {
   at: number
   /** The protocol method (`files.save`), or a notice row (`thread.first_use`, `pty.first_open`, `project.first_open`, `pty.close`). */
@@ -62,8 +48,10 @@ export interface DeviceRuleView {
   rule: ApprovalRuleInfo
 }
 
+/** What was done on a computer from a device, as that computer answers it (`deviceAccess.activity`). */
 export interface DeviceActivity {
-  node: NodeId
+  /** That computer's clock, which every time in here is of. */
+  now: number
   /** The counts cover changes since this time. */
   since: number
   /** Changes that went through, per method. */
@@ -79,26 +67,9 @@ export interface DeviceActivity {
   rules: DeviceRuleView[]
 }
 
-export interface BridgeActivityParams {
-  'bridge.activity': { node: NodeId }
-  /** One rule (`threadId` and `ruleId`), or every rule the device made. */
-  'bridge.clearDeviceRules': { node: NodeId; threadId?: string; ruleId?: string }
-  'bridge.messageSenders': { threadId: string }
-  /** The asks for editor connections that wait for a person on this computer. */
-  'bridge.editorAsks': Record<string, never>
-  /** Allow turns "Editor connections from this device" on here; Not now records a refusal. */
-  'bridge.editorAsk.answer': { node: NodeId; allow: boolean }
-}
-
 export interface DeviceRulesCleared {
   removed: number
   rules: DeviceRuleView[]
-}
-
-/** The computers that sent turns in one thread of this computer, by the run each turn started. */
-export interface MessageSenders {
-  /** Run id to the computer whose person sent it. The messages of a turn carry the run id as `turnId`. */
-  runs: Record<string, { node: NodeId; name: string }>
 }
 
 // ---------------------------------------------------------------- words
@@ -129,7 +100,6 @@ const QUEUE_EDIT: Phrase = phrase('Changed the message queue', 'changed the mess
 const ANSWER: Phrase = phrase('Answered an approval or question', 'answered an approval or question', 'answered {n} approvals or questions')
 const DISMISS: Phrase = phrase('Dismissed an approval or question', 'dismissed an approval or question', 'dismissed {n} approvals or questions')
 const MODEL: Phrase = phrase('Changed the model', 'changed the model', 'changed the model {n} times')
-const MODE: Phrase = phrase('Changed the permission mode', 'changed the permission mode', 'changed the permission mode {n} times')
 const RULES: Phrase = phrase('Cleared "Always" rules', 'cleared "Always" rules', 'cleared "Always" rules {n} times')
 const PAUSE: Phrase = phrase('Resumed or cancelled a paused turn', 'resumed or cancelled a paused turn', 'resumed or cancelled {n} paused turns')
 const AGENTS: Phrase = phrase('Stopped subagents', 'stopped subagents', 'stopped subagents {n} times')
@@ -148,6 +118,8 @@ const UNDO: Phrase = phrase('Undid a turn', 'undid a turn', 'undid {n} turns')
 const REDO: Phrase = phrase('Redid a turn', 'redid a turn', 'redid {n} turns')
 const REVERT: Phrase = phrase('Reverted code', 'reverted code', 'reverted code {n} times')
 const CONTEXT: Phrase = phrase('Cleared or compacted a thread’s context', 'cleared or compacted a thread’s context', 'cleared or compacted a thread’s context {n} times')
+/** It took the question a thread here asked the one there that started it, or said why nobody answers (`threads.settleParentMessage`). */
+const QUESTION: Phrase = phrase('Said what became of a thread’s question', 'said what became of a thread’s question', 'said what became of {n} questions from threads')
 const HEARD: Phrase = phrase('Stopped a reply read aloud', 'stopped a reply read aloud', 'stopped {n} replies read aloud')
 /** `/goal` and the goal marker's buttons: show, set, continue, stop or clear a thread's goal. */
 const GOAL: Phrase = phrase('Worked on a thread’s goal', 'worked on a thread’s goal', 'worked on thread goals {n} times')
@@ -185,13 +157,22 @@ const AUTOMATION: Phrase = phrase('Changed an automation', 'changed an automatio
 const AUTOMATION_RUN: Phrase = phrase('Ran an automation', 'ran an automation', 'ran automations {n} times')
 const AUTOMATION_INBOX: Phrase = phrase('Resolved or tuned an automation’s runs', 'resolved or tuned an automation’s runs', 'resolved or tuned automation runs {n} times')
 const PROVIDER: Phrase = phrase('Changed a provider', 'changed a provider', 'changed providers {n} times')
+const SPEECH_PROVIDER: Phrase = phrase('Changed a speech provider', 'changed a speech provider', 'changed speech providers {n} times')
 const PROVIDER_KEY: Phrase = phrase("Saved a provider's key", "saved a provider's key", 'saved provider keys {n} times')
 const PROVIDER_SIGN_IN: Phrase = phrase('Signed a provider in or out', 'signed a provider in or out', 'signed providers in or out {n} times')
-// Settings → Devices of this computer, changed from another of the user's computers with Full control here.
+const EXTENSION_INSTALL: Phrase = phrase('Installed an extension', 'installed an extension', 'installed {n} extensions')
+const EXTENSION_UNINSTALL: Phrase = phrase('Uninstalled an extension', 'uninstalled an extension', 'uninstalled {n} extensions')
+const EXTENSION: Phrase = phrase('Changed an extension', 'changed an extension', 'changed extensions {n} times')
+const EXTENSION_KEY: Phrase = phrase("Saved an extension's key", "saved an extension's key", 'saved extension keys {n} times')
+const EXTENSION_ACCOUNT: Phrase = phrase('Connected an account to an extension', 'connected an account to an extension', 'connected {n} accounts to extensions')
+const EXTENSION_SOURCE: Phrase = phrase('Changed where extensions come from', 'changed where extensions come from', 'changed where extensions come from {n} times')
+// Settings → Devices of this computer, changed from another computer with Full here.
 const DEVICE_ACCESS: Phrase = phrase('Changed what a device may do here', 'changed what a device may do here', 'changed what devices may do here {n} times')
-const DEVICE_BLOCK: Phrase = phrase('Blocked or unblocked a device', 'blocked or unblocked a device', 'blocked or unblocked devices {n} times')
+const DEVICE_WAY: Phrase = phrase('Changed how a device connects', 'changed how a device connects', 'changed how devices connect {n} times')
+const DEVICE_ANSWER: Phrase = phrase('Answered a device that asked for access', 'answered a device that asked for access', 'answered {n} requests for access')
+const DEVICE_ASK: Phrase = phrase('Changed a request for access', 'changed a request for access', 'changed requests for access {n} times')
+const DEVICE_UPDATE: Phrase = phrase('Changed a device’s update', 'changed a device’s update', 'changed device updates {n} times')
 const DEVICE_REMOVE: Phrase = phrase('Removed a device', 'removed a device', 'removed {n} devices')
-const DEVICE_WORK: Phrase = phrase('Changed whether your other devices may work here', 'changed whether your other devices may work here', 'changed whether your other devices may work here {n} times')
 const SECRET_SHARE: Phrase = phrase('Shared secrets with a thread', 'shared secrets with a thread', 'shared secrets with threads {n} times')
 const SECRET_REVOKE: Phrase = phrase('Revoked shared secrets', 'revoked shared secrets', 'revoked shared secrets {n} times')
 const SECRET_ANSWER: Phrase = phrase('Answered a secret request', 'answered a secret request', 'answered {n} secret requests')
@@ -207,23 +188,17 @@ export const DEVICE_NOTICE_METHODS = [
   'editor.open',
   'editor.close',
   'editor.check',
-  'editor.ask',
-  'editor.ask.allowed',
-  'editor.ask.declined',
   'browser.open'
 ] as const
 
 const NOTICE_ROWS: Record<string, string> = {
-  'thread.first_use': 'First change from this computer',
+  'thread.first_use': 'Made its first change here',
   'pty.first_open': 'Opened its first terminal here',
   'project.first_open': 'Opened its first folder as a project here',
   'pty.close': 'A terminal ended',
   'editor.open': 'Opened its editor here',
   'editor.close': 'An editor connection ended',
   'editor.check': 'Checked an editor connection',
-  'editor.ask': 'Asked to open its editor here',
-  'editor.ask.allowed': 'Asked to open its editor here, and you allowed it',
-  'editor.ask.declined': 'Asked to open its editor here, and you said Not now',
   'browser.open': 'Opened a server of this computer in its browser'
 }
 
@@ -244,7 +219,6 @@ const PHRASES: Record<string, Phrase> = {
   'queue.promoteToSteer': QUEUE_EDIT,
   'queue.resolveUncertain': QUEUE_EDIT,
   'threads.setModel': MODEL,
-  'threads.setPermissionMode': MODE,
   'threads.clearApprovalRules': RULES,
   'runs.resumeNow': PAUSE,
   'runs.cancelPause': PAUSE,
@@ -272,6 +246,8 @@ const PHRASES: Record<string, Phrase> = {
   'threads.compact': CONTEXT,
   'threads.stopCompaction': CONTEXT,
   'threads.noteHeard': HEARD,
+  'threads.settleParentMessage': QUESTION,
+  'threads.voiceAnswer': ANSWER,
   'threads.goal': GOAL,
   'threads.setWorktreeEnabled': THREAD_SETTING,
   'threads.setExpiry': THREAD_SETTING,
@@ -318,6 +294,7 @@ const PHRASES: Record<string, Phrase> = {
   'pullRequests.draft': PULL_REQUEST,
   'pullRequests.merge': PULL_REQUEST,
   'pullRequests.close': PULL_REQUEST,
+  'pullRequests.change': PULL_REQUEST,
   'pullRequests.link': PULL_REQUEST,
   'pullRequests.unlink': PULL_REQUEST,
   'pullRequests.pushTarget': PULL_REQUEST,
@@ -347,8 +324,8 @@ const PHRASES: Record<string, Phrase> = {
   'scheduled.run': AUTOMATION_RUN,
   'automations.keep': AUTOMATION,
   'automations.request.resend': AUTOMATION_RUN,
+  'automations.inbox.seen': AUTOMATION_INBOX,
   'automations.inbox.resolve': AUTOMATION_INBOX,
-  'automations.inbox.undo': AUTOMATION_INBOX,
   'automations.inbox.calibrate': AUTOMATION_INBOX,
   'automations.tuning.remove': AUTOMATION_INBOX,
   'providers.instances.add': PROVIDER,
@@ -364,16 +341,39 @@ const PHRASES: Record<string, Phrase> = {
   'providers.instances.setModelPrefs': PROVIDER,
   'providers.instances.setModelRoute': PROVIDER,
   'providers.instances.setSecret': PROVIDER_KEY,
+  'providers.setSpeechKey': SPEECH_PROVIDER,
+  'providers.refreshSpeechModels': SPEECH_PROVIDER,
   'providers.local.connect': PROVIDER,
   'providers.local.setModel': PROVIDER,
   'providers.local.checkTools': PROVIDER,
   'providers.instances.signIn': PROVIDER_SIGN_IN,
   'providers.instances.respondSignIn': PROVIDER_SIGN_IN,
   'providers.instances.signOut': PROVIDER_SIGN_IN,
-  'devices.policy': DEVICE_ACCESS,
-  'devices.block': DEVICE_BLOCK,
-  'devices.remove': DEVICE_REMOVE,
-  'devices.workOnThreads': DEVICE_WORK,
+  'extensions.install': EXTENSION_INSTALL,
+  'extensions.uninstall': EXTENSION_UNINSTALL,
+  'extensions.update': EXTENSION,
+  'extensions.setEnabled': EXTENSION,
+  'extensions.rollback': EXTENSION,
+  'extensions.setConnection': EXTENSION,
+  'extensions.updateSettings': EXTENSION,
+  'extensions.deleteSecret': EXTENSION,
+  'extensions.accounts.setDefault': EXTENSION,
+  'extensions.accounts.remove': EXTENSION,
+  'extensions.accounts.cancelConnect': EXTENSION,
+  'extensions.setSecret': EXTENSION_KEY,
+  'extensions.accounts.answerGoogleSignIn': EXTENSION_ACCOUNT,
+  'extensions.accounts.connectAppPassword': EXTENSION_ACCOUNT,
+  'extensions.addRegistry': EXTENSION_SOURCE,
+  'extensions.removeRegistry': EXTENSION_SOURCE,
+  'deviceAccess.set': DEVICE_ACCESS,
+  'deviceAccess.setBots': DEVICE_ACCESS,
+  'deviceAccess.setBot': DEVICE_ACCESS,
+  'deviceAccess.remove': DEVICE_REMOVE,
+  'devices.way': DEVICE_WAY,
+  'devices.answer': DEVICE_ANSWER,
+  'devices.ask': DEVICE_ASK,
+  'devices.update': DEVICE_UPDATE,
+  'deviceAccess.clearRules': RULES,
   'secrets.share': SECRET_SHARE,
   'secrets.shares.revoke': SECRET_REVOKE,
   'secrets.requests.answer': SECRET_ANSWER,
@@ -391,7 +391,7 @@ const phraseOf = (method: string): Phrase => PHRASES[method] ?? OTHER
  * 2 approvals or questions, made a commit, opened a terminal". Methods with the same words are added
  * together, and the order is the order of the most common first.
  */
-export function describeDeviceActivity(counts: readonly DeviceActivityCount[]): string {
+export function describeDeviceActivity(counts: readonly DeviceActivityCount[], place?: ActivityPlace): string {
   const totals = new Map<Phrase, number>()
   for (const { method, count } of counts) {
     if ((DEVICE_NOTICE_METHODS as readonly string[]).includes(method) || count <= 0) continue
@@ -402,9 +402,17 @@ export function describeDeviceActivity(counts: readonly DeviceActivityCount[]): 
     .sort((a, b) => b[1] - a[1])
     .map(([phrase, count]) => phrase.summary(count))
   if (!parts.length) return ''
-  const text = parts.join(', ')
-  return text.charAt(0).toUpperCase() + text.slice(1)
+  return saidOf(place, upperFirst(parts.join(', ')))
 }
+
+/** Another computer than the one that shows this, on which it was done: "Studio", "on Studio". */
+export interface ActivityPlace {
+  name: string
+  at: string
+}
+/** The words above name the computer it was done on "here" and "this computer". */
+const saidOf = (place: ActivityPlace | undefined, text: string): string =>
+  place ? text.replace(/\b(?:[Tt]his computer|here)\b/g, (word) => (word === 'here' ? place.at : place.name)) : text
 
 const TERMINAL_ENDS: Record<string, string> = {
   exited: 'the shell ended',
@@ -418,29 +426,23 @@ const TERMINAL_ENDS: Record<string, string> = {
   create_failed: 'it could not finish starting'
 }
 
-const EDITOR_REFUSALS: Record<string, string> = {
-  editor_off: 'editor connections are off for the device',
-  blocked: 'the device is blocked',
-  capability: 'the device lost Works on threads',
-  setting_off: 'other computers are switched off',
-  net_off: 'networking is off',
-  no_ssh_server: 'this computer has no SSH server running',
-  no_host_key: 'its SSH host key could not be read',
-  host_untrusted: 'its SSH server could not be shown to be the system’s own',
-  limit: 'too many editor connections',
-  rate_limited: 'too many at once',
-  declined_recently: 'you said Not now a short while ago',
-  terminal_off: 'terminals are off for the device'
-}
-
-const CODE_WORDS: Record<string, string> = {
+const REFUSALS: Record<string, string> = {
   thread_not_found: 'the thread was gone',
-  permission_mode_above_ceiling: 'above the highest permission mode set for the device',
   queue_conflict: 'the queue had changed',
   forbidden: 'not allowed',
   rate_limited: 'too many at once',
   bad_request: 'not a valid request',
-  agent_reach: 'outside what its agents may change here'
+  off: 'Off',
+  read_only: 'Read-only',
+  started_from: 'the work also came from a device that may not do that here',
+  blocked: 'Off',
+  capability: 'Read-only',
+  net_off: 'networking is off',
+  no_ssh_server: 'this computer has no SSH server running',
+  no_host_key: 'its SSH host key could not be read',
+  host_untrusted: 'its SSH server could not be shown to be the system’s own',
+  limit: 'too many open at once',
+  declined_recently: 'you said Not now a short while ago'
 }
 
 /** "End; in 12 B; out 1.2 KiB" as the audit keeps it, in words. */
@@ -462,24 +464,22 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GiB`
 }
 
-/** One row of the list, in plain words. A refusal says why it was refused, and a lost outcome says it may have happened. */
-export function describeActivityEntry(entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string {
-  if (entry.kind === 'refused' && entry.method === 'browser.open') {
-    const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
-    return `Tried to open a server of this computer in its browser (refused: ${why})`
-  }
-  // A refused editor connection or ask says so; the same words as an open or an ask that went through would mislead.
-  if (entry.kind === 'refused' && (entry.method === 'editor.open' || entry.method === 'editor.ask' || entry.method === 'editor.check')) {
-    const why = EDITOR_REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')
-    if (entry.method === 'editor.check') return `Checked an editor connection (refused: ${why})`
-    return entry.method === 'editor.open'
-      ? `Tried to open its editor here (refused: ${why})`
-      : `Asked to open its editor here (not passed on: ${why})`
-  }
+const upperFirst = (text: string): string => text.charAt(0).toUpperCase() + text.slice(1)
+
+const entryWords = (entry: Pick<DeviceActivityEntry, 'method' | 'kind' | 'outcome'>): string => {
   const notice = NOTICE_ROWS[entry.method]
+  if (entry.kind === 'refused') {
+    const tried = notice ?? PHRASES[entry.method]?.row
+    const why = upperFirst(REFUSALS[entry.outcome] ?? entry.outcome.replaceAll('_', ' '))
+    return `Refused: ${why}${tried ? ` (tried: ${tried.charAt(0).toLowerCase()}${tried.slice(1)})` : ''}`
+  }
   if (notice) return entry.method === 'pty.close' ? `${notice}: ${closedTerminal(entry.outcome)}` : notice
   const row = phraseOf(entry.method).row
-  if (entry.kind === 'refused') return `${row} (refused: ${CODE_WORDS[entry.outcome] ?? entry.outcome.replaceAll('_', ' ')})`
-  if (entry.outcome === 'uncertain') return `${row} (may have happened)`
-  return row
+  return entry.outcome === 'uncertain' ? `${row} (may have happened)` : row
 }
+
+/**
+ * One row of the list, in plain words. A refusal says that first and why, then what was tried where the list has words
+ * for it. A lost outcome says it may have happened.
+ */
+export const describeActivityEntry = (entry: Parameters<typeof entryWords>[0], place?: ActivityPlace): string => saidOf(place, entryWords(entry))

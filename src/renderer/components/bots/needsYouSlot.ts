@@ -4,8 +4,9 @@ import type { BotChatQuestion } from '../../../shared/bots/personal/questions'
 /**
  * The bot chat's needs-you slot (docs/plans/bot-one-person.md, "The needs-you slot"): everything that waits on the owner
  * (questions, permission asks, held actions, thread approvals, secret requests, computer-use setup, held bot messages)
- * registers here, and the slot above the message box shows one of them at a time, drawn by its own card. The oldest
- * shows first; the one on screen stays until it is settled, whatever arrives meanwhile. Browser-safe and pure.
+ * registers here, and the slot above the message box shows one of them at a time, drawn by its own card, with the others
+ * in a list under it. The oldest shows first, and one that is not in the chat yet (`listed`) after those that are; the
+ * one on screen stays until it is settled or the owner picks another, whatever arrives meanwhile. Browser-safe and pure.
  */
 
 /**
@@ -24,31 +25,40 @@ export interface NeedsYouEntry {
   at: number
   /** Set on a plain question's item: what typed words answer while it is the only thing waiting. */
   answer?: NeedsYouAnswer
+  /** It is not in the chat yet (`BotChatMessage.waiting`). */
+  listed?: true
 }
 
 export interface NeedsYouView {
   /** The key of the item on screen, if any. */
   current?: string
-  /** How many items wait, the one on screen among them. */
-  count: number
+  /** The keys of the items that wait, in the slot's order, the one on screen among them. */
+  keys: readonly string[]
   /** The one item waiting, when there is exactly one. */
   only?: NeedsYouEntry
 }
 
-const NONE: NeedsYouView = { count: 0 }
+const NONE: NeedsYouView = { keys: [] }
+
+type Ordered = NeedsYouEntry & { order: number }
 
 /**
- * Which item the slot shows: the one on screen while it still waits, else the oldest (by `at`, then by when it was
- * registered). `shown`: the item the slot last drew, none before it drew one; what registers before then (a chat's
- * items when it opens) is ordered by age alone.
+ * The slot's order: what the chat has, the oldest first (by `at`, then by when it registered); then what it has not yet,
+ * the newest first, as the bot brings them up.
  */
-export function pickShown(entries: readonly (NeedsYouEntry & { order: number })[], shown: string | undefined): string | undefined {
+const inOrder = (a: Ordered, b: Ordered) => Number(Boolean(a.listed)) - Number(Boolean(b.listed)) || (a.at - b.at || a.order - b.order) * (a.listed ? -1 : 1)
+
+/**
+ * Which item the slot shows: the one on screen while it still waits, else the first (`inOrder`). `shown`: the item the
+ * slot last drew, none before it drew one; what registers before then (a chat's items when it opens) is only ordered.
+ */
+export function pickShown(entries: readonly Ordered[], shown: string | undefined): string | undefined {
   if (shown !== undefined && entries.some((entry) => entry.key === shown)) return shown
-  return [...entries].sort((a, b) => a.at - b.at || a.order - b.order)[0]?.key
+  return [...entries].sort(inOrder)[0]?.key
 }
 
 export class NeedsYouStore {
-  private readonly entries = new Map<string, NeedsYouEntry & { order: number }>()
+  private readonly entries = new Map<string, Ordered>()
   private readonly listeners = new Set<() => void>()
   private counter = 0
   private view: NeedsYouView = NONE
@@ -58,7 +68,7 @@ export class NeedsYouStore {
   constructor(private readonly now: () => number = Date.now) {}
 
   /** Adds an item, or updates its time and answer; `null` removes it. */
-  set(key: string, entry: { at?: number; answer?: NeedsYouAnswer } | null): void {
+  set(key: string, entry: { at?: number; answer?: NeedsYouAnswer; listed?: true } | null): void {
     const before = this.entries.get(key)
     if (!entry) {
       if (!before) return
@@ -68,13 +78,14 @@ export class NeedsYouStore {
         key,
         at: entry.at ?? before?.at ?? this.now(),
         order: before?.order ?? ++this.counter,
-        ...(entry.answer ? { answer: entry.answer } : {})
+        ...(entry.answer ? { answer: entry.answer } : {}),
+        ...(entry.listed ? { listed: true as const } : {})
       })
     }
     this.update()
   }
 
-  /** The slot drew `key` on screen: from now on it stays there until it is settled. */
+  /** The slot drew `key` on screen, or the owner or the bot brought it up: from now on it stays there until it is settled. */
   markShown(key: string | undefined): void {
     if (this.shown === key) return
     this.shown = key
@@ -92,8 +103,9 @@ export class NeedsYouStore {
     const all = [...this.entries.values()]
     const current = pickShown(all, this.shown)
     const only = all.length === 1 ? all[0] : undefined
-    const next: NeedsYouView = all.length ? { ...(current ? { current } : {}), count: all.length, ...(only ? { only: { key: only.key, at: only.at, ...(only.answer ? { answer: only.answer } : {}) } } : {}) } : NONE
-    if (next.current === this.view.current && next.count === this.view.count && next.only?.key === this.view.only?.key && next.only?.answer === this.view.only?.answer) return
+    const keys = [...all].sort(inOrder).map((entry) => entry.key)
+    const next: NeedsYouView = all.length ? { ...(current ? { current } : {}), keys, ...(only ? { only: { key: only.key, at: only.at, ...(only.answer ? { answer: only.answer } : {}) } } : {}) } : NONE
+    if (next.current === this.view.current && next.keys.join('\n') === this.view.keys.join('\n') && next.only?.key === this.view.only?.key && next.only?.answer === this.view.only?.answer) return
     this.view = next
     for (const listener of this.listeners) listener()
   }
@@ -120,11 +132,26 @@ export function plainAnswerOf(message: BotChatMessage): NeedsYouAnswer | undefin
   return { message, question }
 }
 
+const NUMBERS = new Intl.ListFormat('en-GB')
+
 /**
- * The one quiet line a settled question leaves under its bubble; none while it is open, nor when the owner answered it:
- * their own row says so ("You answered “Flat B”", or their words).
+ * The quiet lines a message's settled questions leave under its bubble: one for all that ended the same way, named by
+ * their numbers ("2 and 3 · Skipped") unless they are all it asked ("Skipped").
  */
-export function settledQuestionLine(question: BotChatQuestion): string | undefined {
+export function settledQuestionLines(questions: readonly BotChatQuestion[]): string[] {
+  const ended = new Map<string, string[]>()
+  for (const [index, question] of questions.entries()) {
+    const line = settledQuestionLine(question)
+    if (line) ended.set(line, [...(ended.get(line) ?? []), String(index + 1)])
+  }
+  return [...ended].map(([line, numbers]) => (numbers.length === questions.length ? line : `${NUMBERS.format(numbers)} · ${line}`))
+}
+
+/**
+ * How a settled question ended, in a few words; nothing while it is open, nor when the owner answered it: their own row
+ * says so ("You answered “Flat B”", or their words).
+ */
+function settledQuestionLine(question: BotChatQuestion): string | undefined {
   if (question.status === 'open') return undefined
   if (question.status === 'withdrawn') return 'No longer needed'
   if (question.status === 'moved_on') return 'You wrote something else'

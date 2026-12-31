@@ -41,7 +41,7 @@ export interface PiProfileInputs {
   registry?: () => Pick<ToolRegistry, 'listForTurn'> & Partial<Pick<ToolRegistry, 'userMcpListingForTurn'>>
   /** Mousse's OAuth credentials for Pi's OAuth providers (`piOAuthBroker`). */
   oauth?: PiOAuthSource
-  /** The process environment ambient credentials come from (test seam). */
+  /** The environment the entry's own key and ambient credentials come from (`process.env` when absent). */
   env?: NodeJS.ProcessEnv
   /**
    * Each process a bot turn starts (`PiRpcDriverOptions.onBotProcess`): the profile's bot process
@@ -132,6 +132,7 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
   const credential = (providerId: string) => inputs.auth()?.credentials.get(providerId) as unknown as Record<string, unknown> | undefined
   return {
     runtime: () => runtime,
+    ...(inputs.env ? { keysFrom: inputs.env } : {}),
     catalog: (providerId): PiEngineCatalog => {
       const listed = inputs.auth()?.models.getModels(providerId) ?? []
       const template = listed[0]
@@ -140,7 +141,7 @@ export function piRpcProfileOptions(inputs: PiProfileInputs): PiRpcDriverOptions
         ? (inputs.customModels?.(piInstanceId(providerId)) ?? []).filter((entry) => !listed.some((model) => model.id === entry.id)).map((entry) => customModelDefinition(template, entry))
         : []
       const models: Model<Api>[] = [...listed, ...custom]
-      const signature = sha256(JSON.stringify(models.map((model) => [model.id, model.api, model.baseUrl, model.contextWindow, model.maxTokens, model.reasoning, model.input])))
+      const signature = sha256(JSON.stringify(models.map((model) => [model.id, model.api, model.baseUrl, model.contextWindow, model.maxTokens, model.reasoning, model.samplingParamsByThinkingLevel, model.input])))
       const previous = revisions.get(providerId)
       const revision = !previous ? 1 : previous.signature === signature ? previous.revision : previous.revision + 1
       revisions.set(providerId, { signature, revision })

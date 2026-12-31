@@ -4,6 +4,7 @@ import { browserThreadRefusal, type NativeBrowserEvent, type NativeBrowserState,
 import type { Thread } from '../../shared/types'
 import { addToBrowserChat } from '../services/browserChat'
 import { showToast } from '../components/ui/Toast'
+import { shownServiceThread } from '../lib/newChats'
 import { useAppStore } from './appStore'
 
 /** Key for per-thread PiP state (`pipDismissed`): scoped by profile and thread. */
@@ -176,10 +177,11 @@ export function threadHasBrowser(thread: Pick<Thread, 'id' | 'node' | 'runsOn' |
   return Boolean(thread && browserThreadRefusal(thread) === null)
 }
 
-/** The active thread, when it may have a browser here. */
+/** The active thread, when it may have a browser here; none for a chat the service has not made yet. */
 export function useBrowserThread(): string | null {
   return useAppStore((state) => {
-    const thread = state.activeThreadId ? state.threads.find((entry) => entry.id === state.activeThreadId) : undefined
+    const threadId = shownServiceThread(state)
+    const thread = threadId ? state.threads.find((entry) => entry.id === threadId) : undefined
     return thread && threadHasBrowser(thread) ? thread.id : null
   })
 }
@@ -191,22 +193,12 @@ export async function loadNativeBrowser(threadId: string): Promise<void> {
   apply(await browser.state(threadId))
 }
 
-export async function openNativeTab(threadId: string): Promise<NativeBrowserState | undefined> {
+/** Opens a new tab of the thread, blank or on `url`: main selects it, so it is the tab the panel shows. */
+export async function openNativeTab(threadId: string, url?: string): Promise<NativeBrowserState | undefined> {
   const browser = api()
   if (!browser) return undefined
   followNativeBrowser()
-  return apply(await browser.open(threadId))
-}
-
-/** Opens a new tab of the thread on `url`: main selects it, so it is the tab the panel shows. */
-export async function openNativeWebTab(threadId: string, url: string): Promise<NativeBrowserState | undefined> {
-  const browser = api()
-  if (!browser) return undefined
-  followNativeBrowser()
-  const opened = await browser.open(threadId)
-  if (!opened.selectedId) return apply(opened)
-  await browser.navigate(threadId, opened.selectedId, url)
-  return apply(await browser.state(threadId))
+  return apply(await browser.open(threadId, url))
 }
 
 export async function selectNativeTab(threadId: string, tabId: string): Promise<void> {

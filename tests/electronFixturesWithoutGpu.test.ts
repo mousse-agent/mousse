@@ -12,6 +12,7 @@ const ENTRY_POINTS = [
   'tests/fixtures/archived-list/main.ts',
   'tests/fixtures/bot-chat-find/main.ts',
   'tests/fixtures/bot-chat-pin/main.ts',
+  'tests/fixtures/bot-chat-quote/main.ts',
   'tests/fixtures/bot-chat-scroll/main.ts',
   'tests/fixtures/bot-chat-width/main.ts',
   'tests/fixtures/bot-html-card/main.ts',
@@ -36,11 +37,13 @@ const ENTRY_POINTS = [
   'tests/fixtures/native-tabs/background.ts',
   'tests/fixtures/native-tabs/browsing.ts',
   'tests/fixtures/native-tabs/composer.ts',
+  'tests/fixtures/native-tabs/firstPicture.ts',
   'tests/fixtures/native-tabs/focus.ts',
   'tests/fixtures/native-tabs/guards.ts',
   'tests/fixtures/native-tabs/host.ts',
   'tests/fixtures/native-tabs/input.ts',
   'tests/fixtures/native-tabs/main.ts',
+  'tests/fixtures/native-tabs/phoneView.ts',
   'tests/fixtures/native-tabs/takeover.ts',
   'tests/fixtures/preload-isolation-electron.ts',
   'tests/fixtures/profile-footer/main.ts',
@@ -62,7 +65,8 @@ const ENTRY_POINTS = [
   'tests/fixtures/thread-open-blank/main.ts',
   'tests/fixtures/turn-window/main.ts',
   'tests/fixtures/wallpaper/main.ts',
-  'tests/fixtures/warm-start-column/main.ts'
+  'tests/fixtures/warm-start-column/main.ts',
+  'tests/fixtures/window-zoom/main.ts'
 ]
 
 /** Modules that use Electron's `app` but only run inside an entry point that imports them, after its own call. */
@@ -94,6 +98,7 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/resourceLifecycleFullShell.test.ts': [{ starts: 'tests/fixtures/resource-lifecycle-full-shell-driver.mjs', how: 'fullShellElectronArgs(resolve(the driver)) adds only display flags' }],
   'tests/renderer/bot-chat-find-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-find/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-find/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-pin-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-pin/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-pin/main.ts in a temporary folder' }],
+  'tests/renderer/bot-chat-quote-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-quote/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-quote/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-scroll-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-scroll/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-scroll/main.ts in a temporary folder' }],
   'tests/renderer/bot-chat-width-electron.test.ts': [{ starts: 'tests/fixtures/bot-chat-width/main.ts', how: 'esbuild bundle of tests/fixtures/bot-chat-width/main.ts in a temporary folder' }],
   'tests/renderer/bot-html-card-electron.test.ts': [{ starts: 'tests/fixtures/bot-html-card/main.ts', how: 'esbuild bundle of tests/fixtures/bot-html-card/main.ts in a temporary folder' }],
@@ -107,9 +112,9 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/renderer/code-block-copy-electron.test.ts': [{ starts: 'tests/fixtures/code-block-copy/main.ts', how: 'esbuild bundle of tests/fixtures/code-block-copy/main.ts in a temporary folder' }],
   'tests/renderer/table-wrap-electron.test.ts': [{ starts: 'tests/fixtures/table-wrap/main.ts', how: 'esbuild bundle of tests/fixtures/table-wrap/main.ts in a temporary folder' }],
   'tests/renderer/mermaid-size-electron.test.ts': [{ starts: 'tests/fixtures/mermaid-size/main.ts', how: 'esbuild bundle of tests/fixtures/mermaid-size/main.ts in a temporary folder' }],
+  'tests/windowZoom-electron.test.ts': [{ starts: 'tests/fixtures/window-zoom/main.ts', how: 'esbuild bundle of tests/fixtures/window-zoom/main.ts in a temporary folder' }],
   'tests/nativeTabs-electron.test.ts': [
-    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, focus.ts or guards.ts in a temporary folder' },
-    { starts: 'tests/fixtures/native-tabs/background.ts', how: 'esbuild bundle of the windowless native tab host' },
+    { starts: 'tests/fixtures/native-tabs/main.ts', how: 'esbuild bundle of native-tabs/main.ts, host.ts, browsing.ts, phoneView.ts, firstPicture.ts, focus.ts or guards.ts in a temporary folder' },
     { starts: 'tests/fixtures/native-tabs/input.ts', how: 'esbuild bundle for native input and focus checks' },
     { starts: 'tests/fixtures/native-tabs/composer.ts', how: 'esbuild bundle on a private Xvfb display' },
     { starts: 'tests/fixtures/native-tabs/takeover.ts', how: 'esbuild bundle on a private Xvfb display' },
@@ -133,6 +138,12 @@ const COMPUTED_LAUNCHES: Record<string, Array<{ starts: string; how: string }>> 
   'tests/renderer/thread-open-blank-electron.test.ts': [{ starts: 'tests/fixtures/thread-open-blank/main.ts', how: 'esbuild bundle of tests/fixtures/thread-open-blank/main.ts in a temporary folder' }],
   'tests/renderer/turn-window-electron.test.ts': [{ starts: 'tests/fixtures/turn-window/main.ts', how: 'esbuild bundle of tests/fixtures/turn-window/main.ts in a temporary folder' }],
   'tests/renderer/warm-start-column-electron.test.ts': [{ starts: 'tests/fixtures/warm-start-column/main.ts', how: 'esbuild bundle of tests/fixtures/warm-start-column/main.ts in a temporary folder' }]
+}
+
+/** Test files whose Electron needs no `OFF_THE_DESKTOP`, and why. */
+const LAUNCHES_WITHOUT_IT: Record<string, string> = {
+  'tests/cliNoDisplay-electron.test.ts': 'checks a start with no display at all, in an environment that has none of the desktop\'s variables',
+  'tests/providerCredentialVaultRuntime.test.ts': 'runs on Windows only'
 }
 
 const READY_EVENT_METHODS = new Set(['on', 'once', 'addListener', 'prependListener'])
@@ -396,15 +407,16 @@ function runsAsNode(node: ts.Expression): boolean {
 /**
  * Every call a file hands the Electron binary to, with what it starts: the argument after the binary, or the first
  * element when that is an array of arguments. `target` is set when that is made of string literals only; `asNode`
- * when the call's options run the binary as plain Node (`runsAsNode`).
+ * when the call's options run the binary as plain Node (`runsAsNode`); `onDesktop` when nothing keeps it off the
+ * desktop of whoever runs the tests.
  */
-function launchSites(source: string, fileName: string): Array<{ line: number; target?: string; text: string; asNode?: true }> {
+function launchSites(source: string, fileName: string): Array<{ line: number; target?: string; text: string; asNode?: true; onDesktop?: true }> {
   const file = parse(source, fileName)
   const binaries = new Set<string>()
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement) && isElectronSpecifier(statement.moduleSpecifier) && statement.importClause?.name && !statement.importClause.isTypeOnly) binaries.add(statement.importClause.name.text)
   }
-  const sites: Array<{ line: number; target?: string; text: string; asNode?: true }> = []
+  const sites: Array<{ line: number; target?: string; text: string; asNode?: true; onDesktop?: true }> = []
   walk(file, (node) => {
     if (!ts.isCallExpression(node)) return
     const index = node.arguments.findIndex((argument) => { const inner = unwrapDown(argument); return ts.isIdentifier(inner) && binaries.has(inner.text) })
@@ -413,7 +425,9 @@ function launchSites(source: string, fileName: string): Array<{ line: number; ta
     const started = next && ts.isArrayLiteralExpression(unwrapDown(next)) ? (unwrapDown(next) as ts.ArrayLiteralExpression).elements[0] : next
     const target = started && !ts.isSpreadElement(started) ? literalPath(started) : undefined
     const asNode = node.arguments.slice(index + 1).some(runsAsNode)
-    sites.push({ line: lineOf(file, node), ...(target ? { target } : {}), text: started ? started.getText(file) : '(nothing)', ...(asNode ? { asNode: true as const } : {}) })
+    // On no display, or on one of its own.
+    const offTheDesktop = /\bOFF_THE_DESKTOP\b|^fullShellElectronArgs\(/.test(next?.getText(file) ?? '') || node.expression.getText(file) === 'launchInXvfb'
+    sites.push({ line: lineOf(file, node), ...(target ? { target } : {}), text: started ? started.getText(file) : '(nothing)', ...(asNode ? { asNode: true as const } : {}), ...(asNode || offTheDesktop ? {} : { onDesktop: true as const }) })
   })
   return sites
 }
@@ -673,6 +687,14 @@ describe('Electron apps the tests start', { timeout: 60_000 }, () => {
     const paths = new Set(sources.map(({ path }) => path))
     expect(Object.keys(COMPUTED_LAUNCHES).filter((path) => !paths.has(path))).toEqual([])
     expect(Object.values(COMPUTED_LAUNCHES).flat().map(({ starts }) => starts).filter((starts) => !ENTRY_POINTS.includes(starts))).toEqual([])
+  })
+
+  it('never reach the desktop of whoever runs the tests', () => {
+    const problems = sources.filter(({ path }) => !LAUNCHES_WITHOUT_IT[path])
+      .flatMap(({ path, text }) => launchSites(text, path).filter(({ onDesktop }) => onDesktop).map(({ line }) => `${path}:${line} starts Electron without OFF_THE_DESKTOP`))
+    expect(problems).toEqual([])
+    // Too late to count there, see OFF_THE_DESKTOP.
+    expect(sources.filter(({ text }) => /appendSwitch\(\s*['"`]ozone-platform/.test(text)).map(({ path }) => path)).toEqual([])
   })
 
   it('each turn the GPU off before ready', () => {

@@ -1,6 +1,8 @@
 import type { ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PI_RPC_CAPS } from '../../src/mms/harness/drivers/pi'
+import { turnWords } from '../../src/mms/bots/activity/statusLine'
+import { transcriptSink } from '../support/transcriptSink'
 import { deliveryControl } from '../support/deliveryControl'
 import type { PermissionPrompter } from '../../src/mms/harness/acp/permissions'
 import type { RecordedRequest } from './piRpcFixture'
@@ -40,6 +42,37 @@ function sent(request: RecordedRequest | undefined): string[] {
     return `${message.role}: ${content}`
   })
 }
+
+it('Pi closes the whole answer before reading a queued note, then starts a new row', async () => {
+  const { engine, recorder, project, commands } = await setup(cleanups)
+  let finish: (() => void) | undefined
+  recorder.respond((_request, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (finish) return res.end(chunk({ role: 'assistant', content: 'Second.' }) + chunk({}, 'stop') + 'data: [DONE]\n\n')
+    res.write(chunk({ role: 'assistant', content: 'First ' }))
+    finish = () => res.end(chunk({ content: 'answer.' }) + chunk({}, 'stop') + 'data: [DONE]\n\n')
+  })
+  const turn = harness(project)
+  const dc = deliveryControl(PI_RPC_CAPS)
+  cleanups.push(() => dc.close())
+  const { sink, messages } = transcriptSink()
+  const accepted: ReturnType<typeof turnWords>[] = []
+  const consume = dc.ctl.delivery.consumed
+  dc.ctl.delivery.consumed = (token) => {
+    accepted.push(turnWords(messages, 'run-1'))
+    consume(token)
+  }
+  const running = engine.startTurn(turn.input, dc.wrap(sink), dc.ctl, turn.host)
+  await vi.waitFor(() => expect(messages[0]?.content).toBe('First '), { timeout: 20_000 })
+  const first = messages[0]!
+  dc.steer('also B', { person: false })
+  await vi.waitFor(() => expect(commands).toContain('steer'))
+  finish!()
+  await running
+  expect(sent(recorder.requests[1]).slice(-2)).toEqual(['assistant: First answer.', 'user: also B'])
+  expect(accepted).toEqual([[{ messageId: first.id, text: 'First answer.', since: first.timestamp }]])
+  expect(messages.map((row) => row.content)).toEqual(['First answer.', 'Second.'])
+}, 60_000)
 
 describe('Pi RPC engine with the real Pi child: a steer cuts in', () => {
   it('a person’s steer while Pi writes aborts the reply, keeps the shown words, and continues the same session with it, once', async () => {
@@ -203,8 +236,6 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       cleanups.push(() => release())
       recorder.respond(slowThenQuick('Done.'))
       const turn = harness(project)
-      // As the orchestrator does after a Stop: the thread's history then, which the session is saved against.
-      turn.host.context.headEntryIdNow = () => 'user: Say hello\nassistant: (stopped)'
       const record = onHold(turn)
       const running = engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
       await vi.waitFor(() => expect(record.shown.at(-1) ?? '').toMatch(/word3/), { timeout: 20_000, interval: 20 })
@@ -215,6 +246,8 @@ describe('Pi RPC engine with the real Pi child: Stop while a cut’s continuatio
       if (answered) setTimeout(() => release(), 300)
       const result = await running
       expect(result.aborted).toBe(true)
+      // As the engine does after a Stop: where the turn left the thread's history.
+      engine.commitConversation('t1', 'user: Say hello\nassistant: (stopped)')
       if (answered) {
         expect(record.accepted).toEqual(['use pnpm'])
         expect(record.returned).toEqual([])

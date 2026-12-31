@@ -19,6 +19,9 @@ function pair(refusal?: Error) {
   const dispatched: string[] = []
   const read: string[] = []
   new EngineHost(link.inbound, {
+    gate: () => undefined,
+    level: () => 'full',
+    check: () => undefined,
     caller: () => ({ node: caller, grant: '1' }),
     revoked: () => new AbortController().signal,
     now: () => Date.now(),

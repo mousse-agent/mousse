@@ -218,16 +218,16 @@ export async function fakeOpencodeServer(): Promise<FakeOpencode> {
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as AddressInfo
-  let resolveExit: () => void = () => {}
   fake.start = async (launch) => {
     fake.launches.push(launch)
-    const exited = new Promise<void>((resolve) => { resolveExit = resolve })
+    let exit!: () => void
+    const exited = new Promise<void>((resolve) => { exit = resolve })
     return {
       endpoint: { url: `http://127.0.0.1:${port}`, password: 'test' },
       close: () => {
         for (const stream of streams) stream.end()
         streams.clear()
-        resolveExit()
+        exit()
       },
       exited
     }

@@ -97,6 +97,53 @@ html[data-theme='light'] {
 .image-preview-overlay .image-preview-edge:focus-visible > span {
   background-color: rgba(255, 255, 255, .16);
 }
+/* The image fills the overlay's room, and more once zoomed: moved by a drag or a scroll, without scrollbars. */
+.image-preview-overlay .image-viewer-view {
+  background: none;
+  scrollbar-width: none;
+}
+.image-preview-overlay .image-viewer-stage:not([style]) img {
+  max-width: calc(100vw - 176px);
+  max-height: calc(100vh - 128px);
+}
+/* The bar is dark in every theme, as the layer behind it. */
+.image-preview-bar .doc-viewer-btn,
+.image-preview-bar .doc-viewer-meta {
+  color: rgba(255, 255, 255, .75);
+}
+.image-preview-bar .doc-viewer-btn:is(:hover, :focus-visible):not(:disabled, [aria-disabled='true']),
+.image-preview-bar .doc-viewer-btn[aria-pressed='true'] {
+  color: #fff;
+  background: rgba(255, 255, 255, .14);
+}
+/* A preview that shows every image small along the bottom (an extension's pictures): each as it is, the open one ringed. */
+.image-preview-overlay:has(.image-preview-thumbs) .image-viewer-stage img {
+  border-radius: 12px;
+}
+.image-preview-thumbs > button {
+  flex: 0 1 112px;
+  min-width: 0;
+  aspect-ratio: 16 / 10;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  cursor: pointer;
+}
+.image-preview-thumbs > button > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.image-preview-thumbs > button[aria-current='true'] {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+.image-preview-thumbs > button:not([aria-current='true']):focus-visible {
+  outline: 2px solid rgba(255, 255, 255, .55);
+  outline-offset: 2px;
+}
 /* Headerless highlighted code (quick-action bash preview): the surrounding
    "Action" label already names the block, so the Streamdown language header
    row is hidden — highlighting and the themed border stay. */
@@ -238,6 +285,10 @@ html[data-theme='light'] {
 .an-message-list .turn-work + .turn-answer {
   margin-top: var(--space-16);
 }
+/* "Model changed", above the turn's work line. */
+.an-message-list .turn-model-switch {
+  margin-bottom: var(--space-16);
+}
 /* A turn's folded work (a Collapse in its column, message-list.tsx) takes the column's gap (12px) inside its clip,
    so the gap closes with the rows instead of snapping shut when the fold unmounts. */
 .an-message-list .turn-answer > .ui-collapse:not(:first-child) {
@@ -359,13 +410,18 @@ html[data-theme='light'] {
     opacity: 0;
   }
 }
-/* A bot's live reply (reply-flow.ts): each word that shows fades in from a slight blur. Only new
+/* A live reply (reply-writing.ts, a bot's: reply-flow.ts): each word that shows fades in from a slight blur. Only new
    words are new elements, so words already shown never fade again. Animation speed scales it, and
    Off or reduced motion makes it instant. */
 .an-markdown[data-reveal-words] .an-word {
   transition:
-    opacity calc(380ms * var(--ui-motion-scale, 1)) ease-out,
-    filter calc(380ms * var(--ui-motion-scale, 1)) ease-out;
+    opacity calc(var(--word-fade, 380ms) * var(--ui-motion-scale, 1)) ease-out,
+    filter calc(var(--word-fade, 380ms) * var(--ui-motion-scale, 1)) ease-out;
+}
+/* A thread's reply rising with its words: the line being written may stand a little past its end. */
+.reply-writing[data-rising] {
+  overflow: clip;
+  overflow-clip-margin: 64px;
 }
 @starting-style {
   .an-markdown[data-reveal-words] .an-word {
@@ -797,6 +853,9 @@ html.platform-darwin .overlay-titlebar {
 /* A prompt on its way: a small clock where its time shows on hover (the toolbar row under it), gone once it is saved. */
 .chat-user-sending { position: absolute; right: 4px; bottom: 14px; display: inline-flex; color: var(--text-secondary); opacity: .8; pointer-events: none; transition: opacity .12s; }
 [data-prompt-id]:not([data-steered-id]):hover > .chat-user-sending { opacity: 0; }
+/* The clock is for a send that takes a while: most are taken within moments, and it would only blink. */
+.chat-user-sending:not(.invisible) { animation: chat-user-sending-late 0s linear .5s both; }
+@keyframes chat-user-sending-late { from { visibility: hidden; } to { visibility: visible; } }
 @media (prefers-reduced-motion: reduce) { .chat-user-sending { transition: none; } }
 .chat-user-bubble {
   min-width: 0;
@@ -810,8 +869,13 @@ html.platform-darwin .overlay-titlebar {
 .chat-user-bubble .chat-user-markdown {
   --an-foreground: var(--an-user-message-text);
 }
-/* A long prompt shows its first 176px, fading out, until "Show full message" is pressed. */
+/*
+ * A long prompt shows its first 176px, fading out, until "Show full message" is pressed. Positioned, so it also clips
+ * what is absolutely positioned in it: a quote's hidden "Replying to" would else keep its place in the unfolded
+ * message, and the transcript would scroll on over empty space down to it.
+ */
 .chat-user-text.is-folded {
+  position: relative;
   max-height: 176px;
   overflow: hidden;
   mask-image: linear-gradient(to bottom, #000 calc(100% - 1.75rem), transparent);

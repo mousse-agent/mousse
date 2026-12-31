@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, realpath, writeFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { MousseMainService } from '../../../src/mms/MousseMainService'
+import { allow } from '../../access/modes'
 import { ProviderAuthService } from '../../../src/mms/providers/ProviderAuthService'
 import { Harness } from '../../../src/mms/harness/gateway'
 import { newId } from '../../../src/shared/net'
@@ -63,6 +64,7 @@ async function fixture(cloudflare = false, preflight?: (address: string) => Prom
   await caller.net.request('bridge.join', { invite: invite.invite })
   await caller.net.request('net.protect', { passphrase: 'caller-native-fixture' })
   const node = target.net.runtime().identity.self()!.node
+  allow(target.net.runtime().devices, caller.net.runtime().identity.self()!.node, 'full')
   await vi.waitFor(() => expect(caller.net.session(node).state()).toBe('open'), { timeout: 10_000 })
   const provider = target.providerAuth.models
     .getProviders()
@@ -117,7 +119,6 @@ function steeringTurns(mms: MousseMainService, gates: Array<{ promise: Promise<v
     if (!input.signal.aborted) await control.delivery.atBoundary()
     unregister()
     if (steer) await step(steer)
-    if (!input.signal.aborted) host.context.headEntryIdAfterTurn(text)
     return { text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [] }
   }
   mms.orchestrator.setHarness(testHarness({ adapters: [pi], profileHome: mms.getProfileHomeDir() }))

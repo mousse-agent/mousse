@@ -119,6 +119,8 @@ export class PiCatalogOverlay {
   private readonly attached = new WeakSet<Provider>()
   private readonly fetchImpl: typeof fetch
   private readonly now: () => number
+  /** The check under way: profiles that ask at the same time share it. */
+  private checking: Promise<boolean> | null = null
 
   constructor(private readonly path: string, options: PiCatalogOverlayOptions = {}) {
     // An owner check's run reaches no model list: only the traffic it judges leaves the computer.
@@ -184,7 +186,12 @@ export class PiCatalogOverlay {
    * Check the latest published catalog (at most every few hours unless forced)
    * and cache it. Returns true when the cached overlay changed.
    */
-  async refresh(options: { signal?: AbortSignal; force?: boolean } = {}): Promise<boolean> {
+  refresh(options: { signal?: AbortSignal; force?: boolean } = {}): Promise<boolean> {
+    this.checking ??= this.check(options).finally(() => { this.checking = null })
+    return this.checking
+  }
+
+  private async check(options: { signal?: AbortSignal; force?: boolean }): Promise<boolean> {
     const previous = this.load()
     if (!options.force && previous && this.now() - previous.checkedAt < CHECK_INTERVAL_MS) return false
 

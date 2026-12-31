@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
+import { accountPhonesShown } from '../../shared/netEngine/asks'
 import type { NetEngineAccountNotice, NetEngineStatus } from '../../shared/netEngine/local'
-import { accountPhonesShown, isNewPhone } from '../components/netEngine/accountPhones'
+import { isNewPhone } from '../components/netEngine/accountPhones'
 import { showToast } from '../components/ui/Toast'
 import { useAppStore } from '../stores/appStore'
 import { openSettingsSection } from './settingsNavigation'

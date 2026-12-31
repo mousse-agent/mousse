@@ -53,16 +53,6 @@
   cursor: default;
 }
 
-.side-chats-error {
-  margin: 8px 18px 0;
-  color: var(--danger);
-  font-size: 12px;
-}
-
-.side-chats-empty .side-chats-error {
-  margin: 0;
-}
-
 .lineage-list.side-chats-list {
   gap: 2px;
   margin: 10px 10px 0;
@@ -141,8 +131,8 @@
   opacity: 0.7;
 }
 
-/* The open side chat's tab: its title, cut to fit, behind a back chevron. It is the only place the title shows, so it
-   gets more room than other tabs' names in a narrow panel. */
+/* A side chat's tab: its title, cut to fit. It is the only place the title shows, so it gets more room than other tabs'
+   names in a narrow panel. */
 .main-view-tab.is-side-chat .main-view-tab-label {
   display: inline;
   max-width: 150px;

@@ -20,6 +20,13 @@ import "./message-video.css";
 /** A PDF this large or smaller has its first page drawn on its own; a larger one shows its icon. */
 const PDF_PREVIEW_MAX_BYTES = 30 * 1024 * 1024;
 
+/** What is said of a file on its tile, in red over its preview; the tile is in a `relative` box. */
+export const FileTileMark = ({ label, title }: { label: string; title: string }) => (
+  <span className="composer-attachment-status-overlay composer-video-status-overlay">
+    <span className="composer-attachment-status" data-tone="error" title={title}>{label}</span>
+  </span>
+);
+
 export function MessageFileTile({ name, path, local, size: knownSize, title, onOpen, onDragStart }: {
   name: string;
   path?: string;

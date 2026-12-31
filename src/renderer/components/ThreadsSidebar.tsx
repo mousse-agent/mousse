@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useOpenRowInPeek, useSectionFocus, useWorkingRoom, type SidebarSection } from './threadsSidebarSectionFocus'
 import { createPortal, flushSync } from 'react-dom'
 
@@ -31,8 +31,10 @@ import type { SidebarTab } from '../stores/sidebarTabFollow'
 import { useChatsStore } from '../stores/chatsStore'
 import { archiveThread, setThreadArchived, createAndSelectNoProjectThread, createAndSelectProjectThread, hideThreads, listProjectAndStartThread, selectThread } from '../lib/threadActions'
 import { useShownBotThread } from '../lib/botThread'
+import { isLastUsedThread, useLastUsedThread } from '../lib/lastUsedThread'
 import { draftedThreadIds, draftedThreadsKey, unsentChatTitle, withUnsentChats } from '../lib/sidebarDrafts'
-import { dropPendingThreadRows, isPendingRowId, pruneRowKeys, servedPendingRows, usePendingThreadRows, withPendingRows } from '../lib/pendingThreadRows'
+import { withNewChatActivity } from '../lib/newChats'
+import { discardNewChat } from '../lib/newChatSends'
 import { runWithToast } from '../lib/actionToast'
 import { regenerateThreadTitle, useTitleRegenerationStore } from '../lib/titleRegeneration'
 import { showToast } from './ui/Toast'
@@ -71,6 +73,8 @@ import { AlsoOnBadge, ThreadComputerBadge } from './ComputerBadge'
 import { ThreadAnsweredAsTag, ThreadBranchLine, ThreadHoverCard, ThreadModelIcon, type ThreadLineShows } from './ThreadRowDetails'
 import { hasTooltipTarget } from './AppTooltip'
 import { UNKNOWN_COMPUTER_NAME, offlineLabel, threadComputerState, useComputers, useOfflineComputerName } from '../lib/computers'
+import { cannotRunOn, cannotStartIn } from '../lib/cannotRun'
+import { groupUnavailable } from '../lib/projectPlace'
 import { groupComputers, groupFolderMissing, groupOnSeveralComputers, groupProjects, newThreadCheckout, type ProjectGroup } from '../lib/projectGroups'
 import { projectHueColor, projectHues } from '../lib/projectHues'
 import { ProjectIcon } from './ProjectIcon'
@@ -529,6 +533,8 @@ interface SidebarThreadRowProps {
   /** The name of the computer that holds the thread, for one of another computer. */
   computerName?: string
   active: boolean
+  /** The thread used last, beside the open one: its row has a faint fill. */
+  lastUsed: boolean
   hasOpenSubagent: boolean
   tabStop: boolean
   dropLine: '' | ' drop-after' | ' drop-before'
@@ -543,7 +549,7 @@ interface SidebarThreadRowProps {
  */
 const SidebarThreadRow = memo(function SidebarThreadRow({
   thread, root, layout, inNeedsMe, inTree, clipped, actions, archiveMotion, unmade, unsentChat, activity, live, awaitsApproval,
-  renamingName, generatingTitle, regeneratingTitle, group, lineShows, hue, projectColors, computerName, active, hasOpenSubagent, tabStop, dropLine,
+  renamingName, generatingTitle, regeneratingTitle, group, lineShows, hue, projectColors, computerName, active, lastUsed, hasOpenSubagent, tabStop, dropLine,
   menuOpen, menuExpanded, speaking
 }: SidebarThreadRowProps) {
   countRender(`SidebarRow:${thread.id}`)
@@ -593,7 +599,7 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
   return (
 
     <div
-      className={`threads-sidebar-thread-container${speaking ? ' speaking' : ''}${dropLine}`}
+      className={`threads-sidebar-thread-container${lastUsed ? ' last-used' : ''}${speaking ? ' speaking' : ''}${dropLine}`}
       data-pinned={(Boolean(thread.pinnedAt) && !isArchived) || undefined}
       inert={clipped || archiveMotion === 'leave' || undefined}
       // Past a group's preview of 5: folded away until Show more (threads-sidebar.css).
@@ -671,13 +677,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
 
       onClick={() => {
 
-        // A thread a send is starting opens once it exists, before the service lists it started; a row with no thread yet does not.
         if (!isRenaming) actions.current.open(thread.id)
 
       }}
 
       onKeyDown={(event) => {
-        if (unsentChat && !unmade && isMenuKey(event)) {
+        if (actionless && isMenuKey(event)) {
           event.preventDefault()
           actions.current.openDraftMenu(thread.id, event.currentTarget)
           return
@@ -697,12 +702,11 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
       }}
 
       onContextMenu={(event) => {
-        if (unsentChat && !unmade) {
+        if (actionless) {
           event.preventDefault()
           event.stopPropagation()
           actions.current.openDraftMenu(thread.id, event.currentTarget, { x: event.clientX, y: event.clientY })
-        } else if (actionless) event.preventDefault()
-        else actions.current.openContextMenu(event, menuTarget, inNeedsMe)
+        } else actions.current.openContextMenu(event, menuTarget, inNeedsMe)
       }}
 
     >
@@ -850,6 +854,12 @@ const SidebarThreadRow = memo(function SidebarThreadRow({
 
 })
 
+/** Why none of a project's computers lets a thread start in it. Not said of one that is away: a press there offers Retry. */
+function startRefused(group: ProjectGroup): string | undefined {
+  const why = groupUnavailable(group)
+  return why?.fix && why.reason
+}
+
 export function ThreadsSidebar({ className = '' }: { className?: string }) {
   countRender('ThreadsSidebar')
 
@@ -886,20 +896,14 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     heldActivity.current = s.threadActivity
     return s.threadActivity
   })
-  // A thread a send is starting is listed from the click on, before the service has made it (`pendingThreadRows`).
   const shownProfileId = useAppStore((s) => s.profileId)
-  const pendingRows = usePendingThreadRows((s) => s.rows)
-  const pendingRowKeys = usePendingThreadRows((s) => s.rowKeys)
-  const { threads, activity: threadActivity, openRowId: activeThreadId, rowKeys, unmade: unmadeRows } = useMemo(
-    // A bot's chat thread is never taken for a pending send's thread.
-    () => withPendingRows(listedInStore, pendingRows.filter((row) => row.profileId === shownProfileId), storeActivity, storeActiveThreadId, pendingRowKeys),
-    [listedInStore, pendingRows, shownProfileId, storeActivity, storeActiveThreadId, pendingRowKeys]
-  )
-  // A pending row goes once the service shows the same (its thread listed, named and with a state); its key a minute on.
-  useEffect(() => {
-    dropPendingThreadRows(servedPendingRows(pendingRows, listedInStore, storeActivity))
-    pruneRowKeys(new Set(listedInStore.map((thread) => thread.id)))
-  }, [pendingRows, listedInStore, storeActivity])
+  const threads = listedInStore
+  const activeThreadId = storeActiveThreadId
+  // A new chat is listed from the click on Send, before the service has made it (`newChats.ts`).
+  const newChats = useAppStore((s) => s.newChats)
+  const unmadeRows = useMemo(() => new Set(Object.keys(newChats).filter((id) => !newChats[id]!.made)), [newChats])
+  const newChatTurns = useAppStore((s) => Object.keys(s.newChats).length ? s.turnStates : undefined)
+  const threadActivity = useMemo(() => withNewChatActivity(storeActivity, newChats, newChatTurns ?? {}), [storeActivity, newChats, newChatTurns])
   const approvalThreads = useThreadsAwaitingApproval()
 
   // Open projects and Archived, like Show more below, survive the sidebar closing and the hover peek.
@@ -1057,6 +1061,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // A project that several computers hold for the same repository is one group; the others' projects that
   // match none of this computer's stay groups of their own, named with their computer.
   const { groups: projectGroups, groupOf } = useMemo(() => groupProjects(projects), [projects])
+  // Threads without a project and those whose project was removed share one group in the tree and filters.
+  const listGroupOf = useCallback((projectId: string | undefined) =>
+    projectId ? groupOf.get(projectId) ?? OTHER_THREADS_ID : OTHER_THREADS_ID, [groupOf])
   const groupById = useMemo(() => new Map(projectGroups.map((group) => [group.id, group])), [projectGroups])
 
   // The filter row's (ThreadFilterBar): Show, a bot, a project, a computer, Archived and what is typed; the Projects
@@ -1118,7 +1125,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const projectById = new Map(projects.map((project) => [project.id, project]))
     const botById = new Map(bots.map((bot) => [bot.id, bot]))
     const context = {
-      groupOf: (projectId: string) => groupOf.get(projectId) ?? projectId,
+      groupOf: listGroupOf,
       projectName: (projectId: string) => projectById.get(projectId)?.name,
       botName: (botId: string) => botById.get(botId)?.name,
       computerName: hasOtherComputers
@@ -1128,7 +1135,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       self: selfNode
     }
     return (thread: Thread) => threadInFilter(thread, filter, context)
-  }, [filter, projects, bots, groupOf, computers, hasOtherComputers, messageMatches, selfNode])
+  }, [filter, projects, bots, listGroupOf, computers, hasOtherComputers, messageMatches, selfNode])
 
   // Subagent threads sit under their parent, not beside it: the list holds the threads people started. A thread one of
   // the owner's bots keeps out of the sidebar (`Thread.hidden`, how a bot's threads start) is listed in its chat instead,
@@ -1166,6 +1173,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     () => (activeThreadId ? openSubagentParentRow(activeThreadId, threads) : null),
     [activeThreadId, threads]
   )
+  const lastUsedThread = useLastUsedThread(openSubagentParentId ?? activeThreadId)
 
   // A new chat is composer state, not a conversation, until its first message is sent: before that it is listed
   // only by its draft (`unsentChats`).
@@ -1178,7 +1186,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // row (`TreeRowStatusIcon`), so typing into it does not redraw the list.
   const unstartedIds = useMemo(() => new Set(threads.flatMap((thread) => (isThreadStarted(thread) ? [] : [thread.id]))), [threads])
   const draftedKey = useAppStore((s) => draftedThreadsKey(s.composerDrafts, unstartedIds))
-  const draftedIds = useMemo(() => draftedThreadIds(draftedKey), [draftedKey])
+  const draftedIds = useMemo(() => new Set([...draftedThreadIds(draftedKey), ...unmadeRows]), [draftedKey, unmadeRows])
   const unsentChats = useMemo(
     () => sortSidebarThreads(unarchivedListThreads.filter((thread) => !thread.archivedAt && !isThreadStarted(thread) && draftedIds.has(thread.id))),
     [unarchivedListThreads, draftedIds]
@@ -1191,8 +1199,8 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const archivedThreads = useMemo(() => {
     const hidden = contentView === 'projects' ? new Set(hiddenProjectIds) : undefined
     return sortArchivedThreads(archivedListThreads.filter((thread) => Boolean(thread.archivedAt) && isThreadStarted(thread) &&
-      !(hidden?.size && thread.projectId && hidden.has(groupOf.get(thread.projectId) ?? thread.projectId))))
-  }, [archivedListThreads, contentView, hiddenProjectIds, groupOf])
+      !hidden?.has(listGroupOf(thread.projectId))))
+  }, [archivedListThreads, contentView, hiddenProjectIds, listGroupOf])
   // The Threads tab: in the order its rows were dragged into, with threads started since on top, newest
   // first. Later messages do not move a row. With the filter's Archived on, both tabs list the archived threads instead.
   const feedThreads = useMemo(
@@ -1255,7 +1263,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     : null
   const workingShown = contentView === 'threads' && workingOpen && workingRows.length > 0 && feedRows.length > 0
   const { crowded: workingCrowded, rest: workingRest, full: workingFull, reach: workingReach } = useWorkingRoom(asideRef, workingShown)
-  const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection)
+  const sectionFocus = useSectionFocus(asideRef, workingShown && workingCrowded, openedSection, contextMenu !== null)
   // At rest it hides threads: its foot fades, and the open thread, when it is one of them, scrolls into the peek.
   const workingClipped = workingShown && workingCrowded && sectionFocus !== 'working'
   useOpenRowInPeek(asideRef, workingClipped && openedSection === 'working' ? heldOpenId : null, workingRest)
@@ -1268,15 +1276,17 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   // What the filter row offers: each project group with its icon or coloured folder, each bot with its face; "Recent"
   // in their lists is by their newest thread.
   const projectOptions = useMemo((): ProjectOption[] => {
-    const lastUsed = lastUsedBy(threads, (thread) => (thread.projectId ? groupOf.get(thread.projectId) ?? thread.projectId : undefined))
-    return projectGroups.map((group) => ({
+    const lastUsed = lastUsedBy(threads, (thread) => listGroupOf(thread.projectId))
+    const options: ProjectOption[] = projectGroups.map((group) => ({
       id: group.id,
       name: group.project.name,
       project: group.project,
       color: projectHueColor(hueByGroup.get(group.id)),
       lastUsed: lastUsed.get(group.id)
     }))
-  }, [threads, projectGroups, groupOf, hueByGroup])
+    options.push({ id: OTHER_THREADS_ID, name: 'No project', lastUsed: lastUsed.get(OTHER_THREADS_ID) })
+    return options
+  }, [threads, projectGroups, listGroupOf, hueByGroup])
   const botOptions = useMemo((): BotOption[] => {
     // A bot is used by the threads it starts and those answered as it (a Quick chat).
     const lastUsed = lastUsedBy(threads, (thread) => startedBotIdHere(thread, selfNode) ?? answeredBotIdHere(thread, selfNode))
@@ -1311,17 +1321,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     if (hasLocalProjects) void loadEditors()
   }, [hasLocalProjects])
   const groupIdOf = (projectId: string | undefined): string | undefined => (projectId ? groupOf.get(projectId) ?? projectId : undefined)
-  // The Projects tree group a thread lists under: its project's, else "No project" (threads without a project,
-  // and threads whose project was removed from the sidebar).
-  const listGroupOf = (projectId: string | undefined): string => {
-    const groupId = groupIdOf(projectId)
-    return groupId && groupById.has(groupId) ? groupId : OTHER_THREADS_ID
-  }
   const treeThreadsByGroup = useMemo(
     () => threadsByListGroup(treeThreads, listGroupOf),
-    // listGroupOf reads groupOf and groupById, which are listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [treeThreads, groupOf, groupById]
+    [treeThreads, listGroupOf]
   )
   const otherThreads = treeThreadsByGroup.get(OTHER_THREADS_ID) ?? NO_GROUP_THREADS
   // The group in focus: the open thread's (a draft's project too), whose header stays bright while the other
@@ -1358,9 +1360,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     if (position >= PROJECT_THREAD_PREVIEW_LIMIT) {
       setExpandedProjectThreadLists((prev) => (prev.has(groupId) ? prev : new Set(prev).add(groupId)))
     }
-    // listGroupOf reads groupOf and groupById, which are listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeThreadId, openSubagentParentId, threads, availableThreads, groupOf, groupById, inFilter])
+  }, [activeThreadId, openSubagentParentId, threads, availableThreads, listGroupOf, inFilter])
 
   const toggleProject = (projectId: string) => {
     toggledProjectRef.current = projectId
@@ -1400,7 +1400,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     scrolledRow.current = id
     const delta = revealDelta(scroller.getBoundingClientRect(), row.getBoundingClientRect())
     if (delta) scroller.scrollTop += delta
-  }, [activeThreadId, openSubagentParentId, pendingRows, expandedProjects, expandedProjectThreadLists, archivedExpanded, sidebarView])
+  }, [activeThreadId, openSubagentParentId, unmadeRows, expandedProjects, expandedProjectThreadLists, archivedExpanded, sidebarView])
 
   // A project opened by the person shows its first rows, even under a tall "Needs me".
   useEffect(() => {
@@ -1425,9 +1425,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     revealProject.current = groupId
     // A new set even when the group is open already, so the scroll above runs.
     setExpandedProjects((prev) => new Set(prev).add(groupId))
-    // listGroupOf reads groupOf and groupById, which are listed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [revealRequest, groupOf, groupById])
+  }, [revealRequest, listGroupOf])
 
   // Marks the list while rows sit below its fold, for the fade and the drawn scrollbar.
   useEffect(() => {
@@ -1462,7 +1460,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       const groupId = groupOf.get(checkoutId ?? projectId)
       const group = groups.find((entry) => entry.id === groupId)
       const checkout = checkoutId
-        ? group?.members.find((entry) => entry.id === checkoutId && !entry.offline && !entry.notShared)
+        ? group?.members.find((entry) => entry.id === checkoutId && !cannotStartIn(entry))
         : group && newThreadCheckout(group, threads)
       if (!group || !checkout) throw new Error(checkoutId
         ? 'The selected checkout is unavailable.'
@@ -1485,7 +1483,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
   const groupOpen = (groupId: string) => treeNarrowed || expandedProjects.has(groupId)
   // "No project" is always listed once there is a project, like a project with no threads, unless the filter narrows
   // to threads it has none of. With no project at all it waits for a thread (the empty state says "No projects").
-  const showOtherThreads = otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0)
+  const showOtherThreads = !hiddenProjectSet.has(OTHER_THREADS_ID) && (otherThreads.length > 0 || (!treeNarrowed && projectGroups.length > 0))
   const treeGroupIds = [...shownGroups.map((group) => group.id), ...(showOtherThreads ? [OTHER_THREADS_ID] : [])]
   const treeKeys = treeGroupIds.flatMap((groupId) => {
     const key = `project:${groupId}`
@@ -1618,7 +1616,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
       return
     }
     const group = threads.filter((thread) =>
-      reorderProjectOf(thread, groupById.get(groupIdOf(thread.projectId) ?? '')) === dragged.projectId && !isPendingRowId(thread.id)
+      reorderProjectOf(thread, groupById.get(groupIdOf(thread.projectId) ?? '')) === dragged.projectId && !unmadeRows.has(thread.id)
     )
     const ids = group.map((thread) => thread.id)
     ids.splice(ids.indexOf(dragged.id), 1)
@@ -1689,10 +1687,11 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     setDraftMenu(null)
     if (returnTo?.isConnected) returnTo.focus({ preventScroll: true })
   }
-  // The chat stays an empty thread, which the next New thread reuses; its row goes with its text.
+  // The chat stays an empty thread, which the next New thread reuses; its row goes with its text. One not made yet goes.
   const handleDiscardDraft = () => {
     if (!draftMenu) return
     const store = useAppStore.getState()
+    discardNewChat(draftMenu.threadId)
     store.clearComposerDraft(draftMenu.threadId)
     store.clearComposerReferences(draftMenu.threadId)
     setDraftMenu(null)
@@ -2019,7 +2018,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     reorderAt,
     endDrag,
     open: (threadId) => {
-      if (!suppressClick.current && !isPendingRowId(threadId)) void selectThread(threadId)
+      if (!suppressClick.current) void selectThread(threadId)
     },
     openDraftMenu,
     startRename,
@@ -2050,7 +2049,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     const isRenaming = renaming?.type === 'thread' && renaming.id === thread.id && Boolean(renaming.inNeedsMe) === inNeedsMe
     return (
       <SidebarThreadRow
-        key={rowKeys.get(thread.id) ?? thread.id}
+        key={thread.id}
         thread={thread}
         root={root}
         layout={layout}
@@ -2078,6 +2077,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
         projectColors={threadProjectColors}
         computerName={thread.node ? nameOfComputer(thread.node) : undefined}
         active={activeThreadId === thread.id}
+        lastUsed={isLastUsedThread(lastUsedThread, thread)}
         hasOpenSubagent={openSubagentParentId === thread.id}
         tabStop={inTree && treeTabStop === `thread:${thread.id}`}
         dropLine={!inNeedsMe && rowDrop?.type === 'thread' && rowDrop.id === thread.id ? (rowDrop.after ? ' drop-after' : ' drop-before') : ''}
@@ -2150,7 +2150,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
             aria-label={title}
           >
             {attention === 'working' ? (
-              <Loader2 size={12} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
+              <Loader2 size={10} strokeWidth={2.2} className={sidebarAnimations ? 'icon-spin' : undefined} aria-hidden="true" />
             ) : attention === 'paused' ? (
               <Pause size={11} strokeWidth={2.2} aria-hidden="true" />
             ) : needsMeCount}
@@ -2305,6 +2305,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
     ...(draggedFeedId ? [draggedFeedId] : [])
   ]
 
+  const menuGroup = contextMenu?.target.type === 'project' ? groupById.get(contextMenu.target.id) : undefined
   const hoverCardShown = hoverCardId && !contextMenu && !tabMenu && !draftMenu && !renaming ? threads.find((thread) => thread.id === hoverCardId) : undefined
 
   return (
@@ -2397,6 +2398,7 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                 selfName,
                 home: homeFolder
               })
+              const refused = startRefused(group)
               // No computer of the group has its folder any more (deleted, or on a drive that is not connected).
               const folderMissing = groupFolderMissing(group)
               const projectLabel = folderMissing
@@ -2594,11 +2596,12 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
                     <button
                       type="button"
                       className="threads-sidebar-icon-btn threads-sidebar-project-new-chat"
-                      title="New thread in project"
+                      title={refused ?? 'New thread in project'}
                       aria-label={`New thread in ${project.name}`}
+                      aria-disabled={refused ? true : undefined}
                       tabIndex={-1}
                       onClick={() => {
-                        void createProjectThread(project.id)
+                        if (!refused) void createProjectThread(project.id)
                       }}
                     >
                       <MessageSquarePlus size={14} strokeWidth={2} aria-hidden="true" />
@@ -2768,7 +2771,9 @@ export function ThreadsSidebar({ className = '' }: { className?: string }) {
           onProjectSettings={contextMenu.target.type === 'project' ? showProjectSettings : undefined}
           onTrustGitSettings={handleTrustGitSettings}
           onNewThread={handleNewProjectThread}
+          newThreadRefused={menuGroup && startRefused(menuGroup)}
           onNewThreadFromPullRequest={handleNewThreadFromPullRequest}
+          pullRequestRefused={cannotRunOn(menuGroup?.project.node)?.reason}
           reveal={projectFileManager(contextMenu.target)}
           onCopyPath={contextMenu.target.path ? handleCopyPath : undefined}
           onCopyReference={contextMenu.target.type === 'thread' ? handleCopyReference : undefined}

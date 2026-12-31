@@ -1,4 +1,5 @@
-import { UNSAID_VOICE_ABILITY, type VoiceModel } from '../../../shared/voiceModels'
+import { knownAppError } from '../../../shared/errors'
+import { UNSAID_VOICE_ABILITY, type VoiceModel, type VoicePrices } from '../../../shared/voiceModels'
 import { pinnedFetch } from '../local/http'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
 
@@ -15,15 +16,25 @@ const EXTENSIONS: Record<string, string> = {
 const mediaType = (value: string): string => value.split(';')[0]!.trim()
 
 /** The upload needs a filename whose extension matches the container, since providers sniff it. */
-function recordingName(mimeType: string): string {
+export function recordingName(mimeType: string): string {
   return `recording.${EXTENSIONS[mediaType(mimeType).toLowerCase()] ?? 'webm'}`
 }
 
+/** What a "too many requests" answer says of the next one: how long to wait, or that waiting won't help as the money is used up. */
+function limitOf(response: Response, text: string): { retryAfterMs?: number; reason?: string } {
+  if (/"(?:type|code)"\s*:\s*"\w*(?:quota|credit|spend)\w*"/.test(text)) return { reason: 'out_of_credit' }
+  const header = response.headers.get('retry-after')?.trim()
+  if (!header) return {}
+  const ms = Number.isNaN(Number(header)) ? Date.parse(header) - Date.now() : Number(header) * 1000
+  return Number.isFinite(ms) ? { retryAfterMs: Math.max(0, Math.round(ms)) } : {}
+}
+
 /**
- * `POST {baseUrl}{path}`; an error answer throws with its status and the start of its text. A redirect is refused: it
- * would take the person's text or recording to an address they did not choose.
+ * `POST {baseUrl}{path}`; an error answer throws with its status and the start of what it says, which the person sees
+ * and which decide whether a recording is sent again (`howAgain`). A redirect is refused: it would take the
+ * person's text or recording to an address they did not choose.
  */
-async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
+export async function post(connection: VoiceConnection, path: string, what: string, body: BodyInit, headers: Record<string, string> = {}): Promise<Response> {
   const url = `${connection.baseUrl.replace(/\/+$/, '')}${path}`
   const send = pinnedFetch({ origin: new URL(url).origin, keyless: false }, connection.fetch)
   const response = await send(url, {
@@ -33,22 +44,24 @@ async function post(connection: VoiceConnection, path: string, what: string, bod
   })
   if (response.ok) return response
   const text = await response.text().catch(() => '')
-  const snippet = text.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
-  throw new Error(`${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}`)
+  const said = /"message"\s*:\s*"((?:[^"\\]|\\.)+)"/.exec(text)?.[1] ?? text
+  const snippet = said.replace(/\s+/g, ' ').trim().slice(0, ERROR_SNIPPET_CHARS)
+  const details = { status: response.status, ...(response.status === 429 ? limitOf(response, text) : {}) }
+  throw knownAppError({ code: 'voice_provider_failed', details, message: `${connection.label} ${what} failed (HTTP ${response.status})${snippet ? `: ${snippet}` : ''}` }, { category: 'unavailable', retryable: false })
 }
 
 /**
  * Voice models behind OpenAI's audio API: `/audio/transcriptions` and `/audio/speech`. `can` says what a model does;
  * `listed` names the ones on offer when the provider's voice models are not in its ordinary list.
  */
-export function openAiVoicePlug(can: VoicePlug['can'], listed?: () => ReadonlyArray<{ id: string; label: string }>): VoicePlug {
+export function openAiVoicePlug(can: VoicePlug['can'], listed?: () => ReadonlyArray<{ id: string; label: string; price?: VoicePrices }>): VoicePlug {
   return {
     can,
     list: (provider) =>
-      (listed?.() ?? provider.models)
+      (listed?.() ?? provider.models.map(({ id, label }) => ({ id, label, price: undefined })))
         .map((model) => {
           const ability = can(model.id)
-          const entry: VoiceModel = { providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: ability }
+          const entry: VoiceModel = { providerId: provider.id, providerLabel: provider.label, modelId: model.id, label: model.label, can: ability, ...(model.price ? { price: model.price } : {}) }
           return ability === UNSAID_VOICE_ABILITY ? { ...entry, unsaid: true as const } : entry
         })
         .filter((model) => model.can.listen || model.can.speak),

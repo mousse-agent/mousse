@@ -18,6 +18,7 @@ Usage:
   mousse-cli relay serve                    Run a self-hosted relay in the foreground
   mousse-cli net <subcommand>               Network identity, transports and recovery
   mousse-cli net-engine <subcommand>        Devices, pairing and routes of the new networking
+  mousse-cli access <subcommand>            What each paired device may do here
   mousse-cli bridge <subcommand>            Link and control my devices
   mousse-cli workspace --session <id>        Show authoritative thread workspace status
   mousse-cli publish --session <id> --target <branch>
@@ -34,12 +35,12 @@ Global options:
   --provider <id>             Select a provider entry, such as claude or pi:openai
   --model <id>                Override orchestrator model
   --api-key <key>             With --provider: replace the saved key of that added model provider
-                              (shared by every profile on this device). Add one with config providers
+                              (of this profile only). Add one with config providers
   -c, --continue              Continue the most recent thread session
   --session <id>              Use a specific thread/session id. A thread on another of your
                               computers is named <computer id>:<thread id>
   --home <dir>                MOUSSE_HOME directory (default: ~/.mousse)
-  --profile <id|slug>         Bind this invocation to a profile (providers stay shared)
+  --profile <id|slug>         Bind this invocation to a profile, with its own providers and keys
   -v, --version               Show version (with --json, also contract versions)
   -h, --help                  Show help
 
@@ -222,6 +223,19 @@ export const CONFIG_HELP = `Usage:
   mousse-cli config get <dotted.path>
   mousse-cli config set <dotted.path> <json-value>
   mousse-cli config providers [--provider <id>] [--model <id>] [--api-key <key>]
+  mousse-cli config providers add <provider> [--this-computer] [--method <id>]
+  mousse-cli config providers sign-in <provider> [--method <id>]
+  mousse-cli config providers sign-out <provider>
+
+Providers belong to one profile: name it with --profile (default: the default profile).
+  add claude                  Give the profile a Claude Code sign-in of its own, and sign in.
+                              Also codex, antigravity, cursor, or a model provider such as openrouter
+  add claude --this-computer  Use the sign-in Claude Code has on this computer. If it has none,
+                              this signs the computer in. Also codex, antigravity, opencode
+  sign-out claude             Sign out in this profile only. This computer's sign-in stays
+
+A sign-in shows its link or code here and takes the answer here, so it works over SSH
+(with ssh -t). Ctrl+C cancels it.
 `
 
 export const DIAGNOSTICS_HELP = `The service samples memory only while the profiler is on (Settings > Labs).
@@ -295,6 +309,8 @@ export function commandHelp(command: string): string | null {
       return NET_HELP
     case 'net-engine':
       return NET_ENGINE_HELP
+    case 'access':
+      return ACCESS_HELP
     case 'bridge':
       return BRIDGE_HELP + '\n' + BRIDGE_HUB_HELP
     case 'workspace':
@@ -353,7 +369,7 @@ export const NET_ENGINE_HELP = `Usage:
   mousse-cli net-engine status
   mousse-cli net-engine devices
   mousse-cli net-engine invite --way lan|tailnet|public|tunnel|relay
-  mousse-cli net-engine join <link> [--both] [--yes]
+  mousse-cli net-engine join <link> [--yes]
   mousse-cli net-engine remove <device>
   mousse-cli net-engine addresses <device> <route>...
   mousse-cli net-engine routes [--lan on|off] [--tailnet on|off] [--public <host:port>] [--tunnel <url>] [--port <N>] [--test]
@@ -367,16 +383,15 @@ computer's profile instead, and --local-profile picks this computer's.
 status shows whether networking is on, this computer's identity and where it listens. devices lists the paired
 computers. A <device> is a device's id, its name or the start of its identity.
 invite shows a pairing code for a computer next to this one, and waits: when that computer asks to join, it asks
-you to confirm. --way is how that computer finds this one now (same network, Tailscale, port forward,
+you to confirm, and what it may do here. --way is how that computer finds this one now (same network, Tailscale, port forward,
 tunnel or relay); once paired it may use every way that is on. It waits until the pairing finishes, the
 code expires or you press Ctrl+C, which ends the invitation.
 join opens a link from Add a device: it shows the other computer's name (as the link gives it) and id, and asks
 whether that id is the one on the other computer's screen. A link with a six-digit code, made by an older version,
 asks for that code instead. It lists the addresses it will contact and asks before dialling. The id and the code are
 checked at the terminal only, never from an argument or a pipe; without a terminal join refuses. --yes skips only
-the address question and also needs a terminal. join pairs one
-way, as Mousse does by default: this computer uses the other one, and the other one can't use this one. --both also
-lets the other computer use this one.
+the address question and also needs a terminal. It asks what the other computer may do here:
+nothing typed, or off, and only this computer uses the other one. ssh add asks it too.
 remove ends a pairing on both computers.
 addresses sets the addresses this computer dials a device at, replacing the ones set before: tcp://host:port,
 wss://host/.../mousse-net/1, ws://127.0.0.1:port/.../mousse-net/1 for a tunnel client on this computer, or ssh://.
@@ -389,6 +404,19 @@ ssh add adds the computer at <target> (user@host, or a name from ~/.ssh/config) 
 agent. It shows the server's key fingerprint and asks you to trust it the first time. Without --profile or --new
 it lists the profiles there and asks which one.
 ssh (no arguments) is what ssh add runs on the other computer. It is not meant to be run by hand.
+`
+
+export const ACCESS_HELP = `Usage:
+  mousse-cli access
+  mousse-cli access set <device> [off|read|full] [--projects all|<project>,...] [--check]
+  mousse-cli access remove <device> [--check]
+
+What each paired computer or phone may do on this computer: off is nothing, read is reading threads and chats and
+changing nothing, full is everything. A new device is off until you pick.
+Without a subcommand it lists the devices. set changes what one may do; --projects says which projects a device on read
+sees, by names or ids separated by commas, where none stands for threads in no project. remove ends every pairing with a
+device. Taking full away stops what the device has running here. --check says what a change would stop, and changes
+nothing. A <device> is named by name or id.
 `
 
 export const NET_HELP = `Usage:
@@ -452,15 +480,10 @@ export const BRIDGE_HELP = `Usage:
   mousse-cli bridge rename <node-id> <name>
   mousse-cli bridge nickname <node-id>|self <name>|--clear
   mousse-cli bridge nicknames
-  mousse-cli bridge block <node-id>
-  mousse-cli bridge unblock <node-id>
   mousse-cli bridge connect <node-id>
   mousse-cli bridge disconnect <node-id>
-  mousse-cli bridge limits <node-id> [--max-mode ask|accept_edits|auto|full] [--terminal on|off]
-    [--editor on|off] [--agent-reach none|launched|all] [--work on|off]
   mousse-cli bridge caps <node-id> --caps read,chat,write,settings
   mousse-cli bridge kind <node-id> computer|phone
-  mousse-cli bridge threads [on|off]
   mousse-cli bridge editor-server [system|mousse]
 
 link makes a connect link: one line of text to paste on the other computer. On the computer
@@ -473,20 +496,15 @@ paste uses a link made on another computer. Without an argument it reads the lin
 prompt, or from --link-file (a private regular file). Joining through a link holds the computer
 that made it until allow; a computer that is set up alone must start over first, which
 --start-over does only after the other computer answers. A device that came in by a link made
-here waits for allow; allow connects it with the "Work on threads" access.
+here waits for allow. It can do nothing here until access set says what it may do.
 
 editor-server chooses which SSH server answers editor connections from your other computers:
 mousse (the default) is Mousse's own, which needs no SSH server on this computer; system is this
 computer's own SSH server (it needs one running, and a key it accepts). Without an argument it
-shows the setting. A Windows computer always uses its own SSH server for now, and a device that had its editor switch on before the endpoint existed keeps using it until that switch is turned off.
-threads turns on (or off) whether your other computers may work on this computer's threads;
-without an argument it shows the setting. It is on by default and only changes this computer.
+shows the setting. A Windows computer always uses its own SSH server for now.
 Only the current authority can invite, revoke or rename nodes, change capabilities or set a
-device's kind. block, unblock and limits act on this computer only, on any computer: a blocked
-device is refused every Bridge call and stream here until unblocked. limits --work off lets one
-device view threads only: it can't start, send to, change or stop threads here. Each bot's Devices
-says which devices use it; a device with --work on and --max-mode full also sets bots up here.
-connect and disconnect also act on this computer only: a device of your list that is not
+device's kind. What a device may do here is set with access: see access help.
+connect and disconnect act on this computer only: a device of your list that is not
 connected here gets nothing from it, and two computers open no session until each connected the
 other. Disconnect ends the device's streams and editor connections here; what it started runs on.
 caps settings is "works on threads"; it is refused for a device not known to be a computer.

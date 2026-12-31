@@ -13,7 +13,7 @@ import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistr
 import type { ProfileId } from '../../shared/profiles/ids'
 import type { ProfilePublicDto, ProfileRecord, ProfileRemovePreview } from '../../shared/profiles/types'
 import { ProfileError, ProfileNotFoundError, ProfileRevisionConflictError } from '../../shared/profiles/errors'
-import { createInstallationPaths, createProfilePaths, type InstallationPaths } from './paths'
+import { createInstallationPaths, createProfilePaths, type InstallationPaths, type ProfilePaths } from './paths'
 import { ProfileManager } from './ProfileManager'
 import { assertOwnedPath, assertProfileId, canonicalizeAbsolutePath } from './pathSafety'
 
@@ -35,7 +35,8 @@ function isProfileBusy(error: unknown): boolean {
 }
 
 export interface ProfileHostShared {
-  providerAuth: ProviderAuthService
+  /** Makes a profile's own key service (`profileProviders`). Only the default profile's uses the environment's keys. */
+  providersOf: (paths: ProfilePaths, environmentKeys: boolean) => ProviderAuthService
   domains: DomainHandlerRegistry
   options?: MmsOptions
   /** Installation-owned ports are installed before a profile starts work. */
@@ -370,7 +371,7 @@ export class ProfileHost {
       activeTurns: live ? countActiveTurns(live) : 0,
       // Unfinished bot activations (running, waiting, paused, queued) end with the profile.
       ownedActivity: { ...(live?.getOwnedActivity() ?? {}), ...(live?.personalBots ? { bots: live.personalBots.ownedActivity() } : {}) },
-      scheduledJobs: live?.scheduled.listJobs().filter((job) => job.enabled).length ?? 0
+      scheduledJobs: live ? [...live.scheduled.listJobs(), ...live.scheduled.channels.list()].filter((job) => job.enabled).length : 0
     }
   }
 
@@ -581,16 +582,25 @@ export class ProfileHost {
     refuseOldProfile(paths.root)
     const config = MousseConfigStore.loadProfile(paths.root, this.installationConfig)
     const isDefault = record.id === this.getDefaultProfileId()
-    const services = new MmsProfileServices(config, this.shared.options, null, paths.root, {
-      providerAuth: this.shared.providerAuth,
-      domains: this.shared.domains,
-      installationHome: this.installation.homeDir,
-      personal: true,
-      profileId: record.id,
-      listProfiles: () => this.manager.list().map((profile) => ({ id: profile.id, displayName: profile.displayName })),
-      inheritProcessEnvironment: isDefault,
-      includeExternalCliConfigs: isDefault
-    })
+    const providerAuth = this.shared.providersOf(paths, isDefault)
+    let services: MmsProfileServices
+    try {
+      await providerAuth.init()
+      services = new MmsProfileServices(config, this.shared.options, null, paths.root, {
+        providerAuth,
+        domains: this.shared.domains,
+        installationHome: this.installation.homeDir,
+        personal: true,
+        profileId: record.id,
+        listProfiles: () => this.manager.list().map((profile) => ({ id: profile.id, displayName: profile.displayName })),
+        inheritProcessEnvironment: isDefault,
+        includeExternalCliConfigs: isDefault
+      })
+    } catch (error) {
+      // Its background reads would go on without a profile.
+      providerAuth.stop()
+      throw error
+    }
     this.shared.configureServices?.(services)
     services.setDaemonReady(() => this.daemonReady)
     try {

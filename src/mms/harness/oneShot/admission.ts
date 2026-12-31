@@ -31,8 +31,10 @@ export function opOfTask(task: OneShotTask | undefined): OneShotOp {
   switch (task) {
     case 'branch_name': return 'branch_name'
     case 'pull_request': return 'pr_draft'
+    case 'pull_request_guide': return 'pr_guide'
     case 'commit_message': return 'commit_message'
     case 'chat_digest': return 'bot_digest'
+    case 'voice_learning': return 'voice_learning'
     default: return 'thread_title'
   }
 }
@@ -138,9 +140,13 @@ export function admit(op: OneShotOp, binding: OneShotBinding, view: AdmissionVie
   if (binding.kind === 'local_thread') {
     if (!local) return no(instanceId, 'not_local', "This thread's model is no longer a local one; the thread keeps its first line.")
     if (!binding.resident) return no(instanceId, 'local_unloaded', 'The local model is not loaded; the thread keeps its first line.')
-  } else if (local) {
+  } else if (local && op !== 'voice_learning' && op !== 'pr_guide') {
+    // Voice Learning and a guide ask only a model the person chose, when they ask for it, and a local one keeps the text
+    // on their own server.
     return no(instanceId, 'local_only', 'A local model names only the threads that run on it.')
   }
+  // What people said is sent once, to a model that is offered no tool: a route that cannot hold that is not used.
+  if ((op === 'voice_learning' || op === 'group_reply') && routeLabel(route) !== 'held') return no(instanceId, 'refused', `${entry.label} cannot promise a single request with no tools.`)
   const effort = binding.kind === 'model' ? binding.effort : undefined
   return Object.freeze({
     op,

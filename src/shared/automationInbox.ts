@@ -1,3 +1,5 @@
+import type { HandedFile } from './handedFiles'
+
 /**
  * The Automations inbox: every run of every automation, with the report its agent gave (`run_report`), what the run
  * is doing apart from that report, the Needs you queue of unresolved items, Tuning notes and per-run usage. The daemon
@@ -14,7 +16,7 @@ export function isRunLevel(value: unknown): value is RunLevel {
 
 export const RUN_LEVEL_LABELS: Record<RunLevel, string> = {
   quiet: 'Quiet',
-  fyi: 'FYI',
+  fyi: 'Done',
   look: 'Worth a look',
   needs_you: 'Needs you'
 }
@@ -45,7 +47,7 @@ export interface RunModelUsage {
 /** Who resolves a Needs you item: the person, or the automation's bot when its Who is a bot. */
 export type InboxAssignee = { kind: 'person' } | { kind: 'bot'; botId: string }
 
-/** Why an item is in Needs you: the report said so, the run failed, or the run waits on an approval or a question. */
+/** Why an item is in Needs you: the report said so, the run failed, or it waits on an approval or question. */
 export type InboxItemKind = 'needs_you' | 'failed' | 'approval' | 'ask'
 
 export interface InboxItem {
@@ -54,9 +56,27 @@ export interface InboxItem {
   kind: InboxItemKind
   assignee: InboxAssignee
   createdAt: string
-  /** Absent while it is open. Only Resolve, or answering its approval or question, sets it; opening the run never does. */
+  /** Absent while it is open. Opening the run closes a `failed` one; the others close when they are answered, or marked as answered. */
   resolvedAt?: string
-  resolvedBy?: 'person' | 'answered'
+}
+
+/** One line of a run's checklist: what is to do, being done, done or failed there. */
+export type RunStepState = 'todo' | 'doing' | 'done' | 'failed'
+export const RUN_STEP_STATES: readonly RunStepState[] = ['todo', 'doing', 'done', 'failed']
+
+export interface RunStep {
+  text: string
+  state: RunStepState
+  /** When it came to this state; absent on one still to do. */
+  at?: string
+}
+
+/** What a run said and made: its last reply, read from its thread (`automations.inbox.answer`). Empty for a run without one. */
+export interface RunAnswer {
+  /** The reply's message in the run's thread, by which its files are read. */
+  messageId?: string
+  text?: string
+  files?: HandedFile[]
 }
 
 /** One run of an automation, newest first in the list. */
@@ -81,6 +101,14 @@ export interface InboxRun {
   /** The report's one line, or why the run failed. */
   summary?: string
   error?: string
+  /** What the run did, step by step, as its agent reports it (`run_report`); absent when it reported none. */
+  steps?: RunStep[]
+  /** With a `needs_you` report: the answers its agent suggests, each sent to the run's thread as a message. */
+  options?: string[]
+  /** How many files its last reply hands over. */
+  files?: number
+  /** When the person opened it. Absent: they have not. */
+  seenAt?: string
   usage: RunModelUsage[]
   /** The run thread's linked pull request. */
   pr?: { number: number; url: string }
@@ -141,11 +169,6 @@ export interface AutomationInbox {
     label: string
     byJob: Record<string, InboxMonthUsage>
   }
-  /**
-   * The last Resolve the person made, for Undo (`u`), and when it was made (`at`): the window offers the newest of every
-   * computer's. A run of another computer is undone there.
-   */
-  undo?: { runId: string; jobName: string; at?: string }
   /** Other computers whose runs are not in this list now (a window's list only). */
   unavailable?: InboxUnavailable[]
   generatedAt: string
@@ -179,17 +202,6 @@ export function openForPerson(run: Pick<InboxRun, 'items'>): boolean {
   return run.items.some((item) => !item.resolvedAt && item.assignee.kind === 'person')
 }
 
-/** Its open items are all a bot's ("Assigned to bots"). */
-export function openForBot(run: Pick<InboxRun, 'items'>): boolean {
-  const open = run.items.filter((item) => !item.resolvedAt)
-  return open.length > 0 && open.every((item) => item.assignee.kind === 'bot')
-}
-
-/** It had items and every one is resolved. */
-export function resolvedRun(run: Pick<InboxRun, 'items'>): boolean {
-  return run.items.length > 0 && run.items.every((item) => item.resolvedAt)
-}
-
 // ── Notifications: the per-automation level filter (the old Tell me) ─────────────────────────────
 
 /**
@@ -201,7 +213,7 @@ export type NotifyLevel = 'needs_you' | 'look' | 'fyi' | 'every'
 export const NOTIFY_LEVEL_LABELS: Record<NotifyLevel, string> = {
   needs_you: 'Needs you',
   look: 'Worth a look',
-  fyi: 'FYI too',
+  fyi: 'Any news',
   every: 'Every run'
 }
 
@@ -226,17 +238,20 @@ function noteDate(at: string): string {
 }
 
 /**
- * The hidden first message of every automation run: what `run_report` is for, the four levels with short examples,
- * what "this" meant in the chat it was made from, and the automation's newest Tuning notes.
+ * The hidden first message of every automation run: what `run_report` is for (its steps, then the four levels with short
+ * examples), that the reply itself is what the person reads, what "this" meant in the chat it was made from, and the
+ * automation's newest Tuning notes.
  */
 export function runReportNotice(input: { name?: string; context?: string; tuning?: readonly Pick<TuningNote, 'kind' | 'text' | 'createdAt' | 'runNumber'>[] }): string {
   const lines = [
-    `[Mousse] The next message comes from an automation${input.name ? ` ("${input.name}")` : ''} that runs on its own; nobody is watching this run.`,
-    'When you are done, call run_report once with how much this run needs the person and one short line saying why. A second call replaces the first.',
-    '- quiet: nothing worth saying. "CI on main is green; nothing changed."',
-    '- fyi: done, worth a line in the log. "Merged 3 patch updates; checks pass."',
-    '- look: the person should look when they can. "checkout.spec failed 3 of 20 reruns."',
-    '- needs_you: the person must decide or act. "lodash 5 breaks 2 tests: pin it or patch the calls?"',
+    `[Mousse] The next message comes from an automation${input.name ? ` ("${input.name}")` : ''} that runs on its own. The person reads it on a page that shows your steps and your last reply, not this chat.`,
+    'Work of more than one step: call run_report with steps before you start, and again with the whole list each time one changes. 2 to 7 steps, a few plain words each: what it will do, then what came of it. "Check free space" becomes "90 GB free on /home".',
+    'When you are done, call run_report with a level and a summary. The summary is the result itself in 2 to 6 words, as a headline: "92 GB free", "19 of 24 connections failed". A later call replaces the one before.',
+    '- quiet: nothing worth saying. "Nothing new"',
+    '- fyi: done, worth a line. "3 patch updates merged"',
+    '- look: the person should look when they can. "checkout.spec failed 3 times"',
+    '- needs_you: the person must decide or act. "Pin lodash or patch it?" Pass options with up to 3 short answers they can press: ["Pin lodash 4", "Patch the calls"]. What they press comes back to you here as their message, and this run goes on: report its steps and its result again.',
+    'Your last reply is what the person reads: the answer first, in a few short lines or one small table, with the numbers they need in it. Attach a file only for what is too long for that, with its main result as the caption.',
     'If you cannot call run_report and there is nothing new, reply with exactly [SILENT].'
   ]
   if (input.context?.trim()) lines.push('', `What this automation is about, from the chat it was made in: ${input.context.trim()}`)

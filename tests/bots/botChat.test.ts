@@ -6,11 +6,13 @@
  * that cannot be written makes the bot stuck rather than run unrecorded (bot-context.md §4).
  */
 import { randomUUID } from 'node:crypto'
-import { readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BotEngine } from '../../src/mms/bots/activation/BotEngine'
-import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
+import { remoteBotMessage } from '../../src/mms/bridge/remote/RemoteBots'
+import { browserTools } from '../../src/mms/run/mcp/appTools/browser'
+import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, stepAfter, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -23,6 +25,7 @@ beforeEach(async () => {
 afterEach(() => f.close())
 
 const home = () => `thread:bot:${botId}`
+const at = () => new Date(f.clock.now).toISOString()
 
 /** A call of a thread tool: the chat uses "use your threads" itself, so without it the call is a wall asking for it. */
 const threadCall = { kind: 'app' as const, tool: 'thread_create', args: {} }
@@ -35,6 +38,107 @@ async function send(text: string, clientRequestId: string) {
   await flush()
   return message
 }
+
+describe('bots.chat.prepare', () => {
+  it("makes the chat's thread ready on the agent its last turn used, and starts no turn", async () => {
+    const prepareThread = vi.fn()
+    f.host.prepareThread = prepareThread
+    await send('hello', 'p1')
+    await runDispatch(f, chatActivation().id)
+    const messages = chatOf(f, botId).length
+    f.bots.service.chatPrepare(botId)
+    expect(prepareThread.mock.calls).toEqual([[f.store.registry(botId)!.homeThreadId, f.store.registry(botId)!.model!.selection.instanceId]])
+    await flush()
+    expect(f.store.laneActivations(botId, 'chat', ['running', 'queued'])).toEqual([])
+    expect(chatOf(f, botId)).toHaveLength(messages)
+    // A paused bot answers nothing, so nothing is started for it; one that is gone is refused.
+    f.bots.service.pause(botId)
+    f.bots.service.chatPrepare(botId)
+    expect(prepareThread).toHaveBeenCalledTimes(1)
+    expect(() => f.bots.service.chatPrepare('bot-ffffffffffff')).toThrow(/No bot/)
+  })
+})
+
+// The time under a reply ("Worked for 12s") is what the bot worked for it, never how long after the owner's message it
+// came. Inputs: a wait between two turns of one activation (the first posted its own message, or nothing), a wait for the
+// owner inside a turn's call (one, two at once, a step in the turn's browser), and a message no turn wrote.
+describe('how long the bot worked for a reply', () => {
+  const HOUR = 3_600_000
+  const times = () => chatOf(f, botId).slice(-2).map((row) => [row.text, row.workedMs])
+
+  it('a reply hours after the message it answers says its own work, also in a chat on another device', async () => {
+    const asked = await send('Start a thread for my notes', 'worked-1')
+    const { id } = chatActivation()
+    const { payload, prepared } = await start(f, id)
+    f.clock.now += 20_000
+    prepared.authority.check(threadCall)
+    await finish(f, payload, 'interrupted', { text: 'May I use your threads?', outcome: { interruptedBy: 'bot_wall' } })
+    f.clock.now += 7 * HOUR
+    await f.bots.service.answer(botId, f.store.openAsks(botId)[0]!.id, 'allow')
+    await flush()
+    const next = await start(f, id, 2)
+    f.clock.now += 12_000
+    await finish(f, next.payload, 'completed', { text: 'Made it.' })
+    expect(times()).toEqual([['May I use your threads?', 20_000], ['Made it.', 12_000]])
+    const reply = chatOf(f, botId).at(-1)!
+    expect(reply.replyTo?.id).toBe(asked.id)
+    expect(remoteBotMessage(reply, botId).workedMs).toBe(12_000)
+    expect(chatOf(f, botId).find((row) => row.id === asked.id)).not.toHaveProperty('workedMs')
+  })
+
+  it('a turn cut off before it said anything counts with the one that went on, without the hours between them', async () => {
+    await send('Sort my notes', 'worked-2')
+    const { id } = chatActivation()
+    const { payload } = await start(f, id)
+    f.clock.now += 30_000
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'daemon_restart' } })
+    f.bots.close()
+    f.clock.now += 7 * HOUR
+    f.bots = new BotEngine(f.host)
+    await f.bots.reconcileOnStartup()
+    const next = await start(f, id, 2)
+    f.clock.now += 12_000
+    await finish(f, next.payload, 'completed', { text: 'Sorted.' })
+    expect(times()).toEqual([['Sort my notes', undefined], ['Sorted.', 42_000]])
+  })
+
+  it.each([
+    ['one call', [[0, 50]]],
+    ['two calls at once', [[0, 40], [10, 50]]]
+  ])('a turn that waits for its owner in the middle leaves the wait out: %s', async (_what, waits) => {
+    await send('What is the weather?', 'worked-3')
+    const { payload, prepared } = await start(f, chatActivation().id)
+    f.clock.now += 5_000
+    const began = f.clock.now
+    const answers = new Map<number, () => void>()
+    const steps = waits.flatMap(([from, to], call) => [{ at: from!, call, asks: true }, { at: to!, call, asks: false }]).sort((a, b) => a.at - b.at)
+    for (const step of steps) {
+      f.clock.now = began + step.at * 60_000
+      if (step.asks) void prepared.authority.waitsForOwner!(() => new Promise<void>((resolve) => answers.set(step.call, resolve)))
+      else answers.get(step.call)!()
+      await flush()
+    }
+    f.clock.now += 4_000
+    await finish(f, payload, 'completed', { text: 'It rains.' })
+    expect(times().at(-1)).toEqual(['It rains.', 9_000])
+  })
+
+  it('a turn that waits for its owner to act in its browser leaves that out too', async () => {
+    await send('Book the table', 'worked-4')
+    const { payload, prepared } = await start(f, chatActivation().id)
+    f.clock.now += 5_000
+    const owner = Promise.withResolvers<{ tabId: string; status: 'resumed' }>()
+    const ask = browserTools({ browser: () => ({ requestHuman: () => owner.promise }) } as never).find((tool) => tool.name === 'browser_request_human')!
+    const asked = ask.handler({ reason: 'Tick the box' }, { caller: { threadId: payload.threadId, runId: payload.runId }, turn: { bot: prepared.authority }, signal: new AbortController().signal } as never)
+    await flush()
+    f.clock.now += HOUR
+    owner.resolve({ tabId: 'tab-1', status: 'resumed' })
+    expect((await asked).isError).toBeFalsy()
+    f.clock.now += 4_000
+    await finish(f, payload, 'completed', { text: 'Booked.' })
+    expect(times().at(-1)).toEqual(['Booked.', 9_000])
+  })
+})
 
 describe('bots.chat.send', () => {
   it('a message sent at a wall stays queued through restart and runs after the owner answers the ask', async () => {
@@ -92,77 +196,40 @@ describe('bots.chat.send', () => {
     }
   })
 
-  // The owner writes again while the bot answers; the bot reads it once its first reply is written (row `t-table`). That
-  // reply is only a draft: what the turn writes after it replaces it (issue #3714, rule 1), and it posts as it was when
-  // the turn writes nothing more (rule 2). Inputs: what the turn writes after it (an answer; nothing, its last words
-  // being that reply; that reply with an applet added; an empty row; only the silent marker), and whether the runtime
-  // says its read cut the turn with no words after it.
+  // What else stays of a turn's words, and where: `botRepliesStay.test.ts`.
   it.each([
-    ['an answer after it', { text: 'Three hosts without Hetzner.', messageId: 't-answer' }, ['Three hosts without Hetzner.']],
-    ['nothing after it', { text: 'Hourly VPS table', messageId: 't-table' }, ['Hourly VPS table']],
-    ['only an applet added to its row', { text: 'Hourly VPS table\n\n[Prices applet]', messageId: 't-table' }, ['Hourly VPS table\n\n[Prices applet]']],
-    ['an empty last row', { text: '', messageId: 't-empty' }, ['Hourly VPS table']],
-    ['only the silent marker', { text: '[SILENT]', messageId: 't-silent' }, ['Hourly VPS table']],
-    ['nothing after it, and the runtime says the read cut it', { text: 'Hourly VPS table', messageId: 't-table', unanswered: true }, []]
-  ] as const)('a reply written before the owner\'s next message waits for the one reply that answers both (%s)', async (_label, end, replies) => {
-    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: `vps-${_label}` })
+    ['its file moved since', '', ['Your plan: plan.md']],
+    ['the turn made an applet since', '\n\n```mousse-applet\n{}\n```', ['Your plan: plan.md', '```mousse-applet\n{}\n```']]
+  ])('a reply posted before the owner\'s next message is not posted again when the turn ends on it (%s)', async (label, added, replies) => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: `plan-${label}` })
     await flush()
-    const activationId = message.activationId!
-    const running = await start(f, activationId)
+    const running = await start(f, message.activationId!)
     const steer = running.prepared.steer!
     steer.attached()
-    const second = await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: `hetzner-${_label}` })
-    const read = steer.take()!
-    expect(read.text).toContain('has not been sent, and what you write next replaces it')
-    steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
-    const posted = () => chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)
-    expect(posted()).toEqual([])
-    await finish(f, running.payload, 'completed', end)
-    expect(posted()).toEqual(replies)
-    const reply = chatOf(f, botId).find((row) => row.activationId === activationId && row.author === 'bot')
-    if (reply) expect(chatOf(f, botId).findIndex((row) => row.id === reply.id)).toBeGreaterThan(chatOf(f, botId).findIndex((row) => row.id === second.message.id))
-    // Cut with no words after the owner's message: the turn goes on to answer it, handed its draft as not sent.
-    if ('unanswered' in end) {
-      expect(f.store.dispatch(activationId, 2)?.prompt.text).toContain('Not sent yet: «Hourly VPS table»')
-      expect(f.store.dispatch(activationId, 2)?.prompt.text).not.toContain('already reached them')
-    } else expect(f.store.get('SELECT 1 FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, `draft:${activationId}`)).toBeUndefined()
+    const drafts = join(f.bots.filesFolder(botId), 'drafts')
+    mkdirSync(drafts)
+    writeFileSync(join(drafts, 'plan.md'), 'Day 1')
+    const text = 'Your plan: [plan.md](drafts/plan.md)'
+    await f.bots.service.chatAccept({ botId, text: 'move drafts to archive', clientRequestId: `move-${label}` })
+    steer.accepted(steer.take()!.token, [{ messageId: 't-1', text, since: at() }])
+    renameSync(drafts, join(f.bots.filesFolder(botId), 'archive'))
+    await finish(f, running.payload, 'completed', { text: text + added, messageId: 't-1' })
+    expect(chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)).toEqual(replies)
   })
 
-  // Two owner messages reach the same turn: each read makes the reply written by then the draft, in place of the one
-  // before, and the turn's last row may be the second snapshot itself, be new, or be empty.
-  it.each([
-    ['the second snapshot is the last row', { text: 'Two have parking.', messageId: 't-2' }, 'Two have parking.'],
-    ['a new last row', { text: 'One has parking and is by the park.', messageId: 't-3' }, 'One has parking and is by the park.'],
-    ['nothing after the second', { text: '', messageId: 't-3' }, 'Two have parking.']
-  ] as const)('two messages that reach one turn: only its last reply shows (%s)', async (_label, end, reply) => {
-    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search flats near the park', clientRequestId: `flats-${_label}` })
+  it('a reply posted before the owner\'s next message whose file is missing keeps its words, and the turn\'s last reply says the file is missing', async () => {
+    const { message } = await f.bots.service.chatAccept({ botId, text: 'Write a plan', clientRequestId: 'plan-gone' })
     await flush()
-    const activationId = message.activationId!
-    const running = await start(f, activationId)
+    const running = await start(f, message.activationId!)
     const steer = running.prepared.steer!
     steer.attached()
-    await f.bots.service.chatAccept({ botId, text: 'with parking', clientRequestId: `parking-${_label}` })
-    const first = steer.take()!
-    steer.accepted(first.token, { messageId: 't-1', text: 'Found three flats.' })
-    await f.bots.service.chatAccept({ botId, text: 'and near a park', clientRequestId: `park-${_label}` })
-    const second = steer.take()!
-    steer.accepted(second.token, { messageId: 't-2', text: 'Two have parking.' })
-    await finish(f, running.payload, 'completed', end)
-    expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot').map((row) => row.text)).toEqual([reply])
-  })
-
-  it('a reply the owner\'s next message reached is posted when the turn then fails', async () => {
-    const { message } = await f.bots.service.chatAccept({ botId, text: 'Search hourly VPS hosts', clientRequestId: 'vps-fails' })
-    await flush()
-    const activationId = message.activationId!
-    const running = await start(f, activationId)
-    const steer = running.prepared.steer!
-    steer.attached()
-    await f.bots.service.chatAccept({ botId, text: 'also hetzner raised prices', clientRequestId: 'hetzner-fails' })
-    const read = steer.take()!
-    steer.accepted(read.token, { messageId: 't-table', text: 'Hourly VPS table' })
-    await finish(f, running.payload, 'failed', { outcome: { error: 'boom' } })
-    expect(chatOf(f, botId).filter((row) => row.activationId === activationId && row.author === 'bot' && row.kind === 'text').map((row) => row.text)).toEqual(['Hourly VPS table'])
+    await f.bots.service.chatAccept({ botId, text: 'when do we meet?', clientRequestId: 'meet-gone' })
+    steer.accepted(steer.take()!.token, [{ messageId: 't-1', text: 'Your plan covers three days: [plan.md](plan.md)', since: at() }])
+    await finish(f, running.payload, 'completed', { text: 'At three.', messageId: 't-2' })
+    const [plan, last, ...more] = chatOf(f, botId).filter((row) => row.activationId === message.activationId && row.author === 'bot').map((row) => row.text)
+    expect(plan).toBe('Your plan covers three days: plan.md')
+    expect(last).toMatch(/deliver an attachment[\s\S]*At three\./)
+    expect(more).toEqual([])
   })
 
   it('a message saved just before Mousse stops is still answered: its activation is queued with it', async () => {
@@ -179,25 +246,22 @@ describe('bots.chat.send', () => {
     expect(f.store.activation(queued.id)?.status).toBe('running')
   })
 
-  it('a reply or run report Mousse stopped before writing is written at startup, once', async () => {
+  it('a run report Mousse stopped before writing is written at startup, once', async () => {
     const engine = f.bots as unknown as { postReply: (...args: unknown[]) => void }
     const postReply = engine.postReply
     engine.postReply = () => {}
-    await send('What came in today?', 'm1')
-    const chat = chatActivation()
-    await runDispatch(f, chat.id, 1, { text: 'Two invoices.' })
     const run = await f.bots.activate({ botId, input: 'Check the inbox', clientRequestId: 'r1' })
     await runDispatch(f, run.id, 1, { text: 'Nothing new.' })
     engine.postReply = postReply
-    expect(f.store.activation(chat.id)?.status).toBe('done')
-    expect(f.store.message(`bm_${chat.id}_d1`)).toBeUndefined()
+    expect(f.store.activation(run.id)?.status).toBe('done')
+    expect(f.store.message(`bm_${run.id}_d1`)).toBeUndefined()
     for (let restart = 0; restart < 2; restart++) {
       f.bots.close()
       f.bots = new BotEngine(f.host)
       await f.bots.reconcileOnStartup()
     }
-    expect(chatOf(f, botId).filter((message) => message.activationId === chat.id || message.activationId === run.id).map((message) => [message.kind, message.text]))
-      .toEqual([['text', 'What came in today?'], ['text', 'Two invoices.'], ['run_report', 'Nothing new.']])
+    expect(chatOf(f, botId).filter((message) => message.activationId === run.id).map((message) => [message.kind, message.text]))
+      .toEqual([['run_report', 'Nothing new.']])
   })
 
   // An older build never showed the report of work on a saved request: a chat turn of its own (`job:work-reply:…`)
@@ -213,7 +277,7 @@ describe('bots.chat.send', () => {
     engine.postReply = postReply
     f.store.run("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.kind', 'work', '$.title', 'Soup', '$.from', id, '$.managedAsk', 'ask_older') WHERE id = ?", run.id)
     const rewriteId = `act_${randomUUID()}`
-    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId))
+    if (rewrite !== 'none') f.store.db.transaction(() => f.bots.queueChatInTx(botId, `job:work-reply:${run.id}:1`, 'The work for your owner ended. Its findings follow.', rewriteId, undefined, { starter: 'local' }))
     if (rewrite === 'posted') {
       f.store.moveActivation(rewriteId, ['queued'], 'done')
       f.bots.chat.post({ botId, author: 'bot', kind: 'text', text: 'Here is what I found: tomato soup.', activationId: rewriteId, lane: 'chat' })
@@ -256,13 +320,13 @@ describe('bots.chat.send', () => {
     const wall = await start(f, walled.id)
     wall.prepared.authority.check(threadCall)
     await finish(f, wall.payload, 'interrupted', { outcome: { interruptedBy: 'bot_wall' } })
-    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatStop(botId, undefined, 'local')
     await send('three', 'm3')
     await runDispatch(f, chatActivation().id, 1, { status: 'failed', outcome: { error: 'provider_error' } })
     await send('four', 'm4')
     const stopping = chatActivation()
     const stopped = await start(f, stopping.id)
-    await f.bots.service.chatStop(botId)
+    await f.bots.service.chatStop(botId, undefined, 'local')
     await finish(f, stopped.payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
     expect(f.afterDispatch.map((entry) => entry.endedBy)).toEqual(['settled', 'wall', 'failed', 'stopped'])
     expect(f.afterDispatch.every((entry) => entry.lane === 'chat' && entry.threadId === home())).toBe(true)

@@ -1,19 +1,15 @@
-import type { EditorAskView } from '../../../../shared/bridge/editorAsk'
-import { accessPresetOf, type AccessPresetFields } from '../../../../shared/net/accessPresets'
-import type { BridgeNodePolicy } from '../../../../shared/net/local'
 import { LOCAL_NETWORK_DENIED_DETAIL, LOCAL_NETWORK_DENIED_SUMMARY, lanInUse, type NetEngineEnded, type NetEngineStatus } from '../../../../shared/netEngine/local'
 import { hostLabel } from '../plusRows'
 import { SHARED_ACCOUNT_DETAIL, SHARED_ACCOUNT_LINE } from '../engineRows'
-import { accessChoice, accessName, asksForWords } from './accessWords'
-import { DEFAULT_ANSWER, type DeviceAsk } from './asks'
 import { deviceIssues, ISSUE_ORDER, oldCopies, type DeviceIssue } from './deviceIssues'
 import type { DeviceView } from './deviceView'
-import type { PageApi } from './pageApi'
+import { canFix, type PageApi } from './pageApi'
+import type { Place } from './place'
+import { changesWays } from './wayCalls'
 
 export interface IssueButton {
   label: string
   run: () => void
-  /** The answer that lets something happen. */
   primary?: boolean
   /** A quiet way out, beside the answer. */
   quiet?: boolean
@@ -22,8 +18,8 @@ export interface IssueButton {
 /** One row of "N things need you". */
 export interface IssueItem {
   id: string
-  /** 0: something waits for a yes (`IssueList` marks its row `data-mousse-decision`). 1: something can't work. 2: something is off, but not in the way. 3: a tidy-up. */
-  order: 0 | 1 | 2 | 3
+  /** 1: something can't work. 2: something is off, but not in the way. 3: a tidy-up. */
+  order: 1 | 2 | 3
   /** The device a click opens. */
   node?: string
   title: string
@@ -35,8 +31,6 @@ export interface IssueItem {
 export interface IssueContext {
   page: PageApi
   views: readonly DeviceView[]
-  asks: readonly DeviceAsk[]
-  editorAsks: readonly EditorAskView[]
   now: number
   /** The page's own reminders (`useKeptDevices`). */
   seen: {
@@ -44,38 +38,13 @@ export interface IssueContext {
     keep: (view: DeviceView) => void
   }
   open: (node: string) => void
-  answer: (ask: DeviceAsk, yes: boolean) => void
-  answerEditor: (ask: EditorAskView, yes: boolean) => void
   fix: (view: DeviceView) => void
 }
 
-/** Everything that needs this owner, what waits for a yes first. */
+/** Everything that needs this owner, the most pressing first. Who waits for a yes is asked above it (`AskBox`). */
 export function issueItems(context: IssueContext): IssueItem[] {
-  const { page, views, asks, editorAsks, now, seen } = context
-  const items: IssueItem[] = [
-    ...editorAsks.map((ask): IssueItem => ({
-      id: `editor-${ask.node}`,
-      order: 0,
-      node: ask.node,
-      title: `Let ${ask.name} open this computer in its editor?`,
-      text: 'That also gives it a shell here, as you.',
-      buttons: [
-        { label: 'Not now', run: () => context.answerEditor(ask, false) },
-        { label: 'Allow', primary: true, run: () => context.answerEditor(ask, true) }
-      ]
-    })),
-    ...asks.filter((ask) => !ask.letting).map((ask): IssueItem => ({
-      id: `ask-${ask.request}`,
-      order: 0,
-      node: ask.node,
-      ...askWords(ask),
-      buttons: [
-        { label: 'Don’t allow', run: () => context.answer(ask, false) },
-        { label: 'Allow', primary: true, run: () => context.answer(ask, true) }
-      ]
-    })),
-    ...computerItems(page, page.status, views)
-  ]
+  const { page, views, now, seen } = context
+  const items = computerItems(page, page.status, views)
   const copies = oldCopies(views, now)
   for (const view of views)
     for (const issue of deviceIssues(view, { kept: seen.isKept(view), oldCopy: copies.has(view.node) }))
@@ -85,7 +54,9 @@ export function issueItems(context: IssueContext): IssueItem[] {
 
 function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, issue: DeviceIssue): IssueItem {
   const { name, node } = view
-  const remove: IssueButton = { label: 'Remove…', quiet: true, run: () => page.remove(node) }
+  const { place } = page
+  // Only what this page can do about it: another computer's page can't do everything that computer can.
+  const remove: IssueButton[] = view.removable ? [{ label: 'Remove…', quiet: true, run: () => page.remove(node) }] : []
   const row = (title: string, text: string, buttons: IssueButton[]): IssueItem => ({
     id: `${issue.kind}-${node}`,
     order: ISSUE_ORDER[issue.kind],
@@ -96,56 +67,26 @@ function deviceItem({ page, seen, open, fix }: IssueContext, view: DeviceView, i
   })
   switch (issue.kind) {
     case 'fix':
-      return row(fixTitle(view), view.fix!.text, [
-        ...(view.fix!.action === 'remove' ? [] : [remove]),
-        { label: view.fix!.button, run: () => fix(view) }
+      return row(fixTitle(view, page.place), view.fix!.text, [
+        ...(view.fix!.action === 'remove' ? [] : remove),
+        ...(canFix(page, view) ? [{ label: view.fix!.button, run: () => fix(view) }] : [])
       ])
     case 'no_way':
-      return row(`${name} has no way to connect`, 'Every way is off.', [{ label: 'Turn one on', run: () => open(node) }])
-    case 'less': {
-      const had = view.engine!.hadAccess!
-      return row(`${name} can do less here than before`, lessWords(had, view.policy), [
-        { label: 'OK', quiet: true, run: () => void page.act('netEngine.accessNotice.dismiss', { node }) },
-        {
-          label: levelOf(had) === 'custom' ? 'Give it back' : `Give back “${accessName(levelOf(had))}”`,
-          run: () => void page.act('bridge.policy', { node, ...had })
-        }
-      ])
-    }
+      return row(`${name} has no way to connect`, 'Every way is off.', changesWays(page) ? [{ label: 'Turn one on', run: () => open(node) }] : [])
     case 'old_copy':
       return row(`There are two ${name}`, 'This one hasn’t been here since the other came. It’s probably the old one.', [
         { label: 'Keep both', quiet: true, run: () => seen.keep(view) },
-        { label: 'Remove the old one…', run: () => page.remove(node) }
+        ...(view.removable ? [{ label: 'Remove the old one…', run: () => page.remove(node) }] : [])
       ])
     case 'stale':
-      return row(`${name} hasn’t been here for 3 months`, 'Still need it?', [remove, { label: 'Keep', run: () => seen.keep(view) }])
+      return row(`${name} hasn’t been here for 3 months`, 'Still need it?', [...remove, { label: 'Keep', run: () => seen.keep(view) }])
   }
 }
 
-function askWords(ask: DeviceAsk): { title: string; text: string } {
-  if (ask.wants) {
-    const { question, line } = asksForWords(ask.wants, ask.has ?? 'none')
-    return { title: question(ask.name), text: line }
-  }
-  return {
-    title: `Let ${ask.name} use this computer?`,
-    text: ask.access ? `It keeps “${accessName(levelOf(ask.access))}”.` : `It gets “${accessName(DEFAULT_ANSWER)}”.`
-  }
-}
-
-const levelOf = (access: AccessPresetFields) => accessPresetOf(access) ?? 'custom'
-
-/** What it could do here before, and what it may now; two sets of single switches have no names to tell them apart. */
-function lessWords(had: AccessPresetFields, now: BridgeNodePolicy | undefined): string {
-  const before = accessName(levelOf(had))
-  const after = now && accessName(accessChoice(now, false))
-  return after && after !== before ? `It had “${before}”. Paired again, it has “${after}”.` : 'It was paired again with fewer rights.'
-}
-
-function fixTitle(view: DeviceView): string {
+function fixTitle(view: DeviceView, place: Place): string {
   const state = view.state
-  if (state?.kind === 'update') return state.who === 'here' ? `This Mousse is too old for ${view.name}` : `${view.name} is too old to connect`
-  if (state?.kind === 'pair_again') return state.why === 'removed_there' ? `${view.name} removed this computer` : `${view.name} needs pairing again`
+  if (state?.kind === 'update') return state.who === 'here' ? `${place.node ? place.name : 'This Mousse'} is too old for ${view.name}` : `${view.name} is too old to connect`
+  if (state?.kind === 'pair_again') return state.why === 'removed_there' ? `${view.name} removed ${place.name}` : `${view.name} needs pairing again`
   return `Pairing with ${view.name} didn’t finish`
 }
 
@@ -219,7 +160,7 @@ function computerItems(page: PageApi, status: NetEngineStatus | undefined, views
       ...endedWords(name, why),
       buttons: [
         // Without a device, Add a device is already open under this.
-        ...(views.length ? [{ label: why === 'removed_there' || why === 'signed_out_there' ? 'Pair again' : 'Try again', quiet: true, run: page.pair }] : []),
+        ...(views.length && page.pair ? [{ label: why === 'removed_there' || why === 'signed_out_there' ? 'Pair again' : 'Try again', quiet: true, run: page.pair }] : []),
         { label: 'OK', run: () => void page.act('netEngine.ended.dismiss', { node }) }
       ]
     })

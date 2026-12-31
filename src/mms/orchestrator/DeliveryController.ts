@@ -4,6 +4,7 @@ import type { DeliveryBatch, DeliveryMessage, DeliveryTrigger, OwnedDelivery, Pr
 import type { BotTurnSteer } from '../bots/activation/dispatcher'
 import type { MessageQueue, SteerRow } from '../run/MessageQueue'
 import { withSpokenSteerPreamble } from '../run/spokenReply'
+import type { SpokenOn } from '../run/voiceAsk'
 
 /**
  * One live turn's delivery of queued messages (steers, agent notes, notices): the single path between the thread's
@@ -48,6 +49,8 @@ export interface DeliveryControllerOptions {
    * thread refuses as a steer). A row refused here is handed back to the orchestrator (`refuse`).
    */
   admits?(item: QueuedMessage): boolean
+  /** A row is about to go to the provider: the run comes from where the row does too from now on (`RunStore.takeIn`). */
+  taking(item: QueuedMessage): void
   /** Rows `admits` refused: the orchestrator makes them ordinary queued messages. */
   refuse?(items: QueuedMessage[]): void
   /** Whether a row counts as a person's message (a person, an owner's bot note, a person's answer to a question). */
@@ -89,7 +92,7 @@ interface Pending {
   token: string
   trigger: DeliveryTrigger
   rows: QueuedMessage[]
-  bot: Array<{ token: string; text: string; spoken?: true }>
+  bot: Array<{ token: string; text: string; spoken?: SpokenOn }>
   /** It carries something `DeliveryExtras` claimed under its token. */
   extras?: true
   /** The adapter reported this token (or the offer failed): the dispatch lock is released. */
@@ -116,6 +119,7 @@ export class DeliveryController implements TurnDeliveryPort {
   private delivery: TurnDelivery | undefined
   private closed = false
   private compacting = false
+  private writing = false
   /** The provider refused a mid-turn offer for good: nothing more goes in mid-turn until its turn ends. */
   private midTurnClosed = false
   /** What runs and what waits when a person's steer last went in by an automatic interrupt (`interruptsNow`). */
@@ -170,7 +174,14 @@ export class DeliveryController implements TurnDeliveryPort {
     }
   }
 
+  writingReply(writing: boolean): void {
+    if (this.writing === writing) return
+    this.writing = writing
+    if (!writing) this.wake()
+  }
+
   async atBoundary(): Promise<boolean> {
+    this.writing = false
     // The provider's next turn may take what a refusal kept for its end.
     this.midTurnClosed = false
     this.autoTried = undefined
@@ -250,6 +261,12 @@ export class DeliveryController implements TurnDeliveryPort {
     if (!pending) return
     this.batches.delete(token)
     this.settleExtras(pending, 'release')
+    // A hidden message is queued again (`markUncertain`): as after a refusal, this provider turn is not offered it over
+    // and over.
+    if (pending.rows.some((item) => item.internal)) {
+      this.midTurnClosed = true
+      this.autoTried = pending.attempt
+    }
     for (const item of pending.rows) this.options.queue.markUncertain(item.id, token)
     // A bot note is the bot's own: it waits for its dispatch's end there, never twice in this turn.
     for (const note of pending.bot) this.options.bot?.handedBack(note.token)
@@ -451,7 +468,7 @@ export class DeliveryController implements TurnDeliveryPort {
     if (this.options.asking() || this.compacting) return false
     if (trigger === 'boundary' || trigger === 'interrupt') return true
     const caps = this.options.caps
-    if (this.midTurnClosed || caps.humanSteerMode === 'turn_end') return false
+    if (this.writing || this.midTurnClosed || caps.humanSteerMode === 'turn_end') return false
     if (person) return caps.humanSteerMode === 'native' || this.options.foreground().length === 0
     return caps.agentNoticeDelivery === 'native_background' || this.options.foreground().length === 0
   }
@@ -469,6 +486,8 @@ export class DeliveryController implements TurnDeliveryPort {
     let resolve!: () => void
     const done = new Promise<void>((r) => (resolve = r))
     const pending: Pending = { token, trigger, rows: [], bot: [], settled: false, done, resolve, attempt, ...(trigger === 'interrupt' ? { stops: this.stopKey() } : {}), ...(automatic ? { automatic: true as const } : {}) }
+    // Before anything is claimed or read: when it fails, nothing goes in.
+    for (const row of queued) this.options.taking(row.item)
     // Held from the first claim: a wake that a claim's own commit causes offers nothing beside it.
     this.inflight = pending
     for (const row of queued) {
@@ -589,7 +608,8 @@ export class DeliveryController implements TurnDeliveryPort {
     if (!unread.length) return undefined
     const person = unread.some((row) => this.isPerson(row.item))
     // While an offer is on its way nothing can be interrupted for it: the click would be refused as stale.
-    const interruptible = person && this.options.caps.interrupt && !this.inflight
+    const cuts = person && this.options.caps.interrupt
+    const interruptible = cuts && !this.inflight
     let reason: SteerWaitReason
     if (this.options.asking()) reason = { kind: 'approval', interruptible: false }
     else if (this.compacting) reason = { kind: 'compaction', interruptible: false }
@@ -615,7 +635,8 @@ export class DeliveryController implements TurnDeliveryPort {
       this.waitKey = key
       this.waitRev++
     }
-    return { runId: this.options.runId, waitRev: this.waitRev, messageIds, reason, since }
+    const offered = cuts && this.inflight && (reason.kind === 'tool' || reason.kind === 'turn_end')
+    return { runId: this.options.runId, waitRev: this.waitRev, messageIds, reason, ...(offered ? { offered: true as const } : {}), since }
   }
 
   private publishState(state: SteerWaitState | undefined): void {

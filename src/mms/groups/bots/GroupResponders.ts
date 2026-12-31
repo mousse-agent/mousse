@@ -1,0 +1,1443 @@
+import { createHash } from 'node:crypto'
+import type { Responder, ResponderCalls, ResponderChange, ResponderComputerCalls, ResponderModel, ResponderPlace, ResponderSettings } from '../../../shared/groupResponders'
+import { GROUP_SEND_MENTIONS, isGroupMessageText, type ChannelInfo, type GroupInfo, type GroupWatchEvent } from '../../../shared/groups'
+import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
+import type { GroupQuestion } from '../../bots/activation/BotEngine'
+import type { GroupSendGuard, GroupService } from '../GroupService'
+import { filesDigest, questionWithFiles } from '../files/questionFiles'
+import type { GroupRights } from '../permissions/rights'
+import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
+import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
+import { fitted, messagesOf } from './replyMessages'
+import { validFileBytes } from '../validation'
+import type { ResponderModels } from './responderModel'
+import { ResponderStore } from './responderStore'
+import { isScheduledSummary } from '../rollups/summaryFormat'
+import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
+
+type CheckedSession = {
+  mode: 'checked'
+  still(): boolean
+  call(method: 'groups.rights.read', input: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>>
+}
+type Authority = GroupRights | CheckedSession
+const checked = (value?: Authority): value is CheckedSession => !!value && typeof value === 'object' && 'mode' in value && value.mode === 'checked'
+
+export interface GroupRespondersDeps {
+  groups: Pick<GroupService, 'call' | 'managed' | 'watch' | 'unwatch'>
+  /** A folder of its own for the bots kept on this computer. */
+  root: string
+  profileId: string
+  /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
+  owner: () => string | undefined
+  models: ResponderModels
+  /** A model a new bot can start on, never one that may bill by use. */
+  suggested?: () => Promise<ResponderModel | undefined>
+  route?: (id: string) => Pick<ResponderSettings, 'instanceId' | 'model'> | undefined
+  personal?: (binding: NonNullable<Kept['personal']>, asker: string, signal: AbortSignal) =>
+    Promise<{ pin: string; instructions: string; version?: number } | undefined>
+  /** A turn of the personal bot with its tools (`BotEngine.answerInGroup`). Only for what its owner asked. */
+  turn?: (question: GroupQuestion, signal: AbortSignal) => Promise<string>
+  /** Whether the model of such a turn takes these pictures with the question. */
+  turnPictures?: ResponderModels['pictures']
+  recoverPersonal?: (groupId: string, botId: string, signal: AbortSignal) => Promise<NonNullable<Kept['personal']> | undefined>
+  codec?: () => SecretCodec
+  /** Whether the client passes on what one bot asks another. Throws while that can't be told. */
+  asks?: () => Promise<boolean>
+  /** As many bots as one message can ask in that Group now. Undefined: any number. */
+  mostAsked?: (groupId: string) => number | undefined
+  /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
+  changed?: (groupId: string) => void
+  /** A missing proof holds work. Runner preferences never establish authority. */
+  rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
+}
+
+type Bot = Kept & { botId: string }
+type Pending = NonNullable<Kept['pending']>
+type Access = { info: GroupInfo; channel: ChannelInfo }
+
+/** A posted answer that another bot of the same person may follow up, and the person whose mention it answered. */
+
+/** One bot with one version of its settings. A save or pause replaces it, and nothing of the old one goes on. */
+type Run = {
+  kept: Bot
+  /** A restored personal cursor must first be matched to the native owner. */
+  restoreOwner?: boolean
+  /** Its name on the Group's watch. */
+  connection: string
+  over: AbortController
+  /** Grows with each word that can change who may do what. An answer checked before it is checked again. */
+  seen: number
+  authority?: Authority
+  /** Never use a roster older than one the bot has already seen. */
+  revision: bigint
+  /** The `seen` its access was last read at. */
+  checked?: number
+  watching: boolean
+  /** The Group's server tells of new messages in this channel. */
+  covered: boolean
+  /** Its mentions were read, so any from now on is answered. */
+  listening: boolean
+  /** Only admins may post in the channel. */
+  closed: boolean
+  /** The last answer could not be made or was refused. */
+  failed: boolean
+  trouble?: 'connecting' | 'unavailable'
+  /**
+   * The version of a personal bot's permissions that an answer rested on, and the newest question of anyone when it held.
+   * Each edit makes a new version, so a later question was asked under this one if it is still the version now.
+   */
+  since?: { version: number; head?: string }
+  /** The question for which it can't be told now whether it is allowed, and until when that is asked again. */
+  doubt?: { messageId: string; until: number }
+  /** The question whose earlier messages could not be read. A read that hangs ends the client, so it is not tried twice. */
+  unread?: string
+  /** What the last permission rested on (`changedSince`). */
+  facts?: Record<string, string>
+  /** The last trouble that was logged. */
+  why?: string
+  asking?: { pending: Pending; stop: AbortController }
+  /** The follow-up this bot writes now, beside its own answers, and those after it. Never kept on disk. */
+  turn?: Promise<void>
+  again: boolean
+  timer?: NodeJS.Timeout
+  wait: number
+  /** Settled once it listens or could not. */
+  begun: Promise<void>
+  begin: () => void
+}
+
+/** This account lost the Group or the channel, or the bot has no place there. */
+class Lost extends Error {}
+/** The Group no longer has the bot. */
+class Gone extends Error {}
+/** Its model can't be used now. */
+class NoModel extends Error {}
+
+const RETRY_MS = 3_000
+const LONGEST_RETRY_MS = 5 * 60_000
+/** As long as it is asked again whether a question is allowed, when that can't be told. */
+const DOUBT_MS = 30_000
+const ANSWER_MS = 5 * 60_000
+/** One that may use tools takes longer. */
+const TURN_MS = 10 * 60_000
+/** Answers that wait for one bot to follow up. Any more are passed over. */
+/** Once more after Mousse stopped during an answer, and then no more. */
+const ASKS = 2
+/** A window that opens waits no longer for a suggestion. */
+const SUGGEST_MS = 300
+const TRIES = 5
+/** The Group took no new bot. */
+const NOT_MADE = new Set<unknown>(['stale_revision', 'invalid_request', 'id_conflict'])
+/** The Group or its client is from before looks. */
+const NO_LOOKS = new Set<unknown>(['unsupported', 'method_not_available', 'update_required'])
+/** The Group refused this answer. Asking again changes nothing. */
+const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'id_conflict', 'limit'])
+const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
+
+const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
+const operation = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
+/** What a save asks for. Its revision only says when. */
+const requestOf = ({ groupId, channelId, memberId, account, botId, name, instructions, instanceId, model, allowed, everyone, followUp, look }: ResponderChange) =>
+  operation(groupId, channelId, memberId, account, botId ?? '', name, instructions, instanceId, model, ...[...allowed].sort(), ...(everyone ? ['everyone'] : []), ...(followUp ? [`follow-up:${followUp}`] : []), ...(look ? [`look:${look}`] : []))
+const savedBy = (kept: Kept | undefined, opId: string) => kept?.saves.find((one) => one.opId === opId)
+/** All that made the bot, and the latest of the others. */
+const recent = (saves: SavedAs[]) => {
+  const edits = saves.filter((one) => one.edit).slice(-32)
+  return saves.filter((one) => !one.edit || edits.includes(one))
+}
+const lookOf = (info: GroupInfo, botId: string) => info.bots.find((bot) => bot.botId === botId)?.look
+const isAt = (kept: ResponderPlace, place: ResponderPlace) =>
+  kept.groupId === place.groupId && kept.channelId === place.channelId && kept.memberId === place.memberId
+const mayAsk = ({ info, channel }: Access, memberId: string) =>
+  !channel.adminsOnly && channel.memberIds.includes(memberId) && info.members.some((member) => member.memberId === memberId)
+
+/** Whether nobody else is in the Group. Anyone who joins changes its revision, which ends an answer under way. */
+const onlyReader = ({ info, channel }: Access, memberId: string) =>
+  info.members.length === 1 && info.members[0]!.memberId === memberId && channel.memberIds.every((id) => id === memberId)
+
+/** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
+
+/** What the model is told of one bot. */
+const settingsOf = ({ name, instructions, instanceId, model, allowed, everyone }: Kept): ResponderSettings =>
+  ({ name, instructions, instanceId, model, allowed: [...allowed], ...(everyone ? { everyone } : {}) })
+
+function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(refusal('withdrawn'))
+    if (signal.aborted) stop()
+    signal.addEventListener('abort', stop, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
+  })
+}
+
+/**
+ * The bots this computer runs in Groups. Each was made here for one channel, and answers only the people chosen for it.
+ *
+ * - A bot gets the words of one mention, its own settings and, when a person asks, the latest messages of its channel
+ *   before that (`earlier`). It has no notes, and no tools but for a personal bot that its owner asks (`turn`).
+ * - Who asks is the member ID the client verified. That person, the owner, the bot and the channel are read again before
+ *   the model is asked and before the answer is posted. A change meanwhile stops the answer or has it checked again.
+ * - Mentions are answered in order, one at a time. What was written before a bot was saved or resumed is never answered.
+ *   What came while this computer was away is.
+ * - An answer is kept before it is posted, and posted under one operation. After a lost reply or a restart the client
+ *   finds it by that and does not post it twice.
+ * - A bot can ask another one by naming it in its answer (`botAsks`). The server passes that on once for each person's
+ *   message, so bots never go round in circles. The other bot answers only while both the person it all began with and
+ *   the owner of the bot that asks may ask it.
+ * - A saved follow-up preference never authorizes disclosure to another bot.
+ */
+export class GroupResponders {
+  /** By bot ID, for `account`. */
+  private readonly runs = new Map<string, Run>()
+  private readonly store: ResponderStore
+  private account?: string
+  private started = false
+  /** Another one after each link change: what was asked before it does nothing after it. */
+  private life = {}
+  private connections = 0
+  /** The last save of each channel. */
+  private readonly saving = new Map<string, Promise<void>>()
+  /** By bot, the changes that were asked for and are not done. */
+  private readonly open = new Map<string, Map<string, string>>()
+  /** Pauses the disk does not say yet, by bot ID. They hold until Mousse closes. */
+  private readonly unkept = new Map<string, Bot>()
+  private reload?: NodeJS.Timeout
+  private discovering?: AbortController
+  /** How each bot was when the windows were last told, by bot ID. */
+  private told = new Map<string, { groupId: string; as: string }>()
+  private telling = false
+
+  constructor(private readonly deps: GroupRespondersDeps) {
+    this.store = new ResponderStore(deps.root, deps.profileId, deps.codec ?? createSecretCodec)
+  }
+
+  async admitted(personal: NonNullable<Kept['personal']>) {
+    const { groupId, channelId, memberId, botId, admission, mousseBotId } = personal
+    const { account } = this.mine()
+    const existing = this.runs.get(botId)
+    if (existing) {
+      // A phone status replay may arrive while startup is waiting for the
+      // same owner record. Wake that run without resetting its cursor.
+      const saved = existing.kept.personal
+      if (saved && isAt(existing.kept, personal) && saved.owner === personal.owner &&
+          saved.mousseBotId === mousseBotId && saved.opId === personal.opId && existing.trouble)
+        void this.kick(existing)
+      return
+    }
+    // Establish the feed cursor even if this device has no model yet.
+    const route = this.deps.route?.(mousseBotId) ?? { instanceId: '', model: '' }
+    const opId = operation('personal', botId)
+    const bot: Bot = {
+      v: 1, profile: this.deps.profileId, account, groupId, channelId, memberId, botId, opId,
+      personal, name: admission.name, instructions: '', allowed: [memberId], instanceId: route.instanceId, model: route.model,
+      enrolled: true, expectedRevision: '0', enabled: true, saves: [{ opId, request: opId }]
+    }
+    this.keep(bot)
+    await this.adopt(bot).begun
+  }
+
+  /** At startup, and after a link changed. */
+  start(): void {
+    this.release()
+    this.started = true
+    this.wake()
+  }
+
+  /** A rights-only update can arrive before the ordinary Group revision. */
+  permissionsChanged(groupId: string): void {
+    for (const run of this.runs.values()) {
+      if (run.kept.groupId !== groupId || !this.alive(run)) continue
+      this.heard(run, { groupId, reason: 'permissions', what: 'rights' })
+    }
+  }
+
+  /** Stops every answer at once. What is kept stays for this account. */
+  stop(): void {
+    this.started = false
+    this.release()
+  }
+
+  /** The Groups changed, or can be reached again: bots that wait try now. */
+  wake(): void {
+    if (!this.started) return
+    const account = this.owner()
+    if (!account) return
+    if (account !== this.account) {
+      this.release()
+      try {
+        for (const kept of this.store.load(account)) if (kept.botId)
+          this.adopt(this.unkept.get(kept.botId) ?? (kept as Bot), true)
+        this.account = account
+      } catch {
+        // The keyring can be locked for a while after a start.
+        this.release()
+        this.reload = setTimeout(() => this.wake(), 60_000)
+        this.reload.unref?.()
+      }
+    }
+    for (const run of this.runs.values()) if (this.unkept.has(run.kept.botId)) this.tryKeep(run.kept)
+    for (const run of this.runs.values()) if (run.kept.enabled && !run.turn && (run.trouble || !run.watching)) void this.kick(run)
+    if (this.deps.recoverPersonal && !this.discovering) {
+      const scan = this.discovering = new AbortController()
+      void this.discover(account, scan.signal).catch(() => {
+        // A lost session or unavailable list can be retried on the next wake.
+      }).finally(() => {
+        if (this.discovering === scan) this.discovering = undefined
+      })
+    }
+  }
+
+  /** A committed add can outlive both the request and this process. Only
+   * look up bots whose key is here and for which no runner was restored. */
+  private async discover(account: string, signal: AbortSignal) {
+    const still = () => !signal.aborted && this.started && this.account === account && this.owner() === account
+    const seen = new Set<string>()
+    let cursor: string | undefined
+    do {
+      const page = await this.deps.groups.call('groups.list', cursor ? { cursor } : {}, signal, true, { still })
+      for (const group of page.groups) {
+        if (!still()) return
+        if (group.discovered || group.unreachable || group.joinedId) continue
+        const { groupId } = group
+        try {
+          const bots = runHere(await this.deps.groups.managed('groups.bots.list', { groupId }, { still }), groupId)
+          for (const botId of bots) {
+            if (!still()) return
+            if (this.runs.has(botId)) continue
+            const binding = await this.deps.recoverPersonal?.(groupId, botId, signal).catch(() => undefined)
+            if (still() && binding?.groupId === groupId && binding.botId === botId && binding.memberId === group.myMemberId)
+              await this.admitted(binding)
+          }
+        } catch {
+          // One inaccessible Group must not prevent recovery in the next.
+        }
+      }
+      cursor = page.next
+      if (!cursor || seen.has(cursor)) return
+      seen.add(cursor)
+    } while (still())
+  }
+
+  /** This profile left or deleted that Group. */
+  left(groupId: string): void {
+    this.discovering?.abort()
+    for (const run of [...this.runs.values()]) if (run.kept.groupId === groupId) this.forget(run)
+    try {
+      this.store.deleteGroup(groupId)
+    } catch {
+      // What stays can only run in a Group this profile no longer has.
+    }
+  }
+
+  /** Whether bots can be set up here now. */
+  available(): boolean {
+    try {
+      return !!this.mine()
+    } catch {
+      return false
+    }
+  }
+
+  /** The same for another of the person's computers, once this one has seen that the person may have a bot there. */
+  async choicesAt(place: ResponderPlace) {
+    const { still } = this.mine()
+    const { info, channel } = await this.read(place)
+    if (!still()) throw refusal('unavailable')
+    if (info.myMemberId !== place.memberId || channel.adminsOnly || !channel.memberIds.includes(place.memberId) ||
+        !(channel.isGeneral || channel.canManage)) throw refusal('access_denied')
+    const { providers, suggested } = await this.choices()
+    return { providers, ...(suggested ? { suggested } : {}) }
+  }
+
+  /** What a new bot can run on here. Asks the Group's server nothing. */
+  async choices({ node }: { node?: string } = {}): Promise<ResponderComputerCalls['groups.responders.choices'][1]> {
+    // Another computer is never answered for with what this one has.
+    if (node) throw refusal('not_available')
+    const { account, still } = this.mine()
+    let timer: NodeJS.Timeout | undefined
+    const late = new Promise<undefined>((resolve) => (timer = setTimeout(() => resolve(undefined), SUGGEST_MS)))
+    const suggested = await Promise.race([this.deps.suggested?.().catch(() => undefined), late])
+    clearTimeout(timer)
+    if (!still()) throw refusal('unavailable')
+    return {
+      account, providers: this.deps.models.providers?.() ?? [],
+      ...(suggested && this.offered(suggested) ? { suggested: { instanceId: suggested.instanceId, model: suggested.model } } : {})
+    }
+  }
+
+  async list(place: ResponderPlace): Promise<ResponderCalls['groups.responders.list'][1]> {
+    if (!validPlace(place)) throw refusal('invalid_params')
+    const at = structuredClone(place)
+    const { account, still } = this.mine()
+    // Not those made while the Group is read.
+    const known = [...this.runs.values()].filter((run) => run.kept.groupId === at.groupId)
+    const { info, channel } = await this.read(at)
+    if (!still()) throw refusal('unavailable')
+    if (info.myMemberId !== at.memberId) throw refusal('access_denied')
+    for (const run of known) if (this.current(run) && !info.bots.some((bot) => bot.botId === run.kept.botId)) this.forget(run)
+    const bots = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, at)).map((run): Responder => {
+      const { botId, name, instructions, instanceId, model, allowed, everyone, followUp } = run.kept
+      const look = lookOf(info, botId)
+      return {
+        botId,
+        name,
+        instructions,
+        instanceId,
+        model,
+        allowed: allowed.filter((id) => channel.memberIds.includes(id)),
+        ...(everyone ? { everyone } : {}),
+        ...(look ? { look } : {}),
+        // One that is gone reads as none, so the next save drops it.
+        ...(followUp && this.follower(run, info) ? { followUp } : {}),
+        state: this.stateOf(run)
+      }
+    })
+    const unrun = await this.unrun(at, account, info, channel, still)
+    if (!still()) throw refusal('unavailable')
+    bots.push(...unrun)
+    const providers = this.deps.models.providers?.()
+    return {
+      account,
+      models: this.deps.models.list().map(({ instanceId, model, label }) => ({ instanceId, model, label })),
+      ...(providers ? { providers } : {}),
+      bots
+    }
+  }
+
+  /** Owned active bots in this channel whose key is here but that have no kept responder yet. */
+  private async unrun(at: ResponderPlace, account: string, info: GroupInfo, channel: ChannelInfo, still: () => boolean): Promise<Responder[]> {
+    const candidates = info.bots.filter((bot) =>
+      bot.ownerMemberId === at.memberId &&
+      !bot.inactive &&
+      !this.runs.has(bot.botId) &&
+      (channel.isGeneral || channel.botIds.includes(bot.botId))
+    )
+    if (!candidates.length) return []
+    let kept: Kept[]
+    let local: string[]
+    try {
+      kept = this.store.forGroup(at.groupId)
+      local = runHere(await this.deps.groups.managed('groups.bots.list', { groupId: at.groupId }, { still }), at.groupId)
+    } catch {
+      return []
+    }
+    if (!still()) throw refusal('unavailable')
+    const unkept = candidates.filter((bot) => local.includes(bot.botId) && !this.runs.has(bot.botId) &&
+      !kept.some((one) => one.botId === bot.botId || (!one.botId && one.account === account && isAt(one, at) && one.name === bot.name)))
+    const out: Responder[] = []
+    for (const bot of unkept) {
+      // One after the other: the client answers so anyway, and refuses more than a few that wait.
+      if (await this.isPersonalBot(at.groupId, bot.botId)) continue
+      if (!still()) throw refusal('unavailable')
+      if (this.runs.has(bot.botId)) continue
+      out.push({
+        botId: bot.botId,
+        name: bot.name,
+        instructions: '',
+        instanceId: '',
+        model: '',
+        allowed: [at.memberId],
+        ...(bot.look ? { look: bot.look } : {}),
+        state: 'not_set_up'
+      })
+    }
+    return out
+  }
+
+  private async isPersonalBot(groupId: string, botId: string): Promise<boolean> {
+    if (this.deps.recoverPersonal) {
+      const binding = await this.deps.recoverPersonal(groupId, botId, new AbortController().signal).catch(() => undefined)
+      if (binding) return true
+    }
+    try {
+      const authority = await this.deps.rights?.(groupId)
+      if (checked(authority) && authority.still()) {
+        const rights = await authority.call('groups.rights.read', { groupId, botId })
+        if (rights.personal === true) return true
+      }
+    } catch {
+      // Without a readable rights record, rely on the personal binding check above.
+    }
+    return false
+  }
+
+  private async adoptable(change: ResponderChange, info: GroupInfo, channel: ChannelInfo, still: () => boolean): Promise<boolean> {
+    const bot = info.bots.find((one) => one.botId === change.botId)
+    if (!bot || bot.ownerMemberId !== change.memberId || bot.inactive) return false
+    if (bot.name !== change.name) throw refusal('invalid_params')
+    if (!(channel.isGeneral || channel.botIds.includes(change.botId!))) return false
+    if (this.store.forGroup(change.groupId).some((kept) => kept.botId === change.botId)) return false
+    const local = runHere(await this.deps.groups.managed('groups.bots.list', { groupId: change.groupId }, { still }), change.groupId)
+    if (!local.includes(change.botId!)) return false
+    if (await this.isPersonalBot(change.groupId, change.botId!)) return false
+    return true
+  }
+
+  /**
+   * Makes a new bot, or changes or resumes one that was made here. A new bot is answered for once it is in the channel
+   * and kept here, and starts to listen behind it (`connecting`); a changed one once it listens or
+   * could not yet. An `opId` stands for one request: repeated, also after a lost answer or a restart, it answers with the
+   * same bot and changes nothing that was done since. A new request goes on with a bot that was never finished.
+   * `allowed`: whether whoever asks still may, checked before each step. `resumes`: whether it may turn on a paused bot.
+   * Another computer may not know of the pause yet, also of one that comes while this is on its way.
+   */
+  async save(input: ResponderChange, allowed: () => boolean = () => true, resumes = true): Promise<ResponderCalls['groups.responders.save'][1]> {
+    if (!validChange(input) || !input.allowed.includes(input.memberId)) throw refusal('invalid_params')
+    const change = structuredClone(input)
+    const { still: mine } = this.mine(change.account)
+    const still = () => mine() && allowed()
+    const { botId, opId } = change
+    if (botId && this.runs.has(botId)) this.open.set(botId, (this.open.get(botId) ?? new Map<string, string>()).set(opId, requestOf(change)))
+    // One at a time in a channel: the next one sees the bot this one makes.
+    const at = operation(change.groupId, change.channelId)
+    const done = (this.saving.get(at) ?? Promise.resolve()).then(() => this.apply(change, still, resumes))
+    const last = done.then(
+      () => undefined,
+      () => undefined
+    )
+    this.saving.set(at, last)
+    void last.then(() => {
+      if (this.saving.get(at) === last) this.saving.delete(at)
+    })
+    return done
+  }
+
+  /** Stops the bot before anything else, also without a connection. When this fails it is not yet kept as paused. */
+  async pause(input: ResponderCalls['groups.responders.pause'][0]): Promise<Record<string, never>> {
+    if (!validPause(input)) throw refusal('invalid_params')
+    this.mine(input.account)
+    const run = this.runs.get(input.botId)
+    if (!run || run.kept.personal || !isAt(run.kept, input)) throw refusal('not_found')
+    const { botId, saves } = run.kept
+    // What was asked before and is not done must not turn it on again.
+    const over = [...(this.open.get(botId) ?? [])].map(([opId, request]): SavedAs => ({ opId, request, edit: true, over: true }))
+    this.open.delete(botId)
+    const next: Bot = { ...run.kept, enabled: false, saves: recent([...saves, ...over.filter(({ opId }) => !saves.some((one) => one.opId === opId))]) }
+    delete next.pending
+    // Its owner decided about it: it is no longer one that waits to be finished.
+    delete next.unfinished
+    this.unkept.set(botId, next)
+    this.adopt(next)
+    this.keep(next)
+    return {}
+  }
+
+  // ---------- making a bot ----------
+
+  private async apply(change: ResponderChange, still: () => boolean, resumes: boolean): Promise<{ botId: string }> {
+    if (!still()) throw refusal('unavailable')
+    const { opId } = change
+    const here = [...this.runs.values()].filter((run) => !run.kept.personal && isAt(run.kept, change))
+    const repeats = here.find((run) => savedBy(run.kept, opId))
+    let made = change.botId ? here.find((run) => run.kept.botId === change.botId) : (repeats ?? here.find((run) => run.kept.unfinished && run.kept.name === change.name))
+    if (change.botId && !made && this.runs.has(change.botId)) throw refusal('not_found')
+    const adopting = !!change.botId && !made
+    if (repeats && repeats !== made) throw refusal('id_conflict')
+    if (made && made.kept.name !== change.name) throw refusal(repeats ? 'id_conflict' : 'invalid_params')
+    const asked: SavedAs = { opId, request: requestOf(change), ...(made ? { edit: true as const } : {}) }
+    let begun = made || adopting ? undefined : this.unanswered(change)
+    const before = savedBy(made?.kept ?? begun, opId)
+    if (before && before.request !== asked.request) throw refusal('id_conflict')
+    if (before?.over) throw refusal('stale_revision')
+
+    const { info, channel } = await this.read(change)
+    if (!still()) throw refusal('unavailable')
+    if (info.myMemberId !== change.memberId) throw refusal('access_denied')
+    if (adopting && !(await this.adoptable(change, info, channel, still))) throw refusal('not_found')
+    if (!still()) throw refusal('unavailable')
+    if (made && !info.bots.some((bot) => bot.botId === made!.kept.botId && bot.ownerMemberId === change.memberId)) {
+      if (this.current(made)) this.forget(made)
+      if (change.botId || before) throw refusal('not_found')
+      made = undefined
+      begun = this.unanswered(change)
+    }
+    if (made && before && !made.kept.unfinished) return { botId: made.kept.botId }
+    if (made && !resumes && !made.kept.enabled && !made.kept.unfinished) throw refusal('stale_revision')
+    if (!this.offered(change)) throw refusal('unsupported')
+    if (!before && info.revision !== change.expectedRevision) throw refusal('stale_revision')
+    if (channel.adminsOnly || !channel.memberIds.includes(change.memberId)) throw refusal('access_denied')
+    if (!change.allowed.every((id) => mayAsk({ info, channel }, id))) throw refusal('invalid_params')
+    const targetBotId = made?.kept.botId ?? (adopting ? change.botId : undefined)
+    if (!channel.isGeneral && !channel.canManage && !(targetBotId && channel.botIds.includes(targetBotId))) throw refusal('access_denied')
+    if (change.followUp && (change.followUp === targetBotId || !this.follower({ kept: change }, info))) throw refusal('invalid_params')
+    // Paused or replaced while the Group was read.
+    if (made && !this.current(made)) throw refusal('stale_revision')
+    if (adopting && this.runs.has(change.botId!)) throw refusal('stale_revision')
+
+    if (adopting) {
+      const botId = change.botId!
+      await this.join(change, botId, still)
+      await this.dress(change, botId, still)
+      if (!still() || this.runs.has(botId)) throw refusal('stale_revision')
+      const { botId: _, look: _look, ...rest } = change
+      const next: Bot = { ...rest, v: 1, profile: this.deps.profileId, botId, saves: [asked], enabled: true, enrolled: true }
+      if (change.everyone) next.everyone = true
+      else delete next.everyone
+      if (change.followUp) next.followUp = change.followUp
+      else delete next.followUp
+      this.keep(next)
+      this.open.get(botId)?.delete(opId)
+      await this.adopt(next).begun
+      return { botId }
+    }
+
+    // It stays off until it is in the channel. Until then each request for it is noted before it goes on.
+    if (made?.kept.unfinished && !before) {
+      const noted: Bot = { ...made.kept, saves: [...made.kept.saves, asked] }
+      this.keep(noted)
+      made.kept = noted
+    }
+    const run = made ?? this.adopt(await this.register(change, asked, begun, still))
+    const { botId } = run.kept
+    // Everyone's bots are in #general: there is nothing to add it to.
+    if (!channel.isGeneral) await this.join(change, botId, still)
+    await this.dress(change, botId, still)
+    // Paused, changed again, removed or signed out meanwhile.
+    if (!still() || this.runs.get(botId) !== run) throw refusal('stale_revision')
+    const { instructions, instanceId, model, allowed, everyone, followUp } = change
+    const saves = savedBy(run.kept, opId) ? run.kept.saves : recent([...run.kept.saves, asked])
+    const next: Bot = { ...run.kept, instructions, instanceId, model, allowed, saves, enabled: true }
+    if (everyone) next.everyone = true
+    else delete next.everyone
+    if (followUp) next.followUp = followUp
+    else delete next.followUp
+    delete next.unfinished
+    delete next.cursor
+    delete next.pending
+    this.keep(next)
+    this.open.get(botId)?.delete(opId)
+    const { begun: listens } = this.adopt(next)
+    // Its watch and first read can take long on a slow connection. The bot is made either way.
+    if (change.botId) await listens
+    return { botId }
+  }
+
+  /** A new bot whose registration was never answered: it is asked about again instead of making a second. */
+  private unanswered(change: ResponderChange): Kept | undefined {
+    const waiting = this.store.load(change.account).filter((kept) => !kept.botId && isAt(kept, change))
+    return waiting.find((kept) => savedBy(kept, change.opId)) ?? waiting.find((kept) => kept.name === change.name)
+  }
+
+  private async register(change: ResponderChange, asked: SavedAs, begun: Kept | undefined, still: () => boolean): Promise<Bot> {
+    const { groupId, name, opId } = change
+    const { botId: _, look: _look, ...rest } = change
+    const fresh: Kept = { ...rest, v: 1, profile: this.deps.profileId, saves: [asked], unfinished: true, enabled: false }
+    let kept = fresh
+    if (begun) kept = savedBy(begun, opId) ? begun : { ...begun, saves: [...begun.saves, asked] }
+    for (; ; kept = fresh) {
+      // Kept first: without it a lost answer would leave a bot nobody runs.
+      this.store.save(kept)
+      try {
+        const { botId } = registered(
+          await this.deps.groups.managed('groups.bots.register', { groupId, opId: kept.opId, expectedRevision: kept.expectedRevision, name }, { still })
+        )
+        if (runHere(await this.deps.groups.managed('groups.bots.list', { groupId }, { still }), groupId).includes(botId)) {
+          if (!still()) throw refusal('unavailable')
+          const bot: Bot = { ...kept, botId }
+          this.store.save(bot)
+          return bot
+        }
+      } catch (error) {
+        if (!NOT_MADE.has(codeOf(error))) throw error
+        this.store.delete(kept)
+        if (kept === fresh) throw error
+        // No bot came of the earlier requests: they mean this one from now on.
+        fresh.saves = kept.saves
+        continue
+      }
+      // The earlier attempt made a bot that was removed since.
+      this.store.delete(kept)
+      if (kept === fresh) throw refusal('not_found')
+    }
+  }
+
+  private tryKeep(bot: Bot): void {
+    try {
+      this.keep(bot)
+    } catch {
+      // Tried again at the next word about the Groups.
+    }
+  }
+
+  /** On disk, and with it any pause that could not be saved before. */
+  private keep(bot: Bot): void {
+    this.store.save(bot)
+    if (this.unkept.delete(bot.botId)) this.tell()
+  }
+
+  /** Adds the bot to its channel. Only the revision the roster was read at can be replaced. */
+  private async join({ groupId, channelId, opId }: ResponderChange, botId: string, still: () => boolean): Promise<void> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const { isGeneral, canManage, name, memberIds, botIds, revision } = await this.deps.groups.call('groups.channels.info', { groupId, channelId })
+      if (isGeneral || botIds.includes(botId)) return
+      if (!canManage) throw refusal('access_denied')
+      try {
+        await this.deps.groups.call(
+          'groups.channels.update',
+          { groupId, channelId, opId: operation(opId, botId, revision), expectedRevision: revision, name, memberIds, botIds: [...botIds, botId] },
+          undefined,
+          false,
+          { still }
+        )
+        return
+      } catch (error) {
+        if (codeOf(error) !== 'stale_revision') throw error
+      }
+    }
+    throw refusal('stale_revision')
+  }
+
+  /**
+   * Gives the bot its look, which the Group keeps for everyone. Before the bot is on, so a request whose answer was lost
+   * gives it again. The look it already has is not sent, also one whose word was lost.
+   */
+  private async dress({ groupId, opId, look }: ResponderChange, botId: string, still: () => boolean): Promise<void> {
+    if (!look) return
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
+      if (!still()) throw refusal('unavailable')
+      if (lookOf(info, botId) === look) return
+      const { revision } = info
+      try {
+        await this.deps.groups.managed('groups.bots.look', { groupId, opId: operation(opId, botId, 'look', revision), expectedRevision: revision, botId, look }, { still })
+        return
+      } catch (error) {
+        // The bot works without one.
+        if (NO_LOOKS.has(codeOf(error))) return
+        if (codeOf(error) !== 'stale_revision') throw error
+      }
+    }
+    throw refusal('stale_revision')
+  }
+
+  // ---------- running ----------
+
+  private owner(): string | undefined {
+    try {
+      return this.deps.owner()
+    } catch {
+      return undefined
+    }
+  }
+
+  private mine(asked?: string): { account: string; still: () => boolean } {
+    const account = this.owner()
+    if (!this.started || !account) throw refusal('unavailable')
+    if (asked !== undefined && asked !== account) throw refusal('stale_revision')
+    if (account !== this.account) this.wake()
+    if (account !== this.account) throw refusal('storage_unavailable')
+    const { life } = this
+    return { account, still: () => this.life === life && this.owner() === account }
+  }
+
+  private offered({ instanceId, model }: ResponderModel): boolean {
+    return this.deps.models.list().some((offer) => offer.instanceId === instanceId && offer.model === model)
+  }
+
+  private stateOf(run: Run): Responder['state'] {
+    if (!run.kept.enabled) return this.unkept.has(run.kept.botId) ? 'unavailable' : 'paused'
+    if (run.trouble) return run.trouble
+    if (run.closed || run.failed || !this.offered(run.kept)) return 'unavailable'
+    return run.listening && run.watching && run.covered ? 'ready' : 'connecting'
+  }
+
+  /** The models here changed: a bot may be able to answer now, or no more. */
+  modelsChanged(): void {
+    this.tell()
+  }
+
+  /** After each change of what `stateOf` reads. Once what runs now is done, tells of each Group where a bot came, went, was changed or is in another state. */
+  private tell(): void {
+    if (this.telling || !this.deps.changed) return
+    this.telling = true
+    queueMicrotask(() => {
+      this.telling = false
+      const models = JSON.stringify(this.deps.models.list())
+      const now = new Map([...this.runs.values()].filter(({ kept }) => !kept.personal).map((run) =>
+        [run.kept.botId, { groupId: run.kept.groupId, as: JSON.stringify([this.stateOf(run), run.kept.saves.at(-1)?.opId, models]) }]))
+      const before = this.told
+      this.told = now
+      const groups = new Set([...before, ...now].flatMap(([botId, { groupId }]) =>
+        before.get(botId)?.as === now.get(botId)?.as ? [] : [groupId]))
+      for (const groupId of groups) this.deps.changed!(groupId)
+    })
+  }
+
+  /** The bot goes on with these settings, and the ones before are over. */
+  private adopt(kept: Bot, restored = false): Run {
+    const old = this.runs.get(kept.botId)
+    if (old) this.retire(old)
+    let begin = () => {}
+    const begun = new Promise<void>((resolve) => (begin = resolve))
+    const run: Run = {
+      kept,
+      restoreOwner: restored && !!kept.personal && !!this.deps.recoverPersonal,
+      connection: `group-responder:${++this.connections}`,
+      over: new AbortController(),
+      seen: 0,
+      revision: 0n,
+      watching: false,
+      covered: false,
+      listening: false,
+      closed: false,
+      failed: false,
+      again: false,
+      wait: RETRY_MS,
+      begun,
+      begin
+    }
+    this.runs.set(kept.botId, run)
+    if (kept.enabled) void this.kick(run)
+    this.tell()
+    return run
+  }
+
+  private retire(run: Run): void {
+    run.over.abort()
+    clearTimeout(run.timer)
+    this.deps.groups.unwatch(run.kept.groupId, run.connection)
+    run.begin()
+  }
+
+  private drop(run: Run): void {
+    this.retire(run)
+    this.runs.delete(run.kept.botId)
+    this.tell()
+  }
+
+  private forget(run: Run): void {
+    this.drop(run)
+    this.unkept.delete(run.kept.botId)
+    this.open.delete(run.kept.botId)
+    this.store.delete(run.kept)
+  }
+
+  private release(): void {
+    this.discovering?.abort()
+    this.discovering = undefined
+    this.life = {}
+    clearTimeout(this.reload)
+    for (const run of [...this.runs.values()]) this.drop(run)
+    this.account = undefined
+  }
+
+  private current(run: Run): boolean {
+    return this.started && !run.over.signal.aborted && this.runs.get(run.kept.botId) === run
+  }
+
+  /** Whether it may still do something. Asked right before each request is written. */
+  private alive(run: Run): boolean {
+    return this.current(run) && run.kept.enabled && this.owner() === run.kept.account
+  }
+
+  private mustLive(run: Run): void {
+    if (!this.alive(run)) throw refusal('withdrawn')
+  }
+
+  /** Has the bot read its mentions, again after the read that runs now. */
+  private kick(run: Run): Promise<void> {
+    clearTimeout(run.timer)
+    run.again = true
+    return (run.turn ??= this.work(run))
+  }
+
+  private async work(run: Run): Promise<void> {
+    await undefined
+    while (run.again && this.alive(run)) {
+      run.again = false
+      try {
+        await this.turn(run)
+        run.trouble = run.why = undefined
+        if (run.covered) run.wait = RETRY_MS
+        else this.later(run)
+      } catch (error) {
+        this.stumbled(run, error)
+      }
+      run.begin()
+      this.tell()
+    }
+    run.turn = undefined
+    run.begin()
+    if (run.again) this.later(run)
+  }
+
+  private later(run: Run, wait = run.wait): void {
+    if (!this.current(run)) return
+    clearTimeout(run.timer)
+    run.timer = setTimeout(() => void this.kick(run), wait)
+    run.timer.unref?.()
+    run.wait = Math.min(run.wait * 2, LONGEST_RETRY_MS)
+  }
+
+  private stumbled(run: Run, error: unknown): void {
+    if (!this.current(run)) return
+    if (error instanceof Gone) return this.forget(run)
+    // What it was doing and the code, never a word of the Group. Said once for each new trouble.
+    const why = `${run.kept.pending?.reply !== undefined ? 'post' : 'read'} ${String(codeOf(error) ?? (error as Error)?.name)}`
+    if (run.why !== why) console.warn('[groups] a bot waits to go on', { why })
+    run.why = why
+    run.trouble = error instanceof Lost || error instanceof NoModel || UNREADABLE.has(codeOf(error)) ? 'unavailable' : 'connecting'
+    // Nothing tells when a lost place is given back.
+    this.later(run, error instanceof Lost ? LONGEST_RETRY_MS : run.doubt && Date.now() < run.doubt.until ? Math.min(run.wait, RETRY_MS) : run.wait)
+  }
+
+  private async authority(run: Run) {
+    this.mustLive(run)
+    const { seen } = run
+    const value = await this.deps.rights?.(run.kept.groupId)
+    this.mustLive(run)
+    if (run.seen !== seen) throw refusal('withdrawn')
+    if (run.kept.personal && !checked(value)) throw refusal('cannot_check')
+    if (!value || typeof value !== 'object' || (checked(value) ? !value.still() : typeof value.permit !== 'function')) throw refusal('cannot_check')
+    run.authority = value
+    if (!run.kept.enrolled) this.commit(run, { enrolled: true })
+    return value
+  }
+
+  private async turn(run: Run): Promise<void> {
+    await this.authority(run)
+    if (run.checked !== run.seen || run.trouble) await this.access(run)
+    if (!run.watching) {
+      await this.watch(run)
+      // Opening the first watch changes the scope of the permission session.
+      if (checked(run.authority) && !run.authority.still()) await this.authority(run)
+    }
+    if (run.restoreOwner) await this.restoreOwner(run)
+    if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).head, pending: undefined })
+    for (;;) {
+      if (run.kept.pending?.reply !== undefined) await this.post(run, true)
+      const page = await this.mentions(run, run.kept.cursor)
+      // Written from here on is answered.
+      run.listening = true
+      run.begin()
+      this.tell()
+      if (BigInt(page.head) < BigInt(run.kept.cursor!)) throw refusal('cannot_check')
+      if (run.since) run.since.head ??= page.head
+      if (!page.mentions.length) return
+      let passed = false
+      for (const mention of page.mentions) {
+        const answered = await this.answer(run, mention)
+        if (!answered) run.kept = { ...run.kept, cursor: mention.cursor, pending: undefined }
+        passed = !answered
+      }
+      if (passed) this.commit(run, {})
+    }
+  }
+
+  private async restoreOwner(run: Run) {
+    const { personal, groupId, botId, channelId, memberId } = run.kept
+    const { authority, seen } = run
+    if (!personal || !checked(authority)) throw refusal('cannot_check')
+    const fresh = await this.deps.recoverPersonal?.(groupId, botId, run.over.signal)
+    this.mustLive(run)
+    if (!fresh || seen !== run.seen || !authority.still() || fresh.groupId !== groupId ||
+        fresh.channelId !== channelId || fresh.botId !== botId || fresh.memberId !== memberId ||
+        fresh.mousseBotId !== personal.mousseBotId || fresh.owner !== personal.owner ||
+        fresh.opId !== personal.opId || fresh.admission.owner !== personal.admission.owner)
+      throw refusal('cannot_check')
+    const next = { ...run.kept, personal: fresh, name: fresh.admission.name }
+    if (fresh.epoch !== personal.epoch) {
+      // No pending response or unread question crosses the login boundary.
+      // Re-prime from the live head even if the earlier watch stayed online.
+      delete next.pending
+      delete next.cursor
+      run.since = run.doubt = undefined
+    }
+    this.keep(next)
+    run.kept = next
+    run.restoreOwner = false
+  }
+
+  private async watch(run: Run): Promise<void> {
+    const { groupId, channelId } = run.kept
+    run.watching = true
+    try {
+      const { revision } = await this.deps.groups.watch({ groupId, channelIds: [channelId] }, run.connection, (event) => this.heard(run, event), run.over.signal)
+      if (revision && BigInt(revision) > run.revision) run.revision = BigInt(revision)
+      run.covered = true
+    } catch (error) {
+      run.watching = false
+      throw error
+    }
+    if (this.alive(run)) return
+    this.deps.groups.unwatch(groupId, run.connection)
+    throw refusal('withdrawn')
+  }
+
+  private heard(run: Run, event: GroupWatchEvent): void {
+    if (!this.current(run)) return
+    const { botId, channelId } = run.kept
+    switch (event.reason) {
+      case 'messages':
+        // An edit starts no bot, but the list of what it has to answer reads otherwise then.
+        if (event.channelId === channelId && event.messages.some((m) => m.mentions?.includes(botId) || m.partial?.includes('text'))) void this.kick(run)
+        return
+      case 'coverage':
+        run.covered = event.channels.some((c) => c.channelId === channelId)
+        this.tell()
+        void this.kick(run)
+        return
+      case 'permissions':
+      case 'revision':
+        if (event.reason === 'revision' && BigInt(event.revision) > run.revision) run.revision = BigInt(event.revision)
+        run.seen++
+        void this.recheck(run)
+        void this.kick(run)
+        return
+      case 'ended':
+        run.seen++
+        run.watching = false
+        run.trouble ??= 'connecting'
+        this.tell()
+        if (run.kept.enrolled || event.error === 'access_denied') {
+          run.asking?.stop.abort()
+        }
+        this.later(run)
+    }
+  }
+
+  /** Stops the model when the person it answers, or the bot, lost their place meanwhile. */
+  private async recheck(run: Run): Promise<void> {
+    const { asking } = run
+    if (!asking) return
+    try {
+      if ((await this.permitted(run, asking.pending)) === undefined) asking.stop.abort()
+    } catch (error) {
+      if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) {
+        console.warn('[groups] a bot stops answering', { code: codeOf(error) ?? (error as Error)?.name })
+        asking.stop.abort()
+      }
+    }
+  }
+
+  /** The channel after the Group, so a change between them shows in their revisions. The client answers one at a time. */
+  private async read({ groupId, channelId }: ResponderPlace): Promise<Access> {
+    const info = await this.deps.groups.call('groups.info', { groupId, includeLook: true })
+    return { info, channel: await this.deps.groups.call('groups.channels.info', { groupId, channelId }) }
+  }
+
+  /** Reads whether the owner and the bot still have their place there. */
+  private async access(run: Run): Promise<Access> {
+    this.mustLive(run)
+    const { seen } = run
+    let found: Access
+    try {
+      found = await this.read(run.kept)
+    } catch (error) {
+      throw codeOf(error) === 'access_denied' ? new Lost() : error
+    }
+    this.mustLive(run)
+    if (found.info.groupId !== run.kept.groupId || found.channel.groupId !== run.kept.groupId ||
+        found.channel.channelId !== run.kept.channelId) throw refusal('cannot_check')
+    const revision = BigInt(found.info.revision)
+    const channelRevision = BigInt(found.channel.revision)
+    if (channelRevision > run.revision) run.revision = channelRevision
+    if (revision > run.revision) run.revision = revision
+    if (revision < run.revision || found.info.revision !== found.channel.revision) throw refusal('cannot_check')
+    this.placed(run, found)
+    run.closed = found.channel.adminsOnly
+    this.tell()
+    run.checked = seen
+    return found
+  }
+
+  /** Throws when the owner or the bot has no place there any more. */
+  private placed({ kept: { botId, memberId } }: Run, { info, channel }: Access): void {
+    if (info.myMemberId !== memberId) throw new Lost()
+    const bot = info.bots.find((one) => one.botId === botId)
+    if (!bot || bot.ownerMemberId !== memberId) throw new Gone()
+    if (bot.inactive || !channel.memberIds.includes(memberId) || !(channel.isGeneral || channel.botIds.includes(botId))) throw new Lost()
+  }
+
+  /** A saved or interrupted answer must still have the exact grant it started with. */
+  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor' | 'botId' | 'askerId'>, textDigest?: string, files = filesDigest((question as Mention).files)) {
+    const { memberId, messageId, botId: from, askerId = memberId } = question
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const { seen } = run
+      const access = await this.access(run)
+      if (run.seen !== seen) continue
+      if (!mayAsk(access, memberId) || !mayAsk(access, askerId)) return this.passed('not in the channel')
+      // A bot that was removed, or taken out of the channel, asks nothing any more.
+      if (from && !askable(access, run.kept.botId).some((bot) => bot.botId === from && bot.ownerMemberId === memberId)) return this.passed('the asking bot is gone')
+      const authority = await this.authority(run)
+      const { groupId, channelId, botId, memberId: hostId, pending } = run.kept
+      const old = pending?.messageId === messageId ? pending : undefined
+      const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still())
+      if (!still()) continue
+      if (!run.watching) throw refusal('cannot_check')
+      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return this.passed('another question')
+      const hash = textDigest ?? old?.proof?.textDigest
+      if (!hash) return this.passed('no question')
+      // Asked again for a kept answer, the question is known by what was kept of it.
+      const attached = textDigest ? files : old?.proof?.filesDigest
+      if (old && textDigest && old.proof?.filesDigest !== attached) return this.passed('other files')
+      const proofOf = (grant: string) => ({ grant, textDigest: hash, ...(attached ? { filesDigest: attached } : {}) })
+      if (checked(authority)) {
+        // A notification (or a saved answer) is no proof. Re-read the signed question
+        // between the roster and rights reads, both at the same Group revision.
+        const page = await this.mentions(run, run.kept.cursor)
+        if (!still()) continue
+        const row = page.mentions.find(m => m.cursor === question.cursor)
+        if (!row || row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
+            row.botId !== from || row.askerId !== question.askerId ||
+            row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash || filesDigest(row.files) !== attached) return this.passed(row ? 'the question changed' : 'the question is not listed')
+        if (row.allowed === undefined) return this.unsure(run, question, !!old)
+        if (row.allowed !== true) return this.passed('not allowed')
+        const { personal } = run.kept
+        const asks = await this.asks()
+        if (!still()) continue
+        const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
+          const { text, mentions, left } = written(reply, access, botId, asks, asked)
+          if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
+          return this.deps.groups.managed('groups.bots.reply', {
+            groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {})
+          }, { still: current })
+        }
+        const note = asks ? askNote(access, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
+        if (personal) {
+          const selected = this.deps.route?.(personal.mousseBotId)
+          if (!selected || !this.offered(selected)) throw new NoModel()
+          const { instanceId, model } = selected
+          const route = () => {
+            const current = this.deps.route?.(personal.mousseBotId)
+            return current?.instanceId === instanceId && current.model === model && this.offered(selected)
+          }
+          const proof = await this.deps.personal?.(personal, askerId, run.over.signal)
+          if (!still()) continue
+          if (!proof) return this.passed('no proof of the personal bot')
+          // The owner of the bot that asks needs the same yes as the person it asks for.
+          const caller = from ? await this.deps.personal?.(personal, memberId, run.over.signal) : undefined
+          if (!still()) continue
+          if (from && !caller) return this.passed('no proof for the asking bot')
+          if (!route()) throw new NoModel()
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '' }
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []))
+          if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+          if (run.doubt?.messageId === messageId) {
+            // A yes that came with an edit made after the question is none for it.
+            const same = old || (proof.version !== undefined && proof.version === run.since?.version)
+            run.doubt = undefined
+            if (!same) return this.passed('allowed is not known for when it was asked')
+          }
+          if (proof.version !== undefined && proof.version !== run.since?.version) run.since = { version: proof.version }
+          run.facts = facts
+          run.kept = { ...run.kept, instanceId, model }
+          return {
+            still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions, note, publish, info: access.info,
+            alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
+          }
+        }
+        const rights = await authority.call('groups.rights.read', { groupId, botId }, run.over.signal)
+        if (!still()) continue
+        if (rights.groupId !== groupId || rights.botId !== botId || rights.personal !== false ||
+            typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
+            String(rights.version) !== access.info.revision) throw refusal('cannot_check')
+        if (!rights.set) return this.passed('no rights set')
+        const facts = { revision: access.info.revision }
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []))
+        if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+        run.facts = facts
+        return {
+          still, proof: proofOf(grant), note, publish, info: access.info
+        }
+      }
+      // That log says nothing of what one bot asks another.
+      if (run.kept.personal || from) return this.passed('no checked session')
+      const permit = await authority.permit({ groupId, channelId, botId, hostId, memberId, messageId, textDigest: hash }, run.over.signal)
+      this.mustLive(run)
+      if (!still()) continue
+      if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
+      return { still, proof: proofOf(permit.grant), note: '', info: access.info, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
+    }
+    throw refusal('unavailable')
+  }
+
+  /**
+   * Whether the owner who asked this bot may still ask it, and still is the only reader, for a call that waited for their
+   * Send. The question itself is answered by then. Undefined when that is over; rejects when it can't be checked now.
+   */
+  async stillAlone({ groupId, groupBotId, memberId }: { groupId: string; groupBotId: string; memberId: string }): Promise<{ still(): boolean } | undefined> {
+    if (!this.started || !this.account || this.account !== this.owner()) throw refusal('unavailable')
+    const run = this.runs.get(groupBotId)
+    if (!run?.kept.personal || run.kept.groupId !== groupId || run.kept.memberId !== memberId || !this.alive(run)) return undefined
+    // Without the watch nothing would tell of a change after this.
+    if (!run.watching || run.restoreOwner) throw refusal('cannot_check')
+    const { seen } = run
+    try {
+      const access = await this.access(run)
+      if (!onlyReader(access, memberId) || !mayAsk(access, memberId)) return undefined
+      const authority = await this.authority(run)
+      if (!checked(authority)) return undefined
+      const proof = await this.deps.personal?.(run.kept.personal, memberId, run.over.signal)
+      const still = () => this.alive(run) && run.watching && run.seen === seen && authority.still()
+      if (!still()) throw refusal('cannot_check')
+      return proof ? { still } : undefined
+    } catch (error) {
+      if (error instanceof Lost || error instanceof Gone) return undefined
+      throw error
+    }
+  }
+
+  /**
+   * Whether a question of a personal bot is allowed can't be told now, as while the Group changes. Rejects, so it is asked
+   * again soon, for a short time and only when the answer can count for the moment it was asked: `asked` before with a yes,
+   * or asked under a version that is known. Passed over otherwise. Nothing reaches the model or the Group meanwhile.
+   */
+  private unsure(run: Run, { messageId, cursor }: Pick<Mention, 'messageId' | 'cursor'>, asked: boolean): undefined {
+    // The model is at work: what it says is checked again before it is posted.
+    if (run.asking) throw refusal('cannot_check')
+    if (run.doubt?.messageId !== messageId) run.doubt = { messageId, until: Date.now() + DOUBT_MS }
+    const known = asked || (run.since?.head !== undefined && BigInt(cursor) > BigInt(run.since.head))
+    if (known && Date.now() < run.doubt.until) throw refusal('cannot_check')
+    run.doubt = undefined
+    return this.passed('allowed is not known')
+  }
+
+  /** A question or an answer is passed over: why goes to the log, never a word of the Group or who it is about. */
+  private passed(why: string): undefined {
+    console.warn('[groups] a bot passes a question over', { why })
+    return undefined
+  }
+
+  /** What an answer rested on that is another now, by name only. */
+  private changedSince({ facts }: Run, now: Record<string, string>): string {
+    if (!facts) return 'the grant is another since a restart'
+    return 'changed since it was asked: ' + Object.keys(now).filter((key) => facts[key] !== now[key]).join(', ')
+  }
+
+  /** Asked each time: the client can be replaced by another version while Mousse runs. */
+  private async asks(): Promise<boolean> {
+    return (await this.deps.asks?.()) ?? false
+  }
+
+  private async mentions(run: Run, after?: string): Promise<Mentions> {
+    const { groupId, botId } = run.kept
+    const { authority } = run
+    const guard: GroupSendGuard = { still: () => this.alive(run) && (!checked(authority) || authority.still()) }
+    const bots = await this.asks()
+    this.mustLive(run)
+    let reply: unknown
+    try {
+      reply = await this.deps.groups.managed('groups.bots.mentions', { groupId, botId, ...(after === undefined ? {} : { after }), ...(bots ? { bots } : {}) }, guard)
+    } catch (error) {
+      // Mousse Plus may not know a new bot yet, which passes. A key that is not here does not.
+      if (codeOf(error) === 'access_denied' && !runHere(await this.deps.groups.managed('groups.bots.list', { groupId }, guard), groupId).includes(botId)) throw new Lost()
+      throw error
+    }
+    this.mustLive(run)
+    const page = mentionsPage(reply, groupId, botId, after, bots)
+    if (!guard.still()) throw refusal('cannot_check')
+    // A personal row without a decision cannot become a fresh question if
+    // a grant is added later. Other rows in this page can still be answered.
+    if (!run.kept.personal && page.mentions.some(row => (row.allowed !== undefined) !== checked(authority))) throw refusal('cannot_check')
+    return page
+  }
+
+  /** Saves how far the bot has come. */
+  private commit(run: Run, patch: Pick<Kept, 'cursor' | 'pending' | 'enrolled'>): void {
+    this.mustLive(run)
+    const next: Bot = { ...run.kept, ...patch }
+    if (!next.pending) delete next.pending
+    this.store.save(next)
+    run.kept = next
+  }
+
+  /** False when the mention is passed over: nothing is saved then. */
+  private async answer(run: Run, mention: Mention): Promise<boolean> {
+    this.mustLive(run)
+    const { cursor, messageId, memberId, botId, askerId, text, files } = mention
+    const { pending, channelId } = run.kept
+    const asks = pending?.messageId === messageId ? pending.asks : 0
+    // Of another channel: that is no question for it.
+    if (mention.channelId !== channelId) return false
+    const unknown = !!run.kept.personal && mention.allowed === undefined
+    const doubt = run.doubt?.messageId === messageId ? run.doubt : undefined
+    const why = mention.allowed === false ? 'not allowed' : mention.truncated || !isGroupMessageText(text) ? 'not read whole'
+      : asks >= ASKS ? 'asked too often' : doubt && Date.now() >= doubt.until ? 'allowed is not known' : undefined
+    if (why) {
+      if (doubt) run.doubt = undefined
+      this.passed(why)
+      return false
+    }
+    if (unknown) return !!this.unsure(run, mention, false)
+    const digest = createHash('sha256').update(text).digest('hex')
+    let permit = await this.permitted(run, mention, digest)
+    if (!permit) return false
+    if (!permit.still()) throw refusal('withdrawn')
+    // The bot's own tools are its owner's: nobody else's question ever reaches them, whoever may ask it. Nor does another
+    // bot's, whose `memberId` is only its owner's: that person asked nothing.
+    const turn = run.kept.personal && !botId && memberId === run.kept.memberId ? this.deps.turn : undefined
+    // A try that was cut off may have acted: the second one can only read the web.
+    const alone = permit.alone === true && !asks
+    // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
+    // What one bot asks another is all that one gets.
+    const earlier = botId ? undefined : await untilStopped(this.earlier(run, mention, permit.info, !!turn && alone), run.over.signal)
+    if (!permit.still()) {
+      // Something changed during that read. Whoever asks must be allowed now, or nothing reaches the model.
+      permit = await this.permitted(run, mention, digest)
+      if (!permit) return false
+      // Which messages it may get depends on who reads the channel.
+      if (!permit.still() || (permit.alone === true && !asks) !== alone) throw refusal('withdrawn')
+    }
+    const allowed = permit
+    if (!this.offered(run.kept)) throw new NoModel()
+    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), asks: asks + 1, proof: allowed.proof }
+    this.commit(run, { pending: current })
+
+    const { personal, groupId, name } = run.kept
+    const stop = new AbortController()
+    const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(turn ? TURN_MS : ANSWER_MS)])
+    run.asking = { pending: current, stop }
+    let reply = ''
+    try {
+      const settings = { ...settingsOf(run.kept), instructions: [allowed.instructions ?? run.kept.instructions, allowed.note].filter(Boolean).join('\n') }
+      reply = await untilStopped((async () => {
+        const attached = files && await this.withFiles(run, mention, files, allowed.still, signal, (images) => (turn ? this.deps.turnPictures : this.deps.models.pictures)?.(settings, images) === true)
+        const given = earlier === undefined ? attached : { text: withEarlier(earlier, attached?.text ?? text), images: attached?.images ?? [] }
+        if (!turn) return this.deps.models.reply(settings, given?.text ?? text, signal, given?.images)
+        return turn({
+          botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions: settings.instructions,
+          ...(given ? { given } : {}),
+          alone, ...(allowed.place ? { place: allowed.place } : {}), ...(asks ? { again: true as const } : {})
+        }, signal)
+      })(), signal)
+    } catch (error) {
+      this.mustLive(run)
+      if (!stop.signal.aborted) console.warn('[groups] a bot could not answer', { code: codeOf(error) ?? (error as Error)?.name })
+    } finally {
+      run.asking = undefined
+    }
+    if (!messagesOf(reply).length) {
+      run.failed = !stop.signal.aborted
+      this.tell()
+      this.commit(run, { cursor, pending: undefined })
+      return true
+    }
+    // `asked` tells it from an answer that an earlier version kept.
+    this.commit(run, { pending: { ...current, reply, ...(messagesOf(reply).some(tagsMany) ? { asked: {} } : {}) } })
+    await this.post(run)
+    return true
+  }
+
+  /**
+   * The latest messages of the bot's channel before the question, as its owner, who is in the channel, reads them. Everyone
+   * who can read the answer can read them too. `own`: only the owner's and the bot's, as the turn may hold the owner's
+   * private tools and must not be steered by anybody else. A failed read never costs the answer: the bot is told of it.
+   */
+  private async earlier(run: Run, { sequence, messageId }: Mention, info: GroupInfo, own: boolean): Promise<string | undefined> {
+    if (run.unread === messageId) return EARLIER_UNREAD
+    const { groupId, channelId, memberId, botId } = run.kept
+    const { authority } = run
+    const guard: GroupSendGuard = { still: () => this.alive(run) && (!checked(authority) || authority.still()) }
+    try {
+      return await earlierMessages({ groupId, channelId, before: sequence }, info, botId,
+        (input) => this.deps.groups.call('groups.history', input, undefined, false, guard),
+        // A scheduled summary is posted as the owner's message, with what others said.
+        own ? (message) => (message.botId ? message.botId === botId : message.memberId === memberId && !isScheduledSummary(message.text)) : undefined)
+    } catch (error) {
+      run.unread = messageId
+      console.warn('[groups] a bot answers without the earlier messages', { code: codeOf(error) ?? (error as Error)?.name })
+      return EARLIER_UNREAD
+    }
+  }
+
+  /** The question with its files. They are read only while the answer is allowed, and nothing is given once it is not. */
+  private async withFiles(run: Run, mention: Mention, files: NonNullable<Mention['files']>, allowed: () => boolean, signal: AbortSignal, pictures: Parameters<typeof questionWithFiles>[3]) {
+    const { groupId, botId, channelId } = run.kept
+    const { messageId } = mention
+    // The server checks for each piece that the bot, not only its owner, reads the channel.
+    const guard: GroupSendGuard = { still: () => !signal.aborted && allowed() }
+    // Without a checked session nothing reads the question again before the answer goes out, so no file is bound to it.
+    const read = !checked(run.authority) ? undefined : async (index: number, offset: string) => {
+      const piece: unknown = await this.deps.groups.managed('groups.files.read', { groupId, botId, channelId, messageId, index, offset }, guard)
+      if (!validFileBytes(piece, offset)) throw refusal('unavailable')
+      return piece
+    }
+    const question = await questionWithFiles(mention.fallback ? '' : mention.text, files, read, pictures, signal)
+    if (!guard.still()) throw refusal('withdrawn')
+    return question
+  }
+
+  /**
+   * Posts the messages of the answer that is kept, in order, each once whoever asked is checked again. After a lost reply
+   * or a restart those that are there already are passed over, and the first one that may not be posted ends the rest.
+   */
+  private async post(run: Run, recovering = false): Promise<void> {
+    const { botId, pending } = run.kept
+    const { cursor, messageId, reply } = pending!
+    for (const [n, text] of messagesOf(reply!).entries()) {
+      // The first keeps the operation of an answer that was one message, also of an earlier version.
+      const opId = n ? operation(botId, messageId, String(n)) : operation(botId, messageId)
+      if (!(await this.postMessage(run, pending!, opId, text, recovering, n))) break
+    }
+    this.commit(run, { cursor, pending: undefined })
+  }
+
+  /** Whether the message is there now. False when it may not be: nothing after it is posted either. */
+  private async postMessage(run: Run, pending: Pending, opId: string, text: string, recovering: boolean, n: number): Promise<boolean> {
+    const { groupId, botId } = run.kept
+    const { authority } = run
+    /** What the client has of this message: it was posted, it may be on its way, or nothing. */
+    const held = async (live: { still(): boolean }): Promise<'posted' | 'kept' | 'nothing'> => {
+      try {
+        const status = await this.deps.groups.managed('groups.bots.reply.status', { groupId, botId, opId }, { still: () => this.alive(run) && live.still() })
+        if (!live.still()) throw refusal('cannot_check')
+        return settledReply(status) ? 'posted' : 'kept'
+      } catch (error) {
+        if (codeOf(error) !== 'unknown_operation') throw error
+        return 'nothing'
+      }
+    }
+    if (recovering && checked(authority) && pending.proof && (await held(authority)) === 'posted') return true
+    // Kept before the message is sent: tried again after a lost answer, it must be the same. It starts with all of them, and
+    // only the server's refusal makes it fewer: what is known of its limits is missing while the connection comes back.
+    const choose = (which: Asked) => this.commit(run, { pending: { ...run.kept.pending!, asked: { ...run.kept.pending!.asked, [n]: which } } })
+    const { asked } = run.kept.pending!
+    if (tagsMany(text) && !asked?.[n]) choose(!asked ? 'old' : (await this.asks()) ? 'all' : 'none')
+    for (let attempt = 0; attempt < TRIES; attempt++) {
+      const permit = await this.permitted(run, pending)
+      if (!permit) return false
+      try {
+        if (!permit.still()) continue
+        posted(await permit.publish(opId, text, permit.still, run.kept.pending!.asked?.[n]))
+        run.failed = false
+        this.tell()
+        return true
+      } catch (error) {
+        const code = codeOf(error)
+        if ((code === 'withdrawn' || code === 'stale_revision') && this.alive(run)) continue
+        // The server takes the shorter list only. The same operation can go with that, but only while nothing is kept of
+        // this one: the same refusal can come before the client looks at what it keeps of an earlier try.
+        if (code === 'update_required' && run.kept.pending!.asked?.[n] === 'all' && checked(authority)) {
+          const now = await held(authority)
+          if (now === 'posted') return true
+          if (now === 'kept') throw refusal('unavailable')
+          choose('first')
+          continue
+        }
+        // An earlier version did not keep whether its client passed on what one bot asks another. It keeps this answer in
+        // another form, so nothing of this one went out: it asked nobody.
+        if (code === 'id_conflict' && run.kept.pending!.asked?.[n] === 'old') {
+          choose('none')
+          continue
+        }
+        if (!REFUSED.has(code)) throw error
+        run.failed = true
+        this.tell()
+        console.warn('[groups] a bot answer was refused', { code })
+        return false
+      }
+    }
+    throw refusal('unavailable')
+  }
+
+  // ---------- following up ----------
+
+  /** The bot chosen to follow this one up: another one of the same person, run here, in this channel. */
+  private follower({ kept }: { kept: ResponderPlace & Pick<Kept, 'account' | 'followUp'> & { botId?: string } }, info?: GroupInfo): Run | undefined {
+    const to = kept.followUp ? this.runs.get(kept.followUp) : undefined
+    if (!to || to.kept.personal || to.kept.botId === kept.botId || to.kept.account !== kept.account || !isAt(to.kept, kept)) return undefined
+    return !info || info.bots.some((bot) => bot.botId === to.kept.botId && bot.ownerMemberId === kept.memberId) ? to : undefined
+  }
+}

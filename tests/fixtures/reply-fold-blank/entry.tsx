@@ -41,13 +41,17 @@ function turn(thread: string, index: number): UIMessage[] {
 const long = (tag: string, paragraphs: number) =>
   Array.from({ length: paragraphs }, (_, p) => `${tag}-${p} ${prose(p, 50)}`).join('\n\n')
 
+/** A long message that answers `count` quotes one by one, each quote a pill in the bubble. */
+const quoted = (count: number) =>
+  Array.from({ length: count }, (_, index) => `> quote-${index} ${prose(index, 24)}\n\n${prose(index + 3, 16)}`).join('\n\n')
+
 type Scenario = {
   /** The thread opens at its newest page with older messages above it (the transcript is tail-anchored). */
   earlier?: boolean
   /** Where the reader is when the change comes: at the end, a little up from it, or far up in the thread. */
   at: 'end' | 'near' | 'far'
   /** What comes. */
-  change: 'turn-end-fold' | 'turn-end-fold-queued' | 'steer-agent' | 'steer-own' | 'show-less' | 'agent-turn' | 'long-reply-then-end'
+  change: 'turn-end-fold' | 'turn-end-fold-queued' | 'steer-agent' | 'steer-own' | 'steer-quotes' | 'own-turn-quotes' | 'show-less' | 'agent-turn' | 'long-reply-then-end'
 }
 
 /** The pill above the composer changes the room it takes from the end while the reader is up in the thread. */
@@ -175,12 +179,13 @@ const pillRoom = createPillRoom()
         await sample(40)
         break
       case 'steer-agent':
-      case 'steer-own': {
-        // A long message steered into the running reply: another agent's, or the person's own.
+      case 'steer-own':
+      case 'steer-quotes': {
+        // A long message steered into the running reply: another agent's, or the person's own, plain or full of quotes.
         const steered = {
           id: `${name}-steer`,
           role: 'user',
-          parts: [{ type: 'text', text: long('steer', 30) }],
+          parts: [{ type: 'text', text: scenario.change === 'steer-quotes' ? quoted(16) : long('steer', 30) }],
           metadata: { steered: true, ...(scenario.change === 'steer-agent' && { origin: { kind: 'agent', threadId: 'other' } }) },
         } as unknown as UIMessage
         messages = [...messages, steered]
@@ -209,16 +214,18 @@ const pillRoom = createPillRoom()
         await sample(40)
         break
       }
-      case 'agent-turn': {
-        // Another agent's long message starts a new turn of this thread.
+      case 'agent-turn':
+      case 'own-turn-quotes': {
+        // A long message starts a new turn of this thread: another agent's, or the person's own, full of quotes.
         const finished = messages
         render(name, finished, 'ready', false)
         await frames(4)
         const incoming = {
-          id: `${name}-u-agent`,
+          id: scenario.change === 'agent-turn' ? `${name}-u-agent` : `optimistic:${name}-u-own`,
           role: 'user',
-          parts: [{ type: 'text', text: long('agent', 30) }],
-          metadata: { origin: { kind: 'agent', threadId: 'other' } },
+          ...(scenario.change === 'agent-turn'
+            ? { parts: [{ type: 'text', text: long('agent', 30) }], metadata: { origin: { kind: 'agent', threadId: 'other' } } }
+            : { parts: [{ type: 'text', text: quoted(16) }] }),
         } as unknown as UIMessage
         messages = [...finished, incoming]
         render(name, messages, 'streaming', false)

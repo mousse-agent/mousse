@@ -46,7 +46,6 @@ const sink = (): TurnSink => new Proxy({} as TurnSink, { get: () => () => undefi
 const host = (mcp: { url: string; token: string } | null): AdapterHost => ({
   bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
   tools: {},
-  context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: (text) => text }
 })
 const input = (overrides: Partial<TurnInput> = {}): TurnInput => ({
   runId: 'run-1', attemptId: 'a-1', threadId: 'thread-1', cwd: '/work', instanceId: 'claude-subscription', model: 'sonnet', llmProvider: 'claude-subscription',
@@ -61,7 +60,6 @@ describe('Claude subscription attachment', () => {
     writeFileSync(join(standalone, 'AGENTS.md'), 'STANDALONE RULES')
     const client: ClaudeSubscriptionClient = {
       chat: vi.fn(async (chat: ClaudeSubscriptionChatInput) => { seen.push(chat); return 'ok' }),
-      commitConversation: vi.fn(),
       standaloneWorkspace: () => standalone,
       configured: () => true
     }
@@ -133,7 +131,6 @@ describe('Claude subscription attachment', () => {
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
       const adapter = new ClaudeSubscriptionAdapter(() => ({
         chat: async (chat) => { provider.resolve(chat); return 'ok' },
-        commitConversation: vi.fn(),
         standaloneWorkspace: () => root,
         configured: () => true
       }), () => integrations)
@@ -218,7 +215,6 @@ describe('Claude subscription attachment', () => {
       const provider = Promise.withResolvers<ClaudeSubscriptionChatInput>()
       const adapter = new ClaudeSubscriptionAdapter(() => ({
         chat: async (chat) => { provider.resolve(chat); return 'ok' },
-        commitConversation: vi.fn(),
         standaloneWorkspace: () => root,
         configured: () => true
       }), () => integrations)
@@ -437,7 +433,7 @@ function fakeAcp(http: boolean, sent: Sent[]) {
 describe('Antigravity attachment', () => {
   it('the Antigravity adapter passes the server and the session text only when the bridge attaches one', async () => {
     const seen: Array<Parameters<AntigravityClient['chat']>[0]> = []
-    const client: AntigravityClient = { chat: vi.fn(async (chat) => { seen.push(chat); return 'ok' }), commitConversation: vi.fn(), configured: () => true }
+    const client: AntigravityClient = { chat: vi.fn(async (chat) => { seen.push(chat); return 'ok' }), configured: () => true }
     const adapter = antigravityAdapter(() => client)
     await adapter.startTurn(input({ llmProvider: 'antigravity' }), sink(), control, host(MCP))
     await adapter.startTurn(input({ llmProvider: 'antigravity' }), sink(), control, host(null))

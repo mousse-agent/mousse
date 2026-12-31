@@ -372,6 +372,7 @@ function startRequest(f: Awaited<ReturnType<typeof agentFixture>>, record: Retur
     revisionId: record.head!.revisionId,
     actor: { kind: 'workflow', definitionId: record.definitionId, definitionRevision: record.semanticHash },
     source: 'gui',
+    starter: 'local',
     input: {},
     installationPolicy: {
       allowedTools: ['workflow.node', 'workflow.agent', 'read', 'write'],
@@ -407,6 +408,7 @@ function runningManifest(f: Awaited<ReturnType<typeof agentFixture>>, request: S
     cancellationId: randomUUID(),
     actor,
     source: request.source,
+    starter: request.starter,
     state: 'running',
     journalSeq: 1,
     limits: {},
@@ -546,7 +548,7 @@ describe('workflow agent worktrees', () => {
       const request = startRequest(f, record)
       await f.agents.prepare(request, record)
       const policy = policyOf(f)
-      const manifest = runningManifest(f, request, policy)
+      const manifest = { ...runningManifest(f, request, policy), permissionMode: 'accept_edits' as const }
       f.setManifest(manifest)
       const agentResponses = new Map([
         ['left-bytes', [

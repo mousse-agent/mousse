@@ -16,7 +16,7 @@ import { PiStubAdapter } from '../support/piStub'
 import type { AdapterHost, ProviderAdapter, TurnResult } from '../../src/mms/harness/adapter'
 import type { BearerTurn, TurnSettlement } from '../../src/mms/run/mcp/McpCredentials'
 import type { McpAttachmentProvider } from '../../src/mms/run/mcp/MousseMcpServer'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
@@ -70,7 +70,7 @@ function setup() {
   const claude = runtime('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES)
   const codex = runtime('codex', CODEX_CAPABILITIES)
   let stored: unknown
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
+  const instances = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
   const harness = testHarness({ adapters: [pi, claude.adapter, codex.adapter], instances, profileHome: home })
   const mcp = attachment()
   harness.setMcpAttachment(mcp.provider)
@@ -88,7 +88,7 @@ function setup() {
       input: { runId: extra.runId ?? 'run-1', attemptId: 'a', threadId: 'thread-1', cwd: null, instanceId, model: 'm', llmProvider: instanceId, modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: extra.signal ?? new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
       control: { delivery: noDelivery(), heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
+      host: { tools: {} },
       ...(extra.app === null ? {} : { app: extra.app ?? app() })
     }
     return harness.startTurn(spec).result

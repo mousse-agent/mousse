@@ -5,6 +5,7 @@ import { bugReportsClient } from '../../services/bugReportsClient'
 import { useBugReportStore, watchPendingBugReports, type OpenBugReport } from '../../stores/bugReportStore'
 import { useAppStore } from '../../stores/appStore'
 import { Modal } from '../ui/Modal'
+import { Checkbox } from '../ui/Tick'
 import '../../styles/bugReports.css'
 import { errorMessage } from '../../lib/errorText'
 
@@ -130,7 +131,7 @@ function BugReportDialog({ open }: { open: OpenBugReport }) {
           <textarea id={bodyId} className="bug-report-input bug-report-body" value={body} rows={9} disabled={phase.at === 'sending'} onChange={(event) => setBody(event.target.value)} />
         </label>
         <label className="bug-report-check">
-          <input type="checkbox" checked={include} disabled={phase.at === 'sending'} onChange={(event) => setInclude(event.target.checked)} />
+          <Checkbox checked={include} disabled={phase.at === 'sending'} onChange={(event) => setInclude(event.target.checked)} />
           <span>Include diagnostics</span>
           <span className="bug-report-muted">App and OS version, recent error log lines</span>
         </label>

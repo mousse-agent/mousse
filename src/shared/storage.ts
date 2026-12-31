@@ -186,14 +186,15 @@ export const STORAGE_USAGE_KIND_LABELS: Record<StorageUsageKind, string> = {
 }
 
 /**
- * A named part of a kind, shown under it in the kind view: the spare worktrees, the browser's cache and its site data,
- * and the parts of Other. A reader that does not know a part counts the entry under its kind as before.
+ * A named part of a kind, shown under it in the kind view: the files kept with threads, the spare worktrees, the
+ * browser's cache and its site data, and the parts of Other. A reader that does not know a part counts the entry under its kind as before.
  */
-export type StorageUsagePart = 'spare' | 'cache' | 'site-data' | 'tools' | 'bot-files' | 'run-database' | 'search-index'
+export type StorageUsagePart = 'thread-files' | 'spare' | 'cache' | 'site-data' | 'tools' | 'bot-files' | 'run-database' | 'search-index'
 
-export const STORAGE_USAGE_PARTS: readonly StorageUsagePart[] = ['spare', 'cache', 'site-data', 'tools', 'bot-files', 'run-database', 'search-index']
+export const STORAGE_USAGE_PARTS: readonly StorageUsagePart[] = ['thread-files', 'spare', 'cache', 'site-data', 'tools', 'bot-files', 'run-database', 'search-index']
 
 export const STORAGE_USAGE_PART_LABELS: Record<StorageUsagePart, string> = {
+  'thread-files': 'Files in threads',
   spare: 'Spare worktrees',
   cache: 'Cache',
   'site-data': 'Sign-ins and site data',
@@ -234,6 +235,12 @@ export interface StorageUsageSnapshot {
   entries: StorageUsageEntry[]
   /** Display names for the ids used by `entries`, nothing else. */
   names: { projects: Record<string, string>; threads: Record<string, string> }
+}
+
+/** The files kept with archived threads that can be removed, or were: their space and how many. */
+export interface ArchivedThreadFiles {
+  bytes: number
+  files: number
 }
 
 export interface UsageMachine { node: string; name: string }
@@ -315,6 +322,7 @@ export interface UsagePartRow {
 }
 
 const PART_ORDER: Record<string, readonly (StorageUsagePart | 'logs')[]> = {
+  threads: ['thread-files'],
   worktrees: ['spare'],
   browser: ['cache', 'site-data'],
   other: ['tools', 'bot-files', 'run-database', 'search-index', 'logs']
@@ -322,7 +330,7 @@ const PART_ORDER: Record<string, readonly (StorageUsagePart | 'logs')[]> = {
 const REST_LABEL: Record<string, string> = { worktrees: 'Other worktrees', browser: 'Other browser data', other: 'Everything else' }
 
 /**
- * The parts of a kind in the kind view, biggest first, with the rest of the kind last: the spare worktrees; the browser's
+ * The parts of a kind in the kind view, biggest first, with the rest of the kind last: the files kept with threads (whose rest is not a row); the spare worktrees; the browser's
  * cache and its site data; Other's agent tools' data, files bots saved, run history, search index, logs and everything else. Empty
  * for a kind with no parts, or whose rows name none (a reply from an older version).
  */
@@ -347,7 +355,7 @@ export function usageParts(rows: readonly MachineUsageEntry[], kind: StorageUsag
   }
   parts.sort((a, b) => b.bytes - a.bytes)
   const rest = sums.get('rest')
-  if (rest) parts.push({ key: `${kind}:rest`, label: REST_LABEL[kind]!, bytes: rest, share: total > 0 ? rest / total : 0 })
+  if (rest && REST_LABEL[kind]) parts.push({ key: `${kind}:rest`, label: REST_LABEL[kind]!, bytes: rest, share: total > 0 ? rest / total : 0 })
   return parts
 }
 

@@ -55,8 +55,7 @@ describe('notifications of another computer’s bots', () => {
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     // Out of the viewer's reach until the first test adds it.
     keeper = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Server keeper', description: 'keeper', clientRequestId: 'tellings-bot-1' })).bot.id
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [] })
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    owner.mms.botPrivacy.set(keeper, true)
     // A window that shows notifications is open on the viewer.
     viewer.mms.setTellingWindows(1)
   }, 300_000)
@@ -64,7 +63,7 @@ describe('notifications of another computer’s bots', () => {
 
   it('tells nothing of what a bot had when it came into reach, tells a new message once, and withdraws it once read on the owner', async () => {
     const before = say('Restarted the web server.', 'now')
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
+    owner.mms.botPrivacy.set(keeper, false)
     await listedUpTo(before.id)
     expect(viewer.mms.bridge.remoteBots.row(ownerOnViewer, keeper)?.telling.attention.map((entry) => entry.id)).toEqual([before.id])
     await quietFor()
@@ -94,11 +93,22 @@ describe('notifications of another computer’s bots', () => {
     await vi.waitFor(() => expect(shown()).toHaveLength(1), { timeout: 30_000 })
     expect(shown()[0]).toMatchObject({ title: 'Server keeper', body: 'Restore the backup now?', sound: false, rows: [{ botId: ref(keeper), messageId: away.id }] })
 
-    // Just after it is back: told as usual, and what came while away is not told again.
-    const next = say('The disk is nearly full.', 'now')
-    await vi.waitFor(() => expect(shown()).toHaveLength(2), { timeout: 30_000 })
+    // Once it is back what follows is told as usual, and nothing is told twice. In the first moment the two computers may
+    // still move to another connection: what comes just then is caught up with too, so it has no sound either.
+    const said = [away.id]
+    let next = away
+    await vi.waitFor(async () => {
+      next = say('The disk is nearly full.', 'now')
+      said.push(next.id)
+      const telling = await vi.waitFor(() => {
+        const found = told().find((each) => each.rows.some((row) => row.messageId === next.id))
+        expect(found).toBeDefined()
+        return found!
+      }, { timeout: 30_000 })
+      expect(telling.sound).toBe(true)
+    }, { timeout: 30_000, interval: 500 })
     await quietFor()
-    expect(told().slice(count).map((telling) => [telling.rows.map((each) => each.messageId), telling.sound])).toEqual([[[away.id], false], [[next.id], true]])
+    expect(told().slice(count).map((telling) => telling.rows.map((each) => each.messageId))).toEqual(said.map((id) => [id]))
     owner.mms.personalBots!.markRead(keeper, next.seq)
     await vi.waitFor(() => expect(shown()).toEqual([]), { timeout: 30_000 })
   }, 180_000)

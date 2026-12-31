@@ -1,12 +1,13 @@
 import type { LiveSubject } from '../../../shared/bridge/live'
 import type { NodeId } from '../../../shared/net'
 import type { MmsProfileServices } from '../../MmsProfileServices'
-import type { SqliteNodePolicy } from '../../net/store/nodePolicy'
+import { DevicesRevision, DeviceAccessHost } from '../../access/DeviceAccessHost'
+import type { SqliteDeviceAccess } from '../../net/store/deviceAccess'
 import { botTerminalOwner } from '../../../shared/bots/personal/terminal'
 import { botTalkUsages } from '../remote/botTalkUsage'
 import { MmsRemoteBackend } from '../remote/MmsBackend'
 import { ModelListRevision } from '../remote/modelListRevision'
-import { DevicesHost, devicesHostPorts, DevicesRevision } from '../routed/devicesHost'
+import { DevicesHost } from '../routed/devicesHost'
 import { botsFeedSource, botStreamSource } from './bots'
 import { ListsSource, type ListsServices } from './lists'
 import type { LiveViewsOptions } from './LiveViews'
@@ -19,7 +20,7 @@ const LISTENERS = 256
 /** Where each kind of live view of this profile comes from. */
 export function liveSources(
   services: MmsProfileServices,
-  policy: Pick<SqliteNodePolicy, 'get' | 'saved' | 'list' | 'onChange'>
+  access: Pick<SqliteDeviceAccess, 'onChange'>
 ): LiveViewsOptions['source'] {
   const emitters: Array<{ getMaxListeners(): number; setMaxListeners(count: number): unknown } | undefined> = [
     services.orchestrator,
@@ -35,18 +36,16 @@ export function liveSources(
 
   const threads = new MmsRemoteBackend(services)
   const models = new ModelListRevision({ harness: services.harness, settings: services.settings })
-  const devices = new DevicesRevision(new DevicesHost(devicesHostPorts(services, policy)), { policy, events: services.events })
-  const limits: ConstructorParameters<typeof ThreadSource>[3] = {
-    of: (reader) => policy.get(reader).maxPermissionMode,
-    onChange: (listener) => policy.onChange(listener)
-  }
+  const page = [services.deviceAccess ?? new DeviceAccessHost(services), new DevicesHost(services)]
+  const digest = async () => (await Promise.all(page.map((host) => host.digest()))).join('.')
+  const devices = new DevicesRevision({ digest }, { access, events: services.events })
 
   return (subject: LiveSubject, reader: NodeId) => {
     switch (subject.kind) {
       case 'lists':
-        return { source: new ListsSource(services as unknown as ListsServices, { models, devices, groups: services.groupsMark }) }
+        return { source: new ListsSource(services as unknown as ListsServices, { models, devices, groups: services.groupsMark, voiceLearning: services.voiceLearning.mark, messages: services.orchestrator.parentMessages }) }
       case 'thread':
-        return { source: new ThreadSource(services, threads, subject.threadId!, limits) }
+        return { source: new ThreadSource(services, threads, subject.threadId!) }
       case 'terminal':
         return {
           source: new TerminalSource(services, subject.botId ? botTerminalOwner(subject.botId) : subject.threadId!, subject.ptyId!),

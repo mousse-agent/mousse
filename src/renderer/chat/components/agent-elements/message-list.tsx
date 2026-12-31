@@ -32,12 +32,15 @@ import { collectThreadImages } from "./image-sources";
 import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard";
 import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
+import { watchReading } from "../../../lib/transcriptSelection";
 import { LiveMarkdown } from "./live-markdown";
-import { ReplyImageMessage, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
+import { ReplyTurnContext } from "./paced-markdown";
+import { ReplyImageMessage, ReplyPictures, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
 import { errorAction, offersRollback } from "../../adapters/mousseToUI";
 import { useTurnActions } from "./turn-actions";
+import { copiedLinkText } from "../../../../shared/linkPreview";
 import { sentMessageWords } from "../../../lib/composerReply";
 import { ReviewWithMenu } from "../../../components/ReviewModelMenu";
 import type { CustomToolRendererProps } from "./types";
@@ -97,12 +100,17 @@ import {
   partitionTurnSegments,
   SUBAGENT_BURST_GAP_MS,
   isCompactionRow,
+  isWorkCompaction,
   isProviderRetryRow,
   settleFinishedTurn,
+  showsMore,
   turnAnswer,
   type AssistantToolItem,
+  isModelSwitch,
   turnFoldParts,
+  turnSections,
   noticeRuns,
+  betweenRuns,
   partWorkTimes,
   turnWaitSpans,
   activeMs,
@@ -115,7 +123,7 @@ import { RepeatThisMenu } from "../../../components/automations/RepeatThis";
 import { TurnEditSummary } from "./turn-edit-summary";
 import { SpiralLoader } from "./spiral-loader";
 import { showChatOnly } from "../../../../shared/chatOnly";
-import { handedFilesOf } from "../../../../shared/handedFiles";
+import { handedFilesOf, shownPicturesOf } from "../../../../shared/handedFiles";
 import { hasSpeechAttachments, type SpeechAttachments } from "../../../readAloud/speechText";
 import { ReadAloudButton, useIsReadingAloud } from "../../../readAloud/ReadAloudButton";
 import { useVisiblePromptIds } from "./use-visible-prompt-ids";
@@ -142,6 +150,7 @@ import {
 } from "./virtual/turn-window";
 import { useTurnWindow } from "./virtual/use-turn-window";
 import { createEndFollower, type EndFollower } from "./virtual/end-follower";
+import { useSentPop } from "./virtual/use-sent-pop";
 import { captureFoldHold, runFoldHold, type FoldHold } from "./virtual/fold-hold";
 import { TurnIdContext } from "./turn-context";
 import { countRender } from "./render-counts";
@@ -1084,11 +1093,13 @@ export function MessageToolbar({
  * user wrote: they join the reply in progress, in place, with only their
  * structured notice kept (their text is what the model reads).
  */
-export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; end?: TurnEndMark };
+export type Turn = { userMsg?: UIMessage; assistantMsgs: UIMessage[]; /** Its runs that were cut off. */ ends?: TurnEndMark[] };
 
-/** Why a turn was cut off before it finished (a Stop, a restart, a crash), read from Mousse's line for it. */
+/** Why a run was cut off before it finished (a Stop, a restart, a crash), read from Mousse's line for it. */
 export type TurnEndMark = {
   messageId: string;
+  /** The run it cut off. */
+  runId?: string;
   cause: TurnEnd["cause"];
   /** With `crash`: what brought Mousse down, when known (`disk_full`). */
   reason?: TurnEnd["reason"];
@@ -1115,6 +1126,7 @@ function turnEndMark(marker: UIMessage, end: TurnEnd): TurnEndMark {
     const stoppedAt = end.cause === "user" || end.cause === "agent" || end.cause === "launcher" ? readCreatedAt(marker) : null;
     mark = {
       messageId: marker.id,
+      runId: messageTurnId(marker),
       cause: end.cause,
       ...(end.reason ? { reason: end.reason } : {}),
       ...(end.tools?.length ? { tools: end.tools } : {}),
@@ -1151,15 +1163,20 @@ export function readSteerGroup(message: UIMessage): UIMessage[] | undefined {
 /** True for a steered message the agent does not have yet: still sending, waiting, or its delivery uncertain. */
 function isPendingSteer(message: UIMessage): boolean {
   const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
-  return message.id.startsWith("optimistic:") || state === "waiting" || state === "uncertain";
+  return message.id.startsWith("optimistic:") || state === "waiting" || isHeldSteer(message);
 }
 
-/** True when a turn segment is a steer group whose messages are still sending or unread. */
-function isPendingSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[]): boolean {
+/** True for a steered message that stays unread for a reason: the turn says what it waits for, or its delivery is uncertain. */
+function isHeldSteer(message: UIMessage): boolean {
+  const state = (message.metadata as { steerState?: unknown } | undefined)?.steerState;
+  return state === "held" || state === "uncertain";
+}
+
+/** True when a turn segment is a steer group and `test` holds for its messages. */
+function isSteerSegment(segment: TurnSegment, answerMsgs: readonly UIMessage[], test: (group: UIMessage[]) => boolean): boolean {
   if (segment.kind !== "message") return false;
   const group = readSteerGroup(answerMsgs[segment.msgIndex]!);
-  if (!group || group.length === 0) return false;
-  return group.every(isPendingSteer);
+  return Boolean(group?.length) && test(group!);
 }
 
 /** True for a message the person sent: not an agent's or a bot's, not a notice, and with something to show. */
@@ -1200,24 +1217,32 @@ function steerGroupRow(members: UIMessage[]): UIMessage {
   return row;
 }
 
+/** A model switch that sits just ahead of its own prompt: saved threads can hold one stamped a moment too early. */
+function isSwitchOf(message: UIMessage, prompt: UIMessage | undefined): boolean {
+  if (prompt?.role !== "user" || isSteeredMessage(prompt) || isResultNotice(prompt) || !isModelSwitch(message)) return false;
+  return messageTurnId(message) !== undefined && messageTurnId(message) === messageTurnId(prompt);
+}
+
 export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
   const turns: Turn[] = [];
   let current: Turn | null = null;
-  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those the
-  // agent has and those that still wait are two: what it does now shows between them.
+  // Messages steered into the reply one after another, with nothing of the reply between them: one block. Those it
+  // holds back for a reason are a second one: what it does now shows between them. One just sent joins the first at
+  // once, where it is once read, a moment later.
   let steered: UIMessage[] = [];
   const flushSteered = () => {
     if (!steered.length || !current) return;
     current.assistantMsgs.push(steerGroupRow(steered));
     steered = [];
   };
-  // A cut-off turn's marker goes to the turn its run opened (the user message with its `turnId`), wherever it sits:
-  // a boot writes it after newer turns. One with no such turn (an older line) goes to the turn it falls inside.
+  // A cut-off run's marker goes to the turn the run opened (the user message with its `turnId`) or went on in (a
+  // wake-up), wherever it sits: a boot writes it after newer turns. One with no such turn (an older line) goes to the
+  // turn it falls inside.
   const endMarkers: Array<{ marker: UIMessage; end: TurnEnd; inside: Turn | null }> = [];
 
-  for (const msg of messages) {
+  for (const [index, msg] of messages.entries()) {
     if (msg.role === "user" && current && isSteeredMessage(msg) && !isResultNotice(msg)) {
-      if (steered.length && !isPendingSteer(steered[steered.length - 1]!) && isPendingSteer(msg)) flushSteered();
+      if (steered.length && !isHeldSteer(steered[steered.length - 1]!) && isHeldSteer(msg)) flushSteered();
       steered.push(msg);
       continue;
     }
@@ -1238,8 +1263,10 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
         continue;
       }
       if (current) turns.push(current);
-      current = { userMsg: msg, assistantMsgs: [] };
+      const before = messages[index - 1];
+      current = { userMsg: msg, assistantMsgs: before && isSwitchOf(before, msg) ? [before] : [] };
     } else if (msg.role === "assistant") {
+      if (isSwitchOf(msg, messages[index + 1])) continue;
       if (!current) current = { assistantMsgs: [] };
       current.assistantMsgs.push(msg);
     }
@@ -1252,10 +1279,16 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
       const runId = messageTurnId(turn.userMsg);
       if (runId && !byRun.has(runId)) byRun.set(runId, turn);
     }
+    for (const turn of turns) {
+      for (const message of turn.assistantMsgs) {
+        const runId = messageTurnId(message);
+        if (runId && !byRun.has(runId)) byRun.set(runId, turn);
+      }
+    }
     for (const { marker, end, inside } of endMarkers) {
       const runId = messageTurnId(marker);
       const turn = (runId ? byRun.get(runId) : undefined) ?? inside;
-      if (turn) turn.end = turnEndMark(marker, end);
+      if (turn) (turn.ends ??= []).push(turnEndMark(marker, end));
     }
   }
   return turns;
@@ -1263,7 +1296,7 @@ export function groupMessagesIntoTurns(messages: UIMessage[]): Turn[] {
 
 function sameTurn(a: Turn, b: Turn): boolean {
   if (a.userMsg !== b.userMsg) return false;
-  if (a.end !== b.end) return false;
+  if (a.ends?.length !== b.ends?.length || a.ends?.some((end, index) => end !== b.ends![index])) return false;
   if (a.assistantMsgs.length !== b.assistantMsgs.length) return false;
   return a.assistantMsgs.every((message, index) => message === b.assistantMsgs[index]);
 }
@@ -1928,10 +1961,10 @@ export const MessageList = memo(function MessageList({
 
   const dispatchFollow = useCallback((event: FollowEvent) => {
     // The person moved, jumped or sent before the reading position it opens at could be shown: theirs wins.
-    if (event.type !== "scroll" && event.type !== "thread-open") restoreRef.current = null;
+    if (event.type !== "scroll" && event.type !== "thread-open" && event.type !== "reading") restoreRef.current = null;
     const next = reduceFollow(followModeRef.current, event);
     followModeRef.current = next;
-    setIsPinned(next === "following-end");
+    setIsPinned(next !== "free");
     const container = chatContainerRef.current;
     container?.toggleAttribute("data-following-end", next === "following-end");
     const compact = nextComposerCompact(composerCompactRef.current, {
@@ -1946,6 +1979,10 @@ export const MessageList = memo(function MessageList({
     }
   }, []);
   dispatchFollowRef.current = dispatchFollow;
+  const onReading = useCallback((reading: boolean) => {
+    dispatchFollowRef.current?.({ type: "reading", reading });
+    if (!reading) followerRef.current?.resume();
+  }, []);
 
   // What the user just did to the scroll position. Assigned on every render so
   // the listeners attached once with the element always see current callbacks.
@@ -2029,7 +2066,9 @@ export const MessageList = memo(function MessageList({
       el.addEventListener("pointerdown", onPointerDown);
       el.addEventListener("touchmove", onTouchMove, { passive: true });
       document.addEventListener("keydown", onKeyDown);
+      const stopWatching = watchReading(el, onReading);
       containerCleanupRef.current = () => {
+        stopWatching();
         el.removeEventListener("wheel", onWheel);
         el.removeEventListener("pointerdown", onPointerDown);
         el.removeEventListener("touchmove", onTouchMove);
@@ -2151,7 +2190,7 @@ export const MessageList = memo(function MessageList({
   saveReadingPositionRef.current = () => {
     const container = chatContainerRef.current;
     if (!threadId || restoreRef.current || turnCountRef.current === 0 || !container || container.clientHeight === 0) return;
-    if (followModeRef.current === "following-end") {
+    if (followModeRef.current !== "free") {
       openMemory.position = { pinned: true };
       return;
     }
@@ -2179,7 +2218,7 @@ export const MessageList = memo(function MessageList({
     const container = chatContainerRef.current;
     if (!container) return;
 
-    const programmatic = isProgrammaticScroll();
+    const programmatic = isProgrammaticScroll() || Boolean(followerRef.current?.unmoved());
     dispatchFollow({ type: "scroll", atBottom: isAtBottom(), programmatic });
     followerRef.current?.settle();
     // Skip auto-scroll noise (streaming follow, mount pin, marker glide) —
@@ -2386,6 +2425,7 @@ export const MessageList = memo(function MessageList({
     }
   }, [liveClockId, startingStartedAt, normalizedMessages, turns, openMemory]);
 
+  useSentPop({ rowsRef, afterTurnsRef, messages: normalizedMessages, follower });
   const lastUserMessageIdRef = useRef(lastUserMessageId);
   // The last turn ended with messages still queued: the next prompt to arrive is the queue's next turn.
   const queuedTurnNextRef = useRef(false);
@@ -2406,7 +2446,8 @@ export const MessageList = memo(function MessageList({
         dispatchFollow({ type: "new-turn" });
         // The prompt shows at the end and the reply grows from there, the view on the end.
         followerRef.current?.turnStarted();
-        void virtualizationRef.current?.settleToEnd();
+        // Gliding there already: a landing would cut it short.
+        if (!followerRef.current?.gliding()) void virtualizationRef.current?.settleToEnd();
       }
       lastUserMessageIdRef.current = lastUserMessageId;
     }
@@ -2770,16 +2811,8 @@ export const MessageList = memo(function MessageList({
     const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(toolCallId) : toolCallId.replace(/["\\]/g, "\\$&");
     // A finished turn folds settled subagent cards behind "Worked for": open that part's fold first so the card mounts.
     if (!rows.querySelector(`[data-native-subagent="${escaped}"]`)) {
-      let part = 0;
-      let seen = false;
-      for (const message of turns[index]!.assistantMsgs) {
-        if (message.id === messageId) break;
-        if (readSteerGroup(message)) {
-          if (seen) part += 1;
-        } else if (!isResultNotice(message)) {
-          seen = true;
-        }
-      }
+      const { userMsg, assistantMsgs: messages } = turns[index]!;
+      const part = turnSections(messages, messageTurnId(userMsg))[messages.findIndex((message) => message.id === messageId)] ?? 0;
       const key = foldKey(turnKey, part);
       if (openWorkRef.current.get(key) !== "all") {
         openMemory.folds.set(key, "all");
@@ -3201,7 +3234,7 @@ function markArrived(rows: HTMLElement, turns: Array<{ key: string; turn: Turn }
   }
 }
 
-/** The key of a finished turn's fold: the turn's key for its first part, then one per steered message. */
+/** The key of a finished turn's fold: the turn's key for its first part, then one per section (`turnSections`). */
 function foldKey(turnKey: string, part: number): string {
   return part === 0 ? turnKey : `${turnKey}#${part}`;
 }
@@ -3330,16 +3363,17 @@ const NO_DIRECT_REVIEWS: readonly SubagentSummary[] = [];
 /**
  * What folding needs to know of one message of a finished turn: whether it is work (calls, thoughts), narration or
  * an answer (text), a person's steered message, or something that stays in view whatever the fold (an error, a
- * question or an approval, a notice, Mousse's own markers, an applet).
+ * question or an approval, a notice, a compaction that runs or that a person started, Mousse's own markers, an applet).
  */
 function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boolean): FoldRow {
   if (readSteerGroup(msg)) return { kind: "message", steer: true };
   if (toolsOnly) return { kind: "message", toolsOnly: true, keep: (msg.parts ?? []).some(isUnrecoveredFailure) };
   const metadata = (msg.metadata ?? {}) as Record<string, unknown>;
   // What this thread's monitors and background commands reported, and the provider's own background tasks that
-  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs).
+  // finished, is the work's own bookkeeping: it folds with the work (the composer shows what still runs). So does a
+  // compaction the agent made by itself.
   const notice = readSubagentNotice(msg);
-  if ((notice && (isMonitorOnlyNotice(notice) || isNoteOnlyNotice(notice))) || (!notice && readBackgroundNotice(msg))) return { kind: "message" };
+  if ((notice && (isMonitorOnlyNotice(notice) || isNoteOnlyNotice(notice))) || (!notice && readBackgroundNotice(msg)) || isWorkCompaction(msg)) return { kind: "message" };
   if (
     notice || readSettleNoticeMeta(msg) || isThreadNotice(msg) || isCompactionRow(msg) || isProviderRetryRow(msg) ||
     metadata.contextHandoff != null || metadata.contextCleared || metadata.scheduledRun != null
@@ -3354,7 +3388,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
       if (part.text.trim()) text = true;
       continue;
     }
-    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part) || isAppletPart(part) || isHandedFilesPart(part)) return { kind: "message", keep: true };
+    if (isErrorPart(part) || isPermissionRequestPart(part) || isSecretRequestPart(part)) return { kind: "message", keep: true };
     if (isRecord(part) && part.type === "data-applet-pending") return { kind: "message", keep: true };
     if (isV5ToolPart(part)) {
       if (suppressQuestionTool && part.type === "tool-Question") continue;
@@ -3365,6 +3399,7 @@ function foldRowOf(msg: UIMessage, toolsOnly: boolean, suppressQuestionTool: boo
   }
   // A failure the agent did not get past stays in view, with whatever text is beside it.
   if (failed) return { kind: "message", text, keep: true };
+  if (showsMore(msg)) return { kind: "message", text, shows: true };
   // Calls alone are work. Text written beside calls in one message was said to the person: the message is a reply,
   // and stays with its calls when it is its part's last one.
   if (work && !text) return { kind: "message", toolsOnly: true };
@@ -3415,6 +3450,14 @@ const TurnRow = memo(function TurnRow({
   countRender("TurnRow");
   const turnActionsForEdit = useTurnActions();
   const foldingIn = useFoldingIn(replyActive && isLastTurn);
+  // The latest reply text with words on screen. Paced, the text being written may have none yet (`PacedText`).
+  const [wordsShown, setWordsShown] = useState<string>();
+  const tailTextRef = useRef<string | undefined>(undefined);
+  const opening = useRef(true);
+  useEffect(() => {
+    opening.current = false;
+  }, []);
+  const replyTurn = useMemo(() => ({ opening, onFirstWords: () => setWordsShown(tailTextRef.current) }), []);
   // A steered message's actions: a prompt's, less Edit and Undo (a steer has no checkpoint of its own). Kept while
   // its inputs are, so the memoised Steer block re-renders only when they change.
   const renderSteerActions = useCallback((steered: UIMessage) => {
@@ -3521,7 +3564,7 @@ const TurnRow = memo(function TurnRow({
               )}
               {showUserToolbar && editingPromptId !== turn.userMsg.id && (
                 <MessageToolbar
-                  text={showCopyToolbar ? text : ""}
+                  text={showCopyToolbar ? copiedLinkText(text) : ""}
                   timestamp={userTimestamp}
                   heightClass="h-[28px]"
                   hoverClass="group-hover/user-message:opacity-100 group-hover/user-message:pointer-events-auto"
@@ -3547,6 +3590,13 @@ const TurnRow = memo(function TurnRow({
           // the same elements in the same places, so when the first output arrives the live row stays the same
           // element and only rows above it are added.
           const liveBeforeOutput = isLastTurn && (showAwaitingReply || showPlanning);
+          // What the turn runs on comes before its work: above the Working line from the start, not a row under it.
+          const modelSwitch = turn.assistantMsgs.find(isModelSwitch);
+          const switchMarker = modelSwitch && (
+            <div className="turn-model-switch">
+              <ContextHandoffMarker handoff={(modelSwitch.metadata as { contextHandoff: HandoffMarker }).contextHandoff} text="" />
+            </div>
+          );
           // Steer bubbles belong to the reply even before the model writes anything.
           const replyMessages = isLastTurn && showPlanning
             ? turn.assistantMsgs.filter(readSteerGroup)
@@ -3555,6 +3605,7 @@ const TurnRow = memo(function TurnRow({
             if (!liveBeforeOutput) return null;
             return (
               <div className="group/assistant-turn">
+                {switchMarker}
                 <TurnWorkStatus
                   active
                   startedAt={liveStartedAt ?? sentAt}
@@ -3642,17 +3693,34 @@ const TurnRow = memo(function TurnRow({
             ),
           );
           const turnFailures = isTurnStreaming ? pendingFailures(turnMsgs) : NO_FAILURES;
-          // A finished turn ends on its answer: the work that led to it comes above it. A cut-off turn keeps
-          // the order it ran in when work followed its last text.
-          const settled = isTurnStreaming
-            ? { order: turnMsgs.map((_, index) => index), analyses: turnAnalyses }
-            : settleFinishedTurn(turnMsgs, turnAnalyses, Boolean(turn.end));
-          const answerMsgs = settled.order.map((index) => turnMsgs[index]!);
-          const analyses = settled.order.map((index) => settled.analyses[index]!);
+          const sectionById = new Map(turnSections(replyMessages, messageTurnId(turn.userMsg)).map((section, index) => [replyMessages[index]!.id, section]));
+          const sectionIn = turnMsgs.map((msg) => sectionById.get(msg.id) ?? 0);
+          // The run of the prompt and of each message: one saved without its run is of the one before it.
+          let run: string | undefined;
+          const runs = [turn.userMsg, ...turnMsgs].map((msg) => (run = messageTurnId(msg) ?? run));
+          const runSections = [sectionIn[0] ?? 0, ...sectionIn];
+          // What was cut off: the sections such a run is in, as a wake-up can go on after it, and the runs, each with
+          // when a Stop ended it. A run that no message names labels the last section: the messages there are of it when
+          // they were saved without their run, and else it wrote nothing and the run they name had finished.
+          const cutSections = new Map<number, TurnEndMark>();
+          const cutRuns = new Map<string | undefined, number | undefined>();
+          for (const end of turn.ends ?? []) {
+            const last = end.runId ? runs.lastIndexOf(end.runId) : runs.length - 1;
+            cutSections.set(runSections.at(last)!, end);
+            if (last !== -1 || !messageTurnId(turnMsgs.at(-1))) cutRuns.set(runs.at(last), end.endedAt);
+          }
+          // Each section of a finished turn ends on its answer: the work that led to it comes above it. A cut-off run
+          // keeps the order it ran in when work followed its last text.
+          const order = isTurnStreaming
+            ? turnMsgs.map((_, index) => index)
+            : settleFinishedTurn(turnMsgs, turnAnalyses, sectionIn, runs.slice(1).map((of) => cutRuns.has(of)));
+          const answerMsgs = order.map((index) => turnMsgs[index]!);
+          const analyses = order.map((index) => turnAnalyses[index]!);
           // Consecutive calls and thoughts become one line that says what they did; narration between them
           // splits them. While the turn runs, every run with a call is such a line, even a run of one: a row never turns
           // into a group (or back). The run at the very end is the live row's, below, until text closes it, so a group
           // line is only drawn for a run that cannot grow, and keeps its title.
+          const sections = order.map((index) => sectionIn[index]!);
           const segments = partitionTurnSegments(
             analyses.map((a) => a.toolsOnly),
             analyses.map((a) => a.cardsOnly),
@@ -3673,7 +3741,9 @@ const TurnRow = memo(function TurnRow({
                 return before == null || after == null || Math.abs(after - before) <= SUBAGENT_BURST_GAP_MS;
               },
             },
+            sections,
           );
+          const sectionOf = (segment: TurnSegment) => sections[segment.kind === "message" ? segment.msgIndex : segment.msgIndices[0]!]!;
           const chatStreamingStatus = isLastTurn && isStreaming ? "streaming" : undefined;
           const renderTool = (part: ToolPartBase, nestedTools: ToolPartBase[] | undefined, key: string) => (
             <CustomToolRenderer
@@ -3688,21 +3758,36 @@ const TurnRow = memo(function TurnRow({
           // has followed yet counts too, as it will if the turn ends there.
           const failedNow = (item: AssistantToolItem) =>
             isUnrecoveredFailure(item.part) || (isTurnStreaming && Boolean(item.part.toolCallId && turnFailures.has(item.part.toolCallId)));
-          // The turn's current run of work: its last segment while it streams, looking past any trailing unread pending
+          // The turn's current run of work: its last segment while it streams, looking past any trailing unread
           // steers so sending a steer never collapses the active thought/tool run or drops a duplicate row below it.
+          // With no such run a steer is already where it stays once read, so the live row is below it from the start;
+          // only one held back for a reason waits under the live row.
           const liveTurn = isLastTurn && isStreaming;
+          const runEndingAt = (end: number): number[] => {
+            const last = segments[end - 1];
+            if (!liveTurn || !last || last.kind === "cards") return [];
+            return last.kind === "tools" ? last.msgIndices : [last.msgIndex];
+          };
+          const itemsOf = (msgIndices: number[]) => msgIndices.flatMap((msgIndex) => analyses[msgIndex]!.toolItems);
           let liveTailEnd = segments.length;
           if (isTurnStreaming || liveBeforeOutput) {
-            while (liveTailEnd > 0 && isPendingSteerSegment(segments[liveTailEnd - 1]!, answerMsgs)) {
-              liveTailEnd -= 1;
-            }
+            const before = (test: (group: UIMessage[]) => boolean) => {
+              let end = segments.length;
+              while (end > 0 && isSteerSegment(segments[end - 1]!, answerMsgs, test)) end -= 1;
+              return end;
+            };
+            const unread = before((group) => group.every(isPendingSteer));
+            liveTailEnd = itemsOf(runEndingAt(unread)).length > 0 ? unread : before((group) => isHeldSteer(group[0]!));
           }
-          const lastSegment = liveTailEnd > 0 ? segments[liveTailEnd - 1] : undefined;
-          const liveRunMsgs = !liveTurn || !lastSegment || lastSegment.kind === "cards"
-            ? []
-            : lastSegment.kind === "tools" ? lastSegment.msgIndices : [lastSegment.msgIndex];
-          const liveRunItems = liveRunMsgs.flatMap((msgIndex) => analyses[msgIndex]!.toolItems);
-          const liveRunIndex = liveRunItems.length > 0 ? liveTailEnd - 1 : -1;
+          // Text being written with no words on screen yet: the run before it stays the live row's until it has some.
+          const tail = segments[liveTailEnd - 1];
+          const tailText = liveTurn && tail?.kind === "message" && foldRowOf(answerMsgs[tail.msgIndex]!, false, suppressQuestionTool).text ? answerMsgs[tail.msgIndex]!.id : undefined;
+          const textPending = tailText !== undefined && tailText !== wordsShown;
+          tailTextRef.current = tailText;
+          const liveRunEnd = textPending ? liveTailEnd - 1 : liveTailEnd;
+          const liveRunMsgs = runEndingAt(liveRunEnd);
+          const liveRunItems = itemsOf(liveRunMsgs);
+          const liveRunIndex = liveRunItems.length > 0 ? liveRunEnd - 1 : -1;
           // The latest thought of the current run, for the live row's first line.
           const runThought = liveRunItems.filter((item) => item.part.type === "tool-Thinking").at(-1)?.part;
           const runKeyOf = (firstId: string) => (item: AssistantToolItem, k: number) => item.part.toolCallId ?? `${firstId}-tool-${k}`;
@@ -3728,7 +3813,7 @@ const TurnRow = memo(function TurnRow({
             return null;
           });
           // Precompute fold metadata so folded replies in "replies" mode know to hide any inline tool calls/thoughts.
-          const foldRows: FoldRow[] = segments.map((segment) => {
+          const foldRows = segments.map((segment): FoldRow => {
             if (segment.kind === "cards") {
               const cardParts = segment.msgIndices
                 .flatMap((msgIndex) => analyses[msgIndex]!.cardParts)
@@ -3743,15 +3828,11 @@ const TurnRow = memo(function TurnRow({
               .flatMap((msgIndex) => analyses[msgIndex]!.toolItems)
               .filter(failedNow).length;
             return { kind: "tools", keep: unrecovered > 0 };
-          });
+          }).map((row, index) => ({ ...row, section: sectionOf(segments[index]!) }));
           // A finished turn folds its work behind its line, one line per part: "Worked for" under the prompt, then
-          // "Continued for" under each steered message. Each line opens its part's work in place; its reply count
+          // "Continued for" under each steered message and for each answer a wake-up brought. Each line opens its part's work in place; its reply count
           // opens only its hidden text replies.
           const parts = turnFoldParts(foldRows);
-          const partIndexOf = new Array<number>(segments.length).fill(0);
-          parts.forEach(({ from, to }, k) => {
-            for (let index = from; index < to; index += 1) partIndexOf[index] = k;
-          });
           const folded = isTurnStreaming ? segments.map(() => false) : foldTurnWork(foldRows);
           const openModes = parseOpenFolds(openFolds);
           const rows = segments.map((segment, segmentIndex): { node: React.ReactNode; fold: FoldRow; subagentIds?: string[] } => {
@@ -3784,6 +3865,7 @@ const TurnRow = memo(function TurnRow({
             }
             if (segment.kind === "message") {
               const msg = answerMsgs[segment.msgIndex]!;
+              if (msg.id === modelSwitch?.id) return { fold, node: null };
               const steeredGroup = readSteerGroup(msg);
               if (steeredGroup) {
                 return {
@@ -3841,22 +3923,23 @@ const TurnRow = memo(function TurnRow({
                 !foldingIn &&
                 folded[segmentIndex] &&
                 Boolean(fold.text) &&
-                openModes.get(partIndexOf[segmentIndex]!) === "replies";
+                openModes.get(fold.section!) === "replies";
               return {
                 fold,
                 node: (
-                  <AssistantParts
-                    key={msg.id}
-                    msg={msg}
-                    isLast={isLastMsg}
-                    isStreaming={isLastMsg && isStreaming}
-                    retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
-                    readAloudKey={answer?.id === msg.id ? copyKey : undefined}
-                    textOnly={repliesOnly || undefined}
-                    suppressQuestionTool={suppressQuestionTool}
-                    ToolRendererComponent={CustomToolRenderer}
-                    toolRenderers={toolRenderers}
-                  />
+                  <ReplyTurnContext.Provider key={msg.id} value={msg.id === tailText ? replyTurn : undefined}>
+                    <AssistantParts
+                      msg={msg}
+                      isLast={isLastMsg}
+                      isStreaming={isLastMsg && isStreaming}
+                      retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
+                      readAloudKey={answer?.id === msg.id ? copyKey : undefined}
+                      textOnly={repliesOnly || undefined}
+                      suppressQuestionTool={suppressQuestionTool}
+                      ToolRendererComponent={CustomToolRenderer}
+                      toolRenderers={toolRenderers}
+                    />
+                  </ReplyTurnContext.Provider>
                 ),
               };
             }
@@ -3909,7 +3992,7 @@ const TurnRow = memo(function TurnRow({
           // one started folds away, so they stay one row until that fold (or a reply between them) is opened.
           const rowShown = (index: number) => {
             if (!folded[index] || foldingIn) return true;
-            const mode = openModes.get(partIndexOf[index]!);
+            const mode = openModes.get(foldRows[index]!.section!);
             return mode === "all" || (mode === "replies" && Boolean(rows[index]!.fold.text));
           };
           const hiddenRows = rows.map((row, index) => row.node == null || !rowShown(index));
@@ -3963,40 +4046,35 @@ const TurnRow = memo(function TurnRow({
             return { has, replies, subagents: subagents.size };
           });
           // Each part's own time: from its prompt or steered message to where its last message ended.
-          const msgsOfRow = (index: number) => {
-            const segment = segments[index]!;
-            return (segment.kind === "message" ? [segment.msgIndex] : segment.msgIndices).map((msgIndex) => answerMsgs[msgIndex]!);
-          };
           const partTimes = (() => {
             if (isTurnStreaming) return parts.map(() => null);
             const start = sentAt;
-            const bounds = parts.map(({ from, to }, k) => {
-              let endedAt: number | null = null;
-              for (let index = from; index < to; index += 1) {
-                for (const message of msgsOfRow(index)) {
-                  // A compaction started after the turn (Compact now, hours later) is no part of its work.
-                  if (isThreadNotice(message) || isCompactionRow(message)) continue;
-                  const at = readEndedAt(message);
-                  if (at != null && (endedAt == null || at > endedAt)) endedAt = at;
-                }
-              }
-              // A later part starts at its steered message.
-              const steerRow = msgsOfRow(from)[0];
-              return { startedAt: k === 0 ? start : readCreatedAt((steerRow && readSteerGroup(steerRow)?.[0]) ?? steerRow), endedAt };
+            // A compaction started after the turn (Compact now, hours later) is no part of its work.
+            const isWork = (message: UIMessage) => !isThreadNotice(message) && !isCompactionRow(message);
+            const bounds = parts.map(({ id }, k) => {
+              const messages = turnMsgs.filter((_, index) => sectionIn[index] === id);
+              // The turn's end: as this view measured it, else what was saved (a Stop line runs to the Stop).
+              const ends = k === parts.length - 1 && settledMs != null && start != null ? [start + settledMs] : messages.filter(isWork).map(readEndedAt);
+              const stops = runs.filter((_, index) => runSections[index] === id).map((of) => cutRuns.get(of));
+              const known = [...ends, ...stops].filter((at) => at != null);
+              // A later part starts at its steered message, or the first message of the run that was woken.
+              const first = messages[0];
+              return {
+                startedAt: k === 0 ? start : readCreatedAt((first && readSteerGroup(first)?.[0]) ?? first),
+                endedAt: known.length > 0 ? Math.max(...known) : null,
+              };
             });
-            const last = bounds[bounds.length - 1]!;
-            // The turn's end: as this view measured it, else what was saved (a Stop line runs to the Stop).
-            if (settledMs != null && start != null) last.endedAt = start + settledMs;
-            else if (turn.end?.endedAt != null && (last.endedAt == null || turn.end.endedAt > last.endedAt)) last.endedAt = turn.end.endedAt;
-            const times = partWorkTimes(bounds, waits);
+            // A stopped run worked until the Stop, after its last message.
+            const idle = betweenRuns([turn.userMsg, ...turnMsgs].flatMap((msg, index) =>
+              msg && isWork(msg) ? [{ run: runs[index], startedAt: readCreatedAt(msg), endedAt: cutRuns.get(runs[index]) ?? readEndedAt(msg) }] : []));
+            const times = partWorkTimes(bounds, [...waits, ...idle]);
             if (times.length === 1 && times[0] == null && settledMs != null) times[0] = settledMs;
             return times;
           })();
-          const lastPart = parts.length - 1;
           // The open keys of the runs a closed part hides, under every key the live row could have had for each (a
           // message of the run: the run can join the thought before it once the turn settles).
           const hiddenRunsOf = (k: number) => {
-            if (openModes.get(k) === "all") return undefined;
+            if (openModes.get(parts[k]!.id) === "all") return undefined;
             const keys: string[] = [];
             for (let index = parts[k]!.from; index < parts[k]!.to; index += 1) {
               const segment = segments[index]!;
@@ -4010,10 +4088,10 @@ const TurnRow = memo(function TurnRow({
           const foldOf = (k: number) =>
             partFolds[k]!.has
               ? {
-                  open: openModes.get(k) === "all",
-                  repliesOpen: openModes.get(k) === "replies",
-                  onToggle: () => onToggleWork(turnKey, k, "all"),
-                  onToggleReplies: () => onToggleWork(turnKey, k, "replies"),
+                  open: openModes.get(parts[k]!.id) === "all",
+                  repliesOpen: openModes.get(parts[k]!.id) === "replies",
+                  onToggle: () => onToggleWork(turnKey, parts[k]!.id, "all"),
+                  onToggleReplies: () => onToggleWork(turnKey, parts[k]!.id, "replies"),
                   hiddenRuns: hiddenRunsOf(k),
                 }
               : undefined;
@@ -4026,8 +4104,8 @@ const TurnRow = memo(function TurnRow({
           };
           const drawn: React.ReactNode[] = [];
           const trailingSteers: React.ReactNode[] = [];
-          parts.forEach(({ from, to }, k) => {
-            const mode = openModes.get(k);
+          parts.forEach(({ id: part, from, to }, k) => {
+            const mode = openModes.get(part);
             let run: React.ReactNode[] = [];
             let runKey = "";
             let runIsReply = false;
@@ -4045,6 +4123,28 @@ const TurnRow = memo(function TurnRow({
               );
               run = [];
             };
+            // Under what started the part, when that is in view: the steered message, or the notice that woke the thread.
+            // A turn can have no row at all: a subagent's result that only its card shows.
+            const under = rows[from]?.node != null && !folded[from] && (foldRows[from]!.steer || noticeRows[from]);
+            const drawLine = () => {
+              if (k === 0 || isTurnStreaming) return;
+              drawn.push(
+                <TurnWorkStatus
+                  key={`part-${segmentKey(from)}`}
+                  active={false}
+                  continued
+                  durationMs={partTimes[k] ?? null}
+                  end={cutSections.get(part)}
+                  endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
+                  fold={foldOf(k)}
+                  foldedReplies={partFolds[k]!.replies}
+                  foldedSubagents={partFolds[k]!.subagents}
+                />,
+              );
+            };
+            // Twice the gap between rows above what a wake-up started: it is its own answer, not more of the one before.
+            if (k > 0 && !isTurnStreaming && !foldRows[from]!.steer) drawn.push(<div key={`gap-${segmentKey(from)}`} aria-hidden="true" />);
+            if (!under) drawLine();
             for (let index = from; index < to; index += 1) {
               const node = rows[index]!.node;
               if (index >= liveTailEnd) {
@@ -4062,34 +4162,21 @@ const TurnRow = memo(function TurnRow({
                 const segment = segments[index]!;
                 if (isReply && !foldingIn && !mode && segment.kind === "message") {
                   const id = answerMsgs[segment.msgIndex]!.id;
-                  drawn.push(<span key={`folded-quote-${id}`} hidden data-folded-quote-id={id} data-folded-quote-part={k} />);
+                  drawn.push(<span key={`folded-quote-${id}`} hidden data-folded-quote-id={id} data-folded-quote-part={part} />);
                 }
                 run.push(node);
                 continue;
               }
               flush();
               if (node != null) drawn.push(node);
-              if (k > 0 && index === from && !isTurnStreaming) {
-                drawn.push(
-                  <TurnWorkStatus
-                    key={`part-${segmentKey(index)}`}
-                    active={false}
-                    continued
-                    durationMs={partTimes[k] ?? null}
-                    end={k === lastPart ? turn.end : undefined}
-                    endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
-                    fold={foldOf(k)}
-                    foldedReplies={partFolds[k]!.replies}
-                    foldedSubagents={partFolds[k]!.subagents}
-                  />,
-                );
-              }
+              if (under && index === from) drawLine();
             }
             flush();
           });
 
           return (
             <div className="group/assistant-turn">
+              {switchMarker}
               <TurnWorkStatus
                 active={isTurnStreaming}
                 startedAt={isTurnStreaming ? liveStart : null}
@@ -4103,7 +4190,7 @@ const TurnRow = memo(function TurnRow({
                       ? "Waiting for a secret"
                       : undefined
                 }
-                end={lastPart === 0 ? turn.end : undefined}
+                end={cutSections.get(parts[0]!.id)}
                 endYieldsToNotice={isLastTurn && Boolean(turn.userMsg)}
                 fold={foldOf(0)}
                 foldedReplies={partFolds[0]!.replies}
@@ -4119,6 +4206,7 @@ const TurnRow = memo(function TurnRow({
                     quiet={!isTurnStreaming && !liveBeforeOutput}
                     messages={turn.assistantMsgs}
                     awaitingSubagents={isTurnStreaming && !isStreaming}
+                    textPending={textPending}
                     standalone={liveBeforeOutput || !isTurnStreaming}
                     thought={isTurnStreaming || liveBeforeOutput ? runThought : undefined}
                     run={isTurnStreaming || liveBeforeOutput ? liveRun : undefined}
@@ -4326,10 +4414,14 @@ const AssistantParts = memo(function AssistantParts({
   );
   const turnActions = useTurnActions();
   const retryTitle =
-    retryPromptId && turnActions ? turnActions.retryTitle(retryPromptId) : null;
-  const retry = retryPromptId && turnActions ? turnActions.retry : undefined;
+    (retryPromptId && turnActions?.retryTitle?.(retryPromptId)) || null;
+  const retry = retryPromptId ? turnActions?.retry : undefined;
   // Rolling back to the version before the last update: on the last turn's error only, like Retry.
   const rollback = retryPromptId ? turnActions?.rollback : undefined;
+
+  const shownPictures = (msg.metadata as { shownPictures?: unknown } | undefined)?.shownPictures;
+  const writing = isLast && isStreaming;
+  const pictures = useMemo(() => ({ shown: shownPicturesOf(shownPictures), writing }), [shownPictures, writing]);
 
   const { elements } = useMemo(() => {
     const elems: React.ReactNode[] = [];
@@ -4408,6 +4500,7 @@ const AssistantParts = memo(function AssistantParts({
               data-read-aloud-alias={`message:${msg.id}`}
             >
               <ReplyImageMessage.Provider value={msg.id}>
+              <ReplyPictures.Provider value={pictures}>
                 <LiveMarkdown
                   messageId={msg.id}
                   images={THREAD_IMAGES}
@@ -4417,6 +4510,7 @@ const AssistantParts = memo(function AssistantParts({
                   // Text followed by a tool call or more text is finished: it shows whole.
                   paced={isLast && isStreaming && !parts.slice(i + 1).some((later) => isTextPart(later) || isV5ToolPart(later))}
                 />
+              </ReplyPictures.Provider>
               </ReplyImageMessage.Provider>
             </div>,
           );
@@ -4487,6 +4581,7 @@ const AssistantParts = memo(function AssistantParts({
   }, [
     parts,
     msg.id,
+    pictures,
     isLast,
     isStreaming,
     retryPromptId,

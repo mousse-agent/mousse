@@ -1,10 +1,12 @@
 /**
  * `extensions.*` daemon methods (design §6): marketplace, installed extensions, registries, connections and settings.
- * Reads answer any client of the profile; every change comes only from a Mousse window on this computer, since it
- * installs or configures code that runs here. Bot connections live in `BotManifest.extensions` (`BotStore`), never here:
- * `extensions.setConnection` with `kind: 'bot'` hands them to `setBotConnection`.
+ * Reads answer any client of the profile. Every change comes from a person, since it installs or configures code that runs
+ * here: at a Mousse window on this computer, or at one of another of their computers that has Full control of this one
+ * (the routed rows). Bot connections live in `BotManifest.extensions` (`BotStore`), never here:
+ * `extensions.setConnection` with `kind: 'bot'` hands them to `setBotConnection`. The accounts each bot, and threads,
+ * may use (`kind: 'accounts'`) are the extension's own state (`ExtensionStateStore.readAccess`).
  */
-import { compareSemver, diffEffectiveAuthority, EXTENSION_ID_PATTERN } from '../../shared/extensions/manifest'
+import { compareSemver, diffEffectiveAuthority, EXTENSION_ID_PATTERN, EXTENSION_SETTING_KEY_PATTERN, isSecretSettingKind } from '../../shared/extensions/manifest'
 import type {
   EffectiveAuthority,
   ExtensionConnectionsView,
@@ -12,6 +14,7 @@ import type {
   ExtensionListResponse,
   ExtensionMediaResponse,
   ExtensionPreviewScreenshot,
+  ExtensionRevisions,
   ExtensionSettingContribution,
   ExtensionSettingsView,
   ExtensionsChangedEventData,
@@ -21,13 +24,15 @@ import type {
 } from '../../shared/extensions/types'
 import { DomainRpcError, domainObject, type DomainHandlerRegistry } from '../protocol/domainRegistry'
 import type { HandlerContext } from '../protocol/handlers'
+import { ExtensionAccountError, type ExtensionAccounts, type GoogleSignInCallback } from './extensionAccounts'
 import { ExtensionCatalogError, readPackageImageDataUrl, type ExtensionCatalogService } from './ExtensionCatalogService'
 import { ExtensionInstallError, type ExtensionInstallerService } from './ExtensionInstallerService'
 import { ExtensionSecretError, type ExtensionSecrets } from './extensionSecrets'
-import { ExtensionStoreError, type ExtensionStateStore } from './ExtensionStateStore'
-import { ExtensionTrustError } from './trust'
+import { allowedAccounts, ExtensionStoreError, withAccountChoice, type ExtensionStateStore } from './ExtensionStateStore'
+import { ExtensionTrustError, OFFICIAL_REGISTRY_ID } from './trust'
 import { isBotId } from '../../shared/bots/personal/remoteFiles'
 import { KEYS, type MethodRefs } from '../../shared/bridge/refDeclarations'
+import { ROUTED_METHODS } from '../../shared/bridge/routed'
 
 export const EXTENSIONS_CAPABILITY = 'extensions.v1'
 
@@ -37,10 +42,16 @@ export interface ExtensionDomainServices {
   catalog: ExtensionCatalogService
   installer: ExtensionInstallerService
   secrets: ExtensionSecrets
+  /** Other values after every `extensions.changed` (`catalog`: after one about the marketplace), and after the daemon started again. */
+  revisions(): ExtensionRevisions
+  /** `accounts` settings: Sign in with Google, app passwords, the default account. */
+  accounts?: ExtensionAccounts
   /** Refreshes integrations for these extensions and emits `extensions.changed`. */
   changed(reason: ExtensionsChangedEventData['reason'], extensionIds: string[]): Promise<void>
+  /** A bot, or without one every thread, may use other accounts now: what was kept from the earlier ones ends. */
+  accountsChanged?(extensionId: string, botId: string | undefined): Promise<void>
   /** Bots connected to an extension, read from `BotManifest.extensions` (`BotStore.listExtensionConnections`). */
-  botConnections?(extensionId: string): Promise<ExtensionConnectionsView['bots']>
+  botConnections?(extensionId: string): Promise<Array<{ botId: string; name: string; connected: boolean }>>
   /**
    * Connects an extension to a bot, or disconnects it (`BotEngine.setExtensionConnection`): the bot's grant is the one
    * owner. Absent: bot connections can't be changed here.
@@ -52,7 +63,8 @@ const MAX_TEXT = 4096
 const MAX_SECRET = 64 * 1024
 
 function fromWindow(context: HandlerContext): void {
-  if (context.connection?.clientType !== 'gui') {
+  const connection = context.connection
+  if (connection?.clientType !== 'gui' && !(connection?.clientType === 'bridge' && connection.bridgeCaller?.fullControl)) {
     throw new DomainRpcError('forbidden', 'Extensions are installed and configured from a Mousse window on this computer.')
   }
 }
@@ -64,7 +76,8 @@ function refusal(error: unknown): never {
     error instanceof ExtensionCatalogError ||
     error instanceof ExtensionTrustError ||
     error instanceof ExtensionStoreError ||
-    error instanceof ExtensionSecretError
+    error instanceof ExtensionSecretError ||
+    error instanceof ExtensionAccountError
   ) {
     throw new DomainRpcError(error.code, error.message)
   }
@@ -107,6 +120,19 @@ function threadPolicy(value: unknown): ExtensionThreadPolicy {
   return value
 }
 
+function botIdParam(value: unknown): string {
+  const botId = text(value, 'botId', { max: 128 })!
+  if (!isBotId(botId)) throw new DomainRpcError('invalid_params', 'botId is not a bot id')
+  return botId
+}
+
+/** `null` for every account, else at least one: a bot or thread that should have none is switched off instead. */
+function accountChoice(value: unknown): string[] | null {
+  if (value === null) return null
+  if (!Array.isArray(value) || value.length === 0 || value.length > 256) throw new DomainRpcError('invalid_params', 'accounts must be null or a list of accounts')
+  return [...new Set(value.map((email) => text(email, 'accounts', { max: 320 })!))]
+}
+
 function requireRecord(services: ExtensionDomainServices, id: string): InstalledExtensionRecord {
   const record = services.store.getInstalled(id)
   if (!record) throw new DomainRpcError('not_installed', `${id} is not installed.`)
@@ -115,6 +141,33 @@ function requireRecord(services: ExtensionDomainServices, id: string): Installed
 
 function settingsOf(record: InstalledExtensionRecord): ExtensionSettingContribution[] {
   return record.manifest.contributes?.settings ?? []
+}
+
+/** `extensions.setSecret` and `deleteSecret` write plain secret slots; an `accounts` value is written only by its methods. */
+function plainSecretSlot(record: InstalledExtensionRecord, slot: string): void {
+  if (settingsOf(record).some((setting) => setting.key === slot && setting.kind === 'accounts')) {
+    throw new DomainRpcError('invalid_params', `${slot} holds accounts; change it with the extensions.accounts methods.`)
+  }
+}
+
+function settingKey(value: unknown): string {
+  const key = text(value, 'key', { max: 64 })!
+  if (!EXTENSION_SETTING_KEY_PATTERN.test(key)) throw new DomainRpcError('invalid_params', 'key is not a setting key')
+  return key
+}
+
+/** Where another computer listens for its browser: a port of its own loopback, and the state it waits for. */
+function signInCallback(value: unknown): GoogleSignInCallback {
+  const p = domainObject(value, ['port', 'state'])
+  if (typeof p.port !== 'number' || !Number.isInteger(p.port) || p.port < 1 || p.port > 65_535) throw new DomainRpcError('invalid_params', 'callback.port must be a port')
+  const state = text(p.state, 'callback.state', { max: 128 })!
+  if (!/^[A-Za-z0-9_-]{43,}$/.test(state)) throw new DomainRpcError('invalid_params', 'callback.state is not a sign-in state')
+  return { port: p.port, state }
+}
+
+function accountsOf(services: ExtensionDomainServices): ExtensionAccounts {
+  if (!services.accounts) throw new DomainRpcError('not_supported', 'Accounts can\'t be changed here.')
+  return services.accounts
 }
 
 /** Checks one non-secret value against its declared kind. */
@@ -134,6 +187,8 @@ function settingValue(setting: ExtensionSettingContribution, value: unknown): st
       break
     case 'secret':
       throw new DomainRpcError('invalid_params', `${setting.key} is a secret; set it with extensions.setSecret.`)
+    case 'accounts':
+      throw new DomainRpcError('invalid_params', `${setting.key} holds accounts; change it with the extensions.accounts methods.`)
   }
   throw new DomainRpcError('invalid_params', `${setting.key} must be a valid ${setting.kind}.`)
 }
@@ -142,7 +197,7 @@ async function settingsView(services: ExtensionDomainServices, record: Installed
   const stored = await services.store.readSettings(record.extensionId)
   const values: ExtensionSettingsView['values'] = {}
   for (const setting of settingsOf(record)) {
-    if (setting.kind === 'secret') continue
+    if (isSecretSettingKind(setting.kind)) continue
     const value = Object.prototype.hasOwnProperty.call(stored, setting.key) ? stored[setting.key] : setting.default
     if (value !== undefined) values[setting.key] = value
   }
@@ -151,29 +206,63 @@ async function settingsView(services: ExtensionDomainServices, record: Installed
 
 async function connectionsView(services: ExtensionDomainServices, record: InstalledExtensionRecord): Promise<ExtensionConnectionsView> {
   const { overrides, mutes } = await services.store.readConnections()
+  const access = services.store.readAccess(record.extensionId)
+  const threadAccounts = allowedAccounts(access)
   return {
     extensionId: record.extensionId,
     threadPolicy: record.threadPolicy,
+    ...(threadAccounts ? { threadAccounts } : {}),
     projectOverrides: Object.entries(overrides).flatMap(([projectId, row]) => (row[record.extensionId] ? [{ projectId, enabled: row[record.extensionId]!.enabled }] : [])),
     mutedThreadIds: Object.entries(mutes).flatMap(([threadId, ids]) => (ids.includes(record.extensionId) ? [threadId] : [])),
-    bots: (await services.botConnections?.(record.extensionId)) ?? []
+    bots: ((await services.botConnections?.(record.extensionId)) ?? []).map((bot) => {
+      const accounts = allowedAccounts(access, bot.botId)
+      return { ...bot, ...(accounts ? { accounts } : {}) }
+    })
   }
+}
+
+/** Required settings nobody gave a value yet. A switch always has one: off. */
+function missingSettings(record: InstalledExtensionRecord, view: ExtensionSettingsView): string[] {
+  return settingsOf(record)
+    .filter((setting) => setting.required && setting.kind !== 'boolean')
+    .filter((setting) => (isSecretSettingKind(setting.kind) ? !view.secretsSet[setting.key] : (view.values[setting.key] ?? '') === ''))
+    .map((setting) => setting.key)
 }
 
 async function listView(services: ExtensionDomainServices): Promise<ExtensionListResponse> {
   const extensions: ExtensionSummary[] = []
   for (const record of services.store.listInstalled()) {
-    const summary: ExtensionSummary = { record, connectedBotIds: ((await services.botConnections?.(record.extensionId)) ?? []).filter((bot) => bot.connected).map((bot) => bot.botId) }
-    let entryScreenshots = 0
+    const accountsKey = settingsOf(record).find((setting) => setting.kind === 'accounts')?.key
+    const summary: ExtensionSummary = {
+      record,
+      connectedBotIds: ((await services.botConnections?.(record.extensionId)) ?? []).filter((bot) => bot.connected).map((bot) => bot.botId),
+      missingSettings: missingSettings(record, await settingsView(services, record)),
+      accounts: (accountsKey && services.accounts?.view(record, accountsKey).accounts) || []
+    }
+    let screenshotCount = 0
     let catalogIcon: string | undefined
     if (record.source.kind === 'registry') {
       const cached = await services.catalog.getCached(record.source.registryId).catch(() => undefined)
       const entry = cached?.catalog.extensions.find((item) => item.id === record.extensionId)
       const resolved = entry ? services.catalog.resolveRelease(entry) : undefined
       if (resolved && compareSemver(resolved.release.version, record.version) > 0) {
-        summary.availableUpdate = { version: resolved.release.version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority) }
+        const { version, notes } = resolved.release
+        summary.availableUpdate = { version, authorityDiff: diffEffectiveAuthority(record.approvedAuthority, resolved.artifact.effectiveAuthority), ...(notes ? { notes } : {}) }
       }
-      entryScreenshots = entry?.screenshots?.length ?? 0
+      // One that waits for an answer but was withdrawn or replaced since can't be approved: Update asks about the release offered now.
+      if (record.pendingUpdate && record.pendingUpdate.sha256 !== resolved?.artifact.sha256) {
+        const { pendingUpdate: _gone, ...rest } = record
+        summary.record = { ...rest, status: record.status === 'update-pending-approval' ? 'ready' : record.status }
+      }
+      if (entry) {
+        const { versions, ...listing } = entry
+        const installed = versions.find((release) => release.version === record.version)
+        summary.listing = { ...listing, ...(installed ? { publishedAt: installed.publishedAt } : {}), ...(installed?.notes ? { notes: installed.notes } : {}) }
+      }
+      const publisherName = cached?.catalog.publishers.find((publisher) => publisher.id === record.manifest.publisher)?.displayName
+        ?? (record.source.registryId === OFFICIAL_REGISTRY_ID ? undefined : 'a source you added')
+      if (publisherName) summary.publisherName = publisherName
+      screenshotCount = entry?.screenshots?.length ?? 0
       catalogIcon = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
     }
     const packageIcon = record.manifest.icon
@@ -181,7 +270,7 @@ async function listView(services: ExtensionDomainServices): Promise<ExtensionLis
       : undefined
     const iconDataUrl = packageIcon ?? catalogIcon
     if (iconDataUrl) summary.iconDataUrl = iconDataUrl
-    const screenshotCount = (record.manifest.screenshots?.length ?? 0) || entryScreenshots
+    screenshotCount ||= record.manifest.screenshots?.length ?? 0
     if (screenshotCount > 0) summary.screenshotCount = screenshotCount
     extensions.push(summary)
   }
@@ -203,29 +292,19 @@ async function mediaView(services: ExtensionDomainServices, extensionId: string,
     ? await readPackageImageDataUrl(blobDir, record.manifest.icon, 'icon').catch(() => undefined)
     : undefined
   const screenshots: ExtensionPreviewScreenshot[] = []
-  for (const shot of record.manifest.screenshots ?? []) {
-    const dataUrl = await readPackageImageDataUrl(blobDir, shot.path, 'screenshot').catch(() => undefined)
-    if (dataUrl) screenshots.push({ dataUrl, ...(shot.alt ? { alt: shot.alt } : {}) })
-  }
+  // The listing's pictures come first: they can change without a new version.
   if (record.source.kind === 'registry') {
     if (!iconDataUrl) iconDataUrl = await services.catalog.iconDataUrl(record.source.registryId, record.extensionId).catch(() => undefined)
-    if (screenshots.length === 0) {
-      const remote = await services.catalog.screenshotDataUrls(record.source.registryId, record.extensionId).catch(() => [] as ExtensionPreviewScreenshot[])
-      screenshots.push(...remote)
+    screenshots.push(...await services.catalog.screenshotDataUrls(record.source.registryId, record.extensionId).catch(() => []))
+  }
+  if (screenshots.length === 0) {
+    for (const shot of record.manifest.screenshots ?? []) {
+      const dataUrl = await readPackageImageDataUrl(blobDir, shot.path, 'screenshot').catch(() => undefined)
+      if (dataUrl) screenshots.push({ dataUrl, ...(shot.alt ? { alt: shot.alt } : {}) })
     }
   }
   return { ...(iconDataUrl ? { iconDataUrl } : {}), screenshots }
 }
-
-/** Extensions, with the bots each is connected to (`connectedBotIds`). */
-const LIST_REFS: MethodRefs = { keys: 'routed', result: { bots: ['extensions[].connectedBotIds[]'] } }
-/** One extension's connections: the projects it is turned on or off in, the threads it is muted in, the bots it serves. */
-const CONNECTIONS_REFS: MethodRefs = {
-  keys: 'routed',
-  result: { threads: ['mutedThreadIds[]'], projects: ['projectOverrides[].projectId'], bots: ['bots[].botId'] }
-}
-/** A change of one connection (a project, a thread or a bot), answered with all of them. */
-const SET_CONNECTION_REFS: MethodRefs = { ...CONNECTIONS_REFS, params: { threads: ['threadId'], projects: ['projectId'], bots: ['botId'] } }
 
 /** One `extensions.*` method as `registerExtensionMethods` registers it: its references are declared, as every domain method's. */
 export type ExtensionMethodHandler<P> = { method: string; refs: MethodRefs; write?: boolean; validate: (params: unknown) => P; handle: (services: ExtensionDomainServices, params: P, context: HandlerContext) => Promise<unknown> }
@@ -258,13 +337,19 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
 
   register({
     method: 'extensions.list',
-    refs: LIST_REFS,
+    refs: ROUTED_METHODS['extensions.list'].refs,
     validate: (params) => domainObject(params ?? {}, ['profileId']),
     handle: (services) => listView(services)
   })
   register({
+    method: 'extensions.changes',
+    refs: ROUTED_METHODS['extensions.changes'].refs,
+    validate: (params) => domainObject(params ?? {}, ['profileId']),
+    handle: async (services) => services.revisions()
+  })
+  register({
     method: 'extensions.catalog',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.catalog'].refs,
     validate: (params) => {
       const p = domainObject(params ?? {}, ['profileId', 'registryId', 'query', 'cursor'])
       return { registryId: text(p.registryId, 'registryId', { optional: true }), query: text(p.query, 'query', { optional: true, max: 200 }), cursor: text(p.cursor, 'cursor', { optional: true, max: 64 }) }
@@ -273,7 +358,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.media',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.media'].refs,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'registryId'])
       return { extensionId: extensionId(p.extensionId), registryId: text(p.registryId, 'registryId', { optional: true }) }
@@ -282,11 +367,15 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.syncCatalog',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.syncCatalog'].refs,
     write: true,
-    validate: (params) => ({ registryId: text(domainObject(params ?? {}, ['profileId', 'registryId']).registryId, 'registryId', { optional: true }) }),
+    // `due`: the page opened, nobody pressed anything (`syncDue`).
+    validate: (params) => {
+      const p = domainObject(params ?? {}, ['profileId', 'registryId', 'due'])
+      return { registryId: text(p.registryId, 'registryId', { optional: true }), due: p.due !== undefined && bool(p.due, 'due') }
+    },
     handle: async (services, params) => {
-      const results = await services.catalog.sync(params.registryId)
+      const results = params.due ? await services.catalog.syncDue() : await services.catalog.sync(params.registryId)
       return {
         results,
         synced: results.filter((result) => result.ok).map((result) => result.registryId),
@@ -303,11 +392,12 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.install',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.install'].refs,
     write: true,
     validate: (params): ExtensionInstallRequest => {
       const p = domainObject(params, ['profileId', 'source', 'registryId', 'extensionId', 'version', 'approvedAuthority', 'path', 'expectedSha256', 'developerOverride'])
-      if (p.source === 'registry') {
+      // Another computer names a listing and no source (`ROUTED_FORBIDDEN_KEYS`): it can install nothing else here.
+      if (p.source === 'registry' || p.source === undefined) {
         if (p.path !== undefined || p.developerOverride !== undefined || p.expectedSha256 !== undefined) throw new DomainRpcError('invalid_params', 'A registry install takes no path')
         return { source: 'registry', registryId: text(p.registryId, 'registryId')!, extensionId: extensionId(p.extensionId), version: text(p.version, 'version', { optional: true, max: 128 }), approvedAuthority: authority(p.approvedAuthority) }
       }
@@ -323,7 +413,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.update',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.update'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'approvedAuthority', 'expectedSha256'])
@@ -335,7 +425,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.setEnabled',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.setEnabled'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'enabled'])
@@ -345,7 +435,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.rollback',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.rollback'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration'])
@@ -355,7 +445,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.uninstall',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.uninstall'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'expectedGeneration', 'removeData'])
@@ -365,7 +455,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.addRegistry',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.addRegistry'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'name', 'catalogUrl', 'signatureUrl', 'publicKeys'])
@@ -389,7 +479,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.removeRegistry',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.removeRegistry'].refs,
     write: true,
     validate: (params) => ({ registryId: text(domainObject(params, ['profileId', 'registryId']).registryId, 'registryId')! }),
     handle: async (services, params) => {
@@ -400,16 +490,16 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.connections',
-    refs: CONNECTIONS_REFS,
+    refs: ROUTED_METHODS['extensions.connections'].refs,
     validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
     handle: (services, params) => connectionsView(services, requireRecord(services, params.extensionId))
   })
   register({
     method: 'extensions.setConnection',
-    refs: SET_CONNECTION_REFS,
+    refs: ROUTED_METHODS['extensions.setConnection'].refs,
     write: true,
     validate: (params) => {
-      const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected'])
+      const p = domainObject(params, ['profileId', 'extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected', 'accounts'])
       const id = extensionId(p.extensionId)
       switch (p.kind) {
         case 'threadPolicy':
@@ -418,18 +508,33 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
           return { extensionId: id, kind: 'project' as const, projectId: text(p.projectId, 'projectId', { max: 256 })!, enabled: p.enabled === null ? null : bool(p.enabled, 'enabled') }
         case 'threadMute':
           return { extensionId: id, kind: 'threadMute' as const, threadId: text(p.threadId, 'threadId', { max: 256 })!, muted: bool(p.muted, 'muted') }
-        case 'bot': {
-          const botId = text(p.botId, 'botId', { max: 128 })!
-          if (!isBotId(botId)) throw new DomainRpcError('invalid_params', 'botId is not a bot id')
-          return { extensionId: id, kind: 'bot' as const, botId, connected: bool(p.connected, 'connected') }
-        }
+        case 'bot':
+          return { extensionId: id, kind: 'bot' as const, botId: botIdParam(p.botId), connected: bool(p.connected, 'connected') }
+        case 'accounts':
+          return { extensionId: id, kind: 'accounts' as const, ...(p.botId === undefined ? {} : { botId: botIdParam(p.botId) }), accounts: accountChoice(p.accounts) }
         default:
-          throw new DomainRpcError('invalid_params', 'kind must be threadPolicy, project, threadMute or bot')
+          throw new DomainRpcError('invalid_params', 'kind must be threadPolicy, project, threadMute, bot or accounts')
       }
     },
     handle: async (services, params) => {
-      requireRecord(services, params.extensionId)
-      if (params.kind === 'bot') {
+      const record = requireRecord(services, params.extensionId)
+      if (params.kind === 'accounts') {
+        const { extensionId: id, botId, accounts } = params
+        const key = settingsOf(record).find((setting) => setting.kind === 'accounts')?.key
+        if (!key) throw new DomainRpcError('not_supported', `${record.manifest.name} has no accounts.`)
+        const connected = accountsOf(services).view(record, key).accounts.map((account) => account.email)
+        const unknown = accounts?.find((email) => !connected.includes(email))
+        if (unknown !== undefined) throw new DomainRpcError('account_not_found', `${unknown} isn't connected.`)
+        if (botId !== undefined && !(await services.botConnections?.(id))?.some((bot) => bot.botId === botId)) throw new DomainRpcError('bot_not_found', 'That bot is not on this computer.')
+        await services.store.updateAccess(id, (access) => {
+          // A bot that moved here can keep an account that isn't connected here: no window shows it, so none unticks it.
+          const elsewhere = (allowedAccounts(access, botId) ?? []).filter((email) => !connected.includes(email))
+          return withAccountChoice(access, accounts ? [...accounts, ...elsewhere] : 'all', botId)
+        })
+        // Their servers end with `changed`, as after any other connection change.
+        await services.accountsChanged?.(id, botId)
+        await services.changed('connections', [id])
+      } else if (params.kind === 'bot') {
         if (!services.setBotConnection) throw new DomainRpcError('not_supported', 'Bots can\'t be connected to extensions here.')
         try {
           await services.setBotConnection(params.botId, params.extensionId, params.connected)
@@ -467,13 +572,13 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.settings',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.settings'].refs,
     validate: (params) => ({ extensionId: extensionId(domainObject(params, ['profileId', 'extensionId']).extensionId) }),
     handle: (services, params) => settingsView(services, requireRecord(services, params.extensionId))
   })
   register({
     method: 'extensions.updateSettings',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.updateSettings'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'values'])
@@ -497,7 +602,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.setSecret',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.setSecret'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'slot', 'value'])
@@ -505,6 +610,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     },
     handle: async (services, params) => {
       const record = requireRecord(services, params.extensionId)
+      plainSecretSlot(record, params.slot)
       services.secrets.set(record, params.slot, params.value)
       // Running servers keep the old value until they restart: close them so the next call starts with the new one.
       await services.changed('settings', [record.extensionId])
@@ -513,7 +619,7 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
   })
   register({
     method: 'extensions.deleteSecret',
-    refs: KEYS,
+    refs: ROUTED_METHODS['extensions.deleteSecret'].refs,
     write: true,
     validate: (params) => {
       const p = domainObject(params, ['profileId', 'extensionId', 'slot'])
@@ -521,9 +627,119 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
     },
     handle: async (services, params) => {
       const record = requireRecord(services, params.extensionId)
+      plainSecretSlot(record, params.slot)
       services.secrets.delete(record, params.slot)
       await services.changed('settings', [record.extensionId])
       return { ok: true }
     }
+  })
+  // ---- `accounts` settings --------------------------------------------------------------------------------------------
+  // Answers name accounts and their status only: tokens, client secrets and app passwords stay in the secret store.
+  const accountTarget = (params: unknown, extra: string[] = []) => {
+    const p = domainObject(params, ['profileId', 'extensionId', 'key', ...extra])
+    return { p, extensionId: extensionId(p.extensionId), key: settingKey(p.key) }
+  }
+  register({
+    method: 'extensions.accounts.list',
+    refs: ROUTED_METHODS['extensions.accounts.list'].refs,
+    validate: (params) => accountTarget(params),
+    handle: async (services, params) => accountsOf(services).view(requireRecord(services, params.extensionId), params.key)
+  })
+  register({
+    method: 'extensions.accounts.checkStatus',
+    refs: ROUTED_METHODS['extensions.accounts.checkStatus'].refs,
+    validate: (params) => accountTarget(params),
+    handle: (services, params) => accountsOf(services).checkStatus(requireRecord(services, params.extensionId), params.key)
+  })
+  register({
+    method: 'extensions.accounts.startGoogleSignIn',
+    refs: ROUTED_METHODS['extensions.accounts.startGoogleSignIn'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'keyJson', 'clientId', 'clientSecret', 'email', 'callback'])
+      return {
+        extensionId: id,
+        key,
+        attemptId: text(p.attemptId, 'attemptId', { max: 64 })!,
+        keyJson: text(p.keyJson, 'keyJson', { optional: true, max: 16 * 1024 }),
+        clientId: text(p.clientId, 'clientId', { optional: true, max: 512 }),
+        clientSecret: text(p.clientSecret, 'clientSecret', { optional: true, max: 512 }),
+        email: text(p.email, 'email', { optional: true, max: 320 }),
+        callback: p.callback === undefined ? undefined : signInCallback(p.callback)
+      }
+    },
+    // The browser is on the computer whose window asks: one of another computer listens there and says where.
+    handle: async (services, { callback, ...request }, context) => {
+      if ((callback !== undefined) !== (context.connection?.clientType === 'bridge')) throw new DomainRpcError('invalid_params', 'callback names the listener of another computer, and only of one')
+      return accountsOf(services).startGoogleSignIn(request, callback)
+    }
+  })
+  register({
+    method: 'extensions.accounts.answerGoogleSignIn',
+    refs: ROUTED_METHODS['extensions.accounts.answerGoogleSignIn'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'code'])
+      return { extensionId: id, key, attemptId: text(p.attemptId, 'attemptId', { max: 64 })!, code: text(p.code, 'code')! }
+    },
+    handle: async (services, params) => {
+      const accounts = accountsOf(services)
+      accounts.answerGoogleSignIn(params.extensionId, params.attemptId, params.code)
+      const { email } = await accounts.finishGoogleSignIn(params.extensionId, params.attemptId)
+      return { email, view: accounts.view(requireRecord(services, params.extensionId), params.key) }
+    }
+  })
+  register({
+    method: 'extensions.accounts.finishGoogleSignIn',
+    refs: 'none',
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'key', 'attemptId'])
+      return { extensionId: extensionId(p.extensionId), key: settingKey(p.key), attemptId: text(p.attemptId, 'attemptId', { max: 64 })! }
+    },
+    handle: async (services, params) => {
+      const { email } = await accountsOf(services).finishGoogleSignIn(params.extensionId, params.attemptId)
+      return { email, view: accountsOf(services).view(requireRecord(services, params.extensionId), params.key) }
+    }
+  })
+  register({
+    method: 'extensions.accounts.cancelConnect',
+    refs: ROUTED_METHODS['extensions.accounts.cancelConnect'].refs,
+    write: true,
+    validate: (params) => {
+      const p = domainObject(params, ['profileId', 'extensionId', 'attemptId'])
+      return { extensionId: extensionId(p.extensionId), attemptId: text(p.attemptId, 'attemptId', { max: 64 })! }
+    },
+    handle: async (services, params) => ({ cancelled: accountsOf(services).cancelConnect(params.extensionId, params.attemptId) })
+  })
+  register({
+    method: 'extensions.accounts.connectAppPassword',
+    refs: ROUTED_METHODS['extensions.accounts.connectAppPassword'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['attemptId', 'email', 'appPassword'])
+      return { extensionId: id, key, attemptId: text(p.attemptId, 'attemptId', { max: 64 })!, email: text(p.email, 'email', { max: 320 })!, appPassword: text(p.appPassword, 'appPassword', { max: 256 })! }
+    },
+    handle: (services, params) => accountsOf(services).connectAppPassword(params)
+  })
+  register({
+    method: 'extensions.accounts.setDefault',
+    refs: ROUTED_METHODS['extensions.accounts.setDefault'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['email'])
+      return { extensionId: id, key, email: text(p.email, 'email', { max: 320 })! }
+    },
+    handle: (services, params) => accountsOf(services).setDefault(requireRecord(services, params.extensionId), params.key, params.email)
+  })
+  register({
+    method: 'extensions.accounts.remove',
+    refs: ROUTED_METHODS['extensions.accounts.remove'].refs,
+    write: true,
+    validate: (params) => {
+      const { p, extensionId: id, key } = accountTarget(params, ['email'])
+      return { extensionId: id, key, email: text(p.email, 'email', { max: 320 })! }
+    },
+    handle: (services, params) => accountsOf(services).remove(requireRecord(services, params.extensionId), params.key, params.email)
   })
 }

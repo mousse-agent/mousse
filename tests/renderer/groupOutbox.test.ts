@@ -71,6 +71,21 @@ it('sends again under the same ID after a lost answer, so the message exists onc
   expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11' })
 })
 
+it('gives up at once on more files than one message can name, and goes on with the next; a full disk is tried again', async () => {
+  const files = [{ fileId: 'f', name: 'a.txt', type: 'text/plain', size: '1' }]
+  deliver = async (sent) => {
+    if (sent.clientMessageId === 'id-1') throw refuse('limit')
+    throw refuse('storage_unavailable')
+  }
+  outbox.add('c', { ...input(1), files })
+  outbox.add('c', { ...input(2), files })
+  await pass(0)
+  expect(queue()).toMatchObject([{ state: 'failed', tooManyFiles: true }, { state: 'queued' }])
+  deliver = async (sent) => accept(sent)
+  await pass(1000)
+  expect(states()).toEqual(['failed', 'sent'])
+})
+
 it('says a message was not sent only after its quiet retries, and never claims delivery', async () => {
   deliver = async () => {
     throw refuse('unavailable')
@@ -157,7 +172,7 @@ it('never sends a message by itself after a long wait, and tells when it gives u
   // Taken up in time, but the Groups are listed only an hour later, and one list leaves a channel out.
   await pass(3_600_000)
   // The first may have arrived before it was handed over; the second never went out.
-  expect(failedIn.mock.calls.sort()).toEqual([['c', true], ['gone', false]])
+  expect(failedIn.mock.calls.sort()).toEqual([['c', true, input(1)], ['gone', false, input(2)]])
   outbox.listed(new Set(['c']))
   await pass(GIVE_UP_MS)
   expect(send).not.toHaveBeenCalled()
@@ -267,39 +282,41 @@ it('shows a refusal at once and goes on with the next message', async () => {
   ])
 })
 
-it('keeps the row of a message through its echo and its confirmation, in either order', async () => {
+it.each(['answered', 'refused', 'failed', 'interrupted'])('keeps the row of a message found on a page before its attempt is %s, and sends the next one', async (end) => {
   const answer = Promise.withResolvers<GroupReceipt>()
   deliver = () => answer.promise
   outbox.add('c', input(1, 'Same'))
   outbox.add('c', input(2, 'Same'))
   const keys = shown().map((r) => r.key)
   expect(keys).toEqual(['id-1', 'id-2'])
-  // The channel shows the first before its answer came. The second, not sent yet, stays its own row.
-  const echo = [history(11, 'Same', 'server-id-1')]
-  expect(shown(echo).map((r) => r.key)).toEqual(keys)
-  expect(shown(echo).map((r) => !!r.outgoing)).toEqual([true, true])
+  // Only the first went out, so only that one can have arrived.
+  expect(outbox.unsure('c')).toEqual(['id-1'])
+  const page = [history(11, 'Same', 'server-id-1')]
+  outbox.arrived('c', page.map((m) => ({ ...m, clientMessageId: 'id-1' })))
+  expect(shown(page).map((r) => [r.key, !!r.outgoing])).toEqual([['id-1', false], ['id-2', true]])
+  expect(outbox.unsure('c')).toEqual([])
   deliver = async (sent) => accept(sent)
-  answer.resolve(accept(input(1)))
+  const first = accept(input(1))
+  if (end === 'answered') answer.resolve(first)
+  else if (end === 'interrupted') {
+    outbox.interrupt()
+    outbox.listed(new Set(['c']))
+  } else answer.reject(refuse(end === 'refused' ? 'access_denied' : 'unavailable'))
   await pass(0)
-  expect(shown(echo).map((r) => r.key)).toEqual(keys)
-  expect(shown(echo)[0]!.outgoing).toBeUndefined()
-  const both = [...echo, history(12, 'Same', 'server-id-2')]
+  expect(states()).toEqual(['sent', 'sent'])
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-1', 'id-2'])
+  expect(failedIn).not.toHaveBeenCalled()
+  const both = [...page, history(12, 'Same', 'server-id-2')]
   expect(shown(both).map((r) => r.key)).toEqual(keys)
   outbox.settle('c', '12')
   expect(queue()).toEqual([])
   expect(shown(both).map((r) => r.key)).toEqual(keys)
 })
 
-it('does not take an older or someone else’s message with the same text for the echo', () => {
+it('never takes a message for one written here by its words, its author or its place', () => {
   const waiting: Outgoing = { input: input(1, 'ok'), state: 'queued', since: 0, after: '10', maybe: true }
-  const rows = (message: Parameters<typeof groupTimeline>[0][number]) => groupTimeline([message], [waiting], new Map(), 'me')
-  expect(rows(history(10, 'ok'))).toHaveLength(2)
-  expect(rows(history(11, 'ok', 'x', 'jo'))).toHaveLength(2)
-  expect(rows({ ...history(11, 'ok'), botId: 'bot' })).toHaveLength(2)
-  expect(rows(history(11, 'ok'))).toHaveLength(1)
-  // The same text from another device never hides that this message failed.
-  const failed = groupTimeline([history(11, 'ok')], [{ ...waiting, state: 'failed' }], new Map(), 'me')
-  expect(failed.map((r) => r.outgoing?.state)).toEqual([undefined, 'failed'])
+  for (const state of ['queued', 'failed'] as const)
+    expect(groupTimeline([history(11, 'ok')], [{ ...waiting, state }], new Map(), 'me').map((r) => r.outgoing?.state)).toEqual([undefined, state])
 })
 
 it('puts a confirmed message where the server put it', async () => {
@@ -347,4 +364,198 @@ it('holds the messages of a Group that refuses, and letting them go interrupts n
   await pass(10_000)
   expect(send.mock.calls.map(([sent]) => sent.groupId)).toEqual(['other', 'g'])
   expect(outbox.store.getState().channels.get('o')?.[0]?.state).toBe('sent')
+})
+
+it('sends the messages of an account for that one alone, also from an earlier window', async () => {
+  online = false
+  outbox.own('mina')
+  outbox.add('c', input(1))
+  outbox.own('jo')
+  outbox.add('c', input(2))
+  expect(texts()).toEqual(['Message 2'])
+  // While it is not known, nobody's are shown or sent. What is written then belongs to the last one, if they are back.
+  outbox.own(undefined)
+  expect(texts()).toEqual([])
+  outbox.add('c', input(3))
+  online = true
+  expect(outbox.own('jo')).toBe(true)
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2', 'id-3'])
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, outbox.park())
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(texts()).toEqual([])
+  expect(outbox.sending()).toBe(true)
+  expect(send).toHaveBeenCalledTimes(2)
+  outbox.own('mina')
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.clientMessageId)).toEqual(['id-2', 'id-3', 'id-1'])
+})
+
+it('gives a message written while nobody was known to no one, and does not send it again by itself', async () => {
+  deliver = async () => {
+    throw refuse('unavailable')
+  }
+  outbox.add('c', input(1))
+  await pass(0)
+  outbox.interrupt(true)
+  outbox.listed(new Set(['c']))
+  await pass(5000)
+  expect(states()).toEqual(['failed'])
+  expect(send).toHaveBeenCalledOnce()
+  expect(outbox.own('mina')).toBe(false)
+  expect(texts()).toEqual([])
+})
+
+it('goes by the newest list at once, also for a message added after it, and lets a channel that no list had yet send', async () => {
+  deliver = async (sent) => ({ ...accept(sent), groupId: sent.groupId })
+  outbox.listed(new Set(['c', 'd']))
+  outbox.allow(new Set(['d']), ['saved-late'])
+  outbox.add('c', input(1))
+  outbox.add('saved-late', { ...input(2), groupId: 'late' })
+  outbox.add('new', { ...input(3), groupId: 'new' })
+  outbox.add('d', { ...input(4), groupId: 'd' })
+  await pass(5000)
+  expect(send.mock.calls.map(([sent]) => sent.groupId)).toEqual(['new', 'd'])
+  expect([...outbox.store.getState().missing]).toEqual(['c', 'saved-late'])
+  // One more list without it changes nothing. One that has it lets it go.
+  outbox.listed(new Set(['d']))
+  await pass(5000)
+  expect(send).toHaveBeenCalledTimes(2)
+  outbox.allow(new Set(['c', 'd', 'new', 'saved-late']))
+  await pass(8000)
+  expect(send.mock.calls.map(([sent]) => sent.groupId).slice(2).sort()).toEqual(['g', 'late'])
+  expect(outbox.store.getState().missing.size).toBe(0)
+})
+
+it('lets a list end no attempt under way', async () => {
+  let answer = () => {}
+  deliver = (sent) => new Promise((resolve) => (answer = () => resolve(accept(sent))))
+  outbox.listed(new Set(['c']))
+  outbox.add('c', input(1))
+  outbox.listed(new Set(['c']))
+  await pass(1000)
+  answer()
+  await pass(0)
+  expect(states()).toEqual(['sent'])
+  expect(send).toHaveBeenCalledOnce()
+})
+
+it.each([['the same account', 'mina', true], ['another account', 'jo', false], ['a service that names none', '', false]])(
+  'keeps a message written while nobody was known for the account from before, also past a switch of profile: %s signs in',
+  async (_who, next, theirs) => {
+    online = false
+    outbox.own('mina')
+    outbox.own(undefined)
+    outbox.add('c', input(1))
+    online = true
+    outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn }, outbox.park())
+    // Until it is known who is there, it is neither shown nor sent. Closing the window loses it all the same.
+    outbox.listed(new Set(['c']))
+    await pass(5000)
+    expect([texts(), send.mock.calls, outbox.sending()]).toEqual([[], [], true])
+    expect(outbox.own(next)).toBe(theirs)
+    outbox.listed(new Set(['c']))
+    await pass(5000)
+    expect(texts()).toEqual(theirs ? ['Message 1'] : [])
+    expect(send).toHaveBeenCalledTimes(theirs ? 1 : 0)
+    expect(outbox.sending()).toBe(false)
+  }
+)
+
+it('has it kept that a message was given up, again and again until it is, and warns until then', async () => {
+  let full = true
+  const mark = vi.fn(async () => {
+    if (full) throw refuse('storage_unavailable')
+    return { order: 1 }
+  })
+  const make = (parked?: ReturnType<typeof outbox.park>) => createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn, mark }, parked)
+  const given = { channel: 'c', input: { ...input(1), createdAt: 1 }, order: 1, state: 'failed' as const, maybe: true, myMemberId: 'me', groupName: 'Atlas', channelName: 'general', unwritten: true as const }
+  outbox.park()
+  outbox = make()
+  outbox.restore([given], [], [])
+  outbox.listed(new Set(['c']))
+  await pass(0)
+  expect([states(), outbox.sending(), mark.mock.calls]).toEqual([['failed'], true, [['id-1', 'failed', true]]])
+  await pass(30_000)
+  expect([mark.mock.calls.length, outbox.sending()]).toEqual([2, true])
+  // A window that is gone asks no more.
+  outbox.park()
+  await pass(60_000)
+  expect(mark).toHaveBeenCalledTimes(2)
+  outbox = make()
+  outbox.restore([given], [], [])
+  await pass(0)
+  full = false
+  await pass(30_000)
+  expect([mark.mock.calls.length, outbox.sending()]).toEqual([4, false])
+  await pass(60_000)
+  expect(mark).toHaveBeenCalledTimes(4)
+  expect(send).not.toHaveBeenCalled()
+})
+
+it('retries a 40-mention send with the same ID and mentions after a lost reply so it commits once', async () => {
+  const forty = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
+  const message: GroupSend = { ...input(1, 'All hands'), mentions: forty }
+  deliver = async (sent) => {
+    accept(sent)
+    throw refuse('offline')
+  }
+  outbox.add('c', message)
+  await pass(0)
+  expect(states()).toEqual(['queued'])
+  deliver = async (sent) => accept(sent)
+  await pass(1000)
+  expect(send).toHaveBeenCalledTimes(2)
+  expect(send.mock.calls.map(([sent]) => [sent.clientMessageId, sent.mentions])).toEqual([
+    ['id-1', forty],
+    ['id-1', forty]
+  ])
+  expect(accepted.size).toBe(1)
+  expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11' })
+})
+
+it('keeps a 40-mention message and its mentions on invalid_params refusal, and retries the same message after recovery', async () => {
+  const forty = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
+  const message: GroupSend = { ...input(1, 'All hands'), mentions: forty }
+  deliver = async () => {
+    throw refuse('invalid_params')
+  }
+  outbox.add('c', message)
+  await pass(0)
+  expect(accepted.size).toBe(0)
+  expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
+  expect(queue()[0]!.maybe).toBeFalsy()
+  expect(failedIn).toHaveBeenCalledWith('c', false, message)
+
+  // Still downgraded: Retry refuses again without losing text or mentions.
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(accepted.size).toBe(0)
+  expect(queue()[0]).toMatchObject({ state: 'failed', tooManyMentions: true, input: message })
+
+  // After recovery, Retry sends the exact same clientMessageId and 40 mentions once and clears the reason.
+  deliver = async (sent) => accept(sent)
+  outbox.retry('c', 'id-1')
+  await pass(0)
+  expect(send).toHaveBeenCalledTimes(3)
+  expect(send.mock.calls.map(([sent]) => [sent.clientMessageId, sent.mentions])).toEqual([
+    ['id-1', forty],
+    ['id-1', forty],
+    ['id-1', forty]
+  ])
+  expect(accepted.size).toBe(1)
+  expect(queue()[0]).toMatchObject({ state: 'sent', messageId: 'server-id-1', sequence: '11', input: message })
+  expect(queue()[0]!.tooManyMentions).toBeUndefined()
+
+  // An invalid_params refusal at or under 32 mentions is not labelled as tooManyMentions.
+  deliver = async () => {
+    throw refuse('invalid_params')
+  }
+  outbox.add('c', { ...input(2, 'Fine'), mentions: forty.slice(0, 32) })
+  await pass(0)
+  expect(queue()[1]).toMatchObject({ state: 'failed' })
+  expect(queue()[1]!.tooManyMentions).toBeUndefined()
 })

@@ -40,7 +40,6 @@ class PiTurns implements ProviderAdapter {
     this.turns.push(input)
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
-    host.context.headEntryIdAfterTurn('ok')
     return { text: 'ok', aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef }
   }
 
@@ -88,7 +87,7 @@ describe('a keyless local server keeps its Pi session between turns', () => {
     } as unknown as PiProfileAuth
     const options = piRpcProfileOptions({ auth: () => auth, runtime: piRuntimePaths(home), env: {} })!
     let stored: unknown = { 'pi:local-ollama': { driver: 'pi', enabled: true }, 'pi:groq': { driver: 'pi', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const pi = adapterDriver(new PiTurns(), {
       runtime: {
         auth: async () => ({ state: 'signed_in' }),

@@ -1,7 +1,6 @@
 {
-  "engineCommit": "215321112f46bbf2cd8fea1054fd370eac83a079",
+  "engineCommit": "e7b8505e949d409b4df2b07e5d2b2e71319c54d4",
   "direct": [
-    "work",
-    "view"
+    "work"
   ]
 }

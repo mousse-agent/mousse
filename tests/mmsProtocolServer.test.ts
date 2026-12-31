@@ -85,6 +85,29 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     }
   })
 
+  it('tells a window at once when a run of an automation moves on, though its job did not change', async () => {
+    const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
+    try {
+      await client.connect()
+      let told = 0
+      client.onEvent((event) => { if (event.type === 'scheduled.updated') told += 1 })
+      await client.subscribe(0)
+      const runs = (mms as unknown as { automationRuns: import('../src/mms/automations/AutomationRuns').AutomationRuns }).automationRuns
+      runs.begin({ jobId: 'job', jobName: 'Disk cleanup', occurrenceKey: 'o1', threadId: 't1', state: 'running' })
+      await vi.waitFor(() => expect(told).toBe(1))
+      runs.report({ threadId: 't1' }, { steps: [{ text: 'Check free space', state: 'doing' }] })
+      await vi.waitFor(() => expect(told).toBe(2))
+      // The scheduler tells of a run's end itself: once, not again for the run.
+      const { scheduled } = mms as unknown as { scheduled: { emitUpdated(): void } }
+      runs.finish({ jobId: 'job', occurrenceKey: 'o1', failed: false })
+      scheduled.emitUpdated()
+      await new Promise((resolve) => setTimeout(resolve, 400))
+      expect(told).toBe(3)
+    } finally {
+      await client.close()
+    }
+  })
+
   it('a stop that arrives while start is still running leaves nothing listening', async () => {
     await server.stop()
     const late = new MmsProtocolServer({ mms, ownerToken, version: 'test' })
@@ -398,7 +421,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     // Pre-emit an event into the ring before subscribe.
     const thread = mms.threads.createThread('SubRace')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
-    mms.orchestrator.enqueueForThread(thread.id, 'before-sub')
+    mms.orchestrator.enqueueForThread(thread.id, 'before-sub', { starter: 'local' })
 
     await vi.waitFor(() => {
       // Wait until server has sequenced at least one event (via ring) — subscribe will replay.
@@ -409,14 +432,14 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     // before replay for the handshake.
     const subP = client.subscribe(0)
     // Event emitted around subscribe response boundary.
-    mms.orchestrator.enqueueForThread(thread.id, 'around-sub')
+    mms.orchestrator.enqueueForThread(thread.id, 'around-sub', { starter: 'local' })
     const sub = await subP
     expect(typeof sub.sequence).toBe('number')
     expect(delivered.some((event) => event.replay === true)).toBe(true)
 
     // Consumers must distinguish profile history from new events so replay does
     // not repeat completion sounds and notifications on every profile switch.
-    mms.orchestrator.enqueueForThread(thread.id, 'after-sub')
+    mms.orchestrator.enqueueForThread(thread.id, 'after-sub', { starter: 'local' })
     await vi.waitFor(() => {
       expect(delivered.some((event) => event.replay === false && event.seq > sub.sequence)).toBe(true)
     })
@@ -581,7 +604,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     // Bump sequence
     const thread = mms.threads.createThread('Inst')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
-    mms.orchestrator.enqueueForThread(thread.id, 'bump')
+    mms.orchestrator.enqueueForThread(thread.id, 'bump', { starter: 'local' })
     await vi.waitFor(() => expect(client.lastKnownSequence).toBeGreaterThan(0))
     const seqBefore = client.lastKnownSequence
     await client.close()
@@ -651,7 +674,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     const thread = mms.threads.createThread('Flood')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
     for (let i = 0; i < 200; i++) {
-      mms.orchestrator.enqueueForThread(thread.id, `flood-${i}`)
+      mms.orchestrator.enqueueForThread(thread.id, `flood-${i}`, { starter: 'local' })
     }
 
     // MMS still serves a healthy client
@@ -952,6 +975,8 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       const row = ROUTED_METHODS[method]
       if (row) expect(row.capability, method).toBe('read')
     }
+    // A part of a Group's list belongs to one profile, which a replay would not check.
+    expect(keepsResponseForReplay('groups.reply.part')).toBe(false)
     // A method nobody listed is treated as a change.
     expect(keepsResponseForReplay('someDomain.newMutation')).toBe(true)
     expect(keepsResponseForReplay('events.subscribe')).toBe(true)
@@ -1109,7 +1134,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     } finally { await Promise.all(clients.map(c => c.close())) }
   })
 
-  it('delivers voice.end live to subscribed windows and never replays it on subscribe', async () => {
+  it('delivers voice.ask live to subscribed windows and never replays it on subscribe', async () => {
     const gui = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'gui' })
     const received: string[] = []
     try {
@@ -1117,13 +1142,13 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
       gui.onEvent((event) => received.push(event.type))
       await gui.subscribe(0)
       const services = await mms.getProfileServices(mms.profileId)
-      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.end', data: { threadId: 't-voice' } } })
+      services.events.emit({ channel: 'protocol:event', data: { type: 'voice.ask', data: { threadId: 't-voice', askId: 'ask-1' } } })
       await gui.request('capabilities')
-      expect(received).toContain('voice.end')
+      expect(received).toContain('voice.ask')
 
       received.length = 0
       await gui.subscribe(0)
-      expect(received).not.toContain('voice.end')
+      expect(received).not.toContain('voice.ask')
     } finally { await gui.close() }
   })
 
@@ -1281,7 +1306,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
 
     const thread = mms.threads.createThread('Proto')
     mms.orchestrator.bindThread(thread.id, [], undefined, [])
-    mms.orchestrator.enqueueForThread(thread.id, 'hello-queue')
+    mms.orchestrator.enqueueForThread(thread.id, 'hello-queue', { starter: 'local' })
 
     await vi.waitFor(() => {
       expect(events.length).toBeGreaterThan(0)
@@ -1339,7 +1364,7 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     const client = new LocalMmsClient({ homeDir: home, ownerToken, endpoint, clientType: 'test' })
     await client.connect()
     const thread = mms.threads.createThread('Only looked at')
-    mms.orchestrator.enqueueForThread(thread.id, { content: 'waiting' }, { source: 'gui' })
+    mms.orchestrator.enqueueForThread(thread.id, { content: 'waiting' }, { starter: 'local', source: 'gui' })
     mms.orchestrator.markThreadRestored(thread.id)
     expect(mms.orchestrator.hasSession(thread.id)).toBe(false)
     const queue = await client.request<{ items: { content: string }[] }>('queue.list', { threadId: thread.id })
@@ -1355,24 +1380,24 @@ describe('MmsProtocolServer + LocalMmsClient', () => {
     mockLlm(mms)
     const thread = mms.threads.createThread('Edit')
     mms.orchestrator.getOrCreateSession(thread.id).activeTurn = { abort: new AbortController() }
-    const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { source: 'mcp', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
-    const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { source: 'gui' })
+    const a = mms.orchestrator.enqueueForThread(thread.id, { content: 'a' }, { starter: 'local', source: 'mcp', origin: { kind: 'agent', threadId: 'other', runId: 'run:other', hops: 1 } })
+    const b = mms.orchestrator.enqueueForThread(thread.id, { content: 'b' }, { starter: 'local', source: 'gui' })
     const list = () => client.request<{ items: { id: string; content: string }[]; claimed: unknown[]; revision: string; open: boolean }>('queue.list', { threadId: thread.id })
     const first = await list()
     expect(first).toMatchObject({ open: true, claimed: [], revision: expect.stringMatching(/^[0-9a-f]{16}$/) })
     expect(first.items.map((item) => item.content)).toEqual(['a', 'b'])
 
-    // A change of chat mode alone leaves the message the agent's, with its limit.
-    const moded = await client.request<{ item: { mode?: string; origin?: unknown; permissionMode?: string } }>('queue.edit', {
+    // A change of chat mode alone leaves the message the agent's.
+    const moded = await client.request<{ item: { mode?: string; origin?: unknown } }>('queue.edit', {
       threadId: thread.id, itemId: a.id, mode: 'build', expectedRevision: first.revision
     })
-    expect(moded.item).toMatchObject({ mode: 'build', permissionMode: 'ask', origin: { kind: 'agent', threadId: 'other' } })
-    // New words from a person make it the person's message: no agent origin, but the limit it carried stays.
+    expect(moded.item).toMatchObject({ mode: 'build', origin: { kind: 'agent', threadId: 'other' } })
+    // New words from a person make it the person's message: no agent origin.
     const afterMode = await list()
-    const edited = await client.request<{ item: { content: string; mode?: string; origin?: unknown; permissionMode?: string }; items: unknown[] }>('queue.edit', {
+    const edited = await client.request<{ item: { content: string; mode?: string; origin?: unknown }; items: unknown[] }>('queue.edit', {
       threadId: thread.id, itemId: a.id, content: 'a, edited', expectedRevision: afterMode.revision
     })
-    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'build', permissionMode: 'ask' })
+    expect(edited.item).toMatchObject({ content: 'a, edited', mode: 'build' })
     expect(edited.item.origin).toBeUndefined()
     const second = await list()
     expect(second.revision).not.toBe(first.revision)

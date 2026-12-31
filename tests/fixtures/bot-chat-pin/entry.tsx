@@ -74,7 +74,7 @@ const latest = () => document.querySelector<HTMLElement>(`[data-message-id="${LA
   scroll: (top: number) => { transcript().scrollTop = top },
   /**
    * Where the chat is: its scroll, how far from its end, whether the newest reply shows whole, the approvals that wait
-   * (the one the needs-you slot draws, and the "N more after this" behind it), and how many it draws.
+   * (the one the needs-you slot draws, and the "N more waiting for you" behind it), and how many it draws.
    */
   view: () => {
     const lane = transcript()

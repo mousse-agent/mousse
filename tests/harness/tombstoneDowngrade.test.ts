@@ -1,7 +1,7 @@
 /**
- * PR 5a-1: a tombstone survives an older Mousse. Profile A removes OpenRouter, profile B saves the
- * shared key again, and an older build (which knows no tombstones) re-seeds `pi:openrouter` into
- * A's stored map. This build still treats it as removed everywhere, leaves that entry on disk as
+ * PR 5a-1: a tombstone survives an older Mousse. A profile removes OpenRouter, and an
+ * older build (which knows no tombstones) finds a key for it again and re-seeds `pi:openrouter` into
+ * the stored map. This build still treats it as removed everywhere, leaves that entry on disk as
  * it is, runs nothing on it, and an explicit Add brings it back in one write.
  */
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
@@ -52,7 +52,6 @@ describe('a tombstone across a downgrade', () => {
   it('stays authoritative over an older build\'s re-seed until Add, which clears it in one write', async () => {
     const credentials = new PiInstallationCredentials()
     const homeA = scratch()
-    const homeB = scratch()
 
     // Profile A adds OpenRouter with a key, then removes it: tombstone written, key deleted.
     const a = start(homeA, credentials)
@@ -62,12 +61,8 @@ describe('a tombstone across a downgrade', () => {
     expect(providersOf(homeA).removedInstances).toEqual(['pi:openrouter'])
     expect(credentials.has('openrouter')).toBe(false)
 
-    // Profile B saves the shared key again.
-    const b = start(homeB, credentials)
-    await b.harness.instances.add({ driver: 'pi', config: { provider: 'openrouter' } })
-    await b.harness.instances.setSecret('pi:openrouter', 'fixture-key-b')
-
-    // An older build runs on A and writes its seed the way it always did. Simulated: the fixture is
+    credentials.keys.set('openrouter', 'fixture-key-again')
+    // An older build finds a key saved again and runs on A and writes its seed the way it always did. Simulated: the fixture is
     // the instance entry a pre-5a-1 build seeds, written through `updateProvidersSection`'s shallow
     // merge, which this PR does not change.
     const older = MousseConfigStore.loadProfile(homeA)

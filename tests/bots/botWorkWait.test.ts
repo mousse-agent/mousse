@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { BOT_JOURNAL_ERROR, BotEngine, NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
+import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 import type { BotWakeEvent } from '../../src/shared/bots/personal/wakes'
 let f: BotFixture
@@ -18,6 +19,38 @@ async function work(key = 'request') {
   return { workId, turn: await start(f, workId), chat }
 }
 const wait = (id: string, event?: BotWakeEvent, brief = 'Check again with the evidence already read.') => f.bots.tools.wakes!.wait!(botId, id, { brief, ...(event ? { event } : { dueAt: new Date(f.clock.now + 60 * 60_000).toISOString() }) })
+it('keeps the narrower grant across a restart when access changed before the timer was set', async () => {
+  const { workId, turn } = await work()
+  expect(turn.prepared.policy.tools!.allow).toContain('write')
+  f.bots.narrowGrant(botId, manifest => ({ ...manifest, tools: manifest.tools.filter(tool => tool !== 'write') }))
+  await wait(workId)
+  await finish(f, turn.payload, 'completed', { text: 'Waiting.' })
+  f.bots.close()
+  f.clock.now += 2 * 60 * 60_000
+  f.bots = new BotEngine(f.host)
+  await f.bots.reconcileOnStartup()
+  await flush()
+  const resumed = await start(f, workId, 2)
+  expect(resumed.prepared.policy.tools!.allow).not.toContain('write')
+  expect(resumed.payload.threadId).toBe(turn.payload.threadId)
+  expect(f.store.dispatches(workId)).toHaveLength(2)
+})
+
+it('a mismatched grant with extra access cannot take over a turn as it parks', async () => {
+  const { workId, turn } = await work()
+  await wait(workId)
+  const original = f.store.activeGrant(botId)!
+  const other = { ...original.manifest, fullTrust: true as const }
+  f.store.approve(botId, botManifestDigest(other), other)
+  expect(f.store.activeGrant(botId)!.digest).not.toBe(original.digest)
+  await finish(f, turn.payload, 'completed', { text: 'Waiting.' })
+  expect(f.store.activation(workId)?.grantDigest).toBe(original.digest)
+  f.clock.now += 2 * 60 * 60_000
+  await f.bots.deliverDueReminders()
+  await flush()
+  expect(f.store.dispatches(workId)).toHaveLength(1)
+})
+
 it('parks without a slot, survives restart and resumes once in its own thread, with no chat wake', async () => {
   const { workId, turn } = await work()
   const set = await wait(workId)
@@ -99,8 +132,8 @@ it.each(['stop', 'delete', 'finish', 'fail'] as const)('%s leaves no open work t
     }
   } else {
     await finish(f, turn.payload, 'completed', { text: '' })
-    if (action === 'stop') await f.bots.service.workStop(botId, workId)
-    if (action === 'delete') await f.bots.service.delete(botId)
+    if (action === 'stop') await f.bots.service.workStop(botId, workId, 'local')
+    if (action === 'delete') await f.bots.service.delete(botId, 'local')
   }
   expect(f.store.reminder(set.wakeId)?.status).toBe('cancelled')
 })

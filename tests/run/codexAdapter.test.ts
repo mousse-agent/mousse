@@ -22,6 +22,7 @@ import { botSandboxSystemLine } from '../../src/shared/bots/personal/sandbox'
 import { CodexAdapter } from '../../src/mms/harness/drivers/codex/adapter'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { CODEX_BOT_UNSANDBOXED_REFUSAL } from '../../src/mms/harness/vendors/codex/botApprovals'
+import { LINUX_RESOLVER_FOLDERS } from '../../src/mms/bots/sandbox/mousseRunner'
 import { CODEX_BOT_FEATURES_OFF, CODEX_BOT_PROFILE, CODEX_MACOS_PROGRAM_FOLDERS } from '../../src/mms/harness/vendors/codex/childPolicy'
 import { CODEX_MANAGED_VERSION } from '../../src/mms/harness/vendors/codex/release'
 import { CODEX_BOT_SETUP_UNREADABLE_TEXT, codexBotSettingText } from '../../src/shared/harness/codexBotRefusals'
@@ -35,9 +36,11 @@ import { CODEX_CAPS } from '../../src/mms/harness/drivers/codex'
 import { deliveryControl, type DeliveryControl } from '../support/deliveryControl'
 import type { PendingUserQuestions, UserQuestionAnswers } from '../../src/shared/types'
 import { serializeAppError, type AppError } from '../../src/shared/errors'
+import { turnWords } from '../../src/mms/bots/activity/statusLine'
 import { transcriptSink } from '../support/transcriptSink'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
+import { recordingEnds } from '../harness/recordingEnds'
 
 // ----- transcript frames (codex app-server JSON-RPC lines) -----------------------------------
 
@@ -189,10 +192,7 @@ function recordingSink(): TurnSink & { calls: Array<[string, unknown]> } {
 function host(mcp: { url: string; token: string } | null = null): AdapterHost {
   return {
     tools: {},
-    bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' },
-    context: {
-      headEntryIdAfterTurn: (reply) => `history+${reply}`
-    }
+    bridge: { mcp, turnToken: 'turn-1', sessionInstructions: mcp ? mousseOrchestrationInstructions() : '', turnPreamble: '', userMcp: 'native' }
   }
 }
 
@@ -232,6 +232,50 @@ describe('CodexAdapter', () => {
     expect(adapter.configured()).toBe(false)
     expect(await adapter.interrupt({ provider: 'codex', sessionId: T })).toBe('not_active')
     expect(await adapter.forkSession({ provider: 'codex' }, 1)).toBeNull()
+  })
+
+  // Shapes and order as recorded from Codex 0.180 (`codex app-server` against a local model server that made it compact):
+  // the item comes before the turn's message or between its steps, and a failed compaction never gets its `item/completed`.
+  describe('a compaction Codex runs inside the turn', () => {
+    const compaction = (phase: 'started' | 'completed', turnId = 'turn-1', id = 'c-1') =>
+      note(`item/${phase}`, { threadId: T, turnId, item: { type: 'contextCompaction', id, startedAtMs: 1, completedAtMs: phase === 'completed' ? 2 : null } })
+    const userMessage = note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'userMessage', id: 'u-1' } })
+    const plan = note('item/completed', { threadId: T, turnId: 'turn-1', item: { type: 'reasoning', id: 'r-1' } })
+
+    it.each([
+      ['before its message', [compaction('started'), compaction('completed'), userMessage, ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['between its steps', [userMessage, plan, compaction('started'), compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['reported complete twice', [compaction('started'), compaction('completed'), compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['whose start never came', [compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['twice', [compaction('started'), compaction('completed'), ...message('m-1', ['ok']), compaction('started', 'turn-1', 'c-2'), compaction('completed', 'turn-1', 'c-2'), ...message('m-2', ['ok'])], ['start', 'complete', 'start', 'complete']],
+      ['that failed, and the turn went on', [compaction('started'), userMessage, ...message('m-1', ['ok'])], ['start', 'failed']],
+      ['that goes on while an item of an earlier turn comes late', [compaction('started'), note('item/started', { threadId: T, turnId: 'turn-0', item: { type: 'reasoning', id: 'r-0' } }), compaction('completed'), ...message('m-1', ['ok'])], ['start', 'complete']],
+      ['of an earlier turn, reported late', [compaction('started', 'turn-0'), compaction('completed', 'turn-0'), ...message('m-1', ['ok'])], []]
+    ] as const)('%s: one start and one end', async (_name, frames, phases) => {
+      const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), ...frames, completed('completed')])
+      const sink = recordingSink()
+      await new CodexAdapter(() => service(replay)).startTurn(input(), sink, control(), host())
+      replay.assertDone()
+      expect(sink.calls.filter(([name]) => name === 'compaction').map(([, phase]) => phase)).toEqual(phases)
+    })
+
+    it.each([
+      ['one it never heard of', [], []],
+      ['the one that failed with the turn', [compaction('started')], ['start', 'failed']]
+    ] as const)('reported after its turn ended is not taken for the run\'s: %s', async (_name, frames, phases) => {
+      const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), ...message('m-1', ['ok']), ...frames, completed('completed'), compaction('completed')])
+      const sink = recordingSink()
+      await new CodexAdapter(() => service(replay)).startTurn(input(), sink, control(), host())
+      expect(sink.calls.filter(([name]) => name === 'compaction').map(([, phase]) => phase)).toEqual(phases)
+    })
+
+    // `interrupted` with no Stop is how a turn cut for a steer ends too: what waits must not be held for a compaction that is over.
+    it.each([['failed', 'compact refused'], ['interrupted', 'Codex interrupted the turn']] as const)('whose turn ends %s ends as failed, never as complete', async (status, message) => {
+      const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), compaction('started'), completed(status, 'turn-1', status === 'failed' ? { message } : null)])
+      const sink = recordingSink()
+      await expect(new CodexAdapter(() => service(replay)).startTurn(input(), sink, control(), host())).rejects.toThrow(message)
+      expect(sink.calls.filter(([name]) => name === 'compaction').map(([, phase]) => phase)).toEqual(['start', 'failed'])
+    })
   })
 
   it('records a Mousse subagent call and its result on the tool events, and no other MCP call', async () => {
@@ -345,7 +389,7 @@ describe('CodexAdapter', () => {
       completed('completed')
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const sink = recordingSink()
     const result = await adapter.startTurn(input(), sink, control(), host())
     replay.assertDone()
@@ -402,7 +446,7 @@ describe('CodexAdapter', () => {
     const first = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), ...message('msg-1', ['one']), completed('completed'),
       ...turnStart(6, 'again', 'turn-2'), ...message('msg-2', ['two'], 'turn-2'), completed('completed', 'turn-2')])
     const codex = service(first)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await adapter.startTurn(input(), recordingSink(), control(), host())
     const second = await adapter.startTurn(input({ prompt: 'again', nativeHistory: 'history+one' }), recordingSink(), control(), host())
     first.assertDone()
@@ -420,7 +464,7 @@ describe('CodexAdapter', () => {
     ])
     const reopened = createCodexProviderService(home, questions, { launch: replayCodexAppServer(resumed) }, { env, launch: () => ({ binaryPath: join(home, 'codex') }) })
     services.push(reopened)
-    const third = await new CodexAdapter(() => reopened).startTurn(input({ prompt: 'third', nativeHistory: 'history+two' }), recordingSink(), control(), host())
+    const third = await recordingEnds(new CodexAdapter(() => reopened), reopened).startTurn(input({ prompt: 'third', nativeHistory: 'history+two' }), recordingSink(), control(), host())
     resumed.assertDone()
     expect(third).toMatchObject({ text: 'three', providerRef: { sessionId: T } })
     reopened.stop()
@@ -439,7 +483,7 @@ describe('CodexAdapter', () => {
     ])
     const recovering = createCodexProviderService(home, questions, { launch: replayCodexAppServer(broken) }, { env, launch: () => ({ binaryPath: join(home, 'codex') }) })
     services.push(recovering)
-    const fourth = await new CodexAdapter(() => recovering).startTurn(input({ prompt: 'fourth', nativeHistory: 'history+three' }), recordingSink(), control(), host())
+    const fourth = await recordingEnds(new CodexAdapter(() => recovering), recovering).startTurn(input({ prompt: 'fourth', nativeHistory: 'history+three' }), recordingSink(), control(), host())
     broken.assertDone()
     expect(fourth).toMatchObject({ text: 'four', providerRef: { sessionId: 'thr-2', nativeTurnId: 'turn-4' } })
     const saved = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads: Record<string, { codexThreadId: string }> }
@@ -451,7 +495,7 @@ describe('CodexAdapter', () => {
     // provider; the pin overrides it, and a thread that still reports another provider never runs.
     const replay = transport([...handshake(), out({ id: 4, method: 'thread/start', params: threadParams() }), inn({ id: 4, result: threadResult(T, 'custom') })])
     const codex = service(replay)
-    await expect(new CodexAdapter(() => codex).startTurn(input(), recordingSink(), control(), host())).rejects.toMatchObject({
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), recordingSink(), control(), host())).rejects.toMatchObject({
       code: 'codex_provider_not_chatgpt'
     })
     replay.assertDone()
@@ -461,7 +505,7 @@ describe('CodexAdapter', () => {
     const canary = 'C'.repeat(21) + '_-' + 'z'.repeat(20)
     const replay = transport([...handshake(), out({ id: 4, method: 'thread/start', params: threadParams() }), inn({ id: 4, result: threadResult(T, canary) })])
     const codex = service(replay)
-    const error = await new CodexAdapter(() => codex).startTurn(input(), recordingSink(), control(), host()).catch((caught: unknown) => caught) as AppError
+    const error = await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), recordingSink(), control(), host()).catch((caught: unknown) => caught) as AppError
     expect(error).toMatchObject({ code: 'codex_provider_not_chatgpt' })
     expect(error.message).not.toContain(canary)
     expect(JSON.stringify(serializeAppError(error))).not.toContain(canary)
@@ -489,7 +533,7 @@ describe('CodexAdapter', () => {
       completed('completed')
     ])
     const codex = service(replay)
-    await new CodexAdapter(() => codex).startTurn(input(), recordingSink(), control(), host(mcp))
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), recordingSink(), control(), host(mcp))
     replay.assertDone()
   })
 
@@ -524,7 +568,7 @@ describe('CodexAdapter', () => {
       note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-3', status: 'completed', error: null } })
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const attach = (token: string) => host({ url: 'http://127.0.0.1:4000/mcp', token })
     await adapter.startTurn(input(), recordingSink(), control(), attach('old'))
     const second = await adapter.startTurn(input({ prompt: 'again', nativeHistory: 'history+one' }), recordingSink(), control(), attach('new'))
@@ -551,7 +595,7 @@ describe('CodexAdapter', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'reject' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'clean up', permissionMode: 'full' }), recordingSink(), control(), host())
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'clean up', permissionMode: 'full' }), recordingSink(), control(), host())
     replay.assertDone()
     expect(asked).toEqual([])
   })
@@ -568,7 +612,7 @@ describe('CodexAdapter', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'allow' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
     replay.assertDone()
     expect(asked[0].questions[0].options).toEqual([{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }])
   })
@@ -587,7 +631,7 @@ describe('CodexAdapter', () => {
       return { replay, run: async () => {
         const codex = service(replay)
         const asked = answerQuestions(() => ({ permission: 'reject' }))
-        await new CodexAdapter(() => codex).startTurn(input({ prompt: 'edit', permissionMode }), recordingSink(), control(), host())
+        await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'edit', permissionMode }), recordingSink(), control(), host())
         replay.assertDone()
         return asked
       } }
@@ -609,7 +653,7 @@ describe('CodexAdapter', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'reject' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'edit', permissionMode: undefined }), recordingSink(), control(), host())
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'edit', permissionMode: undefined }), recordingSink(), control(), host())
     replay.assertDone()
     expect(asked).toHaveLength(1)
   })
@@ -632,7 +676,7 @@ describe('CodexAdapter', () => {
       note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-2', status: 'completed', error: null } })
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await adapter.startTurn(input({ prompt: 'one', permissionMode: 'ask' }), recordingSink(), control(), host())
     await adapter.startTurn(input({ prompt: 'two', permissionMode: 'full', nativeHistory: 'history+one' }), recordingSink(), control(), host())
     replay.assertDone()
@@ -662,7 +706,7 @@ describe('CodexAdapter', () => {
       if (prompt.includes('src/a.ts')) return { permission: 'reject' }
       return { q1: 'agents' }
     })
-    const result = await new CodexAdapter(() => codex).startTurn(input({ prompt: 'clean up' }), recordingSink(), control(), host())
+    const result = await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'clean up' }), recordingSink(), control(), host())
     replay.assertDone()
     expect(result.text).toBe('Done')
     expect(asked.map((request) => request.threadId)).toEqual(['thread-1', 'thread-1', 'thread-1'])
@@ -684,7 +728,7 @@ describe('CodexAdapter', () => {
         asked.push(options?.approval?.tool)
         return Promise.resolve({ permission: 'reject' })
       }) as typeof questions.requestAnswers
-      await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
+      await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
       replay.assertDone()
       return asked.map((tool) => tool === undefined ? null : approvalFingerprint({ instanceId: 'codex', permissionKey: tool.name === 'fileChange' ? 'codex:fileChange' : 'codex:command', toolName: tool.name, input: tool.input, ...(tool.cwd ? { cwd: tool.cwd } : {}) }))
     }
@@ -741,7 +785,7 @@ describe('CodexAdapter', () => {
         },
         continuationDue: () => undefined
       })
-      const sent = await engine.dispatch({ kind: 'send', threadId: 'thread-1', clientRequestId: 'codex-run', source: 'gui' })
+      const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'thread-1', clientRequestId: 'codex-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       engine.markStarting(sent.runId)
       engine.markRunning(sent.runId)
@@ -763,7 +807,7 @@ describe('CodexAdapter', () => {
         ])
         const codex = service(replay)
         const asked = answerQuestions((request) => ({ permission: request.questions[0]!.options.some((option) => option.id === 'allow_always') && request.questions[0]!.prompt.includes('make test\n') && !request.questions[0]!.prompt.includes('elsewhere') ? 'allow_always' : 'reject' }))
-        await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
+        await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
         replay.assertDone()
         // The first, the longer command and the other folder were asked; the repeat of the first was not.
         expect(asked.map((request) => request.questions[0]!.prompt.split('\n')[1])).toEqual(['make test', 'make test --watch', 'make test'])
@@ -799,7 +843,7 @@ describe('CodexAdapter', () => {
         // "Always" to the first, plain request only.
         let seen = 0
         const asked = answerQuestions(() => ({ permission: seen++ === 0 ? 'allow_always' : 'reject' }))
-        await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
+        await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
         replay.assertDone()
         // Asked: the first, then each variant; not the last.
         expect(asked).toHaveLength(6)
@@ -830,7 +874,7 @@ describe('CodexAdapter', () => {
         const codex = service(replay)
         let seen = 0
         const asked = answerQuestions(() => ({ permission: seen++ === 0 ? 'allow_always' : 'reject' }))
-        await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
+        await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
         replay.assertDone()
         expect(asked.map((request) => request.questions[0]!.options.map((option) => option.id).join())).toEqual(['allow,allow_always,reject', 'allow,reject'])
         expect(engine.approvals.listRules('thread-1')).toHaveLength(1)
@@ -849,7 +893,7 @@ describe('CodexAdapter', () => {
         const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'go'), ...noText('1'), ...noText('2'), ...message('msg-1', ['ok']), completed('completed')])
         const codex = service(replay)
         const asked = answerQuestions(() => ({ permission: 'reject' }))
-        await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
+        await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), host())
         replay.assertDone()
         expect(asked).toHaveLength(2)
         expect(asked.map((request) => request.questions[0]!.options.map((option) => option.id))).toEqual([['allow', 'reject'], ['allow', 'reject']])
@@ -875,7 +919,7 @@ describe('CodexAdapter', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'allow' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'check it', child: { readOnly: true } }), recordingSink(), control(), host())
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'check it', child: { readOnly: true } }), recordingSink(), control(), host())
     replay.assertDone()
     expect(asked).toEqual([])
   })
@@ -898,7 +942,7 @@ describe('CodexAdapter', () => {
       () => controller.abort(new Error('stopped by the user'))
     )
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const sink = recordingSink()
     await expect(adapter.startTurn(input({ signal: controller.signal }), sink, control(), host())).rejects.toThrow('stopped by the user')
     await replay.idle()
@@ -911,11 +955,6 @@ describe('CodexAdapter', () => {
 
   describe('after Stop', () => {
     const STOPPED = 'history up to the stopped request'
-    /** A host that reports the history a stopped turn left, as the engine's does. */
-    const stoppedHost = (): AdapterHost => {
-      const base = host()
-      return { ...base, context: { ...base.context, headEntryIdNow: () => STOPPED } }
-    }
     const savedThreads = () =>
       (JSON.parse(readFileSync(settingsPath(), 'utf8')) as { threads?: Record<string, { codexThreadId: string; headEntryId?: string }> }).threads
 
@@ -939,8 +978,9 @@ describe('CodexAdapter', () => {
         () => controller.abort(new Error('stopped by the user'))
       )
       const codex = service(replay)
-      const adapter = new CodexAdapter(() => codex)
-      await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), stoppedHost())).rejects.toThrow('stopped by the user')
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
+      await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
+      codex.commitConversation('thread-1', STOPPED)
       expect(savedThreads()['thread-1']).toMatchObject({ codexThreadId: T, headEntryId: STOPPED })
       const next = await adapter.startTurn(input({ prompt: 'again', nativeHistory: STOPPED }), recordingSink(), control(), host())
       replay.assertDone()
@@ -964,8 +1004,9 @@ describe('CodexAdapter', () => {
         completed('completed', 'turn-2')
       ], () => controller.abort(new Error('stopped while the thread opened')))
       const codex = service(replay)
-      const adapter = new CodexAdapter(() => codex)
-      await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), stoppedHost())).rejects.toThrow('stopped while the thread opened')
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
+      await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped while the thread opened')
+      codex.commitConversation('thread-1', STOPPED)
       await replay.idle()
       expect(savedThreads()?.['thread-1']).toBeUndefined()
       const next = await adapter.startTurn(input({ prompt: 'again', nativeHistory: STOPPED }), recordingSink(), control(), host())
@@ -995,21 +1036,21 @@ describe('CodexAdapter', () => {
         () => controller.abort(new Error('stopped by the user'))
       )
       const codex = service(replay)
-      const adapter = new CodexAdapter(() => codex)
-      await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), stoppedHost())).rejects.toThrow('stopped by the user')
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
+      await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
+      codex.commitConversation('thread-1', STOPPED)
       await replay.idle()
       const next = await adapter.startTurn(input({ prompt: 'again', nativeHistory: STOPPED }), recordingSink(), control(), host())
       replay.assertDone()
       expect(next).toMatchObject({ text: 'two', providerRef: { sessionId: T } })
     })
 
-    it('fingerprints nothing when no stopped turn is remembered', async () => {
+    it('records the end of a turn once: a later one changes nothing', async () => {
       const replay = transport([...handshake(), ...threadStart(4), ...turnStart(5, 'hello'), ...message('msg-1', ['one']), completed('completed')])
       const codex = service(replay)
-      await new CodexAdapter(() => codex).startTurn(input(), recordingSink(), control(), host())
+      await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), recordingSink(), control(), host())
       const before = readFileSync(settingsPath(), 'utf8')
-      // No stopped turn is remembered, so a fingerprint changes nothing.
-      codex.commitInterrupted('thread-1', STOPPED)
+      codex.commitConversation('thread-1', STOPPED)
       expect(readFileSync(settingsPath(), 'utf8')).toBe(before)
     })
   })
@@ -1083,11 +1124,17 @@ describe('CodexAdapter', () => {
       const controller = new AbortController()
       const replay = stoppedTurn(controller)
       const codex = serviceOn(replay, server.pid!)
-      const adapter = new CodexAdapter(() => codex)
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
+      // Its turn is over, but its command runs on: no other work may start on the thread. Another thread has nothing here.
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBe(true)
       const stoppedAt = Date.now()
-      expect(await adapter.stopThread('thread-1')).toBe('stopped')
+      const stopping = adapter.stopThread('thread-1')
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(await stopping).toBe('stopped')
       expect(Date.now() - stoppedAt).toBeLessThan(STOP_GRACE_MS + 2_000)
+      await vi.waitFor(() => expect(adapter.threadQuiet('thread-1')).toBe(true))
       expect(alive(shell)).toBe(false)
       expect(alive(server.pid!)).toBe(true)
       await replay.idle()
@@ -1101,7 +1148,7 @@ describe('CodexAdapter', () => {
       const controller = new AbortController()
       const replay = stoppedTurn(controller)
       const codex = serviceOn(replay, server.pid!)
-      const adapter = new CodexAdapter(() => codex)
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
       expect(await adapter.stopThread('thread-2')).toBe('not_active')
       expect(alive(shell)).toBe(true)
@@ -1116,10 +1163,20 @@ describe('CodexAdapter', () => {
         survivors: [{ pid: 4242, ppid: roots[0]!, command: commands[0]! }]
       }))
       const codex = serviceOn(replay, server.pid!, { stopCommands, stopGraceMs: 10 })
-      const adapter = new CodexAdapter(() => codex)
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
       await expect(adapter.stopThread('thread-1')).rejects.toThrow(`Codex's command ${COMMAND} (process 4242) could not be stopped`)
       expect(stopCommands).toHaveBeenCalledWith([server.pid], [COMMAND], { list: expect.any(Function) })
+      // Nothing more is known to run, but the command was never seen to end: the thread is not quiet again.
+      await replay.idle()
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBe(true)
+      // While a replaced app-server is still closing, it can't tell for the others.
+      ;(codex as unknown as { processes: Set<unknown> }).processes.add({ conn: {} })
+      expect(adapter.threadQuiet('thread-1')).toBe(false)
+      expect(adapter.threadQuiet('thread-2')).toBeUndefined()
+      ;(codex as unknown as { processes: Set<unknown> }).processes.clear()
     })
 
     it('waits for a command Codex ends itself and kills nothing', async () => {
@@ -1140,7 +1197,7 @@ describe('CodexAdapter', () => {
       )
       const stopCommands = vi.fn()
       const codex = serviceOn(replay, process.pid, { stopCommands })
-      const adapter = new CodexAdapter(() => codex)
+      const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
       await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
       await replay.idle()
       expect(await adapter.stopThread('thread-1')).toBe('not_active')
@@ -1183,7 +1240,7 @@ describe('CodexAdapter', () => {
     // A grace far longer than the test: the kill must not wait for it.
     const codex = createCodexProviderService(home, questions, { launch: (spec) => Object.assign(launch(spec), { pid: process.pid }), listProcesses, stopCommands, stopGraceMs: 600_000 }, { env, launch: () => ({ binaryPath: binary }) })
     services.push(codex)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await expect(adapter.startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped by the user')
     expect(await adapter.stopThread('thread-1')).toBe('stopped')
     expect(listProcesses).toHaveBeenCalledTimes(1)
@@ -1237,42 +1294,6 @@ describe('CodexAdapter', () => {
     ])
   })
 
-  it('fingerprints the thread a usage limit ended, and no other failure', async () => {
-    const committed: Array<[string, string]> = []
-    const client = (failure: Error) =>
-      ({
-        configured: () => true,
-        chat: async () => {
-          throw failure
-        },
-        commitInterrupted: (threadId: string, history: string) => void committed.push([threadId, history])
-      }) as unknown as CodexProviderService
-    const base = host()
-    const withHistory: AdapterHost = { ...base, context: { ...base.context, headEntryIdNow: () => 'history up to the limit' } }
-    const limit = usageLimitError({ provider: 'codex', estimated: true })
-    await expect(new CodexAdapter(() => client(limit)).startTurn(input(), recordingSink(), control(), withHistory)).rejects.toBe(limit)
-    expect(committed).toEqual([['thread-1', 'history up to the limit']])
-    await expect(new CodexAdapter(() => client(new Error('boom'))).startTurn(input(), recordingSink(), control(), withHistory)).rejects.toThrow('boom')
-    expect(committed).toHaveLength(1)
-  })
-
-  it('a managed run keeps reporting a usage limit to the harness gateway, and still fingerprints the thread', async () => {
-    const committed: string[] = []
-    const failure = new CodexTurnFailure('Usage limit reached', { message: 'Usage limit reached', codexErrorInfo: 'usageLimitExceeded' })
-    const client = {
-      configured: () => true,
-      chat: async () => {
-        throw usageLimitError({ provider: 'codex', estimated: true }, failure)
-      },
-      commitInterrupted: (_threadId: string, history: string) => void committed.push(history)
-    } as unknown as CodexProviderService
-    const base = host()
-    const withHistory: AdapterHost = { ...base, context: { ...base.context, headEntryIdNow: () => 'history up to the limit' } }
-    const error = await new CodexAdapter(() => client, { managed: true }).startTurn(input(), recordingSink(), control(), withHistory).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'rate_limited' })
-    expect(committed).toEqual(['history up to the limit'])
-  })
-
   describe('a usage limit reaches the run pause the same way on a managed and on a plain Codex', () => {
     const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
     const failing = (failure: Error) =>
@@ -1322,39 +1343,35 @@ describe('CodexAdapter', () => {
       expect(decide(limited)).toMatchObject({ action: 'pause' })
     })
 
-    it('a failure after the Codex thread opened says the session is kept; a turn that continues it resumes that thread first', async () => {
+    it('a failure after the Codex thread opened says the session is kept; a turn that continues it says so', async () => {
       const envelope = JSON.stringify({ error: { message: 'Bad Request', type: null, code: null, param: null }, status: 400 }, null, 2)
       const order: string[] = []
       const client = {
         configured: () => true,
-        failedThreadKept: () => true,
-        commitInterrupted: (_threadId: string, history: string) => void order.push(`commit:${history}`),
+        keepsThread: () => true,
         chat: async (chatInput: CodexChatInput) => {
-          order.push(`chat:${chatInput.headEntryId}`)
+          order.push(`${chatInput.headEntryId}${chatInput.continuesFailedRequest ? ' continued' : ''}`)
           throw new CodexTurnFailure(envelope, { message: envelope, codexErrorInfo: 'other' })
         }
       } as unknown as CodexProviderService
       const sink = recordingSink()
       const kept = vi.fn()
-      const context = { ...host().context, headEntryIdNow: () => 'H1 + request' }
-      const failed = await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1' }), { ...sink, sessionKept: kept }, control(), { ...host(), context }).catch((caught: unknown) => caught)
+      const failed = await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1' }), { ...sink, sessionKept: kept }, control(), host()).catch((caught: unknown) => caught)
       expect(failed).toMatchObject({ code: 'provider_api_error', message: '400 · Bad Request' })
       expect(kept).toHaveBeenCalledTimes(1)
-      // A failed turn is not fingerprinted by itself: the thread's next ordinary turn starts fresh, as before.
-      expect(order).toEqual(['chat:H1'])
+      expect(order).toEqual(['H1'])
 
       order.length = 0
-      await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true, prompt: 'continue' }), recordingSink(), control(), { ...host(), context }).catch(() => undefined)
-      // The continuation resumes at the history it carries.
-      expect(order).toEqual(['commit:H1 + request', 'chat:H1 + request'])
+      await new CodexAdapter(() => client, { managed: true }).startTurn(input({ nativeHistory: 'H1 + request', continuesFailedRequest: true, prompt: 'continue' }), recordingSink(), control(), host()).catch(() => undefined)
+      // The service is told that this turn goes on in the thread the failed one ran in.
+      expect(order).toEqual(['H1 + request continued'])
     })
 
     it('a stopped turn does not say its session is kept for a continuation', async () => {
       const controller = new AbortController()
       const client = {
         configured: () => true,
-        failedThreadKept: () => true,
-        commitInterrupted: () => {},
+        keepsThread: () => true,
         chat: async () => { controller.abort(); throw new Error('stopped') }
       } as unknown as CodexProviderService
       const kept = vi.fn()
@@ -1394,7 +1411,7 @@ describe('CodexAdapter', () => {
       () => controller.abort(new Error('stopped early'))
     )
     const codex = service(replay)
-    await expect(new CodexAdapter(() => codex).startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped early')
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ signal: controller.signal }), recordingSink(), control(), host())).rejects.toThrow('stopped early')
     await replay.idle()
     replay.assertDone()
   })
@@ -1410,7 +1427,7 @@ describe('CodexAdapter', () => {
       providerRef(ref)
       if (ref.sessionId && !ref.nativeTurnId) controller.abort(new Error('stopped after thread/start'))
     }
-    await expect(new CodexAdapter(() => codex).startTurn(input({ signal: controller.signal }), sink, control(), host())).rejects.toThrow(
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ signal: controller.signal }), sink, control(), host())).rejects.toThrow(
       'stopped after thread/start'
     )
     await replay.idle()
@@ -1789,7 +1806,7 @@ describe('CodexAdapter', () => {
       completed('completed')
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const failure = adapter.startTurn(input(), recordingSink(), control(), host())
     await expect(failure).rejects.toBeInstanceOf(CodexAppServerExitedError)
     await expect(failure).rejects.toThrow('Codex app-server exited with code 1')
@@ -1813,7 +1830,7 @@ describe('CodexAdapter', () => {
       }
     )
     const codex = service(replay)
-    await expect(new CodexAdapter(() => codex).startTurn(input(), recordingSink(), control(), host())).rejects.toBeInstanceOf(CodexAppServerExitedError)
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), recordingSink(), control(), host())).rejects.toBeInstanceOf(CodexAppServerExitedError)
     replay.assertDone()
     expect(questions.listPendingForThread('thread-1')).toEqual([])
   })
@@ -1829,7 +1846,7 @@ describe('CodexAdapter', () => {
       inn({ id: 2, result: { account: { type: 'apiKey' }, requiresOpenaiAuth: true } })
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await expect(adapter.startTurn(input(), recordingSink(), control(), host())).rejects.toBeInstanceOf(CodexAppServerExitedError)
     expect(codex.configured()).toBe(false)
     await expect(adapter.startTurn(input({ prompt: 'again' }), recordingSink(), control(), host())).rejects.toMatchObject({
@@ -1849,7 +1866,7 @@ describe('CodexAdapter', () => {
     ])
     const codex = service(replay)
     const sink = recordingSink()
-    await expect(new CodexAdapter(() => codex).startTurn(input(), sink, control(), host())).rejects.toThrow('Upstream overloaded')
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), sink, control(), host())).rejects.toThrow('Upstream overloaded')
     replay.assertDone()
     expect(sink.calls.filter(([name]) => name === 'retry').map(([, attempt]) => attempt)).toEqual([1])
   })
@@ -1886,7 +1903,7 @@ describe('CodexAdapter', () => {
     const codex = service(replay)
     const retryEvents: Array<{ attempt: number; detail?: unknown }> = []
     const sink = { ...recordingSink(), retry: (attempt: number, detail?: unknown) => retryEvents.push({ attempt, detail }) }
-    await expect(new CodexAdapter(() => codex).startTurn(input(), sink, control(), host())).rejects.toMatchObject({
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input(), sink, control(), host())).rejects.toMatchObject({
       code: 'provider_api_error',
       message: '503 · no auth available',
       errorInfo: { category: 'unavailable', retryable: false },
@@ -1953,6 +1970,50 @@ describe('a bot turn on Codex', () => {
     }
     return { bot, calls }
   }
+
+  it.each([
+    ['waits for a visible answer to finish, then steers before the server turn ends', false],
+    ['steers before the first word, marking a reply cut in flight', true]
+  ] as const)('a bot chat %s', async (_when, cut) => {
+    const { bot } = botIn(home)
+    const dc = deliveryControl(CODEX_CAPS, { countedTokens: true })
+    const { sink, messages } = transcriptSink()
+    const first = message('a', ['First ', 'answer.'])
+    const accepted: ReturnType<typeof turnWords>[] = []
+    const consume = dc.ctl.delivery.consumed
+    dc.ctl.delivery.consumed = (token) => {
+      accepted.push(turnWords(messages, 'run-1'))
+      consume(token)
+    }
+    let since: string | undefined
+    const replay = transport([
+      ...handshake(),
+      out({ id: 4, method: 'config/read', params: { includeLayers: true } }),
+      inn({ id: 4, result: { config: { mcp_servers: {} }, layers: [] } }),
+      ...threadStart(5, threadParams({ config: { ...NO_COMMANDS, model_provider: 'openai' } })),
+      ...turnStart(6, 'go'),
+      ...(cut ? [cue('also B')] : [...first.slice(0, 2), cue('also B'), ...first.slice(2)]),
+      out({ id: 7, method: 'turn/steer', params: { threadId: T, expectedTurnId: 'turn-1', input: text('also B'), clientUserMessageId: 'batch-1' } }),
+      inn({ id: 7, result: { turnId: 'turn-1' } }),
+      ...(cut ? first.slice(0, 2) : []),
+      note('item/started', { threadId: T, turnId: 'turn-1', item: { type: 'userMessage', id: 'b', content: text('also B'), clientId: 'batch-1' } }),
+      ...message('c', ['Second.']), completed('completed')
+    ], async () => {
+      since = messages[0]?.timestamp
+      dc.steer('also B', { person: false })
+      await dc.settle()
+      if (!cut) expect(dc.offers).toEqual([])
+    })
+    try {
+      await new CodexAdapter(() => service(replay)).startTurn(input({ prompt: 'go' }), dc.wrap(sink), dc.ctl, { ...host(), bot: { ...bot, lane: 'chat' } as never })
+      replay.assertDone()
+      const row = messages[0]!
+      expect(accepted).toEqual([[cut ? { messageId: row.id, text: 'First', since: row.timestamp, cut: true } : { messageId: row.id, text: 'First answer.', since }]])
+      expect(messages.map((row) => row.content)).toEqual([cut ? 'First ' : 'First answer.', 'Second.'])
+    } finally {
+      dc.close()
+    }
+  })
 
   // A bot that holds the web keeps Codex's hosted web search in work; its chat never has it, so every web call there goes
   // through Mousse's own web tools and their deadlines (`codexBotWebOff`).
@@ -2048,7 +2109,7 @@ describe('a bot turn on Codex', () => {
       ...turnStart(collisions.length ? 6 : 8, 'owner'), completed('completed')
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const run = adapter.startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(mcp), bot: bot as never })
     if (collisions.length) {
       const plural = collisions.length > 1
@@ -2097,7 +2158,7 @@ describe('a bot turn on Codex', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'allow' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', permissionMode: 'full', cwd: join(home, 'scratch') }), recordingSink(), control(), { ...host(), bot: bot as never })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', permissionMode: 'full', cwd: join(home, 'scratch') }), recordingSink(), control(), { ...host(), bot: bot as never })
     replay.assertDone()
     expect(asked).toEqual([])
     expect(calls).toEqual([
@@ -2121,7 +2182,7 @@ describe('a bot turn on Codex', () => {
       inn({ id: 4, result: { config: { features: { multi_env_copy_file: true, view_image: true } }, layers: [] } })
     ])
     const codex = service(replay)
-    await expect(new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(), bot: bot as never }))
+    await expect(recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(), bot: bot as never }))
       .rejects.toMatchObject({ message: codexBotSettingText(['multi_env_copy_file']) })
     replay.assertDone()
     expect(calls).toEqual([])
@@ -2159,7 +2220,7 @@ describe('a bot turn on Codex', () => {
       completed('completed')
     ])
     const codex = service(replay)
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(mcp), bot: bot as never })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go' }), recordingSink(), control(), { ...host(mcp), bot: bot as never })
     replay.assertDone()
   })
 
@@ -2188,7 +2249,7 @@ describe('a bot turn on Codex', () => {
       note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-2', status: 'completed', error: null } })
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await adapter.startTurn(input({ prompt: 'one', nativeHistory: '' }), recordingSink(), control(), { ...host(), bot: bot as never })
     await adapter.startTurn(input({ prompt: 'two', nativeHistory: '' }), recordingSink(), control(), { ...host(), bot: bot as never })
     replay.assertDone()
@@ -2227,7 +2288,7 @@ describe('a bot turn on Codex', () => {
       note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-3', status: 'completed', error: null } })
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await adapter.startTurn(input({ prompt: 'one', nativeHistory: '' }), recordingSink(), control(), { ...host(), bot: at(1) as never })
     await adapter.startTurn(input({ prompt: 'two', nativeHistory: 'history+one' }), recordingSink(), control(), { ...host(), bot: at(1) as never })
     await adapter.startTurn(input({ prompt: 'three', nativeHistory: 'history+two' }), recordingSink(), control(), { ...host(), bot: at(2) as never })
@@ -2269,7 +2330,7 @@ describe('a bot turn on Codex', () => {
       note('turn/completed', { threadId: 'thr-2', turn: { id: 'turn-3', status: 'completed', error: null } })
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     const withText = (sessionInstructions: string): AdapterHost => ({ ...host(), bridge: { ...host().bridge!, sessionInstructions }, bot: bot as never })
     await adapter.startTurn(input({ prompt: 'one', nativeHistory: '' }), recordingSink(), control(), withText(before))
     await adapter.startTurn(input({ prompt: 'two', nativeHistory: 'history+one' }), recordingSink(), control(), withText(before))
@@ -2303,10 +2364,11 @@ describe('a bot turn on Codex', () => {
   const command = (id: string, text: string, cwd: string, reason: string | null = null) =>
     inn({ id, method: 'item/commandExecution/requestApproval', params: { kind: 'command', threadId: T, turnId: 'turn-1', itemId: `cmd-${id}`, startedAtMs: 0, environmentId: null, command: text, cwd, reason } })
 
-  /** The Homebrew folders a held bot reads on macOS, where they are on the machine running the test. */
   /** macOS's shared temporary folders, which the bot profile denies there. */
   const macDenied = (platform: NodeJS.Platform) => (platform === 'darwin' ? { '/private/tmp': 'deny', '/private/var/tmp': 'deny' } : {})
-  const homebrew = (platform: NodeJS.Platform) => Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS.filter((folder) => existsSync(folder)) : []).map((folder) => [folder, 'read']))
+  /** What else a held bot reads, where it is on the machine running the test: Homebrew's folders on macOS, and on Linux with Direct the resolver's. */
+  const system = (platform: NodeJS.Platform, network: 'blocked' | 'direct') =>
+    Object.fromEntries((platform === 'darwin' ? CODEX_MACOS_PROGRAM_FOLDERS : platform === 'linux' && network === 'direct' ? LINUX_RESOLVER_FOLDERS : []).filter((folder) => existsSync(folder)).map((folder) => [folder, 'read']))
 
   /**
    * The thread and turn a held bot starts with, over its own folders and with `network`: Linux and macOS, Mousse's
@@ -2317,7 +2379,7 @@ describe('a bot turn on Codex', () => {
   function heldStart(network: 'blocked' | 'direct', folders: { files: string; docs: string; scratch: string }): TranscriptFrame[] {
     const writable = [folders.docs, folders.files, folders.scratch]
     const codexPackage = dirname(realpathSync.native(home))
-    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...homebrew(process.platform), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'direct' } }
+    const profile = { filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(process.platform), [join(home, 'ref')]: 'read', [codexPackage]: 'read', ...system(process.platform, network), ...Object.fromEntries(writable.map((root) => [root, 'write'])) }, network: { enabled: network === 'direct' } }
     if (process.platform !== 'win32')
       return [
         out({ id: 5, method: 'thread/start', params: { approvalPolicy: 'untrusted', permissions: CODEX_BOT_PROFILE, model: 'gpt-x', modelProvider: 'openai', config: { ...BOT_FEATURES, [`permissions.${CODEX_BOT_PROFILE}`]: profile, ...botEnv(folders.scratch, process.platform, true), model_provider: 'openai' } } }),
@@ -2364,7 +2426,7 @@ describe('a bot turn on Codex', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'allow' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(asked).toEqual([])
   })
@@ -2388,7 +2450,7 @@ describe('a bot turn on Codex', () => {
     symlinkSync(join(standalone, 'current', 'bin', 'codex'), link, 'file')
     const realRelease = realpathSync.native(release)
     const profile = {
-      filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(platform), [join(home, 'ref')]: 'read', [realRelease]: 'read', ...homebrew(platform), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
+      filesystem: { ':minimal': 'read', ':root': 'deny', ...macDenied(platform), [join(home, 'ref')]: 'read', [realRelease]: 'read', ...system(platform, 'blocked'), ...Object.fromEntries([docs, files, scratch].map((root) => [root, 'write'])) },
       network: { enabled: false }
     }
     const replay = transport([
@@ -2407,7 +2469,7 @@ describe('a bot turn on Codex', () => {
     const replayed = replayCodexAppServer(replay)
     const codex = createCodexProviderService(home, questions, { launch: (spec) => (spawned.push(spec.binary), replayed(spec)), platform }, { env, launch: () => ({ binaryPath: link }) })
     services.push(codex)
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(spawned).toEqual([platform === 'darwin' ? join(realRelease, 'bin', 'codex') : link])
     expect(JSON.parse(readFileSync(settingsPath(), 'utf8'))).toMatchObject({ binaryPath: link })
@@ -2431,7 +2493,7 @@ describe('a bot turn on Codex', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'allow' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(asked).toEqual([])
   })
@@ -2500,7 +2562,7 @@ describe('a bot turn on Codex', () => {
       completed('completed', 'turn-2')
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await adapter.startTurn(input({ prompt: 'go', cwd: a.scratch }), recordingSink(), control(), { ...host(), bot: a.bot })
     await adapter.startTurn(input({ prompt: 'go', threadId: 'thread-2', runId: 'run-2', attemptId: 'attempt-2', cwd: b.scratch }), recordingSink(), control(), { ...host(), bot: b.bot })
     replay.assertDone()
@@ -2564,7 +2626,7 @@ describe('a bot turn on Codex', () => {
     const ambient = () => ({ CODEX_HOME: home, PATH: '/usr/bin', HOME: '/home/me', GH_TOKEN: 'gh-secret', AWS_SECRET_ACCESS_KEY: 'aws-secret' })
     const codex = createCodexProviderService(home, questions, { launch: replayCodexAppServer(replay), platform: 'linux' }, { env: ambient, launch: () => ({ binaryPath: binary }) })
     services.push(codex)
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(failed).toEqual([])
   })
@@ -2595,7 +2657,7 @@ describe('a bot turn on Codex', () => {
       completed('completed')
     ])
     const codex = service(replay)
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(failures).toEqual([expect.objectContaining({ provider: 'Codex', detail: expect.stringContaining(failedStart) })])
   })
@@ -2614,7 +2676,7 @@ describe('a bot turn on Codex', () => {
     ])
     const codex = service(replay)
     const asked = answerQuestions(() => ({ permission: 'allow' }))
-    await new CodexAdapter(() => codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
+    await recordingEnds(new CodexAdapter(() => codex), codex).startTurn(input({ prompt: 'go', cwd: scratch }), recordingSink(), control(), { ...host(), bot })
     replay.assertDone()
     expect(asked).toEqual([])
   })
@@ -2633,7 +2695,7 @@ describe('a bot turn on Codex', () => {
       completed('completed')
     ])
     const codex = service(replay)
-    const adapter = new CodexAdapter(() => codex)
+    const adapter = recordingEnds(new CodexAdapter(() => codex), codex)
     await expect(adapter.startTurn(input({ prompt: 'go', threadId: 'bot-thread' }), recordingSink(), control(), { ...host(), bot: bot as never }))
       .rejects.toMatchObject({ code: 'policy_unenforceable', message: CODEX_BOT_SETUP_UNREADABLE_TEXT })
     expect(calls).toEqual([])

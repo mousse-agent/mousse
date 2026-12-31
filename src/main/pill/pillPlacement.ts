@@ -15,9 +15,8 @@ export function defaultPillPosition(workArea: Rectangle, beadSize: number): Pill
 }
 
 /**
- * The page's request in window DIPs. The renderer measures in CSS pixels, and the page can be zoomed: Chromium keeps
- * zoom per host, so the main window's zoom also reaches the pill page when both load from one dev server. Rounding up
- * keeps the zoomed page inside the window.
+ * The page's request in window DIPs. The renderer measures in CSS pixels, and the page can be zoomed: the View menu's
+ * zoom items act on the page with the keyboard. Rounding up keeps the zoomed page inside the window.
  */
 export function requestInWindow(size: PillSizeRequest, zoom: number): PillSizeRequest {
   const dip = (css: number): number => Math.ceil(css * zoom - 0.001)

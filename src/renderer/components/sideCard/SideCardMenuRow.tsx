@@ -22,7 +22,7 @@ interface SideCardMenuRowProps {
  * can reach it and hear why; activating it does nothing, or opens where that is put right (`onFix`).
  */
 export function SideCardMenuRow({ icon, label, active, disabled = false, reason, note, workspaceChoice, onSelect, onFix }: SideCardMenuRowProps) {
-  const explained = disabled || Boolean(note), elsewhere = Boolean(onFix) && !active
+  const explained = disabled || Boolean(note), elsewhere = Boolean(onFix)
   return (
     <button
       type="button"
@@ -40,7 +40,7 @@ export function SideCardMenuRow({ icon, label, active, disabled = false, reason,
       <span className="side-card-device-item-label">{label}</span>
       {note && <span className="side-card-device-item-note" aria-hidden="true">{note}</span>}
       {elsewhere && <ChevronRight size={13} aria-hidden="true" />}
-      {active && <Check size={13} className="side-card-device-check" aria-hidden="true" />}
+      {active && !explained && <Check size={13} className="side-card-device-check" aria-hidden="true" />}
     </button>
   )
 }

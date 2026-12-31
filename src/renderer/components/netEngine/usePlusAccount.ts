@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { NetEnginePlus, NetEngineStatus } from '../../../shared/netEngine/local'
+import { shownPlusAccount, type NetEnginePlus, type NetEngineStatus, type ShownPlusAccount } from '../../../shared/netEngine/local'
 import { useAppStore } from '../../stores/appStore'
 import { errorText } from '../devices/useDaemonCall'
 import { plusDashboardUrl } from '../../../shared/netEngine/plusLink'
@@ -14,11 +14,25 @@ export function usePlusAccount(): {
   /** Networking is off, and turning it on brings Mousse ID (a fresh install): Sign in shows and turns it on first. */
   offline: boolean
   plus?: NetEnginePlus
+  /**
+   * While the service does not say yet whether this computer is signed in (it starts, or its networking helper does):
+   * the account last known, if there was one.
+   */
+  last?: ShownPlusAccount
   read: () => void
 } {
   const { status, read } = useEngineStatus()
   const plus = status?.on ? status.plus : undefined
-  return { available: !!plus?.configured, offline: plusWhenOn(status), plus: plus?.configured ? plus : undefined, read }
+  const said = shownPlusAccount(status)
+  const profileId = useAppStore((state) => (state.profileReady ? state.profileId : state.warmView?.profileId ?? state.profileId))
+  const known = useAppStore((state) => state.knownAccount)
+  return {
+    available: !!plus?.configured,
+    offline: said !== undefined && plusWhenOn(status),
+    plus: plus?.configured ? plus : undefined,
+    ...(said === undefined && known?.profileId === profileId && known.account ? { last: known.account } : {}),
+    read
+  }
 }
 
 /**

@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 it('paints the real shell and retryable skeleton before trusted binding, then progressively hydrates the actual StrictMode root', async () => {
   const temporaryRoot = realpathSync(tmpdir())
@@ -40,7 +41,7 @@ it('paints the real shell and retryable skeleton before trusted binding, then pr
     await build({ entryPoints: [resolve('tests/fixtures/renderer-startup/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['electron'] })
     writeFileSync(join(directory, 'index.html'), '<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="entry.css"><div id="root"></div><script src="entry.js"></script>')
     const env = { ...process.env, MOUSSE_RENDERER_STARTUP_DIRECTORY: directory }; delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-10000) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-10000) })

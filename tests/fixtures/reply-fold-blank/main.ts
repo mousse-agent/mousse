@@ -14,12 +14,14 @@ const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
 /**
  * Where the reader is, what arrives, and whether the thread opened at its newest page with older messages above it
  * (the transcript is then anchored to its bottom). A long message steered into the running reply folds right after it
- * shows; the rest are the same reply arriving, folding or starting a turn, as controls.
+ * shows, and so does a long message full of quotes, steered or starting a turn; the rest are the same reply arriving, folding or starting a turn, as controls.
  */
 const scenarios = [
   { at: 'end', change: 'steer-agent' },
   { at: 'end', change: 'steer-agent', earlier: true },
   { at: 'end', change: 'steer-own' },
+  { at: 'end', change: 'steer-quotes' },
+  { at: 'end', change: 'own-turn-quotes' },
   { at: 'end', change: 'show-less' },
   { at: 'end', change: 'agent-turn' },
   { at: 'end', change: 'turn-end-fold' },

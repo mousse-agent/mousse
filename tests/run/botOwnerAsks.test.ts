@@ -23,7 +23,10 @@ describe('personal bot owner asks', () => {
     try {
       const after = new OwnerAsks(reopened)
       const reopenedMemory = new BotMemoryStore({ db: reopened.db })
-      expect(after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toEqual(asks)
+      expect(after.save(botId, 'message', 'chat-replay', ['Review change', 'Review change'], reopenedMemory)).toEqual(asks)
+      // Other words may be these asks or new ones: nothing is added or dropped unsaid, and the refusal names the asks.
+      expect(() => after.save(botId, 'message', 'chat-replay', ['Reworded', 'Third ask'], reopenedMemory)).toThrow(asks[1]!.ask)
+      expect(after.save(botId, 'message', 'chat-replay', [], reopenedMemory)).toEqual(asks)
       // The same frozen launch, now a replay: only the call that reserved it is `fresh`.
       const { fresh, ...frozen } = intent
       expect(fresh).toBe(true)
@@ -38,6 +41,13 @@ describe('personal bot owner asks', () => {
     } finally {
       reopened.close()
     }
+  })
+
+  // A small model wrote the request itself in `ask`, was told "unavailable", and gave up on work it had promised.
+  it('work for words that are no saved ask is refused with what to do instead', () => {
+    const f = fixture = botFixture()
+    const start = { botId: 'example', ask: 'Compare three vacuums', from: 'chat', caller: 'home', kind: 'work' as const, destination: 'work', payload: {}, mayStart: true, workEnded: () => false }
+    expect(() => new OwnerAsks(f.store).reserve(start)).toThrow('For a new request, leave ask out')
   })
 
   it('a continuation waits while another ask\'s send to the same thread is not confirmed, as a first launch does', () => {

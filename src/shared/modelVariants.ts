@@ -50,7 +50,18 @@ export const EFFORT_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'
  * this list only lets an id be read back, so a level an agent adds later needs one entry here.
  */
 export const REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'ultracode'] as const
-export const EFFORT_SUFFIXES = new Set<string>(['off', ...REASONING_LEVELS])
+/** `on`: a local model whose server only switches thinking on or off. */
+export const EFFORT_SUFFIXES = new Set<string>(['off', 'on', ...REASONING_LEVELS])
+
+/**
+ * The level that runs when a saved one is not offered: the nearest offered one on a local server's model (the next
+ * higher, else the highest below, as Pi clamps it), else the model's default.
+ */
+export function levelInstead(providerId: string, saved: string | undefined, levels: readonly string[], defaultLevel: string | undefined): string | undefined {
+  if (!saved || !levels.length || !/^(?:pi:)?local-/.test(providerId)) return defaultLevel
+  const rank = (level: string): number => ['off', ...EFFORT_LEVELS].indexOf(level === 'on' ? 'medium' : level)
+  return levels.find((level) => rank(level) >= rank(saved)) ?? levels.at(-1)
+}
 
 /** The lowest reasoning level a model offers (ordered by `REASONING_LEVELS`, skipping `off`). */
 export function lowestReasoningLevel(efforts: readonly string[] | undefined): string | undefined {
@@ -646,7 +657,7 @@ export function resolveReasoning(providerId: string, modelId: string, models: Ll
   const known = model !== undefined && efforts.length > 0
   const fixedEffort = model && antigravityModelEffort(providerId, model.id)
   const levels = known && !fixedEffort && model.thinkingOff !== false ? ['off', ...efforts] : known ? efforts : []
-  const defaultLevel = model?.defaultEffort && efforts.includes(model.defaultEffort) ? model.defaultEffort : undefined
+  const defaultLevel = model?.defaultEffort && levels.includes(model.defaultEffort) ? model.defaultEffort : undefined
   const descriptions = model?.effortDescriptions ?? {}
   if (!known) {
     // Without the model's levels nothing is known to fall back to: the id's level stands.
@@ -656,7 +667,7 @@ export function resolveReasoning(providerId: string, modelId: string, models: Ll
   // Ultracode is opted into, never fallen back to: a model that lists it as its only level runs at its
   // agent's default until Ultracode is picked, as the turn does (a bare id sends no level).
   const fallback = fixedEffort ?? defaultLevel ?? efforts.find((level) => level !== 'ultracode')
-  if (saved && !levels.includes(saved)) return { levels, current: fallback, ...(defaultLevel ? { defaultLevel } : {}), unsupported: saved, descriptions }
+  if (saved && !levels.includes(saved)) return { levels, current: levelInstead(providerId, saved, levels, fallback), ...(defaultLevel ? { defaultLevel } : {}), unsupported: saved, descriptions }
   return { levels, current: saved ?? fallback, ...(defaultLevel ? { defaultLevel } : {}), descriptions }
 }
 

@@ -30,7 +30,7 @@ afterEach(() => {
 })
 
 async function fixture() {
-  // Keep the real provider registry and shared credential store, without live
+  // Keep the real provider registry and credential stores, without live
   // provider catalog refresh or model calls during a local persistence test.
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const root = mkdtempSync(join(tmpdir(), 'mousse-platform-host-')); roots.push(root)

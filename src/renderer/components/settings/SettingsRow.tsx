@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from 'react'
 import { ChevronRight, type IconComponent } from '../../lib/icons'
 import { onRadioGroupKeyDown, radioTabIndex } from '../../lib/radioGroupKeys'
 import { COLLAPSE_DETAILS_CLASS } from '../ui/Collapse'
+import { TickMark } from '../ui/Tick'
 
 /**
  * Settings primitives. Layout rules live at the top of styles/settings.css:
@@ -19,9 +20,8 @@ export function SettingsPageTitle({ title, description }: { title: string; descr
 }
 
 /**
- * A section heading on the page, then its rows on one subtle group surface
- * (.settings-group-rows). With no rows there is no surface; inside a dialog
- * the rows stay flat.
+ * A section heading, then its rows (.settings-group-rows): flat on the pane in Settings
+ * and inside a dialog, on one subtle group surface elsewhere. With no rows there is no surface.
  */
 export function SettingsGroup({
   title,
@@ -183,7 +183,7 @@ export function Segmented<T extends string | number>({
   return (
     <div
       id={id}
-      className="settings-seg"
+      className={anyOn ? 'settings-seg' : 'settings-seg unset'}
       role="radiogroup"
       aria-label={ariaLabel}
       aria-labelledby={ariaLabelledBy}
@@ -212,7 +212,7 @@ export function Segmented<T extends string | number>({
   )
 }
 
-/** On/off switch with the app's toggle look. */
+/** A setting that is on or off: a small key that stays down and lights up when on (styles/tick.css). */
 export function Switch({
   checked,
   onChange,
@@ -240,7 +240,11 @@ export function Switch({
       disabled={disabled}
       className={`toggle-switch${checked ? ' on' : ''}`}
       onClick={() => onChange(!checked)}
-    />
+    >
+      <span className="switch-cap">
+        <TickMark />
+      </span>
+    </button>
   )
 }
 

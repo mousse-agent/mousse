@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { NodeId } from '../../../src/shared/net'
 import { SqliteRemoteBots } from '../../../src/mms/bridge/routed/remoteBotStore'
 import type { RemoteBotRegistry } from '../../../src/mms/bridge/routed/RemoteBotRegistry'
+import { give } from '../../access/modes'
 import { Fabric, type Computer } from './harness'
 
 describe('bots of another computer on the viewing computer', () => {
@@ -49,8 +50,7 @@ describe('bots of another computer on the viewing computer', () => {
       (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name, description: name, clientRequestId: request })).bot.id
     keeper = await make('Server keeper', 'copies-bot-1')
     writer = await make('Writer', 'copies-bot-2')
-    for (const botId of [keeper, writer]) owner.mms.botDeviceAccess.set(botId, { mode: 'chosen', nodes: [viewerOnOwner] })
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    for (const botId of [keeper, writer]) owner.mms.botPrivacy.set(botId, false)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 
@@ -104,7 +104,8 @@ describe('bots of another computer on the viewing computer', () => {
     await fabric.connect(viewer, ownerOnViewer)
     await vi.waitFor(() => expect(writing()).toEqual(['Restarting the second server']), { timeout: 30_000 })
 
-    say(keeper, 'Both servers are up.')
+    // The message names the text it was made from, as a bot's own answer does: that text is no longer being written.
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Both servers are up.', threadId: home, transcriptMessageId: 'm_reply_copies' })
     await vi.waitFor(() => expect(heard).toContain('message: Both servers are up.'), { timeout: 20_000 })
     expect(writing()).toEqual([])
     await new Promise((resolve) => setTimeout(resolve, 500))
@@ -119,24 +120,24 @@ describe('bots of another computer on the viewing computer', () => {
     say(writer, 'A draft is ready.')
     await vi.waitFor(() => expect(disk().chats.map(([bot]) => bot)).toContain(writer), { timeout: 20_000 })
 
-    owner.mms.botDeviceAccess.set(writer, { mode: 'chosen', nodes: [] })
+    owner.mms.botPrivacy.set(writer, true)
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, writer)).toBeUndefined(), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, writer)).toEqual([])
     expect(disk().feeds.flat()).toEqual([keeper])
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
   }, 120_000)
 
-  it('loses every bot of the owner when the owner blocks it, rows and chat copies, and has them back at once after', async () => {
+  it('loses every bot of the owner when the owner turns it Off, rows and chat copies, and has them back at once after', async () => {
     await vi.waitFor(() => expect(registry().row(ownerOnViewer, keeper)?.offline).toBeUndefined(), { timeout: 30_000 })
     expect(disk().chats.map(([bot]) => bot)).toEqual([keeper])
 
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, blocked: true }, true)
+    give(owner, viewerOnOwner, 'off')
     await vi.waitFor(() => expect(registry().rows()).toEqual([]), { timeout: 30_000 })
     expect(registry().chats.messages(ownerOnViewer, keeper)).toEqual([])
     expect(disk()).toEqual({ feeds: [], chats: [] })
 
     // Let in again: the owner says so, and the bots are listed again without waiting for the next time they are asked for.
-    await owner.dispatch('bridge.policy', { node: viewerOnOwner, blocked: false }, true)
+    give(owner, viewerOnOwner, 'full')
     await vi.waitFor(() => expect(registry().rows().map((row) => row.botId)).toEqual([keeper]), { timeout: 5_000 })
   }, 120_000)
 })
@@ -160,8 +161,7 @@ describe('bots of a computer whose pairing no longer accepts the viewing compute
     await fabric.connect(viewer, ownerOnViewer)
     vi.spyOn(owner.mms.personalBots!, 'enqueueChat').mockResolvedValue(undefined as never)
     keeper = (await owner.mms.personalBots!.service.create({ look: { colour: 'teal', accessory: 'cap' }, name: 'Server keeper', description: 'keeper', clientRequestId: 'removed-bot-1' })).bot.id
-    owner.mms.botDeviceAccess.set(keeper, { mode: 'chosen', nodes: [viewerOnOwner] })
-    await owner.dispatch('netEngine.workOnThreads', { enabled: false }, true)
+    owner.mms.botPrivacy.set(keeper, false)
   }, 300_000)
   afterAll(() => fabric.close(), 60_000)
 

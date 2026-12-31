@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { MAX_CLEAN_CHARS, maskInPlace, rememberedCleanChars, secretMasker } from '../../src/mms/secrets/secretMasking'
 
 /**
@@ -18,20 +18,31 @@ function thread(): Array<Record<string, unknown>> {
   }))
 }
 
+/** How many texts `run` scans for secrets: a scan looks into its text, and one known to be clean is not looked into. */
+function scannedIn(run: () => void): number {
+  const texts = new Set<string>()
+  const { includes } = String.prototype
+  const looked = vi.spyOn(String.prototype, 'includes').mockImplementation(function (this: string, search: string, position?: number) {
+    texts.add(String(this))
+    return includes.call(this, search, position)
+  })
+  try {
+    run()
+  } finally {
+    looked.mockRestore()
+  }
+  return texts.size
+}
+
 describe('secret masking cost', () => {
   it('a save after the first scans only what changed', () => {
     const messages = thread()
     const build = () => secretMasker(SECRETS)!
-    const first = performance.now()
-    maskInPlace(messages, build())
-    const firstMs = performance.now() - first
+    expect(scannedIn(() => maskInPlace(messages, build()))).toBeGreaterThanOrEqual(8000)
     messages[3999]!.content = `new reply with ${SECRETS[2]!.value}`
-    const again = performance.now()
-    for (let n = 0; n < 5; n++) maskInPlace(messages, build())
-    const againMs = (performance.now() - again) / 5
-    console.log(`[bench] first full scan ${firstMs.toFixed(1)} ms; later save ${againMs.toFixed(1)} ms`)
+    // The new text, then what masking made of it.
+    expect(scannedIn(() => { for (let n = 0; n < 5; n++) maskInPlace(messages, build()) })).toBe(2)
     expect(messages[3999]!.content).toBe('new reply with [secret KEY_2 hidden]')
-    expect(againMs).toBeLessThan(firstMs / 10)
   })
 })
 
@@ -114,20 +125,14 @@ describe('clean-text memory is one budget for every masker', () => {
     expect(rememberedCleanChars()).toBe(0)
   })
 
-  it('a save after the first stays fast with many maskers sharing the budget', () => {
+  it('a save after the first scans nothing again with many maskers sharing the budget', () => {
     for (let set = 0; set < 12; set++) {
       const mask = secretMasker([{ name: 'K', value: `other-secret-${set}-abcdefgh` }])!
       for (let n = 0; n < 32; n++) mask(`other ${set} ${n} ${'q'.repeat(8 * 1024)}`)
     }
     const messages = thread()
-    const first = performance.now()
-    maskInPlace(messages, secretMasker(SECRETS)!)
-    const firstMs = performance.now() - first
-    const again = performance.now()
-    maskInPlace(messages, secretMasker(SECRETS)!)
-    const againMs = performance.now() - again
-    console.log(`[bench] shared budget: first ${firstMs.toFixed(1)} ms; later save ${againMs.toFixed(1)} ms`)
-    expect(againMs).toBeLessThan(firstMs / 10)
+    expect(scannedIn(() => maskInPlace(messages, secretMasker(SECRETS)!))).toBeGreaterThanOrEqual(8000)
+    expect(scannedIn(() => maskInPlace(messages, secretMasker(SECRETS)!))).toBe(0)
     expect(rememberedCleanChars()).toBeLessThanOrEqual(MAX_CLEAN_CHARS)
   })
 })

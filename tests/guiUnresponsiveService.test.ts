@@ -12,6 +12,8 @@
  * home; ending the stuck process is scripted (it stops the service).
  */
 
+import { EventEmitter } from 'node:events'
+import type { WebContents } from 'electron'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -209,6 +211,99 @@ describe('a service that stops answering', () => {
     for (const service of services.splice(0)) await service.stop().catch(() => undefined)
     delete process.env.MOUSSE_HOME
     for (const home of homes.splice(0)) rmSync(home, { recursive: true, force: true })
+  })
+
+  describe('a window that opens meanwhile', () => {
+    /** Slow, not stuck: the service is never replaced here. */
+    const slow = { unresponsiveService: { afterMs: 60_000 } }
+    const windowSender = () => Object.assign(new EventEmitter(), { id: 71, isDestroyed: () => false }) as unknown as WebContents
+    const failures = (log: Array<{ event: string }>) => log.filter((line) => line.event === 'service.failed').length
+
+    it('waits while the app tries again by itself, and opens once the service answers', async () => {
+      const home = newHome()
+      const service = await startService(home)
+      service.front.mode = 'stuck'
+      const a = app(home, slow)
+      const opened = vi.fn()
+      const refused = vi.fn()
+      void a.gui.prepareWindow(windowSender()).then(opened, refused)
+      await vi.waitFor(() => expect(failures(a.log)).toBeGreaterThanOrEqual(2), { timeout: 5_000 })
+      expect(refused).not.toHaveBeenCalled()
+      expect(opened).not.toHaveBeenCalled()
+
+      service.front.mode = 'pass'
+      await vi.waitFor(() => expect(opened).toHaveBeenCalledTimes(1), { timeout: 5_000 })
+      expect(refused).not.toHaveBeenCalled()
+    })
+
+    it.each(['before the window is connected', 'once the window is connected'])('waits too when the service goes quiet %s', async (when) => {
+      const home = newHome()
+      const service = await startService(home)
+      const a = app(home, { ...slow, requestTimeoutMs: HELLO_MS })
+      await a.gui.start()
+      const sender = windowSender()
+      if (when === 'once the window is connected') await a.gui.prepareWindow(sender)
+      service.front.mode = 'stuck'
+      const refused = vi.fn()
+      const listed = a.gui.runWithSender(sender, () => a.gui.untilAnswered(() => a.gui.request('profiles.list')))
+      listed.catch(refused)
+      await new Promise((resolve) => setTimeout(resolve, HELLO_MS * 3))
+      expect(refused).not.toHaveBeenCalled()
+      service.front.mode = 'pass'
+      await expect(listed).resolves.toMatchObject({ profiles: expect.any(Array) })
+    })
+
+    it('is told at once what the service refuses', async () => {
+      const home = newHome()
+      await startService(home)
+      const a = app(home, slow)
+      const ask = vi.fn(() => a.gui.request('profiles.bind', { profile: 'none' }))
+      await expect(a.gui.runWithSender(windowSender(), () => a.gui.untilAnswered(ask))).rejects.toThrow()
+      expect(ask).toHaveBeenCalledTimes(1)
+    })
+
+    it('is told once the app gave up, and opens when it is asked again', async () => {
+      const home = newHome()
+      const service = await startService(home)
+      service.front.mode = 'stuck'
+      const a = app(home, { ...slow, maxReconnectAttempts: 2 })
+      const sender = windowSender()
+      await expect(a.gui.runWithSender(sender, () => a.gui.untilAnswered(() => a.gui.prepareWindow(sender)))).rejects.toMatchObject({ code: 'hello_timeout' })
+      // The first start and both tries after it.
+      expect(failures(a.log)).toBeGreaterThanOrEqual(3)
+      service.front.mode = 'pass'
+      await expect(a.gui.prepareWindow(sender)).resolves.toMatchObject({ profileId: expect.any(String) })
+    })
+
+    it('tries at once when the person clicks Retry between two tries', async () => {
+      const home = newHome()
+      const service = await startService(home)
+      service.front.mode = 'stuck'
+      const a = app(home, { ...slow, reconnectBaseMs: 60_000 })
+      const sender = windowSender()
+      const opening = a.gui.prepareWindow(sender)
+      await vi.waitFor(() => expect(a.log.map((line) => line.event)).toContain('service.reconnect-scheduled'), { timeout: 5_000 })
+      service.front.mode = 'pass'
+      const since = Date.now()
+      a.gui.notePersonInput(sender.id)
+      await a.gui.prepareWindow(sender)
+      await expect(opening).resolves.toMatchObject({ profileId: expect.any(String) })
+      expect(Date.now() - since).toBeLessThan(5_000)
+    })
+
+    it('holds up no quit', async () => {
+      const home = newHome()
+      const service = await startService(home)
+      service.front.mode = 'stuck'
+      const a = app(home, { ...slow, reconnectBaseMs: 60_000 })
+      const refused = vi.fn()
+      void a.gui.prepareWindow(windowSender()).catch(refused)
+      await vi.waitFor(() => expect(failures(a.log)).toBe(1), { timeout: 5_000 })
+      const since = Date.now()
+      await a.gui.stop()
+      expect(Date.now() - since).toBeLessThan(2_000)
+      expect(refused).toHaveBeenCalledTimes(1)
+    })
   })
 
   it('is replaced while the app reconnects: asked to stop, ended when it stays, and a new service serves the app', async () => {

@@ -7,15 +7,20 @@
  * or Stop that meets a release runs exactly once; reloads at once share one session; a thread a window shows stays
  * loaded; a failed or interrupted release loses nothing; and the kill switch turns it all off.
  */
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { setFlagsFromString } from 'node:v8'
+import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { getCliBuildOptions } from '../../scripts/build-cli.mjs'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
+import type { HarnessGateway } from '../../src/mms/harness/gateway'
+import { MAX_PREPARED, MAX_RELEASES_PER_SWEEP, ThreadResidency } from '../../src/mms/orchestrator/ThreadResidency'
 import type { ChatMessage } from '../../src/shared/types'
 import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 import { readOffers } from '../support/deliveryControl'
@@ -35,6 +40,8 @@ class HoldingAdapter implements ProviderAdapter {
   readonly histories = new Map<string, string[]>()
   holdPrompts = new Set<string>()
   takeSteers = true
+  /** Runs work as a timer, socket or process the last turn started would: in that turn's async context. */
+  fromLastTurn!: ReturnType<typeof AsyncLocalStorage.snapshot>
   private readonly releases = new Map<string, () => void>()
   private readonly interrupts = new Set<() => void>()
 
@@ -49,6 +56,7 @@ class HoldingAdapter implements ProviderAdapter {
 
   async startTurn(input: TurnInput, sink: TurnSink, ctl: TurnControl, host: AdapterHost): Promise<TurnResult> {
     this.prompts.push(input.prompt)
+    this.fromLastTurn = AsyncLocalStorage.snapshot()
     this.histories.set(input.prompt, [input.priorHistory ?? '', input.prompt].filter(Boolean))
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
@@ -80,7 +88,6 @@ class HoldingAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text,
@@ -195,6 +202,23 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.orch.residency.counters).toMatchObject({ released: 1, reloads: 1, staleUses: 0, failedReleases: 0 })
   })
 
+  it('a thread leaves memory whole while something its turn started still runs, which goes on in the reloaded thread', async () => {
+    const w = world()
+    await w.send('first')
+    await w.settled('first turn')
+    const session = new WeakRef(w.d.orch.getOrCreateSession(w.thread.id))
+    expect(w.sweepIdle()).toEqual([w.thread.id])
+    setFlagsFromString('--expose-gc')
+    const collect = runInNewContext('gc') as () => void
+    await waitFor(() => {
+      collect()
+      return session.deref() === undefined
+    }, 'the released session is still held')
+
+    const reloaded = await w.d.orch.ensureSessionLoaded(w.thread.id)
+    expect(w.adapter.fromLastTurn(() => (w.d.orch as unknown as { session: unknown }).session)).toBe(reloaded)
+  })
+
   it('release then reload gives the same transcript and context, moves no updatedAt and emits nothing', async () => {
     const w = world()
     await w.send('first')
@@ -228,6 +252,105 @@ describe('idle threads are released from memory and reload exactly as they were'
     expect(w.d.store.getThread(w.thread.id)!.updatedAt).toBe(updatedAt)
     // The turn state a window reads is kept.
     expect(w.d.orch.getTurnState(w.thread.id).phase).not.toBe('streaming')
+  })
+
+  it('a prepared thread is loaded without a turn and stays for five minutes after the last call, past the cap on idle threads', async () => {
+    const w = world()
+    await w.send('first')
+    await w.settled('first turn')
+    w.sweepIdle()
+    expect(w.loaded()).toBe(false)
+    const residency = w.d.orch.residency
+    residency.maxIdleLoaded = 0
+    const warmed = vi.spyOn((w.d.orch as unknown as { harness: HarnessGateway }).harness, 'warm')
+    w.d.orch.prepareThread(w.thread.id)
+    // Before it returns, while the caller's access is the one just checked; the thread itself loads after.
+    expect(warmed.mock.calls).toEqual([[MODEL.instanceId, w.thread.id]])
+    expect(w.loaded()).toBe(false)
+    await waitFor(() => w.loaded(), 'prepared')
+    w.advance(4 * MINUTE)
+    expect(residency.sweepNow()).toEqual([])
+    // The last reply was played: the time starts again.
+    w.d.orch.prepareThread(w.thread.id)
+    await w.d.orch.ensureSessionLoaded(w.thread.id)
+    w.advance(5 * MINUTE - 1)
+    expect(residency.sweepNow()).toEqual([])
+    w.advance(1)
+    expect(residency.sweepNow()).toEqual([w.thread.id])
+    // Nothing was sent, and a thread that is gone is not made.
+    expect(w.adapter.prompts).toEqual(['first'])
+    expect(w.onDisk()).toEqual(['user:first', 'assistant:reply to first'])
+    w.d.orch.prepareThread('no-such-thread')
+    expect(w.d.orch.hasSession('no-such-thread')).toBe(false)
+    // Nor is an archived one loaded.
+    w.d.store.setThreadArchived(w.thread.id, true)
+    w.d.orch.prepareThread(w.thread.id)
+    expect(residency.isHeld(w.thread.id)).toBe(false)
+  })
+
+  it('preparing a thread whose turn is running leaves that turn and its unfinished rows alone', async () => {
+    const w = world()
+    w.adapter.holdPrompts.add('long')
+    const sent = w.send('long')
+    await waitFor(() => w.adapter.prompts.length === 1, 'the turn to reach the provider')
+    const session = w.d.orch.getOrCreateSession(w.thread.id)
+    const open = { id: 'open-row', role: 'assistant', content: '', timestamp: '2026-11-10T12:00:00.000Z', activity: { type: 'command', toolCallId: 't1', toolName: 'Bash', status: 'running', startedAt: '2026-11-10T12:00:00.000Z' } } as unknown as ChatMessage
+    session.messages.push(open)
+    const before = JSON.stringify(session.messages)
+    w.d.orch.prepareThread(w.thread.id)
+    expect(await w.d.orch.ensureSessionLoaded(w.thread.id)).toBe(session)
+    expect(JSON.stringify(session.messages)).toBe(before)
+    expect(session.isTurnRunning()).toBe(true)
+    session.messages.splice(session.messages.indexOf(open), 1)
+    w.adapter.release('long')
+    await sent
+    await w.settled('the held turn')
+    expect(w.adapter.prompts).toEqual(['long'])
+  })
+
+  it('preparing a thread nobody opened since a crash settles it as opening it does, sends nothing, and the next message runs', async () => {
+    const rowOf = (id: string) => ({ id, role: 'assistant', content: '', timestamp: '2026-11-10T12:00:00.000Z', activity: { type: 'command', toolCallId: 't1', toolName: 'Bash', status: 'running', startedAt: '2026-11-10T12:00:00.000Z' } }) as unknown as ChatMessage
+    const w = world()
+    await w.send('first')
+    await w.settled('first turn')
+    const opened = w.d.store.createThread('Opened', w.d.store.getThread(w.thread.id)!.projectId)
+    w.sweepIdle()
+    expect(w.loaded()).toBe(false)
+    // What a crash leaves on disk: a command that was running, in a thread with no session.
+    for (const id of [w.thread.id, opened.id]) w.d.store.mutateThreadData(id, (data) => ({ messages: [...data.messages, rowOf('cut')] }))
+    const rowIn = (id: string) => w.d.store.loadThreadData(id).messages.find((message) => message.id === 'cut')!.activity as { status: string; interruptedBy?: string }
+    const count = w.onDisk().length
+    w.d.orch.getOrCreateSession(opened.id)
+    w.d.orch.prepareThread(w.thread.id)
+    await waitFor(() => w.loaded(), 'prepared')
+    await waitFor(() => rowIn(w.thread.id).status !== 'running', 'the cut-off row to be settled')
+    expect(rowIn(w.thread.id)).toMatchObject({ status: 'interrupted', interruptedBy: 'daemon_restart' })
+    expect(rowIn(opened.id)).toMatchObject({ status: rowIn(w.thread.id).status, interruptedBy: rowIn(w.thread.id).interruptedBy })
+    expect(w.onDisk()).toHaveLength(count)
+    expect(w.adapter.prompts).toEqual(['first'])
+    await w.send('second')
+    await w.settled('second turn')
+    expect(w.adapter.prompts).toEqual(['first', 'second'])
+    expect(w.adapter.histories.get('second')!.join('\n')).toContain('reply to first')
+  })
+
+  it('holds only the last few prepared threads, whoever asks for more', () => {
+    const loaded = Array.from({ length: MAX_PREPARED + 3 }, (_, at) => `t${at}`)
+    const residency = new ThreadResidency({ loadedThreadIds: () => loaded, holdReason: () => undefined, releaseIfIdle: () => true }, { now: () => 0, maxIdleLoaded: 0, lruMinIdleMs: 0 })
+    for (const id of loaded) residency.hold(id, 1000)
+    // Asked for again, the oldest one left is the newest.
+    residency.hold('t3', 1000)
+    residency.hold('t0', 1000)
+    expect(residency.sweepNow().sort()).toEqual(['t1', 't2', 't4'])
+  })
+
+  it('one sweep releases a bounded number of threads, and the next ones the rest', () => {
+    const loaded = new Set(Array.from({ length: MAX_RELEASES_PER_SWEEP * 2 + 1 }, (_, i) => `thread-${i}`))
+    let clock = 0
+    const residency = new ThreadResidency({ loadedThreadIds: () => loaded, holdReason: () => undefined, releaseIfIdle: (id) => loaded.delete(id) }, { now: () => clock })
+    for (const id of loaded) residency.touch(id)
+    clock = 11 * MINUTE
+    expect([1, 2, 3].map(() => residency.sweepNow().length)).toEqual([MAX_RELEASES_PER_SWEEP, MAX_RELEASES_PER_SWEEP, 1])
   })
 
   it('a send in the same tick as the sweep runs once, in either order', async () => {

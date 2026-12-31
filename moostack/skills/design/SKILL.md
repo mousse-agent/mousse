@@ -21,7 +21,7 @@ The level follows what the choice costs to undo, not how much code it is. Use th
 
 When the human names a level, use it. Otherwise say the level and why in one line. Levels 2 and 3 spend usage on other models, so wait for the go, and at level 3 ask in that same line for the yes to the council.
 
-The proposer families are the human's choice, never yours. Use the ones they have saved. When none are saved, ask them in that same line to name the families, and save the answer as a standing preference so no later design asks again. Families the human names when asking for a design override the saved ones for that design, and the saved ones stay as they are.
+The proposer families are the human's choice, never yours. Use the ones they have saved. When none are saved, ask them in that same line to name the families, and use the harness’s personal preference store if available. Keep preferences out of the repository. Families the human names when asking for a design override the saved ones for that design, and the saved ones stay as they are.
 
 ## 1. State the problem without a solution
 
@@ -50,7 +50,7 @@ Before any proposal exists, write the criteria the design will be judged on. Eve
 - The rules are kept by structure (a type, one module, a state machine), not by every caller remembering.
 - The next two features you already know are coming fit without moving a boundary. Name them.
 - Each part can be replaced or deleted on its own.
-- No compatibility layer without the slice that removes it.
+- For a temporary flag, compatibility layer or second path, name the reason, exit condition and removal slice. Distinguish a permanent supported option from a rollout step.
 
 At levels 2 and 3, add up to three criteria this problem needs, each one a reader can grade, such as "a phone that was offline for a week recovers without a second device". Proposers never see the rubric; it belongs to whoever judges.
 
@@ -91,7 +91,7 @@ Record in the document: what was chosen, what was rejected and why, the marks, a
 
 ## 8. Plan the proof
 
-- **The thin slice.** The smallest path through every layer of the chosen design that a person can run end to end. It is the first slice built and it proves the boundaries.
+- **The thin slice.** The smallest path through every layer of the chosen design that a person can run end to end. Name any prerequisite and how this case will prove the riskiest assumption. For a replacement, trace the callers that must move and what can then be deleted.
 - **A check per phase.** One command that shows the phase works. What cannot be checked without hardware, an account or a second machine is listed as not checked, never assumed.
 
 ## 9. Hand off

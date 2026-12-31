@@ -185,7 +185,6 @@ describe('a bot’s turn on OpenCode', () => {
         tools: {},
         bot,
         bridge: { mcp: null, turnToken: 't', sessionInstructions: 'You are Penny.', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } },
-        context: { headEntryIdAfterTurn: (text: string) => `${history}|${text}` }
       } as never
     )
     return { result, asked, tools }
@@ -218,7 +217,7 @@ describe('a bot’s turn on OpenCode', () => {
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b2', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'hi', messages: [], cwd: files, nativeHistory: '', signal: new AbortController().signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {} } as never,
       { delivery: noDelivery(), heartbeat: () => {} } as never,
-      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { tools: {}, bot, bridge: { mcp: { url: 'http://127.0.0.1:1/mcp', token: 'tok' }, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async (request: { title: string }) => { asked.push(request.title); return 'once' } } } } as never
     )
     const [session] = [...fake.sessions.values()]
     expect(session!.permissions).toEqual(botSessionRules(mousseServerName('thread:bot:b2')))
@@ -254,7 +253,7 @@ describe('a bot’s turn on OpenCode', () => {
       { runId: 'r', attemptId: 'a', threadId: 'thread:bot:b3', instanceId: 'opencode:opencode', llmProvider: '', model: 'anthropic/claude-haiku-5-5', modelPinned: true, mode: 'agent', permissionMode: 'ask', prompt: 'read the notes', messages: [], cwd: files, nativeHistory: '', signal: stop.signal } as never,
       { text: () => {}, thinking: () => {}, tool: () => {}, progress: () => {}, providerRef: () => {}, usage: () => {}, providerMetrics: () => {}, status: () => {}, toolAwaiting: () => {}, compaction: () => {} } as never,
       { delivery: delivery.port, heartbeat: () => {} } as never,
-      { tools: {}, bot, bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async () => 'once' } }, context: { headEntryIdAfterTurn: (text: string) => text } } as never
+      { tools: {}, bot, bridge: { mcp: null, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native', permission: { choose: async () => 'once' } } } as never
     )
     turn.catch(() => undefined)
     await vi.waitFor(() => expect(session).toBeDefined())
@@ -510,7 +509,7 @@ describe('the gateway holds a bot on any runtime that says it can', () => {
     const fake = await fakeOpencodeServer()
     cleanups.push(() => fake.close())
     let stored: unknown = { 'opencode:opencode': { driver: 'opencode', enabled: true, config: { binaryPath: fakeBinary() } } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const harness = testHarness({ drivers: [opencodeDriver({ startServer: (launch, signal) => fake.start(launch, signal) })], instances, profileHome: tempDir('mousse-opencode-gateway-') })
     cleanups.push(() => harness.stop?.())
     expect(harness.canHoldBot('opencode:opencode', botPolicy)).toEqual({ ok: true })
@@ -530,7 +529,7 @@ describe('the gateway holds a bot on any runtime that says it can', () => {
     const adapter = { driver: 'acp', capabilities: { humanSteerMode: 'turn_end', agentNoticeDelivery: 'tool_boundary', interrupt: true, rollback: 'none', fork: 'none', events: 'rich', containment: 'weak', historyInjection: 'prompt', mcp: true, childPolicy: 'isolated_only' }, configured: () => true, startTurn: async () => { throw new Error('unused') } } as never
     const holds: HarnessDriver = adapterDriver(adapter, { toolControl: 'approval_only', botControl: 'approvals' })
     let stored: unknown = { 'acp:example': { driver: 'acp', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     expect(testHarness({ drivers: [holds], instances }).canHoldBot('acp:example', botPolicy)).toEqual({ ok: true })
     const approvesItself: HarnessDriver = adapterDriver(adapter, { toolControl: 'uncontrolled', botControl: 'none' })
     expect(testHarness({ drivers: [approvesItself], instances }).canHoldBot('acp:example', botPolicy)).toMatchObject({ ok: false, error: { code: 'policy_unenforceable', missing: expect.arrayContaining(['botControl']), reason: 'This agent can run tools without asking Mousse.' } })

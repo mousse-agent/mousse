@@ -16,6 +16,8 @@ import {
   type EffectiveAuthorityDiff,
   type EffectiveAuthorityLocalCommand,
   type EffectiveAuthorityPanelCapabilities,
+  type ExtensionAccountsSpec,
+  type ExtensionMcpServerContribution,
   type ExtensionCatalog,
   type ExtensionCatalogSignatureEnvelope,
   type ExtensionCatalogValidation,
@@ -52,6 +54,20 @@ const SECRET_REFERENCE = /\$\{secret:([^}]*)\}/g
 const FORBIDDEN_ENV_KEY = /^(?:NODE_OPTIONS|NODE_PATH|LD_PRELOAD|LD_LIBRARY_PATH|LD_AUDIT|DYLD_.*|ELECTRON_RUN_AS_NODE)$/i
 /** Largest compressed package a catalog may list. */
 export const EXTENSION_ARTIFACT_MAX_BYTES = 1024 * 1024 * 1024
+
+/** Google scopes an `accounts` setting may ask for. */
+const GOOGLE_SCOPE_PATTERN = /^(?:https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0-9._\/-]+|https:\/\/mail\.google\.com\/)$/
+
+/** Setting kinds whose value lives in the profile secret store (`ext.<extensionId>.<key>`), never in plain settings. */
+export function isSecretSettingKind(kind: string): boolean {
+  return kind === 'secret' || kind === 'accounts'
+}
+
+/** The id of the first MCP server whose env or headers read `${secret:<slotKey>}`. */
+export function serverReadingSecret(servers: readonly ExtensionMcpServerContribution[] | undefined, slotKey: string): string | undefined {
+  const reference = `\${secret:${slotKey}}`
+  return servers?.find((server) => Object.values((server.transport === 'stdio' ? server.env : server.headers) ?? {}).some((value) => value.includes(reference)))?.id
+}
 
 /** The profile secret name of an extension's secret slot. */
 export function extensionSecretName(extensionId: string, slotKey: string): string {
@@ -235,6 +251,7 @@ const manifestSchema: AnySchema = {
     version: text(256),
     publisher: idString(EXTENSION_PUBLISHER_ID_PATTERN),
     description: text(2000, 0),
+    highlights: { type: 'array', maxItems: 5, items: text(80) },
     engines: {
       type: 'object',
       additionalProperties: false,
@@ -360,7 +377,7 @@ const manifestSchema: AnySchema = {
             properties: {
               key: idString(EXTENSION_SETTING_KEY_PATTERN),
               label: text(80),
-              kind: { enum: ['string', 'boolean', 'number', 'select', 'secret'] },
+              kind: { enum: ['string', 'boolean', 'number', 'select', 'secret', 'accounts'] },
               description: text(2000, 0),
               required: { type: 'boolean' },
               default: { type: ['string', 'number', 'boolean'] },
@@ -376,7 +393,28 @@ const manifestSchema: AnySchema = {
                 }
               },
               minimum: { type: 'number' },
-              maximum: { type: 'number' }
+              maximum: { type: 'number' },
+              accounts: {
+                type: 'object',
+                additionalProperties: false,
+                properties: {
+                  google: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['scopes'],
+                    properties: {
+                      scopes: { type: 'array', minItems: 1, maxItems: 32, uniqueItems: true, items: text(256) },
+                      setupUrl: text(2048),
+                      note: text(200)
+                    }
+                  },
+                  appPassword: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: { createUrl: text(2048), note: text(200), noteUrl: text(2048) }
+                  }
+                }
+              }
             }
           }
         }
@@ -434,6 +472,9 @@ const effectiveAuthoritySchema: AnySchema = {
 }
 
 const dateTime = { type: 'string', pattern: ISO_DATE_TIME_PATTERN.source }
+/** Most characters, or rows, of what a listing says on its extension's page. */
+export const EXTENSION_LISTING_LIMITS = { description: 4000, features: 8, featureTitle: 60, featureDetail: 200, examples: 6, example: 200, notes: 600 } as const
+
 const catalogSchema: AnySchema = {
   type: 'object',
   additionalProperties: false,
@@ -488,6 +529,23 @@ const catalogSchema: AnySchema = {
           },
           homepageUrl: text(2048),
           license: text(128),
+          description: text(EXTENSION_LISTING_LIMITS.description),
+          features: {
+            type: 'array',
+            maxItems: EXTENSION_LISTING_LIMITS.features,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['title'],
+              properties: {
+                title: text(EXTENSION_LISTING_LIMITS.featureTitle),
+                detail: text(EXTENSION_LISTING_LIMITS.featureDetail),
+                // Any name in this shape, so an icon added later doesn't turn the whole catalog away here.
+                icon: { type: 'string', maxLength: 32, pattern: '^[a-z][a-z0-9-]*$' }
+              }
+            }
+          },
+          examples: { type: 'array', maxItems: EXTENSION_LISTING_LIMITS.examples, items: text(EXTENSION_LISTING_LIMITS.example) },
           versions: {
             type: 'array',
             minItems: 1,
@@ -501,6 +559,7 @@ const catalogSchema: AnySchema = {
                 publishedAt: dateTime,
                 engines: { type: 'object', additionalProperties: false, required: ['mousse'], properties: { mousse: text(256) } },
                 yanked: { type: 'boolean' },
+                notes: text(EXTENSION_LISTING_LIMITS.notes),
                 targets: {
                   type: 'array',
                   minItems: 1,
@@ -604,12 +663,34 @@ function checkPackagePath(errors: string[], where: string, path: string): void {
   if (!result.ok || result.isDirectory) errors.push(`${where}: '${path}' is not a safe package-relative path (${result.ok ? 'trailing slash' : result.reason})`)
 }
 
-/** Checks `${secret:<slot>}` references in env or header values point at declared secret settings. */
+/** Checks `${secret:<slot>}` references in env or header values point at declared secret or accounts settings. */
 function checkSecretReferences(errors: string[], where: string, values: Record<string, string> | undefined, secretSlots: ReadonlySet<string>): void {
   for (const [key, value] of Object.entries(values ?? {})) {
     for (const match of value.matchAll(SECRET_REFERENCE)) {
       if (!secretSlots.has(match[1]!)) errors.push(`${where}.${key}: '\${secret:${match[1]}}' does not name a declared secret setting`)
     }
+  }
+}
+
+/** An `accounts` setting offers at least one way in, asks only for Google scopes, and links only to https pages. */
+function checkAccountsSpec(errors: string[], where: string, spec: ExtensionAccountsSpec | undefined, server: string | undefined): void {
+  if (!spec || (!spec.google && !spec.appPassword)) {
+    errors.push(`${where}: an 'accounts' setting needs accounts.google or accounts.appPassword`)
+    return
+  }
+  if (spec.appPassword && !server) errors.push(`${where}: accounts.appPassword needs an MCP server that reads this setting, to check an account before it is saved`)
+  spec.google?.scopes.forEach((scope, index) => {
+    if (!GOOGLE_SCOPE_PATTERN.test(scope)) errors.push(`${where}/accounts/google/scopes/${index}: '${scope}' is not a Google API scope (https://www.googleapis.com/auth/... or https://mail.google.com/)`)
+  })
+  const links: Array<[string, string | undefined]> = [
+    ['google/setupUrl', spec.google?.setupUrl],
+    ['appPassword/createUrl', spec.appPassword?.createUrl],
+    ['appPassword/noteUrl', spec.appPassword?.noteUrl]
+  ]
+  for (const [path, url] of links) {
+    if (url === undefined) continue
+    const { problem } = parseHttpsUrl(url)
+    if (problem) errors.push(`${where}/accounts/${path}: '${url}' ${problem}`)
   }
 }
 
@@ -651,14 +732,17 @@ function semanticManifestErrors(manifest: ExtensionManifest, contributes: Extens
 
   const settings = contributes.settings ?? []
   for (const key of duplicates(settings.map(setting => setting.key))) errors.push(`/contributes/settings: key '${key}' is declared twice`)
-  const secretSlots = new Set(settings.filter(setting => setting.kind === 'secret').map(setting => setting.key))
+  const secretSlots = new Set(settings.filter(setting => isSecretSettingKind(setting.kind)).map(setting => setting.key))
+  if (settings.filter(setting => setting.kind === 'accounts').length > 1) errors.push(`/contributes/settings: at most one 'accounts' setting is allowed`)
   settings.forEach((setting, index) => {
     const where = `/contributes/settings/${index}`
     const hasDefault = setting.default !== undefined
-    if (setting.kind === 'secret') {
-      need(where, 'secrets', 'a secret setting')
-      if (hasDefault) errors.push(`${where}: a secret setting cannot have a default`)
+    if (isSecretSettingKind(setting.kind)) {
+      need(where, 'secrets', `a${setting.kind === 'accounts' ? 'n accounts' : ' secret'} setting`)
+      if (hasDefault) errors.push(`${where}: a ${setting.kind} setting cannot have a default`)
     }
+    if (setting.kind === 'accounts') checkAccountsSpec(errors, where, setting.accounts, serverReadingSecret(contributes.mcpServers, setting.key))
+    else if (setting.accounts !== undefined) errors.push(`${where}: only 'accounts' settings take accounts`)
     if (setting.options !== undefined && setting.kind !== 'select') errors.push(`${where}: only 'select' settings take options`)
     if ((setting.minimum !== undefined || setting.maximum !== undefined) && setting.kind !== 'number') errors.push(`${where}: only 'number' settings take minimum/maximum`)
     if (setting.kind === 'select') {
@@ -848,7 +932,7 @@ export function deriveEffectiveAuthority(manifest: ExtensionManifest): Effective
     permissions: sortedUnique<ExtensionPermission>(manifest.permissions),
     localCommands: localCommands.sort((a, b) => byString(a.serverId, b.serverId) || byString(a.target, b.target)),
     remoteOrigins: sortedUnique(remoteOrigins),
-    secretSlots: sortedUnique((contributes.settings ?? []).filter(setting => setting.kind === 'secret').map(setting => setting.key)),
+    secretSlots: sortedUnique((contributes.settings ?? []).filter(setting => isSecretSettingKind(setting.kind)).map(setting => setting.key)),
     panelCapabilities: panelCapabilities.sort((a, b) => byString(a.panelId, b.panelId)),
     summonablePanels: sortedUnique((contributes.sidePanels ?? []).filter(panel => panel.summonable).map(panel => panel.id))
   }

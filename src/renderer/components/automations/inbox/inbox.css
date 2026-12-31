@@ -1,6 +1,6 @@
-/* The Automations inbox (inbox/AutomationsInbox.tsx). The Runs list takes the Chats sidebar's place and look; the
-   pane is the ordinary thread view (the workspace), or Manage, Edit details or the drafts. A selected row gets a
-   background, never an edge mark. The run strip and the draft card also show outside the page (the conversation). */
+/* The Automations page (inbox/AutomationsInbox.tsx), a mailbox: the list on the window's floor, and beside it one pane
+   (frameless-shell.css) with the automation the person has open. Fills are flat: only the pane is lit. Colour says one of
+   two things, that something went wrong or that it asks. The draft card and the run report also show in a conversation. */
 
 .automations-page[data-view='inbox'] {
   background: transparent;
@@ -8,420 +8,305 @@
   -webkit-backdrop-filter: none;
 }
 
-.inbox {
+.mail {
+  --mail-bad: var(--danger);
+  --mail-ask: var(--warning);
+  --mail-quiet: color-mix(in srgb, var(--text-primary) 56%, transparent);
   flex: 1;
   display: flex;
   min-width: 0;
   min-height: 0;
-  height: 100%;
-}
-
-.inbox button { color: inherit; }
-
-/* ── Runs list ── */
-.inbox-list {
-  width: 320px;
-  flex-shrink: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--vscode-sideBar-background, rgba(var(--surface-strong-rgb), 0.72));
-}
-
-.inbox-head {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 10px 8px 8px;
-}
-
-/* The composer: the sidebar's one field, with its send button inside. Focus lights it with the accent, never an edge. */
-.inbox-composer {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  margin-right: 4px;
-  padding: 0 5px 0 12px;
-  border-radius: 10px;
-  background: var(--ui-hover);
-  color: var(--text-secondary);
-  cursor: text;
-  transition: background 0.15s, box-shadow 0.15s;
-  /* Holds the Connecting… dots behind its text (ConnectingDots). */
-  position: relative;
-  isolation: isolate;
-}
-
-/* Not connected to the service: Create fades out and keeps its place. */
-.inbox-composer-send { transition: opacity 240ms ease; }
-.inbox-composer-box[data-connecting] .inbox-composer-send { opacity: 0; }
-
-.inbox-composer:focus-within {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.45);
-  color: var(--accent);
-}
-
-/* The field draws focus on its box (as the chat composer does), not on the bare input. */
-.inbox-composer input:focus,
-.inbox-search input:focus { background: transparent; box-shadow: none; }
-.inbox-composer-box[data-busy] .inbox-composer input { color: var(--text-secondary); }
-
-.inbox-composer-send {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 24px;
-  height: 24px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--surface-strong, #18151c);
-  transition: background 0.15s, opacity 0.15s;
-}
-
-.inbox .inbox-composer-send { color: var(--surface-strong, #18151c); }
-.inbox-composer-send:hover:not(:disabled) { background-color: var(--accent-hover); }
-.inbox .inbox-composer-send:disabled { background: transparent; color: var(--text-secondary); opacity: 0.55; cursor: default; }
-.inbox .inbox-composer-send[aria-busy='true'] { background: rgba(var(--accent-rgb), 0.22); color: var(--accent); opacity: 1; cursor: progress; }
-
-.inbox-composer input,
-.inbox-search input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--text-primary);
-  padding: 0;
-  font: inherit;
   font-size: 13px;
+  line-height: 1.45;
+  letter-spacing: -0.006em;
 }
 
-.inbox-composer input::placeholder,
-.inbox-search input::placeholder { color: var(--text-secondary); }
+.mail button { color: inherit; }
+.mail button:focus-visible,
+.inbox-draft button:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.mail time { flex: none; font-size: 12px; color: var(--mail-quiet); white-space: nowrap; font-variant-numeric: tabular-nums; }
 
-.inbox-icon-btn {
+/* ── Buttons ── */
+.mail-icon-btn {
   display: inline-grid;
   place-items: center;
-  flex-shrink: 0;
+  flex: none;
   width: 28px;
   height: 28px;
-  border-radius: 6px;
-  color: var(--text-secondary);
-  transition: background 0.15s, color 0.15s;
+  border-radius: 7px;
 }
+.mail .mail-icon-btn { color: var(--text-secondary); }
+.mail-icon-btn:hover:not(:disabled),
+.mail-icon-btn[aria-expanded='true'] { background-color: var(--ui-hover); }
+.mail .mail-icon-btn:hover:not(:disabled) { color: var(--text-primary); }
+.mail button:disabled { opacity: 0.45; cursor: default; }
 
-.inbox-icon-btn.small { width: 24px; height: 24px; }
-.inbox button:focus-visible,
-.inbox [role='option']:focus-visible,
-.inbox-draft button:focus-visible,
-.inbox-strip button:focus-visible {
-  outline: none;
-  background-image: var(--ui-focus-layer);
-}
-.inbox-icon-btn:hover:not(:disabled) { background-color: var(--ui-hover); color: var(--text-primary); }
-.inbox-icon-btn:disabled { opacity: 0.4; cursor: default; }
-.inbox-icon-btn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-}
-
-.inbox-head { position: relative; }
-.inbox-keys-anchor { position: absolute; top: 100%; right: 8px; }
-
-.inbox-keys {
-  position: absolute;
-  top: 2px;
-  right: 0;
-  z-index: 30;
-  width: 220px;
-  padding: 6px 10px;
-  border: 1px solid var(--ui-line-strong);
-  border-radius: 8px;
-  background: var(--ui-raised);
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
-  font-size: 12px;
-}
-
-.inbox-keys-row {
-  display: grid;
-  grid-template-columns: 56px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  padding: 3px 0;
-  color: var(--text-secondary);
-}
-
-.inbox-keys-row span { color: var(--text-primary); }
-
-.inbox-keys kbd {
-  justify-self: start;
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--text-primary) 9%, transparent);
-  font: inherit;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.inbox-search {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  margin: 0 8px 4px;
-  padding: 0 2px 0 10px;
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--text-primary) 5.5%, transparent);
-  color: var(--text-secondary);
-}
-
-/* The list scoped to one automation or project. */
-.inbox-filter {
-  margin: 2px 8px 6px;
-  padding: 8px 6px 9px 12px;
-  border-radius: 10px;
-  background: var(--ui-hover);
-}
-
-.inbox-filter-top,
-.inbox-filter-project {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.inbox-filter-project { padding: 4px 4px 4px 12px; }
-
-.inbox-filter-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-
-.inbox-filter-meta {
-  margin: 2px 0 0;
-  padding-right: 6px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.inbox-filter-meta .is-paused { margin-right: 6px; color: var(--warning); }
-
-.inbox-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0 8px 12px;
-}
-
-.inbox-group + .inbox-group { margin-top: 4px; }
-
-.inbox-group-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 14px 10px 5px;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  color: var(--text-secondary);
-}
-
-.inbox-group-count {
-  font-size: 11px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-  opacity: 0.75;
-}
-
-.inbox-group[data-group='needs_you'] .inbox-group-head .inbox-group-count { color: var(--status-input); opacity: 1; }
-
-/* The live runs (running, waiting, paused) sit on top, apart from the levels, with a hairline under them. */
-.inbox-group[data-group='live'] {
-  padding: 2px 0 6px;
-  border-bottom: 1px solid var(--ui-line);
-}
-
-.inbox-row {
-  display: block;
-  padding: 8px 8px 9px 10px;
-  border-radius: 10px;
-  cursor: default;
-  transition: background 0.12s;
-}
-
-/* Hover and selection as in the threads sidebar: a fill, the open run in the accent-tinted raised material. */
-.inbox-row:hover,
-.inbox-fold:hover,
-.inbox-quiet-row:hover,
-.inbox-row[data-cursor]:not([data-open]),
-.inbox-fold[data-cursor],
-.inbox-quiet-row[data-cursor]:not([data-open]) { background-color: var(--ui-hover); }
-
-.inbox-row[data-open],
-.inbox-quiet-row[data-open],
-.inbox-drafts-row[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 9%, var(--ui-raised)); }
-
-.inbox-run-icon {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 20px;
-  height: 20px;
-  color: var(--text-secondary);
-}
-
-.inbox-run-icon.inline { width: 14px; height: 14px; margin-right: -1px; }
-.inbox-run-icon[data-tone='running'] { color: var(--status-running); }
-.inbox-run-icon[data-tone='paused'] { color: var(--warning); }
-.inbox-run-icon[data-tone='failed'] { color: var(--danger); }
-.inbox-run-icon[data-tone='done'] { color: var(--success); }
-.inbox-run-icon[data-tone='none'] { color: var(--warning); }
-.inbox-run-icon[data-tone='quiet'] { opacity: 0.6; }
-.inbox-row[data-group='needs_you'] .inbox-run-icon[data-tone='trigger'] { color: var(--status-input); }
-.inbox-row[data-group='needs_you'] .inbox-run-icon[data-tone='failed'] + .inbox-row-body .inbox-row-summary { color: color-mix(in srgb, var(--danger) 80%, var(--text-secondary)); }
-
-.inbox-row-body { min-width: 0; }
-
-.inbox-row-top,
-.inbox-row-bottom {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.inbox-row-top { height: 20px; }
-.inbox-row-bottom { margin-top: 1px; }
-
-.inbox-row-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  color: var(--text-primary);
-  text-align: left;
-}
-
-.inbox .inbox-row-name { color: var(--text-primary); }
-.inbox-row-name:hover { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
-
-.inbox-row-chips { display: inline-flex; gap: 4px; flex-shrink: 0; }
-
-/* Another computer's run: the computer that ran it, quiet beside the name. */
-.inbox-row-computer {
-  flex-shrink: 0;
-  max-width: 40%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 11.5px;
-  color: var(--text-secondary);
-}
-
-/* Another computer whose runs are not listed now: one muted line under the runs. */
-.inbox-unavailable { margin: 6px 16px; font-size: 12px; color: var(--text-secondary); }
-
-.inbox-row-time {
-  margin-left: auto;
-  flex-shrink: 0;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
-}
-
-.inbox-row-summary {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.inbox-row-summary.is-none { font-style: italic; }
-
-.inbox-chip {
+.mail-btn {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
-  flex-shrink: 0;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--text-primary) 6.5%, transparent);
-  font-size: 11px;
+  gap: 6px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text-primary) 7.5%, transparent);
+  font-size: 12.5px;
   font-weight: 500;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-secondary);
+  white-space: nowrap;
 }
+.mail .mail-btn { color: var(--text-primary); }
+.mail-btn:hover:not(:disabled) { background-color: color-mix(in srgb, var(--text-primary) 13%, transparent); }
+.mail-btn > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mail-btn > svg { flex: none; }
+.mail-main { background: color-mix(in srgb, var(--accent) 28%, var(--pane-surface, var(--bg-primary))); }
+.mail-main:hover:not(:disabled) { background-color: color-mix(in srgb, var(--accent) 38%, var(--pane-surface, var(--bg-primary))); }
+.mail-plain { background: none; }
+.mail .mail-plain { color: var(--text-secondary); }
+.mail .mail-plain:hover:not(:disabled) { background-color: var(--ui-hover); color: var(--text-primary); }
+.mail-link { padding: 0; font-size: 12.5px; font-weight: 500; }
+.mail .mail-link { color: var(--text-secondary); }
+.mail .mail-link:hover { color: var(--text-primary); }
 
-.inbox-pr-checks { display: inline-grid; place-items: center; }
-.inbox-pr-chip[data-checks='pass'] .inbox-pr-checks { color: var(--success); }
-.inbox-pr-chip[data-checks='fail'] .inbox-pr-checks { color: var(--danger); }
-.inbox-pr-chip[data-checks='merged'] .inbox-pr-checks { color: var(--accent); }
+.mail-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  font-weight: 500;
+}
+.mail-note { margin: 8px 10px; font-size: 12.5px; color: var(--text-secondary); overflow-wrap: anywhere; }
 
-.inbox-fold {
+.mail-mark { display: grid; place-items: center; flex: none; color: var(--mail-quiet); }
+.mail-mark[data-mark='run'] { color: var(--accent); }
+.mail-mark[data-mark='bad'] { color: var(--mail-bad); }
+.mail-mark[data-mark='ask'] { color: var(--mail-ask); }
+
+/* ── The list ── */
+.mail-list {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: clamp(236px, 27vw, 300px);
+  min-height: 0;
+  padding: 0 8px 8px 0;
+}
+.mail-find { display: flex; align-items: center; gap: 2px; height: 38px; margin-bottom: 2px; }
+.mail-find label {
+  flex: 1;
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 7px;
   height: 30px;
-  padding: 0 8px 0 10px;
-  border-radius: 8px;
-  font-size: 12.5px;
+  padding: 0 9px;
+  border-radius: 9px;
+  background: var(--ui-hover);
   color: var(--text-secondary);
 }
+.mail-find label:focus-within { background: var(--ui-pressed); }
+/* The label carries the fill: light and acrylic themes paint every input white. */
+html[data-theme] .mail-find input,
+html[data-theme] .mail-find input:focus {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-primary);
+  font: inherit;
+}
+.mail-find input::placeholder { color: var(--text-secondary); }
+.mail-only { align-self: flex-start; margin: 0 0 4px; }
 
-.inbox-fold-chevron { transition: transform 0.15s; }
-.inbox-fold[aria-expanded='true'] .inbox-fold-chevron { transform: rotate(90deg); }
+.mail-scroll { flex: 1; min-height: 0; overflow-y: auto; }
+.mail-list .mail-heading { padding-left: 10px; }
+.mail-list section + section { margin-top: 8px; }
 
-.inbox-quiet-row {
+.mail-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  column-gap: 10px;
+  row-gap: 1px;
+  align-items: center;
+  width: 100%;
+  padding: 7px 10px 8px;
+  border-radius: 10px;
+  text-align: left;
+}
+.mail .mail-row { color: var(--text-secondary); }
+.mail-row:hover { background-color: var(--ui-hover); }
+.mail-row[aria-current] { background-color: color-mix(in srgb, var(--text-primary) 8.5%, transparent); }
+.mail-row-icon { align-self: start; padding-top: 2px; }
+.mail-row-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 450; color: color-mix(in srgb, var(--text-primary) 86%, transparent); }
+.mail-row[aria-current] .mail-row-name { color: var(--text-primary); }
+.mail-row-line { grid-column: 2 / -1; display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 12.5px; }
+.mail-row-line > span:not(.mail-mark) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-row-line > svg { flex: none; color: var(--mail-quiet); }
+.mail-row[data-new] .mail-row-icon,
+.mail-row[data-new] .mail-row-name { color: var(--text-primary); }
+.mail-row[data-new] .mail-row-name { font-weight: 650; }
+.mail-row[data-new] .mail-row-line { color: color-mix(in srgb, var(--text-primary) 80%, transparent); }
+.mail .mail-row-line[data-mark='bad'] { color: var(--mail-bad); }
+.mail .mail-row-line[data-mark='ask'] { color: var(--mail-ask); }
+
+/* ── The pane ── */
+.inbox-pane { flex: 1; display: flex; flex-direction: column; }
+.mail-bar {
+  flex: none;
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 26px;
-  padding: 0 8px 0 10px;
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
+  gap: 2px;
+  height: 50px;
+  padding: 0 10px 0 14px;
+  border-bottom: 1px solid var(--ui-line);
 }
+.mail-spacer { flex: 1; }
+.mail-go { min-width: 0; height: 30px; }
+.mail-go > svg { color: var(--accent); }
 
-.inbox-quiet-row time { margin-left: auto; font-size: 11.5px; }
+.mail-tabs { display: flex; gap: 2px; min-width: 0; margin-left: -6px; }
+.mail-tab { display: flex; align-items: center; min-width: 0; height: 30px; border-radius: 8px; font-size: 12.5px; font-weight: 500; }
+.mail .mail-tab { color: var(--text-secondary); }
+button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
+.mail-tab > [role='tab'] { display: flex; align-items: center; gap: 6px; min-width: 0; height: 100%; padding: 0 1px 0 8px; font: inherit; }
+.mail-tab > [role='tab'] > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-tab svg { flex: none; }
+.mail-tab-close { display: grid; place-items: center; flex: none; width: 20px; height: 20px; margin-right: 4px; border-radius: 6px; }
+.mail-tab-close:hover { background: var(--ui-pressed); }
+.mail .mail-tab:hover,
+.mail .mail-tab[data-selected],
+.mail .mail-tab[aria-selected='true'] { color: var(--text-primary); }
+.mail-tab[data-selected],
+.mail-tab[aria-selected='true'] { background: color-mix(in srgb, var(--text-primary) 8.5%, transparent); }
+.mail-file-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.mail-file-view > * { flex: 1; min-height: 0; }
+/* The file lies on the pane, with Save as… on the row of its Source and Preview. */
+.mail-file-view :is(.files-view-toggle, .files-text-preview) { background: none; }
+.mail-file-view .files-handed:has(.files-view-toggle) { position: relative; }
+.mail-file-view .files-handed:has(.files-view-toggle) > .files-handed-bar { position: absolute; z-index: 1; top: 3px; right: 0; border: 0; background: none; }
 
-.inbox-undo {
-  display: flex;
+.mail-read { max-width: 640px; margin: 0 auto; padding: 20px 20px 28px; }
+.mail-from { display: flex; align-items: center; gap: 9px; }
+.mail-from-icon { align-self: flex-start; display: grid; place-items: center; flex: none; width: 22px; height: 22px; margin-left: -1px; color: color-mix(in srgb, var(--text-primary) 82%, transparent); }
+.mail-from > div { flex: 1; min-width: 0; }
+.mail-from h2 { margin: 0; font-size: 16px; line-height: 1.25; font-weight: 600; letter-spacing: -0.02em; color: var(--text-primary); overflow-wrap: anywhere; }
+.mail-about { font-size: 12.5px; color: var(--mail-quiet); }
+.mail-from > time { align-self: flex-start; font-size: 12.5px; line-height: 20px; color: var(--text-secondary); }
+
+.mail-result { display: flex; gap: 8px; margin: 18px 0 0; font-size: 15px; font-weight: 600; letter-spacing: -0.014em; color: var(--text-primary); }
+.mail-result > .mail-mark { height: 1.45em; }
+.mail-result > span:last-child { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.mail-result[data-mark='bad'] { color: var(--mail-bad); }
+.mail-result[data-mark='ask'] { color: var(--mail-ask); }
+.mail-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 12px; }
+
+/* The run, step by step: circles joined by a line. */
+.mail-steps { list-style: none; margin: 18px 0 0; padding: 16px 0 0; border-top: 1px solid var(--ui-line); }
+.mail-steps > li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  column-gap: 11px;
+  align-items: start;
+  min-height: 32px;
+  line-height: 20px;
+  color: color-mix(in srgb, var(--text-primary) 84%, transparent);
+}
+.mail-steps > li:last-child { min-height: 20px; }
+.mail-steps > li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  left: 9.25px;
+  top: 21px;
+  bottom: -1px;
+  width: 1.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+}
+.mail-steps > li:has(+ [data-state='todo'])::before { background: var(--ui-line-strong); }
+.mail-steps > li > time { line-height: 20px; }
+.mail-step-text { overflow-wrap: anywhere; }
+.mail-dot { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: color-mix(in srgb, var(--accent) 30%, var(--pane-surface, var(--bg-primary))); color: var(--text-primary); }
+.mail-dot b { font-size: 12px; font-weight: 700; line-height: 1; }
+[data-state='doing'] > .mail-dot { background: none; color: var(--accent); }
+[data-state='doing'] > .mail-step-text { color: var(--text-primary); font-weight: 500; }
+[data-state='todo'] > .mail-dot { background: none; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text-primary) 22%, transparent); }
+[data-state='todo'] > .mail-step-text { color: var(--mail-quiet); }
+[data-state='failed'] > .mail-dot { background: var(--mail-bad); color: var(--pane-surface, var(--bg-primary)); }
+[data-state='failed'] > .mail-step-text { color: var(--mail-bad); font-weight: 600; }
+[data-state='ask'] > .mail-dot { background: var(--mail-ask); color: var(--pane-surface, var(--bg-primary)); }
+[data-state='ask'] > .mail-step-text { color: var(--mail-ask); font-weight: 600; }
+
+/* What it said and made, under the last step it came to. */
+.mail-answer { grid-column: 2 / -1; display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; padding: 5px 0 14px; }
+.mail-steps > li:last-child .mail-answer { padding-bottom: 2px; }
+.mail-said:not(:empty) { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--ui-line); }
+.mail-said .mail-note { margin: 0; }
+.mail-steps .mail-note { grid-column: 2 / -1; margin: 5px 0 14px; }
+.mail-reply { width: 100%; font-size: 13.5px; line-height: 1.55; color: color-mix(in srgb, var(--text-primary) 88%, transparent); }
+.mail-reply[data-folded] { max-height: 420px; overflow: hidden; -webkit-mask: linear-gradient(#000 calc(100% - 56px), transparent); mask: linear-gradient(#000 calc(100% - 56px), transparent); }
+.mail-file { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; width: 100%; }
+.mail-file-btn { gap: 7px; height: 30px; padding: 0 11px 0 9px; }
+.mail-file-btn > svg { color: var(--accent); }
+.mail-file-btn > .mail-file-name { flex: 0 1 auto; }
+.mail-file-btn > .mail-file-caption { flex: 1 1 0; font-weight: 400; color: var(--text-secondary); }
+.mail-file-text { padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 4%, transparent); }
+/* A file shown in place reads as part of the reply: its headings are lines of it, not titles of their own. */
+.mail-file-text .an-markdown :is(h1, h2, h3, h4) { font-size: 13.5px; line-height: 1.4; }
+.mail-file-text .an-markdown > .space-y-4 > * { margin-top: 8px; margin-bottom: 0; }
+.mail-file-text .an-markdown > .space-y-4 > :first-child { margin-top: 0; }
+.mail-file-text .an-markdown > .space-y-4 > :is(.an-md-h1, .an-md-h2, .an-md-h3, .an-md-h4) + * { margin-top: 3px; }
+.mail-file-text .an-md-ul, .mail-file-text .an-md-ol, .mail-file-text .an-md-table { font-size: 13px; }
+.mail-file-text :is(.an-md-th, .an-md-td) { padding-block: 5px; }
+.mail-file-picture { display: block; max-width: 100%; max-height: 280px; border-radius: 8px; }
+
+/* Its runs: when, and what came of it. */
+.mail-runs { margin-top: 18px; padding-top: 6px; border-top: 1px solid var(--ui-line); }
+.mail-runs .mail-heading { height: 36px; }
+.mail-run {
+  display: grid;
+  grid-template-columns: 92px 14px minmax(0, 1fr) auto;
+  column-gap: 10px;
   align-items: center;
-  gap: 8px;
-  margin: 0 8px 8px;
-  padding: 4px 4px 4px 10px;
+  width: calc(100% + 20px);
+  height: 30px;
+  margin: 0 -10px;
+  padding: 0 10px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--text-primary) 7%, transparent);
   font-size: 12.5px;
-  color: var(--text-secondary);
+  text-align: left;
 }
+.mail .mail-run { color: var(--text-secondary); }
+.mail-run:hover { background-color: var(--ui-hover); }
+.mail-run[aria-current] { background-color: color-mix(in srgb, var(--text-primary) 7%, transparent); }
+.mail .mail-run[aria-current] { color: var(--text-primary); }
+.mail-run > time { font-size: 12.5px; color: inherit; }
+.mail-run > span:not(.mail-mark) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mail-run > svg { color: var(--mail-quiet); }
+.mail-runs > .mail-link { margin-top: 8px; }
 
-.inbox-undo-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.inbox-undo strong { color: var(--text-primary); font-weight: 500; }
+.mail-empty { margin: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; color: var(--text-secondary); }
+.mail-empty p { margin: 0; font-size: 14px; }
 
+/* Edit, in the pane. */
+.inbox-edit { flex: 1; min-height: 0; overflow-y: auto; }
+.inbox-edit .automations-column { padding-top: 8px; }
+.mail-tuning { margin-top: 24px; }
+.mail-tuning > div { display: flex; align-items: center; gap: 8px; min-height: 30px; font-size: 12.5px; }
+.mail-tuning > div > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+
+/* ── Chats sidebar: a project whose automations ask something ── */
+.inbox-project-asks { display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; border-radius: 6px; }
+button.inbox-project-asks { color: var(--warning); }
+.inbox-project-asks:hover { background: var(--ui-hover); }
+
+/* ── Buttons of the draft card ── */
 .inbox-text-btn {
   display: inline-flex;
   align-items: center;
@@ -435,7 +320,7 @@
 }
 
 .inbox-text-btn:hover:not(:disabled) { background-color: var(--ui-hover); }
-.inbox .inbox-text-btn.muted,
+.mail .inbox-text-btn.muted,
 .inbox-text-btn.muted { color: var(--text-secondary); }
 .inbox-text-btn.muted:hover:not(:disabled) { color: var(--text-primary); }
 .inbox-text-btn:disabled { opacity: 0.45; cursor: default; }
@@ -455,271 +340,14 @@
   transition: background 0.15s, opacity 0.15s;
 }
 
-.inbox .inbox-primary-btn,
+.mail .inbox-primary-btn,
 .inbox-draft .inbox-primary-btn { color: var(--surface-strong, #18151c); }
 .inbox-primary-btn:hover:not(:disabled) { background-color: var(--accent-hover); }
 /* Disabled: a muted fill, so it never reads as a dimmed enabled button. Working: the accent, softly, with a spinner. */
-.inbox .inbox-primary-btn:disabled,
+.mail .inbox-primary-btn:disabled,
 .inbox-draft .inbox-primary-btn:disabled { background: var(--ui-pressed); color: var(--text-secondary); cursor: default; }
-.inbox .inbox-primary-btn[aria-busy='true'],
+.mail .inbox-primary-btn[aria-busy='true'],
 .inbox-draft .inbox-primary-btn[aria-busy='true'] { background: rgba(var(--accent-rgb), 0.24); color: var(--accent); cursor: progress; }
-
-/* ── Pane ── */
-.inbox-pane {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.inbox-strip {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-  height: 40px;
-  padding: 0 10px 0 14px;
-  border-bottom: 1px solid var(--ui-line);
-}
-
-.inbox-strip-state { display: inline-grid; place-items: center; }
-
-.inbox-level {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 11px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-}
-
-.inbox-level[data-level='needs_you'] { color: var(--status-input); background: color-mix(in srgb, var(--status-input) 14%, transparent); }
-.inbox-level[data-level='look'],
-.inbox-level[data-level='none'] { color: var(--warning); background: color-mix(in srgb, var(--warning) 12%, transparent); }
-.inbox-level[data-level='resolved'] { color: var(--success); background: color-mix(in srgb, var(--success) 12%, transparent); }
-
-.inbox-strip-pr { display: inline-flex; align-items: center; gap: 1px; margin-left: 2px; }
-.inbox-strip-pr .inbox-chip { margin-right: 3px; }
-.inbox-strip-spacer { flex: 1; }
-
-.inbox-resolve-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 30px;
-  height: 26px;
-  margin-left: 4px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-  color: var(--accent);
-}
-
-.inbox .inbox-resolve-btn { color: var(--accent); }
-.inbox-resolve-btn:hover { background: color-mix(in srgb, var(--accent) 30%, transparent); }
-
-/* ── Manage ── */
-.inbox-manage {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 16px 24px 24px;
-}
-
-/* Every pane opens with the same head: a 15px title, one short line beside it, Close on the right. */
-.inbox-manage-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 30px;
-  margin-bottom: 12px;
-}
-
-.inbox-manage-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
-
-/* A calm table: quiet word headers, hairlines, a hovered row lit by a fill. */
-.inbox-table {
-  width: 100%;
-  max-width: 1040px;
-  border-collapse: collapse;
-  table-layout: fixed;
-  font-size: 13px;
-}
-
-.inbox-table .c-when { width: 20%; }
-.inbox-table .c-who { width: 10%; }
-/* "Tomorrow 9:00 AM" fits at 1280px; a longer one ends in an ellipsis, with the whole value in its tooltip. */
-.inbox-table .c-next { width: 17%; min-width: 128px; }
-.inbox-table .c-last { width: 13%; }
-.inbox-table .c-on { width: 52px; }
-.inbox-table .c-menu { width: 40px; }
-
-.inbox-table th {
-  height: 30px;
-  padding: 0 8px;
-  border-bottom: 1px solid var(--ui-line);
-  color: var(--text-secondary);
-  font-size: 11.5px;
-  font-weight: 500;
-  text-align: left;
-}
-
-.inbox-table th.c-on-head { text-align: center; }
-
-.inbox-table td {
-  height: 44px;
-  padding: 0 8px;
-  border-bottom: 1px solid var(--ui-line);
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* The switch and the menu are controls, not text: they never clip or take an ellipsis. */
-.inbox-table td:nth-last-child(-n + 2) { overflow: visible; text-overflow: clip; }
-.inbox-table td:last-child { text-align: right; }
-
-.inbox-table-row { transition: background 0.12s; }
-.inbox-table-row:hover,
-.inbox-table-row[data-open] { background: var(--ui-hover); }
-.inbox-table-row[data-open] td { border-bottom-color: transparent; }
-/* Off: the row fades; its switch stays clear. */
-.inbox-table-row[data-off] td:not(:nth-last-child(-n + 2)) { opacity: 0.55; }
-
-.inbox-table-name {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  padding: 0;
-  font-weight: 500;
-  color: var(--text-primary);
-  text-align: left;
-  vertical-align: middle;
-}
-
-.inbox .inbox-table-name { color: var(--text-primary); }
-.inbox-table-name:hover { text-decoration: underline; text-underline-offset: 2px; text-decoration-color: color-mix(in srgb, currentColor 45%, transparent); }
-.inbox-table-project { margin-left: 8px; font-size: 12px; color: var(--text-secondary); vertical-align: middle; }
-
-.inbox-cell {
-  display: inline-block;
-  max-width: 100%;
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-.inbox-cell.is-page-watch { white-space: normal; overflow-wrap: anywhere; }
-
-/* An icon sits on the text's line (icons are display: block by default), with a small gap; the text still ellipsizes. */
-.inbox-cell > :is(svg, .turning) { display: inline-block; margin-right: 5px; vertical-align: middle; position: relative; top: -1px; }
-.inbox-cell.is-pending { color: var(--accent); }
-.inbox-cell[data-tone='failed'] { color: var(--danger); }
-
-/* The switch is the app's (settings.css); here it only sits centred in its cell. */
-.inbox-switch { display: flex; align-items: center; justify-content: center; }
-/* Pausing… or Resuming…: the switch shows the asked state, locked and dimmed until it lands. */
-.inbox-switch[data-pending] { cursor: progress; }
-.inbox-switch[data-pending] .toggle-switch:disabled { opacity: 0.55; cursor: progress; }
-
-/* The menu is always there, quietly; the row's hover or focus brings it up. */
-.inbox-manage-more { opacity: 0.45; transition: opacity 0.12s; }
-.inbox-table-row:hover .inbox-manage-more,
-.inbox-table-row:focus-within .inbox-manage-more,
-.inbox-manage-more[aria-expanded='true'] { opacity: 1; }
-
-.inbox-tuning-row td { height: auto; padding: 0; border-bottom: 1px solid var(--ui-line); background: var(--ui-hover); }
-
-.inbox-tuning {
-  display: flex;
-  flex-direction: column;
-  padding: 2px 12px 10px;
-}
-
-.inbox-tuning-none { font-size: 12.5px; color: var(--text-secondary); }
-
-.inbox-tuning-note {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  height: 28px;
-  font-size: 12.5px;
-}
-
-.inbox-tuning-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
-.inbox-tuning-meta { font-size: 11.5px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-
-/* ── Empty: nothing yet, or automations with no runs ── */
-.inbox-empty {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  padding: 32px 24px 64px;
-  text-align: center;
-}
-
-.inbox-empty-title { margin: 0; font-size: 17px; font-weight: 500; color: var(--text-primary); }
-.inbox-empty-none { margin: 0 0 10px; font-size: 13px; color: var(--text-secondary); }
-.inbox-empty-cards { display: flex; flex-direction: column; width: min(520px, 100%); margin-top: 10px; text-align: left; }
-
-.inbox-empty-card {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 8px 10px 14px;
-  border-radius: 10px;
-}
-
-.inbox-empty-card:hover { background: var(--ui-hover); }
-/* A hairline between rows, inset from the ends; a hovered row and the one after it lose theirs. */
-.inbox-empty-card + .inbox-empty-card::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  left: 12px;
-  right: 12px;
-  height: 1px;
-  background: var(--ui-line);
-}
-.inbox-empty-card:hover::before,
-.inbox-empty-card:hover + .inbox-empty-card::before { content: none; }
-.inbox-empty-card[data-paused] .inbox-empty-text { opacity: 0.55; }
-
-.inbox-empty-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.inbox-empty-text strong { font-size: 13px; font-weight: 600; color: var(--text-primary); }
-.inbox-empty-text span { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
-/* ── Chats sidebar: the project dot ── */
-.inbox-project-dot {
-  display: inline-grid;
-  place-items: center;
-  flex-shrink: 0;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-}
-
-.inbox-project-dot:hover { background: rgba(var(--accent-rgb), 0.18); }
-
-.inbox-project-dot > span {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent);
-}
 
 /* ── A chat's inline draft ── */
 .inbox-draft {
@@ -732,9 +360,6 @@
   transition: background 0.3s;
 }
 
-/* The draft the person's words just made: an accent wash over the whole card, no edge mark. */
-.inbox-draft[data-fresh] { background: rgba(var(--accent-rgb), 0.15); }
-
 .inbox-draft-head {
   display: flex;
   align-items: center;
@@ -742,16 +367,6 @@
 }
 
 .inbox-draft-head strong { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
-
-.inbox-draft-tag {
-  flex-shrink: 0;
-  padding: 1px 6px;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-  font-size: 11px;
-  font-weight: 600;
-}
 
 .inbox-draft-context {
   display: flex;
@@ -813,112 +428,6 @@
 .inbox-draft-on-icon { color: var(--success); }
 .inbox-draft-on-meta { color: var(--text-secondary); }
 
-/* ── The page beside a run's thread: only the list; the workspace shows the thread ── */
-.automations-page[data-thread] { flex: 0 0 auto; }
-.automations-page[data-thread] .automations-page-body { width: auto; }
-.inbox[data-thread] { flex: 0 0 auto; }
-.inbox-list { border-right: 1px solid var(--ui-line); }
-
-/* ── Composer ── */
-.inbox-composer-box { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; margin-right: 4px; }
-.inbox-composer-box .inbox-composer { margin-right: 0; }
-.inbox-composer-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 2px 4px; }
-.inbox-head:has(.inbox-composer-box[data-open]) { align-items: flex-start; }
-
-.inbox-note {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 2px 16px 6px;
-  font-size: 12px;
-  color: var(--warning);
-}
-
-.inbox-drafts-row { width: 100%; margin-bottom: 2px; }
-
-/* ── The run strip, above the run's thread in the conversation ── */
-.inbox-strip-name {
-  max-width: 220px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--text-primary);
-}
-.inbox-strip button { color: inherit; }
-.inbox-strip .inbox-resolve-btn { color: var(--accent); }
-
-/* ── Panes ── */
-.inbox-drafts,
-.inbox-edit {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-}
-.inbox-drafts { padding: 16px 24px 24px; }
-.inbox-drafts-list { display: flex; flex-direction: column; gap: 10px; max-width: 600px; }
-.inbox-drafts-list .inbox-draft { margin: 0; max-width: none; }
-.inbox-manage-none { margin: 4px 0; font-size: 12.5px; color: var(--text-secondary); }
-
-/* The person's words to the manager while it writes, or what came back instead of a draft. */
-.inbox-request {
-  max-width: 600px;
-  margin-bottom: 10px;
-  padding: 14px 16px;
-  border-radius: var(--ui-card-radius, 12px);
-  background: var(--ui-hover);
-}
-
-.inbox-request[data-state='working'] { background: rgba(var(--accent-rgb), 0.09); }
-.inbox-request[data-state='failed'] { background: color-mix(in srgb, var(--danger) 9%, transparent); }
-.inbox-request-head { display: flex; align-items: center; gap: 8px; min-height: 24px; }
-.inbox-request-icon { display: inline-grid; place-items: center; color: var(--text-secondary); }
-.inbox-request[data-state='working'] .inbox-request-icon { color: var(--accent); }
-.inbox-request[data-state='failed'] .inbox-request-icon { color: var(--danger); }
-.inbox-request-title { font-size: 13.5px; font-weight: 600; color: var(--text-primary); }
-.inbox-request-time { font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--text-secondary); }
-
-.inbox-request-text {
-  margin: 8px 0 0;
-  font-size: 12.5px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-
-.inbox-request-text::before { content: '“'; }
-.inbox-request-text::after { content: '”'; }
-.inbox-request-error { margin: 8px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--danger); overflow-wrap: anywhere; }
-.inbox-request-actions { display: flex; align-items: center; gap: 6px; margin-top: 12px; }
-.inbox-request-actions:empty { display: none; }
-
-/* The list's Drafts row: says when the manager is writing, or when it failed. */
-.inbox-drafts-row-note { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; font-size: 11px; }
-.inbox-drafts-row[data-state='working'] { color: var(--accent); }
-.inbox-drafts-row[data-state='failed'] { color: var(--danger); }
-.inbox-edit .automations-column { padding-top: 8px; }
-
-
-.inbox-run-card {
-  margin: 24px auto;
-  width: min(560px, calc(100% - 48px));
-  padding: 14px 16px;
-  border-radius: var(--ui-card-radius, 12px);
-  background: var(--ui-hover);
-}
-.inbox-run-card[data-state='failed'] { background: color-mix(in srgb, var(--danger) 8%, transparent); }
-.inbox-run-card[data-state='running'] { background: rgba(var(--accent-rgb), 0.08); }
-.inbox-run-card-head { display: flex; align-items: center; gap: 8px; }
-.inbox-run-card-head strong { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; color: var(--text-primary); }
-.inbox-run-card-line { margin: 8px 0 0; font-size: 13px; line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
-.inbox-run-card[data-state='failed'] .inbox-run-card-line { color: color-mix(in srgb, var(--danger) 85%, var(--text-primary)); }
-.inbox-run-card-actions { display: flex; align-items: center; gap: 6px; margin-top: 14px; }
-.inbox-run-card-actions:empty { display: none; }
-
 /* ── The draft card (the inbox's drafts, and inline in a chat) ── */
 .inbox-draft-fixed { font-size: 12.5px; color: var(--text-primary); }
 .inbox-draft-problem { margin: 6px 0 0; font-size: 12px; color: var(--warning); }
@@ -958,9 +467,6 @@
   font-size: 12.5px;
   color: var(--text-secondary);
 }
-.inbox-run-report[data-level='needs_you'] { color: var(--status-input); }
-.inbox-run-report[data-level='look'] { color: var(--warning); }
-.inbox-run-report-level { font-weight: 600; white-space: nowrap; }
+.inbox-run-report[data-level='needs_you'] { color: var(--warning); }
 .inbox-run-report-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
 .inbox-draft-head + .inbox-draft-fields { margin-top: 10px; }
-.inbox-list-empty { margin: 10px 8px; font-size: 12.5px; color: var(--text-secondary); }

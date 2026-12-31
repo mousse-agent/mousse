@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { isThreadAttachmentPath } from "../../../../shared/bridge/threadFiles";
+import { fileRemovedText, isThreadAttachmentPath } from "../../../../shared/bridge/threadFiles";
 import { computerFailureKind, computerFailureLine } from "../../../../shared/bridge/computerErrors";
 import { parseQualifiedId } from "../../../../shared/threadRef";
 import { ipcErrorLine } from "../../../lib/errorText";
@@ -23,9 +23,13 @@ export function threadComputerName(threadId: string | null | undefined): string 
   return (node && useComputersStore.getState().byNode[node]?.name) || UNKNOWN_COMPUTER_NAME;
 }
 
+/** Whether a file is gone because it was removed on its computer to free space. */
+const wasRemoved = (error: unknown): boolean => (error as { details?: { reason?: unknown } } | null)?.details?.reason === "removed";
+
 /** Plain words for a copy that failed: what to do, and on which computer. */
 export function attachmentFailureText(error: unknown, filename: string, computer: string): string {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (wasRemoved(error)) return fileRemovedText(filename);
   if (code === "file_too_large") return `${filename} is too large to open here. Open it on ${computer}.`;
   if (code === "file_not_found" || code === "file_gone") return `${filename} is no longer on ${computer}.`;
   if (code === "file_refused" || code === "not_attached_file" || code === "path_protected") return `${filename} can’t be opened here. Open it on ${computer}.`;
@@ -42,6 +46,7 @@ export function attachmentFailureText(error: unknown, filename: string, computer
  */
 export function saveFailureText(error: unknown, filename: string, computer: string): string {
   const code = error && typeof error === "object" ? (error as { code?: unknown }).code : undefined;
+  if (wasRemoved(error)) return fileRemovedText(filename);
   if (code === "file_too_large") return `${filename} is too large to save from ${computer} until Mousse is updated there. Or save it on ${computer}.`;
   if (code === "file_not_found" || code === "file_gone") return `${filename} is no longer on ${computer}.`;
   const kind = computerFailureKind(error);

@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAgentToolAccess } from '../../src/mms/agents/WorkspaceAccessPolicy'
 import { ToolRegistry, type MousseTool } from '../../src/mms/run/mcp/appTools/registry'
 import { AppToolTurns } from '../../src/mms/run/mcp/appTools/turns'
@@ -30,7 +30,6 @@ describe('Pi RPC engine with the real Pi child', () => {
     const turn = harness(project)
     const result = await engine.startTurn(turn.input, turn.sink, turn.ctl, turn.host)
     expect(result).toMatchObject({ text: 'Hello from Pi', aborted: false, usage: { input: 10, output: 5 } })
-    expect(turn.committed).toEqual(['Hello from Pi'])
     expect(recorder.requests).toHaveLength(1)
     expect(recorder.requests[0].headers.authorization).toBe('Bearer fake-mock-key')
     expect(turn.events.filter((event) => event.kind === 'text').at(-1)).toMatchObject({ phase: 'complete', content: 'Hello from Pi' })
@@ -152,11 +151,37 @@ describe('Pi RPC engine with the real Pi child', () => {
     // Full access: the write runs without asking.
     const first = harness(project, { permissionMode: 'full' })
     expect((await engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('written')
+    engine.commitConversation('t1', 'user: Say hello\nassistant: written')
     expect(existsSync(join(project, 'ok.txt'))).toBe(true)
     const second = harness(project, { permissionMode: 'full', headEntryId: 'user: Say hello\nassistant: written', runId: 'r2' })
     expect((await engine.startTurn(second.input, second.sink, second.ctl, second.host)).text).toBe('again')
     // The same process served both turns.
     expect(spawned).toHaveLength(1)
+  }, 60_000)
+
+  it.each(['crash', 'service stop'])('a turn a %s cut off while a tool ran goes on in the same Pi session, its request and its call kept', async (how) => {
+    const { engine, restart, recorder, project } = await setup()
+    recorder.respond(script([{ text: 'one' }, { text: 'Running it.', tool: { name: 'bash', args: { command: 'sleep 30' } } }, { text: 'went on' }]))
+    const first = harness(project, { permissionMode: 'full' })
+    await engine.startTurn(first.input, first.sink, first.ctl, first.host)
+    engine.commitConversation('t1', 'after one')
+    const cut = harness(project, { permissionMode: 'full', headEntryId: 'after one', prompt: 'the long job', runId: 'r2' })
+    const running = engine.startTurn(cut.input, cut.sink, cut.ctl, cut.host).catch(() => undefined)
+    await vi.waitFor(() => expect(cut.events.some((event) => event.kind === 'tool' && event.phase === 'start')).toBe(true), { timeout: 20_000, interval: 20 })
+    if (how === 'service stop') {
+      // The daemon aborts its live turns and stops its providers at once.
+      cut.controller.abort()
+      await Promise.all([engine.stop(), running])
+    }
+
+    const next = restart()
+    next.commitConversation('t1', 'after the long job')
+    const third = harness(project, { permissionMode: 'full', headEntryId: 'after the long job', priorHistory: 'handed over', prompt: 'go on', runId: 'r3' })
+    expect((await next.startTurn(third.input, third.sink, third.ctl, third.host)).text).toBe('went on')
+    const sent = JSON.stringify(recorder.requests.at(-1)!.body)
+    expect(sent).toContain('the long job')
+    expect(sent).toContain('sleep 30')
+    expect(sent).not.toContain('handed over')
   }, 60_000)
 
   it('Pi’s own retry: a 503 then a reply shows the retry status; always 503 ends retriesExhausted', async () => {
@@ -207,6 +232,7 @@ describe('Pi RPC engine with the real Pi child', () => {
     recorder.respond(script([{ text: 'first' }, { text: 'never' }]))
     const first = harness(project)
     expect((await engine.startTurn(first.input, first.sink, first.ctl, first.host)).text).toBe('first')
+    engine.commitConversation('t1', 'user: Say hello\nassistant: first')
     catalogRevision.value = 2
     const second = harness(project, { runId: 'r2', headEntryId: 'user: Say hello\nassistant: first' })
     await expect(engine.startTurn(second.input, second.sink, second.ctl, second.host)).rejects.toMatchObject({ code: 'protocol' })

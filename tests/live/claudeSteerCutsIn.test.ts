@@ -19,8 +19,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { CLAUDE, phase6Daemon, waitFor } from '../run/phase6Fixture'
+import { CLAUDE, claudeDriverOver, phase6Daemon, waitFor } from '../run/phase6Fixture'
 
 const live = process.env.MOUSSE_LIVE_CLAUDE === '1'
 const binary = process.env.MOUSSE_CLAUDE_BINARY ||
@@ -208,7 +207,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     vi.stubEnv('MOUSSE_HOME', home)
     vi.stubEnv('CLAUDE_CONFIG_DIR', join(home, 'claude-config'))
     let service!: ClaudeSubscriptionProviderService
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     const env: NodeJS.ProcessEnv = { ...process.env, CLAUDE_CONFIG_DIR: join(home, 'claude-config'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: 'sk-ant-api03-live-steer', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' }
     if (scenario === 'compaction') env.CLAUDE_CODE_AUTO_COMPACT_WINDOW = '100000'
     delete env.ANTHROPIC_AUTH_TOKEN
@@ -222,7 +221,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     stops.push(d.stop)
     const thread = d.store.createThread(label)
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    d.orch.setThreadPermissionMode(thread.id, 'full')
+    d.store.updateThreadMeta(thread.id, { permissionMode: 'full' })
     let sends = 0
     const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
     return { d, thread, send }
@@ -261,7 +260,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
       if (kind && requests.some((request) => request.steer)) waitsSeen.push(kind)
     }, 50)
     const steeredAt = Date.now()
-    if (entry === 'composer') expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, STEER)).toMatchObject({ steered: true })
+    if (entry === 'composer') expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, STEER, { starter: 'local' })).toMatchObject({ steered: true })
     else {
       const queued = await w.send(STEER)
       expect(w.d.orch.promoteQueueItem(w.thread.id, queued.queueItem!.id)).toMatchObject({ ok: true })
@@ -319,9 +318,9 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     w.send(`start ${label}`).catch(() => undefined)
     await waitFor(() => summaries.length === 1, 'the compaction to start', 60_000)
     await new Promise((resolve) => setTimeout(resolve, 1_500))
-    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, `${STEER}-1`)).toMatchObject({ steered: true })
+    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, `${STEER}-1`, { starter: 'local' })).toMatchObject({ steered: true })
     await new Promise((resolve) => setTimeout(resolve, 2_000))
-    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, `${STEER}-2`)).toMatchObject({ steered: true })
+    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, `${STEER}-2`, { starter: 'local' })).toMatchObject({ steered: true })
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     const wait = w.d.orch.getTurnState(w.thread.id).steerWait
     const during = shownIn(w)
@@ -344,7 +343,7 @@ describe.skipIf(!live || !existsSync(binary))("a person's steer on the real Clau
     w.send(`start ${label}`).catch(() => undefined)
     await waitFor(() => requests.length === 1, 'the first request', 60_000)
     await new Promise((resolve) => setTimeout(resolve, 2_000))
-    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, STEER)).toMatchObject({ steered: true })
+    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, STEER, { starter: 'local' })).toMatchObject({ steered: true })
     await waitFor(() => requests.some((request) => request.steer), 'the request with the steer', 60_000)
     await new Promise((resolve) => setTimeout(resolve, 1_000))
     const state = w.d.orch.getTurnState(w.thread.id)

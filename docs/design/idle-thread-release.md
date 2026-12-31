@@ -50,6 +50,7 @@ So a loaded thread holds about its stored size: transcript rows plus model conte
 - **Nothing only memory knows.** `failedConnectionRequest === null` (Retry needs it). No transcript row is still open (`isOpenActivityRow`), so a reload's `closeStaleActivity` has nothing to change. The thread is in `thread.db`: threads still on JSON files are not released.
 - **Not the first send.** `firstSendPending` is a flag on disk and holds no memory. A thread that has it has never run a turn, so it is never loaded by one.
 - **Not shown in a window** (built, decided in review). The window sends `threads.focus` for threads of this computer too. The daemon keeps the shown threads per window connection and forgets them when the connection closes; each new connection of a window (after a daemon restart or a dropped connection) shows the daemon its thread again. A shown thread stays loaded however long it is idle.
+- **Not prepared in the last five minutes.** `thread.prepare` and `bots.chat.prepare` (a phone opening voice chat, or having played a last reply) load the thread, read its journal ahead and start its agent without a message or a model call (`OrchestratorService.prepareThread`). The thread stays loaded for `PREPARED_HOLD_MS` after the last such call, also past the cap on idle threads; only the last `MAX_PREPARED` prepared threads are held. After that it is an ordinary idle thread.
 - **Built:** a provider process is reported by Claude only (`hasLiveProcess`). Codex and ACP adapters report none: their process does not reference the session, so a reload works either way.
 
 **Policy.**
@@ -57,7 +58,7 @@ So a loaded thread holds about its stored size: transcript rows plus model conte
 - Release a thread idle for 10 minutes (`IDLE_RELEASE_MS`), checked by a sweep every 60 s (`unref`'d timer).
 - Every `getOrCreateSession` updates its last use. So do snapshot and context-gauge reads of a loaded thread.
 - Keep at most 8 idle loaded threads. Past that, release the least recently used one after 60 s idle.
-- The thread database cache gets a byte cap (48 MB of payload) besides its 64 entries. Built: the cap passes over threads a loaded session holds (their text is the session's, so dropping them frees little and the next save would read them again on the event loop). A use moves a thread to the front, not only its load.
+- The thread database cache gets a byte cap (48 MB of payload) besides its 64 entries. Built: both caps pass over threads a loaded session holds (their text is the session's, so dropping them frees little and the next save, or the check for one before a release, would read them again on the event loop). One sweep releases at most 50 threads (`MAX_RELEASES_PER_SWEEP`). A use moves a thread to the front, not only its load.
 - Built: the numbers are constants at the top of `src/mms/orchestrator/ThreadResidency.ts` (`IDLE_RELEASE_MS`, `MAX_IDLE_LOADED`, `LRU_MIN_IDLE_MS`, `IDLE_SWEEP_MS`) and `MAX_CACHED_BYTES` in `threadDbStore.ts`.
 
 ## 3. Release and reload
@@ -71,7 +72,7 @@ A new `ThreadResidency` (in `src/mms/orchestrator/ThreadResidency.ts`) owns last
 1. Skip the thread if `warming > 0`, if `releasableNow` is false, or if the thread is the bound session.
 2. **Make sure disk has everything.** If a persist timer is pending, clear it and persist now. That write was owed anyway. Otherwise ask `ThreadDbStore.unsaved(dir, change)`, a new dry run of `plan()`. If it reports changes, save them and count `residency.unsavedAtRelease`. Never save unconditionally: every save moves `updatedAt` and sends `threads.touched` (#819), which would reorder the sidebar. A failed save throws and leaves the thread loaded.
    Built: a thread that never saved a model context gets one rebuilt from its transcript at every load (`migrateLegacyContext`). That context is not owed when it equals the rebuild, so loading such a thread and letting it idle writes nothing. The memory test found this: without it every such thread saved at release.
-3. Drop: set `session.released = true`, `sessions.delete(threadId)`, `ThreadDbStore.forget(dir)`, clear `measured` if it is this thread. Keep `ThreadRuntime`, `turnStates`, MCP state and the provider registry. Emit nothing.
+3. Drop: `session.release()` (cuts the handle its async work holds, so timers and processes a turn started do not keep the thread), `sessions.delete(threadId)`, `ThreadDbStore.forget(dir)`, clear `measured` if it is this thread. Keep `ThreadRuntime`, `turnStates`, MCP state and the provider registry. Emit nothing.
 
 **Reload.**
 

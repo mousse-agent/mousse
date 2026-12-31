@@ -55,6 +55,8 @@
 }
 .group-link small {
   margin-left: auto;
+}
+.group-link[data-unread] {
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -64,27 +66,46 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
+.group-link > .group-unread-private {
+  display: inline-flex;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.group-link > .group-unread-private + small {
+  margin-left: 0;
+}
 .group-link > .group-pending {
   flex: none;
   margin-left: auto;
 }
-.group-consent {
+.group-unsent {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.group-unsent li {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 12px 20px;
-  background: var(--ui-hover);
+  gap: 4px;
+  padding: 8px 0;
 }
-.group-consent > div {
+.group-unsent li + li {
+  border-top: 1px solid var(--ui-line);
+}
+.group-unsent li > div {
   flex: 1;
   min-width: 0;
 }
-.group-consent p {
-  margin-top: 4px;
+.group-unsent small {
   color: var(--text-secondary);
 }
-.group-consent button {
-  flex: none;
+.group-unsent p {
+  margin: 2px 0 0;
+  max-height: 120px;
+  overflow: auto;
 }
 .group-pending-actions {
   display: flex;
@@ -93,8 +114,6 @@
 }
 .group-branches {
   margin: 0 0 8px 22px;
-  padding-left: 12px;
-  border-left: 1px solid var(--ui-line);
   color: var(--text-secondary);
 }
 .group-branches > .group-link {
@@ -105,6 +124,7 @@
     opacity: 0;
   }
 }
+/* A role, as a circle beside people's. */
 .group-initial,
 .group-symbol {
   display: inline-flex;
@@ -115,11 +135,10 @@
   flex: none;
   background: color-mix(in srgb, var(--accent) 15%, transparent);
   color: var(--text-primary);
-  border-radius: var(--ui-control-radius);
+  border-radius: 50%;
 }
 .group-symbol {
   color: var(--accent);
-  box-shadow: var(--ui-specular);
 }
 .group-workspace.chat-workspace {
   flex-direction: row;
@@ -170,7 +189,6 @@
 .group-identity .group-symbol {
   width: 56px;
   height: 56px;
-  border-radius: 16px;
 }
 .group-identity p,
 .group-picker small,
@@ -233,6 +251,8 @@
   box-shadow: none;
   background: transparent;
 }
+/* The field around it carries the fill: focus and the light and acrylic themes paint every input. */
+html[data-theme] body .group-search input { background: transparent; }
 .group-dialog .group-search:focus-within {
   box-shadow: inset 0 0 0 1px var(--accent);
 }
@@ -267,12 +287,13 @@
 :is(.group-details, .group-picker) .settings-item.is-inactive {
   opacity: 0.65;
 }
-.group-details .group-retention-value {
-  text-transform: none;
-}
 .group-dialog [role='alert'],
 .group-workspace [role='alert'] {
   color: var(--danger);
+}
+/* Nothing is lost: it is tried again, or waits to be. */
+.group-workspace .group-pending-reason[role='alert'] {
+  color: var(--text-secondary);
 }
 .group-workspace .chat-conversation > p {
   margin: 16px;
@@ -505,7 +526,8 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 }
 
 /* Join requests waiting for an owner or admin: a quiet count on the Group row, two buttons on each request. */
-.group-requests-count { display: inline-flex; align-items: center; gap: 2px; color: var(--text-secondary); }
+.group-requests-count { display: inline-flex; align-items: center; gap: 2px; height: 28px; padding: 0 6px; font-weight: 600; color: var(--text-secondary); border-radius: var(--ui-control-radius); }
+.group-requests-count:hover { color: var(--text-primary); }
 .group-request-actions { display: inline-flex; gap: 4px; }
 .group-request-approve { color: var(--accent); }
 .group-request-code { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -548,122 +570,24 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   align-items: center;
   gap: var(--space-8, 8px);
 }
-.group-bot-empty,
-.group-bot-notice,
 .group-bot-alert {
   margin: 0;
   padding: var(--space-12, 12px) 0;
   font-size: var(--settings-fs-small, 12.5px);
   line-height: 1.5;
-  color: var(--text-secondary);
-}
-.group-bot-notice {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-8, 8px);
-  border-top: 1px solid var(--ui-line);
-}
-.group-bot-alert {
   color: var(--danger);
   border-top: 1px solid var(--ui-line);
 }
 .group-bots .settings-group-rows > :first-child {
   border-top: 0;
 }
-.group-bot-dialog-field {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-8, 8px);
-}
-.group-bot-dialog-field .ui-select {
-  width: 100%;
-}
-.group-bot-dialog-note {
-  margin: 0;
-  font-size: var(--settings-fs-small, 12.5px);
-  color: var(--text-secondary);
-}
-/* What switching a bot's memory on here means, under its switch. */
-.group-bot-memory-facts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-4, 4px);
-  margin: 0;
-  padding-left: 18px;
-  font-size: var(--settings-fs-small, 12.5px);
-  line-height: 1.5;
-  color: var(--text-secondary);
-  list-style: disc;
-}
-/* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
-.group-transcript {
-  --bot-text: 1rem;
-  --bot-meta: 12.5px;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  width: 100%;
-  box-sizing: border-box;
-  overflow-x: hidden;
-}
-.group-transcript .chat-participant-message {
-  margin-block: 0;
-}
-.group-transcript .chat-participant-message.is-group-start {
-  margin-top: 16px;
-}
-.group-transcript .chat-participant-message:not(.is-group-start) {
-  margin-top: 3px;
-}
-.group-transcript .chat-participant-message:first-child {
-  margin-top: 0;
-}
-.group-transcript .chat-participant-message.bot-message > .bot-from-row {
-  max-width: 86%;
-}
-.group-transcript .bot-bubble,
-.group-transcript .bot-you-bubble {
-  font-size: var(--bot-text);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-/* In the bubble's own padding, so nothing moves when the message is confirmed and the clock goes. */
-.group-transcript .bot-you-bubble > .bot-bubble-sending {
-  position: absolute;
-  right: 2px;
-  bottom: 4px;
-  margin: 0;
-  color: var(--text-secondary);
-}
-.group-transcript .group-message-text {
-  white-space: pre-wrap;
-  user-select: text;
-  -webkit-user-select: text;
-}
 /* A bot's question, in its message: its words and answers under what the bot said first. */
 .group-message-text:empty { display: none; }
 .group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
 .group-question > .group-message-text { font-weight: 600; }
 .group-question > .bot-question-settled { padding: 0; }
-.group-question-own { display: flex; align-items: flex-end; gap: 6px; scroll-margin: 16px; }
-.group-question-own .bot-card-input { flex: 1; min-width: 0; }
-.group-transcript .bot-from-face {
-  display: inline-flex;
-}
-.group-transcript .bot-from-face .chat-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.group-transcript .group-avatar-spacer {
-  flex: none;
-  width: 28px;
-}
-.group-transcript .group-person-name {
-  color: var(--text-secondary);
-}
+.group-question-choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; list-style: disc; }
+.group-question-choices span { display: block; font-size: var(--bot-meta); color: var(--text-secondary); }
 .group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 /* Group channels reuse the bot chat's pill composer (BotComposer + bots.css), full channel width inside the padding. */
 .group-conversation .chat-input-area.group-input-area {
@@ -692,41 +616,14 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
     padding: 0 12px 14px;
   }
 }
-.group-mention-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-8, 8px);
-  width: 100%;
-  min-width: 0;
-}
-.group-mention-avatar {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  flex: none;
-}
-.group-mention-avatar .chat-avatar {
-  width: 18px;
-  height: 18px;
-  border-radius: 6px;
-  font-size: 10px;
-}
-.group-mention-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.group-mention-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-tertiary, rgba(128, 128, 128, 0.5));
-  flex: none;
-}
-.group-mention-dot.is-online {
-  background: var(--success, #3ba55c);
-}
+/* The files of a message, above its words: pictures in place, any other file as one line. */
+.group-files, .group-files-portion { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; }
+.group-files:has(+ .group-message-text:not(:empty)) { margin-bottom: 6px; }
+.group-picture { display: block; max-width: 100%; padding: 0; border-radius: 8px; overflow: hidden; }
+.group-picture:focus-visible { outline: none; background-image: var(--ui-focus-layer); }
+.group-picture > img { display: block; max-width: min(360px, 100%); max-height: 280px; object-fit: contain; }
+.group-picture.is-waiting { display: grid; place-items: center; width: min(240px, 100%); height: 140px; background: color-mix(in srgb, var(--text-primary) 6%, transparent); color: var(--text-secondary); }
+.group-file { display: flex; align-items: center; gap: 8px; max-width: 100%; color: var(--text-secondary); }
+.group-file > svg { flex: none; }
+.group-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-primary); }
+.group-file > small { flex: none; font-size: var(--bot-meta); }

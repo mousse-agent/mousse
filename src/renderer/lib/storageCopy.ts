@@ -64,6 +64,13 @@ export const CLEANUP_COPY = {
   removeTitle: 'Remove this folder?'
 }
 
+/** Settings → Storage → Disk usage → Files in threads: removing those of archived threads. */
+export const ARCHIVED_FILES_COPY = {
+  action: 'Remove from archived threads…',
+  title: 'Remove files from archived threads?',
+  body: (size: string) => `${size} is deleted for good. The messages stay.`
+}
+
 /** Settings → Storage → Spare worktrees. */
 export const SPARE_COPY = {
   title: 'Spare worktrees',

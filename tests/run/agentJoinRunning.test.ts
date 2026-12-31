@@ -107,7 +107,6 @@ class TalkingAdapter implements ProviderAdapter {
     unregister()
     const text = heard.length ? `answer with ${heard.length} more` : 'answer'
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(text)
     return { text, aborted: input.signal.aborted, modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
 
@@ -155,7 +154,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
     const thread = (name: string, mode: PermissionMode): string => {
       const made = d.store.createThread(name, project.id)
       d.orch.setThreadModelOverride(made.id, MODEL)
-      d.orch.setThreadPermissionMode(made.id, mode)
+      d.store.updateThreadMeta(made.id, { permissionMode: mode })
       return made.id
     }
     const boss = thread('Boss', modes.boss ?? 'accept_edits')
@@ -170,8 +169,11 @@ describe('work an agent sends a thread that is writing a reply', () => {
     }
     /** What `thread_send` answers the sender. Its turn may wait behind one a notice started. */
     const send = async (args: Json, opts?: { source?: string; clientRequestId?: string }): Promise<Json> => {
-      let answer: Json | undefined
-      await bossTurn(async (tool) => { answer = await tool('thread_send', { threadId: worker, ...args }) }, opts)
+      let answer: Promise<Json> | undefined
+      await bossTurn(async (tool) => {
+        answer = tool('thread_send', { threadId: worker, ...args })
+        await answer.catch(() => undefined)
+      }, opts)
       await waitFor(() => answer !== undefined, 'the answer of thread_send')
       return answer!
     }
@@ -295,10 +297,7 @@ describe('work an agent sends a thread that is writing a reply', () => {
     expect(sent).toMatchObject({ delivery: 'presented', joinedRunId: reply })
     await settle()
     expect(w.notices()).toEqual([])
-    // Loosened meanwhile: handed back, the message still runs in its sender's mode at most.
-    w.d.orch.setThreadPermissionMode(w.worker, 'full')
     await ranAsNextTurn(w, 'too late')
-    expect(w.d.engine.bindingForRun(String(sent.runId))!.policy.permissionMode).toBe('accept_edits')
     await waitFor(() => w.notices().length === 1, 'the notice')
     await settle()
     expect(w.notices()).toHaveLength(1)
@@ -335,15 +334,23 @@ describe('work an agent sends a thread that is writing a reply', () => {
       ['ask', 'accept_edits'],
       ['ask', 'full'],
       ['accept_edits', 'full']
-    ] as const)('from %s into a reply in %s: it waits, and its own turn runs in the sender\'s mode', async (boss, worker) => {
+    ] as const)('from %s to a thread in %s: refused, with nothing queued or sent, also as a note or behind the reply', async (boss, worker) => {
       const w = await world({ boss, worker })
       const reply = await w.working()
       expect(w.d.engine.bindingForRun(reply)!.policy.permissionMode).toBe(worker)
-      const sent = await w.send({ content: 'do more' })
-      expect(sent).toMatchObject({ delivery: 'queued', notJoined: 'ceiling_exceeded', note: expect.stringContaining('looser permission mode') })
+      for (const args of [{ content: 'do more' }, { content: 'do more', queue: true }, { content: 'do more', intent: 'note', runId: reply }])
+        await expect(w.send(args)).rejects.toThrow('That thread may do more than this one.')
+      // A note that would start a turn is work too; a subagent's to the thread that started it is a report.
+      const sender = w.d.engine.listRuns(w.boss).at(-1)!
+      const note = (from: 'sibling' | 'subagent') => () => w.d.orch.mcpToolHost().admitAgentNote!(w.worker, `note-${from}`, {
+        kind: 'agent_note', senderThreadId: w.boss, senderRunId: sender.runId, senderTitle: null, senderAccess: 'agent', from, text: 'look at this', attention: 'needed'
+      }, { kind: 'agent', threadId: w.boss, runId: sender.runId, toolCallId: 'mcp:t' })
+      expect(note('sibling')).toThrow('That thread may do more than this one.')
+      expect(note('subagent')).not.toThrow()
       await settle()
-      await ranAsNextTurn(w, 'do more')
-      expect(w.d.engine.bindingForRun(String(sent.runId))!.policy.permissionMode).toBe(boss)
+      expect(w.d.engine.queue.list(w.worker)).toEqual([])
+      expect(w.d.engine.listRuns(w.worker).map((run) => run.runId)).toEqual([reply])
+      expect(w.adapter.read).toEqual([])
     })
 
     it.each([
@@ -473,6 +480,31 @@ describe('work an agent sends a thread that is writing a reply', () => {
     await settle()
     expect(w.notices()).toHaveLength(1)
     expect(w.workerPrompts()).toEqual(['first'])
+  })
+
+  it('a message and a note an earlier version held for a thread that may do more go nowhere on Continue, and their sender is told', async () => {
+    const w = await world({ boss: 'ask', worker: 'ask' })
+    const run = await w.bossTurn(async (tool, runId) => {
+      spendChain(w.d.engine, `chain:${runId}`, w.boss, w.worker)
+      await tool('thread_send', { threadId: w.worker, content: 'past the limit' })
+    })
+    const chainId = `chain:${run}`
+    const note = (from: 'sibling' | 'subagent') => w.d.engine.chains.admit({
+      chainId, senderThreadId: w.boss, senderRunId: run, targetThreadId: w.worker, kind: 'note', requestKey: `note-${from}`,
+      payload: { kind: 'agent_note', senderThreadId: w.boss, senderRunId: run, senderTitle: null, senderAccess: 'agent', from, text: `from a ${from}`, attention: 'needed' }
+    })
+    note('sibling')
+    note('subagent')
+    expect(w.d.engine.chains.heldFor(chainId)).toHaveLength(3)
+    // Until this version it was let through, and held, whatever the thread's mode.
+    w.d.store.updateThreadMeta(w.worker, { permissionMode: 'full' })
+    // A subagent's note to the thread that started it is a report, and arrives.
+    expect(await w.d.orch.answerChainHold(w.boss, chainId, 'continue')).toMatchObject({ sent: 1, failed: 2 })
+    await w.idle()
+    expect(w.workerPrompts()).toEqual([expect.stringContaining('from a subagent')])
+    expect(w.workerPrompts()[0]).not.toMatch(/past the limit|from a sibling/)
+    const told = w.d.engine.inbox.listForThread(w.boss).map((row) => JSON.stringify(row.payload)).filter((text) => text.includes('That thread may do more than this one.'))
+    expect(told).toHaveLength(2)
   })
 
   it('counts a joined message once in the sender\'s chain, a retry included', async () => {
@@ -609,6 +641,10 @@ describe('work an agent sends a thread that is writing a reply', () => {
       w.adapter.slow.add('first')
       await w.working()
       await queued(w, 'person queued')
+      // What the person's own words answer, and their bot's do not: a question an automation's run left on the thread.
+      const answered: string[] = []
+      w.d.orch.setAutomationRunHooks({ notice: () => '', usage: () => undefined, files: () => undefined, turnEnded: () => undefined, answered: (threadId, turnId) => { if (threadId === w.worker) answered.push(turnId) } })
+      const reply = w.d.engine.getActiveRun(w.worker)!.runId
       // The provider has the first Steer; the others wait until it has read that one.
       await steered(w, 'person one')
       await waitFor(() => w.adapter.unread.length === 1, 'the first Steer with the provider')
@@ -619,10 +655,15 @@ describe('work an agent sends a thread that is writing a reply', () => {
       expect((await shown(w)).filter((name) => name !== 'person queued')).toEqual(order.slice(1))
       expect(named(w.d.orch.listQueue(w.worker).map((item) => item.content)).filter((name) => name !== 'person queued')).toEqual(order)
       expect(w.adapter.read).toEqual([])
+      // The reply was started without saying from which computer, so nothing else could tell the bot's comes from the same.
+      const sharesRun = vi.spyOn(w.d.engine.store, 'sharesRun').mockReturnValue(true)
+      expect(await w.d.orch.steerRun(reply, 'From a bot', 'bot', w.worker, { threadId: 'home', runId: 'turn', bot: { id: 'bot', name: 'Loki' }, asOwner: true }, { starter: 'local' })).toMatchObject({ status: 'accepted' })
       w.adapter.readNow('first')
       const read = (): string[] => w.adapter.read.map((entry) => entry.text).join('\n').match(new RegExp(NAMES, 'g')) ?? []
-      await waitFor(() => read().length === order.length, 'every message in the reply')
+      await waitFor(() => read().length === order.length && w.adapter.read.some((entry) => entry.text.includes('From a bot')), 'every message in the reply')
       expect(read()).toEqual(order)
+      expect(answered).toEqual([reply, reply, reply])
+      sharesRun.mockRestore()
       await ranInOrder(w, ['person queued'])
     })
 

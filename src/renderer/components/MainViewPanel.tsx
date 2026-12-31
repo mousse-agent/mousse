@@ -1,12 +1,14 @@
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
-import { useInboxShowsThread } from './automations/inbox/inboxStore'
 import { Suspense, useCallback, useEffect } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 // Each surface is its own chunk, loaded when the panel first draws it and preloaded once the window has painted.
-import { ChangesPanel, DocumentPanel, FilesPanel, ProjectTerminalPanel, PullRequestPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
+import { useOpenPullRequests } from '../stores/pullRequestStore'
+import { ChangesPanel, DocumentPanel, FilesPanel, GitHubPanel, ProjectTerminalPanel, SideChatsPanel, SubagentSidePanel, mountKeptPanel, useKeptPanel } from '../lib/lazySurfaces'
 // Shared markdown rules, once loaded here with the Documents panel: kept in place so the stylesheet's order holds.
 import '../styles/chat-markdown.css'
 import { KeepMounted, KeepMountedStack } from './KeepMounted'
 import { documentTabsForThread, useAppStore } from '../stores/appStore'
+import { openSideChats } from '../stores/sideChatsStore'
 import { useOpenSubagent } from '../stores/sideThreadStore'
 import { BotPanelSlot } from './bots/BotPanelSlot'
 import { onFileLinkHeld } from '../services/fileLinks'
@@ -59,15 +61,15 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
   // A bot's panel open state comes from `open` (`botTarget.open`), not the thread panel's `mainAreaOpen`.
   const appMainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   const mainAreaOpen = (botTarget ? true : appMainAreaOpen) && open
-  // The Automations page covers the panel, except while it shows a run's thread (the panel then serves that thread).
-  const inboxThread = useInboxShowsThread()
-  const overlayOpen = useAppStore((s) => s.settingsOpen || s.usageOpen || (s.scheduledOpen && !inboxThread))
+  const overlayOpen = useAppStore((s) => s.settingsOpen || s.usageOpen || s.scheduledOpen)
   const activeThreadId = useAppStore((s) => s.activeThreadId)
   const opened = useAppStore((s) => s.openedSurfaceKinds)
   const terminals = useAppStore((s) => s.projectTerminalTabs)
   const documentTabs = useAppStore((s) => s.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
+  const sideChatIds = useAppStore(useShallow((s) => openSideChats(s, s.activeThreadId).map((thread) => thread.id)))
   const openSubagent = useOpenSubagent(activeThreadId)
+  const pullRequests = useOpenPullRequests()
   const { workspace } = useActiveFileWorkspace()
   const installedExtensions = useExtensionsStore((s) => s.installed)
   const panelSessions = useExtensionsStore((s) => s.openSessions)
@@ -84,10 +86,12 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     opened,
     terminals: terminals.filter((tab) => tab.ownerThreadId === activeThreadId || tab.ownerThreadId === null),
     documents,
+    sideChats: sideChatIds.map((id) => ({ id, title: '' })),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     extensionPanels,
     ...(browsers ? { browsers } : {}),
-    remoteBrowser: threadRemote
+    remoteBrowser: threadRemote,
+    pullRequests
   })
   // A thread without surfaces shows the picker, while every thread's terminals stay mounted.
   const empty = items.length === 0
@@ -120,7 +124,7 @@ export function MainViewPanel({ open = true, closing = false, botTarget = null }
     if (empty) return <OpenSurfacePicker />
     switch (mainView) {
       case 'git': return <ChangesPanel />
-      case 'pullRequest': return <PullRequestPanel />
+      case 'pullRequest': return <GitHubPanel />
       case 'sideChats': return <SideChatsPanel />
       case 'documents': return <DocumentPanel />
       case 'subagent': return <SubagentSidePanel />

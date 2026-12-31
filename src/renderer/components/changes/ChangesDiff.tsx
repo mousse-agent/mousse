@@ -1,17 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { FileDiff } from '@pierre/diffs/react'
-import { parseDiffFromFile, type DiffLineAnnotation, type SelectedLineRange } from '@pierre/diffs'
+import { type DiffLineAnnotation, type SelectedLineRange } from '@pierre/diffs'
 import { MessageSquare, Undo2 } from '../../lib/icons'
 import { createReviewComment, joinReviewPath, REVIEW_EXCERPT_MAX_LINES, type ChatReference } from '../../../shared/chatReferences'
-import type { ReviewFileResult, ReviewFileSide, ReviewScope } from '../../../shared/review'
+import type { ReviewFileResult, ReviewScope } from '../../../shared/review'
 import { useAppStore } from '../../stores/appStore'
 import { useChangesStore } from '../../stores/changesStore'
-import { diffSurfaceStyle, diffUnsafeCSS, useDiffThemeType } from '../../lib/diffTheme'
-import { DelayedLoader } from '../ui/DelayedLoader'
+import { diffSurfaceStyle, useDiffThemeType } from '../../lib/diffTheme'
+import { Checkbox } from '../ui/Tick'
 import { commentsForFile } from '../review/reviewComments'
-import { isPlaceholderSide, placeholderFor } from '../review/reviewModel'
-import { combineUncommittedSides, commentTarget, contentHash, hunkAnchor, hunkAtLine, hunksFromMetadata, type HunkRange, type UncommittedParts } from './changesModel'
+import { combineUncommittedSides, commentTarget, contentHash, hunkAnchor, hunkAtLine, type HunkRange, type UncommittedParts } from './changesModel'
 import type { IncludeState } from './changesApi'
+import { diffDrawing, diffInstead, useFileComparison, useFileSides } from './fileDiff'
 import { errorText } from '../../lib/errorText'
 
 const NO_REFERENCES: ChatReference[] = []
@@ -79,31 +79,6 @@ export interface ChangesDiffProps {
   read?: () => Promise<ReviewFileResult>
 }
 
-const textOf = (side: ReviewFileSide): string => (side && 'content' in side ? side.content : '')
-
-function Placeholder({ result }: { result: ReviewFileResult }) {
-  const status = result.original === null ? 'added' : result.modified === null ? 'deleted' : 'modified'
-  const text = placeholderFor(isPlaceholderSide(result.modified) ? result.modified : result.original, status) ?? 'Not shown'
-  return <div className="changes-card-note">{text}</div>
-}
-
-/**
- * Code reads as typed: no ligatures (`===`, `=>`, `>=`, `...` stay separate characters). In the unified view a
- * removed line's number is left out of the one-column gutter so the numbers read in order (its red marker stays).
- */
-export const NO_LIGATURES = `
-:host, [data-diff], [data-file], [data-code], [data-line], [data-column-number] {
-  --diffs-font-features: "liga" 0, "calt" 0;
-  font-variant-ligatures: none;
-  font-feature-settings: "liga" 0, "calt" 0;
-}
-`
-const UNIFIED_GUTTER = `
-[data-diff-type='single'] [data-column-number][data-line-type='change-deletion'] [data-line-number-content] {
-  visibility: hidden;
-}
-`
-
 const rangeOf = (range: SelectedLineRange): LineRange => ({
   side: range.side === 'deletions' ? 'deletions' : 'additions',
   start: Math.min(range.start, range.end),
@@ -135,13 +110,9 @@ export function ChangesDiff({
   read: readOther
 }: ChangesDiffProps) {
   const { threadId, projectId, scope } = target
-  const scopeJson = JSON.stringify(scope)
   const staged = parts?.staged === true
   const unstaged = parts ? parts.unstaged : true
-  const key = `${threadId ?? ''}\0${projectId ?? ''}\0${scopeJson}\0${path}\0${oldPath ?? ''}\0${staged}\0${unstaged}`
-  const [loaded, setLoaded] = useState<{ key: string; result: ReviewFileResult } | null>(null)
-  const [failed, setFailed] = useState<{ key: string; message: string } | null>(null)
-  const [retry, setRetry] = useState(0)
+  const key = `${threadId ?? ''}\0${projectId ?? ''}\0${JSON.stringify(scope)}\0${path}\0${oldPath ?? ''}\0${staged}\0${unstaged}`
   const [hovered, setHovered] = useState<number | null>(null)
   /** The line under the pointer, which `C` and a hunk's Comment button comment on. */
   const hoveredLine = useRef<{ side: 'additions' | 'deletions'; line: number } | null>(null)
@@ -153,50 +124,19 @@ export function ChangesDiff({
   const references = useAppStore((s) => s.composerReferences[s.activeThreadId ?? '__blank__'] ?? NO_REFERENCES)
   const platform = useAppStore((s) => s.appInfo?.platform ?? '')
   const pendingReveal = useChangesStore((s) => (threadId ? s.byThread[threadId]?.reveal : undefined))
-  const readOtherRef = useRef(readOther)
-  readOtherRef.current = readOther
-
-  useEffect(() => {
-    let cancelled = false
-    const scope = JSON.parse(scopeJson) as ReviewScope
+  // `key` names everything a read depends on but `version`.
+  const file = useFileSides<ReviewFileResult>(key, version, () => {
+    if (readOther) return readOther()
     const read = (side: ReviewScope) => window.mousse.review.file({ threadId, projectId, scope: side, path, oldPath })
     // Uncommitted is HEAD → working tree: a staged file's HEAD side comes from the staged diff (HEAD → index).
-    const other = readOtherRef.current
-    const reading = other ? other() : scope.kind === 'worktree' && staged
+    return scope.kind === 'worktree' && staged
       ? Promise.all([read({ kind: 'worktree', staged: true }), unstaged ? read({ kind: 'worktree' }) : Promise.resolve(null)])
         .then(([fromHead, fromIndex]) => combineUncommittedSides({ staged, unstaged }, fromHead, fromIndex)!)
       : read(scope)
-    reading
-      .then((result) => {
-        if (cancelled) return
-        setLoaded({ key, result })
-        setFailed(null)
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setFailed({ key, message: errorText(error) })
-      })
-    return () => {
-      cancelled = true
-    }
-    // `key` is derived from the other dependencies.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId, projectId, scopeJson, path, oldPath, staged, unstaged, version, retry])
-
-  const current = loaded?.key === key ? loaded.result : null
-  const error = failed?.key === key ? failed.message : null
-  const placeholder = current !== null && (isPlaceholderSide(current.original) || isPlaceholderSide(current.modified))
-  const oldText = current ? textOf(current.original) : ''
-  const newText = current ? textOf(current.modified) : ''
-
-  const metadata = useMemo(() => {
-    if (!current || placeholder) return null
-    return parseDiffFromFile(
-      current.original === null ? null : { name: oldPath ?? path, contents: oldText },
-      current.modified === null ? null : { name: path, contents: newText },
-      { context: 3, ignoreWhitespace }
-    )
-  }, [current, placeholder, oldPath, path, oldText, newText, ignoreWhitespace])
-  const hunks = useMemo(() => (metadata ? hunksFromMetadata(metadata) : []), [metadata])
+  })
+  const current = file.sides
+  const comparison = useFileComparison(current, { path, oldPath, ignoreWhitespace })
+  const { metadata, hunks, oldText, newText } = comparison
 
   const onHunksRef = useRef(onHunks)
   onHunksRef.current = onHunks
@@ -299,15 +239,7 @@ export function ChangesDiff({
   openFormRef.current = openForm
   const options = useMemo(
     () => ({
-      theme: { dark: 'github-dark', light: 'github-light' } as const,
-      themeType,
-      unsafeCSS: diffUnsafeCSS(themeType) + NO_LIGATURES + (split ? '' : UNIFIED_GUTTER),
-      diffStyle: split ? ('split' as const) : ('unified' as const),
-      disableFileHeader: true,
-      hunkSeparators: 'line-info' as const,
-      expansionLineCount: 20,
-      lineDiffType: 'word-alt' as const,
-      overflow: 'scroll' as const,
+      ...diffDrawing({ themeType, split }),
       enableGutterUtility: true,
       onGutterUtilityClick: (range: SelectedLineRange) => openFormRef.current(rangeOf(range)),
       enableLineSelection: true,
@@ -351,13 +283,10 @@ export function ChangesDiff({
       if (included === null) return null
       return (
         <label className="changes-include" data-included={included} data-off={actions.includeOff ? true : undefined} title={actions.includeOff ?? 'Include in the commit (Space)'}>
-          <input
-            type="checkbox"
+          <Checkbox
             checked={included === 'yes'}
             disabled={actions.includeOff !== null}
-            ref={(element) => {
-              if (element) element.indeterminate = included === 'partial'
-            }}
+            partial={included === 'partial'}
             onChange={(event) => actions.onInclude(hunk, event.target.checked)}
           />
           <span>{included === 'no' ? 'Left out' : 'Include'}</span>
@@ -423,17 +352,8 @@ export function ChangesDiff({
     )
   }
 
-  if (error && !current) {
-    return (
-      <div className="changes-card-note" role="alert">
-        <span title={error}>Couldn't load this diff</span>
-        <button type="button" className="changes-link" onClick={() => { setFailed(null); setRetry((value) => value + 1) }}>Retry</button>
-      </div>
-    )
-  }
-  if (!current) return <div className="changes-card-note"><DelayedLoader size="small" label="Loading diff" /></div>
-  if (placeholder || !metadata) return <Placeholder result={current} />
-  if (hunks.length === 0) return <div className="changes-card-note">{ignoreWhitespace ? 'Only whitespace changed' : 'No changed lines'}</div>
+  const instead = diffInstead(file, comparison, ignoreWhitespace)
+  if (instead || !metadata) return <>{instead}</>
 
   return (
     <div

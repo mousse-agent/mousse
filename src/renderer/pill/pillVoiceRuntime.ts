@@ -2,10 +2,12 @@ import type { PillSettings } from '../../shared/pill'
 import type { AudioLevels } from '../speech/audioLevels'
 import { useDictationStore } from '../dictation/dictationStore'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
+import { learnedNames } from '../voice/learnedNames'
 import { currentSpeechPreferences, useSpeechPreferences } from '../speech/speechPreferences'
 import { speechRoute } from '../speech/speechRoute'
 import { useAppStore } from '../stores/appStore'
 import { VoiceSession, type VoiceSessionSnapshot } from '../voice/VoiceSession'
+import type { MissingSpeech } from '../dictation/missingSpeech'
 import type { VoiceTarget } from '../voice/voiceTarget'
 import { openPillBotVoice, type PillBotVoice } from './pillBotVoice'
 import { voiceToast } from './quickChatStore'
@@ -31,8 +33,10 @@ export function missingSpeechModel(): 'dictation' | 'read aloud' | null {
   useReadAloudStore.getState().syncProfile(profileId)
   useSpeechPreferences.setState({ profileId: null })
   const preferences = currentSpeechPreferences()
-  if (!speechRoute(preferences.dictationNode, useDictationStore.getState().selection)) return 'dictation'
-  if (!speechRoute(preferences.readAloudNode, useReadAloudStore.getState().selection)) return 'read aloud'
+  // The pill is a window of its own: known before the first turn ends.
+  learnedNames()
+  if (!speechRoute('dictation', preferences, useDictationStore.getState().selection)) return 'dictation'
+  if (!speechRoute('readAloud', preferences, useReadAloudStore.getState().selection)) return 'read aloud'
   return null
 }
 
@@ -55,6 +59,6 @@ export function watchSpeakerLevels(onLevels: (levels: AudioLevels | null) => voi
   })
 }
 
-export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void, onUnsentAfterEnd: (error: string) => void): VoiceSession {
-  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange, onUnsentAfterEnd })
+export function createPillVoiceSession(target: VoiceTarget, settings: PillSettings['voice'] | undefined, onChange: (snapshot: VoiceSessionSnapshot) => void, onUnsentAfterEnd: (error: string) => void, onMissing: (missing: MissingSpeech) => void): VoiceSession {
+  return new VoiceSession({ target, ...(settings ? { settings } : {}), onChange, onUnsentAfterEnd, onMissing })
 }

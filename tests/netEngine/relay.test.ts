@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { FakeRelays } from './fakeHelper'
 import { eventually, Fabric, type Computer } from './checks/harness'
+import { fabricOf } from './linkStateKit'
 
 const ID = 'A'.repeat(43)
 const LINK = `mousse-relay://relay.example.net:443/#${ID}.${'C'.repeat(22)}`
@@ -20,8 +21,8 @@ const identity = (name: string) => Buffer.from(`endpoint-${name}`).toString('hex
 const relays = (): FakeRelays => ({ available: true, relays: [], peers: new Map(), grants: new Map() })
 
 /** Marks `node` on `on` as a computer on the owner's Mousse ID account (Plus): only its managed relay is automatic. */
-const asPlus = (on: Computer, node: string) =>
-  (on.mms.netEngine as unknown as { started: { peers: { update(node: string, change: { source: 'account' }): unknown } } }).started.peers.update(node, { source: 'account' })
+const asPlus = (on: Computer, node: string, source: 'account' | null = 'account') =>
+  (on.mms.netEngine as unknown as { started: { peers: { update(node: string, change: { source: typeof source }): unknown } } }).started.peers.update(node, { source })
 
 describe('relays (Phase 3)', () => {
   const fabric = new Fabric()
@@ -445,14 +446,13 @@ describe('relays trusted without asking', () => {
  * a restart too.
  */
 describe('removing a relay route', () => {
-  const fabric = new Fabric()
+  const fabric = fabricOf()
   const HOSTED_ID = '33'.repeat(32)
   const MOUSSE = `mousse-relay:${HOSTED_ID}`
   const LINKED = { configured: true, state: 'connected', url: 'https://plus.test', account: { plan: 'active', plan_id: 'free' } }
   let h: Computer, g: Computer
   const gRelays = relays()
   beforeAll(async () => {
-    fabric.network.minor = 1
     for (const name of ['h', 'g']) {
       fabric.network.routes.set(identity(name), [`tcp://192.168.63.${name === 'h' ? 1 : 2}:47100`])
       fabric.network.ports.set(identity(name), 47100)
@@ -494,6 +494,18 @@ describe('removing a relay route', () => {
     expect(device()?.relay?.offered).toBeUndefined()
   }, 120_000)
 
+  it('forgets the no with the device: paired again after a Remove, its relay is used at once', async () => {
+    const [before] = g.mms.netEngine.status().devices
+    asPlus(g, before!.node, null)
+    await g.dispatch('netEngine.remove', { node: before!.node }, true)
+    const { ownerOnCaller: hOnG } = await fabric.pair(h, g)
+    asPlus(g, hOnG)
+    g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: MOUSSE })
+    await eventually(() =>
+      expect(g.mms.netEngine.status().devices.find((row) => row.node === hOnG)?.relay?.allowed).toEqual([MOUSSE])
+    )
+  }, 120_000)
+
   it('finishes the removal and keeps the no for this run when it can’t be saved', async () => {
     const OTHER = `mousse-relay:${'34'.repeat(32)}`
     const key = OTHER
@@ -501,7 +513,7 @@ describe('removing a relay route', () => {
     const device = () => g.mms.netEngine.status().devices.find((row) => row.node === hOnG)
     gRelays.peers.get(h.endpoint)!.routes.push({ destination: OTHER, relay_kind: 'mousse', from: 'manifest', approved: false, source: null })
     g.fake!.emit({ ev: 'peer.relay.offered', identity: h.endpoint, destination: OTHER })
-    await eventually(() => expect(device()?.relay?.allowed).toEqual([OTHER]))
+    await eventually(() => expect(device()?.relay?.allowed).toContain(OTHER))
     // The answers file can't be written: a folder stands where it goes.
     const folder = (g.mms.netEngine as unknown as { directory: string }).directory
     rmSync(join(folder, 'relay-dismissed.json'), { force: true })

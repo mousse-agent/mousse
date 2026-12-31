@@ -499,7 +499,7 @@ describe('nightlyOutcomes', () => {
   const files = (...without) => NIGHTLY_PLATFORMS.flatMap((platform) => platform.files(version)).filter((name) => !without.includes(name)).map((name) => asset(name, hexA))
   const all = Object.fromEntries(NIGHTLY_PLATFORMS.map(({ name }) => [name, 'published']))
   const windows = (outcome) => Object.fromEntries(NIGHTLY_PLATFORMS.filter(({ name }) => name.startsWith('Windows')).map(({ name }) => [name, outcome]))
-  const windowsSkipped = Object.fromEntries(jobIds.filter((id) => id.startsWith('publish-windows')).map((id) => [id, 'skipped']))
+  const windowsSkipped = Object.fromEntries(jobIds.filter((id) => /^publish-(feed-)?windows/.test(id)).map((id) => [id, 'skipped']))
   const macJob = 'Package macOS arm64 / Package macOS (arm64)'
   const macOut = (result) => ({ 'package-mac-arm64': result, 'publish-mac-arm64': 'skipped' })
 
@@ -515,6 +515,7 @@ describe('nightlyOutcomes', () => {
     ['the Mac job was stopped while it ran', { needs: needs(macOut('cancelled')), jobs: [ran(macJob, 'cancelled')] }, { ...all, 'macOS arm64': 'failed' }],
     ['the Mac upload failed', { needs: needs({ 'publish-mac-arm64': 'failure' }) }, { ...all, 'macOS arm64': 'failed' }],
     ['the Windows feed is not on the release, though its job passed', { needs: needs(), assets: files('nightly.yml') }, { ...all, 'Windows app x64': 'failed' }],
+    ['the Windows feed job failed', { needs: needs({ 'publish-feed-windows': 'failure' }) }, { ...all, 'Windows app x64': 'failed' }],
     ['the Windows checks failed', { needs: needs({ 'checks-windows': 'failure', ...windowsSkipped }), jobs: [ran('Windows checks / Windows focused checks', 'failure')] }, { ...all, ...windows('failed') }],
     ['no machine came for Windows', { needs: needs({ 'checks-windows': 'cancelled', ...windowsSkipped }), jobs: [noMachine('Windows checks / Windows focused checks')] }, { ...all, ...windows('left out') }],
     [

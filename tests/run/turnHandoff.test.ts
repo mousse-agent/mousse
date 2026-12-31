@@ -68,7 +68,6 @@ class WritingAdapter implements ProviderAdapter {
     }
     if (operation?.[1] === 'fail') throw new Error('scripted failure')
     sink.text({ phase: 'complete', content: 'Done', contentIndex: 0 })
-    host.context.headEntryIdAfterTurn('Done')
     return { text: 'Done', modelName: 'Scripted', totalResponseTimeMs: 1, usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 }, contextSignature: 'scripted', nativeMessages: [], providerRef }
   }
   async interrupt(): Promise<'interrupted' | 'not_active'> { return 'not_active' }
@@ -302,7 +301,7 @@ describe('a turn in the thread\'s own worktree', () => {
     const { d, adapter, thread, starts, actionOf, idle, worktreeOf, undo, releaseWakes } = await setup({ holdWakes: true })
     const first = await d.orch.send('write first', false, { threadId: thread.id, clientRequestId: 'first', awaitMode: 'ack' })
     await waitFor(() => adapter.turns.length === 1, 'the first turn to reach the provider', 180_000)
-    d.engine.inbox.append({ inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'write woken' } })
+    d.engine.inbox.append({ starter: 'local', inboxId: `inbox:notice:${thread.id}:1:0`, threadId: thread.id, kind: 'reconcile_notice', payload: { text: 'write woken' } })
     adapter.answer()
     await waitFor(() => idle() && d.engine.listRuns(thread.id).some((run) => run.source === 'wake'), 'the turn to settle with its wake waiting', 300_000)
     await undo()

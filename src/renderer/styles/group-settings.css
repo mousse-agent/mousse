@@ -1,0 +1,191 @@
+/* Group settings: its parts on the left, the open one on the right, in place of the Group's messages. */
+.group-settings {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+.group-settings > nav {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 2px;
+  width: 188px;
+  padding: 16px 8px;
+  overflow: auto;
+  border-right: 1px solid var(--ui-line);
+}
+.group-settings > nav > strong {
+  padding: 4px 8px 8px;
+  font-size: 13px;
+  font-weight: 600;
+}
+.group-settings > nav > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex: none;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px;
+  text-align: left;
+  color: var(--text-secondary);
+  border-radius: var(--ui-row-radius);
+}
+.group-settings > nav > button:hover {
+  background: var(--ui-hover);
+  color: var(--text-primary);
+}
+.group-settings > nav > button[aria-current] {
+  background: var(--ui-selected-fill);
+  color: var(--text-primary);
+  box-shadow: var(--ui-specular);
+}
+.group-settings > nav small {
+  font-weight: 600;
+}
+.group-settings-page {
+  flex: 1;
+  min-width: 0;
+  padding: 16px 24px 32px;
+  overflow: auto;
+}
+.group-settings-page > * {
+  max-width: 720px;
+  margin-inline: auto;
+}
+.group-settings-page > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 16px;
+}
+.group-settings-page h2 {
+  font-size: 17px;
+  font-weight: 600;
+}
+.group-settings-page p {
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-settings-section[hidden] {
+  display: none;
+}
+.group-settings .settings-group {
+  padding-top: 0;
+  margin-bottom: 32px;
+}
+.group-settings .settings-item-control {
+  color: var(--text-secondary);
+}
+.group-setting-value {
+  color: var(--text-primary);
+}
+.group-setting-edit {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.group-setting-edit input {
+  width: 220px;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  color: var(--text-primary);
+  background: var(--ui-hover);
+  border-radius: var(--ui-control-radius);
+}
+.group-setting-edit input[type='number'] {
+  width: 88px;
+}
+.group-setting-edit input:focus-visible {
+  border-color: var(--accent);
+}
+.group-person-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+.group-person-control > span {
+  text-transform: capitalize;
+}
+/* What can't be taken back. */
+.group-danger .settings-btn {
+  color: var(--danger);
+}
+/* The menu shows on every Group's row, not only under the pointer. */
+.group-menu {
+  display: inline-flex;
+  flex: none;
+}
+/* The sidebar's Group rows: the arrow that folds it, its circle and its name. */
+.group-head .group-link {
+  gap: 6px;
+}
+.group-head .group-link > svg {
+  color: var(--text-secondary);
+  transition: rotate var(--ui-dur) ease-out;
+}
+.group-head .group-link[aria-expanded='true'] > svg {
+  rotate: 90deg;
+}
+.group-link > .chat-avatar {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+}
+/* One with nothing to unfold has no arrow. */
+.group-link > .chat-avatar:first-child {
+  margin-left: 20px;
+}
+.group-head .group-link .chat-list-name {
+  font-weight: 600;
+}
+/* The open channel, beside its messages. */
+.group-channel-about {
+  padding: 12px 0 20px;
+}
+.group-channel-about h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 600;
+}
+.group-channel-about p {
+  margin: 2px 0 12px;
+  font-size: 12.5px;
+  color: var(--text-secondary);
+}
+.group-channel-about .group-info-actions {
+  justify-content: flex-start;
+}
+.group-channel-about .group-info-actions:empty {
+  display: none;
+}
+@container (max-width: 640px) {
+  .group-settings {
+    flex-direction: column;
+  }
+  .group-settings > nav {
+    flex-direction: row;
+    width: auto;
+    padding: 8px 12px;
+    border-right: 0;
+    border-bottom: 1px solid var(--ui-line);
+  }
+  .group-settings > nav > strong {
+    display: none;
+  }
+  .group-settings > nav > button {
+    white-space: nowrap;
+  }
+  .group-settings-page {
+    padding: 12px 16px 24px;
+  }
+}

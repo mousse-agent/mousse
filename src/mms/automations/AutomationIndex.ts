@@ -12,9 +12,9 @@ import {
   type AutomationWho,
   type AttentionAnswer
 } from '../../shared/automations'
-import { narrowPermissionMode, type PermissionMode } from '../../shared/permissionMode'
+import type { PermissionMode } from '../../shared/permissionMode'
 import type { PullRequestWatchStatus } from '../../shared/pullRequests'
-import { isWorkflowPrompt } from '../../shared/jobPermissionEdit'
+import { isWorkflowPrompt } from '../../shared/jobMode'
 import { tellMeOf, type ScheduledJob, type ScheduledJobRunRecord, type ScheduledWebhookDelivery, type Thread } from '../../shared/types'
 import { deliveryStartedRun, takesRequests } from '../../shared/requestTrigger'
 import { threadEventsOfOccurrence, threadEventText } from '../../shared/threadEvents'
@@ -86,11 +86,6 @@ function savedAgentName(definitionId: string, sources: AutomationIndexSources): 
   } catch {
     return 'Removed agent'
   }
-}
-
-/** The effective May of a job: the strictest of its mode, its ceiling and the mode its thread runs in (a workflow's too, #338). */
-export function jobEffectiveMay(job: ScheduledJob, threadMode: PermissionMode): PermissionMode {
-  return narrowPermissionMode(job.permissionMode, job.permissionCeiling, threadMode)
 }
 
 /**
@@ -220,13 +215,12 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
   const creator = job.createdBy && !job.createdBy.node ? sources.thread(job.createdBy.threadId) : undefined
   const projectName = job.projectId ? sources.projectName(job.projectId) : undefined
   // A saved agent keeps to what it may use (its grants), not a permission mode.
-  const may = job.agent && !workflow ? undefined : jobEffectiveMay(job, sources.threadMode(job.threadId))
+  const may = job.agent && !workflow ? undefined : job.permissionMode ?? sources.threadMode(job.threadId)
   // A draft never runs, so it never needs the person: it waits in the Draft section for Turn on.
   const attention = job.draft ? undefined : attentionOf({ ...(ask ? { ask } : {}), ...(last ? { last } : {}) })
   const draft = job.draft
     ? {
         draftId: job.draft.draftId || job.id,
-        ...(job.draft.managerThreadId ? { managerThreadId: job.draft.managerThreadId } : {}),
         ...(job.draft.botId ? { botId: job.draft.botId } : {}),
         ...(job.draft.originThreadId ? { originThreadId: job.draft.originThreadId } : {}),
         ...(job.draft.who ? { who: { ...job.draft.who } } : {}),
@@ -262,7 +256,6 @@ function jobItem(job: ScheduledJob, sources: AutomationIndexSources, computer: A
     ...(job.keys?.length ? { keys: job.keys.map((name) => ({ name, stored: safely(() => sources.keyStored?.(name)) ?? false })) } : {}),
     ...(wakesOn ? { threadEvent: threadEventPart(job, wakesOn, sources) } : {}),
     ...(draft ? { draft } : {}),
-    result: { thread: job.draft?.reuseThread || (job.threadId && !wakesOn) ? 'reuse' : 'new' },
     ...(job.cliName ? { cliName: job.cliName } : {}),
     ...(attention ? { attention } : {}),
     link: { kind: 'job', jobId: job.id },

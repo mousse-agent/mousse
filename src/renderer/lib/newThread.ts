@@ -224,23 +224,9 @@ export function workspaceWithExpiry(workspace: ComposerWorkspace, ms: number | n
   return ms === null ? rest : { ...rest, expiryMs: ms, ...(stopsRun ? { expiryStopsRun: true } : {}) }
 }
 
-/**
- * Key of one new thread or blank draft whose workspace is being prepared. It
- * carries the profile so a preparation that outlives a profile switch can only
- * ever clear its own entry.
- */
-export function workspacePendingKey(profileId: string, threadId: string | null): string {
+/** Key of one thread or blank draft with a prompt on its way (`pendingPromptSends`), in its profile. */
+export function promptSendKey(profileId: string, threadId: string | null): string {
   return `${profileId}:${threadId ?? '__blank__'}`
-}
-
-/** True while the selected thread or blank draft is having its workspace prepared by a send. */
-export function isWorkspacePending(state: {
-  profileId?: string
-  activeThreadId: string | null
-  workspacePending?: Record<string, true>
-}): boolean {
-  if (!state.workspacePending || state.profileId === undefined) return false
-  return Boolean(state.workspacePending[workspacePendingKey(state.profileId, state.activeThreadId)])
 }
 
 /** A turn's phase is authoritative once its snapshot arrives. */
@@ -253,15 +239,13 @@ export function isThreadTurnActive(state: {
   return phase ? isTurnActivePhase(phase) : state.threadActivity?.[threadId] === 'processing'
 }
 
-/** Locks the toolbar and side card while a send prepares the workspace, awaits admission, or runs. */
+/** Locks the toolbar and side card while a send makes the chat, awaits admission, or runs. */
 export function isComposerWorkspaceLocked(state: {
   activeThreadId: string | null
   turnStates: Record<string, { phase: TurnPhase } | undefined>
   threadActivity?: ThreadActivitySnapshot
   profileId?: string
-  workspacePending?: Record<string, true>
   pendingPromptSends?: Record<string, number>
 }): boolean {
-  const key = workspacePendingKey(state.profileId ?? '', state.activeThreadId)
-  return Boolean(state.pendingPromptSends?.[key]) || isThreadTurnActive(state, state.activeThreadId) || isWorkspacePending(state)
+  return Boolean(state.pendingPromptSends?.[promptSendKey(state.profileId ?? '', state.activeThreadId)]) || isThreadTurnActive(state, state.activeThreadId)
 }

@@ -14,7 +14,7 @@ import { botManifestDigest, compileBotThread, type CompileInput } from '../../sr
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
 import type { AppearanceToolHost } from '../../src/mms/run/mcp/appTools'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
-import { settingsVoiceHost } from '../../src/mms/run/mcp/appTools/voice'
+import { VoiceAsks } from '../../src/mms/run/voiceAsk'
 import { BOT_THEMES_PERMISSION, BOT_THEME_TOOLS, botStarterManifest } from '../../src/shared/bots/personal/manifest'
 import type { MousseSettingsUpdate } from '../../src/shared/settings'
 import { WALLPAPER_REFUSED } from '../../src/shared/themes/wallpaperImage'
@@ -73,10 +73,11 @@ describe('a bot\'s theme tools', () => {
       importWallpaper: (path) => wallpapers.importFile(path, { network: false })
     }
     const asked: string[] = []
+    const voiceAsked: unknown[] = []
     const homeRun = await fx.runningRun('home')
     const fake = fakeAppToolHost({
       appearance: () => appearance,
-      voice: () => settingsVoiceHost(settings, () => {}),
+      voice: () => new VoiceAsks((sent) => { voiceAsked.push(sent) }, 0),
       botRole: (id) => (id === 'home' ? role : undefined),
       // A bot's binding is always Ask; were it consulted, every change would be refused or asked.
       permissionModeFor: () => 'ask',
@@ -86,7 +87,7 @@ describe('a bot\'s theme tools', () => {
       }
     })
     const { registry, turns, request } = appToolRegistry(fx.engine, fake.host)
-    turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority, approvals: 'never', ...(options.spoken ? { spoken: true as const } : {}), ...(role === 'subagent' ? { subagent: true } : {}) }))
+    turns.register(appTurn({ threadId: 'home', runId: homeRun.runId, bot: authority, approvals: 'never', ...(options.spoken ? { spoken: {} } : {}), ...(role === 'subagent' ? { subagent: true } : {}) }))
     const call = async (name: string, args: Record<string, unknown> = {}) => {
       const outcome = await registry.call(name, args, request({ threadId: 'home', runId: homeRun.runId }))
       // A refusal reads as its words; its shape is checked in toolRefusalShape.test.ts.
@@ -101,7 +102,7 @@ describe('a bot\'s theme tools', () => {
       return path
     }
     const voiceListed = () => registry.usableNow(turns.get(homeRun.runId)!).filter((name) => name.startsWith('voice_')).sort()
-    return { compiled, call, listed, voiceListed, settings, saves, asked, picture, base: base! }
+    return { compiled, call, listed, voiceListed, settings, saves, asked, voiceAsked, picture, base: base! }
   }
 
   // What each kind of turn is offered and listed: a main turn of any bot, chat or work, has both.
@@ -115,17 +116,17 @@ describe('a bot\'s theme tools', () => {
   ]
 
   it('a bot\'s chat turn that is not spoken is not offered the voice settings tools', async () => {
-    const { call, voiceListed, settings } = await world({ botTools: { frontDesk: true } })
+    const { call, voiceListed, voiceAsked } = await world({ botTools: { frontDesk: true } })
     expect(voiceListed()).toEqual([])
     expect(await call('voice_settings_set', { pace: 'faster' })).toMatchObject({ error: true, text: expect.stringMatching(/only available during voice chat/) })
-    expect(settings.get().speech).toBeUndefined()
+    expect(voiceAsked).toEqual([])
   })
 
   it.each([['a consult', { botTools: { themes: undefined }, role: 'context' as const }], ['a subagent', { botTools: { subagent: true }, role: 'subagent' as const }]])('%s is refused voice_settings_set even when spoken', async (_name, options) => {
-    const { call, voiceListed, settings } = await world({ ...options, spoken: true })
+    const { call, voiceListed, voiceAsked } = await world({ ...options, spoken: true })
     expect(voiceListed()).not.toContain('voice_settings_set')
     expect(await call('voice_settings_set', { pace: 'faster' })).toMatchObject({ error: true })
-    expect(settings.get().speech).toBeUndefined()
+    expect(voiceAsked).toEqual([])
   })
 
   it('a consult is refused theme_read and theme_set, and nothing is saved', async () => {

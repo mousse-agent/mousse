@@ -103,10 +103,10 @@ describe('thread expiry', () => {
   }, 60_000)
 
   it('checks the times it is given, and keeps a subagent with its root', async () => {
-    const created = (await gui('threads.create', { name: 'Timed', expiresAt: new Date(Date.now() + 86_400_000).toISOString(), expiryStopsRun: true })) as { thread: { id: string; expiresAt?: string; expiryStopsRun?: true } }
+    const created = (await gui('threads.create', { name: 'Timed', expiryMs: 86_400_000, expiryStopsRun: true })) as { thread: { id: string; expiresAt?: string; expiryStopsRun?: true } }
     expect(created.thread.expiresAt).toBeDefined()
     expect(created.thread.expiryStopsRun).toBe(true)
-    await expect(gui('threads.create', { name: 'Past', expiresAt: new Date(Date.now() - 1000).toISOString() })).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(gui('threads.create', { name: 'Past', expiryMs: -1000 })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(gui('threads.setExpiry', { threadId: created.thread.id, expiresAt: new Date(Date.now() + 400 * 86_400_000).toISOString() })).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(gui('threads.setExpiry', { threadId: created.thread.id, expiresAt: 'tomorrow' })).rejects.toMatchObject({ code: 'invalid_params' })
     const removed = (await gui('threads.setExpiry', { threadId: created.thread.id, expiresAt: null })) as { thread: { expiresAt?: string; expiryStopsRun?: true } }
@@ -122,7 +122,7 @@ describe('thread expiry', () => {
     const root = mms.threads.createThread('Root', undefined, undefined, { started: true })
     const child = mms.threads.createThread('Mac helper', undefined, undefined, { lineage: { parentThreadId: root.id, rootThreadId: root.id, relationship: 'subagent' } })
     const engine = (mms.orchestrator as unknown as { runEngine: import('../src/mms/run/RunEngine').RunEngine }).runEngine
-    engine.remoteExpiry.track({ childThreadId: child.id, rootThreadId: root.id, node: 'node-mac', expiresAt: null, stopsRun: false })
+    engine.remoteExpiry.track({ childThreadId: child.id, rootThreadId: root.id, node: 'node-mac', expiresAt: null, stopsRun: false, starter: 'local' })
     engine.remoteExpiry.setRemoteThread(child.id, 'far-thread-1')
     const expiresAt = new Date(Date.now() + 3_600_000).toISOString()
     await gui('threads.setExpiry', { threadId: root.id, expiresAt, stopsRun: true })

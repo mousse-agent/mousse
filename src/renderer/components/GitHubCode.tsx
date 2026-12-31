@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Check, Copy, ExternalLink } from '../lib/icons'
-import { openExternalUrl } from './PullRequestMarkdown'
+import { openExternalUrl } from './pullRequestPanelLogic'
 
 const DEVICE_URL = 'https://github.com/login/device'
 

@@ -1,7 +1,7 @@
 import { accessSync, constants, realpathSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { AuthState, CredentialKind, InstallOwner, PromptCacheHour } from '../../shared/harness/status'
-import type { AddOptionMethod, CustomModel, HarnessCaps, HarnessDriverKind, InstanceConfigPatch, InstanceModel, RemoveInstallResult, RuntimeFacts, TelemetrySetting, BinaryFingerprint } from '../../shared/harness/types'
+import type { AddOptionMethod, ComputerSignInState, CustomModel, HarnessCaps, HarnessDriverKind, InstanceConfigPatch, InstanceModel, RemoveInstallResult, RuntimeFacts, TelemetrySetting, BinaryFingerprint } from '../../shared/harness/types'
 import type { NeutralTool } from '../../shared/harness/tools'
 import type { CodexModelRoute, ModelRouteView } from '../../shared/harness/modelRoute'
 import type { PermissionLimits } from '../../shared/permissionMode'
@@ -139,10 +139,12 @@ export interface AuthReading {
   signInCommand?: string
   /** A sign-in can start in Mousse now, whatever `state` says (an agent that offers its methods). */
   canSignIn?: boolean
-  /** The sign-in is one Mousse made and keeps (it may sign out), beyond the gateway's own rules. */
+  /** The sign-in is one Mousse made or recorded, so Sign out is offered, beyond the gateway's own rules. */
   ownedByMousse?: boolean
   /** What the instance runs on (`InstanceSnapshot.auth.credential`), from what the driver already knows: never another check. */
   credential?: CredentialKind
+  /** A `subscription` sign-in that is no plan (`InstanceSnapshot.auth.billedByUse`). */
+  billedByUse?: true
 }
 
 export interface DriverContext {
@@ -261,10 +263,10 @@ export interface OneShotSpec {
 }
 
 /**
- * What a one-shot writes: a chat title, a pull request draft, a commit message or a worktree branch's name on the title model, or the digest of a
+ * What a one-shot writes: a chat title, a pull request draft or guide, a commit message or a worktree branch's name on the title model, or the digest of a
  * bot's chat on the bot's own model.
  */
-export type OneShotTask = 'title' | 'pull_request' | 'commit_message' | 'chat_digest' | 'branch_name'
+export type OneShotTask = 'title' | 'pull_request' | 'commit_message' | 'chat_digest' | 'branch_name' | 'voice_learning' | 'pull_request_guide'
 
 /** What each one-shot task does, for a refusal that names it ("… cannot name chats"). */
 export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
@@ -272,7 +274,9 @@ export const ONE_SHOT_TASK_TEXT: Readonly<Record<OneShotTask, string>> = {
   pull_request: 'draft pull requests',
   commit_message: 'write commit messages',
   chat_digest: "summarise a bot's chat",
-  branch_name: 'name branches'
+  branch_name: 'name branches',
+  voice_learning: 'learn from voice chats',
+  pull_request_guide: 'write guides to pull requests'
 }
 
 /** What a driver's `oneShotRoute` reads: the entry, its installed version and the model, all as cached. */
@@ -373,6 +377,8 @@ export interface DriverRuntime {
   spendModel?(model: string): SpendModelFacts | undefined
   /** Signed in and installed, so its models can be the default. */
   configured(): boolean
+  /** Known to have no sign-in at all: nothing is started on it. Absent where only the agent itself can tell. */
+  notSignedIn?(): boolean
   /** The Settings listings of a vendor instance (`providers.listConfigured`, model pickers). */
   configuredProvider?(): ConfiguredProvider | undefined
   llmProvider?(): LlmProviderOption | undefined
@@ -413,6 +419,11 @@ export interface DriverRuntime {
    * admission: no model call, no runtime start. Without it the gateway uses `auth({ force: true })`.
    */
   identity?(signal: AbortSignal): Promise<string | undefined>
+  /**
+   * Whether `subject` (as `identity` or `auth` names the account) may stand for more than one account, or stay the same
+   * when the account changes. It then never proves that two turns ran as one account (`HarnessGateway.runsAs`). Absent: no.
+   */
+  subjectUnsure?(subject: string): boolean
   /**
    * What limits the permission modes the runtime can enforce for a turn in `cwd` (Claude Code: the
    * user's settings forbid bypassing permissions). Read at every turn admission and snapshot, never
@@ -515,6 +526,12 @@ export interface DriverRuntime {
   deleteCredentials?(): Promise<void>
   /** Validates an override path beyond "exists and runs" (throws when invalid). */
   validateOverride?(path: string): void
+  /**
+   * The thread's turn on this instance ended, however it ended (finished, stopped, failed, or cut off by a restart), with
+   * the thread's history at `headEntryId` (`latestModelHeadEntryId`). A native session that holds the turn
+   * (`SessionHead.midTurn`) is resumed by a turn that starts from there; any other is left as it is.
+   */
+  commitConversation?(threadId: string, headEntryId: string | null): void
   /** Forget the native session of a thread so its next turn hands history over instead. */
   forgetConversation?(threadId: string): void
   /**
@@ -679,16 +696,17 @@ export interface HarnessDriver {
   /** The vendor's page on what the agent collects and how to turn it off. */
   readonly telemetryDocs?: string
   /**
-   * Mousse holds the sign-in of every instance (its own sign-in flow and saved session), whatever
-   * executable runs: a sign-out revokes it, and only a sign-in in Mousse restores it.
-   */
-  readonly ownsSignIn?: boolean
-  /**
-   * The agent signs in once per computer, whatever executable runs (OpenCode's XDG folders): Mousse
-   * never owns the sign-in, not even of its own managed copy. A sign-out in Mousse leaves it alone,
-   * and signing in again only clears Mousse's flag.
+   * Without a home of its own, an instance runs on this computer's sign-in, whatever executable runs: Mousse never
+   * owns it, not even with its own managed copy. A sign-out leaves it alone and stays in the profile, and a sign-in in
+   * Mousse asks the agent first and uses the computer's sign-in while it works.
    */
   readonly sharedSignIn?: boolean
+  /**
+   * Whether the user's own copy of the agent is installed and signed in, asked of the agent itself for a page that
+   * offers it (`HarnessInstances.computerSignIns`). It uses no entry and no recorded sign-in, records nothing in the
+   * profile and never signs in. Ends when `signal` aborts; may throw when the agent does not answer.
+   */
+  computerSignIn?(input: { env: InstanceEnv; findBinary(): string | undefined; signal: AbortSignal }): Promise<ComputerSignInState>
   /**
    * The fixed id an added entry gets from its add input (`pi`: `pi:<provider>`), or a thrown
    * `unsupported` for an input it cannot add. With it, ids are unique per entry, not per driver

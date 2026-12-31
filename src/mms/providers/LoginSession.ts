@@ -16,8 +16,9 @@ type PendingRequest =
 
 export interface LoginSessionOptions {
   /**
-   * The sign-in was started from another of the user's computers (a routed call; never a value the caller sends). The
-   * person and their browser are there: a flow shows its link or code there and opens no browser here where it can.
+   * The person and their browser may be elsewhere: the sign-in was started from another of the user's computers (a
+   * routed call) or from a terminal (`mousse-cli`, maybe over SSH). Read from the connection, never a value the caller
+   * sends. A flow shows its link or code to them and opens no browser here where it can.
    */
   remote?: boolean
 }

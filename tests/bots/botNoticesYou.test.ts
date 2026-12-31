@@ -1,9 +1,9 @@
 /**
  * The bot notices its owner (docs/plans/bot-one-person.md, "The bot notices you"; rules 8 and 9 of #3620), over a real
  * engine and a real `bots.db`: while the owner types (`bots.chat.typing`), the bot's updates wait and post right after
- * the owner's message, in the order written and each once; what needs the owner, and the reply they watched stream, show
+ * the answer to the owner's message (`botRepliesStay.test.ts`), in the order written and each once; what needs the owner, and the reply they watched stream, show
  * at once; the hold ends `BOT_TYPING_HOLD_MS` after the last signal, and at a restart. Updates that come while the owner
- * is away make one notification, and what a schedule or a reminder they set brought never groups.
+ * is away make one notification.
  *
  * Inputs: what is written while they type (a job's report; a job's question, which needs the owner; the reply of the
  * chat turn they watched; a row the chat never shows); what ends the hold (the owner's message, the hold running out
@@ -20,7 +20,6 @@ import { botTools } from '../../src/mms/run/mcp/appTools/bots'
 import type { MousseTool, ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import { BOT_TYPING_HOLD_MS, type BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { WAKE_LINE_PREFIX } from '../../src/shared/bots/personal/wakes'
-import { awayGroup } from '../../src/renderer/components/bots/botChatShape'
 import type { BotTelling } from '../../src/shared/bots/personal/telling'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
@@ -67,7 +66,7 @@ async function typingTimer() {
 }
 const unread = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!.unread
 
-it('while the owner types, reports wait, then post right after their message, in the order written, each once', async () => {
+it('while the owner types, reports wait, then post right after the answer to their message, in the order written, each once', async () => {
   const prices = await job('Prices', 'p')
   const trains = await job('Trains', 't')
   await typing()
@@ -77,10 +76,12 @@ it('while the owner types, reports wait, then post right after their message, in
   expect(texts()).not.toContain('Prices: the V15 is cheapest.')
   expect(texts()).not.toContain('Trains: the 08:12 gets you there.')
   expect(told).toEqual([])
-  await f.bots.service.chatSend({ botId, text: 'And book it', clientRequestId: 'sent' })
+  const { message } = await f.bots.service.chatSend({ botId, text: 'And book it', clientRequestId: 'sent' })
   await flush()
-  expect(texts().slice(-3)).toEqual(['And book it', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
-  expect(told.map((message) => message.text).slice(0, 3)).toEqual(['And book it', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
+  expect(texts().at(-1)).toBe('And book it')
+  await finish(f, (await start(f, message.activationId!)).payload, 'completed', { text: 'Booked.' })
+  expect(texts().slice(-4)).toEqual(['And book it', 'Booked.', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
+  expect(told.map((row) => row.text).filter((text, index, all) => all.indexOf(text) === index)).toEqual(['And book it', 'Booked.', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
   expect(texts().filter((text) => text.startsWith('Prices:'))).toHaveLength(1)
 })
 
@@ -140,20 +141,6 @@ it('updates that come minutes apart while the owner is away make one notificatio
   expect(tellings.at(-1)!.rows.map((row) => row.messageId)).toEqual(expect.arrayContaining(reports))
 })
 
-// The chat never groups what the owner asked for on a timer: the service marks it (`BotChatMessage.scheduled`).
-it('a scheduled run\'s report is marked as the owner\'s schedule; a job\'s report is not', async () => {
-  const { work } = await job('Prices', 'p')
-  await finish(f, work.payload, 'completed', { text: 'Prices: the V15 is cheapest.' })
-  f.bots.addSchedule(botId, { when: { kind: 'interval', minutes: 5 }, prompt: 'Morning digest.' }, 'owner')
-  await f.tickSchedules(new Date(f.clock.now + 5 * 60_000 + 1_000))
-  const run = await start(f, f.store.listActivations(botId).find((row) => row.trigger.kind === 'schedule')!.id)
-  await finish(f, run.payload, 'completed', { text: 'Digest: 3 new listings.' })
-  const chat = chatOf(f, botId)
-  expect(chat.find((message) => message.text === 'Digest: 3 new listings.')?.scheduled).toBe(true)
-  expect(chat.find((message) => message.text === 'Prices: the V15 is cheapest.')).toMatchObject({ kind: 'run_report' })
-  expect(chat.find((message) => message.text === 'Prices: the V15 is cheapest.')?.scheduled).toBeUndefined()
-})
-
 it('in a chat where nothing else happens, the hold running out posts what it held', async () => {
   const prices = await job('Prices', 'p')
   const timer = await typingTimer()
@@ -193,7 +180,7 @@ it('a held message that posted, was read and was cleared away never makes a late
   const posted = chatOf(f, botId).at(-1)!
   expect(posted.text).toBe('Prices: the V15 is cheapest.')
   f.bots.markRead(botId, posted.seq)
-  await f.bots.service.chatClear(botId)
+  await f.bots.service.chatClear(botId, 'local')
   const tellings: BotTelling[] = []
   f.bots.events.on('tell', (telling: BotTelling) => tellings.push(telling))
   f.bots.setTellingWindows(1)
@@ -203,25 +190,4 @@ it('a held message that posted, was read and was cleared away never makes a late
   expect(unread()).toBe(1)
   await f.bots.deliverDueReminders()
   expect(tellings.some((telling) => telling.rows.some((row) => row.messageId === report.id))).toBe(true)
-})
-
-it('a report of work a reminder the owner set started never groups with the reports they asked for in the chat', async () => {
-  const prices = await job('Prices', 'p')
-  const trains = await job('Trains', 't')
-  await f.bots.service.chatSend({ botId, text: 'Check the weather tomorrow and tell me', clientRequestId: 'remind' })
-  const chat = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-  const turn = await start(f, chat.id)
-  f.bots.tools.reminders.add(botId, chat.id, { dueAt: new Date(f.clock.now + 60_000).toISOString(), text: 'Checking the weather.', work: { title: 'Weather', brief: 'Check tomorrow\'s weather.' } })
-  await finish(f, turn.payload, 'completed', { text: 'I will.' })
-  f.clock.now += 60 * 60_000
-  await f.bots.maintain(new Date(f.clock.now))
-  const weather = await start(f, f.store.laneActivations(botId, 'run', ['running', 'queued']).find((row) => row.trigger.kind === 'work' && row.trigger.title === 'Weather')!.id)
-  await finish(f, prices.work.payload, 'completed', { text: 'Prices: the V15 is cheapest.' })
-  await finish(f, weather.payload, 'completed', { text: 'Weather: dry and sunny tomorrow.' })
-  await finish(f, trains.work.payload, 'completed', { text: 'Trains: the 08:12 gets you there.' })
-  const messages = chatOf(f, botId)
-  const first = messages.find((message) => message.text.startsWith('Prices:'))!
-  const { rows, group } = awayGroup(messages.map((message) => ({ kind: 'message' as const, message })), { from: first.seq, to: messages.at(-1)!.seq })
-  expect(rows.slice(group!.start, group!.end).map((row) => (row.kind === 'message' ? row.message.text : ''))).toEqual(['Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
-  expect(messages.find((message) => message.text.startsWith('Weather:'))?.scheduled).toBe(true)
 })

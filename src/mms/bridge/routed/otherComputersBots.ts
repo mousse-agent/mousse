@@ -48,7 +48,7 @@ export function otherComputerStatus({ state, code, bots }: Pick<ReturnType<Remot
  * The bots of the owner's other computers for the bots of this one (`OtherComputersBotsPort`): what this computer keeps
  * of each computer's bots feed (`RemoteBotRegistry`, which holds only the bots each computer lets this one reach), and a
  * message sent as a bot call (`RoutedClient.callBot`), which the bot's computer checks against this computer's bot
- * access there and the bot's Devices.
+ * access there and whether the bot is private.
  */
 export function otherComputersBots(options: {
   registry: Pick<RemoteBotRegistry, 'rows' | 'reach'> & Partial<Pick<RemoteBotRegistry, 'displayRows'>>
@@ -129,7 +129,7 @@ export function otherComputersBots(options: {
         throw await refusalOf(error, { node: node as NodeId, name: 'the bot', computer: options.registry.reach().find((c) => c.node === node)?.name ?? 'that computer' }, options.offers, BOT_NEWS_METHOD)
       }
     },
-    // The same bot, the same checks there (this computer's bot access, the bot's Devices), under its own method: the
+    // The same bot, the same checks there (this computer's bot access, whether the bot is private), under its own method: the
     // message is a thread's, never a bot's.
     async threadMessage(node, botId, message) {
       const id = qualifyId(node, botId)
@@ -148,7 +148,7 @@ export function otherComputersBots(options: {
 }
 
 function threadParamsOf(botId: string, message: OtherComputerThreadMessage): Record<string, unknown> {
-  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.from?.length ? { from: [...message.from] } : {}), ...(message.webhookRooted ? { webhookRooted: message.webhookRooted } : {}) }
+  return { botId, thread: { id: message.threadId, title: message.title.slice(0, 200) }, message: message.message, clientRequestId: message.messageId, ...(message.webhookRooted ? { webhookRooted: message.webhookRooted } : {}) }
 }
 
 function paramsOf(botId: string, message: OtherComputerBotMessage, takesWebhook: boolean, takesReplies = false): Record<string, unknown> {
@@ -233,6 +233,7 @@ async function refusalOf(
       // Refused with no reason: a computer from before bot messages does not list the method; one that does refused
       // this computer's bot access there.
       if (reason === 'unknown' && !(await offers(to.node, method).catch(() => false))) return outdated(to)
+      if (reason === 'started_from') return new OtherComputerBotRefusal('stays_here', `${error.message} Nothing was sent.`)
       return new OtherComputerBotRefusal('bots_off_there', `${to.computer} doesn't let this computer reach its bots, so ${to.name} can't get your message. Nothing was sent: tell your owner instead.`)
     case 'stream_unknown':
       return new OtherComputerBotRefusal('bot_not_shared', `${to.name} is gone from ${to.computer}, or no longer shared with this computer. Nothing was sent.`)

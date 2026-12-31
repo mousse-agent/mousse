@@ -14,7 +14,8 @@ interface DictationState {
   /** Opens the model dialog; `onConfirmed` runs after a model is chosen, not when it is cancelled. */
   openPicker: (onConfirmed?: () => void) => void
   closePicker: () => void
-  confirmPicker: (selection: DictationSelection) => void
+  /** Closes the dialog once a model was chosen and runs `onConfirmed`. */
+  confirmPicker: () => void
   setSelection: (selection: DictationSelection | null) => void
   deleteLocalModel: (modelId: LocalSttModelId) => Promise<LocalSttModelStatus>
 }
@@ -37,9 +38,8 @@ export const useDictationStore = create<DictationState>((set, get) => ({
 
   closePicker: () => set({ pickerOpen: false, onConfirmed: null }),
 
-  confirmPicker: (selection) => {
+  confirmPicker: () => {
     const { onConfirmed } = get()
-    get().setSelection(selection)
     set({ pickerOpen: false, onConfirmed: null })
     onConfirmed?.()
   },

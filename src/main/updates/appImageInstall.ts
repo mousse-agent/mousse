@@ -3,6 +3,7 @@ import { chmodSync, copyFileSync, renameSync, unlinkSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 import { dropForeignAppImageMounts } from '../../cli/appImageMounts'
 import { retargetLaunchers } from '../../mms/netEngine/ssh/launcherShims'
+import { startLinuxSystemdServiceDetached, systemdUnitRunsHome } from '../../mms/startup/linuxSystemd'
 
 /**
  * Run by this copy's Electron as Node: `pid program ...args`. Waits up to 60 s for the old Mousse to exit, then starts
@@ -115,12 +116,16 @@ export function installAppImage(options: AppImageInstallOptions): string {
 /**
  * Starts `appImage` once process `pid` has exited. Starting it earlier loses to the old process's
  * single-instance lock, and the new copy quits at once.
+ *
+ * With `serviceHome`, whose service has stopped, its systemd unit starts the new version's service now: it is already
+ * starting while the old copy quits and the new one opens. Without such a unit the new copy starts it.
  */
-export function startAfterExit(pid: number, appImage: string, args: string[], env: NodeJS.ProcessEnv): void {
+export function startAfterExit(pid: number, appImage: string, args: string[], env: NodeJS.ProcessEnv, serviceHome?: string): void {
   // The AppImage runtime sets these for the copy it starts. The old copy's mount goes away once it exits, so the new
   // copy must not inherit it in PATH and the other search paths (without APPDIR, every mount is dropped).
   const { APPIMAGE: _appImage, APPDIR: _appDir, ARGV0: _argv0, OWD: _owd, ...rest } = env
   dropForeignAppImageMounts(rest, 'linux')
+  if (serviceHome && systemdUnitRunsHome(serviceHome)) startLinuxSystemdServiceDetached(rest)
   const child = spawn(process.execPath, ['-e', RESTART_HELPER, '--', String(pid), appImage, ...args], {
     // eslint-disable-next-line mousse/no-console-window -- Linux only.
     detached: true,

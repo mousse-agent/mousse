@@ -28,8 +28,8 @@ import { sharedBotConnectProxy } from '../../../bots/sandbox/connectProxy'
 /** The slice of the provider service a turn drives. */
 export type ClaudeSubscriptionClient = Pick<
   ClaudeSubscriptionProviderService,
-  'chat' | 'commitConversation' | 'standaloneWorkspace' | 'configured'
-> & Partial<Pick<ClaudeSubscriptionProviderService, 'commitInterrupted' | 'commitFailed' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'releaseBotProcess'>>
+  'chat' | 'standaloneWorkspace' | 'configured'
+> & Partial<Pick<ClaudeSubscriptionProviderService, 'failedTurnKept' | 'stopThread' | 'stopThreadAndWait' | 'stopThreadHelpers' | 'stopBackgroundTask' | 'forkConversation' | 'hasLiveProcess' | 'threadQuiet' | 'releaseBotProcess'>>
 
 export const CLAUDE_SUBSCRIPTION_CAPABILITIES: ProviderCapabilities = Object.freeze({
   // A person's steer is pushed at once (SDK 0.3.353): `now` while the model writes, `next` while a tool runs, which
@@ -80,7 +80,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
    */
   private async commandsOf(bot: BotAuthority): Promise<ClaudeCommands> {
     const { policy, computer } = bot.sandbox
-    if (policy.kind !== 'held') return claudeCommands(policy, computer)!
+    if (policy.kind !== 'held' || policy.runner) return claudeCommands(policy, computer)!
     if (!bot.tools.has('shell')) return { kind: 'unavailable', refusal: wallMessage({ kind: 'tool', tool: 'Bash' }) }
     const failed = (unavailable: BotSandboxUnavailable): ClaudeCommands => {
       bot.sandbox.startFailed?.(unavailable)
@@ -137,7 +137,8 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
     const service = this.service()
     if (!service) throw new Error(`${input.llmProvider} requires a project workspace`)
     const startedAt = Date.now()
-    // Once the turn succeeded the ref names Claude's session and the turn's prompt: a fork cuts there.
+    // The ref names Claude's session once the model works in it, and the turn's prompt once the turn succeeded: a fork
+    // cuts there.
     let providerRef: ProviderRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     const locked = await this.botTurn(input, host, service)
@@ -192,6 +193,7 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       images: input.images,
       signal: input.signal,
       turnPreamble: host.bridge?.turnPreamble || undefined,
+      ...(host.bridge?.replacement ? { replacement: host.bridge.replacement } : {}),
       headEntryId,
       history,
       ...(input.priorCheckpoint ? { priorCheckpoint: input.priorCheckpoint } : {}),
@@ -217,11 +219,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       // Queued messages: pushed into the live turn, or the one-shot query's restart.
       delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      onSteerRead: () => {
+      onSteerRead: (cut) => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
-        streams.text.break()
+        streams.text.break(cut)
       },
       onText: (text) => {
         progress()
@@ -305,19 +307,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
         return run()
       })
     } catch (error) {
-
-      // A stopped turn keeps its native session: the next turn resumes it (the stopped request is in it).
-      if (host.context.headEntryIdNow) {
-        const head = host.context.headEntryIdNow()
-        if (input.signal.aborted) service.commitInterrupted?.(input.threadId, head)
-        // A turn that failed leaves the same boundary: the next request continues the live process from it, and so does
-        // a turn that continues this one (`continuesFailedRequest`).
-        else if (service.commitFailed?.(input.threadId, head)) sink.sessionKept?.()
-      }
+      // The live process holds the failed turn: a turn that continues it (`continuesFailedRequest`) goes on there.
+      if (!input.signal.aborted && service.failedTurnKept?.(input.threadId)) sink.sessionKept?.()
       throw error
     }
     streams.thinking.complete()
-    service.commitConversation(input.threadId, host.context.headEntryIdAfterTurn(text, noReply ? { noReply: true } : undefined))
     streams.text.complete(text)
     const contextKey = `${input.llmProvider}:${input.model}`
     return {
@@ -370,6 +364,10 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
 
   hasLiveProcess(threadId: string): boolean {
     return this.service()?.hasLiveProcess?.(threadId) ?? false
+  }
+
+  threadQuiet(threadId: string): boolean | undefined {
+    return this.service()?.threadQuiet?.(threadId)
   }
 
   releaseBotProcess(threadId: string): boolean {

@@ -4,6 +4,8 @@ import { lstat, readFile, readdir, realpath } from 'node:fs/promises'
 import { existsSync, readFileSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, sep } from 'node:path'
 import { STORAGE_USAGE_KINDS, STORAGE_USAGE_PARTS, type StorageUsageEntry, type StorageUsageKind, type StorageUsagePart, type StorageUsageSnapshot } from '../../shared/storage'
+import { THREAD_SENT_FILES_FOLDER } from '../../shared/bridge/threadFiles'
+import { SHOWN_FILES_FOLDER } from '../../shared/handedFiles'
 import { isSubagentThread } from '../../shared/threadLineage'
 import type { Project, Thread } from '../../shared/types'
 import { atomicWriteFileSync } from '../data/AtomicFs'
@@ -30,7 +32,7 @@ const MAX_DATE_MS = 8.64e15
  */
 const BROWSER_CACHE_FOLDERS: ReadonlyArray<readonly string[]> = [['Cache'], ['Code Cache'], ['GPUCache'], ['DawnWebGPUCache'], ['DawnGraphiteCache'], ['Service Worker', 'CacheStorage']]
 /** The cache file's layout; a version that reads another starts a new pass rather than show figures measured otherwise. */
-const CACHE_SCHEMA = 2
+const CACHE_SCHEMA = 3
 
 export interface StorageUsageDeps {
   store: ResourceLifecycleStore
@@ -682,6 +684,8 @@ export class StorageUsageService {
       yield step()
     }
     for (const [threadId, group] of byThread) {
+      // The files kept with it, apart from the rest of its folder.
+      await push('threads', group.paths.flatMap((path) => [join(path, THREAD_SENT_FILES_FOLDER), join(path, SHOWN_FILES_FOLDER)]), group.attribution, { id: rootId(`thread-files\0${threadId}`), part: 'thread-files' })
       await push('threads', group.paths, group.attribution, { id: rootId(`thread\0${threadId}`) })
       yield step()
     }

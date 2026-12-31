@@ -156,8 +156,8 @@ export interface AppToolTurn {
   delegation?: DelegationToolHost
   /** Settings → Skills & MCP, read at call time. */
   settingsEnabled(name: string): boolean
-  /** The turn answers the person by voice (voice chat, a spoken steer): the voice settings tools are offered only then. */
-  spoken?: true
+  /** The turn answers the person by voice (voice chat, a spoken steer): the voice settings tools are offered only then. They act on the device it was spoken on. */
+  spoken?: import('../../voiceAsk').SpokenOn
   /** A trusted definition caller: its grants were checked before dispatch. */
   trusted?: boolean
   /**
@@ -172,8 +172,8 @@ export interface AppToolTurn {
   bot?: BotAuthority
   /**
    * The thread's tool catalogue is on for this turn (docs/plans/local-tool-catalogue.md): a thread's turn on a Pi
-   * connection whose switch is on, never a bot's, an agent definition's, an automation run's or the Automation manager
-   * thread's. Its requests declare only the core tools (`threadCatalogue.ts`), every other tool is reached through
+   * connection whose switch is on, never a bot's, an agent definition's or an automation run's. Its requests
+   * declare only the core tools (`threadCatalogue.ts`), every other tool is reached through
    * `tool_catalogue` and `use_tool`, and its session text is the catalogue's. Named apart from a bot's `bot.catalogue`.
    */
   threadCatalogue?: true
@@ -210,6 +210,8 @@ export interface ToolCallContext {
   /** Set by the registry's central check for `readsOthers` and `managesOthers` tools. */
   scope?: ToolScope
   transport: 'mcp' | 'in_process'
+  /** The question the person was asked about this call and allowed, word for word: the call has their OK for that and no more. */
+  allowed?: string
   /** In-process calls only: the caller's timeline. */
   timeline?: ToolTimeline
   /** A trusted definition's call is about to leave Mousse (`effects.dispatched`). */
@@ -272,6 +274,8 @@ export interface ToolListing {
    * so a bot is shown what it can call in that turn; with no turn running, none.
    */
   botTurnTools?: ReadonlySet<string>
+  /** Only `botTurnTools` are listed (`BotAuthority.heldOnly`). */
+  botHeldOnly?: true
   /**
    * A bot thread's turn reaches its tool catalogue so (`BotAuthority.catalogue`): `use_tool` lists the core set only
    * (docs/plans/bot-context.md §15). Absent or `search`: every tool it may be offered, as before.
@@ -322,9 +326,10 @@ export interface MousseTool {
   approvalPrompt?: string | ((args: Record<string, unknown>, caller: McpCaller) => string)
   /**
    * The permission mode a call runs in without asking: `edit` (default: any mode that allows edits) or `full` (only Full
-   * access; every other mode asks).
+   * access; every other mode asks). `always`: none, this call asks the person in every mode (`secret_run` with a saved
+   * secret its thread was not given).
    */
-  runsWithoutAsking?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full'
+  runsWithoutAsking?(args: Record<string, unknown>, turn: AppToolTurn): 'edit' | 'full' | 'always'
   /**
    * Every call asks the person first, in every permission mode, Full access included, and only a person may answer it
    * (`secret_read`): text an agent read can steer it, and a call the person did not ask for must show as a card they

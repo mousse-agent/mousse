@@ -1,23 +1,129 @@
-import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from 'react'
+import { type KeyboardEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { plusLinked, type NetEngineStatus } from '../../../shared/netEngine/local'
+import { PLUS_CODE_REJECTED, plusSignInUrl } from '../../../shared/netEngine/plusLink'
 import { Server, Users } from '../../lib/icons'
+import { useGroupsNetworking } from '../../stores/groupsNetworking'
 import { type JoinSession, useGroupsStore, validName } from '../../stores/groupsStore'
+import { linkResultText } from '../netEngine/plusRows'
+import { openPlusPage, plusWhenOn, startPlusSignIn } from '../netEngine/usePlusAccount'
 import { GroupFact, GroupPane } from './GroupPane'
+import { grouped, trustRefused } from './groupReview'
+import { ServerToTrust } from './ServerToTrust'
 import { useGroupJoin } from './useGroupJoin'
 import '../../styles/groups.css'
 
 const titles = {
   paste: undefined,
   review: 'Review invitation',
+  trust: 'Trust this server?',
   signIn: 'Sign in to join this Group',
   name: 'Choose your name',
   status: undefined,
   finished: 'Could not join Group'
 }
 
+/** No client profile yet: sign in before asking for anything the client needs to preview. */
+export function StartHostedJoin({ signedIn, engine }: { signedIn: boolean; engine?: NetEngineStatus }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const plus = engine?.plus
+  const link = plus?.link
+  // The account can be linked while MMS is still preparing the first chat profile.
+  const settingUp = plusLinked(plus)
+  // A replacement link must never inherit a code for the previous request.
+  useLayoutEffect(() => {
+    if (input.current) input.current.value = ''
+    setError('')
+  }, [link?.browserUrl, link?.userCode])
+  const signIn = async (paste = false) => {
+    if (busy || settingUp) return
+    const code = input.current?.value.trim()
+    if (input.current) input.current.value = ''
+    if (paste && !code) {
+      input.current?.focus()
+      return setError('Paste the code from the Mousse ID page.')
+    }
+    setBusy(true)
+    setError('')
+    try {
+      if (paste) await window.mousse.platformRequest.request('netEngine.plus.code', { code })
+      else if (link) {
+        const url = link.browserUrl || plusSignInUrl(link.verifyUrl, link.userCode)
+        if (url) openPlusPage(url)
+      } else await startPlusSignIn()
+    } catch {
+      setError(paste ? PLUS_CODE_REJECTED : 'Sign-in unavailable. Try again.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  if (signedIn) {
+    return (
+      <GroupPane title={titles.finished} footer={null}>
+        <p role="alert">Joining isn’t available yet. Check your connection and restart Mousse.</p>
+      </GroupPane>
+    )
+  }
+  const failure = error || (link ? plus?.codeRejected && PLUS_CODE_REJECTED : linkResultText(plus?.linkResult))
+  return (
+    <GroupPane
+      title={titles.signIn}
+      footer={
+        <>
+          {link && (
+            <button className="settings-btn" disabled={busy || settingUp} onClick={() => void signIn(true)}>
+              Use code
+            </button>
+          )}
+          <button className="settings-btn ui-btn-primary" disabled={busy || settingUp} onClick={() => void signIn()}>
+            Continue in browser
+          </button>
+        </>
+      }
+    >
+      <p>Sign in to link this device to your account. Then you can review your invitation.</p>
+      {settingUp && <p role="status">Getting Groups ready…</p>}
+      {link && (
+        <>
+          <p role="status">Finish signing in to continue.</p>
+          <label>
+            Paste code
+            <input
+              ref={input}
+              aria-label="Paste code"
+              type="password"
+              autoComplete="off"
+              spellCheck={false}
+              readOnly={busy}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return
+                event.preventDefault()
+                if (!event.repeat) void signIn(true)
+              }}
+            />
+          </label>
+        </>
+      )}
+      {!settingUp && failure && <p role="alert">{failure}</p>}
+    </GroupPane>
+  )
+}
+
 /** The Join side of the Create or join dialog. */
-export function GroupJoinPane({ session, close }: { session: JoinSession; close: () => void }) {
-  const flow = useGroupJoin(session, close)
-  const { step, busy, input, preview, pending, error } = flow
+export function GroupJoinPane({ session, close, shown, engine }: {
+  session: JoinSession
+  close: () => void
+  shown: boolean
+  engine?: NetEngineStatus
+}) {
+  const flow = useGroupJoin(session, close, shown, engine)
+  const { step, busy, input, preview, server, pending, error } = flow
+  const trust = preview?.kind === 'standalone' ? preview.trust : undefined
+  // The link adds this computer to somebody who is in the Group: nobody new joins, and only they approve it.
+  const device = (preview?.kind === 'standalone' && !!preview.device) || !!pending?.device
+  const turnOn = preview?.kind === 'managed' && plusWhenOn(engine)
+  const turning = useGroupsNetworking((s) => s.busy)
   const online = useGroupsStore((s) => s.online)
   const [name, setName] = useState('')
   const [now, setNow] = useState(Date.now)
@@ -121,6 +227,7 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
       </>
     ),
     review: undefined,
+    trust: undefined,
     signIn: (
       <>
         <p>Sign in to link this device to your account. You’ll choose a name before joining.</p>
@@ -139,19 +246,24 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
   }
   return (
     <GroupPane
-      title={titles[step]}
+      title={device && step === 'review' ? 'Review device link' : titles[step]}
       onBack={preview && (() => flow.back())}
       about={about[step]}
       footer={
         <>
           {step === 'paste' && action('Review invitation', flow.review)}
-          {step === 'review' && action('Continue', () => flow.confirm())}
+          {step === 'review' && trust !== 'changed' && action(
+            turnOn ? 'Connect to Mousse' : 'Continue',
+            () => flow.confirm(),
+            disabled || (preview?.kind === 'managed' && turning)
+          )}
+          {step === 'trust' && action('Trust server', () => flow.confirm('trust'))}
           {step === 'signIn' && (
             <>
               <button
                 className="settings-btn"
                 disabled={disabled}
-                onClick={() => flow.confirm(true)}
+                onClick={flow.submitCode}
               >
                 Use code
               </button>
@@ -168,11 +280,11 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
                   disabled={disabled || cancelWait}
                   onClick={flow.cancel}
                 >
-                  Cancel request
+                  {device ? 'Stop waiting' : 'Cancel request'}
                 </button>
               )}
               {action(
-                pending?.uncertain
+                pending?.uncertain || (device && expired)
                   ? 'Check again'
                   : pending?.retry && !expired
                     ? 'Apply again'
@@ -189,7 +301,7 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
       {step === 'paste' && (
         <>
           {secret('Group invitation', flow.review)}
-          <p>Paste an invitation link or code. You can review it offline.</p>
+          <p>Paste an invitation link or code, or a device link from your other device. You can review it offline.</p>
         </>
       )}
       {step === 'review' && preview && (
@@ -197,15 +309,29 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
           {host}
           {preview.kind === 'standalone' && (
             <p>
-              Check this fingerprint with the person who invited you.
+              {trust === 'changed'
+                ? 'This is the fingerprint in the link.'
+                : device
+                  ? 'Check this fingerprint with the one your other device shows.'
+                  : 'Check this fingerprint with the person who invited you.'}
               <code dir="ltr">{preview.fingerprint}</code>
             </p>
           )}
-          {readers}
-          <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
+          {trust === 'changed' ? <p role="alert">{trustRefused('changed')}</p> : readers}
+          {trust === 'changed' ? null : trust === 'new' ? (
+            <p>You haven’t used this server before. Continue to ask it who it is. Nothing is saved yet.</p>
+          ) : device ? (
+            <p>Continue to ask to add this computer. You approve it on your other device.</p>
+          ) : turnOn ? (
+            <p>Connecting also lets devices you’ve paired reach this computer.</p>
+          ) : (
+            <p>Continue to contact {preview.kind === 'managed' ? 'Mousse' : 'this server'}.</p>
+          )}
         </>
       )}
-      {step === 'signIn' && secret('Paste code', () => flow.confirm(true))}
+      {step === 'trust' && server && <ServerToTrust server={server} message={message} from={device ? 'your other device' : 'the person who invited you'} />}
+      {flow.waiting && <p role="status">Finish signing in to continue.</p>}
+      {step === 'signIn' && secret('Paste code', flow.submitCode)}
       {step === 'name' && (
         <>
           <label>
@@ -242,7 +368,9 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
               {pending.uncertain
                 ? 'Your request may be waiting for approval. It cannot be withdrawn yet. Check again later.'
                 : expired
-                ? 'The invitation has expired. Check whether your request was approved.'
+                ? device
+                  ? 'This code has run out. Check again to get a new one.'
+                  : 'The invitation has expired. Check whether your request was approved.'
                 : pending.comparison
                   ? 'Waiting for approval'
                   : pending.retry
@@ -252,8 +380,10 @@ export function GroupJoinPane({ session, close }: { session: JoinSession; close:
           )}
           {!pending.withdrawalUnconfirmed && !expired && pending.comparison && (
             <p>
-              Compare this code with a Group admin through a trusted channel.
-              <code dir="ltr">{pending.comparison}</code>
+              {device
+                ? 'On your other device, open this Group’s settings and check requests. Add this computer only if the code is the same.'
+                : 'Compare this code with a Group admin through a trusted channel.'}
+              <code dir="ltr">{device ? grouped(pending.comparison) : pending.comparison}</code>
             </p>
           )}
           {wait && <p>Check status after {new Date(pending.retryAt!).toLocaleTimeString()}.</p>}

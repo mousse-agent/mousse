@@ -5,10 +5,12 @@
  */
 
 .bot-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
+  /* A box of its own in the line, with plain text in it: a triple-click on the sentence takes in both sides of it. */
+  display: inline-block;
   max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   margin: 0 1px;
   padding: 0 6px 0 2px;
   border: 0;
@@ -31,16 +33,10 @@
   background-image: var(--ui-focus-layer);
 }
 
-.bot-tag-face {
-  display: inline-flex;
-  flex: none;
-}
-
-.bot-tag-name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.bot-tag-face > * {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 0 3px 2px 0;
 }
 
 .bot-tag.is-gone {

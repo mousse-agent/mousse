@@ -7,9 +7,12 @@
 import { cardOf, type BotCard } from './cards'
 import { MAX_BOT_ITEM_TEXT_CHARS } from './items'
 
+/** Shared by the full and compact question tools. */
+export const BOT_QUESTION_GUIDANCE = 'Ask only when you cannot find the answer and guessing would be costly or hard to undo. For access use permission_ask.'
+
 /**
- * Where a question stands. `moved_on`: the owner wrote something else first (a chat question); it is closed, and nothing
- * answers it any more. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
+ * Where a question stands. `moved_on`: the owner wrote something else first (a chat question): older builds closed it
+ * then, and nothing answers it any more. This build leaves it open. A question the owner skipped is `answered` with `BotQuestionAnswer.skipped` (or `defaulted`, when
  * the bot named a default).
  */
 export type BotQuestionStatus = 'open' | 'answered' | 'defaulted' | 'moved_on' | 'withdrawn'
@@ -164,7 +167,7 @@ export function plainCard(spec: Pick<BotQuestionSpec, 'relay'>): string {
   return (cardViewOf(spec) ?? []).map((part, index) => `${index + 1}. ${(part.choices.length ? part.choices : part.options ?? []).join(' · ')}`).join('\n')
 }
 
-/** One answer of a card, as the owner's window sends it, in the card's order: a button's label, or their own words. */
+/** An answer to a question (of a card's, in the card's order), as the owner's window sends it: a button's label, or their own words. */
 export type BotCardAnswer = { choice: string } | { text: string }
 
 /** One answer of a card as kept with the question (`BotQuestionAnswer.card`): the label tapped, or the owner's words exactly as typed. */
@@ -335,6 +338,34 @@ export const MAX_QUESTIONS_PER_CALL = 3
  */
 export const QUESTION_DUPLICATE_TEXT = "duplicate_ask: You already asked this and your owner hasn't written since. Don't ask it again; decide yourself and say what you assumed, or wait for them to write."
 
+/** The most open chat questions a turn is told of; it hears how many more there are. */
+export const MAX_OPEN_QUESTION_LINES = 8
+
+/** `question_ask` in the chat for a question an earlier message still shows, open: it is not shown twice. */
+export function questionStillOpenText(questionIds: readonly string[]): string {
+  const [one, ...more] = questionIds
+  return more.length
+    ? `already_open: Your owner still has these questions open from an earlier message (${questionIds.join(', ')}), so they were not asked again. Their answers come by themselves.`
+    : `already_open: Your owner still has this question open from an earlier message (${one}), so it was not asked again. Their answer comes by itself. If you mean something else, say in the question what it is about.`
+}
+
+/**
+ * What a chat turn is told of the questions the chat asked that are still open: they wait on their own, so none is asked
+ * again; the bot may come back to one once, when what they were on is settled; one the owner's words answered is recorded,
+ * and one no longer needed is taken back. Undefined with none.
+ */
+export function openQuestionsBlock(open: ReadonlyArray<{ questionId: string; question: string; choices: string; default?: string; defaultAt?: string }>): string | undefined {
+  if (!open.length) return undefined
+  const more = open.length - MAX_OPEN_QUESTION_LINES
+  return [
+    "Questions you asked your owner that are still open, with their buttons. Never ask one again, in these or other words:",
+    ...open.slice(0, MAX_OPEN_QUESTION_LINES).map((entry) => `- [${entry.questionId}] "${quoteOf(entry.question, 160)}"${entry.choices ? ` (${entry.choices})` : ''}${entry.default && entry.defaultAt ? ` If they haven't answered by ${entry.defaultAt}, you go with "${entry.default}".` : ''}`),
+    ...(more > 0 ? [`- and ${more} more`] : []),
+    "An answer they tapped or gave as a reply to a question is recorded already: record nothing for it. When their own message answers one of these, record it before you reply with request_answer (the work group; load it if you don't have it): its id, and their answer in their words, only for the question they answered. Saying it in your reply records nothing: the card would still ask them. Take back one you no longer need with question_withdraw. Leave the rest open.",
+    "They stay in your owner's sight, and not answering is not a no. While your owner is on something else, don't mention them. Once that is settled, you may come back to one of them, in a few words at the end of your reply, and only once. When they say later, leave it open and don't bring it up again."
+  ].join('\n')
+}
+
 /**
  * A question's identity for repeat checks: its words (case and spacing ignored, without a trailing question mark) and
  * its answers, sorted. Two calls that ask the same thing with the answers in another order are the same question. A
@@ -347,27 +378,33 @@ export function questionIdentity(spec: Pick<BotQuestionSpec, 'question' | 'choic
 }
 
 /** `question_ask`'s answer once the question is kept: it ends the reply, in the same message. */
-export const QUESTION_ASKED_TEXT = "The owner sees it at the end of your reply, in the same message, with its buttons. Don't repeat it in your reply; end your turn."
+export const QUESTION_ASKED_TEXT = "It goes to the owner with your reply, with its buttons. Don't repeat it in your reply; end your turn."
 
 /** `question_ask`'s answer in work: the question is in the chat now, and the work waits for the answer. */
-export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner sees it in the chat, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'
+export const QUESTION_WORK_ASKED_TEXT = 'Asked: your owner gets it, with its buttons. Stop here and end your turn now; you carry on in this thread with their answer.'
 
 /** `question_ask`'s answer in work that asked without waiting: the work goes on, and the answer comes as a note. */
 export function questionWorkKeepsWorkingText(questionId: string): string {
-  return `Asked (${questionId}): your owner sees it in the chat, with its buttons. Keep working on what doesn't need the answer, and don't do the part that does yet. Their answer reaches you as a note naming this question while you work; if your turn ends first, you carry on in this thread with it.`
+  return `Asked (${questionId}): your owner gets it, with its buttons. Keep working on what doesn't need the answer, and don't do the part that does yet. Their answer reaches you as a note naming this question while you work; if your turn ends first, you carry on in this thread with it.`
 }
 
 /** What every call of work's turn after it asked is refused with: the turn ends, and the answer continues the work. */
 export const QUESTION_END_TURN_TEXT = 'You asked your owner a question. End your turn now; you continue with their answer.'
 
 /** `question_ask` after `permission_ask` in the same turn: a tap there would only wait behind the permission ask. */
-export const QUESTION_AFTER_ASK_TEXT = 'Ask it once the owner has answered your permission ask. Finish your message now.'
+export const QUESTION_AFTER_ASK_TEXT = 'A permission request is pending. End your turn and reassess when it is answered.'
 
-/** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): the question goes in the report. */
-export const QUESTION_NOT_OFFERED_TEXT = "You can't ask your owner from here: carry on, and ask in your report."
+/** `question_ask` where it is never offered (a scheduled run, a consult, a subagent): report any blocker. */
+export const QUESTION_NOT_OFFERED_TEXT = "Questions are unavailable here. Continue what you can and report any blocker."
 
 /** `question_answer` after the owner forgot what they wrote in that chat turn: nothing of it is passed on. */
 export const QUESTION_ANSWER_FORGOTTEN_TEXT = "Your owner removed what they wrote, so it can't be passed on. The question stays open for them to answer."
+
+/** `request_answer` on a chat question from a turn whose message was a tap or a reply on another question. */
+export const QUESTION_ANSWERED_ANOTHER_TEXT = 'Nothing to record: what they sent in this turn answered another of your questions, and that answer is saved. This one stays open, and they can still answer it on its card.'
+
+/** `request_answer` on a chat question that has its answer already, often the tap that started the turn. */
+export const QUESTION_HAS_ANSWER_TEXT = 'Nothing to record: that question already has their answer, and it is saved. Go on with it; never ask them to tap it again.'
 
 /** The owner's Continue on work that waits for their answer: the answer is the way on. */
 export const QUESTION_WORK_WAITING_TEXT = 'This work waits for your answer to its question. Answer it to let it carry on, or stop it.'
@@ -434,7 +471,7 @@ export function skippedWorkLine(question: string): string {
  */
 export function defaultChatInput(question: string, choice: string, afterMs: number, dueClock?: string, skipped?: boolean): string {
   if (skipped) return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer. They skipped it. Go with "${choice}" now and tell them in one short line, like "Skipped, so I went with ${choice}."`
-  return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer within ${waitLabel(afterMs)}. They haven't. Go with "${choice}" now and tell them in one short line, like "No answer, so I went with ${choice}."${overdueLine(choice, dueClock)}`
+  return `[Mousse] You asked your owner "${quoteOf(question, 200)}" and said you'd go with "${choice}" if they didn't answer within ${waitLabel(afterMs)}. They haven't. If what they wrote here since answers it, go by that instead. Otherwise go with "${choice}" now and tell them in one short line, like "No answer, so I went with ${choice}."${overdueLine(choice, dueClock)}`
 }
 
 /** The line before the owner's answer to a question the bot had already gone ahead on with its default. */
@@ -464,9 +501,22 @@ export function workAnswerLine(question: string, answer: string, by: BotQuestion
   return `Your owner answered your question "${quoteOf(question, 200)}"${by === 'chat' ? ' in the chat' : ''}: ${answer.trim()}`
 }
 
-/** The answer to a question work asked without waiting, delivered as a note while the work runs: tagged with the question. */
-export function openQuestionAnswerNote(questionId: string, line: string): string {
-  return `[${questionId}] ${line} Carry on with the part that needed it.`
+/** One of several questions of a message that one reply answers: its number there, its words, and what else to say of it. */
+export interface QuestionAnsweredTogether { number: number; question: string; note?: string }
+
+/** How a bot is told which of its questions one reply answers: it reads the reply itself, which Mousse never splits up. */
+export function answeredTogetherLines(asked: readonly QuestionAnsweredTogether[], max: number): string {
+  return `your questions with one reply. Read which words answer which, and ask again only what it leaves unanswered.\n${asked.map(({ number, question, note }) => `${number}. "${quoteOf(question, max)}"${note ? ` ${note}` : ''}`).join('\n')}`
+}
+
+/** How work hears the one reply that answers several of its questions. */
+export function workAnswersLine(asked: readonly QuestionAnsweredTogether[], answer: string): string {
+  return `Your owner answered ${answeredTogetherLines(asked, 200)}\nTheir reply: ${answer.trim()}`
+}
+
+/** The answer to what work asked without waiting, delivered as a note while the work runs: tagged with what it answers. */
+export function openQuestionAnswerNote(questionIds: readonly string[], line: string): string {
+  return `[${questionIds.join(', ')}] ${line} Carry on with the part that needed it.`
 }
 
 /** The line work posts when it ends because the question it waited on is gone (forgotten, or withdrawn). */
@@ -557,13 +607,6 @@ function choiceActionOf(given: Record<string, unknown>): { restart?: string[]; h
     return { start: line }
   }
   return {}
-}
-
-/** A question a bot asks the people of a chat Group (`BotEngine.askInGroup`): it carries no action and grants nothing. */
-export interface BotGroupQuestion {
-  question: string
-  choices: { label: string; detail?: string }[]
-  other: boolean
 }
 
 /** One question of an `question_ask` call, as Mousse keeps it: what it asks, and what happens if the owner doesn't answer. */

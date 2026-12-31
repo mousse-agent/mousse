@@ -111,8 +111,9 @@ beforeEach(async () => {
     isTurnActive: vi.fn(async () => false)
   }
   threads = {
-    // A pasted file has no path of its own: the app writes it under the thread's temporary folder.
-    attachmentPath: vi.fn(async (file: File, threadId: string | null) => `/tmp/mousse-attachments/${threadId}/1a2b3c4d-${file.name}`)
+    // A pasted file has no path of its own: the app writes it to the temporary folder, then keeps a copy with the thread.
+    attachmentPath: vi.fn(async (file: File) => `/tmp/mousse-pasted/1/${file.name}`),
+    keepAttachment: vi.fn(async (threadId: string, path: string) => `/kept/${threadId}/${path.split('/').pop()}`)
   }
   const now = new Date().toISOString()
   const { useAppStore } = await import('../../src/renderer/stores/appStore')
@@ -153,11 +154,10 @@ describe('a long text paste in the composer', () => {
     await type('why did it exit?')
     await pressEnter()
 
-    const staged = (threads.attachmentPath as ReturnType<typeof vi.fn>).mock.calls[0] as [File, string]
-    expect(staged[1]).toBe('thread-a')
+    const staged = (threads.attachmentPath as ReturnType<typeof vi.fn>).mock.calls[0] as [File]
     expect(staged[0].type).toBe('text/plain')
     expect(await staged[0].text()).toBe(log)
-    expect(lastSent()?.content).toBe(`why did it exit?\n\n[Attached files: Pasted text, 1,240 lines (/tmp/mousse-attachments/thread-a/1a2b3c4d-${staged[0].name})]`)
+    expect(lastSent()?.content).toBe(`why did it exit?\n\n[Attached files: Pasted text, 1,240 lines (/kept/thread-a/${staged[0].name})]`)
   })
 
   it('becomes a file when the box already holds nearly all a message can carry, and the message still sends', async () => {

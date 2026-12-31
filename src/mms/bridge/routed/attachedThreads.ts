@@ -32,7 +32,7 @@ export const FRESHNESS_EVENT = 'thread.freshness'
 
 export interface AttachedThreadsOptions {
   services: MmsProfileServices
-  client: Pick<RoutedClient, 'follow' | 'call'>
+  client: Pick<RoutedClient, 'follow' | 'call' | 'sending'>
   /** The newest page of the threads read here, kept for when their computer cannot be reached. */
   copies: Pick<SqliteRemoteLists, 'copy' | 'saveCopy' | 'dropCopy'>
   self(): string | undefined
@@ -100,8 +100,10 @@ interface LocalEvent {
  *
  * - A window that keeps a thread in view holds a lease on it (`threads.focus`). Two windows share one view. A thread
  *   nobody has in view is followed for ten minutes more, then let go.
- * - 16 threads of a computer are followed at once, and 32 in all; the one used longest ago (unfocused ones first)
- *   gives way to a new one.
+ * - Of the threads nobody has in view, the one used longest ago gives way: to a new one when 16 threads of a computer
+ *   are followed, or 32 in all, and to anything that stays open and finds no place on the connection (`givePlace`).
+ *   Going back to it shows the copy kept of it, and then the live thread. One in view never gives way, nor does one a
+ *   message or an answer is on its way to.
  * - Windows are given each change of a thread in view as the event its own computer's windows get, with ids qualified,
  *   and the whole transcript after anything was missed. Of a thread nobody has in view only settled changes are pushed
  *   into this daemon's ring, so it cannot push the ring past the point where a window has to ask for everything again.
@@ -212,18 +214,32 @@ export class AttachedThreads {
     return attachment
   }
 
-  /** Lets the one used longest ago go, unfocused ones first, when `node` or this computer is full. */
+  /** Lets one go for a new one when `node` or this computer is full. */
   private makeRoom(node: NodeId): void {
     const { maxPerComputer = PER_COMPUTER, maxTotal = IN_TOTAL } = this.options
-    const evict = (candidates: Attachment[]): void => {
-      const [oldest] = [...candidates].sort(
-        (a, b) => Number(this.focused(a)) - Number(this.focused(b)) || a.lastUsed - b.lastUsed
+    const here = (item: Attachment): boolean => item.node === node
+    if ([...this.threads.values()].filter(here).length >= maxPerComputer) this.dropOldest(here)
+    if (this.threads.size >= maxTotal) this.dropOldest(() => true)
+  }
+
+  /** The connection to `node` has no place for something that stays open: a live view it can do without gives up its own. */
+  givePlace(node: NodeId): void {
+    this.dropOldest((item) => item.node === node && item.state === 'live')
+  }
+
+  /** Lets go of the one used longest ago that nobody has in view, waits for or sends to. */
+  private dropOldest(of: (item: Attachment) => boolean): void {
+    let oldest: Attachment | undefined
+    for (const item of this.threads.values())
+      if (
+        of(item) &&
+        (!oldest || item.lastUsed < oldest.lastUsed) &&
+        !item.waiting.size &&
+        !this.focused(item) &&
+        !this.options.client.sending(item.node, item.threadId)
       )
-      if (oldest) this.drop(oldest)
-    }
-    const here = [...this.threads.values()].filter((item) => item.node === node)
-    if (here.length >= maxPerComputer) evict(here)
-    if (this.threads.size >= maxTotal) evict([...this.threads.values()])
+        oldest = item
+    if (oldest) this.drop(oldest)
   }
 
   private touch(attachment: Attachment): void {
@@ -380,6 +396,7 @@ export class AttachedThreads {
       case 'thread.title-generation-failed':
       // The whole picture, each time.
       case 'thread.backgroundWork':
+      case 'voice.ask':
         return [event(type, { threadId: owner, ...data })]
       // `thread.metadata`: the thread's row is a row of the merged lists, which follow it on their own.
       default:
@@ -459,7 +476,7 @@ export class AttachedThreads {
       : this.answer(attachment, {}, { offline: this.options.computer(node) })
   }
 
-  /** What the view does not carry; undefined when the computer cannot be reached. */
+  /** What the view does not carry: nothing while the computer is busy and the thread is here, undefined when it cannot be reached. */
   private async extras(attachment: Attachment): Promise<Json | undefined> {
     const { node, threadId } = attachment
     try {
@@ -467,6 +484,8 @@ export class AttachedThreads {
       return isRecord(read) ? read : {}
     } catch (error) {
       if (error instanceof DomainRpcError && isUnreachedCode(error.code)) return undefined
+      // With the thread here it still shows. Without it, busy is the answer now, not after `firstState`'s wait.
+      if (error instanceof DomainRpcError && error.code === 'rate_limited' && attachment.view.ready) return {}
       throw error
     }
   }

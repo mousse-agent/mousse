@@ -1,8 +1,7 @@
 import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from '../../../shared/bots/personal/sandbox'
 import type { BotFileAccessChange, BotFileAccessView } from '../../../shared/bots/personal/fileAccess'
 import type { BotForwardChange, BotSandboxServers } from '../../../shared/bots/personal/localServers'
-import { BOT_OFFER_REFUSALS, BOT_OFFERS_REPORTED, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, isOffersTaken, isRunToken, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
-import type { BotOfferAccessStore } from '../definitions/BotOfferAccessStore'
+import { BOT_OFFER_REFUSALS, MAX_OFFERS_KEPT_PER_HOUR, OFFERED_ROW_PREFIX, OFFER_ALLOWED_DROPPED_LINE, offeredRowText, type BotOfferDelivered, type BotOfferOutcome, type BotOfferRecipient, type BotOfferRefusal } from '../../../shared/bots/personal/offers'
 import type { BotCarriedMessage, BotOutboxItem, BotOutboxOutcome, BotReachView } from '../../../shared/bots/personal/botOutbox'
 import { PageChecks } from '../pageChecks'
 import { showChatOnly } from '../../../shared/chatOnly'
@@ -26,9 +25,8 @@ import { BOT_THREADS_PERMISSION, botExtensionIdValid, botGrantTool, normalizeBot
 const MAX_NEW_BOT_EXTENSIONS = 64
 import type { BotOwnerTurn } from '../../../shared/bots/personal/definition'
 import { isGroupTurnKey, type BotRelayNews } from '../../../shared/bots/personal/botMessages'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from '../../../shared/bots/personal/memory'
-import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
+import { MAX_BOT_CHAT_ATTACHMENT_BYTES, MAX_BOT_CHAT_PAGE, type BotAskAnswer, type BotComputerChoice, type BotModelOption, type BotRunsOnChoices, type BotSecretAnswered, type BotShownRows, type BotSystemInstructions, type BotWebPicturePiece } from '../../../shared/bots/personal/methods'
 import { isCustomSlotName, isPinned, plainLabel, shownPick, UNPICKED_SLOTS, withImagePick, withSlots } from '../../../shared/bots/personal/modelSlots'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { openInside, sniffImage } from '../../bridge/remote/botFiles'
@@ -36,26 +34,22 @@ import { readOpened } from '../../pictures/readOpened'
 import { thumbnail } from '../../pictures/pictureCodec'
 import { isImageFile, webImageAddress } from '../../../shared/replyImages'
 import type { HeardPart } from '../../../shared/heardReply'
+import type { VoiceValues } from '../../../shared/voiceAsk'
 import { providerTakesImage } from '../../../shared/imageLimits'
 import type { ChatImageAttachment } from '../../../shared/types'
+import { devicesOf, type Starter } from '../../../shared/access'
 import { BOT_CHAT_ATTACHMENT_TOOL } from '../../../shared/bots/personal/catalogue'
 import { botPickProviderOptions, type LlmProviderOption } from '../../../shared/settings'
 import type { Enforceability, RunPolicy } from '../../../shared/harness/types'
-import { REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
+import { identityChange, REPRESENTATIVE_BOT_POLICY } from '../model/BotModelResolver'
 import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedBotAttachment } from './attachments'
-import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, type BotEngine } from '../activation/BotEngine'
+import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, starterOfOwner, type BotEngine } from '../activation/BotEngine'
+import { maskMemoryCredentials } from '../memory/guard'
 import type { BotMemoryAdmin } from '../seams'
 import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
-import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import {
-  DEFAULT_BOT_DEVICE_ACCESS,
-  botDeviceAccessProblem,
-  newBotAccessOf,
-  type BotDeviceAccess,
-  type BotDeviceChoice,
-  type NewBotAccess
-} from '../../../shared/bots/personal/deviceAccess'
-import { cardAnswersOf, cardAnswerText, lateAnsweringLine, plainChoices, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer, type BotQuestionSpec } from '../../../shared/bots/personal/questions'
+import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
+import type { BotTransferPart } from '../../../shared/bots/personal/transfer'
+import { answeredTogetherLines, cardAnswersOf, cardAnswerText, lateAnsweringLine, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer } from '../../../shared/bots/personal/questions'
 import { grantedPermissions, permissionId, starterManifest, withoutPermission } from './projection'
 import { replyWebImage } from '../../webPictures/replyWebImage'
 import { WebPictureError } from '../../net-public/publicImageFetch'
@@ -65,9 +59,11 @@ import { pictureInfos, pictureThumbs, type PictureInfos } from '../../pictures/P
 import type { PictureThumbs } from '../../pictures/PictureThumbs'
 import { describedInOrder, localPictureFiles, shownInOwnWords, withMessagePictures, type PictureFiles } from './messagePictures'
 import { SECFORM_LINE_PREFIX, type SecretShareView } from '../../../shared/secform'
-import { SecretRequestError } from '../../secrets/SecretRequests'
+import type { SecretRequestView } from '../../../shared/secretRequests'
+import { SecretRequestError, type SecretRequests } from '../../secrets/SecretRequests'
 import type { SecretShares } from '../../secrets/SecretShares'
 import { secretShareNote } from '../../secrets/secretShareNote'
+import { quoteSourcesNote, type SentQuoteSource } from '../../../shared/quoteSources'
 
 /**
  * The Bot UI's daemon side (Bot Phase 1 §5.3, §5.11): create a bot from a look and a sentence,
@@ -238,29 +234,41 @@ export function chatInput(text: string, attachments: readonly SavedBotAttachment
 
 /**
  * An owner's message row as the bot's input, as `chatSend` built it: the reply line when it answers an earlier
- * message of the same chat (the question line when it answers the question that message carries), its text, and its
- * files. Rebuilt from the rows after a restart, so it must match.
+ * message of the same chat (what it answers, when it answers the bot's questions: `answered`, each with its number among
+ * those its message asked), its text, and its files, then where its quotes were selected.
  */
 export function messageInput(
-  row: { id?: string; botId: string; text: string; attachments: readonly SavedBotAttachment[] | null; replyTo: string | null; questionId?: string },
-  quoted: (id: string) => ({ botId: string; questionId?: string } & QuotedMessage) | undefined,
-  question?: (id: string) => Pick<BotQuestionRow, 'status' | 'spec' | 'answer' | 'answerMessage' | 'follow' | 'messageId'> | undefined
+  row: { botId: string; text: string; attachments: readonly SavedBotAttachment[] | null; replyTo: string | null; quotes?: readonly SentQuoteSource[] },
+  quoted: (id: string) => ({ botId: string } & QuotedMessage) | undefined,
+  answered: ReadonlyArray<{ number: number; question: BotQuestionRow }> = [],
+  refOf: (id: string) => string | undefined = () => undefined
 ): string {
   const imageHint = row.attachments?.some((file) => isImageFile(file.name))
     ? `\n\n${BOT_CHAT_IMAGE_HINT}`
     : ''
-  const body = chatInput(row.text, row.attachments ?? undefined) + imageHint
+  const sources = quoteSourcesNote(row.text, row.quotes ?? [], refOf)
+  const body = chatInput(row.text, row.attachments ?? undefined) + imageHint + (sources && `\n\n${sources}`)
   const reply = row.replyTo ? quoted(row.replyTo) : undefined
   if (!reply || reply.botId !== row.botId) return body
-  // It answers a question that message carries (its bubble, or a nudge of it; one of several a reply asked): the
-  // question's own words, and, after the bot went ahead with its default, that it did.
-  const asked = row.questionId ? question?.(row.questionId) : undefined
-  if (!row.questionId || reply.author !== 'bot' || (reply.questionId !== row.questionId && asked?.messageId !== row.replyTo)) return `${replyLine(reply)}\n\n${body}`
-  if (asked?.status === 'defaulted' && row.id && asked.answerMessage === row.id) return `${lateLineOf(asked)}\n\n${body}`
-  // A thread's question the bot showed them: it passes their answer on by the question's id (docs/plans/owner-answer-relay.md).
-  if (asked?.spec.relay?.parts) return `${relayCardAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
-  if (asked?.spec.relay) return `${relayAnsweringLine(asked.spec.question, asked.spec.relay.title, row.questionId)}\n\n${body}`
-  return `${answeringLine(asked?.spec.question ?? reply.text)}\n\n${body}`
+  return `${answered.length > 1 ? answeringTogetherLine(answered) : answered[0] ? answeringLineOf(answered[0].question) : replyLine(reply, refOf(row.replyTo!))}\n\n${body}`
+}
+
+/**
+ * The line before an answer to one of the bot's questions: the question's own words, and, after the bot went ahead with
+ * its default, that it did. A thread's question the bot showed them is passed on by its id (docs/plans/owner-answer-relay.md).
+ */
+function answeringLineOf(question: BotQuestionRow): string {
+  const { relay, question: words } = question.spec
+  if (question.status === 'defaulted') return lateLineOf(question)
+  if (relay?.parts) return relayCardAnsweringLine(words, relay.title, question.id)
+  return relay ? relayAnsweringLine(words, relay.title, question.id) : answeringLine(words)
+}
+
+/** The line before one reply to a message that asked several questions: each it answers, by its number there. */
+function answeringTogetherLine(answered: ReadonlyArray<{ number: number; question: BotQuestionRow }>): string {
+  return `(Answering ${answeredTogetherLines(answered.map(({ number, question: { id, spec } }) => ({
+    number, question: spec.question, ...(spec.relay ? { note: `(your thread "${cutQuote(spec.relay.title)}" asked it: to pass this whole reply on to that thread as theirs, call request_answer with ownerReply "${id}" and no answers)` } : {})
+  })), REPLY_QUOTE_CHARS)})`
 }
 
 /** The line before the owner's answer to a thread's question the bot showed them: which thread, and how to pass it on. */
@@ -286,15 +294,6 @@ export function answeringLine(question: string): string {
   return `(Answering your question: "${cutQuote(question)}")`
 }
 
-/**
- * The line before an owner's message that did not answer the bot's open question (it moved on): what was asked, and
- * that the bot asks again if it still needs to know.
- */
-export function movedOnLine(spec: Pick<BotQuestionSpec, 'question' | 'choices' | 'other'>): string {
-  const choices = plainChoices(spec)
-  return `(You had asked: "${cutQuote(spec.question)}"${choices ? ` (${choices})` : ''}. If this message answers it, go on from there; if you still need to know, ask again.)`
-}
-
 /** A quoted message as one line, cut to `REPLY_QUOTE_CHARS`. */
 function cutQuote(value: string): string {
   const text = value.replace(/\s+/g, ' ').trim()
@@ -309,12 +308,13 @@ const REPLY_QUOTE_CHARS = 600
 
 /**
  * The line before the owner's message when it replies to an earlier one, so the bot knows what "this" or "done" is
- * about: the bot's own message, or one the owner wrote before.
+ * about: the bot's own message, or one the owner wrote before. `ref` is what the bot's history calls it (`j12`), which tells
+ * it from another message of the same words.
  */
-export function replyLine(quoted: QuotedMessage): string {
+export function replyLine(quoted: QuotedMessage, ref?: string): string {
   const applets = (quoted.attachments ?? []).flatMap((file) => (file.applet ? [file.applet] : []))
   const cut = cutQuote(withAppletNames(quoted.text || plainCards(quoted.cards), applets))
-  return quoted.author === 'bot' ? `(Replying to your message: "${cut}")` : `(About their earlier message: "${cut}")`
+  return quoted.author === 'bot' ? `(Replying to your message${ref ? ` ${ref}` : ''}: "${cut}")` : `(About their earlier message${ref ? ` ${ref}` : ''}: "${cut}")`
 }
 
 /** One match from searching personal bots and their owner-visible chats. */
@@ -358,10 +358,10 @@ interface BotChatSendInput {
   attachments?: BotChatFile[]
   clientRequestId: string
   replyTo?: string
-  /** Which of the questions `replyTo` asked together the reply answers (its "Other…"); else the first still open. */
-  questionId?: string
   spoken?: true
-  from?: { limit: PermissionMode; node?: string; offers?: 1 | 2; run?: string }
+  /** Where the text's quotes were selected (`SentQuoteSource`); one in another chat is dropped. */
+  quotes?: readonly SentQuoteSource[]
+  from?: BotOwnerTurn
 }
 
 export class BotChatService {
@@ -371,6 +371,8 @@ export class BotChatService {
     now(): number
     /** The models the owner may pick by hand (#673): each ready entry's models that can hold a bot here (`BotModelChooser.pickable`). */
     modelOptions?(): Promise<BotModelOption[]>
+    /** The model New bot starts on while the owner's last bot gives none (`BotModelResolver.suggested`). */
+    suggestedModel?(): Promise<BotModelPick | undefined>
     /** The app's model listing, narrowed to `modelOptions` for the model picker Runs on shows. */
     modelListing?(): Promise<LlmProviderOption[]>
     canHoldBot?(instanceId: string, policy: RunPolicy, model?: string): Enforceability
@@ -378,12 +380,10 @@ export class BotChatService {
     images?: BotChatImages
     /** This computer's name, as the rest of the app shows it. */
     computerName?(): string
-    /** The person's other computers, online or not, with whether this computer has Full bot access there. */
+    /** The person's other computers, online or not, with whether this computer has Full there. */
     otherComputers?(): Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }>
-    /** Which devices reach each bot (`BotEngineHost.deviceAccess`). */
-    deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget' | 'needsSnapshot'>
-    /** The owner's other devices New bot's Devices step lists (`BotReachPort.devices`); undefined while Bridge is off. */
-    devices?(): Promise<BotDeviceChoice[] | undefined>
+    /** Which bots are private (`BotEngineHost.privacy`). */
+    privacy?: Pick<BotPrivacyStore, 'private' | 'set'>
     /** The pictures from the web its chats show (`bots.chat.webPicture`), kept by the profile's service. */
     webPictures?(): WebPictures
     /** Which pictures from the web an applet of its chats shows. */
@@ -393,7 +393,7 @@ export class BotChatService {
     /** Draws them as wide as their boxes. Default the process's one. */
     pictureThumbs?: PictureThumbs
     /** Which bots take offered messages (issue #2490). Absent: none does. */
-    offerAccess?: Pick<BotOfferAccessStore, 'open'>
+    offerAccess?: Pick<BotSwitchStore, 'open' | 'set'>
   }) {
     engine.events.on('changed', (event: { botId?: string }) => this.releaseSpokenSoon(event.botId))
   }
@@ -423,12 +423,15 @@ export class BotChatService {
   }
 
   /**
-   * Whether a question the bot's chat waits on still holds what was said to it: it is open, or its answer has a turn
-   * that has not started, which the words follow. A thread's question it showed, and one its work asked, hold nothing.
+   * Whether a question the bot's chat waits on still holds what was said to it: it is open and the owner has written
+   * nothing past it since it was shown, or its answer has a turn that has not started, which the words follow. A thread's
+   * question it showed, one its work asked, and one it asked of its own accord hold nothing.
    */
   private spokenHeldBack(botId: string): boolean {
+    const past = this.store.ownerWrotePastSeq(botId)
     // A chat Group's question is asked there, not on this chat's screen.
-    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')) ||
+    return this.store.openChatQuestions(botId).some((question) => !question.spec.relay && !this.engine.chat.ownAccord(question.activationId) && !isGroupTurnKey(this.store.activation(question.activationId)?.idempotencyKey ?? '')
+      && (this.store.message(question.messageId!)?.seq ?? 0) > past) ||
       this.store.laneActivations(botId, 'chat', ['queued']).some((row) => row.idempotencyKey.startsWith('answer:') || row.idempotencyKey.startsWith('question:'))
   }
 
@@ -442,8 +445,8 @@ export class BotChatService {
         this.store.dropSpokenWaits(botId, wait.activationId)
         const said = wait.messages.flatMap((id) => this.store.message(id) ?? []).filter((row) => !this.store.messageForgotten(botId, row.id))
         if (!said.length) continue
-        const prompt = said.map((row) => messageInput({ ...row, questionId: undefined }, (id) => this.store.message(id))).join('\n\n')
-        const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, wait.owner, { spoken: true })
+        const prompt = said.map((row) => messageInput(row, (id) => this.store.message(id), [], (id) => this.store.messageRef(botId, id))).join('\n\n')
+        const refused = this.engine.queueChatInTx(botId, wait.key, prompt, wait.activationId, undefined, { starter: starterOfOwner(wait.node === undefined ? undefined : { node: wait.node }), spoken: true })
         queued.push({ activationId: wait.activationId, ...(refused ? { refused } : {}), messages: said.map((row) => row.id) })
       }
     })
@@ -460,27 +463,25 @@ export class BotChatService {
   }
 
   private summaryOf(botId: string): BotSummary {
-    return this.withReach(this.engine.chat.summary(this.engine.definitionOf(botId), this.options.now()))
+    return this.withState(this.engine.chat.summary(this.engine.definitionOf(botId), this.options.now()))
   }
 
   private detailOf(botId: string): BotDetail {
     const detail = this.engine.chat.detail(this.engine.definitionOf(botId), this.options.now())
-    return { ...detail, summary: this.withReach(detail.summary) }
+    const offers = this.options.offerAccess?.open(botId)
+    return { ...detail, summary: this.withState(detail.summary), ...(offers !== undefined ? { offers } : {}) }
   }
 
   /**
-   * The summary with which devices reach the bot, for the menu's Make private (this computer alone, or other devices
-   * too: a list, or every device), the key its face picture was drawn from, so the app draws it again only when that changes
-   * (`bots.facePicture.save`), and its open browser tab (`browser`).
+   * The summary with whether the bot is private, the key its face picture was drawn from, so the app draws it again only
+   * when that changes (`bots.facePicture.save`), and its open browser tab (`browser`).
    */
-  private withReach(summary: BotSummary): BotSummary {
-    const access = this.options.deviceAccess?.get(summary.id).access
-    const reach = access?.mode === 'chosen' && access.nodes.length === 0 ? 'this_computer' : access?.mode
+  private withState(summary: BotSummary): BotSummary {
     const key = this.engine.facePictureKey(summary.id)
     const browser = this.engine.browserTabSummary(summary.id)
     return {
       ...summary,
-      ...(reach ? { reach } : {}),
+      ...(this.options.privacy?.private(summary.id) ? { private: true as const } : {}),
       facePicture: key ? { key } : {},
       ...(browser ? { browser } : {})
     }
@@ -724,6 +725,40 @@ export class BotChatService {
     }
   }
 
+  /** The profile's open secret cards (`SecretRequests`), set with the store above. */
+  private secretRequests?: () => BotSecretRequestsPort
+
+  setSecretRequests(requests: () => BotSecretRequestsPort): void {
+    this.secretRequests = requests
+  }
+
+  /** The secrets the bot waits for (`bots.secrets.requests.list`): all kept with its chat thread, never a value. */
+  secretRequestsList(botId: string): { requests: SecretRequestView[] } {
+    const { threadId } = this.secretHome(botId)
+    return { requests: this.secretRequests?.().list(threadId) ?? [] }
+  }
+
+  /**
+   * A person's answer on one of those cards. What the card shows as a refusal comes back as one (another bot's request
+   * reads as ended); nothing returned or thrown holds the value.
+   */
+  secretRequestsAnswer(botId: string, requestId: string, answer: { value: unknown; keep: unknown } | 'use_saved' | 'decline'): BotSecretAnswered {
+    const { threadId } = this.secretHome(botId)
+    const requests = this.secretRequests?.()
+    if (!requests) throw new BotEngineError('secrets_unavailable', 'Secrets cannot be shared here.')
+    try {
+      if (answer === 'decline') {
+        requests.decline(threadId, requestId)
+        return { ok: true }
+      }
+      const { name } = answer === 'use_saved' ? requests.useSaved(threadId, requestId) : requests.answer(threadId, requestId, answer.value, answer.keep)
+      return { ok: true, name }
+    } catch (error) {
+      if (error instanceof SecretRequestError) return { ok: false, code: error.code, error: error.message }
+      throw secretRefusal(error)
+    }
+  }
+
   secretHome(botId: string): { threadId: string; allowed: boolean } {
     this.engine.definitionOf(botId)
     const threadId = this.store.registry(botId)?.homeThreadId
@@ -738,24 +773,14 @@ export class BotChatService {
    * The models (#673, `slots`) are the owner's picks on every row, each offered now: one that is not is refused in plain
    * words, never swapped for another. The bot names itself and says its first message on its Talk pick. An app from
    * before rows sends one `model` by name (on every row), and one from before picks none (by usage).
-   * `access`: which devices reach it (New bot's Devices step, or the device that made it). Absent, this computer alone;
-   * an older app's Everywhere (`all`) is this computer alone too. It is saved before the bot is published, so a device
-   * outside it never lists the bot, not even for a moment; a repeat that finds the bot made changes nothing. `sandbox`: New
-   * bot's Sandbox step, written with the bot, before its first turn; absent, the default.
+   * It isn't private. `sandbox`: New bot's Sandbox step, written with the bot, before its first turn; absent, the default.
    */
-  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[] }): Promise<{ bot: BotSummary }> {
+  async create(input: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; sandbox?: NewBotSandbox; extensions?: string[]; starter: Starter }): Promise<{ bot: BotSummary }> {
     // New bot's Extensions step (opt-in, Mousse Extensions Rule 7): installed extensions the owner ticked, approved with
     // the bot's first grant. None ticked: the grant has no `extensions` and hashes as every bot's did before.
     if (input.extensions !== undefined && (!Array.isArray(input.extensions) || input.extensions.length > MAX_NEW_BOT_EXTENSIONS || !input.extensions.every((id) => typeof id === 'string' && botExtensionIdValid(id))))
       throw new BotEngineError('invalid_params', 'An extension id is invalid.')
     const extensions = normalizeBotExtensions(input.extensions)
-    const access = input.access ? newBotAccessOf(input.access) : DEFAULT_BOT_DEVICE_ACCESS
-    if (input.access) {
-      const problem = botDeviceAccessProblem(access)
-      if (problem) throw new BotEngineError('invalid_params', problem)
-      // Without a place to keep the choice, a bot that should reach other devices is not made at all.
-      if (!this.options.deviceAccess && access.mode !== 'this_computer') throw new BotEngineError('invalid_params', 'Which devices reach a bot can only be set on its own computer.')
-    }
     const description = input.description.trim()
     if (!description || description.length > MAX_BOT_DESCRIPTION_CHARS) throw new BotEngineError('invalid_params', `Say what the bot should do in 1 to ${MAX_BOT_DESCRIPTION_CHARS} characters.`)
     const given = input.name?.trim()
@@ -813,40 +838,31 @@ export class BotChatService {
       await this.engine.finishCreation(key)
       return { bot: this.summaryOf(raced.botId) }
     }
-    // Which devices reach it is saved first: the bot is listed nowhere until `createBot` publishes it, and from then on
-    // every list and call reads this choice. A crash between the two leaves only a choice for a bot that does not exist,
-    // which the next start takes off (`BotDeviceAccessStore.dropBots`); a retry makes the bot under a new id.
-    const held = this.holdNewBot(botId, access)
-    try {
-      this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen) }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
-    } catch (error) {
-      // Not published: its choice goes too. Published but a later step failed: the choice stays with the bot.
-      if (held && !this.store.registry(botId)) {
-        try { this.options.deviceAccess?.forget(botId) } catch { /* the next start takes it off */ }
-      }
-      throw error
-    }
-    await this.engine.enqueueChat(botId, key, firstMessagePrompt(description, !named.chosen))
+    // Not private, also where what is stored can't be read and so every other bot is.
+    this.options.privacy?.set(botId, false)
+    this.engine.createBot(definition, { key, input: firstMessagePrompt(description, !named.chosen), starter: input.starter }, input.sandbox ? { sandbox: input.sandbox.sandbox, network: { kind: input.sandbox.network.kind } } : undefined)
+    await this.engine.finishCreation(key)
     return { bot: this.summaryOf(botId) }
   }
 
   /**
-   * Saves which devices reach a bot about to be made; true when something was written. This computer alone (the default)
-   * is written only when what a bot without a choice reads is something else (an earlier build's every device, before
-   * the snapshot), so a bot made the usual way leaves the file as it is, and the snapshot never widens a new bot. A
-   * choice that can't be saved refuses the create.
+   * `bots.private.set`: a private bot is seen on this computer alone. It takes no offered messages either (issue #2490),
+   * closed first, so it never shows as private while it still takes them.
    */
-  private holdNewBot(botId: string, access: BotDeviceAccess): boolean {
-    const store = this.options.deviceAccess
-    if (!store) return false
-    const stored = store.get(botId)
-    if (access.mode === 'this_computer' && !store.needsSnapshot() && stored.access.mode === 'this_computer' && !stored.unreadable) return false
-    try {
-      store.set(botId, access)
-    } catch {
-      throw new BotEngineError('bot_create_failed', "Which devices reach the bot couldn't be saved, so it wasn't made. Try again.")
-    }
-    return true
+  setPrivate(botId: string, on: boolean): { bot: BotSummary } {
+    this.engine.definitionOf(botId)
+    if (!this.options.privacy) throw new BotEngineError('invalid_params', 'A bot is made private on its own computer.')
+    if (on) this.options.offerAccess?.set(botId, false)
+    this.options.privacy.set(botId, on)
+    this.engine.privacyChanged(botId)
+    return { bot: this.summaryOf(botId) }
+  }
+
+  /** `bots.offers.set`: whether the bot takes offered messages (`BotDetail.offers`). */
+  setOffers(botId: string, open: boolean): BotDetail {
+    this.engine.definitionOf(botId)
+    this.options.offerAccess?.set(botId, open)
+    return this.detailOf(botId)
   }
 
   /**
@@ -884,8 +900,8 @@ export class BotChatService {
   }
 
   /** `bots.delete`: archived now, purged after 30 days. */
-  delete(botId: string): Promise<{ purgeAt: string }> {
-    return this.engine.remove(botId)
+  delete(botId: string, by: Starter): Promise<{ purgeAt: string }> {
+    return this.engine.remove(botId, by)
   }
 
   /**
@@ -913,7 +929,7 @@ export class BotChatService {
     for (const id of this.engine.openBrowserAskMessages()) ids.add(id)
     return [...ids]
       .map((id) => this.store.message(id))
-      .filter((row): row is BotMessageRow => row?.botId === botId && row.author === 'bot' && !outOfSightRow(row.kind, row.id))
+      .filter((row): row is BotMessageRow => row?.botId === botId && row.author === 'bot' && !outOfSightRow(row.kind, row.id) && !this.engine.chat.ofGroup(row))
       .sort((a, b) => a.seq - b.seq)
       .map((row) => this.engine.chat.toMessage(row))
       .filter(waitsOnOwner)
@@ -1041,7 +1057,8 @@ export class BotChatService {
    */
   async chatListShown(botId: string, page: { beforeSeq?: number; limit?: number } = {}, files?: PictureFiles): Promise<ReturnType<BotChatService['chatList']>> {
     const listed = this.chatList(botId, page)
-    return { ...listed, messages: await this.withPictures(botId, listed.messages, files) }
+    const shown = await this.withPictures(botId, [...listed.messages, ...(listed.open ?? [])], files)
+    return { ...listed, messages: shown.slice(0, listed.messages.length), ...(listed.open ? { open: shown.slice(listed.messages.length) } : {}) }
   }
 
   /** `messages` of `botId` with the pictures they show described (`withMessagePictures`). */
@@ -1087,10 +1104,10 @@ export class BotChatService {
    */
   /**
    * `bots.botMessage.send` from another computer: a message from one of the owner's bots there to bot `botId` here
-   * (`BotEngine.receiveBotMessage`), held to that computer's limit (`from`). Answered once the message is kept.
+   * (`BotEngine.receiveBotMessage`). Answered once the message is kept.
    */
-  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; message: string; messageId: string; since?: string; from: BotOwnerTurn; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
-    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), device: input.from, ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
+  async botMessageAccept(input: { botId: string; sender: { node: string; botId: string; name: string; chain: number }; starter: Starter; message: string; messageId: string; since?: string; origin?: 'webhook' | 'bot'; replyChannel?: true }): Promise<{ replayed?: true }> {
+    return this.engine.receiveBotMessage({ botId: input.botId, from: input.sender, starter: input.starter, message: input.message, messageId: input.messageId, ...(input.since ? { since: input.since } : {}), ...(input.origin ? { origin: input.origin } : {}), ...(input.replyChannel ? { replyChannel: true as const } : {}) })
   }
 
   /** `bots.reach.list`: bots of other computers the owner may tag in bot `botId`'s chat here (`BotEngine.reachable`). */
@@ -1099,8 +1116,8 @@ export class BotChatService {
   }
 
   /** `bots.botMessage.outbox` from another computer: what bot `botId` keeps waiting for it (`BotEngine.outboxFor`). */
-  async botOutbox(input: { botId: string; node: string }): Promise<{ items: BotOutboxItem[]; more?: true }> {
-    return this.engine.outboxFor(input.botId, input.node)
+  async botOutbox(input: { botId: string; node: string; readsStarters: boolean }): Promise<{ items: BotOutboxItem[]; more?: true }> {
+    return this.engine.outboxFor(input.botId, input.node, input.readsStarters)
   }
 
   /** `bots.botMessage.outboxOutcome` from another computer: what became of one it pulled (`BotEngine.outboxOutcome`). */
@@ -1113,7 +1130,7 @@ export class BotChatService {
    * `bots.botMessage.carry` from another computer: a message it carries to bot `botId` here from a bot of a third
    * computer (`BotEngine.receiveCarried`). Answers what became of it, with why when refused (`BotCarryRefusal`).
    */
-  async botCarryAccept(input: { botId: string; node: string; message: BotCarriedMessage }): ReturnType<BotEngine['receiveCarried']> {
+  async botCarryAccept(input: { botId: string; node: string; starter: Starter; message: BotCarriedMessage }): ReturnType<BotEngine['receiveCarried']> {
     return this.engine.receiveCarried(input)
   }
 
@@ -1121,18 +1138,17 @@ export class BotChatService {
    * `bots.botMessage.news` from another computer: the bot there that bot `botId` here messaged asked the owner or
    * answered (`BotEngine.receiveRelayNews`). Answered once its turn is queued.
    */
-  async botNewsAccept(input: { botId: string; from: { node: string; botId: string; name: string }; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
+  async botNewsAccept(input: { botId: string; from: { node: string; botId: string; name: string }; starter: Starter; messageId: string; newsId: string; news: BotRelayNews }): Promise<{ replayed?: true }> {
     return this.engine.receiveRelayNews(input)
   }
 
   /**
-   * `bots.threadMessage.send` from another computer: a thread's agent there, whose person tagged bot `botId`, sends it a
-   * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there, held to
-   * that computer's limit (`from`). Answered once the turn is queued; a retry under the same id is `replayed`.
+   * `bots.threadMessage.send` from another computer: a thread's agent there, in a thread that tags bot `botId`, sends it a
+   * message (`BotEngine.threadMessage` with `tagged`), named by that computer's node and the thread's id there. Answered once the turn is queued; a retry under the same id is `replayed`.
    */
-  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; from: BotOwnerTurn & { checkedWriters?: readonly string[] }; webhookRooted?: true }): Promise<{ replayed?: true }> {
+  async threadMessageAccept(input: { botId: string; thread: { node: string; threadId: string; title: string }; message: string; messageId: string; starter: Starter; webhookRooted?: true }): Promise<{ replayed?: true }> {
     const sent = await this.engine.threadMessage(input.botId, qualifyId(input.thread.node, input.thread.threadId), {
-      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, device: input.from,
+      message: input.message, title: input.thread.title, requestKey: input.messageId, tagged: true, node: input.thread.node, starter: input.starter,
       ...(input.webhookRooted ? { webhookRooted: input.webhookRooted } : {})
     })
     return sent.replayed ? { replayed: true } : {}
@@ -1151,6 +1167,12 @@ export class BotChatService {
     return row?.clientRequestId ? row.botId : undefined
   }
 
+  /** `bots.chat.prepare`: the owner is about to talk to the bot (`BotEngine.prepareChat`). Writes and sends nothing. */
+  chatPrepare(botId: string): void {
+    this.engine.definitionOf(botId)
+    this.engine.prepareChat(botId)
+  }
+
   async chatAccept(input: BotChatSendInput): Promise<{ message: BotChatMessage }> {
     const { message, started } = await this.send(input)
     void started.catch((error: unknown) => {
@@ -1163,7 +1185,7 @@ export class BotChatService {
 
   /**
    * `bots.questions.answer`: the owner taps one of a question's answers. It is their reply to the question's bubble, the
-   * same as writing it (it answers the question, moves past any other open one and starts or continues a chat turn), but
+   * same as writing it (it answers that question, leaves any other open, and starts or continues a chat turn), but
    * the turn it starts is not one the owner's own words started (`answer:`, not `chat:`): the label is the bot's words,
    * so it never lets the bot switch models. A question already answered, or no
    * longer open, is refused before anything is written. A repeat of `clientRequestId` returns the first answer.
@@ -1189,7 +1211,7 @@ export class BotChatService {
    * which names the bot whose chat shows the card): an action of another bot can't be sent from it; one that is gone is
    * refused as it is without a bot.
    */
-  async answerAction({ forBot, botId, ...input }: { actionId: string; digest: string; answer: 'send' | 'not_now'; botId?: string; forBot?: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ status: string }> {
+  async answerAction({ forBot, botId, ...input }: { actionId: string; digest: string; answer: 'send' | 'not_now'; botId?: string; forBot?: string; from?: BotOwnerTurn }): Promise<{ status: string }> {
     const action = this.engine.actions.get(input.actionId)
     if (botId && action?.bot_id !== botId) throw new BotEngineError('not_found', 'No held action here.')
     if (forBot && action && action.bot_id !== forBot) throw new BotEngineError('bot_action_gone', "This can't be sent any more.")
@@ -1203,13 +1225,14 @@ export class BotChatService {
    * The owner's Skip on a question in the needs-you slot (`BotEngine.skipQuestion`): it closes, and what asked carries on
    * without the answer. No message is written: the question's bubble says "Skipped".
    */
-  async skipQuestion(input: { botId: string; questionId: string }): Promise<{ question?: BotChatMessage }> {
+  async skipQuestion(input: { botId: string; questionId: string; from?: BotOwnerTurn }): Promise<{ question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
-    await this.engine.skipQuestion(input.botId, input.questionId)
+    await this.engine.skipQuestion(input.botId, input.questionId, starterOfOwner(input.from))
     return this.bubbleOf(input.questionId)
   }
 
-  async answerQuestion(input: { botId: string; questionId: string; choice?: string; answers?: readonly BotCardAnswer[]; clientRequestId: string; from?: { limit: PermissionMode; node?: string } }): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
+  /** The owner's answer to one question, given where it is asked: a tap (`choice`), their own words (`text`), or a card's answers. */
+  async answerQuestion(input: { botId: string; questionId: string; choice?: string; text?: string; answers?: readonly BotCardAnswer[]; clientRequestId: string; from?: BotOwnerTurn }): Promise<{ message: BotChatMessage; question?: BotChatMessage }> {
     this.engine.definitionOf(input.botId)
     const existing = this.store.messageByRequest(input.clientRequestId)
     if (existing) {
@@ -1223,26 +1246,27 @@ export class BotChatService {
     // message, which answers the card with every answer, each a label or their words exactly as typed.
     const parts = question.lane === 'chat' ? question.spec.relay?.parts : undefined
     if (input.answers !== undefined || parts) {
-      if (!parts || input.choice !== undefined) throw new BotEngineError('invalid_params', parts ? 'Answer each of the card\'s questions, then send.' : 'Pick one of the question\'s answers.')
+      if (!parts || input.choice !== undefined || input.text !== undefined) throw new BotEngineError('invalid_params', parts ? 'Answer each of the card\'s questions, then send.' : 'Pick one of the question\'s answers.')
       const card = cardAnswersOf(input.answers, parts)
       if ('problem' in card) throw new BotEngineError('invalid_params', card.problem)
       const { message, started } = await this.send({ botId: input.botId, text: cardAnswerText(card), clientRequestId: input.clientRequestId, replyTo: question.messageId!, ...(input.from ? { from: input.from } : {}) }, { questionId: question.id, card })
       await started
       return { message, ...this.bubbleOf(question.id) }
     }
-    const choice = question.spec.choices.find((entry) => entry.label === input.choice)
-    if (!choice) throw new BotEngineError('invalid_params', 'Pick one of the question\'s answers.')
-    // A question the bot's work waits on: the tap answers the work, which goes on with it; no chat turn starts. Once the
-    // work ended (it went on with its default), a late tap is an ordinary reply to the chat (below).
+    const choice = question.spec.choices.find((entry) => entry.label === input.choice)?.label
+    const text = choice ?? input.text?.trim()
+    if (!text || (choice === undefined && !question.spec.other)) throw new BotEngineError('invalid_params', 'Pick one of the question\'s answers.')
+    // A question the bot's work waits on: the answer goes to the work, which goes on with it; no chat turn starts. Once the
+    // work ended (it went on with its default), a late answer is an ordinary reply to the chat (below).
     if (question.lane === 'run') {
-      const message = this.answerWork({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId }, [], question, choice.label)
+      const message = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, from: input.from }, [], [question], choice)
       if (message && message !== 'chat') return { message, ...this.bubbleOf(question.id) }
       if (!message) {
         const withdrawn = this.store.question(question.id)?.status === 'withdrawn'
         throw new BotEngineError(withdrawn ? 'question_closed' : 'question_answered', withdrawn ? 'This question is no longer open.' : 'This was already answered.')
       }
     }
-    const { message, started } = await this.send({ botId: input.botId, text: choice.label, clientRequestId: input.clientRequestId, replyTo: question.messageId!, ...(input.from ? { from: input.from } : {}) }, { questionId: question.id, choice: choice.label })
+    const { message, started } = await this.send({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: question.messageId!, ...(input.from ? { from: input.from } : {}) }, { questionId: question.id, ...(choice !== undefined ? { choice } : {}) })
     await started
     return { message, ...this.bubbleOf(question.id) }
   }
@@ -1263,9 +1287,10 @@ export class BotChatService {
   }
 
   /**
-   * The owner answers a question the bot's work waits on (issue #1123): a tap (`choice`), or a reply in their own words
-   * on its bubble. It is their answer to that work, not a chat message: their row belongs to the work (its activation,
-   * lane run), no chat turn starts, and no chat question is moved past. In one transaction the question is answered and
+   * The owner answers what the bot's work waits on (issue #1123): a tap (`choice`), or their own words, on one question
+   * or in reply to the message that asked several (`questions`, all of that one work; those still open are answered). It
+   * is their answer to that work, not a chat message: their row belongs to the work (its activation,
+   * lane run), and no chat turn starts. In one transaction the questions are answered and
    * the work goes on once a run slot is free (`answerWorkInTx`); answering one question wakes only its own work. A tap
    * stays the bot's label, never the owner's own words, and grants nothing. After the work went on with its default, the
    * answer reaches it as a note while it still runs or waits (`lateWorkAnswerInTx`), and `chat` says it ended: the
@@ -1277,17 +1302,19 @@ export class BotChatService {
    * `input.replyTo`: the bubble the owner replied on, already checked to be this bot's message of this question (the
    * question's own bubble or a nudge of it), kept as their message's quote; a tap quotes the question's bubble.
    */
-  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string }, saved: SavedBotAttachment[], question: BotQuestionRow, choice?: string): BotChatMessage | 'chat' | undefined {
-    if (this.workAnswerMode(question) === 'chat') return 'chat'
+  private answerWork(input: { botId: string; text: string; clientRequestId: string; replyTo?: string; from: BotOwnerTurn | undefined }, saved: SavedBotAttachment[], questions: readonly BotQuestionRow[], choice?: string): BotChatMessage | 'chat' | undefined {
+    if (questions.some((question) => this.workAnswerMode(question) === 'chat')) return 'chat'
     const closed = new Error('question no longer open')
     const toChat = new Error('work ended')
     let messageId: string
     try {
       messageId = this.store.db.transaction(() => {
-        const current = this.store.question(question.id)
-        const mode = current ? this.workAnswerMode(current) : undefined
-        if (mode === 'chat') throw toChat
-        if (!current?.messageId || !mode) throw closed
+        // Read again: one answered elsewhere meanwhile is left as it is.
+        const now = questions.flatMap(({ id }) => this.store.question(id) ?? [])
+        const open = now.filter((question) => this.workAnswerMode(question) === 'answer')
+        const current = open[0] ?? now.find((question) => this.workAnswerMode(question) === 'late')
+        if (!current && now.some((question) => this.workAnswerMode(question) === 'chat')) throw toChat
+        if (!current?.messageId) throw closed
         const posted = this.engine.chat.post({
           botId: input.botId,
           author: 'owner',
@@ -1300,9 +1327,9 @@ export class BotChatService {
           replyTo: input.replyTo ?? current.messageId,
           questionId: current.id
         })
-        const answered = mode === 'answer'
-          ? this.engine.answerWorkInTx(current.id, choice !== undefined ? { choice, by: 'owner', tapped: true } : { text: input.text, by: 'owner' }, posted.id)
-          : this.engine.lateWorkAnswerInTx(current.id, choice !== undefined ? { choice, tapped: true } : { text: input.text }, posted.id)
+        const answered = open.length
+          ? this.engine.answerWorkInTx(open.map(({ id }) => id), choice !== undefined ? { choice, by: 'owner', tapped: true } : { text: input.text, by: 'owner' }, posted.id, starterOfOwner(input.from))
+          : this.engine.lateWorkAnswerInTx(current.id, choice !== undefined ? { choice, tapped: true } : { text: input.text }, posted.id, starterOfOwner(input.from))
         if (!answered) throw closed
         // The owner wrote: the chat turn running now stops its calls known to only read, as for any of their messages.
         this.engine.ownerWroteInTx(input.botId, undefined)
@@ -1318,7 +1345,8 @@ export class BotChatService {
       this.engine.journalFailedFor(input.botId)
       throw new BotEngineError('bot_journal_failed', 'I can\'t save my work. Free some disk space.')
     }
-    this.engine.afterWorkAnswer(question.id)
+    // They share their bubble and their work.
+    this.engine.afterWorkAnswer(questions[0]!.id)
     return this.engine.chat.toMessage(this.store.message(messageId)!)
   }
 
@@ -1333,7 +1361,8 @@ export class BotChatService {
 
   /**
    * A question of this bot whose bubble is shown and that a tap may answer: open, or one the bot went ahead on with its
-   * default and the owner hasn't answered late yet. One the owner moved on from (a chat's) is closed.
+   * default and the owner hasn't answered late yet. One an older build closed when the owner wrote something else
+   * (`moved_on`) stays closed.
    */
   private questionToAnswer(botId: string, questionId: string): BotQuestionRow {
     const question = this.store.question(questionId)
@@ -1344,16 +1373,19 @@ export class BotChatService {
   }
 
   /**
-   * The question a reply on bot message `row` answers in words: the one it carries (its bubble, or a nudge of it). Of a
-   * reply that asked several (`PostInput.questionIds`), the one the owner's "Other…" named (`chosen`, when that message
-   * shows it), else its first one a tap has not answered yet.
+   * The questions a reply on bot message `row` answers in words: the one it carries (its bubble, or a nudge of it), and
+   * of a message that asked several (`PostInput.questionIds`), every one still open, all with that one reply.
    */
-  private repliedQuestion(row: BotMessageRow, chosen?: string): BotQuestionRow | undefined {
-    const named = chosen ? this.store.question(chosen) : undefined
-    if (named && named.botId === row.botId && named.messageId === row.id) return named
+  private repliedQuestions(row: BotMessageRow): BotQuestionRow[] {
     const first = row.questionId ? this.store.question(row.questionId) : undefined
-    if (!first || first.messageId !== row.id || first.status === 'open') return first
-    return this.store.activationQuestions(first.activationId).find((other) => other.messageId === row.id && other.status === 'open') ?? first
+    if (!first) return []
+    const open = this.askedIn(first).filter((question) => first.messageId === row.id && question.status === 'open')
+    return open.length ? open : [first]
+  }
+
+  /** The questions asked in the same message as `question`, itself among them, in the order their numbers have there. */
+  private askedIn(question: BotQuestionRow): BotQuestionRow[] {
+    return this.store.activationQuestions(question.activationId).filter((other) => other.messageId === question.messageId)
   }
 
   /** The question's bubble as it is now. */
@@ -1364,13 +1396,15 @@ export class BotChatService {
   }
 
   /**
-   * The owner's message, written or tapped (`tap`): its row and journal row first, in one transaction with what it does
-   * to the bot's questions (it answers the one its reply names, or the one tapped, and moves past any other open one)
+   * The owner's message, written or tapped: its row and journal row first, in one transaction with what it does
+   * to the bot's questions (it answers the one it was given on, `one`: a tap, a card's answers, or neither, its own words;
+   * else every one its reply's message still asks; and leaves every other open)
    * and with the chat turn it queues or joins; then the queued turn starts. `message` is the saved row; `started` settles
    * once the turn has started (or the message joined one). What `started` does synchronously (the queued turn taking the
    * lane) runs before this returns, so messages keep their order however the caller waits.
    */
-  private async send(input: BotChatSendInput, tap?: { questionId: string; choice: string } | { questionId: string; card: BotCardPartAnswer[] }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
+  private async send(input: BotChatSendInput, one?: { questionId: string; choice?: string; card?: BotCardPartAnswer[] }): Promise<{ message: BotChatMessage; started: Promise<void> }> {
+    const tap = one?.choice !== undefined || one?.card !== undefined
     // A bot being moved was snapshotted already: a message written here now would be lost when its copy is retired.
     if (this.engine.transfer.isTransferring(input.botId)) {
       throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Send this once the move finishes.')
@@ -1388,16 +1422,16 @@ export class BotChatService {
     // in their words; after the work went on with its default, their late answer to it while it still runs. Once that
     // question is no longer open (answered elsewhere), or its work ended, the reply is an ordinary message to the chat.
     // Words said in voice chat answer nothing (`mayAnswerCard`).
-    const onWork = !tap && input.replyTo && mayAnswerCard(input) ? this.store.message(input.replyTo) : undefined
-    const workQuestion = onWork?.botId === input.botId && onWork.author === 'bot' ? this.repliedQuestion(onWork, input.questionId) : undefined
-    const workMode = workQuestion ? this.workAnswerMode(workQuestion) : undefined
+    const onWork = !one && input.replyTo && mayAnswerCard(input) ? this.store.message(input.replyTo) : undefined
+    const workQuestions = (onWork?.botId === input.botId && onWork.author === 'bot' ? this.repliedQuestions(onWork) : [])
+      .filter((question) => ['answer', 'late'].includes(this.workAnswerMode(question) ?? ''))
     // The files are copied into the bot's files folder first: the bot reads its copies, so its grant needs nothing more.
     const copyFiles = async (): Promise<SavedBotAttachment[]> =>
       input.attachments?.length ? copyBotAttachments(this.engine.filesFolder(input.botId), input.attachments, this.options.now()) : []
     let workSaved: SavedBotAttachment[] | undefined
-    if (workQuestion && (workMode === 'answer' || workMode === 'late')) {
+    if (workQuestions.length) {
       workSaved = await copyFiles()
-      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id }, workSaved, workQuestion)
+      const answered = this.answerWork({ botId: input.botId, text, clientRequestId: input.clientRequestId, replyTo: onWork!.id, from: input.from }, workSaved, workQuestions)
       if (answered && answered !== 'chat') return { message: answered, started: Promise.resolve() }
       // Not taken by the work: an answer no longer open removed its copies, one to the chat keeps them.
       if (answered !== 'chat') workSaved = undefined
@@ -1410,15 +1444,14 @@ export class BotChatService {
     // A reply names a message of this bot's chat; any other id is dropped, never shown or sent.
     const quoted = input.replyTo ? this.store.message(input.replyTo) : undefined
     const replyTo = quoted && quoted.botId === input.botId ? quoted : undefined
+    const quotes = this.quotesHere(input.botId, input.quotes ?? [])
     // A tap is the owner's reply too, but not their own words: its turn can't act on their threads or models.
     const key = `${tap ? 'answer' : 'chat'}:${input.clientRequestId}`
-    // The owner wrote this: the turn it starts or continues may start, message and stop their threads, held to the
-    // limit of the device it came from (`BotOwnerTurn`; absent: this computer's own window).
-    // A device that takes offered messages says so; a turn it starts may offer it one (`bot_offer`), carrying back the
+    // The owner wrote this: the turn it starts or continues may start, message and stop their threads. A device that takes offered messages says so; a turn it starts may offer it one (`bot_offer`), carrying back the
     // run token of a message from the window that holds that chat's grant.
-    const from = input.from
-    const offers = from?.node && isOffersTaken(from.offers) ? { offers: from.offers, ...(from.offers === BOT_OFFERS_REPORTED && isRunToken(from.run) ? { run: from.run } : {}) } : {}
-    const owner: BotOwnerTurn = from ? { limit: from.limit, ...(from.node ? { node: from.node, ...offers } : {}) } : {}
+    const owner = input.from
+    const starter = starterOfOwner(owner)
+    const spoken = input.spoken ? { spoken: true as const } : {}
     let messageId: string
     let prompt = ''
     let refused: BotEngineError | undefined
@@ -1437,32 +1470,33 @@ export class BotChatService {
         const waits = mayAnswerCard(input) ? [] : this.store.spokenWaits(input.botId)
         if (!mayAnswerCard(input) && (waits.length > 0 || this.spokenHeldBack(input.botId))) {
           held = true
-          const behind = waits.find((wait) => wait.owner.node === owner.node && wait.owner.limit === owner.limit)
-          const wait = behind ?? { activationId: ownTurn, key, owner: { ...(owner.limit ? { limit: owner.limit } : {}), ...(owner.node ? { node: owner.node } : {}) }, messages: [] }
+          const behind = waits.find((wait) => wait.node === owner?.node)
+          const wait = behind ?? { activationId: ownTurn, key, ...(owner ? { node: owner.node } : {}), messages: [] }
           const posted = this.engine.chat.post({
             botId: input.botId, author: 'owner', kind: 'text', text, ...(saved.length ? { attachments: saved } : {}),
-            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...(replyTo ? { replyTo: replyTo.id } : {})
+            clientRequestId: input.clientRequestId, activationId: wait.activationId, lane: 'chat', ...spoken, quotes, ...(replyTo ? { replyTo: replyTo.id } : {})
           })
           this.store.holdSpoken(input.botId, { ...wait, messages: [...wait.messages, posted.id] })
           return posted.id
         }
         // Read in the transaction, so the turn is still running (or waiting) when the message joins it: one that ended
         // meanwhile is not joined, and the message starts a turn of its own.
-        joined = tap ? undefined : this.engine.chatTurnToJoinInTx(input.botId, owner)
+        joined = tap ? undefined : this.engine.chatTurnToJoinInTx(input.botId, starter)
         const activationId = joined ?? ownTurn
-        // The question this message answers: the one tapped, or the one its reply names (its bubble, or a nudge of it),
-        // when a tap could still answer it. Read in the transaction, so a tap on another device is never answered twice.
-        const asked = tap ? this.store.question(tap.questionId) : replyTo?.author === 'bot' && mayAnswerCard(input) ? this.repliedQuestion(replyTo, input.questionId) : undefined
+        // What this message answers: the one question it was given on, or each its reply's message still asks (its bubble,
+        // or a nudge of one), when a tap could still answer it. Read in the transaction, so a tap on another device is
+        // never answered twice.
+        const asked = one ? [this.store.question(one.questionId)!] : replyTo?.author === 'bot' && mayAnswerCard(input) ? this.repliedQuestions(replyTo) : []
         // A card of a thread's questions is answered only by its answers sent together, never by a reply in words or a
         // single tap; nor are those answers anything else's.
-        const card = tap && 'card' in tap ? tap.card : undefined
-        const answering = asked && asked.lane === 'chat' && asked.status === 'open' && Boolean(asked.spec.relay?.parts) === Boolean(card) ? asked : undefined
+        const card = one?.card
+        const answering = asked.filter((question) => question.lane === 'chat' && question.status === 'open' && Boolean(question.spec.relay?.parts) === Boolean(card))
         // A question the bot already went ahead on with its default (a chat's, or one whose work ended): the owner's late
         // answer, kept with the default, and the bot hears that it had gone ahead.
-        const late = !answering && !card && asked?.status === 'defaulted' && !asked.answer?.late && (asked.lane === 'chat' || this.workAnswerMode(asked) === 'chat') ? asked : undefined
-        const closed = asked?.status === 'withdrawn' || asked?.status === 'moved_on'
-        if (tap && !answering && !late) throw new BotEngineError(closed ? 'question_closed' : 'question_answered', closed ? 'This question is no longer open.' : 'This was already answered.')
-        const answers = answering ?? late
+        const late = answering.length || card ? undefined : asked.find((question) => question.status === 'defaulted' && !question.answer?.late && (question.lane === 'chat' || this.workAnswerMode(question) === 'chat'))
+        const closed = asked[0]?.status === 'withdrawn' || asked[0]?.status === 'moved_on'
+        if (one && !answering.length && !late) throw new BotEngineError(closed ? 'question_closed' : 'question_answered', closed ? 'This question is no longer open.' : 'This was already answered.')
+        const answers = late ? [late] : answering
         const posted = this.engine.chat.post({
           botId: input.botId,
           author: 'owner',
@@ -1472,29 +1506,32 @@ export class BotChatService {
           clientRequestId: input.clientRequestId,
           activationId,
           lane: 'chat',
+          ...spoken,
+          quotes,
           ...(replyTo ? { replyTo: replyTo.id } : {}),
-          ...(answers ? { questionId: answers.id } : {})
+          ...(answers[0] ? { questionId: answers[0].id } : {})
         })
-        if (answering) this.store.answerQuestion(answering.id, card ? { by: 'owner', card } : tap && 'choice' in tap ? { choice: tap.choice, by: 'owner', tapped: true } : { text, by: 'owner' }, posted.id)
-        if (late) this.store.lateAnswer(late.id, tap && 'choice' in tap ? { choice: tap.choice, tapped: true } satisfies BotQuestionLateAnswer : { text }, posted.id)
-        // Any other question still open is moved past: the owner wrote something else, and the bot hears what it had asked.
-        // The ones asked with the question answered stay open: the owner answers a batch one tap at a time.
-        const moved = this.store.moveOnQuestions(input.botId, posted.id, answers)
-        touched = [...(answers ? [answers] : []), ...moved]
-        const body = messageInput({ id: posted.id, botId: input.botId, text, attachments: saved, replyTo: replyTo?.id ?? null, ...(answers ? { questionId: answers.id } : {}) }, (id) => this.store.message(id), (id) => this.store.question(id))
+        const choice = one?.choice
+        for (const { id } of answering) this.store.answerQuestion(id, card ? { by: 'owner', card } : choice !== undefined ? { choice, by: 'owner', tapped: true } : { text, by: 'owner' }, posted.id)
+        if (late) this.store.lateAnswer(late.id, choice !== undefined ? { choice, tapped: true } satisfies BotQuestionLateAnswer : { text }, posted.id)
+        // Every other question stays open, with its buttons and its default: this message says nothing of it. The bot reads
+        // which are open in its situation (`BotEngine.openQuestionLines`), and settles one these words answer after all.
+        touched = answers
+        const body = messageInput({ botId: input.botId, text, attachments: saved, replyTo: replyTo?.id ?? null, quotes }, (id) => this.store.message(id),
+          answers.map(({ id }) => this.store.question(id)!).map((question) => ({ number: this.askedIn(question).findIndex(({ id }) => id === question.id) + 1, question })), (id) => this.store.messageRef(input.botId, id))
         // The late answer's line quotes the question and the default: kept with the question, so forgetting the bubble
         // finds it in the turn this message starts or continues.
         if (late) this.store.recordQuestionCopy(late.id, activationId, lateLineOf(this.store.question(late.id) ?? late))
-        prompt = [...moved.map((question) => movedOnLine(question.spec)), body].join('\n\n')
+        prompt = body
         // A message that joins a turn is read by it as it answers, or with its request: it starts no turn of its own.
         // Whatever it does, the chat turn running now stops its calls known to only read (`ChatQuickCalls.steered`).
         this.engine.ownerWroteInTx(input.botId, joined)
         // A turn under a chat's grant keeps its run token only while every message in it carries one; the message that
         // takes it off says so, since the turn was told its first message came with the chat allowed.
-        if (joined && this.store.narrowOwnerRun(joined, owner.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
+        if (joined && this.store.narrowOwnerRun(joined, owner?.run)) prompt = `${prompt}\n\n${OFFER_ALLOWED_DROPPED_LINE}`
         // A voice chat's message that joins a turn asks for a reply read aloud: the turn's steer or start says so, never its text.
         if (joined) this.engine.joinChatTurnInTx(input.botId, joined, posted.id, prompt, input.spoken)
-        else refused = this.engine.queueChatInTx(input.botId, key, prompt, ownTurn, owner, { spoken: input.spoken })
+        else refused = this.engine.queueChatInTx(input.botId, key, prompt, ownTurn, owner, { starter, spoken: input.spoken })
         return posted.id
       })
     } catch (error) {
@@ -1512,9 +1549,9 @@ export class BotChatService {
       return { message: this.engine.chat.toMessage(repeat), started: Promise.resolve() }
     }
     // A tag of a bot this computer can't list waits for the owner's other computers (`BotEngine.queueOwnerTags`).
-    if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text)
-    // The bubbles of the questions it answered or moved past show it, in every window.
-    for (const question of touched) for (const row of this.store.messagesForQuestion(question.id)) if (row.author === 'bot') this.engine.chat.republish(row.id)
+    if (!tap) this.engine.queueOwnerTags(input.botId, messageId, text, starter)
+    // The bubble of what it answered shows it, in every window.
+    for (const id of new Set(touched.flatMap((question) => this.store.messagesForQuestion(question.id)).filter((row) => row.author === 'bot').map((row) => row.id))) this.engine.chat.republish(id)
     const message = this.engine.chat.toMessage(this.store.message(messageId)!)
     if (held) {
       this.releaseSpokenSoon(input.botId)
@@ -1523,6 +1560,26 @@ export class BotChatService {
     // A turn that runs now takes it as it answers: nothing else starts.
     if (joined && this.store.activation(joined)?.status !== 'queued') return { message, started: Promise.resolve() }
     return { message, started: this.startAfterSend(input.botId, joined ?? ownTurn, refused) }
+  }
+
+  /**
+   * The quotes selected in this bot's chat, as they are kept and told to it. The words around one are left out when its
+   * message holds a password its memory keeps, of any length, or what looks like a key: a match by chance costs only those
+   * words, and the place still says which quote is meant. A quote of a message forgotten since it was selected goes as its
+   * words alone.
+   */
+  private quotesHere(botId: string, quotes: readonly SentQuoteSource[]): SentQuoteSource[] {
+    const hide = this.options.memory?.hiding(botId, { short: true }) ?? ((text: string) => text)
+    return quotes.flatMap((source) => {
+      const row = this.store.message(source.messageId)
+      if (row?.botId !== botId || (this.options.memory && this.store.messageForgotten(botId, source.messageId))) return []
+      const { before, after, ...place } = source
+      if (this.options.memory && this.store.quoteContextForgotten(botId, source.messageId)) return [place]
+      // Rendered Markdown can spell a forgotten password differently from the raw text scanned at Forget.
+      // Keep the location, but never copy draft context we cannot verify against the current source.
+      if (!row.text.includes(before ?? '') || !row.text.includes(after ?? '')) return [place]
+      return [[row.text, before ?? '', after ?? ''].every((text) => maskMemoryCredentials(hide(text)) === text) ? source : place]
+    })
   }
 
   /** After `send` saved the message: the turn queued with it starts when the chat lane is free. */
@@ -1540,27 +1597,24 @@ export class BotChatService {
   /**
    * Messages from another device whose chat turn has not started, from a device that can no longer reach the bot
    * (`lost`, read now): none is delivered. Its turn is cancelled and the chat says so in one line. A turn already running
-   * carries on, and so does the bot's work: they are the owner's, not the device's. A turn the device's message did not
-   * start (a wake, a held call's result) is held to the device too, but is not a message: it still runs, reading the
-   * owner's threads only (`BotEngine.ownerTurn`).
+   * carries on without the ones that joined it unread, and so does the bot's work, unless the device lost
+   * Full (`revokeDevice`).
    */
   async withdrawQueued(lost: (botId: string, node: string) => boolean): Promise<number> {
     const cancellations: Promise<boolean>[] = []
     let dropped = 0
-    for (const botId of this.engine.botIds()) {
-      for (const { owner, activationId } of this.store.spokenWaits(botId)) {
-        if (!owner.node || !lost(botId, owner.node)) continue
+    for (const { botId, spoken, turns, joined } of this.waitingWhere(lost)) {
+      // First: the end of the turn they joined would start one for them (`BotEngine.requeueChatNotes`).
+      this.store.applyWorkNotes(joined)
+      dropped += joined.length
+      for (const { activationId } of spoken) {
         this.store.dropSpokenWaits(botId, activationId)
         this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId, lane: 'chat', id: `bm_${activationId}_withdrawn` })
         dropped++
       }
-      for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) {
-        if (row.trigger.kind !== 'manual') continue
-        const ownerNode = memoryLaneOf(row) === 'chat' ? row.trigger.owner?.node : undefined
-        const nodes = row.trigger.threadMessageNodes ?? (ownerNode ? [ownerNode] : [])
-        if (!nodes.some((node) => lost(botId, node))) continue
+      for (const row of turns) {
         // stop cancels synchronously before it yields. Cancel every affected row before the first stop pumps the lane.
-        cancellations.push(this.engine.stop(row.id).then(() => {
+        cancellations.push(this.engine.stop(row.id, row.trigger.starter).then(() => {
           if (this.store.activation(row.id)?.status !== 'cancelled') return false
           this.engine.chat.post({ botId, author: 'bot', kind: 'notice', text: NOT_DELIVERED_TEXT, activationId: row.id, lane: 'chat', id: `bm_${row.id}_withdrawn` })
           return true
@@ -1570,17 +1624,38 @@ export class BotChatService {
     return dropped + (await Promise.all(cancellations)).filter(Boolean).length
   }
 
+  /** How many messages from the devices `nodes` wait for their turn: what `withdrawQueued` drops once they lose the bots. */
+  waitingFrom(nodes: readonly string[]): number {
+    return this.waitingWhere((_botId, node) => nodes.includes(node)).reduce((count, { spoken, turns, joined }) => count + spoken.length + turns.length + joined.length, 0)
+  }
+
+  private waitingWhere(lost: (botId: string, node: string) => boolean) {
+    return this.engine.botIds().map((botId) => {
+      const theirs = this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant', 'paused', 'blocked']).filter((row) => {
+        if (row.trigger.kind !== 'manual') return false
+        return (row.trigger.fromThread || memoryLaneOf(row) === 'chat') && devicesOf(row.trigger.starter).some((node) => lost(botId, node))
+      })
+      return {
+        botId,
+        spoken: this.store.spokenWaits(botId).filter(({ node }) => node !== undefined && lost(botId, node)),
+        turns: theirs.filter((row) => row.status === 'queued'),
+        /** The notes of the messages that joined a turn of theirs and that it hasn't read. */
+        joined: theirs.flatMap((row) => this.store.pendingWorkNotes(row.id).map((note) => note.id))
+      }
+    })
+  }
+
   /** `bots.chat.stop`: the chat lane's activation stops; with `activationId`, the turn the chat shows (`BotEngine.stopChat`). */
-  async chatStop(botId: string, activationId?: string): Promise<Record<string, never>> {
-    await this.engine.stopChat(botId, activationId)
+  async chatStop(botId: string, activationId: string | undefined, by: Starter): Promise<Record<string, never>> {
+    await this.engine.stopChat(botId, activationId, by)
     return {}
   }
 
   /** `bots.chat.clear` (`/clear`): the chat's messages are deleted; memory and the journal stay. */
-  async chatClear(botId: string): Promise<Record<string, never>> {
+  async chatClear(botId: string, by: Starter): Promise<Record<string, never>> {
     // What still waits goes with the chat: closing its question must not start it.
     this.store.dropSpokenWaits(botId)
-    await this.engine.clearChat(botId)
+    await this.engine.clearChat(botId, by)
     return {}
   }
 
@@ -1588,24 +1663,24 @@ export class BotChatService {
    * `bots.memory.wipe` (`/forget`): every memory entry is forgotten, or with `keep: 'saved'` the chat, its history and
    * the run notes go and the owner's entries and the bot's notes stay.
    */
-  async memoryWipe(botId: string, keep?: 'saved'): Promise<{ forgotten: number }> {
+  async memoryWipe(botId: string, keep: 'saved' | undefined, by: Starter): Promise<{ forgotten: number }> {
     this.memoryFor(botId)
     if (keep === 'saved') this.store.dropSpokenWaits(botId)
-    return { forgotten: await this.engine.wipeMemory(botId, keep) }
+    return { forgotten: await this.engine.wipeMemory(botId, keep, by) }
   }
 
   /** `bots.reset` (`/reset`): a fresh start; the bot's name, look, permissions and models stay. */
-  async reset(botId: string): Promise<{ bot: BotSummary }> {
+  async reset(botId: string, by: Starter): Promise<{ bot: BotSummary }> {
     this.memoryFor(botId)
     this.store.dropSpokenWaits(botId)
-    await this.engine.resetBot(botId)
+    await this.engine.resetBot(botId, by)
     return { bot: this.summaryOf(botId) }
   }
 
   /** `bots.work.stop`: one piece of work (or a scheduled run) of the bot stops; the chat goes on. */
-  async workStop(botId: string, workId: string): Promise<{ stopped: boolean }> {
+  async workStop(botId: string, workId: string, by: Starter): Promise<{ stopped: boolean }> {
     this.engine.definitionOf(botId)
-    const result = await this.engine.stopWork(botId, workId)
+    const result = await this.engine.stopWork(botId, workId, by)
     if (result === 'not_found') throw new BotEngineError('work_not_found', 'This bot has no such work.')
     return { stopped: result === 'stopped' }
   }
@@ -1615,8 +1690,8 @@ export class BotChatService {
     return this.engine.resumeBrowserAsk(botId, workId, askId)
   }
 
-  reminderSnooze(botId: string, messageId: string, choice: import('../../../shared/bots/personal/chat').BotSnoozeChoice): BotChatMessage {
-    this.engine.snoozeReminder(botId, messageId, choice)
+  reminderSnooze(botId: string, messageId: string, choice: import('../../../shared/bots/personal/chat').BotSnoozeChoice, starter: Starter): BotChatMessage {
+    this.engine.snoozeReminder(botId, messageId, choice, starter)
     return this.engine.chat.toMessage(this.store.message(messageId)!)
   }
 
@@ -1683,10 +1758,21 @@ export class BotChatService {
     return {}
   }
 
+  /** `bots.chat.bringUp`: something that waits comes into the chat (`BotEngine.bringUp`). */
+  bringUp(botId: string, messageId?: string): { message?: BotChatMessage } {
+    const row = this.engine.bringUp(botId, messageId)
+    return row ? { message: this.engine.chat.toMessage(row) } : {}
+  }
+
   /** `bots.chat.heard`: what the owner did not hear of the bot's replies in voice chat; it is told with its next turn. */
   noteHeard(botId: string, parts: HeardPart[]): Record<string, never> {
     this.engine.ownerHeard(botId, parts)
     return {}
+  }
+
+  /** `bots.chat.voiceAnswer`: what a device answers the bot's voice tools; only the one that was asked is taken. */
+  voiceAnswer(botId: string, askId: string, values: VoiceValues, from?: string): { taken: boolean } {
+    return { taken: this.engine.ownerVoiceAnswer(botId, askId, values, from) }
   }
 
   /** `bots.chat.markRead`: the owner has read up to `seq`. */
@@ -1723,7 +1809,7 @@ export class BotChatService {
    * The checks `answer` makes before it changes anything, without answering: for a caller that must refuse plainly
    * (a phone), and the ask's kind (`export_memory` needs a folder picker on this computer).
    */
-  askKind(botId: string, askId: string): 'permission' | 'export_memory' | 'let_alone' | 'threads' {
+  askKind(botId: string, askId: string): 'permission' | 'export_memory' | 'let_alone' {
     this.engine.definitionOf(botId)
     const escalation = this.store.escalation(askId)
     if (!escalation || escalation.botId !== botId) throw new BotEngineError('ask_not_found', 'No such ask.')
@@ -1732,8 +1818,7 @@ export class BotChatService {
     if (escalation.mode === 'wall' && this.store.activation(escalation.activationId)?.status === 'running')
       throw new BotEngineError('ask_not_ready', 'Wait until the bot finishes its message.')
     if (isSpecialAsk(escalation.permission) && escalation.permission.ask !== 'read_password' && escalation.permission.ask !== 'change_settings') return escalation.permission.ask
-    // "Use your threads" starts threads that run with full access: another device allows it only if it may run them so.
-    return 'tool' in escalation.permission && botGrantTool(escalation.permission.tool) === BOT_THREADS_PERMISSION ? 'threads' : 'permission'
+    return 'permission'
   }
 
   /** Checked read of one saved raster image attachment, downscaling large captures to fit the inline/tool budget. */
@@ -2045,11 +2130,11 @@ export class BotChatService {
    * `bots.schedules.add`: the owner gives the bot a schedule from the Automations page. A model picked by hand for it
    * (#673) is saved on the entry that offers it now, as a row's pick is (refused when none does), and like any pick it
    * runs there or not at all; its name is kept beside it for older builds. Without one, its runs take the Work rows.
-   * `from`: another device added it; its runs act on the owner's threads no wider than that device may here.
+   * `from`: another device added it.
    */
   async addSchedule(botId: string, when: BotSchedule['when'], prompt: string, model?: string, from?: BotOwnerTurn): Promise<BotDetail> {
     const pick = await this.scheduleChecked(botId, when, prompt, model)
-    this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner', false, from)
+    this.engine.addSchedule(botId, { when, prompt, ...(model && pick ? { model, pick } : {}) }, 'owner', starterOfOwner(from))
     return this.detailOf(botId)
   }
 
@@ -2088,7 +2173,7 @@ export class BotChatService {
       const pick = slots[row]
       return pick && !isPinned(pick) ? [[row, pick.model]] : []
     })) as Partial<Record<BotModelSlotKey, string>>
-    const { last: _last, reachOnCreate: _reach, lastEveryDevice: _every, sandboxOnCreate: _sandbox, devices: _devices, ...offered } = choices
+    const { last: _last, suggested: _suggested, sandboxOnCreate: _sandbox, ...offered } = choices
     const images = this.options.images ? { image: shownPick(this.engine.imagePick(botId)) } : {}
     // The custom slots, their picks shown as the rows' are: never what the sign-in was.
     const custom = this.engine.customSlots(botId).map((slot) => ({ name: slot.name, pick: shownPick(slot.pick)!, ...(slot.description ? { description: slot.description } : {}) }))
@@ -2098,9 +2183,10 @@ export class BotChatService {
   /**
    * `bots.model.choices`: what `bots.model.get` offers, before a bot exists (New bot's Runs on). `providers` are every
    * entry's models for the rows' picker, `last` the rows of the owner's newest bot with picks (null where one is not
-   * offered now).
+   * offered now, or its entry signs in another way since), `suggested` the model a bot starts on without them. New bot
+   * keeps Work under More options, so a last Work that may bill by use is not in `last`: nothing out of sight costs.
    */
-  async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows }> {
+  async modelChoices(): Promise<BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick }> {
     const options = await this.pickableOptions().catch(() => [])
     let listing: LlmProviderOption[] = []
     try {
@@ -2109,11 +2195,14 @@ export class BotChatService {
       // No listing now: the rows offer nothing to pick until it is back.
     }
     const remembered = this.engine.lastPicks()
-    const last = remembered ? shownRows(remembered) : undefined
     const lastMade = this.engine.lastMade()
-    const offeredNow = (pick: BotModelPick | null) => (pick && offeredOption(options, pick) ? pick : null)
-    // New bot's Devices step: the owner's other devices (phones too), offered only where the choice can be saved.
-    const devices = this.options.deviceAccess ? ((await this.options.devices?.().catch(() => undefined)) ?? []) : []
+    const lastRow = (row: BotModelSlotKey) => {
+      const pick = remembered?.[row]
+      const option = isPinned(pick) ? offeredOption(options, pick) : undefined
+      return pick && option && !identityChange(pick, option) && (row === 'talk' || option.unbilled) ? shownPick(pick) : null
+    }
+    const model = await this.options.suggestedModel?.().catch(() => undefined)
+    const suggested = model && offeredOption(options, model) ? model : undefined
     // The Images row (#1088): each ready entry's image models, or a line on what to add.
     let imageChoices: Pick<BotRunsOnChoices, 'imageProviders' | 'imagesMissing'> = {}
     if (this.options.images) {
@@ -2133,11 +2222,9 @@ export class BotChatService {
       providers,
       ...(unavailableProviders.length ? { unavailableProviders } : {}),
       ...imageChoices,
-      ...(last ? { last: { talk: offeredNow(last.talk), work: offeredNow(last.work) } } : {}),
-      ...(this.options.deviceAccess ? { reachOnCreate: true as const } : {}),
-      ...(lastMade && this.options.deviceAccess?.get(lastMade).access.mode === 'every_device' ? { lastEveryDevice: true as const } : {}),
+      ...(remembered ? { last: { talk: lastRow('talk'), work: lastRow('work') } } : {}),
+      ...(suggested ? { suggested } : {}),
       sandboxOnCreate: true,
-      ...(devices.length ? { devices } : {}),
       computer: 'this_computer',
       computers: this.computerChoices('new')
     }
@@ -2146,7 +2233,7 @@ export class BotChatService {
   /**
    * This computer, then the person's other computers. For a new bot (`new`) none of the others can be picked: a bot is
    * made on this computer. For an existing bot (`move`) one it can move to can be picked (picking it asks to move the
-   * bot), and one that needs Full bot access first says so. An offline computer says it is offline either way.
+   * bot), and one that gives this one no Full says so. An offline computer says it is offline either way.
    */
   private computerChoices(purpose: 'new' | 'move'): BotComputerChoice[] {
     let others: Array<{ node: string; name: string; online: boolean; fullBotAccess?: boolean }> = []
@@ -2161,7 +2248,7 @@ export class BotChatService {
         if (!other.online) return { id: other.node, name: other.name, offline: true, unavailable: `${other.name} is offline.` }
         if (purpose === 'new') return { id: other.node, name: other.name, unavailable: 'A bot runs on the computer that holds it.' }
         if (other.fullBotAccess) return { id: other.node, name: other.name }
-        return { id: other.node, name: other.name, unavailable: `Needs Full control on ${other.name}.` }
+        return { id: other.node, name: other.name, unavailable: `Needs Full on ${other.name}.` }
       })
     ]
   }
@@ -2262,8 +2349,8 @@ export class BotChatService {
   }
 
   /** `bots.schedules.setPaused`: Pause and Resume on an automation's row, from this computer or another device. */
-  setSchedulePaused(botId: string, scheduleId: string, paused: boolean): BotDetail {
-    if (!this.engine.setSchedulePaused(botId, scheduleId, paused)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
+  setSchedulePaused(botId: string, scheduleId: string, paused: boolean, starter: Starter): BotDetail {
+    if (!this.engine.setSchedulePaused(botId, scheduleId, paused, starter)) throw new BotEngineError('schedule_not_found', 'This bot has no such schedule.')
     return this.detailOf(botId)
   }
 
@@ -2326,8 +2413,8 @@ export class BotChatService {
   }
 
   /** Prepares a bot on this computer for transfer to another computer (quiesce, lock, snapshot). */
-  transferPrepare(botId: string, transferId: string) {
-    return this.engine.transfer.prepare(botId, transferId)
+  transferPrepare(botId: string, transferId: string, by: Starter) {
+    return this.engine.transfer.prepare(botId, transferId, by)
   }
 
   /** Reads a bounded chunk of a prepared transfer bundle or file. */
@@ -2336,17 +2423,17 @@ export class BotChatService {
   }
 
   /** Finalizes a prepared transfer on this computer (`commit` retires the source bot; `abort` rolls back). */
-  transferFinalize(botId: string, transferId: string, action: 'commit' | 'abort') {
-    return this.engine.transfer.finalize(botId, transferId, action)
+  transferFinalize(botId: string, transferId: string, action: 'commit' | 'abort', by: Starter) {
+    return this.engine.transfer.finalize(botId, transferId, action, by)
   }
 
   /** Stages a chunk of an incoming transferred bot bundle or file. */
-  transferImportStage(transferId: string, input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string }) {
+  transferImportStage(transferId: string, input: BotTransferPart) {
     return this.engine.transfer.importStage(transferId, input)
   }
 
   /** Verifies and atomically commits a staged bot transfer onto this computer. */
-  transferImportCommit(transferId: string, input: { bundleSize: number; bundleSha256: string; fileCount: number; access?: BotDeviceAccess; callerLimit?: PermissionMode }) {
+  transferImportCommit(transferId: string, input: { bundleSize: number; bundleSha256: string; fileCount: number; private?: true }) {
     return this.engine.transfer.importCommit(transferId, input)
   }
 
@@ -2357,6 +2444,8 @@ export class BotChatService {
 }
 
 /** A `/secform` refusal in words that never repeat what was typed; any other failure (a disk error) by kind only. */
+type BotSecretRequestsPort = Pick<SecretRequests, 'list' | 'answer' | 'useSaved' | 'decline'>
+
 function secretRefusal(error: unknown): BotEngineError {
   if (error instanceof BotEngineError) return error
   if (error instanceof SecretRequestError) return new BotEngineError(error.code === 'invalid' ? 'invalid_params' : 'share_gone', error.message)

@@ -1,7 +1,7 @@
 import type { HandlerContext } from './handlers'
 import { MMS_PROTOCOL_MAX_TEXT_LENGTH, PROTOCOL_METHODS } from './types'
 import type { ProtocolClientType, ProtocolConnectionEventType } from './types'
-import type { PermissionMode } from '../../shared/permissionMode'
+import type { Starter } from '../../shared/access'
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
 
 export interface TrustedProfileBinding {
@@ -24,8 +24,7 @@ export interface DomainConnectionContext {
   emitConnectionEvent?: (type: ProtocolConnectionEventType, data: unknown, signal?: AbortSignal) => Promise<void>
   /**
    * Set only on a routed call (`clientType: 'bridge'`): the person on another of the user's
-   * computers. `maxPermissionMode` is the highest mode this computer lets that device run a turn
-   * or a standing rule in (`net_node_policy`), read when the call started.
+   * computers.
    */
   readonly bridgeCaller?: BridgeCaller
 }
@@ -33,9 +32,10 @@ export interface DomainConnectionContext {
 export interface BridgeCaller {
   readonly node: string
   readonly user: string
-  readonly maxPermissionMode: PermissionMode
+  /** The devices the call came from, when others than `node` had a part in its work (`starterOfCall`). */
+  readonly starter?: Starter
   /**
-   * This computer gives that device Full control (`accessPresetOf(policy) === 'full'`), read when the call started: it
+   * The call has Full here, read when it started: it
    * has shell access as the owner here, so the folder rules for other computers (hidden, credential, home and Mousse
    * data folders) don't hold its folder picks back.
    */
@@ -66,6 +66,11 @@ export interface DomainMethod<T = unknown> {
    * (`refDeclarations.ts`). Required, so a method that forgets them does not compile.
    */
   readonly refs: MethodRefs
+  /**
+   * Its request may be larger than others (`MMS_PROTOCOL_MAX_TEXT_LENGTH`): one that names everyone in a Group. The
+   * connection still bounds it (`MMS_PROTOCOL_MAX_INBOUND_ENVELOPE_BYTES`), and `validate` checks what is in it.
+   */
+  readonly largeParams?: true
 }
 
 /** Per-daemon registration. Legacy handlers keep their existing dispatch behavior. */
@@ -125,7 +130,7 @@ export class DomainHandlerRegistry {
     let encoded: string | undefined
     try { encoded = JSON.stringify(params) }
     catch { throw new DomainRpcError('invalid_params', 'Request parameters must be JSON') }
-    if (encoded && Buffer.byteLength(encoded, 'utf8') > MMS_PROTOCOL_MAX_TEXT_LENGTH) throw new DomainRpcError('params_too_large', 'Domain request exceeds its size limit')
+    if (encoded && !entry.largeParams && Buffer.byteLength(encoded, 'utf8') > MMS_PROTOCOL_MAX_TEXT_LENGTH) throw new DomainRpcError('params_too_large', 'Domain request exceeds its size limit')
     if (params && typeof params === 'object' && !Array.isArray(params)) {
       const claimed = (params as Record<string, unknown>).profileId
       if (claimed !== undefined && entry.scope === 'profile' && claimed !== binding?.profileId) {

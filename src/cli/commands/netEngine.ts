@@ -21,6 +21,7 @@ import {
   type NetEngineReach,
   type NetEngineStatus
 } from '../../shared/netEngine/local'
+import { isLevel, type GivenAccess } from '../../shared/access'
 import { NET_ENGINE_HELP } from '../help'
 
 /** What a `net-engine` command line asks for, checked before anything connects. */
@@ -29,8 +30,7 @@ export type NetEngineCliRequest =
   | { kind: 'devices' }
   /** `way`: the way the device comes in by to pair. */
   | { kind: 'invite'; way: NetEngineWay }
-  /** `both`: the other computer may use this one too (Connect's "Also let"); unset pairs one way. */
-  | { kind: 'join'; ticket: string; yes: boolean; both: boolean }
+  | { kind: 'join'; ticket: string; yes: boolean }
   | { kind: 'remove'; device: string }
   | { kind: 'addresses'; device: string; routes: string[] }
   | { kind: 'routes'; config: NetEngineRoutesChange; test: boolean }
@@ -121,9 +121,7 @@ export function prepareNetEngineCommand(args: ParsedArgs): NetEngineCliRequest {
         invalid('This link is damaged. Ask for a new one.')
       }
       const yes = args.flags.get('yes')
-      const both = args.flags.get('both')
-      if (both !== undefined && both !== true) invalid('--both takes no value.')
-      return { kind: 'join', ticket: first, yes: yes === true, both: both === true }
+      return { kind: 'join', ticket: first, yes: yes === true }
     }
     case 'remove':
       if (!first || rest.length) invalid('net-engine remove takes one device.')
@@ -497,7 +495,8 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       answered.add(approval.request)
       const answer = io.tty ? await io.ask(`Is ${approval.name} (${approval.device}) next to you? [y/N] `) : undefined
       const yes = /^y(es)?$/i.test(answer?.trim() ?? '')
-      await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes })
+      const access = yes && !approval.access ? await askAccess(io, approval.name) : undefined
+      await client.request(NET_ENGINE_CLI_METHODS.approve, { request: approval.request, yes, ...(access ? { access } : {}) })
       if (yes) allowed = true
       else io.say(`${approval.name} was not let in.`)
     }
@@ -508,6 +507,18 @@ async function invite(client: NetEngineCliClient, io: NetEngineCliIO, way: NetEn
       return 1
     }
     await io.changed(io.interrupted)
+  }
+}
+
+/** What the other computer may do here. Nothing typed: it is off until somebody picks. */
+async function askAccess(io: NetEngineCliIO, computer: string): Promise<GivenAccess | undefined> {
+  for (;;) {
+    const typed = (await io.ask(`What may ${computer} do here? Type off (nothing), read (read threads and chats, change nothing) or full (everything): `))?.trim().toLowerCase()
+    if (!typed) {
+      io.say('It can do nothing here until you pick: mousse-cli access.')
+      return undefined
+    }
+    if (isLevel(typed)) return { level: typed }
   }
 }
 
@@ -554,9 +565,11 @@ async function join(
   const destination = (entry: NetEngineJoinPreview['destinations'][number]): string =>
     entry.cls === 'relay' ? entry.label : `${entry.label} (${entry.cls})`
   const other = preview.name ?? facts.name ?? 'the computer in this link'
+  const access = await askAccess(io, other)
+  const both = !!access && access.level !== 'off'
   io.say(
     [
-      request.both
+      both
         ? `Connect to ${other}? It will also be able to use this computer.`
         : `Connect to ${other}? One way: it won't be able to use this computer.`,
       `It will contact: ${preview.destinations.map(destination).join(', ') || 'nothing (no address it can use)'}`
@@ -602,14 +615,14 @@ async function join(
     // Connect approves the destinations listed above (§1.3); nothing of this computer's is shared beyond the LAN.
     const answer = await client.request<{ node: string; status: NetEngineStatus }>(
       NET_ENGINE_CLI_METHODS.join,
-      { ticket: request.ticket, arrival: 'link', ...(confirmed ? { confirmed } : {}), back: request.both },
+      { ticket: request.ticket, arrival: 'link', ...(confirmed ? { confirmed } : {}), ...(access ? { access } : {}) },
       engineLimits().cliJoinWaitMs
     )
     const row = answer.status?.devices?.find((device) => device.node === answer.node)
     const name = row?.name ?? preview.name ?? 'the other computer'
     io.emit(
       { node: answer.node },
-      request.both
+      both
         ? `Paired with ${name}. The other direction finishes on its own.`
         : `Paired with ${name}, one way: this computer uses it.`
     )

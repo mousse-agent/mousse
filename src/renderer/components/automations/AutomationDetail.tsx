@@ -4,8 +4,8 @@ import { findListedModel, modelLabel } from '../../../shared/modelChoice'
 import type { ModelPick } from '../../../shared/modelSelection'
 import { listingServes } from '../../../shared/providerInstances'
 import { resolveModelChoice } from '../../lib/modelChoice'
-import { describePermissionMode, narrowPermissionMode, PERMISSION_MODES, isStricter, type PermissionMode } from '../../../shared/permissionMode'
-import { TELL_ME_LABELS, type AutomationItem, type AutomationRun } from '../../../shared/automations'
+import { describePermissionMode, PERMISSION_MODES, type PermissionMode } from '../../../shared/permissionMode'
+import { pausedText, TELL_ME_LABELS, type AutomationItem, type AutomationRun } from '../../../shared/automations'
 import { TELL_ME_VALUES, type ScheduledJob, type TellMe } from '../../../shared/types'
 import { parseSimpleCron, WEEKDAY_NAMES } from '../../../shared/scheduleLabel'
 import { Select, type SelectOption } from '../ui/Select'
@@ -14,10 +14,12 @@ import {
   cronFormOf,
   cronOfForm,
   cronParts,
-  heldPermissionMode,
+  EACH_RUN,
+  holdsMode,
   isUnchanged,
-  loweredPermission,
+  threadModeOf,
   patchOf,
+  pickThread,
   scheduleOf,
   showsWorkspace,
   validateDraft,
@@ -32,7 +34,7 @@ import { describeScheduleLong, errorText, nameFromPrompt, scheduleCode, WEEKDAY_
 import { ownedWhenText, skippedDates, whenText, zoneName } from './automationTime'
 import { missedText, runText } from './automationList'
 import { projectsOn, type ComputerChoice } from './computerChoice'
-import { isWorkflowPrompt } from '../../../shared/jobPermissionEdit'
+import { isWorkflowPrompt } from '../../../shared/jobMode'
 import { SettingsModelPicker } from '../settings/SettingsModelPicker'
 import { severalEntries } from '../bots/BotRunsOn'
 import { BotFaceStill } from '../bots/face/BotFace'
@@ -219,24 +221,24 @@ export function AutomationDetail({
   const [failure, setFailure] = useState<string | null>(null)
   const promptRef = useRef<HTMLTextAreaElement>(null)
   const mounted = useRef(true)
+  // It has the keys as soon as it opens: Escape goes back from it, and not from the page behind it.
+  const formRef = useRef<HTMLFormElement>(null)
+  useEffect(() => { formRef.current?.focus({ preventScroll: true }) }, [])
   const ids = useId()
   const id = (field: string) => `${ids}-${field}`
   useEffect(() => () => { mounted.current = false }, [])
 
-  const held = heldPermissionMode(draft, catalog, job)
-  const choosingPermission = draft.permissionMode !== initial.permissionMode
   const bot = job.bot && item?.who.kind === 'bot' ? { id: job.bot.botId, name: item.who.name, look: item.who.look } : undefined
   const errors = useMemo(
     () => ({
-      ...validateDraft(draft, { hasWebhook: Boolean(job.trigger?.webhook), requireName: true, ...(choosingPermission ? { held: held.mode } : {}) }),
+      ...validateDraft(draft, { hasWebhook: Boolean(job.trigger?.webhook), requireName: true }),
       ...(job.bot ? botScheduleErrors(draft, job.bot.createdBy) : {})
     }),
-    [draft, job, choosingPermission, held.mode]
+    [draft, job]
   )
   const shown = attempted ? errors : {}
   const patch = (changes: Partial<JobDraft>) => { setDraft((current) => ({ ...current, ...changes })); setFailure(null) }
   const unchanged = isUnchanged(patchOf(initial, draft))
-  const lowered = loweredPermission(draft, initial, catalog, job)
   const builderKind: BuilderKind = draft.scheduleKind === 'cron' ? cronForm : draft.scheduleKind
   const parts = cronParts(draft.expr)
   // A bot's row is paused too while its bot is (Resume then resumes the bot).
@@ -301,10 +303,11 @@ export function AutomationDetail({
     ...(manyComputers ? projectsOn(catalog.projects, remoteNode ?? '') : catalog.projects).map((project) => ({ value: project.id, label: project.name })),
     ...(draft.projectId && !catalog.projects.some((project) => project.id === draft.projectId) ? [{ value: draft.projectId, label: 'Removed project' }] : [])
   ]
-  const projectThreads = catalog.threads.filter((thread) => !draft.projectId || thread.projectId === draft.projectId)
+  // The thread it keeps for itself is "Its own thread".
+  const projectThreads = catalog.threads.filter((thread) => (!draft.projectId || thread.projectId === draft.projectId) && (thread.id !== job.ownThreadId || thread.id === draft.threadId))
   const threadLocked = draft.workspaceKind === 'worktree' && draft.projectId !== ''
   const threadOptions: SelectOption[] = [
-    { value: '', label: threadLocked ? 'The thread that owns the worktree' : 'A new thread each run' },
+    ...(threadLocked ? [{ value: '', label: 'The thread that owns the worktree' }] : [{ value: '', label: 'Its own thread' }, { value: EACH_RUN, label: 'A new thread each run' }]),
     ...(!threadLocked && draft.threadId && !projectThreads.some((thread) => thread.id === draft.threadId) ? [{ value: draft.threadId, label: 'Unknown thread' }] : []),
     ...projectThreads.map((thread) => ({ value: thread.id, label: thread.name }))
   ]
@@ -323,13 +326,12 @@ export function AutomationDetail({
     patch({ agentId: '', selection: { instanceId, llmProvider, model: pick.model, ...(pick.effort ? { effort: pick.effort } : {}), ...(name ? { name } : {}) } })
   }
 
-  // May: the effective mode a run gets, from what is chosen here, held to what the person holds.
+  // May: the mode of the threads it opens, picked here; in a thread it is that thread's.
   const workflow = isWorkflowPrompt(draft.prompt)
-  const effectiveMay: PermissionMode = narrowPermissionMode(draft.permissionMode || undefined, job.permissionCeiling, held.mode)
+  const threadMode = threadModeOf(draft, catalog, job)
   const mayOptions: SelectOption<PermissionMode>[] = PERMISSION_MODES.map((mode) => ({
     value: mode,
-    label: describePermissionMode(mode),
-    disabled: isStricter(held.mode, mode)
+    label: describePermissionMode(mode)
   }))
   const tellOptions: SelectOption<TellMe>[] = TELL_ME_VALUES.map((value) => ({ value, label: TELL_ME_LABELS[value] }))
 
@@ -354,6 +356,8 @@ export function AutomationDetail({
 
   return (
     <form
+      ref={formRef}
+      tabIndex={-1}
       className="automation-detail"
       data-testid="automation-detail"
       data-job-id={job.id}
@@ -527,12 +531,7 @@ export function AutomationDetail({
           />
         </FormRow>
 
-        <FormRow label="May" labelId={id('may-label')} field="permission" extra={
-          <>
-            {fieldError('permission')}
-            {lowered ? <p className="scheduled-note warn" data-testid="permission-lowered">Saving lowers May to {describePermissionMode(lowered)}, the most you hold for the thread you chose.</p> : null}
-          </>
-        }>
+        <FormRow label="May" labelId={id('may-label')}>
           {bot ? (
             <span className="automation-form-value" data-testid="automation-may-bot" title={`What ${bot.name} may do is set by asking it, in its chat`}>
               {`${bot.name}'s grant `}
@@ -540,14 +539,16 @@ export function AutomationDetail({
             </span>
           ) : draft.agentId && !workflow ? (
             <span className="automation-form-value" data-testid="automation-may-agent" title="A saved agent keeps to what it may use, set in the Library">{`What ${whoLabel} may use`}</span>
+          ) : !holdsMode(draft) ? (
+            <span className="automation-form-value" data-testid="automation-may-thread" title="The permission mode of the thread it runs in">{threadMode ? describePermissionMode(threadMode) : "Its thread's mode"}</span>
           ) : (
             <Select<PermissionMode>
               id={id('may')}
               ariaLabelledBy={id('may-label')}
               className="automation-field-select"
-              value={effectiveMay}
+              value={draft.permissionMode || catalog.defaultPermissionMode}
               options={mayOptions}
-              title={`The strictest of this automation's mode${job.permissionCeiling ? `, its limit (${describePermissionMode(job.permissionCeiling)})` : ''} and its thread's. Never more than ${describePermissionMode(held.mode)}.`}
+              title="The permission mode of the thread each run gets"
               onChange={(permissionMode) => patch({ permissionMode })}
             />
           )}
@@ -572,7 +573,7 @@ export function AutomationDetail({
         <FormRow label="Next">
           <span className="automation-form-value" data-testid="automation-next">
             {paused
-              ? job.resumeAt ? `Paused until ${ownedWhenText(job.resumeAt, now, owner, viewerZone)}` : item?.pausedBy === 'bot' ? `${item.pausedReason ?? 'Paused'} · the bot is paused` : 'Paused'
+              ? job.resumeAt ? `Paused until ${ownedWhenText(job.resumeAt, now, owner, viewerZone)}` : pausedText(item?.pausedBy ? item : { pausedReason: job.pausedReason })
               : wakesOn
                 ? events?.heldUntil ? `Held until ${ownedWhenText(events.heldUntil, now, owner, viewerZone)}` : events && !events.watching ? 'Not watching. Resume to watch again.' : `When ${threadEventText(wakesOn.number, wakesOn.events)}`
               : scheduleChanged ? 'Shown after Save' : next ? ownedWhenText(next, now, owner, viewerZone) : savedSchedule.kind === 'manual' ? manualWhen(job) : 'None'}
@@ -620,7 +621,7 @@ export function AutomationDetail({
 
           {bot ? null : <>
           <FormRow label="Thread" htmlFor={id('thread')}>
-            <Select id={id('thread')} className="automation-field-select" value={threadLocked ? '' : draft.threadId} options={threadOptions} disabled={threadLocked} onChange={(threadId) => patch({ threadId })} />
+            <Select id={id('thread')} className="automation-field-select" value={threadLocked ? '' : draft.threadId || (draft.eachRun ? EACH_RUN : '')} options={threadOptions} disabled={threadLocked} onChange={(value) => patch(pickThread(draft, value))} />
           </FormRow>
 
           {workspaceShown ? (
@@ -642,7 +643,7 @@ export function AutomationDetail({
                 className="automation-field-select"
                 value={draft.workspaceKind}
                 options={workspaceChoices(draft)}
-                onChange={(workspaceKind) => patch({ workspaceKind, ...(draft.workspaceKind === 'worktree' && workspaceKind !== 'worktree' ? { threadId: '' } : {}) })}
+                onChange={(workspaceKind) => patch({ workspaceKind, ...(workspaceKind === 'newWorktree' ? { eachRun: true } : {}), ...(draft.workspaceKind === 'worktree' && workspaceKind !== 'worktree' ? { threadId: '' } : {}) })}
               />
             </FormRow>
           ) : draft.threadId ? <FormRow label="Runs in"><span className="automation-form-value">The thread's own workspace</span></FormRow> : null}

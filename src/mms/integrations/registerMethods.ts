@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { calendarBrowserResult } from '../groups/runtime/calendarHost'
 import { INTEGRATION_CAPABILITY, INTEGRATION_METHODS, type IntegrationMethod } from '../../shared/integrationPlatform'
 import type { McpCreateInput, McpUpdateInput, SkillCreateInput, SkillUpdateInput } from '../../shared/integrations/lifecycle'
 import type { ProjectManager } from '../data/ProjectManager'
@@ -137,6 +138,8 @@ export function registerIntegrationMethods(domains: DomainHandlerRegistry, servi
       const id = p.installationId as string
       const authKey = JSON.stringify([binding!.profileId, context.connection!.id, binding!.epoch, projectPath, id])
       if (method === 'mcp.authBrowserResult') {
+        if (!context.routedAgent && calendarBrowserResult(context.connection!, p.attemptId as string, p.opened as boolean))
+          return { acknowledged: true }
         const attempt = [...auth.values()].find(value => value.attemptId === p.attemptId && value.connectionId === context.connection!.id && value.profileId === binding!.profileId && value.epoch === binding!.epoch)
         if (!attempt || !attempt.browserResult) throw new DomainRpcError('auth_attempt_unavailable', 'Authorization attempt is no longer active')
         attempt.browserResult(p.opened as boolean)
@@ -192,7 +195,7 @@ export function registerIntegrationMethods(domains: DomainHandlerRegistry, servi
           case 'mcp.enable': { const record = await catalog.mcp.enable(id, p.enabled as boolean, projectPath); select(service, 'mcp', record.installationId, record.enabled); return record }
           case 'mcp.delete': await catalog.mcp.delete(id, projectPath); select(service, 'mcp', id, false); return { archived: true }
           case 'mcp.testConnection': return service.mcpManager.testServer(id, projectPath)
-          case 'mcp.revokeAuth': await service.mcpManager.revokeServer(id, projectPath); return { revoked: true }
+          case 'mcp.revokeAuth': await service.mcpManager.revokeServer(id); return { revoked: true }
         }
       }
       const checkedExecute = async (): Promise<unknown> => {

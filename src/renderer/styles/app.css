@@ -420,9 +420,16 @@ html.platform-darwin .titlebar-left {
 }
 
 /* Opening and closing, the panel slides in from the right edge as it fades, and the conversation eases to its new
-   width. The panel keeps its own width (KeepMounted's last measured one) the whole way, so its content never
-   reflows: a negative right margin of that width is what hands the room to the conversation. Hidden at once when
-   it goes for another reason (Chats), and still with motion off (--ui-dur-slow is 0). */
+   width. The panel keeps its own width the whole way, so its content never reflows: a negative right margin of that
+   width is what hands the room to the conversation. The slide is of --panel-out, the share of the width still outside,
+   and not of the margin: a thread can bring another panel width, and the slide has to start a whole one of those out.
+   Hidden at once when it goes for another reason (Chats), and still with motion off (--ui-dur-slow is 0). */
+@property --panel-out {
+  syntax: '<number>';
+  inherits: false;
+  initial-value: 0;
+}
+
 .app-workspace:has(> .main-area) {
   overflow-x: clip;
 }
@@ -455,17 +462,20 @@ html.platform-darwin .titlebar-left {
 }
 
 .main-area:not(.keep-mounted-layout-inactive) {
+  margin-right: calc(-1 * var(--panel-out) * var(--main-area-width));
   transition:
-    margin-right var(--ui-dur-slow) var(--ui-collapse-ease),
+    --panel-out var(--ui-dur-slow) var(--ui-collapse-ease),
     opacity var(--ui-dur-slow) ease;
 }
 
 .main-area.keep-mounted-layout-inactive,
 .main-area.is-closing {
-  margin-right: calc(-1 * var(--keep-mounted-width, 480px));
+  --panel-out: 1;
 }
 
+/* Closing, the width it really has: a narrow window makes it less than the saved one. */
 .main-area.is-closing {
+  margin-right: calc(-1 * var(--panel-out) * var(--keep-mounted-width));
   opacity: 0;
   pointer-events: none;
 }
@@ -1617,6 +1627,42 @@ html[data-chat-width='full'] .chat {
 
 .composer-command-suggestion-empty-link:hover {
   text-decoration: underline;
+}
+
+/* `:name`: the same menu as one row of emoji, just above the line being typed (ComposerEmojiStrip places it). */
+.composer-emoji-strip {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  bottom: calc(100% + 8px);
+  width: max-content;
+  max-width: 100%;
+  /* A menu's full shadow would dim the line being typed, right below. */
+  --ui-menu-drop: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.composer-emoji-strip .composer-command-suggestions {
+  position: static;
+  display: flex;
+  gap: 2px;
+  overflow: hidden;
+}
+
+/* In a composer narrower than the row, the emoji move closer together. */
+.composer-emoji-strip .composer-command-suggestion {
+  width: 34px;
+  min-width: 0;
+  height: 34px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  font-size: 21px;
+  line-height: 1;
+}
+
+/* No run of light on each selection (polish.css): on something this small it hardly shows. */
+.composer-emoji-strip .composer-command-suggestion.selected::before {
+  content: none;
 }
 
 /* Pinned to the bottom of the scrolling list, so a long list never hides it. */
@@ -2944,9 +2990,19 @@ button.composer-reply-quote {
   -webkit-text-fill-color: currentColor;
 }
 
-/* Voice chat's words as they are heard read as text, not as a hint. */
-html .composer-input.composer-input-mirrored[data-voice-words]::placeholder {
-  color: var(--text-primary);
+/* Words as they are heard: settled ones read as text, ones that may still change are dimmed. */
+.live-words-open {
+  color: var(--text-secondary);
+}
+
+/* Live words are drawn where they will go, past the text the box itself holds: its caret and selection would point
+ * at the wrong place. */
+.composer-input.composer-input-mirrored[data-live-words] {
+  caret-color: transparent;
+}
+
+.composer-input.composer-input-mirrored[data-live-words]::selection {
+  background: transparent;
 }
 
 .composer-input.composer-input-mirrored::selection {

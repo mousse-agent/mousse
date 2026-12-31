@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { MousseMainService } from '../src/mms/MousseMainService'
+import { withBuiltInAgents } from '../src/mms/run/testkit/harness'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { dispatchMethod } from '../src/mms/protocol/handlers'
 import { type AppletReference } from '../src/shared/applets'
@@ -28,6 +29,7 @@ async function fixture() {
   homes.push(home)
   vi.spyOn(ProviderAuthService.prototype, 'init').mockResolvedValue(undefined)
   const main = await MousseMainService.create({ homeDir: home, headless: true, ownerKind: 'test' })
+  withBuiltInAgents(main.providerInstances)
   services.push(main)
   await main.start()
   main.settings.set({ provider: { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'opus' } })
@@ -326,7 +328,8 @@ it('lets a forked thread read_applet and revise an inherited applet with publish
     revisionId: origRef.revisionId,
     text: '<main>Costs</main>'
   })
-  expect(publishResult).toMatchObject({ queued: true, title: 'Forked Calculator' })
+  // Said as it is for the owner: under the reply, never "queued", which a bot passed on as "I can't see it yet".
+  expect(publishResult).toEqual({ title: 'Forked Calculator', shows: 'right under this reply' })
   const forkHead = main.applets.head(fork.threadId, origRef.appletId)
   expect(forkHead?.revisionId).not.toBe(origRef.revisionId)
   expect(main.applets.load(fork.threadId, origRef.appletId, forkHead!.revisionId).source.html).toBe(

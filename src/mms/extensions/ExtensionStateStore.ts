@@ -2,6 +2,7 @@
  * Durable, profile-owned extension state under `ProfilePaths.extensionsDir` (design §4):
  *
  * - `installed.json`, `registries.json`, `project-overrides.json`, `thread-mutes.json`, `settings/<id>.json`
+ * - `access/<id>.json`: which of the extension's accounts threads and each bot may use (`ExtensionAccess`)
  * - `gc-journal.json`: blob deletions retried later (a Windows handle can hold a blob for a moment)
  * - `blobs/<sha256>/`: content-addressed unpacked packages, `blobs/<sha256>.verified.json` their content digest
  * - `staging/<uuid>/`: extraction scratch, emptied on startup
@@ -9,17 +10,20 @@
  * Every JSON file is written atomically (temp file → fsync → rename). Mutations of one extension are serialized by
  * `withExtensionLock`, which also enforces `expectedGeneration`.
  *
- * Bot ↔ extension connections are deliberately absent: `BotStore` / `BotManifest.extensions` is their only owner.
+ * Bot ↔ extension connections are deliberately absent: `BotStore` / `BotManifest.extensions` is their only owner. The
+ * accounts a connected bot may use are here only, for bots and threads alike.
  */
 import { randomUUID } from 'node:crypto'
-import { constants as fsConstants } from 'node:fs'
+import { constants as fsConstants, readFileSync } from 'node:fs'
 import { mkdir, open, readdir, readFile, rename, rm } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { EXTENSION_ID_PATTERN } from '../../shared/extensions/manifest'
 import type {
   ExtensionRegistryConfig,
+  ExtensionThreadPolicy,
   InstalledExtensionRecord
 } from '../../shared/extensions/types'
+import { OFFICIAL_REGISTRY_ID } from './trust'
 
 const SHA256 = /^[0-9a-f]{64}$/
 
@@ -36,6 +40,19 @@ export class ExtensionStoreError extends Error {
 export type ProjectOverrides = Record<string, Record<string, { enabled: boolean }>>
 /** `thread-mutes.json`: threadId → muted extension ids. */
 export type ThreadMutes = Record<string, string[]>
+
+/** The accounts a caller may use, by email (an empty list: none), or all of them, those added later too. */
+export type ExtensionAccountChoice = 'all' | string[]
+
+/** `access/<id>.json`: the choice of each caller. A caller without one may use every account. */
+export interface ExtensionAccess {
+  threads?: ExtensionAccountChoice
+  bots: Record<string, ExtensionAccountChoice>
+  /** Some of it could not be read: a caller without a choice has no account until one is made. */
+  damaged?: true
+  /** The thread choice of an extension uninstalled without its data, for its next install. Unused while installed. */
+  threadPolicy?: ExtensionThreadPolicy
+}
 
 export interface GcJournalEntry {
   sha256: string
@@ -122,6 +139,7 @@ export class ExtensionStateStore {
   readonly blobsDir: string
   readonly stagingDir: string
   readonly settingsDir: string
+  readonly accessDir: string
   readonly dataDir: string
   readonly catalogCacheDir: string
   readonly iconsDir: string
@@ -141,6 +159,7 @@ export class ExtensionStateStore {
     this.blobsDir = join(root, 'blobs')
     this.stagingDir = join(root, 'staging')
     this.settingsDir = join(root, 'settings')
+    this.accessDir = join(root, 'access')
     this.dataDir = join(root, 'data')
     this.catalogCacheDir = join(root, 'catalog-cache')
     this.iconsDir = join(root, 'catalog-cache', 'icons')
@@ -150,7 +169,7 @@ export class ExtensionStateStore {
   /** Creates the folders, loads `installed.json` and empties `staging/` (left over from an interrupted install). */
   init(): Promise<void> {
     this.initialized ??= (async () => {
-      for (const dir of [this.root, this.blobsDir, this.stagingDir, this.settingsDir, this.dataDir, this.catalogCacheDir, this.iconsDir, this.screenshotsDir]) {
+      for (const dir of [this.root, this.blobsDir, this.stagingDir, this.settingsDir, this.accessDir, this.dataDir, this.catalogCacheDir, this.iconsDir, this.screenshotsDir]) {
         await mkdir(dir, { recursive: true })
       }
       for (const entry of await readdir(this.stagingDir).catch(() => [] as string[])) {
@@ -158,6 +177,8 @@ export class ExtensionStateStore {
       }
       const file = await readJsonFile<InstalledFile>(this.installedJson, { schemaVersion: 1, extensions: {} })
       this.installed = file && typeof file.extensions === 'object' && file.extensions ? file.extensions : {}
+      // Earlier builds kept the tier an added source gave itself (`ExtensionCatalogService.asVouched`).
+      for (const record of Object.values(this.installed)) if (record.source.kind === 'registry' && record.source.registryId !== OFFICIAL_REGISTRY_ID) record.trustTier = 'community'
     })()
     return this.initialized
   }
@@ -173,6 +194,10 @@ export class ExtensionStateStore {
 
   settingsFile(extensionId: string): string {
     return join(this.settingsDir, `${assertExtensionId(extensionId)}.json`)
+  }
+
+  accessFile(extensionId: string): string {
+    return join(this.accessDir, `${assertExtensionId(extensionId)}.json`)
   }
 
   extensionDataDir(extensionId: string): string {
@@ -326,7 +351,43 @@ export class ExtensionStateStore {
     return this.serializeFile(() => writeJsonAtomic(this.settingsFile(extensionId), values))
   }
 
-  /** Removes an extension's settings, `data/` folder, project overrides and thread mutes (uninstall with "remove data"). */
+  /** Who may use which accounts, read from the file at every call: a change holds for the very next one. */
+  readAccess(extensionId: string): ExtensionAccess {
+    try {
+      return this.loadAccess(extensionId)
+    } catch {
+      return { bots: {}, damaged: true }
+    }
+  }
+
+  private loadAccess(extensionId: string): ExtensionAccess {
+    let raw: string
+    try {
+      raw = readFileSync(this.accessFile(extensionId), 'utf8')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { bots: {} }
+      throw error
+    }
+    return parseAccess(raw)
+  }
+
+  /** The extensions with a stored choice, installed here or not. */
+  async listAccess(): Promise<string[]> {
+    return (await readdir(this.accessDir)).filter((name) => name.endsWith('.json')).map((name) => name.slice(0, -'.json'.length)).filter((id) => EXTENSION_ID_PATTERN.test(id))
+  }
+
+  updateAccess(extensionId: string, mutate: (current: ExtensionAccess) => ExtensionAccess): Promise<void> {
+    return this.serializeFile(async () => {
+      const current = this.loadAccess(extensionId)
+      const next = mutate(current)
+      if (next !== current) await writeJsonAtomic(this.accessFile(extensionId), next)
+    })
+  }
+
+  /**
+   * Removes an extension's settings, `data/` folder, project overrides, thread mutes and account choices (uninstall with
+   * "remove data"). The choices go last, once nothing they limited is left.
+   */
   async removeExtensionData(extensionId: string): Promise<void> {
     assertExtensionId(extensionId)
     await this.serializeFile(() => rm(this.settingsFile(extensionId), { force: true }))
@@ -347,6 +408,7 @@ export class ExtensionStateStore {
       }
       return next
     })
+    await this.serializeFile(() => rm(this.accessFile(extensionId), { force: true }))
   }
 
   // -------------------------------------------------------------------------------------------------------------------
@@ -407,6 +469,53 @@ export class ExtensionStateStore {
       await writeJsonAtomic(this.gcJournalJson, { schemaVersion: 1, pending: keep } satisfies GcJournalFile)
       return { deleted, retained: keep.map((entry) => entry.sha256) }
     })
+  }
+}
+
+const THREAD_POLICIES: readonly unknown[] = ['all', 'project-only', 'off'] satisfies ExtensionThreadPolicy[]
+
+/** The stored choices. A list that can't be read is an empty one, and what is missing beside damage stays closed. */
+function parseAccess(raw: string): ExtensionAccess {
+  let value: unknown
+  try {
+    value = JSON.parse(raw)
+  } catch {
+    value = undefined
+  }
+  const stored = objectOr(value)
+  const choice = (accounts: unknown): ExtensionAccountChoice =>
+    accounts === 'all' || (Array.isArray(accounts) && accounts.every((email) => typeof email === 'string')) ? accounts : []
+  const damaged = stored !== value || stored.damaged !== undefined || objectOr(stored.bots) !== stored.bots
+  const known = THREAD_POLICIES.includes(stored.threadPolicy)
+  const threadPolicy = known ? stored.threadPolicy as ExtensionThreadPolicy : stored !== value || stored.threadPolicy !== undefined ? 'off' as const : undefined
+  return {
+    ...(stored.threads !== undefined ? { threads: choice(stored.threads) } : {}),
+    bots: Object.fromEntries(Object.entries(objectOr(stored.bots)).map(([botId, accounts]) => [botId, choice(accounts)])),
+    ...(damaged ? { damaged: true as const } : {}),
+    ...(threadPolicy ? { threadPolicy } : {})
+  }
+}
+
+/** The accounts a bot, or without one every thread, may use: undefined for all of them. */
+export function allowedAccounts(access: ExtensionAccess, botId?: string): string[] | undefined {
+  const chosen = (botId === undefined ? access.threads : Object.prototype.hasOwnProperty.call(access.bots, botId) ? access.bots[botId] : undefined)
+    ?? (access.damaged ? [] : 'all')
+  return chosen === 'all' ? undefined : chosen
+}
+
+/** `access` with another choice for a bot, or without one for every thread. */
+export function withAccountChoice(access: ExtensionAccess, choice: ExtensionAccountChoice, botId?: string): ExtensionAccess {
+  return botId === undefined ? { ...access, threads: choice } : { ...access, bots: { ...access.bots, [botId]: choice } }
+}
+
+/** `access` with `email` taken out of every choice; the same object when nobody was limited to it. */
+export function withoutAccount(access: ExtensionAccess, email: string): ExtensionAccess {
+  const kept = (choice: ExtensionAccountChoice): ExtensionAccountChoice => (choice === 'all' ? choice : choice.filter((entry) => entry !== email))
+  if (![access.threads, ...Object.values(access.bots)].some((choice) => Array.isArray(choice) && choice.includes(email))) return access
+  return {
+    ...access,
+    ...(access.threads ? { threads: kept(access.threads) } : {}),
+    bots: Object.fromEntries(Object.entries(access.bots).map(([botId, choice]) => [botId, kept(choice)]))
   }
 }
 

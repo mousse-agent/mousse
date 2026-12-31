@@ -1,5 +1,7 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { shownServiceThread } from '../../lib/newChats'
 import { useAppStore } from '../../stores/appStore'
+import { CORNER_CARD_WIDTH } from '../../lib/cornerCardWidth'
 import { chatColumnWidth, useChatWidth } from '../../lib/chatWidth'
 import { useDialogFocus } from '../ui/Modal'
 import { ActionsSection } from './ActionsSection'
@@ -14,25 +16,29 @@ import {
   sideCardReservedWidth,
   threadsSidebarReservedWidth,
   threadViewWidth,
+  useSideCardCanPeek,
   useSideCardMode,
   useSideCardVisible
 } from './sideCardLogic'
+import { useSideCardPeek } from './useSideCardPeek'
 import { useSideCardPresence } from './useSideCardPresence'
 import './sideCard.css'
 
 interface SideCardSectionsProps {
+  /** The chat on screen by its own id, for its draft; `threadId` is null while the service does not have it. */
+  chatId: string | null
   threadId: string | null
   projectId: string | null
 }
 
 /** The card's sections, in order. */
-export function SideCardSections({ threadId, projectId }: SideCardSectionsProps) {
+export function SideCardSections({ chatId, threadId, projectId }: SideCardSectionsProps) {
   return (
     <>
-      <DeviceSection threadId={threadId} projectId={projectId} />
+      <DeviceSection threadId={chatId} projectId={projectId} />
       <TodoSection threadId={threadId} projectId={projectId} />
       <GitSection threadId={threadId} projectId={projectId} />
-      <ActionsSection threadId={threadId} projectId={projectId} />
+      <ActionsSection threadId={chatId} projectId={projectId} />
       <ScheduledJobsSection threadId={threadId} projectId={projectId} />
       <LineageSection threadId={threadId} projectId={projectId} />
       <StartedThreadsSection threadId={threadId} projectId={projectId} />
@@ -52,6 +58,9 @@ export function SideCardSections({ threadId, projectId }: SideCardSectionsProps)
  * card is an overlay: it slides in over the conversation with a scrim, takes
  * focus, closes on Escape or a click on the scrim, and reserves nothing.
  *
+ * Closed, it slides in over the conversation while the pointer rests at the right edge (`useSideCardPeek`), drawn as
+ * the overlay but with no scrim and without taking focus.
+ *
  * Before the window's profile is known (the warm start) the card's room is kept as it will be, so the conversation
  * column has its final width from the first frame; the card itself, whose sections read the service, shows once the
  * profile is known.
@@ -60,9 +69,11 @@ export function ThreadSideCard() {
   const visible = useSideCardVisible()
   const profileReady = useAppStore((s) => s.profileReady)
   const overlay = useSideCardMode() === 'overlay'
+  const canPeek = useSideCardCanPeek()
   const mainAreaOpen = useAppStore((s) => s.mainAreaOpen)
   const setSideCardFits = useAppStore((s) => s.setSideCardFits)
-  const threadId = useAppStore((s) => s.activeThreadId)
+  const chatId = useAppStore((s) => s.activeThreadId)
+  const threadId = useAppStore(shownServiceThread)
   const projectId = useAppStore((s) => s.threads.find((thread) => thread.id === s.activeThreadId)?.projectId ?? null)
 
   const layerRef = useRef<HTMLDivElement>(null)
@@ -106,7 +117,13 @@ export function ThreadSideCard() {
     return () => cancelAnimationFrame(frame)
   }, [])
 
-  const { mounted, shown, reserved } = useSideCardPresence(visible && profileReady, launched)
+  const peeking = useSideCardPeek(canPeek && profileReady, cardRef)
+  const { mounted, shown, reserved } = useSideCardPresence((visible || peeking) && profileReady, launched)
+  // A peek keeps its look while it slides out.
+  const peekedRef = useRef(false)
+  if (visible) peekedRef.current = false
+  else if (peeking) peekedRef.current = true
+  const floating = overlay || peekedRef.current
   // A card wanted but not in the layout yet (the warm start, or the update before its fade-in starts) already has its
   // room, so the column never steps back in between.
   const keepsRoom = reserved || (visible && !mounted)
@@ -114,18 +131,31 @@ export function ThreadSideCard() {
   // Written on the pane, not passed up: the width follows the window while it is
   // resized, and nothing above the pane needs to render for it.
   const columnWidth = chatColumnWidth(useChatWidth())
-  const reservedWidth = !overlay && keepsRoom && threadWidth !== null ? sideCardReservedWidth(threadWidth, columnWidth) : 0
+  const cardRoom = !floating && threadWidth !== null ? sideCardReservedWidth(threadWidth, columnWidth) : 0
+  const reservedWidth = keepsRoom ? cardRoom : 0
+  // The panel's slide, in or out, passes the column's place beside the card, and the column stays there until the panel
+  // reaches it. Opening, that is while the card fades out.
+  const besideRoom = keepsRoom || (mounted && mainAreaOpen) ? cardRoom : 0
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     if (!pane) return
+    // The widths the composer and the transcript will have beside the card: the pane has a margin at its right edge, and
+    // the transcript also gives up its scrollbar. Read here, before anything is written, as the panel starts to move.
+    const beside = threadWidth !== null && besideRoom > 0
+      ? threadWidth - (parseFloat(getComputedStyle(pane).marginRight) || 0) - besideRoom
+      : null
+    const transcript = beside === null ? null : pane.querySelector<HTMLElement>('.an-message-list')
+    const scrollbar = transcript ? transcript.offsetWidth - transcript.clientWidth : 0
     pane.style.setProperty('--side-card-reserved', `${reservedWidth}px`)
-    pane.style.setProperty('--side-card-column-width', threadWidth !== null && reservedWidth > 0 ? `${threadWidth - reservedWidth}px` : '')
-  }, [reservedWidth, threadWidth])
+    pane.style.setProperty('--side-card-column-width', beside === null ? '' : `${beside}px`)
+    pane.style.setProperty('--side-card-scrollbar', `${scrollbar}px`)
+  }, [reservedWidth, besideRoom, threadWidth])
   useLayoutEffect(() => {
     const pane = layerRef.current?.parentElement
     return () => {
       pane?.style.removeProperty('--side-card-reserved')
       pane?.style.removeProperty('--side-card-column-width')
+      pane?.style.removeProperty('--side-card-scrollbar')
       pane?.removeAttribute('data-side-card-launch')
     }
   }, [])
@@ -141,12 +171,13 @@ export function ThreadSideCard() {
   const closeOverlay = useCallback(() => useAppStore.getState().setSideCardOverlayOpen(false), [])
   // Focus moves into the overlay once it has faded in and returns to the control that opened it
   // when it starts to fade out. Docked, the card is a plain part of the page.
-  useDialogFocus(cardRef, overlay && shown, closeOverlay)
+  const dialog = overlay && visible
+  useDialogFocus(cardRef, dialog && shown, closeOverlay)
   // The dialog helper lands on the first control, which would show the focus fill on a row the user
   // did not pick. The card itself takes focus instead; Tab moves on to its first control.
   useEffect(() => {
-    if (overlay && shown) cardRef.current?.focus({ preventScroll: true })
-  }, [overlay, shown])
+    if (dialog && shown) cardRef.current?.focus({ preventScroll: true })
+  }, [dialog, shown])
 
   // Pin the layer to the full thread width so the fading card stays where it was.
   // The aside lifts above the incoming app panel while a card is mounted there
@@ -155,10 +186,10 @@ export function ThreadSideCard() {
   return (
     <div
       ref={layerRef}
-      className={`thread-side-card-layer${overlay ? ' thread-side-card-layer--overlay' : ''}`}
-      style={pinned ? { right: 'auto', width: threadWidth } : undefined}
+      className={`thread-side-card-layer${floating ? ' thread-side-card-layer--overlay' : ''}`}
+      style={{ '--side-card-width': `${CORNER_CARD_WIDTH}px`, ...(pinned ? { right: 'auto', width: threadWidth } : {}) } as CSSProperties}
     >
-      {mounted && overlay && (
+      {mounted && overlay && !peekedRef.current && (
         <div className="thread-side-card-scrim" data-shown={shown} aria-hidden="true" onClick={closeOverlay} />
       )}
       {mounted && (
@@ -167,12 +198,12 @@ export function ThreadSideCard() {
           data-mousse="side-card"
           className="thread-side-card"
           aria-label="Thread details"
-          role={overlay ? 'dialog' : undefined}
-          tabIndex={overlay ? -1 : undefined}
+          role={dialog ? 'dialog' : undefined}
+          tabIndex={dialog ? -1 : undefined}
           data-shown={shown}
           inert={!shown}
         >
-          <SideCardSections threadId={threadId} projectId={projectId} />
+          <SideCardSections chatId={chatId} threadId={threadId} projectId={projectId} />
         </section>
       )}
     </div>

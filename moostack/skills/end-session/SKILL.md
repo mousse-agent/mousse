@@ -11,30 +11,13 @@ Determine whether the work is local-only or intended for the shared codebase bef
 
 For shared work, if the user only says "end session," briefly offer WIP handoff, ready for review, or ready to merge.
 
-## Inspect before publishing
-
-- Run `node scripts/team-status.mjs --fetch` from the repository root. Identify this task's issue, branch, PR, diff, and relevant checks. Inspect unexpected changes and resolve ownership ambiguity before staging them.
-- Review the whole task diff: `git diff --stat` against the base first, then each changed file's diff in turn (skip generated files and lockfiles unless they are the change). The stat is a map, not the review. Stage explicit paths or hunks. Preserve unrelated edits. If there is no useful change, report that fact; create no empty commit or PR and delete nothing automatically.
-- Use focused checks for the changed behavior and directly affected areas, and verify acceptance criteria directly. Session wrap-up alone is not a reason to run the full test suite; it is only for very large changes that affect multiple modules, as described in the shared policy. Reuse passing verification for unchanged code instead of repeating it. Documentation-only changes normally need diff and consistency review, not application tests. State failures and checks not run. WIP that fails its relevant tests may be pushed to its task branch without a PR; it must not be presented as ready to merge.
-- Commit useful task changes, push the task branch, and verify the published commit. Reuse an existing PR rather than opening a duplicate.
-
 ## Publish the selected outcome
 
-### WIP handoff
+Use [work](../work/SKILL.md) for inspection, verification and publication. Preserve unrelated edits. If there is no change, say so and skip publication.
 
-Open or update a draft PR when its relevant tests pass. Work that fails them stays on its pushed task branch without a PR. Keep the issue open, record the handoff below, and identify the next action and its owner. This is the outcome for unfinished work.
-
-### Ready for review
-
-Open or update a non-draft PR written as described in "Writing PRs and issues" in the shared policy, with verification evidence and `Closes #123` for work that fully completes that issue. Use `Refs #123` for partial delivery. Keep the issue open until completion lands.
-
-### Ready to merge
-
-Proceed only with user authorization for this merge. Right before merging, refresh every gate: `git fetch`, then read the current PR head, base, required checks, reviews, and unresolved conversations (not a copy from earlier in the session). The relevant local tests must have passed on the current code and focused verification must cover the current changes. Do not trigger or wait for the manual full-suite CI run as an extra merge gate unless explicitly requested. Follow actual GitHub rules and the shared review policy; never force or administratively bypass a failed requirement.
-
-Merge using an enabled repository merge method and guard against merging a newly changed head (for example, `gh pr merge --match-head-commit SHA` with the chosen method). If any gate fails, leave the PR open and explain the blocker.
-
-Verify the merge succeeded and the intended acceptance criteria are complete before closing the issue. Sync the primary worktree per "Local availability after merge" in the shared policy and report whether it now contains the merge. Confirm automatic closure or close it explicitly when appropriate. Move follow-up work to a new task branch before merging, then clean up the merged task per "Cleanup after merge" in the shared policy. Do not delete abandoned, unmerged branches automatically.
+- **WIP** — Keep the issue open and record the next step and owner.
+- **Ready for review** — Mark the verified PR ready and add the `ready` label.
+- **Ready to merge** — With merge authority, follow [merge and sync](../work/merge-and-sync.md). Report any unmet requirement and leave the PR open if blocked.
 
 ## Leave a durable handoff
 

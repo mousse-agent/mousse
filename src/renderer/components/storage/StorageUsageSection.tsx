@@ -22,9 +22,14 @@ import {
 } from '../../lib/storageUsage'
 import { isThreadShownOrOpening, openThread } from '../../lib/openThread'
 import { useAppStore } from '../../stores/appStore'
+import { announceHandedFileRead } from '../handedFiles/handedFileReads'
 import { SettingsGroup } from '../settings/SettingsRow'
+import { ARCHIVED_FILES_COPY } from '../../lib/storageCopy'
+import { ipcErrorLine } from '../../lib/errorText'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
+import { showToast } from '../ui/Toast'
 import { StorageDonut, sliceColor } from './StorageDonut'
 
 const GROUP_OPTIONS: ReadonlyArray<{ value: UsageGroupBy; label: string }> = [
@@ -55,12 +60,16 @@ export interface StorageUsageViewProps {
   onClearBrowserCache?: () => void
   /** The cache is being cleared. */
   clearing?: boolean
+  /** What removing the files of this computer's archived threads frees; offered on the threads' files' row when given. */
+  archivedFileBytes?: number
+  onRemoveArchivedFiles?: () => void
 }
 
 /**
  * The Disk usage group: a donut beside the total and a compact toolbar (grouping, and the computer
  * when there is a choice), then one sortable table whose row swatches match the donut's slices. By kind,
- * Browser data and Other list their parts under them, and the browser's cache can be cleared there.
+ * Threads, Browser data and Other list their parts under them; the browser's cache can be cleared there, and the files
+ * of archived threads removed.
  */
 export function StorageUsageView(props: StorageUsageViewProps) {
   const { machines, machine, by, results, loading, sort, now } = props
@@ -164,6 +173,10 @@ export function StorageUsageView(props: StorageUsageViewProps) {
                 aria-busy={props.clearing || undefined}
                 onClick={props.onClearBrowserCache}
               >{props.clearing ? 'Clearing…' : 'Clear'}</button>}
+              {part.part === 'thread-files' && props.archivedFileBytes ? <>
+                <button type="button" className="storage-row-link" data-testid="storage-remove-archived-files" onClick={props.onRemoveArchivedFiles}>{ARCHIVED_FILES_COPY.action}</button>
+                <span className="settings-muted">{formatBytes(props.archivedFileBytes)}</span>
+              </> : null}
             </span>
           </th>
           <td className="storage-num">{formatBytes(part.bytes)}</td>
@@ -191,6 +204,9 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
   const [loading, setLoading] = useState(false)
   const [sort, setSort] = useState<Sort>({ key: 'size', direction: 'desc' })
   const [clearing, setClearing] = useState(false)
+  const [archivedFileBytes, setArchivedFileBytes] = useState(0)
+  /** Removing the files of archived threads: asked about, then under way. */
+  const [removing, setRemoving] = useState<'asked' | 'running'>()
   const [now, setNow] = useState(() => Date.now())
   const token = useRef(0)
   const mounted = useRef(true)
@@ -249,6 +265,25 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
       return load(machine, true)
     })
   }
+  // Looked at only for the view that offers it, with each new set of numbers.
+  const offersArchived = machine === 'self' && by === 'kind'
+  useEffect(() => {
+    if (!offersArchived || !results) return
+    let live = true
+    window.mousse.storage.archivedFiles().then(({ bytes }) => { if (live) setArchivedFileBytes(bytes) }, () => { if (live) setArchivedFileBytes(0) })
+    return () => { live = false }
+  }, [offersArchived, results])
+  const removeArchivedFiles = () => {
+    setRemoving('running')
+    void window.mousse.storage.removeArchivedFiles()
+      .catch((error: unknown) => showToast({ key: 'storage-archived-files', tone: 'error', message: ipcErrorLine(error) }))
+      .then(() => {
+        announceHandedFileRead()
+        if (!mounted.current) return
+        setRemoving(undefined)
+        return load(machine, true)
+      })
+  }
   const onSort = (key: SortKey) => setSort((current) => current.key === key ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' } : { key, direction: key === 'name' || key === 'machine' ? 'asc' : 'desc' })
 
   return <>
@@ -267,6 +302,16 @@ export function StorageUsageSection({ refreshKey = 0 }: { refreshKey?: number })
       onSort={onSort}
       onOpen={open}
       {...(machine === 'self' ? { onClearBrowserCache: clearBrowserCache, clearing } : {})}
+      {...(offersArchived ? { archivedFileBytes, onRemoveArchivedFiles: () => setRemoving('asked') } : {})}
     />
+    <Modal
+      open={removing !== undefined}
+      title={ARCHIVED_FILES_COPY.title}
+      onClose={() => { if (removing !== 'running') setRemoving(undefined) }}
+      closeDisabled={removing === 'running'}
+      footer={<button type="button" className="settings-btn danger" data-testid="storage-remove-archived-confirm" disabled={removing === 'running'} onClick={removeArchivedFiles}>{removing === 'running' ? 'Removing…' : 'Remove'}</button>}
+    >
+      <div className="storage-confirm"><p className="settings-muted">{ARCHIVED_FILES_COPY.body(formatBytes(archivedFileBytes))}</p></div>
+    </Modal>
   </>
 }

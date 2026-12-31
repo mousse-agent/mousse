@@ -32,7 +32,6 @@ class ScriptedAdapter implements ProviderAdapter {
     sink.providerRef(providerRef)
     const text = await this.script(input, host)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,
@@ -96,7 +95,7 @@ describe('agents and other threads (SPEC §15.1)', () => {
       const { d, project } = daemon(async () => undefined)
       const caller = d.store.createThread('Planner', project.id)
       const target = d.store.createThread('Target', project.id)
-      const sent = await d.engine.dispatch({ kind: 'send', threadId: target.id, clientRequestId: 'target-run', source: 'gui' })
+      const sent = await d.engine.dispatch({ kind: 'send', starter: 'local', threadId: target.id, clientRequestId: 'target-run', source: 'gui' })
       if (sent.status !== 'accepted') throw new Error('send rejected')
       const orch = d.orch as unknown as {
         recordAgentAction(target: { threadId: string; runId?: string }, actor: { kind: 'agent'; threadId: string; runId: string; toolCallId: string }, action: string, details?: Record<string, string | number | boolean | null>): void

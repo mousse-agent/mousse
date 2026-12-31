@@ -145,6 +145,14 @@ async function newThread(name: string): Promise<string> {
   return thread.id
 }
 
+/** The thread a window opens on when it opens the profile it is bound to. */
+async function opened(): Promise<string> {
+  await gui.runWithSender(webContents as never, () => invoke('threads:initialize'))
+  return (sent.findLast((entry) => entry.channel === 'thread:selected')!.data as { id: string }).id
+}
+const threadIds = async (): Promise<string[]> =>
+  (await gui.runWithSender(webContents as never, () => gui.request<{ threads: Array<{ id: string }> }>('threads.list'))).threads.map((thread) => thread.id)
+
 /** Holds the service's answer to a thread snapshot after it prepared the response, until `release`. */
 function holdThreadReads(): { entered: Promise<void>; release: () => void; restore: () => void } {
   let release!: () => void
@@ -311,3 +319,21 @@ it('a Git Retry reaches a new status read through the window’s live client whi
     reader.mockRestore()
   }
 }, 20_000)
+
+describe('a window that goes to another profile', () => {
+  it('opens a new chat of a profile just made, never the thread it showed before', async () => {
+    await opened()
+    const before = await newThread('Of the first profile')
+    await invoke('threads:select', before)
+    const first = gui.getWindowBindingForSender(WINDOW)!.profileId
+    const { profile } = await invoke('profiles:create', { displayName: 'Work', slug: 'work' }) as { profile: { id: string } }
+
+    await invoke('profiles:bind', profile.id)
+    const shown = await opened()
+    expect(shown).not.toBe(before)
+    expect(await threadIds()).toEqual([shown])
+
+    await invoke('profiles:bind', first)
+    expect(await threadIds()).toContain(await opened())
+  })
+})

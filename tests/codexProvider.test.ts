@@ -1,3 +1,5 @@
+import { createBotAuthority } from '../src/mms/bots/authority/botAuthority'
+import { NO_FILE_SCOPE } from '../src/mms/bots/files/BotFileAccess'
 import { EventEmitter, getEventListeners } from 'node:events'
 import { createInterface } from 'node:readline'
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -939,6 +941,20 @@ describe('CodexProviderService options (managed Codex)', () => {
     expect(server.launches).toHaveLength(1)
   })
 
+  it('warm on a running app-server restarts the time it stays, and starts no other', async () => {
+    const server = turnServer()
+    const service = create(server)
+    service.warm()
+    await vi.waitFor(() => expect(server.requests('account/read').length).toBeGreaterThan(0))
+    const close = () => (service as unknown as { idleClose?: { at: number } }).idleClose?.at ?? 0
+    await vi.waitFor(() => expect(close()).toBeGreaterThan(0))
+    const before = close()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    service.warm()
+    expect(close()).toBeGreaterThan(before)
+    expect(server.launches).toHaveLength(1)
+  })
+
   it('a chat that starts while the CLI is being updated waits, then starts Codex once the update ends', async () => {
     const server = turnServer()
     const service = create(server)
@@ -1116,6 +1132,46 @@ describe('CodexProviderService options (managed Codex)', () => {
     const result = await chat(service, { history: 'h' })
     expect(server.requests('thread/resume')).toHaveLength(1)
     expect(result.resumeLost).toBe(lost)
+  })
+
+  /** A bot's turn: only `read` granted, so no sandbox is asked for. */
+  const botAuthority = () => createBotAuthority({ files: NO_FILE_SCOPE,
+    activationId: 'act-1', role: 'activation',
+    permissions: { tools: ['read'], appTools: [], mcp: [], skills: [], workspace: { roots: [home], access: 'read', scratch: home } },
+    waiting: () => false, counters: { charge: () => ({ ok: true, count: 1 }) },
+    time: { deadline: () => Number.MAX_SAFE_INTEGER, signal: new AbortController().signal }, spend: null
+  })
+
+  // A bot's chat turn carries only what is new since its last one; a Codex thread that holds none of the chat must get
+  // the whole pack instead, and not the thread's transcript beside it (the pack holds the recent chat).
+  it.each([
+    ['its system text changed while Codex had it open', { developerInstructions: 'The owner allows more now.' }, undefined, false],
+    ['its system text changed after a restart', { developerInstructions: 'The owner allows more now.' }, undefined, true],
+    ['Codex no longer has the thread', {}, 'missing', true],
+    ['Codex opened another thread', {}, 'another', true],
+    ['the chat it held is not the chat now', { headEntryId: 'edited' }, undefined, false],
+    ['nothing changed: it goes on with only what is new', {}, undefined, false],
+    ['nothing changed, after a restart: it goes on with only what is new', {}, undefined, true]
+  ] as const)('a bot turn on a saved Codex thread — %s', async (name, patch, resume, restart) => {
+    const server = turnServer({ resume })
+    const service = create(server)
+    const turn = { bot: botAuthority(), developerInstructions: 'You are a bot.', headEntryId: null as string | null }
+    await chat(service, { ...turn, turnPreamble: 'Whole pack one.' })
+    service.commitConversation('t', 'h1')
+    if (restart) await service.stopAll('test')
+    const replacement = vi.fn(() => ({ turnPreamble: 'Whole pack: core memory and the chat summary.', history: '' }))
+    const result = await chat(service, { ...turn, headEntryId: 'h1', history: 'The old transcript.', turnPreamble: 'Only what is new.', replacement, ...patch })
+    // Nothing of the chat is lost: the bot goes on from the new thread, with no second fresh start.
+    expect(result.resumeLost).toBeUndefined()
+    const sent = JSON.stringify((server.requests('turn/start').at(-1)!.params as { input: unknown }).input)
+    const goesOn = name.startsWith('nothing changed')
+    expect(replacement).toHaveBeenCalledTimes(goesOn ? 0 : 1)
+    expect([sent.includes('Whole pack: core memory'), sent.includes('Only what is new.'), sent.includes('The old transcript.')]).toEqual([!goesOn, goesOn, false])
+    // The replacement is the thread's own from here: the next turn adds to it.
+    service.commitConversation('t', 'h2')
+    await chat(service, { ...turn, headEntryId: 'h2', turnPreamble: 'Only what is newer.', replacement, ...('developerInstructions' in patch ? patch : {}) })
+    expect(replacement).toHaveBeenCalledTimes(goesOn ? 0 : 1)
+    expect(JSON.stringify((server.requests('turn/start').at(-1)!.params as { input: unknown }).input)).toContain('Only what is newer.')
   })
 
   it('leaves auto-compaction to Codex without overriding model_auto_compact_token_limit', async () => {
@@ -1334,7 +1390,7 @@ describe('CodexProviderService options (managed Codex)', () => {
       await new Promise((resolve) => setTimeout(resolve, 20))
       stop.abort(new Error('stopped'))
       expect(await stopped).toBeInstanceOf(Error)
-      service.commitInterrupted('t', 'h2')
+      service.commitConversation('t', 'h2')
       // At once: the stopped turn is still being interrupted.
       expect(await compact(service, 'h2')).toMatchObject({ provider: 'codex', sessionId: 'thr-1', headEntryId: 'h2' })
       const order = server.messages.map((message) => message.method)
@@ -2344,19 +2400,40 @@ describe('CodexProviderService options (managed Codex)', () => {
     const threadOf = (message: { params?: unknown }) => (message.params as { threadId: string }).threadId
 
     await expect(chat(service, { history: 'H1' })).rejects.toBeInstanceOf(CodexTurnFailure)
-    expect(service.failedThreadKept('t')).toBe(true)
-    // The continuation: the adapter fingerprints the history the turn carries now, and the same Codex thread goes on.
-    service.commitInterrupted('t', 'H1 + request')
-    await chat(service, { history: 'H1 + request', prompt: 'continue' })
+    expect(service.keepsThread('t', 'thr-1')).toBe(true)
+    // The continuation says so, and the same Codex thread goes on.
+    service.commitConversation('t', 'H1 + request')
+    await chat(service, { history: 'H1 + request', prompt: 'continue', continuesFailedRequest: true })
     expect(server.requests('thread/start')).toHaveLength(1)
     expect(server.requests('turn/start').map(threadOf)).toEqual(['thr-1', 'thr-1'])
     service.commitConversation('t', 'H2')
 
     // Control: a failed turn nobody continues leaves the thread's next turn on a fresh Codex thread, as before.
     await expect(chat(service, { history: 'H2' })).rejects.toBeInstanceOf(CodexTurnFailure)
+    service.commitConversation('t', 'H2 + request')
     await chat(service, { history: 'H2 + request' })
     expect(server.requests('thread/start')).toHaveLength(2)
     expect(server.requests('turn/start').map(threadOf).at(-1)).toBe('thr-2')
+  })
+
+  it.each([
+    { left: 'H1 + request', resumes: true },
+    // The thread's history gained a message Codex never got (`null`), or was changed since.
+    { left: null, resumes: false },
+    { left: 'another history', resumes: false }
+  ])('a turn a restart cut off, its history left at $left: the next turn from "H1 + request" goes on in its Codex thread ($resumes)', async ({ left, resumes }) => {
+    const server = turnServer({ provider: () => MANAGED, turn: () => null })
+    const cut = chat(managed(server), { history: 'H1' })
+    cut.catch(() => undefined)
+    await vi.waitFor(() => expect(server.requests('turn/start')).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+
+    const after = turnServer({ provider: () => MANAGED })
+    const service = managed(after)
+    service.commitConversation('t', left)
+    await chat(service, { history: 'H1 + request' })
+    expect(after.requests('thread/resume').map((message) => (message.params as { threadId: string }).threadId)).toEqual(resumes ? ['thr-1'] : [])
+    expect(after.requests('thread/start')).toHaveLength(resumes ? 0 : 1)
   })
 
   it('a models source replaces model/list and no fallback model is listed before it', async () => {
@@ -2797,7 +2874,7 @@ describe('a usage limit on a Codex turn', () => {
     const service = create(server)
     await expect(chat(service, 'H1')).rejects.toMatchObject({ code: 'provider_usage_limit' })
     // The adapter reports the history the failed turn left: H1 and its request.
-    service.commitInterrupted('t', 'H1 + request')
+    service.commitConversation('t', 'H1 + request')
     await chat(service, 'H1 + request')
     expect(server.methods().filter((method) => method === 'thread/start')).toHaveLength(1)
     expect(server.messages.filter((message) => message.method === 'turn/start').map((message) => (message.params as { threadId: string }).threadId)).toEqual(['thr-1', 'thr-1'])

@@ -360,12 +360,34 @@ describe('LocalModelManager packed files', () => {
     expect(Buffer.from(await manager.readFile('kokoro-82m', 'onnx/model.onnx.data')).equals(Buffer.from(RESTORED))).toBe(true)
     expect(events[0]!.state).toEqual({ status: 'downloading', receivedBytes: 0, totalBytes: CONFIG.byteLength + PACKED.byteLength })
     const dir = join(rootDir, 'kokoro-82m', 'abc123')
-    expect(listFiles(dir).map((path) => path.slice(dir.length + 1)).sort()).toEqual(['.complete', 'config.json', 'onnx/model.onnx.data'])
+    expect(listFiles(dir).map((path) => path.slice(dir.length + 1).replaceAll('\\', '/')).sort()).toEqual(['.complete', 'config.json', 'onnx/model.onnx.data'])
 
     // A later download keeps the restored file without fetching it again.
     requested.length = 0
     expect((await manager.download('kokoro-82m')).state).toEqual({ status: 'downloaded' })
     expect(requested).toEqual([])
+  })
+
+  it.each([
+    ['restores the bytes exactly', RESTORED.byteLength, { status: 'downloaded' }],
+    // A gzip bomb stops while unpacking, before the extra bytes reach the disk.
+    ['stops a file that unpacks to more bytes than expected', SHUFFLE_BLOCK_BYTES, { status: 'error', message: expect.stringMatching(/could not be unpacked \(the restored file is larger than expected\)/) }]
+  ])('plain gzip: %s', async (_case, restoredSize, state) => {
+    const gzipped = gzipSync(RESTORED)
+    const base = packedModel()
+    const model: LocalTtsModel = {
+      ...base,
+      files: [base.files[0]!, { path: 'onnx/model.onnx.data', size: restoredSize, sha256: sha(RESTORED), packed: { path: 'onnx/model.onnx.data.bsgz', size: gzipped.byteLength, sha256: sha(gzipped), encoding: 'gzip' } }]
+    }
+    const manager = new LocalModelManager({ rootDir: tempRoot(), models: [model], fetchImpl: packedFetch(model, gzipped) })
+    expect((await manager.download('kokoro-82m')).state).toEqual(state)
+    if (state.status === 'downloaded') expect(Buffer.from(await manager.readFile('kokoro-82m', 'onnx/model.onnx.data')).equals(Buffer.from(RESTORED))).toBe(true)
+  })
+
+  it('blames the disk, not the connection, when the disk is full', async () => {
+    const full = async () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }) }
+    const manager = new LocalModelManager({ rootDir: tempRoot(), models: [packedModel()], fetchImpl: full as never })
+    expect((await manager.download('kokoro-82m')).state).toEqual({ status: 'error', message: 'Download failed: the disk is full. Free some space and try again.' })
   })
 
   it.each([

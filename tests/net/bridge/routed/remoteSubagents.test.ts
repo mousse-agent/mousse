@@ -9,7 +9,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { RemoteSubagents } from '../../../../src/mms/orchestrator/RemoteSubagents'
-import type { RemoteComputersPort } from '../../../../src/mms/protocol/remoteComputersPort'
 import { cleanupAll, linked } from './routerFixture'
 
 let t: Awaited<ReturnType<typeof linked>>
@@ -18,23 +17,22 @@ beforeAll(async () => {
 }, 120_000)
 afterAll(cleanupAll)
 
-const portOf = (services: typeof t.caller) => (services.orchestrator as unknown as { remoteComputers?: RemoteComputersPort }).remoteComputers
 const serviceOf = (services: typeof t.caller) => (services.orchestrator as unknown as { remoteSubagents: RemoteSubagents }).remoteSubagents
 
 describe('remote subagents over Bridge (issue #469)', () => {
-  it('the owner takes the calls, narrows the mode to its limit, and the result comes back to the parent', async () => {
+  it('the owner takes the calls in the parent\'s mode, and the result comes back to the parent', async () => {
     const service = serviceOf(t.caller)
     service.pause()
     // The owner stands in for the far turn: its send records a run; the test ends it with a reply.
     const ownerSend = vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (_input, _reuse, opts) => {
-      const sent = await t.owner.runEngine.dispatch({ kind: 'send', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
+      const sent = await t.owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
       if (sent.status !== 'accepted') throw new Error('not accepted')
       return { message: '', actions: [], runId: sent.runId, sequence: sent.sequence, accepted: true } as never
     })
     try {
       // A parent run on the caller with a remote task.
       const parentThread = t.caller.threads.createThread('Parent')
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: 'parent-send', source: 'gui' })
+      const parent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: parentThread.id, clientRequestId: 'parent-send', source: 'gui' })
       if (parent.status !== 'accepted') throw new Error('parent not accepted')
       t.caller.runEngine.markStarting(parent.runId)
       t.caller.runEngine.markRunning(parent.runId)
@@ -51,7 +49,6 @@ describe('remote subagents over Bridge (issue #469)', () => {
           node: t.node,
           // It links the parent, a thread of this computer: there it is named with this computer.
           prompt: `Run the tests there, as mousse://thread/${parentThread.id} asks`,
-          // Wider than the limit the owner set for this computer (Auto-accept edits by default).
           permissionMode: 'auto',
           worktree: false,
           projectId: null,
@@ -63,24 +60,23 @@ describe('remote subagents over Bridge (issue #469)', () => {
       const launched = await service.launch(accepted.delegationId)
       expect(launched, JSON.stringify(launched)).toMatchObject({ ok: true })
       if (launched.ok !== true) return
-      // The owner made the thread, recorded where it was started from, and kept to its own limit.
+      // The owner made the thread, recorded where it was started from, and set no mode of its own.
       const far = t.owner.threads.getThread(launched.remoteThreadId)!
       // Both computers know the agent mark, so the owner took every call as an agent's (issue #1160): the thread records
       // the agent that started it, and the task runs as an agent's message, from this computer.
-      expect(far).toMatchObject({ name: 'Remote tester', startedFrom: { node: t.callerNode, agent: { thread: parentThread.id, title: 'Parent', mode: 'accept_edits', subagent: true } } })
+      expect(far).toMatchObject({ name: 'Remote tester', startedFrom: { node: t.callerNode, agent: { thread: parentThread.id, title: 'Parent', subagent: true } } })
       // A subagent is reached through its parent: on the computer it runs on it stays out of the sidebar.
       expect(far.hidden).toBe(true)
-      expect(far.permissionMode).toBe('accept_edits')
+      expect(far.permissionMode).toBe('auto')
       expect(far.createdByThreadId).toBeUndefined()
       expect(t.caller.runEngine.remoteSubagents.get(accepted.delegationId)!.marked).toBe(true)
       expect(ownerSend.mock.calls[0][2]).toMatchObject({
         threadId: far.id,
         source: 'mcp',
-        permissionMode: 'accept_edits',
         sentFrom: { node: t.callerNode },
-        agent: { threadId: parentThread.id, runId: parent.runId, remote: { node: t.callerNode, title: 'Parent', mode: 'accept_edits' } }
+        agent: { threadId: parentThread.id, runId: parent.runId, remote: { node: t.callerNode, title: 'Parent', mode: 'auto' } }
       })
-      expect(t.caller.threads.getThread(accepted.childThreadId)!.runsOn).toMatchObject({ node: t.node, ref: t.qualified(far.id), modeLimit: { asked: 'auto', mode: 'accept_edits' } })
+      expect(t.caller.threads.getThread(accepted.childThreadId)!.runsOn).toMatchObject({ node: t.node, ref: t.qualified(far.id) })
       expect(JSON.stringify(ownerSend.mock.calls[0][0])).toContain(`mousse://thread/${t.caller.computer.id()}:${parentThread.id}`)
 
       // Still running there: the task stays open and its row says it is working.
@@ -135,13 +131,13 @@ describe('remote subagents over Bridge (issue #469)', () => {
     const folder = realpathSync(mkdtempSync(join(tmpdir(), 'remote-read-only-')))
     const project = t.owner.projects.openProject(folder)
     vi.spyOn(t.owner.orchestrator, 'send').mockImplementation(async (_input, _reuse, opts) => {
-      const sent = await t.owner.runEngine.dispatch({ kind: 'send', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
+      const sent = await t.owner.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: opts!.threadId!, clientRequestId: opts!.clientRequestId!, source: opts!.source ?? 'gui', ...(opts!.agent ? { actor: opts!.agent } : {}) })
       if (sent.status !== 'accepted') throw new Error('not accepted')
       return { message: '', actions: [], runId: sent.runId, sequence: sent.sequence, accepted: true } as never
     })
     try {
       const parentThread = t.caller.threads.createThread('Read-only parent')
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: 'read-only-parent-send', source: 'gui' })
+      const parent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: parentThread.id, clientRequestId: 'read-only-parent-send', source: 'gui' })
       if (parent.status !== 'accepted') throw new Error('parent not accepted')
       t.caller.runEngine.markStarting(parent.runId)
       t.caller.runEngine.markRunning(parent.runId)
@@ -158,12 +154,12 @@ describe('remote subagents over Bridge (issue #469)', () => {
       })
 
       // A computer from before read-only subagents (threads.create version 6) would run it as an ordinary subagent.
-      const port = portOf(t.caller)!
-      const real = port.versions!.bind(port)
-      const versions = vi.spyOn(port, 'versions').mockImplementation(async (node, signal) => ({ ...(await real(node, signal)), 'threads.create': 6 }))
+      const client = t.client()
+      const real = client.versionsOrRefusal.bind(client)
+      const versions = vi.spyOn(client, 'versionsOrRefusal').mockImplementation(async (node, signal) => ({ ...(await real(node, signal)), 'threads.create': 6 }))
       const count = t.owner.threads.listAllThreads().length
       const older = await request('read-only-old', 'Old reader')
-      expect(await service.launch(older.delegationId)).toMatchObject({ ok: false, code: 'update_needed' })
+      expect(await service.launch(older.delegationId)).toMatchObject({ ok: false, code: 'computer_outdated' })
       expect(t.owner.threads.listAllThreads()).toHaveLength(count)
       versions.mockRestore()
 
@@ -200,7 +196,7 @@ describe('remote subagents over Bridge (issue #469)', () => {
     }))
     try {
       const parentThread = t.caller.threads.createThread(`Older parent ${field}`)
-      const parent = await t.caller.runEngine.dispatch({ kind: 'send', threadId: parentThread.id, clientRequestId: `older-parent-send-${field}`, source: 'gui' })
+      const parent = await t.caller.runEngine.dispatch({ kind: 'send', starter: 'local', threadId: parentThread.id, clientRequestId: `older-parent-send-${field}`, source: 'gui' })
       if (parent.status !== 'accepted') throw new Error('parent not accepted')
       t.caller.runEngine.markStarting(parent.runId)
       t.caller.runEngine.markRunning(parent.runId)

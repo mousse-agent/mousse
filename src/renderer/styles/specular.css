@@ -12,6 +12,9 @@
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
   .ui-tab.active,
+  .extensions-category.on,
+  .extension-primary,
+  .extension-picture,
   .composer-run-menu-segment.selected,
   .composer-permission-mode.selected,
   .model-picker-speed-option.selected,
@@ -33,11 +36,9 @@
   .thread-search-dialog,
   .ui-modal-surface,
   .chat-find-bar,
-  .settings-nav-item.active,
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
-  .chat-avatar[class*='chat-color-'],
   .composer-idle-chip,
   .changes-primary,
   .changes-secondary,
@@ -53,6 +54,9 @@
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
   .ui-tab.active,
+  .extensions-category.on,
+  .extension-primary,
+  .extension-picture,
   .composer-run-menu-segment.selected,
   .composer-permission-mode.selected,
   .model-picker-speed-option.selected,
@@ -74,11 +78,9 @@
   .thread-search-dialog,
   .ui-modal-surface,
   .chat-find-bar,
-  .settings-nav-item.active,
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
-  .chat-avatar[class*='chat-color-'],
   .composer-idle-chip,
   .changes-primary,
   .changes-secondary,
@@ -104,6 +106,9 @@ html:not([data-theme='high-contrast']) :is(
   .app .threads-sidebar-tab.active,
   .settings-seg button.on,
   .ui-tab.active,
+  .extensions-category.on,
+  .extension-primary,
+  .extension-picture,
   .composer-run-menu-segment.selected,
   .composer-permission-mode.selected,
   .model-picker-speed-option.selected,
@@ -125,11 +130,9 @@ html:not([data-theme='high-contrast']) :is(
   .thread-search-dialog,
   .ui-modal-surface,
   .chat-find-bar,
-  .settings-nav-item.active,
   .composer-command-suggestion.selected,
   .app .header-toggle-active,
   .profile-avatar,
-  .chat-avatar[class*='chat-color-'],
   .composer-idle-chip,
   .changes-primary,
   .changes-secondary,
@@ -139,7 +142,7 @@ html:not([data-theme='high-contrast']) :is(
   border-color: transparent;
 }
 
-/* The selected sidebar row (a thread, a bot or a chat): a soft horizontal band of light and a 1px edge with the
+/* The selected row of a list beside a pane (a thread, a bot, a chat, a Settings page, a provider), and the extension pointed at in its list: a soft horizontal band of light and a 1px edge with the
    same band, its lower half fading into the sidebar so the bottom edge is the dimmer one. The band sits still in the
    middle of the row. It used to drift left and right forever, which repainted the row and its masked edge 15 times a
    second for as long as the app was open, idle or not (on the CPU when Chromium composites in software). No border,
@@ -168,7 +171,13 @@ html[data-theme='light'] {
   }
 }
 
-html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .bot-row[aria-current='true']) {
+html:not([data-theme='high-contrast']) :is(
+  .app .threads-sidebar-thread.active,
+  .app .bot-row[aria-current='true'],
+  .settings-nav-item.active,
+  .prov-item.is-selected,
+  .extension-row:hover
+) {
   position: relative;
   border-color: transparent;
   outline-color: transparent;
@@ -178,7 +187,13 @@ html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, 
     50% 0 / 200% 100% no-repeat;
 }
 
-html:not([data-theme='high-contrast']) .app :is(.threads-sidebar-thread.active, .bot-row[aria-current='true'])::after {
+html:not([data-theme='high-contrast']) :is(
+  .app .threads-sidebar-thread.active,
+  .app .bot-row[aria-current='true'],
+  .settings-nav-item.active,
+  .prov-item.is-selected,
+  .extension-row:hover
+)::after {
   content: '';
   position: absolute;
   inset: 0;

@@ -1,5 +1,6 @@
+import { readStarter, type Starter } from '../../../shared/access'
 import { PastedKeyError, checkPastedKey, keepPastedKey } from '../../secrets/keepPasted'
-import { checkoutLinkWithinPermission, readCheckoutLink } from '../../../shared/projectCheckoutLink'
+import { readCheckoutLink } from '../../../shared/projectCheckoutLink'
 import { realpathSync, statSync } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { turnRunOf } from './turnRun'
@@ -16,7 +17,8 @@ import { dispatchMethod, prepareNewThreadCheckout } from '../../protocol/handler
 import { DomainRpcError } from '../../protocol/domainRegistry'
 import { NetError, type NodeId } from '../../../shared/net'
 import { REMOTE_MESSAGE_IMAGES_MAX_CHARS } from './RemoteApi'
-import { isPermissionMode, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import type { ModelOverride } from '../../../shared/providerInstances'
 import { lastUsedChatModel } from '../../../shared/settings'
 import { keepImagesWithin, messagesBefore, newestPage, type EarlierMessages } from '../../protocol/transcriptPaging'
 import { cursorAt } from '../../../shared/pageCursor'
@@ -60,7 +62,8 @@ function queueRow(item: QueuedMessage): Record<string, unknown> {
     state: item.state,
     // As the queue's snapshot and updates have it: a device reads the list after its own change to the queue.
     ...(item.heldAfterStop ? { heldAfterStop: true } : {}),
-    ...(item.source ? { source: item.source } : {})
+    ...(item.source ? { source: item.source } : {}),
+    ...(item.origin ? { origin: item.origin } : {})
   }
 }
 
@@ -180,10 +183,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     private readonly revision: () => number = () => 0,
     /** Where this computer keeps credentials and settings (the user's home, the platform, tool folders). */
     private readonly folderRules: () => FolderRuleEnvironment = currentFolderEnvironment,
-    /** The highest permission mode this computer lets a device run a turn in (`net_node_policy`); absent for a build without limits. */
-    private readonly deviceLimit?: (node: NodeId) => PermissionMode,
     /**
-     * Whether this computer gives the device Full control (`accessPresetOf(policy) === 'full'`): it already has shell
+     * Whether the device has Full here: it already has shell
      * access as the owner here, so the hidden, credential, home and Mousse-data folder rules don't hold it back. The
      * network and device path refusal stays for every device. Absent: no device has it.
      */
@@ -231,7 +232,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   }
   /**
    * `threads.create` for an agent on another of the user's computers (a routed call marked as an agent's, `remoteAgent.ts`):
-   * the thread records the agent that started it and is held to `permissionMode` from the start. Only the owner's routed
+   * the thread records the agent that started it and has `permissionMode` from the start. Only the owner's routed
    * API calls it; a phone's call never carries the mark (`dto.ts` takes exact keys, and `executeFor` refuses it).
    */
   async createThreadForAgent(
@@ -266,6 +267,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       )
         return { ok: false }
     }
+    if (method === 'thread.prepare') {
+      this.services.orchestrator.prepareThread(params.threadId as string)
+      return { ok: true }
+    }
     if (method.startsWith('secrets.requests.')) return this.secretRequest(method, params)
     if (method === 'projects.open') return mmsJson(this.openProject(params.path, caller, params.checkoutLink))
     if (method === 'projects.setPath') {
@@ -278,6 +283,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       }
     }
     if (method === 'projects.match') return mmsJson(await this.matchProject(params))
+    if (method === 'links.preview') return mmsJson({ preview: await this.services.linkPreviews.get(params.url as string) })
     if (method === 'usage.limits') return mmsJson(await profileUsageLimits(this.services))
     const composer = await this.composer(method, params, caller)
     if (composer !== undefined) return mmsJson(composer)
@@ -336,10 +342,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       // A bot takes a key only from a device that may reach its bots and this bot, as the bot API checks.
       if (typeof checked.botId === 'string') {
         const reach = this.services.botReach
-        let level: string
-        try { level = caller && reach ? reach.level(caller.node) : 'off' } catch { level = 'off' }
-        if (level === 'off') return { ok: false, code: 'forbidden', error: "This computer doesn't let this device reach its bots." }
-        if (!reach!.canReach(checked.botId, caller!.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
+        if (!caller || !reach?.canReach(checked.botId, caller.node)) return { ok: false, code: 'not_found', error: 'This bot is no longer here.' }
       }
       const bots = this.services.personalBots
       return { ok: true, name: keepPastedKey({
@@ -385,14 +388,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     // A read-only subagent works in the project's own folder, never a worktree of its own.
     if (started?.readOnly) create.worktreeEnabled = false
     const project = typeof create.projectId === 'string' ? this.services.projects.getProject(create.projectId) : undefined
-    if (caller && !started && project?.threadDefaults) {
-      create.rememberedChoices = true
-      const mode = project.threadDefaults.permissionMode
-      if (create.permissionMode === undefined && isPermissionMode(mode)) {
-        create.permissionMode = narrowPermissionMode(mode, this.deviceLimit?.(caller.node) ?? 'ask')
-      }
-    }
-    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision }, 'threads.create', create)) as
+    if (caller && !started && project?.threadDefaults) create.rememberedChoices = true
+    const defaultMode = create.permissionMode === undefined ? project?.threadDefaults?.permissionMode : undefined
+    const newThreadMode = started?.permissionMode ?? (isPermissionMode(defaultMode) ? defaultMode : undefined)
+    const result = (await dispatchMethod({ mms: this.services, globalSequence: this.revision, ...(started ? { routedAgent: true as const } : {}), ...(newThreadMode ? { newThreadMode } : {}), ...(caller && !started ? { askedBy: caller.node } : {}) }, 'threads.create', create)) as
       { thread: { id: string } } & Record<string, unknown>
     if (!caller) return result
     // A thread an agent of the device started holds who started it and its mode from this same write on. It starts in the
@@ -405,7 +404,6 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       result.thread.id,
       {
         startedFrom: { node: caller.node, ...(typeof startedFromProjectId === 'string' ? { projectId: startedFromProjectId } : {}), ...(agent ? { agent } : {}) },
-        ...(started ? { permissionMode: started.permissionMode } : {}),
         // A read-only subagent of another computer's agent: held to the read-only tools in its project's folder, as a
         // read-only subagent here is in its parent's (`OrchestratorService.restoreDelegatedWorkspace`). With no project
         // there is no folder to hold it in, and its turn is refused (`read_only_needs_folder`) rather than run with every tool.
@@ -503,7 +501,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     const link = readCheckoutLink(rawLink)
     if (rawLink !== undefined && !link) return { ok: false, error: 'Invalid checkout link.' }
     try {
-      const project = s.projects.openProject(folder.real, checkoutLinkWithinPermission(link, caller ? this.deviceLimit?.(caller.node) ?? 'ask' : undefined))
+      const project = s.projects.openProject(folder.real, link)
       s.events.emit({ channel: 'projects:updated', data: s.projects.listProjects() })
       return { ok: true, project }
     } catch (error) {
@@ -604,10 +602,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         }
         try {
           await this.assertSkillMode(threadId, input.mode)
-          const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', sentFrom: caller })
+          const item = await s.orchestrator.enqueueAndDrain(threadId, input, { source: 'remote', starter: readStarter(caller?.node), sentFrom: caller })
           return {
             ok: true,
-            item: queueRow(item),
+            item: queueRow(s.orchestrator.queueAsShown(threadId, [item])[0]!),
             items: s.orchestrator.listQueue(threadId).map(queueRow)
           }
         } catch (error) {
@@ -655,7 +653,8 @@ export class MmsRemoteBackend implements RemoteBackendPort {
     await s.providerAuth.init()
     const settings = s.settings.get()
     const project = threadId ? s.threads.getThread(threadId)?.projectId : projectId
-    const projectPath = project ? s.projects.getProject(project)?.path : undefined
+    const projectRow = project ? s.projects.getProject(project) : undefined
+    const projectPath = projectRow?.path
     // Read together: skills are optional and must not hold back the models or the permission rules.
     let timer: ReturnType<typeof setTimeout> | undefined
     const skillsLate = new Promise<undefined>((resolve) => {
@@ -680,12 +679,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       providers: providers ?? [],
       defaultModel: lastUsedChatModel(settings) ?? null,
       modes: REMOTE_CHAT_MODES,
-      // What a turn written from here runs in: this computer's default mode, and the most it lets the asking device
-      // have. A window shows the stricter of the two for a thread that has no mode of its own.
-      permission: {
-        defaultMode: normalizePermissionMode(settings.permissions?.defaultMode),
-        ...(caller && this.deviceLimit ? { limit: this.deviceLimit(caller.node) } : {})
-      },
+      // What a new thread written from here starts with: this computer's default mode, or for a new chat in a project the
+      // project's own when it has one.
+      permission: { defaultMode: normalizePermissionMode((threadId ? undefined : projectRow?.threadDefaults?.permissionMode) ?? settings.permissions?.defaultMode) },
       ...(skills ? { skills } : {}),
       commands: COMPOSER_COMMANDS.filter((command) => !command.desktopOnly).map((command) => ({
         name: command.name,
@@ -801,7 +797,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
    */
   snapshot(
     threadId: string,
-    options: { newestOnly?: boolean; deviceLimit?: PermissionMode; reader?: string } = {}
+    options: { newestOnly?: boolean; reader?: string } = {}
   ): unknown {
     const s = this.services,
       found = this.remoteThread(threadId)
@@ -817,7 +813,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       ? { messages: page.messages, ...(page.earlier ? { earlier: page.earlier } : {}) }
       : newestForSnapshot(s.orchestrator.getMessages(threadId), limits)
     const queue = page
-      ? listVisibleQueue(s.runEngine.queue.list(threadId))
+      ? s.orchestrator.queueAsShown(threadId, listVisibleQueue(s.runEngine.queue.list(threadId)))
       : s.orchestrator.listQueue(threadId)
     return mmsJson(
       {
@@ -825,9 +821,9 @@ export class MmsRemoteBackend implements RemoteBackendPort {
         messages: kept.messages,
         ...(kept.earlier ? { earlier: kept.earlier } : {}),
         queue: queue.map(withoutImageData),
-        // A phone's cards have no "Always for this thread"; another computer's keep it where its limit allows the rule.
-        pendingQuestions: options.deviceLimit
-          ? s.questions.listPendingForDevice(threadId, options.deviceLimit)
+        // A phone's cards have no "Always for this thread".
+        pendingQuestions: options.reader
+          ? s.questions.listShownForThread(threadId)
           : s.questions.listPendingForThread(threadId).map(withoutStandingRules),
         activeTurn: {
           active: s.orchestrator.isTurnActive(threadId),
@@ -857,7 +853,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       engine.store.listQueuedRuns(threadId).some((run) => engine.outbox.listForRun(run.runId).some((effect) => effect.kind === 'turn.start' && effect.status === 'running'))
     )
   }
-  async stop(threadId: string, options: { runId?: string; key?: string } = {}): Promise<unknown> {
+  async stop(threadId: string, caller: Starter, options: { runId?: string; key?: string } = {}): Promise<unknown> {
     // The same inventory check as `execute`: a remote caller reaches only this profile's threads.
     if (!this.remoteThread(threadId))
       throw new NetError('stream_unknown', 'Thread is outside this profile inventory.')
@@ -865,10 +861,10 @@ export class MmsRemoteBackend implements RemoteBackendPort {
       // A person's Stop on a device, as one in the window (`orchestrator.abort`): with the run the device saw, that run
       // alone (one that ended or was replaced is left, `ok: false`); without, the thread.
       if (options.runId) {
-        const result = await this.services.orchestrator.abortRun(options.runId, options.key ?? randomUUID(), threadId)
+        const result = await this.services.orchestrator.abortRun(options.runId, options.key ?? randomUUID(), threadId, caller)
         return { ok: result.status === 'accepted' }
       }
-      return await this.services.orchestrator.stopThread(threadId, 'user')
+      return await this.services.orchestrator.stopThread(threadId, 'user', { starter: caller })
     } catch (error) {
       // The remote run was aborted already; a failure to reach the subagents is not the caller's error.
       console.warn('remote stop could not reach the subagents of a thread', { threadId, error: error instanceof Error ? error.message : String(error) })
@@ -882,7 +878,7 @@ export class MmsRemoteBackend implements RemoteBackendPort {
   steer(threadId: string, text: string, options: { caller: NodeId; spoken?: true }): boolean {
     if (!this.remoteThread(threadId) || !text.trim()) return false
     try {
-      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
+      const result = this.services.orchestrator.steerThreadOrEnqueue(threadId, text, { source: 'remote', starter: options.caller, sentFrom: { node: options.caller }, ...(options.spoken ? { spoken: true as const } : {}) })
       return result.steered || result.queued
     } catch (error) {
       console.warn('a remote steer could not reach its turn', { threadId, error: error instanceof Error ? error.message : String(error) })

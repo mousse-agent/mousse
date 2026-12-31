@@ -65,7 +65,7 @@ afterEach(() => {
 })
 
 const queuedBotRun = async (threadId = 'bot-thread') => {
-  const sent = await engine.sendWithStart({ kind: 'send', threadId, clientRequestId: `${threadId}:d1`, source: 'bot' },
+  const sent = await engine.sendWithStart({ kind: 'send', starter: 'local', threadId, clientRequestId: `${threadId}:d1`, source: 'bot' },
     (runId): BotTurnPayload => ({ kind: 'bot', runId, threadId, activationId: 'act-1', dispatchN: 1 }))
   if (sent.status !== 'accepted') throw new Error('rejected')
   return outbox.listForRun(sent.runId).find((effect) => effect.kind === 'turn.start')!
@@ -93,7 +93,7 @@ describe('the turn.start executor', () => {
     ['an unknown kind', 't', { kind: 'bot2', input: { content: 'run me', mode: 'agent' } }],
     ['a retired integration effect on a bot thread', 'bot-thread', { kind: 'integration', delegationId: 'd-1' }]
   ] as const)('refuses %s before calling a provider', async (_name, threadId, payload) => {
-    const sent = await engine.sendWithStart({ kind: 'send', threadId, clientRequestId: 'unknown-1', source: 'gui' },
+    const sent = await engine.sendWithStart({ kind: 'send', starter: 'local', threadId, clientRequestId: 'unknown-1', source: 'gui' },
       (runId) => ({ ...payload, runId, threadId }))
     if (sent.status !== 'accepted') throw new Error('rejected')
     await execute(outbox.listForRun(sent.runId).find((effect) => effect.kind === 'turn.start')!)
@@ -124,7 +124,7 @@ describe('a prepared bot turn', () => {
     const prepareSpy = vi.fn(prepare())
     orch.setBotDispatcher({ prepare: prepareSpy, settle: (payload, outcome) => { settled.push({ payload, outcome }) }, ownerOf: () => 'Site editor' })
     engine.setBotPort(null)
-    const sent = await engine.sendWithStart({ kind: 'send', threadId: 'bot-thread', clientRequestId: `bot-thread:d${dispatchN}`, source: 'bot' },
+    const sent = await engine.sendWithStart({ kind: 'send', starter: 'local', threadId: 'bot-thread', clientRequestId: `bot-thread:d${dispatchN}`, source: 'bot' },
       (runId): BotTurnPayload => ({ kind: 'bot', runId, threadId: 'bot-thread', activationId: 'act-1', dispatchN }))
     if (sent.status !== 'accepted') throw new Error('rejected')
     await execute(outbox.listForRun(sent.runId).find((effect) => effect.kind === 'turn.start')!)
@@ -143,7 +143,7 @@ describe('a prepared bot turn', () => {
     const [, input, , , opts] = runTurn.mock.calls[0] as [unknown, { content: string }, boolean, boolean, { source: string; runId: string; bot: { prompt: string } }]
     expect(input).toMatchObject({ content: 'Fix the footer', mode: 'agent' })
     expect(opts).toMatchObject({ source: 'bot', runId: effect.runId, bot: { prompt: 'Fix the footer' } })
-    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Footer fixed.' } }])
+    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Footer fixed.', written: [] } }])
   })
 
   it("the turn's own steer source is the engine's: the turn's delivery takes its notes, never the thread's queue", async () => {
@@ -168,7 +168,7 @@ describe('a prepared bot turn', () => {
     await execute(await queuedBotRun('bot-a'))
     runTurn.mockImplementationOnce(async () => ({ message: '[provider_turn_cap] Claude Code reached the most steps one turn may take.', actions: [], error: { code: 'provider_turn_cap', message: 'Claude Code reached the most steps one turn may take.' }, partial: 'Two picks so far.' }))
     await execute(await queuedBotRun('bot-b'))
-    expect(settled.map((entry) => entry.outcome)).toEqual([{}, { text: 'Two picks so far.' }])
+    expect(settled.map((entry) => entry.outcome)).toEqual([{ written: [] }, { text: 'Two picks so far.', written: [] }])
   })
 
   it("an owner's chat turn logs its wait from the owner's message, not from its run's request", async () => {
@@ -204,7 +204,7 @@ describe('a prepared bot turn', () => {
     )
     await execute(effect)
     expect(runTurn).toHaveBeenCalledTimes(1)
-    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Hello again.' } }])
+    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Hello again.', written: [] } }])
   })
 
   it('a "cleared" turn whose home context still holds history is refused before anything is sent', async () => {
@@ -243,22 +243,22 @@ describe('ordinary sends to bot threads', () => {
   it('send, continue, queue and steer are refused with bot_thread_read_only', async () => {
     await expect(orch.send({ content: 'hello', mode: 'agent' }, false, { threadId: 'bot-thread' })).rejects.toMatchObject(readOnly)
     await expect(orch.send({ content: 'continue', mode: 'agent' }, false, { threadId: 'bot-thread', continuationOfRunId: 'run-1' })).rejects.toMatchObject(readOnly)
-    expect(() => orch.enqueueForThread('bot-thread', { content: 'later', mode: 'agent' })).toThrow(expect.objectContaining(readOnly))
-    expect(() => orch.steerActiveTurn('nudge', 'bot-thread')).toThrow(expect.objectContaining(readOnly))
+    expect(() => orch.enqueueForThread('bot-thread', { content: 'later', mode: 'agent' }, { starter: 'local' })).toThrow(expect.objectContaining(readOnly))
+    expect(() => orch.steerActiveTurn('nudge', 'bot-thread', 'local')).toThrow(expect.objectContaining(readOnly))
     const effect = await queuedBotRun('bot-steer')
-    await expect(orch.steerRun(effect.runId!, 'nudge', 'steer-1')).rejects.toMatchObject(readOnly)
+    await expect(orch.steerRun(effect.runId!, 'nudge', 'steer-1', undefined, undefined, { starter: 'local' })).rejects.toMatchObject(readOnly)
     expect(runTurn).not.toHaveBeenCalled()
   })
 
   it('protocol steer without a run id, and Retry, are refused; nothing is steered into a bot turn', () => {
-    expect(() => orch.steerThreadOrEnqueue('bot-thread', 'nudge')).toThrow(expect.objectContaining(readOnly))
-    expect(orch.steerThread('bot-thread', 'wake notice')).toBe(false)
+    expect(() => orch.steerThreadOrEnqueue('bot-thread', 'nudge', { starter: 'local' })).toThrow(expect.objectContaining(readOnly))
+    expect(orch.steerThread('bot-thread', 'wake notice', undefined, undefined, undefined, { starter: 'local' })).toBe(false)
     expect(() => orch.retryLastConnection('bot-thread')).toThrow(expect.objectContaining(readOnly))
     expect(runTurn).not.toHaveBeenCalled()
   })
 
   it('every turn start on a bot thread outside its dispatch is refused, and its run cancelled', async () => {
-    const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-thread', clientRequestId: 'plain-1', source: 'gui' })
+    const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'bot-thread', clientRequestId: 'plain-1', source: 'gui' })
     if (sent.status !== 'accepted') throw new Error('rejected')
     const real = (OrchestratorService.prototype as unknown as { runTurnOnSession: (...args: unknown[]) => Promise<unknown> }).runTurnOnSession
     const session = (orch as unknown as { getOrCreateSession(threadId: string): unknown }).getOrCreateSession('bot-thread')
@@ -280,7 +280,7 @@ describe('ordinary sends to bot threads', () => {
   })
 
   it('a wake effect on a bot thread is cancelled before the provider is called', async () => {
-    const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-thread', clientRequestId: 'wake-1', source: 'wake' })
+    const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'bot-thread', clientRequestId: 'wake-1', source: 'wake' })
     if (sent.status !== 'accepted') throw new Error('rejected')
     const payload = { kind: 'wake', threadId: 'bot-thread', runId: sent.runId, inboxIds: [] }
     const effect = outbox.enqueue({ threadId: 'bot-thread', runId: sent.runId, kind: 'turn.start', payload })
@@ -308,13 +308,13 @@ describe('a bot subagent in the turn executor', () => {
 
   /** A work's running main turn on `bot-work`, and a subagent it started on `sub-1`. */
   const delegated = async () => {
-    const sent = await engine.dispatch({ kind: 'send', threadId: 'bot-work', clientRequestId: 'bot-work:d1', source: 'bot' })
+    const sent = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'bot-work', clientRequestId: 'bot-work:d1', source: 'bot' })
     if (sent.status !== 'accepted') throw new Error('rejected')
     engine.markStarting(sent.runId)
     engine.markRunning(sent.runId)
     const accepted = await engine.requestBotDelegation({
       parentThreadId: 'bot-work', parentRunId: sent.runId, childThreadId: 'sub-1', newChild: true, clientRequestId: 'botsub:1',
-      prompt: 'Find the prices.', instanceId: 'pi:x', model: 'm', bot: { botId: 'b1', rootActivationId: 'act-1', access: null, readOnly: false }, subagent: { title: 'Prices' }
+      prompt: 'Find the prices.', instanceId: 'pi:x', model: 'm', bot: { botId: 'b1', rootActivationId: 'act-1', readOnly: false }, subagent: { title: 'Prices' }
     })
     return { parentRunId: sent.runId, accepted, effect: outbox.listForRun(accepted.childRunId).find((effect) => effect.kind === 'turn.start')! }
   }
@@ -326,7 +326,7 @@ describe('a bot subagent in the turn executor', () => {
     engine.markTerminal(accepted.childRunId, 'completed', undefined, { resultText: 'Prices: 199.' })
     engine.markTerminal(parentRunId, 'completed')
     const [row] = engine.inbox.listPending('bot-work')
-    const wake = await engine.dispatch({ kind: 'send', threadId: 'bot-work', clientRequestId: 'wake-1', source: 'wake' })
+    const wake = await engine.dispatch({ kind: 'send', starter: 'local', threadId: 'bot-work', clientRequestId: 'wake-1', source: 'wake' })
     if (wake.status !== 'accepted') throw new Error('rejected')
     engine.inbox.markDelivered([row!.inboxId], 'wake-effect')
     await execute(outbox.enqueue({ threadId: 'bot-work', runId: wake.runId, kind: 'turn.start', payload: { kind: 'wake', threadId: 'bot-work', runId: wake.runId, inboxIds: [row!.inboxId] } }))

@@ -11,32 +11,12 @@ const INSTALLATION_METHODS = new Set([
   'gui.devtoolsRespond'
 ])
 
-// These responses also contain profile-local ACP credentials/catalog state.
-// The pi-ai credential service remains shared between profile service instances.
-// The usage methods answer for the profile's own agents (its Codex entries) next to the shared pi-ai
-// providers, so each profile sees only its own. Speech and usage refuse a provider removed from the
-// bound profile (`providerAccess`), so they run on it too.
-const PROFILE_PROVIDER_METHODS = new Set([
-  'providers.getUsage', 'providers.getSubscriptionUsage', 'providers.usageSlots', 'providers.limitTrends', 'providers.watchUsage', 'providers.getUsageFor', 'providers.useLimitReset', 'providers.setUsageProxyKey', 'providers.clearUsageProxyKey',
-  'providers.synthesizeSpeech', 'providers.transcribeAudio',
-  'providers.snapshots', 'providers.events', 'providers.catalog.addOptions',
-  'providers.instances.add', 'providers.instances.setSecret', 'providers.instances.remove',
-  'providers.instances.configure', 'providers.instances.setEnabled', 'providers.instances.install',
-  'providers.instances.cancelInstall', 'providers.instances.update',
-  'providers.instances.signIn', 'providers.instances.respondSignIn', 'providers.instances.signOut',
-  'providers.instances.recheck', 'providers.instances.vendorSettings', 'providers.instances.setVendorSetting', 'providers.instances.modelRoute', 'providers.instances.setModelRoute', 'providers.instances.addPreview', 'providers.instances.refreshModels', 'providers.instances.refreshAllModels',
-  'providers.instances.setModelPrefs',
-  'providers.instances.move', 'providers.instances.removeInstall', 'providers.registry.search',
-  'providers.local.detect', 'providers.local.connect', 'providers.local.setModel', 'providers.local.checkTools'
-])
-
+/** Everything else is a profile's own, its providers, keys and usage included. */
 export function isInstallationMethod(method: string): boolean {
-  if (PROFILE_PROVIDER_METHODS.has(method)) return false
   if (INSTALLATION_METHODS.has(method)) return true
   if (method.startsWith('profiles.')) return true
   // The desktop app's update requests belong to the whole service (`registerRemoteUpdateMethods`).
   if (method.startsWith('updates.remote.')) return true
-  if (method.startsWith('providers.')) return true
   return false
 }
 

@@ -3,8 +3,6 @@
  * in the bot's files folder, plain refusals, no paths or instance ids in what they return) and the bots in the lists
  * stream.
  */
-import { BrowserHostTransportError } from '../../../../src/shared/browserHostTransport'
-import { TabControls } from '../../../../src/mms/browser/TabControl'
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,9 +20,9 @@ import { botsFeedSource, type BotStreamsServices } from '../../../../src/mms/bri
 import { isShownFileRef, isSvgName, parseShownFileRef, shownFileRef } from '../../../../src/shared/bots/personal/remoteFiles'
 import type { BotChatMessage, BotLaunchedThread, BotSummary } from '../../../../src/shared/bots/personal/chat'
 import { qualifyId } from '../../../../src/shared/threadRef'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from '../../../bots/botFixture'
-import type { BotLevel } from '../../../../src/shared/net/local'
+import { botGate } from '../../../access/botGate'
+import { botFixture, chatOf, createBot, finish, runDispatch, start, type BotFixture } from '../../../bots/botFixture'
+import type { Level } from '../../../../src/shared/access'
 
 const at = '2026-11-07T09:00:00.000Z'
 const BOT = 'bot-0123456789ab'
@@ -84,13 +82,16 @@ describe('bot method params', () => {
       expect(parseShownFileRef(other)).toBeUndefined()
   })
 
-  it('takes a question\'s answer from another device as one tap, or a card\'s answers together, never both', () => {
+  it('takes a question\'s answer from another device as one tap, the owner\'s words, or a card\'s answers together, never two of them', () => {
     const base = { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', clientRequestId: 'r-q' }
     expect(validateRemoteBotParams('bots.questions.answer', { ...base, choice: 'Yes' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.questions.answer', { ...base, text: '  my own\nwords ' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.questions.answer', { ...base, answers: [{ choice: 'Yes' }, { text: '  my own\nwords ' }] })).toBeTruthy()
-    // Neither, both, none, an answer that is both a tap and words, and more answers than a card holds.
+    // None of them, two of them, an empty card, an answer that is both a tap and words, and more answers than a card holds.
     bad('bots.questions.answer', base)
     bad('bots.questions.answer', { ...base, choice: 'Yes', answers: [{ choice: 'Yes' }] })
+    bad('bots.questions.answer', { ...base, choice: 'Yes', text: 'No' })
+    bad('bots.questions.answer', { ...base, text: 5 })
     bad('bots.questions.answer', { ...base, answers: [] })
     bad('bots.questions.answer', { ...base, answers: [{ choice: 'Yes', text: 'No' }] })
     bad('bots.questions.answer', { ...base, answers: [{ choice: 'a' }, { choice: 'b' }, { choice: 'c' }, { choice: 'd' }] })
@@ -150,7 +151,7 @@ describe('what a phone sees of a bot', () => {
     const thread = (threadId: string, title: string): BotLaunchedThread => ({ threadId, title, status: 'running', startedAt: at, updatedAt: at })
     const far = qualifyId(newId('node'), 'far')
     const summary = { id: BOT, name: 'Penny', state: 'working', stateText: 'Managing 2 threads', threads: [thread('here', 'Here'), { ...thread(far, 'There'), computer: 'Studio', computerKey: 'ab'.repeat(32) }] } as BotSummary
-    const reach = { canReach: () => true, level: () => 'use' as const, hiddenFor: () => undefined, isPhone: (node: string) => node === 'phone' }
+    const reach = { canReach: () => true, hiddenFor: () => undefined, isPhone: (node: string) => node === 'phone' }
     const phone = { caller: { node: 'phone', user: 'u' } } as unknown as RpcContext
     const ids = (bot: { threads?: BotLaunchedThread[] }) => bot.threads?.map((listed) => listed.threadId)
     const methods = remoteBotMethods({ bots: () => ({ get: () => ({ summary }), pause: () => ({ bot: summary }) }) as unknown as RemoteBotsPort, reach })
@@ -188,6 +189,17 @@ describe('bot methods on a real bot', () => {
     await expect(send.recover!(params, context)).resolves.toEqual(sent)
     f.store.deleteMessages(botId)
     await expect(send.recover!(params, context)).rejects.toMatchObject({ reason: 'message_deleted' })
+  })
+
+  it('a reaction answers with the message as a page has it, its pictures with their sizes', async () => {
+    const folder = f.bots.service.filesFolderOf(botId)
+    mkdirSync(folder, { recursive: true })
+    // A GIF of 40 by 30: its size is in its first bytes.
+    writeFileSync(join(folder, 'chart.gif'), Buffer.from('474946383961' + '28001e00' + '000000', 'hex'))
+    await f.bots.service.chatSend({ botId, text: 'Show me the chart', clientRequestId: 'chart' })
+    await runDispatch(f, f.store.laneActivations(botId, 'chat', ['running'])[0]!.id, 1, { text: `![chart](${join(folder, 'chart.gif')})` })
+    const { message } = (await call(methods, 'bots.chat.react', { botId, messageId: chatOf(f, botId).at(-1)!.id, emoji: '👍' })) as { message: BotChatMessage }
+    expect(message).toMatchObject({ reaction: '👍', pictures: { 'chart.gif': { width: 40, height: 30 } } })
   })
 
   it('a device\'s change of the system instructions or the sandbox made from an old view is refused plainly as stale', async () => {
@@ -268,187 +280,31 @@ describe('bot methods on a real bot', () => {
   })
 })
 
-describe('the bot level of the calling device', () => {
-  const params: Record<RemoteBotMethod, unknown> = {
-      'bots.get': { botId: BOT },
-      'bots.chat.list': { botId: BOT },
-      'bots.chat.attachment': { botId: BOT, messageId: 'm1', index: 0 },
-      'bots.chat.file': { botId: BOT, path: 'a.png' },
-      'bots.files.list': { botId: BOT },
-      'bots.stage': { botId: BOT, clientRequestId: 's1', offset: 0, dataB64: 'aGk=', name: 'a.png', size: 2 },
-      'bots.send.open': { botId: BOT, send: `snd_${'1'.repeat(32)}`, items: [{ size: 2, blob: `blb_${'1'.repeat(64)}` }] },
-      'bots.applets.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
-      'bots.applets.state.get': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1' },
-      'bots.applets.state.save': { botId: BOT, messageId: 'm1', appletId: 'a1', revisionId: 'r1', state: { n: 1 } },
-      'bots.memory.list': { botId: BOT },
-      'bots.chat.send': { botId: BOT, text: 'Hi', clientRequestId: 'r1' },
-      'bots.botMessage.send': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki', chain: 1 }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000000' },
-      'bots.botMessage.news': { botId: BOT, from: { botId: 'bot-0123456789ac', name: 'Loki' }, messageId: '00000000-0000-4000-8000-000000000000', clientRequestId: '00000000-0000-4000-8000-000000000002', state: 'done', text: 'Done.' },
-      'bots.botMessage.outbox': { botId: BOT },
-      'bots.botMessage.carry': { botId: BOT, kind: 'tag', from: { route: '00000000-0000-4000-8000-000000000005', name: 'Loki' }, text: '@Alpha hi', clientRequestId: '00000000-0000-4000-8000-000000000004' },
-      'bots.botMessage.outboxOutcome': { botId: BOT, id: '00000000-0000-4000-8000-000000000000', state: 'delivered', clientRequestId: '00000000-0000-4000-8000-000000000003' },
-      'bots.threadMessage.send': { botId: BOT, thread: { id: 'thread-1', title: 'Desk' }, message: 'Hi', clientRequestId: '00000000-0000-4000-8000-000000000001' },
-      'bots.offers.outcome': { botId: BOT, offerId: '0d6b3b62-8a5b-4b0c-9f1e-2f6c1d1a7b10', state: 'delivered', to: 'Alpha' },
-      'bots.chat.stop': { botId: BOT, activationId: 'act_00000000-0000-0000-0000-000000000000' },
-      'bots.work.stop': { botId: BOT, workId: 'act_00000000-0000-0000-0000-000000000000' },
-      'bots.chat.markRead': { botId: BOT, seq: 1 },
-      'bots.chat.typing': { botId: BOT },
-      'bots.chat.heard': { botId: BOT, parts: [{ missed: 'Never voiced.' }] },
-      'bots.asks.answer': { botId: BOT, askId: ASK, answer: 'allow' },
-      'bots.actions.answer': { botId: BOT, actionId: 'action_1', digest: 'digest', answer: 'send' },
-      'bots.chainHold.answer': { botId: BOT, holdId: 'bhold_1', answer: 'stop', window: 'person' },
-      'bots.secrets.share': { botId: BOT, fields: [{ name: 'API_KEY' }], values: ['synthetic-value'], expiry: '1d', window: 'person' },
-      'bots.secrets.list': { botId: BOT, window: 'person' },
-      'bots.secrets.revoke': { botId: BOT, shareId: 'share-1', window: 'person' },
-      'bots.questions.answer': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', choice: 'Yes', clientRequestId: 'r-q' },
-      'bots.questions.skip': { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000' },
-      'bots.personal.pause': { botId: BOT },
-      'bots.personal.resume': { botId: BOT },
-      'bots.create': { look: { colour: 'teal', accessory: 'cap' }, description: 'Tidy', clientRequestId: 'c1' },
-      'bots.update': { botId: BOT, name: 'Pip' },
-      'bots.reminders.snooze': { botId: BOT, messageId: 'm1', choice: '10m' },
-      'bots.chat.react': { botId: BOT, messageId: 'm1', emoji: '👍' },
-      'bots.settings.undo': { botId: BOT, messageId: 'm1', window: 'person' },
-      'bots.chat.webPicture': { botId: BOT, messageId: 'm1', src: 'https://example.com/a.png' },
-      'bots.reminders.cancel': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
-      'bots.reminders.restore': { botId: BOT, reminderId: 'rem_00000000-0000-0000-0000-000000000000' },
-      'bots.schedules.remove': { botId: BOT, scheduleId: 'daily' },
-      'bots.schedules.setPaused': { botId: BOT, scheduleId: 'daily', paused: true },
-      'bots.permissions.set': { botId: BOT, permissionId: 'p1', enabled: false },
-      'bots.permissions.revoke': { botId: BOT, permissionId: 'p1' },
-      'bots.memory.forget': { botId: BOT, id: 'm1' },
-      'bots.memory.export': { botId: BOT, dir: tmpdir() },
-      'bots.memory.edit': { botId: BOT, id: 'm1', text: 'Call me Sam.' },
-      'bots.delete': { botId: BOT },
-      'bots.chat.clear': { botId: BOT },
-      'bots.memory.wipe': { botId: BOT },
-      'bots.reset': { botId: BOT },
-      'bots.systemInstructions.get': { botId: BOT, window: 'person' },
-      'bots.systemInstructions.set': { botId: BOT, text: 'My own rules.', window: 'person' },
-      'bots.sandbox.get': { botId: BOT },
-      'bots.sandbox.set': { botId: BOT, sandbox: 'off', window: 'person' },
-      'bots.fileAccess.get': { botId: BOT },
-      'bots.fileAccess.set': { botId: BOT, change: { remove: 'wholeComputer' }, expectedRevision: 0, window: 'person' },
-      'bots.sandbox.install': { botId: BOT, window: 'person' },
-      'bots.sandbox.launch': { botId: BOT, launchId: 'rem_1', answer: 'allow_once', expectedRevision: 1, window: 'person' },
-      'bots.sandbox.forward': { botId: BOT, change: { close: 'fw1' }, expectedRevision: 1, window: 'person' },
-      'bots.model.setCustom': { botId: BOT, name: 'iosdev', pick: null },
-      'bots.schedules.add': { botId: BOT, when: { kind: 'interval', minutes: 60 }, prompt: 'Check the servers.' },
-      'bots.model.get': { botId: BOT },
-      'bots.model.choices': {},
-      'bots.model.setSlots': { botId: BOT, slots: { work: null } },
-      'bots.model.setImage': { botId: BOT, pick: null },
-      'bots.devices.get': { botId: BOT },
-    'bots.devices.set': { botId: BOT, access: { mode: 'this_computer' } },
-    'bots.browser.control': { botId: BOT, tabId: 'a', op: 'take', epoch: 1, documentVersion: 1 },
-    'bots.browser.view': { botId: BOT },
-    'bots.browser.get': { botId: BOT },
-    'bots.browser.hold': { botId: BOT, viewId: 'v1', request: { op: 'take' } },
-    'bots.browser.send': { botId: BOT, viewId: 'v1', holdId: 'hold_1', inputs: [{ seq: 1, skip: true }] },
-    'bots.browser.tab': { botId: BOT, viewId: 'v1', request: { op: 'show', tabId: 'a' } },
-    'bots.browser.resume': { botId: BOT, viewId: 'v1', holdId: 'hold_1', requestId: 'ask_1' },
-    'bots.transfer.prepare': { botId: BOT, transferId: 'trf_12345678' },
-    'bots.transfer.read': { botId: BOT, transferId: 'trf_12345678', kind: 'bundle', offset: 0 },
-    'bots.transfer.finalize': { botId: BOT, transferId: 'trf_12345678', action: 'abort' },
-    'bots.transfer.import': { transferId: 'trf_12345678', op: 'abort' },
-  }
+describe('the level of whoever has the calling device', () => {
   const names = Object.keys(REMOTE_BOT_METHODS) as RemoteBotMethod[]
-  /** The rows another device may call at Use; every other remote row needs Full. */
-  const USE_ROWS = ['bots.botMessage.send', 'bots.botMessage.news', 'bots.botMessage.outbox', 'bots.botMessage.outboxOutcome', 'bots.botMessage.carry', 'bots.threadMessage.send', 'bots.offers.outcome', 'bots.get', 'bots.chat.list', 'bots.chat.attachment', 'bots.chat.file', 'bots.files.list', 'bots.stage', 'bots.send.open', 'bots.applets.get', 'bots.applets.state.get', 'bots.applets.state.save', 'bots.memory.list', 'bots.chat.send', 'bots.chat.stop', 'bots.work.stop', 'bots.chat.markRead', 'bots.chat.typing', 'bots.chat.heard', 'bots.questions.answer', 'bots.questions.skip', 'bots.reminders.snooze', 'bots.chat.react', 'bots.settings.undo', 'bots.chat.webPicture', 'bots.actions.answer', 'bots.chainHold.answer', 'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.browser.view', 'bots.browser.get']
-  /** Methods over a port that counts every read, for a device at `level`. */
-  const counted = (level: BotLevel) => {
-    const seen = { reads: 0 }
-    const port = new Proxy({}, { get: () => () => { seen.reads++; return {} } }) as RemoteBotsPort
-    return { seen, methods: remoteBotMethods({ bots: () => port, reach: { level: () => level, canReach: () => true } }) }
-  }
-  /** The gate's refusal of `name`, at every way in: a new call, its run, and its saved result's lookup. */
-  const gateRefusals = async (methods: RpcMethod[], name: RemoteBotMethod): Promise<unknown[]> => {
-    const method = methods.find((entry) => entry.method === name)!
-    const reasons: unknown[] = []
-    const reason = (error: unknown) => (error as NetError).details && ((error as NetError).details as { reason?: unknown }).reason
-    await call(methods, name, params[name]).catch((error) => reasons.push(reason(error)))
-    // The handler refuses too, for a call admitted just before the level went down.
-    await Promise.resolve().then(() => method.handle(params[name], context)).catch((error) => reasons.push(reason(error)))
-    try {
-      method.authorizeResult!('exec-1', context.caller)
-    } catch (error) {
-      reasons.push(reason(error))
-    }
-    return reasons
+  const refusals = (level: Level): Record<string, string[]> => {
+    const gate = botGate(() => level)
+    const found: Record<string, string[]> = {}
+    for (const name of names)
+      try {
+        gate('n', name)
+      } catch (error) {
+        expect(error, name).toMatchObject({ code: 'forbidden' })
+        ;(found[((error as NetError).details as { reason: string }).reason] ??= []).push(name)
+      }
+    return found
   }
 
-  it('Off: every method refuses before it reads anything', async () => {
-    const { seen, methods } = counted('off')
-    for (const name of names) {
-      const error = await refused(() => call(methods, name, params[name]))
-      expect(error).toMatchObject({ code: 'forbidden', details: { reason: 'bots_off' } })
-      expect(await gateRefusals(methods, name), name).toEqual(['bots_off', 'bots_off', 'bots_off'])
-    }
-    expect(seen.reads).toBe(0)
-  })
-
-  it('Use: chat, answers, stop and reading pass; every other row refuses with its own reason before it reads anything', async () => {
-    const { seen, methods } = counted('use')
-    for (const name of names.filter((item) => !USE_ROWS.includes(item))) {
-      const error = await refused(() => call(methods, name, params[name]))
-      expect(error, name).toMatchObject({ code: 'forbidden', details: { reason: 'bots_full_needed' } })
-      expect(await gateRefusals(methods, name), name).toEqual(['bots_full_needed', 'bots_full_needed', 'bots_full_needed'])
-    }
-    expect(seen.reads).toBe(0)
-    for (const name of USE_ROWS as RemoteBotMethod[]) {
-      // Past the gate the fake port answers nonsense, so a call may still fail, but never on the device's level.
-      for (const reason of await gateRefusals(methods, name)) expect(String(reason), name).not.toMatch(/^bots_/)
-    }
-    expect(seen.reads).toBeGreaterThan(0)
-  })
-
-  it('Full: no row is refused for the level', async () => {
-    const { methods } = counted('full')
-    for (const name of names) for (const reason of await gateRefusals(methods, name)) expect(String(reason), name).not.toMatch(/^bots_/)
-  })
-
-  it('reads the level on every call, so a lowered level applies to the next request', async () => {
-    let level: BotLevel = 'full'
-    const port = new Proxy({}, { get: () => () => ({}) }) as RemoteBotsPort
-    const methods = remoteBotMethods({ bots: () => port, reach: { level: () => level, canReach: () => true } })
-    const pause = methods.find((entry) => entry.method === 'bots.personal.pause')!
-    pause.authorize!(params['bots.personal.pause'], context)
-    level = 'use'
-    await expect(Promise.resolve().then(() => pause.handle(params['bots.personal.pause'], context))).rejects.toMatchObject({ details: { reason: 'bots_full_needed' } })
+  it('Off refuses every row, Full none', () => {
+    expect(refusals('off')).toEqual({ off: names })
+    expect(refusals('full')).toEqual({})
   })
 
   it("a kept command's card answered where it is no longer kept is a plain refusal, never an uncertain outcome", async () => {
     const gone = Object.assign(new Error('This command is no longer waiting.'), { code: 'launch_gone' })
     const port = new Proxy({}, { get: (_target, key) => (key === 'sandboxLaunch' ? () => Promise.reject(gone) : key === 'then' ? undefined : () => ({})) }) as RemoteBotsPort
-    const methods = remoteBotMethods({ bots: () => port, reach: { level: () => 'full', canReach: () => true } })
-    await expect(call(methods, 'bots.sandbox.launch', params['bots.sandbox.launch'])).rejects.toMatchObject({ code: 'conflict', details: { reason: 'launch_gone' } })
-  })
-})
-
-describe('Full bot access never widens thread access', () => {
-  let f: BotFixture
-  let botId: string
-  beforeEach(async () => {
-    f = botFixture()
-    botId = (await createBot(f, { name: 'Penny', reply: 'Hello.' })).botId
-  })
-  afterEach(() => f.close())
-  const at = (level: BotLevel, limit: PermissionMode) =>
-    remoteBotMethods({ bots: () => f.bots.service, deviceLimit: () => limit, reach: { level: () => level, canReach: () => true } })
-
-  it('a Full device whose thread ceiling is below Full access cannot Allow "use your threads"; a Use device answers no ask', async () => {
-    await f.bots.service.chatSend({ botId, text: 'Start a thread', clientRequestId: 'ceiling-1' })
-    const activation = f.store.laneActivations(botId, 'chat', ['running'])[0]!
-    const { payload, prepared } = await start(f, activation.id)
-    prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'You asked me to start one.' })
-    await finish(f, payload, 'completed', { text: 'May I?' })
-    const card = chatOf(f, botId).at(-1)!.ask!
-    const allow = { botId, askId: card.askId, answer: 'allow' }
-    expect(await refused(() => call(at('full', 'auto'), 'bots.asks.answer', allow))).toMatchObject({ code: 'forbidden', message: 'Allow this on the computer.' })
-    expect(await refused(() => call(at('use', 'full'), 'bots.asks.answer', allow))).toMatchObject({ details: { reason: 'bots_full_needed' } })
-    expect(f.store.activeGrant(botId)!.manifest.appTools).not.toContain('threads')
-    const answered = (await call(at('full', 'full'), 'bots.asks.answer', allow)) as { message: BotChatMessage }
-    expect(answered.message.ask).toMatchObject({ askId: card.askId, status: 'allowed' })
+    const methods = remoteBotMethods({ bots: () => port, reach: { canReach: () => true } })
+    await expect(call(methods, 'bots.sandbox.launch', { botId: BOT, launchId: 'rem_1', answer: 'allow_once', expectedRevision: 1, window: 'person' })).rejects.toMatchObject({ code: 'conflict', details: { reason: 'launch_gone' } })
   })
 })
 
@@ -594,94 +450,6 @@ function listsServices(bots: unknown): ListsServices {
     personalBots: bots
   } as unknown as ListsServices
 }
-
-describe('a live browser on the phone', () => {
-  const page = (id: string, threadId: string) => ({
-    id, threadId, title: 'Page', url: 'https://example.org/private', loading: false, canGoBack: false, canGoForward: false, documentVersion: 5
-  })
-  function viewer(level: 'use' | 'full' = 'use') {
-    const input = vi.fn()
-    let allowed = true
-    const capture = vi.fn(async (threadId: string, tabId: string) => ({
-      tabId, threadId, width: 800, height: 600, mimeType: 'image/jpeg' as const, documentVersion: 5, data: 'A'.repeat(90_000)
-    }))
-    const methods = remoteBotMethods({
-      bots: () => ({ get: () => ({ summary: { id: BOT } }) } as unknown as RemoteBotsPort),
-      reach: { level: () => level, canReach: () => allowed, isPhone: () => true },
-      browser: {
-        controls: new TabControls(),
-        input,
-        list: async () => [page('a', 'home'), page('b', 'run'), page('c', 'independent')],
-        owns: (botId, threadId) => botId === BOT && ['home', 'run'].includes(threadId),
-        capture
-      }
-    })
-    const view = (tabId?: string, progress = vi.fn()) => call(methods, 'bots.browser.view',
-      { botId: BOT, ...(tabId ? { tabId } : {}) }, { ...context, signal: new AbortController().signal, progress })
-    return { methods, input, view, capture, revoke: () => { allowed = false } }
-  }
-
-  it('shows only owned tabs and sends a bounded picture in order without URLs or thread ids', async () => {
-    const { view, capture } = viewer()
-    const progress = vi.fn()
-    const tabs = [{ id: 'a', title: 'Page' }, { id: 'b', title: 'Page' }]
-    expect(await view(undefined, progress)).toEqual({ tabs, frame: {
-      tabId: 'b', width: 800, height: 600, mimeType: 'image/jpeg', documentVersion: 5, parts: 3
-    } })
-    expect(progress.mock.calls.map(([v]) => v.part)).toEqual([0, 1, 2])
-    expect(progress.mock.calls.map(([v]) => v.data).join('')).toBe('A'.repeat(90_000))
-    expect(await view('c')).toEqual({ tabs })
-    expect(capture).toHaveBeenCalledTimes(1)
-    expect(await view('a')).toMatchObject({ frame: { tabId: 'a' } })
-  })
-
-  it('cancels pending input only on the tab another connection takes over', async () => {
-    const { methods, input } = viewer('full')
-    const device = () => ({ ...context, signal: new AbortController().signal,
-      connection: new AbortController().signal, progress: vi.fn() })
-    const phone = device()
-    const laptop = device()
-    const take = async (caller: RpcContext, tabId: string) => {
-      const view = await call(methods, 'bots.browser.view', { botId: BOT, tabId }, caller) as
-        { frame: { control: { epoch: number } } }
-      const result = await call(methods, 'bots.browser.control', {
-        botId: BOT, tabId, op: 'take', epoch: view.frame.control.epoch, documentVersion: 5
-      }, caller) as { epoch: number }
-      return result.epoch
-    }
-    const type = (caller: RpcContext, tabId: string, epoch: number) => call(methods, 'bots.browser.control', {
-      botId: BOT, tabId, op: 'input', epoch, documentVersion: 5, input: { kind: 'text', text: 'draft' }
-    }, caller)
-    const a = await take(phone, 'a')
-    const b = await take(laptop, 'b')
-    input.mockImplementationOnce((_thread, _tab, _version, _input, signal: AbortSignal) =>
-      new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })))
-    const pending = expect(type(phone, 'a', a)).rejects.toMatchObject({ code: 'conflict' })
-    await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(1))
-    await expect(type(laptop, 'b', b)).resolves.toEqual({ held: true, epoch: b })
-    const next = await take(laptop, 'a')
-    await pending
-    await expect(type(phone, 'a', next)).rejects.toMatchObject({ code: 'conflict' })
-    await expect(type(laptop, 'a', next)).resolves.toEqual({ held: true, epoch: next })
-    expect(input).toHaveBeenCalledTimes(3)
-  })
-
-  it('lets a viewer retry a busy capture without sending partial data', async () => {
-    const { view, capture } = viewer()
-    const progress = vi.fn()
-    capture.mockRejectedValueOnce(new BrowserHostTransportError('busy', 'Input in progress'))
-    await expect(view('b', progress)).rejects.toMatchObject({ code: 'rate_limited' })
-    expect(progress).not.toHaveBeenCalled()
-    await expect(view('b')).resolves.toMatchObject({ frame: { tabId: 'b' } })
-  })
-
-  it('stops sending immediately if the device loses access mid-picture', async () => {
-    const { view, revoke } = viewer()
-    const progress = vi.fn(revoke)
-    await expect(view('b', progress)).rejects.toMatchObject({ code: 'stream_unknown' })
-    expect(progress).toHaveBeenCalledTimes(1)
-  })
-})
 
 // What waits on the owner comes with another device's newest page (`open`), whatever its age, so its needs-you slot
 // shows it; one the page itself keeps comes once, in the page.

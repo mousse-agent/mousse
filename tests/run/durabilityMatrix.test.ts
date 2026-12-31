@@ -103,7 +103,7 @@ describe('run engine durability matrix', () => {
     const now = () => new Date(tick).toISOString()
 
     const perform: Record<Step, () => unknown> = {
-      send: () => engine.dispatch({ kind: 'send', threadId: THREAD, clientRequestId: 'req-1', source: 'gui' }),
+      send: () => engine.dispatch({ kind: 'send', starter: 'local', threadId: THREAD, clientRequestId: 'req-1', source: 'gui' }),
       enqueue: () =>
         engine.outbox.enqueue({
           threadId: THREAD,

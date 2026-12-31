@@ -4,6 +4,7 @@ import { ACTIVE_RUNS_EVENT, KEEP_AWAKE_CAPABILITY, type SleepBlocker } from '../
 import { KeepAwakeService, serviceSleepBlocker } from '../power/KeepAwakeService'
 import { onSettingsSaved } from '../settings/SettingsStore'
 import { AgentDefinitionError } from '../../shared/agents/errors'
+import { GROUP_LARGE_REPLIES } from '../../shared/groupLargeReplies'
 import { ERROR_INFO_CAPABILITY, errorDiagnostic, knownAppError, normalizeAppError, serializeAppError } from '../../shared/errors'
 /**
  * Local framed duplex protocol server (named pipe / Unix socket).
@@ -1007,7 +1008,8 @@ export class MmsProtocolServer {
     onEmitter(services.lineEditStats, 'updated', (snapshot: unknown) => {
       emitToSubscribers(this.ring.push('stats.lineEdits.updated', { snapshot }, undefined))
     })
-    onEmitter(services.scheduled, 'updated', (jobs: unknown) => {
+    // The scheduler's own changes, and those of a run: its steps, its result, whether it was opened.
+    onEmitter(services.events, 'scheduled:updated', (jobs: unknown) => {
       emitToSubscribers(this.ring.push('scheduled.updated', { jobs }, undefined))
     })
     onEmitter(services.scheduled, 'status', (status: unknown) => {
@@ -1167,6 +1169,8 @@ export class MmsProtocolServer {
       if (v.hello.clientType === 'gui' && requested.has(FIRST_SEND_BINDING_CAPABILITY)) session.capabilities.add(FIRST_SEND_BINDING_CAPABILITY)
       // A window applies one thread's row; every other session keeps getting the whole list.
       if (v.hello.clientType === 'gui' && requested.has(THREAD_ROWS_CAPABILITY)) session.capabilities.add(THREAD_ROWS_CAPABILITY)
+      // The app joins a large Group's list from its parts; any other client is answered whole or refused.
+      if (v.hello.clientType === 'gui' && requested.has(GROUP_LARGE_REPLIES)) session.capabilities.add(GROUP_LARGE_REPLIES)
       // A client that rebuilds appends is sent streamed text as appends; every other one gets whole messages.
       if (requested.has(MESSAGE_APPEND_CAPABILITY)) session.capabilities.add(MESSAGE_APPEND_CAPABILITY)
       // A client that merges a turn's changed rows is sent them as they are; every other one the newest page whole.
@@ -1378,6 +1382,7 @@ export class MmsProtocolServer {
             signal
           ),
         bind: (value: TrustedProfileBinding) => {
+          if (session.binding?.profileId !== value.profileId) this.dropAnswers(session)
           if (
             session.binding &&
             (session.binding.profileId !== value.profileId || session.binding.epoch !== value.epoch)
@@ -1438,7 +1443,7 @@ export class MmsProtocolServer {
       session.inFlightIds.delete(reqId)
       session.pending = Math.max(0, session.pending - 1)
       if (response && !session.closed) {
-        this.cacheCompleted(session, response, method)
+        this.cacheCompleted(session, response, method, method === 'profiles.bind' || admittedBinding?.profileId === session.binding?.profileId)
       }
     }
   }
@@ -1502,7 +1507,7 @@ export class MmsProtocolServer {
     for (const [index, stored] of replay.events.entries()) {
       if (!windowsOnlyAllowed(session, stored, inView)) continue
       // Project for this client first, so the budget counts what is actually sent.
-      if (stored.type === 'bots.tell' || stored.type === 'voice.end') continue // Live-only events; never replayed to a later window.
+      if (stored.type === 'bots.tell' || stored.type === 'voice.ask') continue // Live-only events; never replayed to a later window.
       if (stored.type === 'threads.row' && lastRow >= 0 && index !== lastRow) continue
       const event = projectEventFor(session.clientType, this.eventForSession(session, stored), this.remoteListsFor(session))
       replayBytes += Buffer.byteLength(JSON.stringify(event), 'utf8') + (result.replay.length ? 1 : 0)
@@ -1538,11 +1543,13 @@ export class MmsProtocolServer {
 
   /**
    * Keep the answer of a completed change so the same id sent again gets it instead of a second run.
-   * Reads are not kept (sent again, they run again); see `replayCache.ts`.
+   * Reads are not kept (sent again, they run again); see `replayCache.ts`. Neither is an answer (`ofProfile: false`)
+   * for another profile than the connection has now: its id stays refused as already completed.
    */
-  private cacheCompleted(session: ClientSession, res: ProtocolResponse, method: string): void {
+  private cacheCompleted(session: ClientSession, res: ProtocolResponse, method: string, ofProfile = true): void {
     if (!keepsResponseForReplay(method)) return
     session.completedIds.add(res.id)
+    if (!ofProfile) return
     session.completedResponseBytes -= session.completedResponseSizes.get(res.id) ?? 0
     session.completedResponses.delete(res.id)
     session.completedResponseSizes.delete(res.id)
@@ -1559,6 +1566,13 @@ export class MmsProtocolServer {
       session.completedResponseBytes -= session.completedResponseSizes.get(first) ?? 0
       session.completedResponseSizes.delete(first)
     }
+  }
+
+  /** The answers kept for one profile are never given to another. Their ids stay, so no change runs twice. */
+  private dropAnswers(session: ClientSession): void {
+    session.completedResponses.clear()
+    session.completedResponseSizes.clear()
+    session.completedResponseBytes = 0
   }
 
   private emitToSubscribers(
@@ -1819,7 +1833,9 @@ export class MmsProtocolServer {
     if (!PROTOCOL_CONNECTION_EVENT_TYPES.includes(type)) {
       return Promise.reject(new DomainRpcError('invalid_params', 'Unsupported connection event'))
     }
-    if (session.connectionEventPending >= 8) {
+    // Group changes can come many at once, and losing one makes the window start its Groups over: the writer bounds them.
+    const paced = type !== 'groups.watch'
+    if (paced && session.connectionEventPending >= 8) {
       return Promise.reject(
         new DomainRpcError('resource_limit', 'Too many pending display frames')
       )
@@ -1839,16 +1855,16 @@ export class MmsProtocolServer {
     } catch (error) {
       return Promise.reject(error)
     }
-    session.connectionEventPending++
+    if (paced) session.connectionEventPending++
     const combined = signal ? AbortSignal.any([lifetime.signal, signal]) : lifetime.signal
     const operation = session.writer.enqueue(frame.length, () => [frame], combined, () => {
       if (!valid()) throw new DomainRpcError('connection_closed', 'Display profile binding changed')
     }, { flush: true })
     if (!operation) {
-      session.connectionEventPending--
+      if (paced) session.connectionEventPending--
       return Promise.reject(new DomainRpcError('connection_closed', 'Display write backlog exceeded'))
     }
-    return operation.finally(() => { session.connectionEventPending-- })
+    return paced ? operation.finally(() => { session.connectionEventPending-- }) : operation
   }
 
   /** Best-effort write that never disconnects solely for backpressure (shutdown path). */
@@ -1922,9 +1938,7 @@ export class MmsProtocolServer {
     session.subscribeState = 'none'
     session.eventBuffer = []
     session.inFlightIds.clear()
-    session.completedResponses.clear()
-    session.completedResponseSizes.clear()
-    session.completedResponseBytes = 0
+    this.dropAnswers(session)
     session.completedIds.clear()
     // A request still arriving in chunks is dropped with its connection.
     session.inbound.reset()

@@ -1,4 +1,4 @@
-import { PROVIDER_STT_MAX_BYTES } from './dictation'
+import { isSpeechProvider } from './speechProviders'
 
 /**
  * The one description of a voice model that dictation, read aloud and voice chat use, whoever makes the model and
@@ -10,14 +10,6 @@ export interface Voice {
   /** The model's own name for the voice, as it is sent. */
   id: string
   label: string
-}
-
-/** A model that turns sound into words. */
-export interface ListenAbility {
-  /** It gives words while the person still speaks; otherwise only once the recording has ended. */
-  live: boolean
-  /** Largest recording it takes, in bytes; absent when there is no limit. */
-  maxBytes?: number
 }
 
 /** A model that turns text into sound. */
@@ -33,8 +25,18 @@ export interface SpeakAbility {
 
 /** What a voice model can do. */
 export interface VoiceAbility {
-  listen?: ListenAbility
+  /** It turns sound into words. */
+  listen?: true
   speak?: SpeakAbility
+}
+
+/**
+ * What a model costs in US dollars, as its provider's own list says: `listen` per hour of sound, `speak` per character.
+ * `varies` when it charges by what comes out, which nobody knows before. Absent where the list says nothing.
+ */
+export interface VoicePrices {
+  listen?: number | 'varies'
+  speak?: number | 'varies'
 }
 
 /** One online voice model on offer. */
@@ -44,12 +46,24 @@ export interface VoiceModel {
   modelId: string
   label: string
   can: VoiceAbility
+  price?: VoicePrices
   /** Its server does not say what the model does, so `can` allows both and the person decides. */
   unsaid?: true
+  /**
+   * How the last read of its provider's list of speech models went: `denied` when the provider refused the key its list,
+   * `failed` when no list came. Absent for a provider without such a list.
+   */
+  list?: 'ok' | 'denied' | 'failed'
+}
+
+export function isElevenVoiceId(value: unknown): value is string {
+  return typeof value === 'string' && !value.startsWith('sk_') && /^[A-Za-z0-9_-]{1,128}$/.test(value)
 }
 
 /** `asked` when the model has that voice, otherwise its default. */
-export function voiceOf(speak: SpeakAbility, asked: string | undefined): string | undefined {
+export function voiceOf(speak: SpeakAbility, asked: string | undefined, providerId?: string): string | undefined {
+  // The speech key may synthesize a saved clone without permission to list it.
+  if (providerId === 'speech-elevenlabs' && asked !== undefined) return asked
   // With nothing known about the model, a voice saved while it was known still goes with the request.
   if (speak === UNSAID_VOICE_ABILITY.speak) return asked
   return asked && speak.voices.some((voice) => voice.id === asked) ? asked : speak.defaultVoice
@@ -58,17 +72,20 @@ export function voiceOf(speak: SpeakAbility, asked: string | undefined): string 
 /** OpenAI's `/audio/speech` input limit; longer text is sent in several requests. */
 export const PROVIDER_TTS_MAX_CHARS = 4096
 
-/** Turns a finished recording into words. */
-export const LISTENS: VoiceAbility = { listen: { live: false, maxBytes: PROVIDER_STT_MAX_BYTES } }
+export const LISTENS: VoiceAbility = { listen: true }
+
+/** A voice as a model list names it: the name it is asked for by, with a readable one where the list gives that too. */
+export type VoiceName = string | { id: string; name: string }
 
 /** Turns text into sound with these voices, the first one by default; no names when the model names none. */
-export const speaks = (names: readonly string[], limits: Pick<SpeakAbility, 'maxChars' | 'format'> = {}): VoiceAbility => ({
+export const speaks = (names: readonly VoiceName[], limits: Pick<SpeakAbility, 'maxChars' | 'format'> = {}): VoiceAbility => ({
   speak: {
-    voices: names.map((id) => {
-      const name = id.replace(/-PlayAI$/, '')
-      return { id, label: /^[a-z]+$/.test(name) ? name.charAt(0).toUpperCase() + name.slice(1) : name }
+    voices: names.map((voice) => {
+      if (typeof voice !== 'string') return { id: voice.id, label: voice.name }
+      const name = voice.replace(/-PlayAI$/, '')
+      return { id: voice, label: /^[a-z]+$/.test(name) ? name.charAt(0).toUpperCase() + name.slice(1) : name }
     }),
-    ...(names[0] ? { defaultVoice: names[0] } : {}),
+    ...(names[0] ? { defaultVoice: typeof names[0] === 'string' ? names[0] : names[0].id } : {}),
     maxChars: PROVIDER_TTS_MAX_CHARS,
     format: 'mp3',
     ...limits
@@ -135,14 +152,17 @@ export function voiceAbilityByName(modelId: string): VoiceAbility | undefined {
   return openAi?.[1] ?? (/(^|[/_.-])(tts($|[/_.-]|\d)|kokoro|orpheus|piper)/i.test(modelId) ? speaks([]) : undefined)
 }
 
+/** Whether a listed model is known to be for speech (it only listens or speaks), by its server's list or its name. */
+export const isSpeechModel = (model: { id: string; speech?: true }): boolean => Boolean(model.speech || voiceAbilityByName(model.id))
+
 /** The first model a chat may start on by itself: not one known to be for speech, which can still be picked by hand. */
 export function firstChatModel<T extends { id: string; speech?: true }>(models: readonly T[]): T | undefined {
-  return models.find((model) => !model.speech && !voiceAbilityByName(model.id))
+  return models.find((model) => !isSpeechModel(model))
 }
 
 /** Providers whose own list says what each model does: OpenRouter, and every address the person added. */
 export function listsItsVoiceModels(providerId: string): boolean {
-  return providerId === 'openrouter' || providerId.startsWith('local-')
+  return isSpeechProvider(providerId) || providerId === 'openrouter' || providerId.startsWith('local-')
 }
 
 const told = new Map<string, VoiceAbility>()

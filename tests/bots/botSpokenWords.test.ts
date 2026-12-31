@@ -4,7 +4,8 @@
  *
  * Inputs:
  * - the card: a question, two asked together, one passed on from a thread, a permission ask
- * - how a question closes: tapped, skipped, written over, withdrawn by the bot, left to its default, across a restart
+ * - how a question closes: tapped, skipped, withdrawn by the bot, left to its default, across a restart
+ * - what the owner types past a question that stays open
  * - what was said: one message, several, the same one sent again, one forgotten or cleared meanwhile, one from a device
  *   that lost the bot
  */
@@ -89,7 +90,30 @@ async function answer(text = 'Done.') {
   return running!
 }
 
+it('keeps which of the owner\'s messages were said in voice chat, after bots.db is read again', async () => {
+  await say('Said this', 'v1')
+  await f.bots.service.chatSend({ botId, text: 'Typed this', clientRequestId: 'v2' })
+  await flush()
+  const kept = (text: string) => f.store.message(rowOf(text)!.id)
+  expect(kept('Said this')).toMatchObject({ spoken: true })
+  expect(kept('Typed this')).not.toHaveProperty('spoken')
+  await say('Said on the phone', 'v3', { from: { node: 'nod_phone' } })
+  expect(kept('Said on the phone')).toMatchObject({ spoken: true })
+})
+
 describe('words said over a question', () => {
+  it("keep that they were said, also once they are read", async () => {
+    const [question] = await asked()
+    await say('Said over it', 'o1')
+    await f.bots.service.chatSend({ botId, text: 'Typed over it', clientRequestId: 'o2' })
+    const kept = (text: string) => f.store.message(rowOf(text)!.id)!.spoken === true
+    expect([kept('Said over it'), kept('Typed over it')]).toEqual([true, false])
+    await tap(question!, 'Flat B')
+    await flush()
+    await answer()
+    expect([kept('Said over it'), kept('Typed over it')]).toEqual([true, false])
+  })
+
   it('leave it open and are shown as waiting; after a tap the bot takes the answer first, then the words once', async () => {
     const [question] = await asked()
     await say('Also check the parking', 's1')
@@ -147,7 +171,6 @@ describe('words said over a question', () => {
   })
 
   const closings: Record<string, (question: string) => Promise<unknown>> = {
-    'a typed message moves past it': () => f.bots.service.chatSend({ botId, text: 'Never mind that', clientRequestId: 'typed' }),
     'the bot takes it back': async (question) => {
       f.store.withdrawOwnQuestion(question, botId, f.store.question(question)!.activationId)
       // Any change of the bot tells the chat, as the tool's own does.
@@ -172,6 +195,19 @@ describe('words said over a question', () => {
       expect(rowOf('Call me after')).not.toHaveProperty('waitsForAnswer')
     })
   }
+
+  it('follow what the owner types past the question, which stays open; words said after that wait for nothing', async () => {
+    const [question] = await asked()
+    await say('Call me after', 's1')
+    await f.bots.service.chatSend({ botId, text: 'What is the weather?', clientRequestId: 'typed' })
+    await flush()
+    expect((await answer()).trigger).toMatchObject({ input: 'What is the weather?' })
+    expect(readIn('Call me after').map((row) => row.status)).toEqual(['running'])
+    await answer()
+    await say('And ring the bell', 's2')
+    expect(readIn('And ring the bell').map((row) => row.status)).toEqual(['running'])
+    expect(status(question!)).toBe('open')
+  })
 
   it('still wait after a restart, and reach the bot when the question closed just before it', async () => {
     const [question] = await asked()
@@ -206,7 +242,7 @@ describe('words said over a question', () => {
   it('go nowhere once the chat is cleared or the message is gone', async () => {
     await asked()
     await say('Forget this', 's1')
-    await f.bots.service.chatClear(botId)
+    await f.bots.service.chatClear(botId, 'local')
     await flush()
     expect(readIn('Forget this')).toEqual([])
     expect(f.store.spokenWaits(botId)).toEqual([])
@@ -214,7 +250,7 @@ describe('words said over a question', () => {
 
   it('from a device that can no longer reach the bot are not delivered, and the chat says so', async () => {
     const [question] = await asked()
-    await say('From the phone', 's1', { from: { limit: 'auto', node: 'nod_phone' } })
+    await say('From the phone', 's1', { from: { node: 'nod_phone' } })
     expect(await f.bots.service.withdrawQueued((_bot, node) => node === 'nod_phone')).toBe(1)
     expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'notice', text: expect.stringContaining('Not delivered') })
     await f.bots.service.skipQuestion({ botId, questionId: question! })

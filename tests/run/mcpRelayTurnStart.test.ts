@@ -73,7 +73,7 @@ function setup() {
   // A pi runtime that attaches the Mousse MCP server, as the pi RPC engine does.
   const pi = runtime('pi', { ...PI_TEST_CAPABILITIES, mcp: true })
   let stored: unknown = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true }, 'pi:fake': { driver: 'pi', enabled: true } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const harness = testHarness({ adapters: [pi.adapter, claude.adapter, codex.adapter], instances, profileHome: home })
   harness.setMcpAttachment(provider)
   const app = (overrides: Partial<TurnAppContext> = {}): TurnAppContext => ({
@@ -90,7 +90,7 @@ function setup() {
       input: { runId, attemptId: 'a', threadId: 'thread-1', cwd: null, instanceId, model: 'm', llmProvider: instanceId, modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
       sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
       control: { delivery: noDelivery(), heartbeat: noop },
-      host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } },
+      host: { tools: {} },
       app
     }
   }

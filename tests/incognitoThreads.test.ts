@@ -509,7 +509,7 @@ describe('incognito chats in the service', () => {
       await expect(call('threads.create', { name: 'Not here', incognito: true }), String(index)).rejects.toMatchObject({ code: 'invalid_params' })
     // Nor one with a project, a worktree, a branch or an expiry; and it is given no expiry later.
     const later = new Date(Date.now() + 3_600_000).toISOString()
-    for (const extra of [{ projectId: 'p1' }, { worktreeEnabled: true }, { baseBranch: 'main' }, { expiresAt: later }])
+    for (const extra of [{ projectId: 'p1' }, { worktreeEnabled: true }, { baseBranch: 'main' }, { expiryMs: 3_600_000 }])
       await expect(as('gui')('threads.create', { name: 'No', incognito: true, ...extra }), JSON.stringify(extra)).rejects.toMatchObject({ code: 'invalid_params' })
     await expect(as('gui')('threads.setExpiry', { threadId: made.thread.id, expiresAt: later })).rejects.toMatchObject({ code: 'invalid_params' })
     expect(mms.threads.listAllThreads().filter((entry) => entry.incognito).map((entry) => entry.id)).toEqual([made.thread.id])

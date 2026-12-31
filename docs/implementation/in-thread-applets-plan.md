@@ -136,7 +136,7 @@ Expose only a narrow, validated bridge:
 | resize | Request bounded preview height |
 | saveState | Save bounded JSON interaction state |
 | reportError | Report a bounded diagnostic |
-| requestConversationInput | Present a user-confirmed action to send information back |
+| requestConversationInput | Right after a press in the applet, add text to the message the person is writing; they send it |
 
 Bind connections to the exact revision and runtime instance. Reject stale instances, oversized payloads, and unknown operations. Applet-supplied IDs or tokens never authorize access to another resource.
 
@@ -241,7 +241,7 @@ I implemented the offline first-release path in issue #67. The runtime uses sand
 
 API providers receive a `publish_applet` tool. Claude Subscription and Antigravity receive the same generation contract through native instructions and explicit `mousse-applet` fences. Complete assistant responses publish immutable, hashed bundles and typed transcript references; streaming, malformed, interrupted, and failed output remains inert. Existing publication receipts allow crash recovery without executing arbitrary historical code fences.
 
-Cards support inline expansion, restart, source inspection, repair drafts, HTML/JSON/PNG export, versioned saved interaction state, and user-confirmed conversation drafts. Follow-up edits supply applet ID and expected revision; stale revisions fail without replacing existing content. State and bundles live under the existing thread directory and follow its archive, restore, and purge lifecycle.
+Cards support inline expansion, restart, source inspection, repair drafts, HTML/JSON/PNG export, versioned saved interaction state, and text handed back into the conversation's draft. Follow-up edits supply applet ID and expected revision; stale revisions fail without replacing existing content. State and bundles live under the existing thread directory and follow its archive, restore, and purge lifecycle.
 
 I verified contract/storage behavior, API and native-provider ingestion, profile fencing, renderer adaptation, host visibility, and the real Electron runtime/card integration. Native probes cover forbidden networking and host APIs, child-frame escape, runaway JavaScript, compositor clipping, interaction state, export, zoom, and session reuse. These checks do not establish packaged Windows/macOS qualification. Live connectors, packages, workspace capabilities, and automatic agent actions remain deferred.
 

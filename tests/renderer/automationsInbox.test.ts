@@ -1,23 +1,28 @@
 // @vitest-environment jsdom
 /**
- * The Automations inbox: grouping runs as data, the page's keys (j/k, Enter, e, u, 1–4, /, ?), Manage (on/off, Edit,
- * Delete, Tuning), the run strip, the project dot, and the draft card in its states (a draft, on, discarded).
+ * The Automations mailbox: which run a row shows and in which group, what is new, the run beside it (its question, its
+ * steps, what it said and made), reading again when a run moves on, and the draft card in a chat.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AutomationIndex, AutomationItem } from '../../src/shared/automations'
-import type { AutomationInbox, InboxRun } from '../../src/shared/automationInbox'
-import { automationsById } from '../../src/renderer/components/automations/inbox/inboxModel'
+import type { AutomationInbox, InboxRun, RunAnswer } from '../../src/shared/automationInbox'
+import type { Thread } from '../../src/shared/types'
+import { answersOf, mailRows, markOf, runLine, shownSteps } from '../../src/renderer/components/automations/inbox/inboxModel'
 import { draftIdOf } from '../../src/renderer/components/automations/inbox/ChatDraftCard'
-import { setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import { asMarkdown } from '../../src/renderer/components/automations/inbox/RunAnswer'
+import { EMPTY_INBOX, openProjectRuns, refreshInbox, setInboxClient, useInboxStore } from '../../src/renderer/components/automations/inbox/inboxStore'
+import { startAutomation } from '../../src/renderer/components/automations/inbox/runThread'
+import { registerNavigationGuard } from '../../src/renderer/services/navigationGuards'
 import { useAppStore } from '../../src/renderer/stores/appStore'
-import { CONNECTING_SHOWN_AFTER_MS, forgetServiceConnection } from '../../src/renderer/lib/serviceConnection'
 
 vi.mock('../../src/renderer/components/bots/face/BotFace', () => ({ BotFace: () => null, BotFaceStill: () => null }))
 vi.mock('../../src/renderer/lib/openThread', () => ({ openThread: vi.fn(async () => undefined) }))
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+globalThis.ResizeObserver ??= class { observe() {} unobserve() {} disconnect() {} } as unknown as typeof ResizeObserver
+window.matchMedia ??= ((query: string) => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} })) as unknown as typeof window.matchMedia
 
 const ZONE = Intl.DateTimeFormat().resolvedOptions().timeZone
 const computer = { name: 'Desk', timeZone: ZONE, local: true }
@@ -28,35 +33,80 @@ function automation(patch: Partial<AutomationItem> & { id: string }): Automation
   return {
     key: `job:${patch.id}`, kind: 'job', name: patch.id, trigger: 'time', whenText: '', schedule: { kind: 'cron', expr: '0 9 * * *' },
     who: { kind: 'agent', name: 'Default agent' }, paused: false, runs: [], link: { kind: 'job', jobId: patch.id }, computer,
-    where: { projectId: 'p1', name: 'mousse' }, ...patch
+    where: { projectId: 'p1', name: 'shop' }, ...patch
   }
 }
 
 let n = 0
+/** A run that ended; each one made is older than the one before. */
 function run(patch: Partial<InboxRun> & { jobId: string }): InboxRun {
   n += 1
-  return { id: `run_00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, jobName: patch.jobId, number: n, startedAt: ago(n), state: 'done', usage: [], items: [], projectId: 'p1', ...patch }
+  return {
+    id: `run_00000000-0000-0000-0000-${String(n).padStart(12, '0')}`, jobName: patch.jobId, number: 1000 - n, startedAt: ago(n), endedAt: ago(n), state: 'done',
+    level: 'fyi', summary: 'Fine', threadId: `t-${n}`, usage: [], items: [], projectId: 'p1', ...patch
+  }
 }
-const item = (kind: 'needs_you' | 'failed' | 'approval', patch: Partial<InboxRun['items'][number]> = {}) => ({ id: `item-${kind}-${n}`, runId: '', kind, assignee: { kind: 'person' as const }, createdAt: ago(1), ...patch })
+const question = (): InboxRun['items'] => [{ id: `item-${n}`, runId: '', kind: 'needs_you', assignee: { kind: 'person' }, createdAt: ago(1) }]
+const seenAt = ago(0)
 
-const AUTOMATIONS = [
-  automation({ id: 'nightly', name: 'Nightly review' }),
-  automation({ id: 'deps', name: 'Deps bump', where: { projectId: 'p2', name: 'mousse-plus' } }),
-  automation({ id: 'pip', name: 'Morning summary', who: { kind: 'bot', name: 'Pip', look: { colour: 'teal', accessory: 'none' } } })
-]
-const live = run({ jobId: 'nightly', state: 'running', threadId: 't-live' })
-const needs = run({ jobId: 'nightly', level: 'needs_you', summary: 'One risky migration in #412', threadId: 't-needs', items: [item('needs_you')], pr: { number: 412, url: 'u' } })
-const failed = run({ jobId: 'deps', state: 'failed', error: 'No access', items: [item('failed')], projectId: 'p2' })
-const bot = run({ jobId: 'pip', level: 'needs_you', summary: 'Calendar clash', botId: 'bot_1', items: [item('needs_you', { assignee: { kind: 'bot', botId: 'bot_1' } })] })
-const noReport = run({ jobId: 'nightly', threadId: 't-none' })
-const fyi = run({ jobId: 'deps', level: 'fyi', summary: '3 patch updates merged', projectId: 'p2', usage: [{ model: 'claude-x', input: 1_000, output: 200, cacheRead: 0, cacheWrite: 0 }] })
-const resolved = run({ jobId: 'nightly', level: 'needs_you', summary: 'Reply to the reviewer', items: [item('needs_you', { resolvedAt: ago(1), resolvedBy: 'person' })] })
-const quiet1 = run({ jobId: 'nightly', level: 'quiet', summary: 'Nothing new' })
-const quiet2 = run({ jobId: 'deps', level: 'quiet', projectId: 'p2' })
-const RUNS = [live, needs, failed, bot, noReport, fyi, resolved, quiet1, quiet2]
-const byId = automationsById(AUTOMATIONS)
+describe('the rows', () => {
+  const rowsOf = (runs: InboxRun[], items: AutomationItem[], kept = new Set<string>()) => mailRows(items, runs, {}, kept, NOW)
 
-describe('the draft card as data', () => {
+  it('has one row an automation: going on, new, then earlier; a quiet run after unread news does not hide it', () => {
+    const quiet = run({ jobId: 'disk', level: 'quiet', summary: 'Nothing new' })
+    const news = run({ jobId: 'disk', summary: '73 GB free' })
+    const live = run({ jobId: 'tests', state: 'running', endedAt: undefined })
+    const read = run({ jobId: 'mail', seenAt })
+    const rows = rowsOf([quiet, news, live, read], [automation({ id: 'disk' }), automation({ id: 'tests' }), automation({ id: 'mail' }), automation({ id: 'never' })])
+    expect(Object.fromEntries(rows.map((row) => [row.id, [row.group, row.run?.id, row.unread]]))).toEqual({
+      disk: ['new', news.id, true], tests: ['running', live.id, false], mail: ['earlier', read.id, false], never: ['earlier', undefined, false]
+    })
+  })
+
+  it('keeps a question under New until it is answered, and a read run while the page is open', () => {
+    const asked = run({ jobId: 'disk', level: 'needs_you', summary: 'Delete it?', items: question(), seenAt })
+    const read = run({ jobId: 'mail', seenAt })
+    const items = [automation({ id: 'disk' }), automation({ id: 'mail' })]
+    expect(rowsOf([asked, read], items).map((row) => row.group)).toEqual(['new', 'earlier'])
+    expect(rowsOf([asked, read], items, new Set([read.id])).map((row) => row.group)).toEqual(['new', 'new'])
+    // Also while a later run of it goes on.
+    const live = run({ jobId: 'disk', state: 'running', endedAt: undefined })
+    expect(rowsOf([live, asked], items)[0]).toMatchObject({ group: 'new', run: { id: asked.id } })
+  })
+
+  it('offers the answers of the last question in a thread only: words sent there answer that one', () => {
+    const later = run({ jobId: 'mail', options: ['Delete it'], items: question(), threadId: 'same', number: 1 })
+    const first = run({ jobId: 'disk', options: ['Clear it'], items: question(), threadId: 'same' })
+    expect(answersOf(later, [later, first])).toEqual(['Delete it'])
+    expect(answersOf(first, [later, first])).toEqual([])
+    expect(answersOf(first, [{ ...later, threadId: 'own' }, first])).toEqual(['Clear it'])
+  })
+
+  it('drops a deleted automation a week after its last run, once that was read', () => {
+    const week = 7 * 24 * 60
+    const old = run({ jobId: 'gone', startedAt: ago(week + 60), seenAt })
+    expect(rowsOf([old], [])).toEqual([])
+    expect(rowsOf([{ ...old, startedAt: ago(60) }], [])).toHaveLength(1)
+    expect(rowsOf([{ ...old, seenAt: undefined }], [])).toHaveLength(1)
+  })
+
+  it('says a run went wrong when one of its steps did, though the run itself ended', () => {
+    const steps = [{ text: 'Read 397 orders', state: 'done' as const }, { text: 'Refunds did not load', state: 'failed' as const }]
+    expect(markOf(run({ jobId: 'a', steps }))).toBe('bad')
+    expect(runLine(run({ jobId: 'a', summary: undefined, steps }))).toBe('Refunds did not load')
+    expect(markOf(run({ jobId: 'a', steps: steps.slice(0, 1) }))).toBe('ok')
+  })
+
+  it('puts where it waits for the person after what is done, before what is left', () => {
+    const steps = [{ text: 'Found it', state: 'done' as const }, { text: 'Delete it', state: 'todo' as const }]
+    expect(shownSteps(run({ jobId: 'a', steps, items: question() })).map((step) => step.state)).toEqual(['done', 'ask', 'todo'])
+    // With no steps to stand among, the line above says it.
+    expect(shownSteps(run({ jobId: 'a', items: question() }))).toEqual([])
+    expect(runLine(run({ jobId: 'a', state: 'running', endedAt: undefined, summary: undefined, items: question() }))).toBe('Waiting for you')
+  })
+})
+
+describe('data in the page', () => {
   it('reads the draft id from the tool\'s result in any shape a runtime gives it', () => {
     expect(draftIdOf({}, { draftId: 'd1', problems: [] })).toBe('d1')
     expect(draftIdOf({}, '{"draftId":"d2","problems":[]}')).toBe('d2')
@@ -64,31 +114,37 @@ describe('the draft card as data', () => {
     expect(draftIdOf({ draftId: 'd4' }, 'Which project should it run in?')).toBe('d4')
     expect(draftIdOf({}, undefined)).toBeUndefined()
   })
+
+  it('shows a small table as a table, and one with quoted cells as it is written', () => {
+    expect(asMarkdown('a.csv', 'Night,Got through\nWed,24 of 24\n')).toBe('| Night | Got through |\n| --- | --- |\n| Wed | 24 of 24 |')
+    expect(asMarkdown('a.csv', 'Name,Note\nA,"one, two"\n')).toContain('```text')
+  })
 })
 
 // ── The page ──────────────────────────────────────────────────────────────────────────────────
 
 let root: Root
 let host: HTMLElement
+/** What the service has: a test changes it, and `changed` tells the page. */
+let service: { index: AutomationIndex; inbox: AutomationInbox; answers: Record<string, RunAnswer> }
+let changed: (() => void) | undefined
 
-function inboxOf(runs: InboxRun[], extra: Partial<AutomationInbox> = {}): AutomationInbox {
-  return { runs, tuning: [], meta: [], month: { key: '2026-11', label: 'API keys · Nov', byJob: { deps: { tokens: 1200, costUsd: 0 }, nightly: { tokens: 9000, costUsd: 0.42 } } }, generatedAt: '', ...extra }
-}
+const inboxOf = (runs: InboxRun[], extra: Partial<AutomationInbox> = {}): AutomationInbox => ({ runs, tuning: [], meta: [], month: { key: '2026-11', label: 'API keys · Nov', byJob: {} }, generatedAt: '', ...extra })
+const indexOf = (items: AutomationItem[]): AutomationIndex => ({ items, computer: { name: 'Desk', timeZone: ZONE }, unavailable: [], generatedAt: '' })
 
-/** Main's service connection changes, as the window's bridge delivers them. */
-let serviceChanged: ((state: string) => void) | null = null
-
-function api(index: AutomationIndex, inbox: AutomationInbox) {
-  const request = vi.fn(async (method: string, _params?: unknown) => {
+function api() {
+  const request = vi.fn(async (method: string, params?: unknown): Promise<unknown> => {
     switch (method) {
-      case 'automations.list': return index
-      case 'automations.inbox.list': return inbox
-      case 'automations.inbox.counts': return { byProject: { p1: 1 }, total: 1 }
+      case 'automations.list': return service.index
+      case 'automations.inbox.list': return service.inbox
+      case 'automations.inbox.counts': return { byProject: {}, total: 0 }
+      case 'automations.inbox.answer': return service.answers[(params as { runId: string }).runId] ?? {}
+      case 'automations.inbox.seen': {
+        const { runId } = params as { runId: string }
+        service.inbox = { ...service.inbox, runs: service.inbox.runs.map((entry) => (entry.id === runId ? { ...entry, seenAt } : entry)) }
+        return { seen: true }
+      }
       case 'automations.inbox.resolve': return { resolved: 1 }
-      case 'automations.inbox.undo': return { runId: needs.id }
-      case 'automations.inbox.calibrate': return {}
-      case 'automations.tuning.remove': return { removed: true }
-      case 'automations.drafts.turnOn': return { job: {} }
       case 'bots.personal.list': return { bots: [] }
       default: throw new Error(method)
     }
@@ -96,47 +152,54 @@ function api(index: AutomationIndex, inbox: AutomationInbox) {
   return {
     platformRequest: { request },
     scheduled: {
-      list: vi.fn(async () => []), onUpdated: vi.fn(() => () => undefined), update: vi.fn(async () => ({})),
+      list: vi.fn(async () => []), onUpdated: vi.fn((cb: () => void) => { changed = cb; return () => undefined }), update: vi.fn(async () => ({})),
       pause: vi.fn(async () => null), resume: vi.fn(async () => null), delete: vi.fn(async () => true), run: vi.fn(async () => null)
     },
     personalBots: { onChanged: vi.fn(() => () => undefined) },
-    threads: { select: vi.fn(async () => undefined), listAll: vi.fn(async () => []) },
-    pullRequests: { detail: vi.fn(async () => ({ url: 'u', state: 'open', checks: 'passing', headSha: 'abc' })) },
+    threads: { listAll: vi.fn(async () => []), handedFile: vi.fn(async () => ({ data: new TextEncoder().encode('# Left\n\n- Make a group.\n'), mimeType: 'text/markdown', size: 26 })) },
+    pullRequests: { detail: vi.fn(async () => { throw new Error('no host') }) },
     settings: { getOptions: async () => ({ llmProviders: [] }), get: async () => ({ permissions: { defaultMode: 'accept_edits' }, provider: {} }) },
     projects: { list: async () => [] },
-    orchestrator: { sendToThread: vi.fn(async () => ({})), abort: vi.fn(async () => true), answerQuestionsDetailed: vi.fn(async () => ({ ok: true })) },
-    app: {
-      serviceConnection: vi.fn(async () => 'ready'),
-      onServiceConnectionChanged: vi.fn((cb: (state: string) => void) => { serviceChanged = cb; return () => { serviceChanged = null } })
-    }
+    orchestrator: { sendToThread: vi.fn(async (_threadId: string, _message: unknown) => ({})) }
   }
 }
 
-async function mount(runs: InboxRun[] = RUNS, items: AutomationItem[] = AUTOMATIONS, extra: Partial<AutomationInbox> = {}) {
-  const mousse = api({ items, computer: { name: 'Desk', timeZone: ZONE }, unavailable: [], generatedAt: '' }, inboxOf(runs, extra))
+async function mount(runs: InboxRun[], items: AutomationItem[], extra: Partial<AutomationInbox> = {}, answers: Record<string, RunAnswer> = {}) {
+  service = { index: indexOf(items), inbox: inboxOf(runs, extra), answers }
+  const mousse = api()
   ;(window as unknown as { mousse: unknown }).mousse = mousse
   const { AutomationsInbox } = await import('../../src/renderer/components/automations/inbox/AutomationsInbox')
   await act(async () => root.render(createElement(AutomationsInbox, { active: true })))
   await act(async () => {})
   return mousse
 }
+/** The service has something new, and says so. */
+const tell = async (runs: InboxRun[]) => {
+  service.inbox = inboxOf(runs)
+  await act(async () => { changed!() })
+  await act(async () => {})
+}
 
 const $ = <T extends Element = HTMLElement>(selector: string) => document.querySelector<T>(selector)
+const $$ = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)]
+const text = (selector: string) => $(selector)?.textContent
 const click = async (element: Element | null | undefined) => {
   if (!element) throw new Error('nothing to click')
   await act(async () => { element.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true })) })
-}
-const press = async (key: string) => {
-  await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
   await act(async () => {})
 }
-const calls = (mousse: ReturnType<typeof api>, method: string) => mousse.platformRequest.request.mock.calls.filter(([name]) => name === method)
+const press = async (key: string, target: Element = document.body) => {
+  await act(async () => { target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) })
+  await act(async () => {})
+}
+const calls = (mousse: ReturnType<typeof api>, method: string) => mousse.platformRequest.request.mock.calls.filter(([name]) => name === method).map(([, params]) => params)
+const row = (id: string) => $(`[data-testid="mail-row"][data-id="${id}"]`)
 
 beforeEach(() => {
-  forgetServiceConnection()
   setInboxClient(null)
-  useInboxStore.setState({ index: null, inbox: null, counts: null, loadedAt: 0, filter: {}, openRunId: null, pane: 'run', editJobId: null, manageExpanded: null, actionError: null, folds: { bots: false, quiet: false }, composing: null })
+  useInboxStore.setState(EMPTY_INBOX)
   useAppStore.setState({ activeThreadId: null, scheduledOpen: true, projects: [], threads: [] })
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   host = document.createElement('div')
   document.body.append(host)
   root = createRoot(host)
@@ -148,332 +211,198 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-describe('creating an automation', () => {
-  const RUN_ID = 'run:thread:manager:ordinal:1'
-  const typeIn = async (input: HTMLInputElement, text: string) => {
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
-      input.dispatchEvent(new Event('input', { bubbles: true }))
-    })
-  }
-  const enter = async (input: HTMLInputElement) => {
-    await act(async () => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
-    await act(async () => {})
-  }
-  const draft = automation({ id: 'd-new', name: 'Triage new issues', draft: { draftId: 'd-new', problems: [], prompt: 'Triage' } as AutomationItem['draft'] })
+describe('the mailbox', () => {
+  it('opens on the first row and marks it read there; one that ends while the window is away stays new', async () => {
+    const first = run({ jobId: 'disk', summary: '92 GB free' })
+    const second = run({ jobId: 'mail', summary: 'One new mail' })
+    const mousse = await mount([first, second], [automation({ id: 'disk' }), automation({ id: 'mail' })])
+    expect(text('[data-testid="mail-result"]')).toBe('92 GB free')
+    expect(calls(mousse, 'automations.inbox.seen')).toEqual([{ runId: first.id }])
+    // Read, and still in its place; the other one is bold.
+    expect($$('[data-group="new"] [data-testid="mail-row"]').map((entry) => [entry.dataset.id, entry.dataset.new])).toEqual([['disk', undefined], ['mail', '']])
 
-  /**
-   * The manager: the send answers with its run at once (`await: 'ack'`); the turn's outcome comes as a turn event
-   * (`emit`), or from `automations.manager.turn` (`turn`), which says working until a test changes it.
-   */
-  async function mountComposer() {
-    const items: AutomationItem[] = []
-    const mousse = await mount([], items)
-    let listener: ((state: unknown) => void) | undefined
-    const turn: { value: { status: string; error?: string } } = { value: { status: 'working' } }
-    let runs = 0
-    mousse.orchestrator.sendToThread.mockImplementation(async () => ({ message: '', actions: [], runId: runs++ ? `${RUN_ID}${runs}` : RUN_ID, accepted: true }))
-    Object.assign(mousse.orchestrator, {
-      onTurnState: vi.fn((cb: (state: unknown) => void) => { listener = cb; return () => { if (listener === cb) listener = undefined } }),
-      isTurnActive: vi.fn(async () => true)
-    })
-    const request = mousse.platformRequest.request.getMockImplementation()!
-    mousse.platformRequest.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'automations.manager.thread') return { threadId: 'manager' }
-      if (method === 'automations.manager.turn') return { turn: turn.value }
-      if (method === 'automations.drafts.nextWho') return {}
-      if (method === 'automations.list') return { items, computer: { name: 'Desk', timeZone: ZONE }, unavailable: [], generatedAt: '' }
-      return request(method, params)
-    })
-    const emit = async (state: Record<string, unknown>) => {
-      await act(async () => { listener?.({ threadId: 'manager', updatedAt: '', ...state }) })
-      await act(async () => {})
-    }
-    const create = async (text: string) => {
-      const input = $<HTMLInputElement>('[data-testid="inbox-composer"]')!
-      await typeIn(input, text)
-      await enter(input)
-      return input
-    }
-    return { mousse, items, turn, emit, create, listening: () => Boolean(listener) }
-  }
-
-  afterEach(() => { act(() => { useInboxStore.setState({ composing: null }) }); localStorage.clear() })
-
-  it('sends for an ack only: the composer clears and the pane shows the manager working while its turn goes on', async () => {
-    const { mousse, create, listening } = await mountComposer()
-    expect($<HTMLButtonElement>('[data-testid="inbox-composer-send"]')!.disabled).toBe(true)
-    const input = await create('Every weekday at 9, triage new issues')
-    expect(mousse.orchestrator.sendToThread).toHaveBeenCalledWith('manager', { content: expect.stringContaining('triage new issues'), await: 'ack' })
-    expect(input.value).toBe('')
-    expect(useInboxStore.getState()).toMatchObject({ pane: 'drafts', composing: { status: 'working', threadId: 'manager', runId: RUN_ID } })
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('working')
-    expect($('[data-testid="inbox-drafts-row"]')?.dataset.state).toBe('working')
-    expect(listening()).toBe(true)
-    // The request is kept for a reload.
-    expect(JSON.parse(localStorage.getItem('mousse.automations.request.default')!)).toMatchObject({ runId: RUN_ID, status: 'working' })
+    vi.mocked(document.hasFocus).mockReturnValue(false)
+    await click(row('mail'))
+    expect(calls(mousse, 'automations.inbox.seen')).toHaveLength(1)
+    vi.mocked(document.hasFocus).mockReturnValue(true)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(calls(mousse, 'automations.inbox.seen')).toEqual([{ runId: first.id }, { runId: second.id }])
   })
 
-  it('says Connecting… while the service is out of reach, keeps the words and sends nothing until it is back', async () => {
-    const { mousse } = await mountComposer()
-    const input = $<HTMLInputElement>('[data-testid="inbox-composer"]')!
-    const createReachable = () => !$('[data-testid="inbox-composer-send"]')!.closest('[inert], [aria-hidden="true"]')
-    expect(createReachable()).toBe(true)
-    await act(async () => { serviceChanged!('reconnecting') })
-    await act(async () => { await new Promise((done) => setTimeout(done, CONNECTING_SHOWN_AFTER_MS + 20)) })
-    expect(input.placeholder).toBe('Connecting…')
-    expect(createReachable()).toBe(false)
-    await typeIn(input, 'Every weekday at 9, triage new issues')
-    await enter(input)
-    expect(mousse.orchestrator.sendToThread).not.toHaveBeenCalled()
-    expect(input.value).toBe('Every weekday at 9, triage new issues')
-
-    await act(async () => { serviceChanged!('ready') })
-    expect(input.placeholder).toBe('Describe an automation…')
-    expect(createReachable()).toBe(true)
-    await enter(input)
-    expect(mousse.orchestrator.sendToThread).toHaveBeenCalledTimes(1)
+  it('shows a live run step by step, then what it said, without being asked', async () => {
+    const live = run({ jobId: 'tests', state: 'running', endedAt: undefined, level: undefined, summary: undefined, steps: [{ text: 'Build the app', state: 'doing' }, { text: 'Run the tests', state: 'todo' }] })
+    await mount([live], [automation({ id: 'tests' })])
+    const steps = () => $$('[data-testid="mail-steps"] > li').map((step) => [step.dataset.state, step.querySelector('.mail-step-text')!.textContent])
+    expect(steps()).toEqual([['doing', 'Build the app'], ['todo', 'Run the tests']])
+    await tell([{ ...live, steps: [{ text: 'Built the app', state: 'done' }, { text: 'Run the tests', state: 'doing' }] }])
+    expect(steps()).toEqual([['done', 'Built the app'], ['doing', 'Run the tests']])
+    expect(text('[data-testid="mail-result"]')).toBe('Working')
+    expect(row('tests')?.textContent).toContain('Run the tests')
+    service.answers[live.id] = { messageId: 'm1', text: 'It waits a fixed 200 ms.' }
+    await tell([{ ...live, state: 'done', endedAt: ago(0), level: 'look', summary: '1 flaky test', steps: [{ text: 'Built the app', state: 'done' }, { text: '1 test failed', state: 'done' }] }])
+    expect(text('[data-testid="mail-result"]')).toBe('1 flaky test')
+    expect($$('[data-testid="mail-steps"] > li')[1]!.querySelector('[data-testid="mail-answer"]')?.textContent).toContain('It waits a fixed 200 ms.')
   })
 
-  it('clears the composer and shows the request working before the service has answered the send', async () => {
-    const { mousse, create } = await mountComposer()
-    let answer: (value: unknown) => void = () => undefined
-    mousse.orchestrator.sendToThread.mockImplementationOnce(() => new Promise((done) => { answer = done }))
-    const input = await create('Every weekday at 9, triage new issues')
-    // The send is still out: the words are on the card, not in the composer.
-    expect(input.value).toBe('')
-    expect(useInboxStore.getState().composing).toMatchObject({ status: 'working', text: 'Every weekday at 9, triage new issues', threadId: 'manager' })
-    expect(useInboxStore.getState().composing?.runId).toBeUndefined()
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('working')
-    await act(async () => { answer({ message: '', actions: [], runId: RUN_ID, accepted: true }) })
-    await act(async () => {})
-    expect(useInboxStore.getState().composing?.runId).toBe(RUN_ID)
+  it('says a run without steps is working once beside its row, and lists only its other runs', async () => {
+    const live = run({ jobId: 'retry', state: 'running', endedAt: undefined, summary: undefined })
+    const before = run({ jobId: 'retry', summary: 'No Mac yet', seenAt })
+    // Its automation is gone: it made itself end after this run.
+    await mount([live, before], [])
+    expect(text('.mail-about')).toBe('Won’t run again')
+    expect($('[data-testid="mail-steps"]')).toBeNull()
+    expect($$('[data-testid="mail-run-row"]').map((entry) => entry.querySelector('span:last-of-type')?.textContent)).toEqual(['No Mac yet'])
+    await click($('[data-testid="mail-run-row"]'))
+    expect($$('[data-testid="mail-run-row"]')).toHaveLength(2)
   })
 
-  it('learns the outcome from the turn\'s events: another turn is not its; done lights the draft it wrote', async () => {
-    const { items, emit, create } = await mountComposer()
-    await create('Every weekday at 9, triage new issues')
-    await emit({ turnId: 'run:thread:manager:ordinal:0', phase: 'completed' })
-    expect(useInboxStore.getState().composing?.status).toBe('working')
-    items.push(draft)
-    await emit({ turnId: RUN_ID, phase: 'completed' })
-    expect(useInboxStore.getState().composing?.status).toBe('done')
-    expect($('[data-testid="inbox-request"]')).toBeNull()
-    expect($('[data-testid="automation-draft-card"]')?.hasAttribute('data-fresh')).toBe(true)
-    expect(localStorage.getItem('mousse.automations.request.default')).toBeNull()
+  it('sends a suggested answer to the run\'s thread as the person\'s words', async () => {
+    const asked = run({ jobId: 'disk', level: 'needs_you', summary: 'Delete the old build?', options: ['Delete it', 'Keep it'], items: question(), threadId: 't-ask' })
+    const mousse = await mount([asked], [automation({ id: 'disk' })])
+    expect($$('[data-testid="mail-option"]').map((button) => button.textContent)).toEqual(['Delete it', 'Keep it'])
+    await click($('[data-testid="mail-option"]'))
+    expect(mousse.orchestrator.sendToThread.mock.calls).toEqual([['t-ask', { content: 'Delete it', await: 'ack' }]])
   })
 
-  it('shows the error a failed turn event carries, and Retry sends the same words again', async () => {
-    const { mousse, emit, create } = await mountComposer()
-    await create('Rotate the staging keys every Monday')
-    // The engine's `[code]` in front of the message is not shown.
-    await emit({ turnId: RUN_ID, phase: 'failed', error: '[no_model_selected] No model is set up.' })
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('failed')
-    expect($('[data-testid="inbox-request-error"]')?.textContent).toBe('No model is set up.')
-    expect($('[data-testid="inbox-drafts-row"]')?.dataset.state).toBe('failed')
-    await click($('[data-testid="inbox-request-retry"]'))
-    await act(async () => {})
-    expect(mousse.orchestrator.sendToThread).toHaveBeenCalledTimes(2)
-    expect(mousse.orchestrator.sendToThread.mock.calls[1]![1]).toEqual(mousse.orchestrator.sendToThread.mock.calls[0]![1])
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('working')
+  it('shows the run started with Run now once it is listed, also while an earlier one still asks', async () => {
+    const asked = run({ jobId: 'disk', level: 'needs_you', summary: 'Delete the old build?', items: question(), seenAt })
+    const mousse = await mount([asked], [automation({ id: 'disk' })])
+    await click($('[data-testid="mail-run-now"]'))
+    expect(mousse.scheduled.run).toHaveBeenCalledWith('disk')
+    expect(text('[data-testid="mail-result"]')).toBe('Delete the old build?')
+    // The scheduler starts it after it answered the press.
+    const started = run({ jobId: 'disk', state: 'running', endedAt: undefined, summary: undefined, number: 2000, steps: [{ text: 'Look at the disk', state: 'doing' }] })
+    await tell([started, asked])
+    expect(text('.mail-step-text')).toBe('Look at the disk')
+    // Its row stays with what waits, and it can't be started twice.
+    expect($('[data-group="new"] [data-id="disk"]')).not.toBeNull()
+    expect($<HTMLButtonElement>('[data-testid="mail-run-now"]')?.disabled).toBe(true)
   })
 
-  it('does not lose an outcome that came before it subscribed: it reads the run when the watch starts', async () => {
-    const { turn, create } = await mountComposer()
-    // The turn failed before it showed any phase: no event comes, the run says so.
-    turn.value = { status: 'failed', error: 'The provider refused the request.' }
-    await create('Nightly review')
-    await act(async () => {})
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('failed')
-    expect($('[data-testid="inbox-request-error"]')?.textContent).toBe('The provider refused the request.')
+  it('says why Run now was refused, and opens no later run for it', async () => {
+    const read = run({ jobId: 'disk', summary: '92 GB free', seenAt })
+    const mousse = await mount([read], [automation({ id: 'disk' })])
+    mousse.scheduled.run.mockRejectedValueOnce(new Error('Laptop is offline'))
+    await click($('[data-testid="mail-run-now"]'))
+    expect($('[role="alert"]')?.textContent).toContain('Laptop is offline')
+    expect(useInboxStore.getState().startedAfter).toBeNull()
   })
 
-  it('picks a working request up again after a reload and settles it from its run', async () => {
-    const { turn, items } = await mountComposer()
-    localStorage.setItem('mousse.automations.request.default', JSON.stringify({ at: Date.now() - 5_000, threadId: 'manager', runId: RUN_ID, text: 'Nightly review', status: 'working', known: [] }))
-    act(() => { useInboxStore.setState({ composing: null }) })
-    items.push(draft)
-    turn.value = { status: 'completed' }
-    const { restoreRequest } = await import('../../src/renderer/components/automations/inbox/inboxStore')
-    await act(async () => { restoreRequest('default') })
-    await act(async () => {})
-    expect(useInboxStore.getState().composing).toMatchObject({ status: 'done', runId: RUN_ID })
+  it('shows what a run made under its last step, a short file whole, and opens it as a tab beside the run', async () => {
+    const made = run({ jobId: 'triage', steps: [{ text: 'Wrote it up', state: 'done' }], files: 1, threadId: 't-made' })
+    const file = { id: 'hf_1', name: 'Open issues.md', path: '/r/open-issues.md', size: 26, type: 'text' as const, caption: '1 left for you' }
+    const mousse = await mount([made], [automation({ id: 'triage', name: 'Issue triage' })], {}, { [made.id]: { messageId: 'm1', text: 'Please try **making one**.', files: [file as never] } })
+    expect(text('[data-testid="mail-file"] button')).toBe('Open issues.md1 left for you')
+    expect(text('.mail-file-text')).toContain('Make a group.')
+    expect(mousse.threads.handedFile).toHaveBeenCalledWith('t-made', 'm1', 'hf_1')
+    await click($('[data-testid="mail-file"] button'))
+    expect($$('[role="tab"]').map((tab) => [tab.textContent, tab.getAttribute('aria-selected')])).toEqual([['Run', 'false'], ['Open issues.md', 'true']])
+    expect($('[data-testid="mail-file-view"]')).not.toBeNull()
+    await press('Escape')
+    expect($('[data-testid="mail-file-view"]')).toBeNull()
+    expect($('[data-testid="mail-steps"]')).not.toBeNull()
   })
 
-  it('keeps a Stop a Stop, and only the newest of two sends counts', async () => {
-    const { mousse, emit, create } = await mountComposer()
-    await create('First')
-    await create('Second')
-    const second = useInboxStore.getState().composing!
-    expect(second.text).toBe('Second')
-    expect(second.runId).not.toBe(RUN_ID)
-    // The first turn ending does not settle the second.
-    await emit({ turnId: RUN_ID, phase: 'completed' })
-    expect(useInboxStore.getState().composing?.status).toBe('working')
-    await click($('[data-testid="inbox-request-stop"]'))
-    expect(mousse.orchestrator.abort).toHaveBeenCalledWith('manager')
-    await emit({ turnId: second.runId, phase: 'completed' })
-    expect(useInboxStore.getState().composing?.status).toBe('stopped')
+  it('goes through its runs, and keeps the one opened in front when another ends', async () => {
+    const newer = run({ jobId: 'disk', summary: '92 GB free', seenAt })
+    const older = run({ jobId: 'disk', summary: '73 GB free', seenAt })
+    await mount([newer, older], [automation({ id: 'disk' })])
+    await click($$('[data-testid="mail-run-row"]')[1])
+    expect(text('[data-testid="mail-result"]')).toBe('73 GB free')
+    await tell([run({ jobId: 'disk', summary: '95 GB free', startedAt: ago(0), number: 2000 }), newer, older])
+    expect(text('[data-testid="mail-result"]')).toBe('73 GB free')
+    expect(row('disk')?.textContent).toContain('95 GB free')
   })
 
-  it('shows a refused send on the request card, with Retry and Edit; the composer is free', async () => {
-    const { mousse, create } = await mountComposer()
-    mousse.orchestrator.sendToThread.mockImplementationOnce(async () => ({ message: '', actions: [], requestAcknowledged: false, error: { code: 'thread_busy', message: 'The service is not running.' } }))
-    const input = await create('Nightly review')
-    expect(input.value).toBe('')
-    expect($('[data-testid="inbox-composer-error"]')).toBeNull()
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('failed')
-    expect($('[data-testid="inbox-request-error"]')?.textContent).toBe('The service is not running.')
-    await click($('[data-testid="inbox-request-edit"]'))
-    await act(async () => {})
-    expect(input.value).toBe('Nightly review')
-    expect(useInboxStore.getState().composing).toBeNull()
+  it('moves with the arrow keys, finds by name or result, and shows one project\'s from its dot', async () => {
+    const runs = [run({ jobId: 'disk', summary: '92 GB free', seenAt }), run({ jobId: 'mail', summary: 'One new mail', projectId: 'p2', seenAt })]
+    await mount(runs, [automation({ id: 'disk' }), automation({ id: 'mail', where: { projectId: 'p2', name: 'post' } })])
+    await press('ArrowDown', $('.mail-list')!)
+    expect(row('mail')?.getAttribute('aria-current')).toBe('true')
+    await act(async () => { useInboxStore.setState({ filter: { text: '92 gb' } }) })
+    expect($$('[data-testid="mail-row"]').map((entry) => entry.dataset.id)).toEqual(['disk'])
+    await act(async () => { openProjectRuns({ name: 'post', projectIds: ['p2'] }) })
+    expect($$('[data-testid="mail-row"]').map((entry) => entry.dataset.id)).toEqual(['mail'])
+    await click($('[data-testid="mail-project"]'))
+    expect($$('[data-testid="mail-row"]')).toHaveLength(2)
   })
 
-  it('waits with a turn a usage limit holds, offers no Retry, and still learns how it ends', async () => {
-    const { items, emit, create, turn } = await mountComposer()
-    await create('Nightly review')
-    await emit({ turnId: RUN_ID, phase: 'paused' })
-    expect(useInboxStore.getState().composing).toMatchObject({ status: 'working', waiting: true })
-    expect($('[data-testid="inbox-request"]')?.dataset.state).toBe('waiting')
-    expect($('[data-testid="inbox-request-retry"]')).toBeNull()
-    // A read of the run that says paused keeps it waiting, too.
-    turn.value = { status: 'paused' }
-    const { checkRequest } = await import('../../src/renderer/components/automations/inbox/inboxStore')
-    await act(async () => { await checkRequest(useInboxStore.getState().composing!.at) })
-    expect(useInboxStore.getState().composing?.status).toBe('working')
-    items.push(draft)
-    await emit({ turnId: RUN_ID, phase: 'thinking' })
-    expect(useInboxStore.getState().composing?.waiting).toBe(false)
-    await emit({ turnId: RUN_ID, phase: 'completed' })
-    expect(useInboxStore.getState().composing?.status).toBe('done')
+  it('reads once more when a change comes while it reads', async () => {
+    const live = run({ jobId: 'tests', state: 'running', endedAt: undefined, summary: undefined })
+    const mousse = await mount([live], [automation({ id: 'tests' })])
+    const list = mousse.platformRequest.request.getMockImplementation()!
+    let release = () => {}
+    const held = new Promise<void>((done) => { release = done })
+    const before = service.inbox
+    mousse.platformRequest.request.mockImplementationOnce(list).mockImplementationOnce(async () => { await held; return before })
+    let reading: Promise<void> | undefined
+    await act(async () => { reading = refreshInbox() })
+    service.inbox = inboxOf([{ ...live, steps: [{ text: 'Build the app', state: 'doing' }] }])
+    await act(async () => { changed!(); release(); await reading })
+    expect(text('.mail-step-text')).toBe('Build the app')
   })
 
-  it('stops a queued send by taking it out of the queue, and never aborts the turn before it', async () => {
-    const { mousse, create } = await mountComposer()
-    mousse.orchestrator.sendToThread.mockImplementationOnce(async () => ({ message: '', actions: [], runId: RUN_ID, queued: true, queueItem: { id: 'q-1' } }))
-    const remove = vi.fn(async () => ({ id: 'q-1' }))
-    Object.assign(mousse, { queue: { remove } })
-    await create('Second thoughts')
-    expect(useInboxStore.getState().composing?.queueItemId).toBe('q-1')
-    await click($('[data-testid="inbox-request-stop"]'))
-    await act(async () => {})
-    expect(remove).toHaveBeenCalledWith('manager', 'q-1')
-    expect(mousse.orchestrator.abort).not.toHaveBeenCalled()
-    expect(useInboxStore.getState().composing?.status).toBe('stopped')
-  })
-
-  it('aborts only its own running turn, and claims no Stop it could not confirm', async () => {
-    const { mousse, create } = await mountComposer()
-    await create('Nightly review')
-    const request = mousse.platformRequest.request.getMockImplementation()!
-    mousse.platformRequest.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'automations.manager.turn') throw new Error('unknown method')
-      return request(method, params)
-    })
-    await click($('[data-testid="inbox-request-stop"]'))
-    await act(async () => {})
-    expect(mousse.orchestrator.abort).not.toHaveBeenCalled()
-    expect(useInboxStore.getState().composing?.status).toBe('working')
-    mousse.platformRequest.request.mockImplementation(request)
-    await click($('[data-testid="inbox-request-stop"]'))
-    await act(async () => {})
-    expect(mousse.orchestrator.abort).toHaveBeenCalledWith('manager')
-    expect(useInboxStore.getState().composing?.status).toBe('stopped')
-  })
-
-  it('falls back to whether the thread works after failed reads, and gives up on a run that outlived its keep', async () => {
-    const { mousse, create } = await mountComposer()
-    const request = mousse.platformRequest.request.getMockImplementation()!
-    mousse.platformRequest.request.mockImplementation(async (method: string, params?: unknown) => {
-      if (method === 'automations.manager.turn') throw new Error('unknown method')
-      return request(method, params)
-    })
-    await create('Nightly review')
-    const { checkRequest, REQUEST_READ_FAILURES, REQUEST_KEEP_MS } = await import('../../src/renderer/components/automations/inbox/inboxStore')
-    const at = useInboxStore.getState().composing!.at
-    for (let i = 0; i < REQUEST_READ_FAILURES; i++) await act(async () => { await checkRequest(at) })
-    expect(useInboxStore.getState().composing?.status).toBe('working')
-    ;(mousse.orchestrator as unknown as { isTurnActive: ReturnType<typeof vi.fn> }).isTurnActive.mockResolvedValue(false)
-    await act(async () => { await checkRequest(at) })
-    expect(useInboxStore.getState().composing?.status).toBe('done')
-    // A hung run: given up after the keep, with a way to look.
-    act(() => { useInboxStore.setState({ composing: { at: Date.now() - REQUEST_KEEP_MS - 1, threadId: 'manager', runId: RUN_ID, text: 'Old', status: 'working', known: [] } }) })
-    await act(async () => { await checkRequest(useInboxStore.getState().composing!.at) })
-    expect(useInboxStore.getState().composing).toMatchObject({ status: 'failed', error: expect.stringContaining('No answer') })
-  })
-
-  it('keeps a request under the profile it was sent from, whatever profile is current when it ends', async () => {
-    const { emit, create } = await mountComposer()
-    await create('Nightly review')
-    expect(useInboxStore.getState().composing?.profileId).toBe('default')
-    act(() => { useAppStore.setState({ profileId: 'work' }) })
-    await emit({ turnId: RUN_ID, phase: 'failed', error: 'No model is set up.' })
-    expect(JSON.parse(localStorage.getItem('mousse.automations.request.default')!)).toMatchObject({ status: 'failed' })
-    expect(localStorage.getItem('mousse.automations.request.work')).toBeNull()
-    // Opening the page for the other profile leaves this one's request saved.
-    const { restoreRequest } = await import('../../src/renderer/components/automations/inbox/inboxStore')
-    act(() => { restoreRequest('work') })
-    expect(useInboxStore.getState().composing).toBeNull()
-    expect(localStorage.getItem('mousse.automations.request.default')).not.toBeNull()
-    act(() => { useAppStore.setState({ profileId: 'default' }) })
-  })
-
-  it('shows the error of a turn that wrote a draft and then failed', async () => {
-    const { items, emit, create } = await mountComposer()
-    await create('Nightly review')
-    items.push(draft)
-    await emit({ turnId: RUN_ID, phase: 'failed', error: 'The provider dropped the connection.' })
-    expect($('[data-testid="automation-draft-card"]')?.hasAttribute('data-fresh')).toBe(true)
-    expect($('[data-testid="inbox-request-error"]')?.textContent).toBe('The provider dropped the connection.')
-  })
-})
-
-describe('another computer’s runs', () => {
-  const LAPTOP = 'nod_0123456789abcdefghjkmnpqrs'
-  it('says which computer ran each, resolves and undoes there by its qualified id, and says to update Mousse on an older one', async () => {
-    const remote = run({ id: `${LAPTOP}:run_00000000-0000-0000-0000-0000000000aa`, jobId: `${LAPTOP}:nightly`, threadId: `${LAPTOP}:t-r`, level: 'needs_you', summary: 'Check the release', items: [item('needs_you')], computer: { node: LAPTOP, name: 'Laptop' } })
-    const mousse = await mount([remote, needs], AUTOMATIONS, {
-      undo: { runId: remote.id, jobName: 'Nightly' },
-      unavailable: [{ node: 'nod_vvvvvvvvvvvvvvvvvvvvvvvvvv', name: 'Old box', reason: 'update' }]
-    })
-    expect($(`[data-run-id="${remote.id}"] [data-testid="inbox-run-computer"]`)?.textContent).toBe('Laptop')
-    // This computer's run names no computer.
-    expect($(`[data-run-id="${needs.id}"] [data-testid="inbox-run-computer"]`)).toBeNull()
-    expect($('[data-testid="inbox-unavailable"]')?.textContent).toBe('Update Mousse on Old box to see its runs here.')
-    await click($(`[data-run-id="${remote.id}"]`))
-    await press('e')
-    expect(calls(mousse, 'automations.inbox.resolve')).toEqual([['automations.inbox.resolve', { runId: remote.id }]])
-    await press('u')
-    // Undo names the Resolve the page offered, by its qualified id: it is undone on Laptop.
-    expect(calls(mousse, 'automations.inbox.undo')).toEqual([['automations.inbox.undo', { runId: remote.id }]])
+  it('says which computer another computer\'s run was on, answers it by its qualified id, and which one needs an update', async () => {
+    const node = 'nod_0123456789abcdefghjkmnpqrs'
+    const laptop = { name: 'Laptop', timeZone: ZONE, local: false, node }
+    const remote = run({ id: `${node}:run_1`, jobId: `${node}:release`, threadId: `${node}:t-r`, level: 'needs_you', summary: 'Ship it?', options: ['Ship'], items: question(), computer: { node, name: 'Laptop' } })
+    const mousse = await mount([remote], [automation({ id: `${node}:release`, name: 'Release', computer: laptop })], { unavailable: [{ node: 'nod_vvvvvvvvvvvvvvvvvvvvvvvvvv', name: 'Old box', reason: 'update' }] })
+    expect(text('.mail-about')).toContain('on Laptop')
+    expect(text('[data-testid="mail-unavailable"]')).toBe('Update Mousse on Old box to see its runs here.')
+    await click($('[data-testid="mail-option"]'))
+    expect(mousse.orchestrator.sendToThread.mock.calls[0]![0]).toBe(`${node}:t-r`)
   })
 })
 
 describe('the draft card in a chat', () => {
-  async function card(items: AutomationItem[], output: unknown, meta: AutomationInbox['meta'] = []) {
-    const mousse = api({ items, computer: { name: 'Desk', timeZone: ZONE }, unavailable: [], generatedAt: '' }, inboxOf([], { meta }))
-    ;(window as unknown as { mousse: unknown }).mousse = mousse
-    setInboxClient(null)
-    useInboxStore.setState({ index: null, inbox: null, loadedAt: 0 })
-    useAppStore.setState({ activeThreadId: 'chat', projects: [{ id: 'p1', name: 'mousse', path: '/m', createdAt: '', order: 0 }] as never })
-    const { ChatDraftCard } = await import('../../src/renderer/components/automations/inbox/ChatDraftCard')
-    await act(async () => root.render(createElement(ChatDraftCard, { name: 'automation_draft_save', input: { name: 'Flaky checkout check', context: 'from the input' }, output, status: 'success' })))
-    await act(async () => {})
-    await act(async () => {})
-    return mousse
-  }
   const draft = automation({ id: 'd1', name: 'Flaky checkout check', draft: { draftId: 'd1', problems: [], originThreadId: 'chat' } as AutomationItem['draft'] })
 
   it('finds the chat\'s draft when the runtime kept neither the call\'s arguments nor its result (an ACP agent)', async () => {
-    const mousse = api({ items: [automation({ id: 'other' }), draft], computer: { name: 'Desk', timeZone: ZONE }, unavailable: [], generatedAt: '' }, inboxOf([]))
-    ;(window as unknown as { mousse: unknown }).mousse = mousse
-    setInboxClient(null)
-    useInboxStore.setState({ index: null, inbox: null, loadedAt: 0 })
+    service = { index: indexOf([automation({ id: 'other' }), draft]), inbox: inboxOf([]), answers: {} }
+    ;(window as unknown as { mousse: unknown }).mousse = api()
     useAppStore.setState({ activeThreadId: 'chat', projects: [] })
     const { ChatDraftCard } = await import('../../src/renderer/components/automations/inbox/ChatDraftCard')
     await act(async () => root.render(createElement(ChatDraftCard, { name: 'automation_draft_save', input: { summary: 'automation_draft_save', details: [] }, output: undefined, status: 'success' })))
     await act(async () => {})
     expect($('[data-testid="chat-draft-card"]')?.getAttribute('data-key')).toBe('job:d1')
+  })
+  it('reads the automations again before it says a draft is gone', async () => {
+    service = { index: indexOf([]), inbox: inboxOf([]), answers: {} }
+    ;(window as unknown as { mousse: unknown }).mousse = api()
+    await act(async () => { await refreshInbox() })
+    service.index = indexOf([draft])
+    const { ChatDraftCard } = await import('../../src/renderer/components/automations/inbox/ChatDraftCard')
+    const card = async (status: 'pending' | 'success') => {
+      act(() => root.render(createElement(ChatDraftCard, { name: 'automation_draft_save', input: { name: 'Flaky checkout check' }, output: status === 'success' ? { draftId: 'd1' } : undefined, status })))
+      const first = host.textContent
+      await act(async () => {})
+      return first
+    }
+    await card('pending')
+    expect(await card('success')).toBe('Reading the draft…')
+    expect($('[data-testid="chat-draft-card"]')?.getAttribute('data-key')).toBe('job:d1')
+    service.index = indexOf([])
+    await act(async () => { await refreshInbox() })
+    expect(text('[data-testid="chat-draft-gone"]')).toBe('“Flaky checkout check” was discarded.')
+  })
+})
+
+describe('a new automation', () => {
+  const thread = (id: string) => ({ id, title: 'New thread', status: 'idle', messages: [], agentId: 'a', createdAt: ago(1), updatedAt: ago(1), turnCount: 0 }) as unknown as Thread
+
+  it('writes only in the new chat it made, also when the person went to another one meanwhile, and nowhere when they stayed', async () => {
+    const create = vi.fn(async () => {
+      useAppStore.setState({ activeThreadId: 'mine' })
+      return thread('new')
+    })
+    ;(window as unknown as { mousse: unknown }).mousse = { ...api(), threads: { listAll: vi.fn(async () => []), select: vi.fn(async () => undefined), create } }
+    useAppStore.setState({ activeThreadId: 'mine', threads: [{ ...thread('mine'), startedAt: ago(5) }], composerDrafts: {} })
+    const release = registerNavigationGuard(() => false)
+    await startAutomation({ prompt: 'Check the disk' })
+    release()
+    expect(create).not.toHaveBeenCalled()
+    expect(useAppStore.getState().composerDrafts).toEqual({})
+    await startAutomation({ prompt: 'Check the disk' })
+    expect(useAppStore.getState().composerDrafts).toEqual({ new: 'New automation: Check the disk' })
   })
 })

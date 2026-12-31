@@ -9,6 +9,8 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotChatMessage, BotSummary } from '../../src/shared/bots/personal/chat'
 import { plainCards, type BotChatCard } from '../../src/shared/bots/personal/cards'
+import { resetBotFileImages } from '../../src/renderer/components/bots/fileImageCache'
+import { resetRemotePictures } from '../../src/renderer/lib/remotePictures'
 import { setAnimationSpeed } from '../../src/renderer/lib/motion'
 import { startDragOut } from '../../src/renderer/lib/fileDragOut'
 import { fakeBots, installPreload, message, summary, type FakeBots } from './fakeBotsClient'
@@ -96,9 +98,13 @@ beforeEach(() => {
 
 afterEach(async () => { (await import('../../src/renderer/components/bots/BotSidePanel')).forgetBotSides() })
 
-afterEach(() => {
+afterEach(async () => {
   act(() => root.unmount())
   host.remove()
+  // A picture that could not be read is tried again after a wait, which would read through the next test's files.
+  await settle()
+  resetBotFileImages()
+  resetRemotePictures()
   vi.restoreAllMocks()
   setBotsClient(null)
   clearBotLiveReplies()
@@ -210,28 +216,19 @@ describe('one Bots list', () => {
   const SETUP = ['About this bot', 'Rename', 'Change look', 'Pause', 'Make private', 'Delete bot']
   const greyed = (items: HTMLElement[]) => items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])
 
-  it('with Full bot access there, its row menu sets it up from here', async () => {
-    await show([local, remote({ lives: { ...LAPTOP, level: 'full' } })])
+  it('its row menu sets it up from here', async () => {
+    await show([local, remote()])
     const items = await rowMenu()
     expect(items.map((item) => item.textContent)).toEqual(['Pin', 'Mark as unread', 'Mute notifications', 'Hide', ...SETUP])
     expect(greyed(items)).toEqual([])
-    expect(items.find((item) => item.textContent === 'Make private')!.title).toBe('Only Laptop and this computer reach it. Change it in About.')
+    expect(items.find((item) => item.textContent === 'Make private')!.title).toBe('Only Laptop shows it')
     await click(items.find((item) => item.textContent === 'Pause'))
     await settle()
     expect(fake.calls).toContainEqual(['pause', 'n_laptop:b_inbox'])
   })
 
-  it('with Use bot access there, its setup shows greyed, saying why, and does nothing', async () => {
-    await show([local, remote()])
-    const items = await rowMenu()
-    expect(greyed(items)).toEqual(SETUP.map((label) => [label, 'Needs Full control on Laptop']))
-    await click(items.find((item) => item.textContent === 'Pause'))
-    await settle()
-    expect(fake.calls.some(([name]) => name === 'pause')).toBe(false)
-  })
-
-  it('while its computer is offline, its setup shows greyed, saying so, even with Full bot access there', async () => {
-    await show([local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })])
+  it('while its computer is offline, its setup shows greyed, saying so', async () => {
+    await show([local, away({ lives: { ...LAPTOP, offline: true } })])
     const items = await rowMenu()
     expect(greyed(items).filter(([label]) => SETUP.includes(label!))).toEqual(SETUP.map((label) => [label, 'Laptop is offline']))
   })
@@ -256,27 +253,37 @@ describe('the chat of a bot of another computer', () => {
     expect(fake.calls).toContainEqual(['focus', 'n_laptop:b_inbox', true])
   })
 
-  it('with Use bot access there, shows only what works from here: About to read, a view of its remote browser, its setup and model button greyed, its reaction shown, and files can be attached', async () => {
+  it('shows where it lives, its side panel and its reaction', async () => {
     await open(remote({ state: 'paused', stateText: 'Paused' }), [message(1, { text: 'Here is the chart.', reaction: '👍' })])
-    expect(button('About Inbox helper')).toBeDefined()
-    // Its browser is watched, its terminal opened and its files browsed from here at Use; Agent settings are read only there.
     await click(button('Show side panel'))
     expect([...host.querySelectorAll('aside.bot-side .surface-menu-row')].map((row) => row.textContent?.trim())).toEqual(['Browser', 'Terminal', 'Files', 'Agent settings'])
     await click(button('Hide side panel'))
-    // Its model button shows greyed, saying why.
-    expect(host.querySelector('.bot-header-model')?.getAttribute('aria-disabled')).toBe('true')
-    expect(host.querySelector<HTMLElement>('.bot-header-model')?.title).toBe('Needs Full control on Laptop')
     expect(host.querySelector('.bot-header-name .computer-badge')?.getAttribute('title')).toBe('Lives on Laptop')
-    expect(button('Resume', host.querySelector('.bot-paused-line')!)).toBeUndefined()
     await click(button('Bot menu'))
-    const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
-    expect(items.map((item) => item.textContent)).toEqual(['About this bot', 'Find in chat', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
-    expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => [item.textContent, item.title])).toEqual(
-      ['Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'].map((label) => [label, 'Needs Full control on Laptop']))
-    await click(items.find((item) => item.textContent === 'Rename'))
-    expect(useBotsStore.getState().dialog).toBeNull()
+    expect([...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')].map((item) => item.textContent))
+      .toEqual(['About this bot', 'Find in chat', 'Rename', 'Change look', 'Resume', 'Move to another computer…', 'Make private', 'Delete bot'])
     expect(button('Attach files')).toBeDefined()
     expect(transcript().querySelector('.bot-reaction')?.textContent).toBe('👍')
+  })
+
+  it('a bot moved to another computer stays open under its new place; a private one leaves the list and its chat closes, as one deleted', async () => {
+    fake.allComputers = [{ id: LAPTOP.node, name: LAPTOP.name }]
+    await show([local, summary('b_diary', { name: 'Diary', private: true })], true)
+    const move = async (name: string, id: string) => {
+      await click(row(name))
+      await settle()
+      await act(async () => useBotsStore.setState({ dialog: { kind: 'transfer', botId: id }, error: null }))
+      await click(button('Move bot', document))
+      await settle()
+    }
+    await move('Desk helper', 'b_desk')
+    expect(useChatsStore.getState().activeBotId).toBe('n_laptop:b_desk')
+
+    await move('Diary', 'b_diary')
+    expect(useChatsStore.getState().activeBotId).toBeNull()
+    expect(row('Diary')).toBeUndefined()
+    expect(row('Desk helper')).toBeDefined()
+    expect(host.textContent).not.toContain('Couldn’t load messages')
   })
 
   const openAsk = { askId: 'k1', title: 'use the browser', note: 'Its own browser.', status: 'open' as const }
@@ -294,8 +301,8 @@ describe('the chat of a bot of another computer', () => {
     expect(button('Not now', transcript())).toBeUndefined()
   })
 
-  it('with Full bot access there, About, Resume and every setup item work from here, by its qualified id', async () => {
-    await open(remote({ lives: { ...LAPTOP, level: 'full' }, state: 'paused', stateText: 'Paused' }))
+  it('About, Resume and every setup item work from here, by its qualified id', async () => {
+    await open(remote({ lives: { ...LAPTOP }, state: 'paused', stateText: 'Paused' }))
     await click(button('Resume', host.querySelector('.bot-paused-line')!))
     await settle()
     expect(fake.calls).toContainEqual(['resume', 'n_laptop:b_inbox'])
@@ -312,30 +319,18 @@ describe('the chat of a bot of another computer', () => {
   })
 
   it('while its computer is offline, its setup is greyed saying so, and an open About turns read only', async () => {
-    await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
+    await open(remote())
     await act(async () => useBotsStore.setState({ aboutOpen: true }))
-    expect(host.querySelector('.bot-about-foot')).not.toBeNull()
-    fake.bots = [local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })]
+    expect(host.querySelector('.bot-about-actions')).not.toBeNull()
+    fake.bots = [local, away({ lives: { ...LAPTOP, offline: true } })]
     await act(async () => fake.emit.remote())
     await settle()
     expect(useBotsStore.getState().aboutOpen).toBe(true)
-    expect(host.querySelector('.bot-about-foot')).toBeNull()
+    expect(host.querySelector('.bot-about-actions')).toBeNull()
     expect(host.querySelector('aside.bot-about')?.textContent).toContain('Laptop is offline')
     await click(button('Bot menu'))
     const items = [...host.querySelectorAll<HTMLElement>('.bot-menu [role="menuitem"]')]
     expect(items.filter((item) => item.getAttribute('aria-disabled') === 'true').map((item) => item.title)).toEqual(Array(6).fill('Laptop is offline'))
-  })
-
-  // At Use the owner can't change it from here, but reads what it is: About shows its instructions and why, and has
-  // nothing that writes.
-  it('at Use, its face opens About to read: its instructions and why it can\'t be changed from here, with nothing to change', async () => {
-    await open(remote({ description: 'Sorts the inbox every morning.\nFlags invoices.' }))
-    await click(button('About Inbox helper'))
-    await settle()
-    const about = host.querySelector<HTMLElement>('aside.bot-about')!
-    expect(about.querySelector('.bot-about-description')?.textContent).toBe('Sorts the inbox every morning.\nFlags invoices.')
-    expect(about.textContent).toContain('Needs Full control on Laptop')
-    expect(about.querySelectorAll('button, input, [role="switch"]')).toHaveLength(0)
   })
 
   // A failed turn's action acts on the bot's own computer: Sign in and Set up open that computer's Providers, which this
@@ -382,12 +377,11 @@ describe('the chat of a bot of another computer', () => {
       toasts.remove()
     })
 
-    it('Pick a model opens About, read only at Use', async () => {
+    it('Pick a model opens About', async () => {
       await open(remote(), errorRow('pick_model', 'Pick a model'))
       await click(button('Pick a model', transcript()))
       await settle()
       expect(useBotsStore.getState().aboutOpen).toBe(true)
-      expect(host.querySelector('aside.bot-about')?.textContent).toContain('Needs Full control on Laptop')
     })
 
     it('offers none while the bot\'s computer is offline', async () => {
@@ -397,16 +391,10 @@ describe('the chat of a bot of another computer', () => {
     })
 
     // Try again on a stuck bot (its journal couldn't be written) resumes it, which clears what holds it, as on its own
-    // computer; that computer takes a resume only from Full bot access, so at Use there is no button that can only fail.
+    // computer.
     const stuck = () => [message(1, { id: 'e1', kind: 'error', text: 'I can\'t save my work.', error: { text: 'I can\'t save my work.', action: { kind: 'retry', label: 'Try again' } } })]
-    it('Try again is not offered at Use', async () => {
+    it('Try again resumes it there', async () => {
       await open(remote(), stuck())
-      expect(button('Try again', transcript())).toBeUndefined()
-      expect(transcript().textContent).toContain('I can\'t save my work.')
-    })
-
-    it('Try again resumes it there with Full bot access', async () => {
-      await open(remote({ lives: { ...LAPTOP, level: 'full' } }), stuck())
       await click(button('Try again', transcript()))
       await settle()
       expect(fake.calls).toContainEqual(['resume', 'n_laptop:b_inbox'])
@@ -414,34 +402,15 @@ describe('the chat of a bot of another computer', () => {
   })
 
   it('when its computer goes offline, an open Rename and Memory close', async () => {
-    await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
+    await open(remote())
     await act(async () => useBotsStore.setState({ dialog: { kind: 'rename', botId: 'n_laptop:b_inbox' }, memoryOpen: { botId: 'n_laptop:b_inbox' } }))
     expect(document.querySelector('.bot-dialog')).not.toBeNull()
-    fake.bots = [local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })]
+    fake.bots = [local, away({ lives: { ...LAPTOP, offline: true } })]
     await act(async () => fake.emit.remote())
     await settle()
     expect(useBotsStore.getState().dialog).toBeNull()
     expect(useBotsStore.getState().memoryOpen).toBeNull()
     expect(document.querySelector('.bot-dialog')).toBeNull()
-  })
-
-  it('when its computer lowers this one to Use, Rename closes and Memory stays, read from here, with Edit and Forget greyed', async () => {
-    fake.memory['n_laptop:b_inbox'] = [{ id: 'm1', version: 1, ref: 'm1', kind: 'owner', text: 'Call the owner Sam.', since: AT, learnedAt: AT, by: 'you said', status: 'active' }]
-    await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
-    await act(async () => useBotsStore.setState({ dialog: { kind: 'rename', botId: 'n_laptop:b_inbox' } }))
-    await act(async () => useBotsStore.getState().openMemory('n_laptop:b_inbox'))
-    await settle()
-    fake.bots = [local, away({ lives: { ...LAPTOP, level: 'use' } })]
-    await act(async () => fake.emit.remote())
-    await settle()
-    expect(useBotsStore.getState().dialog).toBeNull()
-    expect(useBotsStore.getState().memoryOpen).toEqual({ botId: 'n_laptop:b_inbox' })
-    expect(document.querySelector('.bot-memory-text')?.textContent).toBe('Call the owner Sam.')
-    const actions = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] li button')]
-    const greyed = actions.filter((item) => item.disabled)
-    expect(greyed.map((item) => [item.getAttribute('aria-label'), item.title])).toEqual([['Edit', 'Needs Full control on Laptop'], ['Forget', 'Needs Full control on Laptop']])
-    // Ask only quotes the entry in the composer here: it still works.
-    expect(actions.find((item) => item.getAttribute('aria-label')?.startsWith('Ask'))?.disabled).toBe(false)
   })
 
   it('sends words, files and the quoted message to it by its qualified id, and none of this computer\'s threads', async () => {
@@ -476,9 +445,9 @@ describe('the chat of a bot of another computer', () => {
     const press = async (key: string) => { await act(async () => { box()!.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })) }); await act(async () => {}) }
     const run = async (text: string) => { await type(box()!, text); await click(button('Send message')); await settle() }
 
-    it('with Full bot access there, a slash offers them all, and each runs there by its qualified id, sending the bot nothing', async () => {
+    it('a slash offers them all, and each runs there by its qualified id, sending the bot nothing', async () => {
       fake.chats['n_laptop:b_inbox'] = [message(1, { author: 'owner', text: 'Hi' }), message(2, { text: 'Hello!' })]
-      await open(remote({ lives: { ...LAPTOP, level: 'full' } }), fake.chats['n_laptop:b_inbox'])
+      await open(remote(), fake.chats['n_laptop:b_inbox'])
       await type(box()!, '/')
       expect(options().length).toBe(11)
       expect(options().filter((option) => option.getAttribute('aria-disabled') === 'true')).toEqual([])
@@ -493,34 +462,9 @@ describe('the chat of a bot of another computer', () => {
       expect(fake.calls.some(([name]) => name === 'send')).toBe(false)
     })
 
-    it('with Use bot access there, the ones that set it up show greyed, saying why, refuse here, and /status still works', async () => {
-      await open(remote())
-      await type(box()!, '/')
-      const greyed = options().filter((option) => option.getAttribute('aria-disabled') === 'true')
-      // Each says why in place of what it does.
-      expect(greyed.map((option) => option.textContent)).toEqual(['/clear', '/pause', '/resume', '/forget', '/forget history', '/reset', '/model'].map((name) => `${name}Needs Full control on Laptop`))
-      expect(new Set(greyed.map((option) => option.title))).toEqual(new Set(['Needs Full control on Laptop']))
-      // A greyed row is not picked.
-      await click(greyed[0])
-      expect(box()!.value).toBe('/')
-      await press('Escape')
-      await run('/clear')
-      expect(notes()).toEqual(['Needs Full control on Laptop.'])
-      // `/status` is a read, which Use allows: it reads the bot there.
-      await run('/status')
-      expect(fake.calls).toContainEqual(['get', 'n_laptop:b_inbox'])
-      expect(notes()).toHaveLength(2)
-      // `/memory` reads it too: Memory opens on the bot there, and lists what it keeps.
-      await run('/memory')
-      expect(useBotsStore.getState().memoryOpen).toEqual({ botId: 'n_laptop:b_inbox' })
-      expect(fake.calls).toContainEqual(['memory', 'n_laptop:b_inbox'])
-      expect(notes()).toHaveLength(2)
-      expect(fake.calls.some(([name]) => ['clearChat', 'pause', 'setCustomSlot', 'wipeMemory', 'reset', 'send'].includes(String(name)))).toBe(false)
-    })
-
     it('while its computer is offline, the ones that set it up refuse, saying so', async () => {
-      await open(remote({ lives: { ...LAPTOP, level: 'full' } }))
-      fake.bots = [local, away({ lives: { ...LAPTOP, level: 'full', offline: true } })]
+      await open(remote())
+      fake.bots = [local, away({ lives: { ...LAPTOP, offline: true } })]
       await act(async () => fake.emit.remote())
       await settle()
       await act(async () => { await (await import('../../src/renderer/components/bots/runBotCommand')).runBotCommand('n_laptop:b_inbox', { kind: 'clear' }) })
@@ -654,6 +598,11 @@ describe('the chat of a bot of another computer', () => {
     await settle()
     expect(fake.calls.filter(([name]) => name === 'messages').map(([, botId]) => botId)).toEqual(['n_laptop:b_inbox'])
     expect(transcript().textContent).toContain('Sent while the stream was shut.')
+    // Cleared from another device meanwhile: nothing of it stays here.
+    fake.chats['n_laptop:b_inbox'] = []
+    await act(async () => fake.emit.reread('n_laptop:b_inbox'))
+    await settle()
+    expect(useBotsStore.getState().chats['n_laptop:b_inbox']?.messages).toEqual([])
   })
 })
 
@@ -681,14 +630,14 @@ describe('its reply as it is written', () => {
     await frame()
     expect(transcript().textContent).not.toContain('Not mine.')
     // Its message posted: the live words go, and the message shows once.
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1' })))
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1', streamedAs: 'r1' })))
     await frame()
     expect(live()).toBeNull()
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 
   it('the next turn types, never showing the reply before it again when that reply\'s words come late', async () => {
-    const posted = message(2, { id: 'b2', text: 'Three invoices are overdue.', activationId: 'act1', at: '2026-11-07T09:00:05.000Z' })
+    const posted = message(2, { id: 'bm_act1_s_r1', text: 'Three invoices are overdue.', activationId: 'act1', streamedAs: 'r1', at: '2026-11-07T09:00:05.000Z' })
     await open(remote({ state: 'working', chat: { activationId: 'act2' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort the inbox.' }), posted, message(3, { id: 'o3', author: 'owner', text: 'And the spam?' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Three invoices are overdue.\n\n', added: false, timestamp: '2026-11-07T09:00:00.000Z' }))
     await frame()
@@ -697,7 +646,7 @@ describe('its reply as it is written', () => {
     expect(transcript().textContent!.split('Three invoices are overdue.').length - 1).toBe(1)
   })
 
-  it('stays when the turn takes a step, never going back to the dots, until the turn’s next words take its place', async () => {
+  it('stays when the turn takes a step, never going back to the dots, and the turn’s next words come under it', async () => {
     await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort it.' })])
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
     await frame()
@@ -708,35 +657,105 @@ describe('its reply as it is written', () => {
     expect(transcript().querySelector('.bot-typing')).toBeNull()
     await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r2', role: 'assistant', text: 'Two invoices are overdue. ', added: false }))
     await frame()
-    expect(live()?.textContent).toContain('Two invoices are overdue.')
-    expect(live()?.textContent).not.toContain('Looking now.')
+    expect([...transcript().querySelectorAll('.bot-turn-reply')].map((node) => node.textContent)).toEqual(['Looking now.', 'Two invoices are overdue.'])
+  })
+
+  it('what it said before a step stays as a message of its own, and what it writes next comes under it', async () => {
+    const owner = message(1, { id: 'o1', author: 'owner', text: 'Sort it.' })
+    const articles = () => [...transcript().querySelectorAll<HTMLElement>('article')].filter((node) => !node.querySelector('.bot-typing'))
+    const times = () => articles().map((node) => node.querySelector('.bot-bubble-time') !== null)
+    const texts = () => articles().map((node) => (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim())
+    const replyTo = { id: 'o1', author: 'owner' as const, text: 'Sort it.' }
+    await open(remote({ state: 'working', chat: { activationId: 'act1', answers: 'o1' } }), [owner])
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Looking now. ', added: false }))
+    await frame()
+    const line = live()!.closest('article')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(2, { id: 'b2', text: 'Looking now.', activationId: 'act1', replyTo, streamedAs: 'r1' })))
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 's1', role: 'assistant', kind: 'tool_call', added: true }))
+    await frame()
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r2', role: 'assistant', text: 'Two are overdue: [list.md](list.md) ', added: false }))
+    await frame()
+    expect(texts()).toEqual(['Sort it.', 'Looking now.', 'Two are overdue: list.md'])
+    expect(articles()[1]).toBe(line)
+    // Its time comes with the turn's last message: shown now, the next message would take it away again.
+    expect(times()).toEqual([true, false, false])
+    const reply = articles()[2]
+    fake.bots = [local, remote({ state: 'idle' })]
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'Two are overdue: list.md', activationId: 'act1', replyTo, streamedAs: 'r2' })))
+    await act(async () => fake.emit.remote())
+    await settle()
+    expect(texts()).toEqual(['Sort it.', 'Looking now.', 'Two are overdue: list.md'])
+    expect(articles().slice(1)).toEqual([line, reply])
+    expect(times().at(-1)).toBe(true)
+    // The message they answer is right above the first of them.
+    expect(transcript().querySelector('.bot-reply-quote')).toBeNull()
+  })
+
+  it('quotes an earlier message it answers from its first word on, as the posted reply does', async () => {
+    await open(remote({ state: 'working', chat: { activationId: 'act1', answers: 'o1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Sort it.' }), message(2, { id: 'o2', author: 'owner', text: 'And the spam?' })])
+    const quote = () => transcript().querySelector('.bot-reply-quote')
+    expect(quote()).toBeNull()
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'All sorted. ', added: false }))
+    await frame()
+    const written = live()!.closest('article')
+    expect(written!.contains(quote())).toBe(true)
+    const words = quote()!.textContent
+    expect(words).toContain('Sort it.')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(3, { id: 'b3', text: 'All sorted.', activationId: 'act1', streamedAs: 'r1', replyTo: { id: 'o1', author: 'owner', text: 'Sort it.' } })))
+    await frame()
+    expect(live()).toBeNull()
+    expect(quote()!.closest('article')).toBe(written)
+    expect(quote()!.textContent).toBe(words)
   })
 
   it('its words stay above what the owner sends after them, and only the dots go on at the end', async () => {
     /** The chat's words and the typing bubble, top to bottom. */
     const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
-    const say = (messageId: string, text: string) => act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId, role: 'assistant', text, added: false }))
+    const say = (messageId: string, text: string) => act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId, role: 'assistant', text, added: false, timestamp: messageId === 'r1' ? '2026-11-07T09:00:05.000Z' : '2026-11-07T09:00:20.000Z' }))
     const wrote = (seq: number, text: string) => act(async () => fake.emit.message('n_laptop:b_inbox', message(seq, { id: `o${seq}`, author: 'owner', text })))
-    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Find a flight.' })])
+    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'Find a flight.', at: '2026-11-07T09:00:00.000Z' })])
     await say('r1', 'Looking now. ')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.'])
     const bubble = live()!.closest('article')
-    await wrote(2, 'Before noon.')
-    await wrote(3, 'And cheap.')
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(12, { id: 'o2', author: 'owner', text: 'Before noon.', at: '2026-11-07T09:00:10.000Z' })))
+    await wrote(23, 'And cheap.')
     await frame()
     expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
+    // What it says it is doing is those words: the dots don't say them again.
+    await act(async () => useBotsStore.setState({ statuses: { act1: 'Looking now.' } }))
+    await frame()
+    expect(transcript().querySelector('.bot-typing')?.textContent).toBe('')
     expect([...transcript().querySelectorAll('article')].map((node) => node.classList.contains('is-group-start'))).toEqual([true, true, true, false, true])
+    // The message right above the bot's words keeps its time even when the owner's next message shares its minute.
+    expect(transcript().querySelector('[data-message-id="o1"] .bot-bubble-time')).not.toBeNull()
     // The same bubble, not one drawn again.
     expect(live()!.closest('article')).toBe(bubble)
+    // Posted, they stay where they were read, in the bubble they were written in.
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(4, { id: 'b1', text: 'Looking now.', activationId: 'act1', streamedAs: 'r1' })))
+    await frame()
+    expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'typing'])
+    expect(transcript().querySelector('[data-message-id="b1"]')).toBe(bubble)
     // The turn's next words are written at the end, and its message lands there.
     await say('r2', 'One leaves at nine. ')
     await frame()
-    expect(order()).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
-    await act(async () => fake.emit.message('n_laptop:b_inbox', message(4, { id: 'b4', text: 'One leaves at nine.', activationId: 'act1' })))
+    expect(order()).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+    await act(async () => fake.emit.message('n_laptop:b_inbox', message(24, { id: 'b4', text: 'One leaves at nine.', activationId: 'act1', streamedAs: 'r2' })))
     await frame()
     expect(live()).toBeNull()
-    expect(order().slice(0, 4)).toEqual(['Find a flight.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+    expect(order().slice(0, 5)).toEqual(['Find a flight.', 'Looking now.', 'Before noon.', 'And cheap.', 'One leaves at nine.'])
+  })
+
+  it('keeps one typing bubble at the end when the owner sends before the reply has shown a word', async () => {
+    const order = () => [...transcript().querySelectorAll<HTMLElement>('article')].map((node) => (node.querySelector('.bot-typing') ? 'typing' : (node.querySelector('.bot-turn-reply') ?? node.querySelector('.bot-you-bubble, .bot-markdown'))?.textContent?.replace(/\d{1,2}:\d{2}.*$/, '').trim()))
+    await open(remote({ state: 'working', chat: { activationId: 'act1' } }), [message(1, { id: 'o1', author: 'owner', text: 'test' })])
+    // A partial word has not finished flowing, so the bubble still shows only dots.
+    await act(async () => fake.emit.reply({ botId: 'n_laptop:b_inbox', messageId: 'r1', role: 'assistant', text: 'Thinking', added: false }))
+    await frame()
+    expect(order()).toEqual(['test', 'typing'])
+    await act(async () => { void useBotsStore.getState().send('n_laptop:b_inbox', 'wafawf') })
+    await frame()
+    expect(order()).toEqual(['test', 'wafawf', 'typing'])
   })
 
   it('its words come under the message that asked for them, also while that message is still being sent', async () => {
@@ -766,7 +785,9 @@ describe('a bot whose computer is offline', () => {
     expect(transcript().textContent).toContain('Three new invoices.')
     expect(box()).toBeNull()
     // Nothing can be sent, so no message, the owner's included, offers a reply.
-    expect([...transcript().querySelectorAll('button')].map((button) => button.getAttribute('aria-label') ?? button.textContent)).not.toContain('Reply')
+    await click(button('Message actions', transcript()))
+    expect([...document.querySelectorAll('.row-menu button')].map((button) => button.textContent)).toEqual(['Copy', 'Read aloud'])
+    expect(transcript().querySelector('[data-reply-action]')).toBeNull()
     expect(host.querySelector('.bot-away-note')?.textContent).toBe('Laptop is offline')
     expect(transcript().querySelector('.bot-typing, .bot-turn-typing')).toBeNull()
     expect(transcript().querySelector('.bot-question-replies')).toBeNull()
@@ -939,7 +960,7 @@ describe('its applets', () => {
     return { api, send: (event: { runtimeId: string; type: string; text?: string }) => listener?.(event) }
   }
 
-  it('runs here, read through the bot by its message, and what it adds goes to that bot’s composer', async () => {
+  it('runs here, read through the bot by its message, and what it adds goes to that bot’s draft, in the place of what it added before while that is unchanged', async () => {
     const { api, send } = applets()
     await open(remote(), [withApplet])
     await settle()
@@ -949,9 +970,36 @@ describe('its applets', () => {
     expect(api.mount).toHaveBeenCalledWith(expect.objectContaining({ appletId: 'ap1', revisionId: 'rev1', sourceHash: 'h1', bot: { botId: 'n_laptop:b_inbox', messageId: 'm1' } }))
     expect(host.querySelector('.mousse-applet-note')).toBeNull()
 
-    await act(async () => send({ runtimeId: 'rt1', type: 'conversation-input', text: 'Make rent bigger' }))
-    await click(button('Add to conversation draft'))
-    expect(useBotsStore.getState().drafts['n_laptop:b_inbox']).toBe('From applet "Chart":\nMake rent bigger')
+    const add = (text: string) => act(async () => send({ runtimeId: 'rt1', type: 'conversation-input', text }))
+    const draft = () => useBotsStore.getState().drafts['n_laptop:b_inbox']
+    const write = (text: string) => act(async () => useBotsStore.getState().setDraft('n_laptop:b_inbox', text))
+    await write('Look at this.')
+    await add('3 done')
+    expect(draft()).toBe('Look at this.\n\nFrom applet "Chart":\n3 done')
+    // Words written around it stay.
+    await write(`${draft()}\n\nWhat next?`)
+    await add('4 done')
+    expect(draft()).toBe('Look at this.\n\nFrom applet "Chart":\n4 done\n\nWhat next?')
+    // Edited, it is the person's own text: the next one goes after it.
+    await write('From applet "Chart":\n4 done, nearly')
+    await add('5 done')
+    expect(draft()).toBe('From applet "Chart":\n4 done, nearly\n\nFrom applet "Chart":\n5 done')
+    // Sent: the box is empty again.
+    await write('')
+    await add('6 done')
+    expect(draft()).toBe('From applet "Chart":\n6 done')
+    // Text that comes while the person types leaves the caret between the same words.
+    await write('Look at this.\n\nFrom applet "Chart":\n6 done\n\nWhat next?')
+    const words = () => [box()!.value.slice(0, box()!.selectionStart).slice(-4), box()!.value.slice(box()!.selectionEnd).slice(0, 5)]
+    box()!.focus()
+    box()!.setSelectionRange(4, 4)
+    await add('All 7 done')
+    expect(words()).toEqual(['Look', ' at t'])
+    const next = box()!.value.indexOf('What next?') + 4
+    box()!.setSelectionRange(next, next)
+    await add('8')
+    expect(words()).toEqual(['What', ' next'])
+    expect(document.activeElement).toBe(box())
   })
 
   it('while its computer is offline, shows from the copy here, saying nothing it changes is saved', async () => {
@@ -989,8 +1037,8 @@ describe('what it keeps on its own computer, done from here', () => {
 
   it('takes the owner’s reaction on a reply, by its qualified id', async () => {
     await open(remote(), [message(1, { id: 'r1', text: 'Sorted the inbox.' })])
-    await click(button('Add reaction', transcript()))
-    const pick = [...transcript().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((element) => element.getAttribute('aria-label')?.startsWith('React '))!
+    await click(button('Message actions', transcript()))
+    const pick = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')].find((element) => element.getAttribute('aria-label')?.startsWith('React '))!
     await click(pick)
     expect(fake.calls).toContainEqual(['react', 'n_laptop:b_inbox', 'r1', pick.textContent])
   })
@@ -1020,7 +1068,7 @@ describe('what it keeps on its own computer, done from here', () => {
   })
 
   it('says why that computer refused the folder, and keeps the picker open for another', async () => {
-    installPreload(fake, { platformRequest: { request: vi.fn(async () => ({ path: null, parent: null, folders: [] })) } })
+    installPreload(fake, { platformRequest: { request: vi.fn(async (method: string) => (method === 'bots.secrets.requests.list' ? { requests: [] } : { path: null, parent: null, folders: [] })) } })
     vi.mocked(fake.client.exportMemory).mockRejectedValueOnce(Object.assign(new Error('That folder is part of the Mousse data folder, or contains it. Pick another one.'), { code: 'invalid_params' }))
     const ask = { askId: 'k1', title: 'save its memory to a folder', note: '', status: 'open' as const, kind: 'export_memory' as const }
     await open(remote(), [message(1, { id: 'x1', text: 'Pick a folder.', ask })])
@@ -1169,11 +1217,11 @@ describe('what it keeps on its own computer, done from here', () => {
     expect(showInFolder).not.toHaveBeenCalled()
   })
 
-  it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, opens a file it handed over in the side panel from its copy here, and closed, shows its files folder there', async (_level, level) => {
+  it('opens a file it handed over in the side panel from its copy here, and closed, shows its files folder there', async () => {
     const readFile = vi.fn(async () => fileText('# Notes\n\nThe invoices are sorted.'))
     const openFile = vi.fn(async () => 'file')
     installPreload(fake, { fs: { readFile, readAsset: vi.fn(async () => { throw new Error('not here') }) }, localFiles: { open: openFile, showInFolder: vi.fn(async () => undefined) } })
-    await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
+    await open(remote(), [message(1, { text: 'The notes.', attachments: [{ name: 'notes.md', path: 'sent/notes.md' }] })])
     await click(button('Open notes.md'))
     await settle()
     const pane = host.querySelector<HTMLElement>('aside.bot-side [aria-label="File notes.md"]')
@@ -1210,8 +1258,8 @@ describe('what it keeps on its own computer, done from here', () => {
     })
     afterEach(() => setQuietReconnect())
 
-    it.each([['Use', undefined], ['Full', 'full' as const]])('at %s bot access there, browses its files folder there by folder and opens a file from it as a copy here; never this computer’s files', async (_level, level) => {
-      await open(remote({ lives: { ...LAPTOP, ...(level ? { level } : {}) } }))
+    it('browses its files folder there by folder and opens a file from it as a copy here; never this computer’s files', async () => {
+      await open(remote())
       await click(button('Show side panel'))
       await pick('Files')
       await settle()
@@ -1576,9 +1624,7 @@ describe('a picture a bot of another computer names in its words by its full pat
   const picture = () => host.querySelector<HTMLImageElement>('.bot-reply-media img')
   let readAsset: ReturnType<typeof vi.fn>
 
-  beforeEach(async () => {
-    const { resetRemotePictures } = await import('../../src/renderer/lib/remotePictures')
-    resetRemotePictures()
+  beforeEach(() => {
     readAsset = vi.fn(async () => ({ data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]), mimeType: 'image/png', size: 4 }))
     installPreload(fake, { fs: { readAsset, assetStamp: vi.fn(async () => ({ size: 4, mtimeMs: 1 })) } })
   })
@@ -1759,7 +1805,7 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(vi.mocked(fake.client.remoteWebPicture).mock.calls).toEqual([[BOT, 'm1', address, hash, 320]])
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
     const shown = host.querySelector<HTMLElement>('img[alt="Ferry"]')!.parentElement!
-    expect([shown.style.width, shown.style.height]).toEqual(['320px', '240px'])
+    expect([shown.style.width, shown.style.aspectRatio]).toEqual(['320px', '320 / 240'])
     // Its copy here, read as a file of this computer is.
     expect(readAsset.mock.calls.some((call) => String(call[0]).endsWith(`web-${hash.slice(0, 16)}.png`))).toBe(true)
     // Opened, the picture itself, by the same hash.
@@ -1774,23 +1820,50 @@ describe('a picture a bot of another computer names in its words by its full pat
     expect(fake.calls.filter(([name]) => name === 'webPicture')).toEqual([])
   })
 
+  it('keeps a likely badge from the web in its line while it is read, once it shows and when it can\'t be', async () => {
+    const [badge, gone] = ['https://example.com/badge.png', 'https://example.com/gone.svg']
+    let answer = () => {}
+    vi.mocked(fake.client.remoteWebPicture).mockImplementation(async (_botId, _messageId, address) => {
+      await new Promise<void>((resolve) => { answer = resolve })
+      if (address === gone) throw Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } })
+      return { path: '/home/me/.mousse/bots/remote-files/badge.png', name: 'badge.png', size: 4, kept: true as const }
+    })
+    const box = () => host.querySelector<HTMLElement>('.bot-image.is-inline')!
+    for (const [id, address] of [[1, badge], [2, gone]] as const) {
+      if (id === 1) await open(maker(), [message(id, { text: `Checks ![Build](${address}) pass` })])
+      else await act(async () => fake.emit.message(BOT, message(id, { text: `Checks ![Cover](${address}) pass` })))
+      await settle()
+      const drawn = [...host.querySelectorAll<HTMLElement>('.bot-image.is-inline')].at(-1)!
+      expect([drawn.classList.contains('is-in-line'), drawn.classList.contains('is-empty')]).toEqual([true, true])
+      answer()
+      await settle()
+    }
+    const image = box().querySelector('img')!
+    Object.defineProperties(image, { naturalWidth: { value: 104 }, naturalHeight: { value: 20 } })
+    await act(async () => { image.dispatchEvent(new Event('load')) })
+    expect([box().classList.contains('is-in-line'), box().style.width]).toEqual([true, '104px'])
+    const failed = host.querySelector('a.an-md-image-web')!.parentElement!
+    expect([failed.classList.contains('is-in-line'), failed.classList.contains('is-failed')]).toEqual([true, true])
+  })
+
   it('says why a picture from the web can\'t be shown beside its link, in the box it had while it was read', async () => {
     const address = 'https://example.com/ferry.jpg'
     vi.mocked(fake.client.remoteWebPicture).mockRejectedValue(Object.assign(new Error('slow'), { code: 'web_picture_failed', details: { reason: 'web_too_slow' } }))
-    await open(maker(), [message(1, { text: `![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
+    await open(maker(), [message(1, { text: `![Ferry](${address}) ![Ferry](${address})`, pictures: { [address]: { width: 1600, height: 1200, hash: 'd'.repeat(64) } } })])
     await settle()
     const link = host.querySelector<HTMLAnchorElement>('a.an-md-image-web')!
     expect(link.getAttribute('href')).toBe(address)
     const box = link.parentElement!
     expect(box.classList.contains('bot-image')).toBe(true)
-    expect([box.style.width, box.style.height]).toEqual(['320px', '240px'])
+    expect([box.style.width, box.style.aspectRatio]).toEqual(['320px', '320 / 240'])
+    expect(box.parentElement!.className).toBe('an-md-pictures')
   })
 
   it('asks for a small picture at the smallest width that computer draws, never one it refuses', async () => {
     const hash = 'e'.repeat(64)
     await open(maker(), [message(1, { text: `An icon:\n\n![Icon](${FOLDER}\\mocks\\icon.png)`, pictures: { 'mocks/icon.png': { width: 16, height: 16, hash } } })])
     await settle()
-    // Its box is 32 CSS pixels at the least; that computer draws 64 at the least.
+    // It is drawn 16 CSS pixels wide in its line; that computer draws 64 at the least.
     expect(vi.mocked(fake.client.remoteFile).mock.calls).toEqual([[BOT, 'mocks/icon.png', hash, 64, undefined]])
   })
 

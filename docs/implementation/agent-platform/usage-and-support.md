@@ -6,7 +6,7 @@ This guide describes the implemented product paths. The [architecture](../../age
 
 ## Profiles
 
-Use the account and profile control at the bottom of the sidebar to switch profiles. Its menu lists every active profile; the row menu next to each name renames, recolours or archives it, and "New profile" creates one and switches to it. Each profile owns its threads, projects, Mousse ID account, preferences, agents, workflows, integrations, schedules, browser storage, and renderer workspace. Provider connections, provider credentials, and the model catalog remain shared by the installation. Model selections and favorites are personal preferences.
+Use the account and profile control at the bottom of the sidebar to switch profiles. Its menu lists every active profile; the row menu next to each name renames, recolours or archives it, and "New profile" creates one and switches to it. Each profile owns its threads, projects, Mousse ID account, preferences, agents, workflows, integrations, schedules, provider connections and credentials, browser storage, and renderer workspace. The model catalog remains shared by the installation. Model selections and favorites are personal preferences.
 
 Switching profiles changes the window's authenticated binding. Other profiles can continue background work. Archiving/removing a profile first stops and drains its owned work; unsuccessful cleanup retains ownership so the operation can be retried. Removal moves the owned profile root into installation trash. Shared repositories are retained.
 
@@ -54,7 +54,7 @@ Open **Settings → Skills & MCP**. Use **Add skill** to write a Skill or import
 
 Use **Add MCP** to configure stdio or a supported remote transport. Configure authentication, explicitly test the connection, and enable it for the intended actor. The connection panel distinguishes configured, connecting, authentication-required, verified, failed, and cancelled states. A failed or cancelled login is not presented as a working connection.
 
-Skill/MCP installations, enablement, and MCP authentication belong to the current profile. LLM provider credentials and the model catalog remain installation-shared. CLI materialization is limited to the runtime's reported capabilities. Live external CLI/OAuth interoperability should be qualified for the particular installed runtime/server.
+Skill/MCP installations, enablement, and MCP authentication belong to the current profile. So do LLM provider credentials; the model catalog remains installation-shared. CLI materialization is limited to the runtime's reported capabilities. Live external CLI/OAuth interoperability should be qualified for the particular installed runtime/server.
 
 ## Browser Use
 

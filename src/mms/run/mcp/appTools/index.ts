@@ -15,7 +15,6 @@ import { handedFileTools } from './handedFiles'
 import { askUserTools } from './askUser'
 import { botMemoryTools, type BotMemoryToolHost } from './botMemory'
 import { botItemTools } from './botItems'
-import { groupMemoryTools, type GroupMemoryToolHost } from './groupMemory'
 import { botFileTools } from './botFiles'
 import { botCatalogueTools } from './botCatalogue'
 import { botTools, type BotAppToolDeps } from './bots'
@@ -66,10 +65,9 @@ export { AGENT_MESSAGE_END, AGENT_MESSAGE_PREFIX, agentMessage, agentMessageText
 export type { BotAppToolDeps } from './bots'
 export { AUTOMATION_TOOL_NAMES, type AutomationToolHost } from './automations'
 export { THEME_READ_TOOL, THEME_SET_TOOL, type AppearanceToolHost } from './appearance'
-export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES, type VoiceSettings, type VoiceSettingsToolHost } from './voice'
+export { VOICE_CHAT_END_TOOL, VOICE_SETTINGS_READ_TOOL, VOICE_SETTINGS_SET_TOOL, VOICE_TOOL_NAMES } from './voice'
 export type { SettingsToolHost } from './settings'
 export type { BotMemoryToolHost } from './botMemory'
-export type { GroupMemoryToolHost } from './groupMemory'
 export { TERMINAL_READ_TOOL } from './terminals'
 export { MONITOR_PERMISSION_KEY, MONITOR_TOOL_NAMES } from './monitors'
 export { projectGitToolDefinitions, runProjectGitTool } from './projectGit'
@@ -103,7 +101,8 @@ function agentAccessPolicy(host: AppToolHost, engine: RunEngine): ToolAccessPoli
     // A personal bot: its own rule for threads; it reaches every project.
     botReach: (caller, target, options) => {
       // The bot's own running work, its child in the thread tree: a Stop or a message goes to the bots through the port.
-      if (options?.botWork && target.threadId && engine.runningBotWork(target.threadId)?.parentThreadId === caller.threadId) return { scope: 'manage' }
+      const work = options?.botWork && target.threadId ? engine.botWorkOn(target.threadId) : null
+      if (work?.state === 'held' && work.homeThreadId === caller.threadId) return { scope: 'manage' }
       if (target.threadId !== undefined) return botThreadReach(host, engine, caller.threadId, target.threadId, options)
       return { scope: 'manage' }
     }
@@ -126,7 +125,7 @@ function threadHomes(host: AppToolHost): ThreadHomes {
       const meta = host.threadMeta?.(threadId)
       return Boolean(meta && isLocalOnlyThread(meta, host.listThreads?.() ?? []))
     },
-    elsewhere: (id) => host.remoteThreads?.homes?.(id) ?? [],
+    elsewhere: (caller, id) => host.remoteThreads?.homes?.(caller, id) ?? [],
     ...(host.threadRef ? { ref: (ref) => host.threadRef!(ref) } : {})
   }
 }
@@ -154,13 +153,13 @@ function threadAddresses(host: AppToolHost, engine: RunEngine, bots: (() => BotA
       const deps = bots?.()
       if (reach === 'own') {
         const own = ownBotOf(host.threadMeta?.(callerThreadId))
-        const reachable = reachableBotsOf(host, engine, callerThreadId, ownerBotsFrom(deps?.host.bots && ((except) => deps.host.bots!.list(except))), host.selfNode?.())
+        const reachable = reachableBotsOf(host, engine, callerThreadId, ownerBotsFrom(deps?.host.bots && ((except) => deps.host.bots!.list(except, engine.store.starterOf(engine.getActiveRun(callerThreadId)?.runId)))), host.selfNode?.())
           .filter((bot) => !isBotHere(bot.botId, own?.botId, host.selfNode?.()))
           .map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) }))
         return [...(own ? [{ botId: own.botId, name: own.name }] : []), ...reachable]
       }
       const activation = deps?.host.activationOf(callerThreadId)
-      return activation ? deps?.host.bots?.list(activation.botId).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
+      return activation ? deps?.host.bots?.list(activation.botId, activation.starter).map(({ botId, name, computer }) => ({ botId, name, ...(computer ? { computer } : {}) })) ?? [] : []
     },
     botByChannel: (callerThreadId, name) => {
       const deps = bots?.()
@@ -198,8 +197,6 @@ export function createAppToolRegistry(input: {
   bots?: () => BotAppToolDeps | undefined
   /** The bots' memory tools (WP6), read at call time (the memory store opens with `bots.db`, later); absent: not registered. */
   botMemory?: BotMemoryToolHost | (() => BotMemoryToolHost | undefined)
-  /** A bot's memory while it answers in a chat Group. */
-  groupMemory?: () => GroupMemoryToolHost | undefined
   /**
    * Extension panels for `extension_panel_list` / `extension_panel_open`, read at call time; absent: whatever
    * `bindExtensionToolHost` later binds to the registry, else the tools answer unavailable.
@@ -264,7 +261,7 @@ export function createAppToolRegistry(input: {
   add('questions', [...shareWakeTools(bots.filter((tool) => QUESTION_TOOLS.includes(tool.name)), askUserTools(host)), answers, ...secretTools(host), ...bugReportTools(host)])
   add('tasks', [...taskTools(host), ...goalTools(host)])
   add('thread', threads.filter((tool) => tool.name !== 'thread_create'))
-  add('schedules', [...(engine ? scheduleTools(host, engine) : []), ...automationTools(host)])
+  add('schedules', [...(engine ? scheduleTools(host, engine) : []), ...automationTools(host, engine)])
   add('skills', skillTools(host))
   add('quickActions', [...quickActionTools(host), ...runningTools(host), ...monitorTools(host), ...pullRequestWatchTools(host)])
   add('devGui', devGuiTools(host))
@@ -273,7 +270,7 @@ export function createAppToolRegistry(input: {
   add('computer', computerTools(host))
   add('applets', [...appletTools(host), ...handedFileTools()])
   // `wake`, `reminder_list` and `reminder_cancel` serve a bot's turn and any thread's (`shareWakeTools`).
-  add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : []), ...(input.groupMemory ? groupMemoryTools(input.groupMemory) : [])])
+  add('bots', [...shareWakeTools(bots.filter((tool) => tool.name !== MODEL_LIST_TOOL && !QUESTION_TOOLS.includes(tool.name)), threadWakeTools(host)), ...botCatalogueTools(() => registry), ...botFileTools(), ...(input.botMemory ? [...botMemoryTools(input.botMemory), ...botItemTools(input.botMemory)] : [])])
   add('projectGit', projectGitTools(host))
   add('profiler', profilerTools(host, engine))
   add('appearance', [...appearanceTools(host), ...voiceTools(host, input.bots), ...settingsTools(host, input.bots)])

@@ -16,7 +16,8 @@
  * - a review's answer that waits for the person's next message goes with whichever message reaches the agent first: C
  *   steered in takes it (not A, queued earlier); a C that was not read leaves it for the turn that runs next. A steer
  *   that missed its turn takes it only when a person typed it: a notice's or an agent's own turn leaves it;
- * - what was not heard of a reply read aloud goes with C in the same way, before its words, and never into the transcript.
+ * - what was not heard of a reply read aloud goes with C in the same way, before its words, and never into the transcript;
+ * - a message said in voice chat is stored as said, whichever way it reaches the agent, and a typed one never is.
  */
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -25,8 +26,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import type { AdapterHost, DeliveryTrigger, ProviderAdapter, ProviderCapabilities, TurnControl, TurnInput, TurnResult, TurnSink } from '../../src/mms/harness/adapter'
 import type { ChatMessage } from '../../src/shared/types'
+import type { Starter } from '../../src/shared/access'
+import { newId } from '../../src/shared/net'
 import { putTakeaway } from '../../src/mms/run/delegation/forkedSubagent'
-import { phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
+import { kill, phase6Daemon, waitFor, type Phase6Daemon } from './phase6Fixture'
 
 vi.setConfig({ testTimeout: 60_000 })
 
@@ -108,7 +111,6 @@ class DeliveringAdapter implements ProviderAdapter {
     const text = aborted ? '' : `reply to ${input.prompt}`
     if (!aborted) {
       sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-      host.context.headEntryIdAfterTurn(text)
     }
     return {
       text,
@@ -153,7 +155,7 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     const thread = d.store.createThread('Steer', project.id)
     d.orch.setThreadModelOverride(thread.id, MODEL)
     let sends = 0
-    const send = (text: string) => d.orch.send(text, false, { threadId: thread.id, clientRequestId: `send-${++sends}` })
+    const send = (text: string, spoken?: true) => d.orch.send(spoken ? { content: text, spoken } : text, false, { starter: 'local', threadId: thread.id, clientRequestId: `send-${++sends}` })
     const queue = () => d.engine.queue.list(thread.id)
     const pending = () => d.orch.listQueue(thread.id).map((item) => item.content)
     const userRows = (): ChatMessage[] => d.orch.getOrCreateSession(thread.id).messages.filter((message) => message.role === 'user' && !message.hidden)
@@ -272,6 +274,38 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(JSON.stringify(w.d.orch.getOrCreateSession(w.thread.id).messages)).not.toContain('Never voiced.')
   })
 
+  it('keeps which messages were said in voice chat, for one that starts a turn, one that waits and one that is steered', async () => {
+    const w = world()
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first', true)
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    await w.send('typed, waits')
+    await w.send('said, waits', true)
+    const steered = await w.send('said, steered', true)
+    w.d.orch.promoteQueueItem(w.thread.id, steered.queueItem!.id)
+    await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
+    const said = Object.fromEntries(w.userRows().map((message) => [message.content, message.spoken === true]))
+    expect(said).toEqual({ first: true, 'said, steered': true, 'typed, waits': false, 'said, waits': true })
+    // One that waited keeps when it was said, not only when the agent got it.
+    for (const text of ['said, waits', 'said, steered']) {
+      const row = w.userRows().find((message) => message.content === text)!
+      expect(Date.parse(row.saidAt!)).toBeLessThan(Date.parse(row.timestamp))
+    }
+  })
+
+  it('keeps as said what was spoken on any device that may write here', async () => {
+    const w = world()
+    const phone = newId('node')
+    for (const starter of ['local', phone] as Starter[]) {
+      await w.d.orch.send({ content: starter, spoken: true }, false, { starter, threadId: w.thread.id, clientRequestId: `said-${starter}` })
+      await w.idle(starter)
+    }
+    expect(w.userRows().map((message) => [message.content, message.spoken === true])).toEqual([['local', true], [phone, true]])
+  })
+
   it('what was not heard waits for the next words again when the steer it went with was refused or stopped', async () => {
     const w = world()
     w.adapter.mode = 'refuse'
@@ -301,13 +335,13 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     let carried: { inboxIds: string[]; effectId: string } | undefined
     if (from === 'notice') {
       // A plain notice: the app gets no items for it.
-      const row = w.d.engine.inbox.append({ threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'missed' } })
+      const row = w.d.engine.inbox.append({ starter: 'local', threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'missed' } })
       w.d.engine.inbox.markDelivered([row.inboxId], 'effect-1')
       carried = { inboxIds: [row.inboxId], effectId: 'effect-1' }
     }
     const origin = from === 'agent' ? agent : undefined
-    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, origin && 'full')).toBe(true)
-    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin)
+    if (missed === 'returned') expect(w.d.orch.steerThread(w.thread.id, 'missed', from === 'notice' ? [] : undefined, carried, origin, { starter: 'local' })).toBe(true)
+    else (w.d.orch as unknown as { enqueueLateSteer(...args: unknown[]): void }).enqueueLateSteer(w.thread.id, 'missed', carried, from === 'notice' ? [] : undefined, runId, origin, { starter: 'local' })
     w.adapter.release('first')
     await first
     await w.idle('queue drained')
@@ -315,6 +349,23 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     expect(prompt).toContain('missed')
     expect(prompt.includes(block)).toBe(from === 'person')
     expect(waiting()).toBe(from === 'person' ? 0 : 1)
+  })
+
+  it('a message steered from the composer is announced as a steer from the first list on, never as a queued message', async () => {
+    const w = world()
+    w.adapter.holdPrompts.add('first')
+    const first = w.send('first')
+    await waitFor(() => w.adapter.prompts.includes('first'), 'first turn')
+    const listed: string[] = []
+    w.d.orch.on('queue-updated', ({ items }: { items: Array<{ content: string; intent: string; state: string }> }) => {
+      for (const item of items) listed.push(`${item.content}: ${item.intent}`)
+    })
+    expect(w.d.orch.steerThreadOrEnqueue(w.thread.id, 'use pnpm', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true })
+    await waitFor(() => w.adapter.read.length > 0, 'steer read')
+    expect(new Set(listed)).toEqual(new Set(['use pnpm: steer']))
+    w.adapter.release('first')
+    await first
+    await w.idle('queue drained')
   })
 
   it('a second Steer click on the same message changes nothing', async () => {
@@ -369,6 +420,32 @@ describe('a steer reaches a live turn through its delivery, exactly once', () =>
     await w.send('go on')
     await waitFor(() => w.adapter.prompts.includes('C'), 'C runs')
     expect(w.adapter.prompts.filter((prompt) => prompt === 'C')).toHaveLength(1)
+  })
+
+  // A notice is shown to nobody, so nobody could resend it: it is told again rather than never.
+  it.each(['the daemon is killed', 'the turn ends without saying whether it read it'])('a notice steered into a turn whose provider owns it goes again as its own turn when %s', async (end) => {
+    const w = world()
+    w.adapter.mode = 'own'
+    w.adapter.holdPrompts.add('first')
+    void w.send('first').catch(() => undefined)
+    await waitFor(() => w.adapter.prompts.includes('first'), 'the first turn')
+    const row = w.d.engine.inbox.append({ starter: 'local', threadId: w.thread.id, kind: 'reconcile_notice', payload: { text: 'The build is green.' } })
+    const effect = w.d.engine.outbox.enqueue({ threadId: w.thread.id, runId: w.d.engine.getActiveRun(w.thread.id)!.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { starter: 'local', runId: w.d.engine.getActiveRun(w.thread.id)!.runId, threadId: w.thread.id, text: 'x', inboxIds: [row.inboxId] } })
+    w.d.engine.inbox.markDelivered([row.inboxId], effect.effectId)
+    ;(w.d.orch as any).executeTurnSteerEffect(effect)
+    w.d.engine.outbox.cancel(effect.effectId, new Date().toISOString(), 'test')
+    await waitFor(() => w.queue()[0] !== undefined && w.d.engine.queue.ownership(w.queue()[0]!.id)?.state === 'provider_owned', 'the provider to own it')
+    expect(w.queue()[0]).toMatchObject({ internal: true, intent: 'steer' })
+
+    let d = w.d
+    if (end === 'the daemon is killed') {
+      await kill(home!, w.d)
+      w.adapter.holdPrompts.clear()
+      d = daemon = phase6Daemon(home!, [w.adapter], { pid: 2, orchestratorBoot: true })
+      d.orch.scheduleStartupQueueRecovery()
+    } else w.adapter.release('first')
+    await waitFor(() => d.engine.inbox.get(row.inboxId)!.status === 'acknowledged' && d.engine.queue.list(w.thread.id).length === 0, 'the notice to be read')
+    expect(w.adapter.prompts.filter((prompt) => prompt.includes('The build is green.'))).toHaveLength(1)
   })
 
   it('Dismiss drops an uncertain steer for good', async () => {

@@ -14,9 +14,9 @@
  *   a file rewritten while its page is read; a file swapped for another and back while its page is read;
  *   size at / over 25 MiB (a bot's file may be larger; a thread's stays at that)
  */
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 /**
@@ -53,7 +53,8 @@ vi.mock('node:fs/promises', async (actual) => {
   }) as typeof real.lstat
   return { ...real, default: { ...real, lstat }, lstat }
 })
-import { checkThreadFiles, keepThreadFiles, readThreadFilePage, sentThreadFilesRoot, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
+import { checkThreadFiles, keepThreadFiles, readThreadFilePage, withAttachedFiles } from '../../../../src/mms/bridge/routed/threadFiles'
+import { threadFilesFolder } from '../../../../src/mms/threadFiles/keepCopy'
 import { isThreadAttachmentPath } from '../../../../src/shared/bridge/threadFiles'
 import { attachedFilesIn } from '../../../../src/shared/attachedFilesMarker'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../../../src/shared/bots/personal/remoteFiles'
@@ -196,34 +197,42 @@ describe('which files a thread takes from another device', () => {
 })
 
 describe('where they are kept', () => {
-  it('writes each into the thread’s folder under a name of its own, and the message names their paths', async () => {
+  it('keeps each in the thread’s own folder, the same file once, and the message names their paths', async () => {
     const at = root()
+    const folder = threadFilesFolder('thread-1', at)
     const files = checkThreadFiles([
       { name: 'report.pdf', data: b64(PDF) },
-      { name: 'report.pdf', data: b64(PDF) }
+      { name: 'report.pdf', data: b64(Buffer.concat([PDF, PDF])) }
     ])
-    const kept = await keepThreadFiles('thread-1', files, { root: at })
-    const names = readdirSync(join(at, 'thread-1'))
-    expect(names).toHaveLength(2)
-    for (const name of names) {
-      expect(name).toMatch(/^[0-9a-f]{8}-report\.pdf$/)
-      expect(readFileSync(join(at, 'thread-1', name)).equals(PDF)).toBe(true)
+    const kept = await keepThreadFiles('thread-1', at, files)
+    expect(readdirSync(folder)).toHaveLength(2)
+    for (const [index, { name, path }] of kept.entries.entries()) {
+      expect(name).toBe('report.pdf')
+      expect(path).toBe(join(folder, basename(path)))
+      expect(basename(path)).toMatch(/^[0-9a-f]{8}-report\.pdf$/)
+      expect(readFileSync(path).equals(files[index]!.bytes)).toBe(true)
     }
     const content = withAttachedFiles('  Read these  ', kept.entries)
     expect(content.startsWith('Read these\n\n[Attached files: ')).toBe(true)
     expect(attachedFilesIn(content)).toEqual(kept.entries)
-    expect(kept.entries.map((entry) => entry.path).sort()).toEqual(names.map((name) => join(at, 'thread-1', name)).sort())
-    // A refused message takes them back.
-    await kept.discard()
-    expect(readdirSync(join(at, 'thread-1'))).toEqual([])
+    // The first file sent again with another message is the copy already there; refused, it takes back only its own.
+    const again = await keepThreadFiles('thread-1', at, [files[0]!, { name: 'new.txt', bytes: Buffer.from('new') }])
+    expect(again.entries[0]).toEqual(kept.entries[0])
+    expect(readdirSync(folder)).toHaveLength(3)
+    await again.discard()
+    expect(readdirSync(folder).sort()).toEqual(kept.entries.map(({ path }) => basename(path)).sort())
   })
 
-  it('refuses a thread id that would leave the folder', async () => {
+  it('refuses a thread id that would leave the folder, and a folder that is a link', async () => {
     const at = root()
     const files = checkThreadFiles([{ name: 'a.txt', data: b64('a') }])
     for (const id of ['..', '../x', 'a/b', 'a\\b', ''])
-      await expect(keepThreadFiles(id, files, { root: at }), id).rejects.toMatchObject({ code: 'invalid_params' })
+      await expect(keepThreadFiles(id, at, files), id).rejects.toMatchObject({ code: 'invalid_params' })
     expect(readdirSync(at)).toEqual([])
+    const elsewhere = root()
+    symlinkSync(elsewhere, join(at, 'sent-files'), 'junction')
+    await expect(keepThreadFiles('t1', at, files)).rejects.toMatchObject({ code: 'file_unavailable' })
+    expect(readdirSync(elsewhere)).toEqual([])
   })
 })
 
@@ -231,33 +240,33 @@ describe('which a device may read back', () => {
   it('reads a kept file in pages, by the name it was sent with', async () => {
     const at = root()
     const big = Buffer.from('x'.repeat(REMOTE_BOT_FILE_PAGE_BYTES + 100))
-    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'big.txt', data: b64(big) }]), { root: at })).entries
-    const first = await readThreadFilePage('t1', entry!.path, 0, at)
+    const [entry] = (await keepThreadFiles('t1', at, checkThreadFiles([{ name: 'big.txt', data: b64(big) }]))).entries
+    const first = await readThreadFilePage('t1', at, entry!.path, 0)
     expect(first).toMatchObject({ name: 'big.txt', mime: 'text/plain', size: big.length, offset: 0 })
-    const second = await readThreadFilePage('t1', entry!.path, REMOTE_BOT_FILE_PAGE_BYTES, at)
+    const second = await readThreadFilePage('t1', at, entry!.path, REMOTE_BOT_FILE_PAGE_BYTES)
     expect(Buffer.concat([Buffer.from(first.dataB64, 'base64'), Buffer.from(second.dataB64, 'base64')]).equals(big)).toBe(true)
   })
 
   it('refuses a page whose file was rewritten while it was read, rather than send old bytes with the new time', async () => {
     const at = root()
-    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('old!') }]), { root: at })).entries
+    const [entry] = (await keepThreadFiles('t1', at, checkThreadFiles([{ name: 'a.txt', data: b64('old!') }]))).entries
     duringRead.run = () => {
       writeFileSync(entry!.path, 'new!')
       const later = new Date(Date.now() + 60_000)
       utimesSync(entry!.path, later, later)
     }
     try {
-      await expect(readThreadFilePage('t1', entry!.path, 0, at)).rejects.toMatchObject({ code: 'file_changed' })
+      await expect(readThreadFilePage('t1', at, entry!.path, 0)).rejects.toMatchObject({ code: 'file_changed' })
     } finally {
       duringRead.run = undefined
     }
-    expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('new!')
+    expect(Buffer.from((await readThreadFilePage('t1', at, entry!.path, 0)).dataB64, 'base64').toString()).toBe('new!')
   })
 
   it('never sends a page with the time of a file swapped in for a moment after the read', async () => {
     const at = root()
-    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('mine') }]), { root: at })).entries
-    const other = join(at, 't1', 'other.txt')
+    const [entry] = (await keepThreadFiles('t1', at, checkThreadFiles([{ name: 'a.txt', data: b64('mine') }]))).entries
+    const other = join(threadFilesFolder('t1', at), 'other.txt')
     writeFileSync(other, 'them')
     const later = new Date(Date.now() + 60_000)
     utimesSync(other, later, later)
@@ -265,7 +274,7 @@ describe('which a device may read back', () => {
       swapOnce.armed = { path: entry!.path, other }
     }
     try {
-      await expect(readThreadFilePage('t1', entry!.path, 0, at)).rejects.toMatchObject({ code: 'file_changed' })
+      await expect(readThreadFilePage('t1', at, entry!.path, 0)).rejects.toMatchObject({ code: 'file_changed' })
     } finally {
       duringRead.run = undefined
       swapOnce.armed = undefined
@@ -274,9 +283,9 @@ describe('which a device may read back', () => {
 
   it('refuses a page read from a file swapped in and back again, whose path looks unchanged before and after', async () => {
     const at = root()
-    const [entry] = (await keepThreadFiles('t1', checkThreadFiles([{ name: 'a.txt', data: b64('mine') }]), { root: at })).entries
+    const [entry] = (await keepThreadFiles('t1', at, checkThreadFiles([{ name: 'a.txt', data: b64('mine') }]))).entries
     const aside = `${entry!.path}.aside`
-    const other = join(at, 't1', 'other.txt')
+    const other = join(threadFilesFolder('t1', at), 'other.txt')
     writeFileSync(other, 'them')
     duringRead.before = () => {
       renameSync(entry!.path, aside)
@@ -287,44 +296,49 @@ describe('which a device may read back', () => {
       renameSync(aside, entry!.path)
     }
     try {
-      await expect(readThreadFilePage('t1', entry!.path, 0, at)).rejects.toMatchObject({ code: 'file_changed' })
+      await expect(readThreadFilePage('t1', at, entry!.path, 0)).rejects.toMatchObject({ code: 'file_changed' })
     } finally {
       duringRead.before = undefined
       duringRead.run = undefined
     }
-    expect(Buffer.from((await readThreadFilePage('t1', entry!.path, 0, at)).dataB64, 'base64').toString()).toBe('mine')
+    expect(Buffer.from((await readThreadFilePage('t1', at, entry!.path, 0)).dataB64, 'base64').toString()).toBe('mine')
   })
 
-  it("reads a file sent raw from the thread's own folder too, never another thread's, and a large one not at all", async () => {
-    const temp = root()
-    const threadDir = root()
-    const sent = join(sentThreadFilesRoot(threadDir), 't1')
-    mkdirSync(sent, { recursive: true })
-    const path = join(sent, '0123abcd-notes.md')
-    writeFileSync(path, 'notes')
-    const roots = [temp, sentThreadFilesRoot(threadDir)]
-    expect(await readThreadFilePage('t1', path, 0, roots)).toMatchObject({ name: 'notes.md', size: 5 })
-    // Another thread's sent files, or the thread's folder above them: not this thread's attachments.
-    await expect(readThreadFilePage('t2', path, 0, roots)).rejects.toMatchObject({ code: 'file_not_found' })
-    writeFileSync(join(threadDir, 'meta.json'), '{}')
-    await expect(readThreadFilePage('t1', join(threadDir, 'meta.json'), 0, roots)).rejects.toMatchObject({ code: 'file_not_found' })
+  it("reads only the thread's own files, wherever its folder is now, and a large one not at all", async () => {
+    const at = root()
+    const folder = threadFilesFolder('t1', at)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, '0123abcd-notes.md'), 'notes')
+    writeFileSync(join(at, 'meta.json'), '{}')
+    // Found by its name, as the path in the message is of where the home folder was then.
+    for (const path of [join(folder, '0123abcd-notes.md'), '/old/home/sent-files/mousse-attachments/t1/0123abcd-notes.md', String.raw`C:\old\sent-files\mousse-attachments\t1\0123abcd-notes.md`])
+      expect(await readThreadFilePage('t1', at, path)).toMatchObject({ name: 'notes.md', size: 5 })
+    // Another thread's files, a file gone, a path outside, a step out.
+    for (const [thread, path] of [
+      ['t2', join(folder, '0123abcd-notes.md')],
+      ['t1', join(folder, '0123abcd-gone.md')],
+      ['t1', join(at, 'meta.json')],
+      ['t1', `${folder}/../../../meta.json`],
+      ['t1', 'mousse-attachments/t1/0123abcd-notes.md']
+    ] as const) await expect(readThreadFilePage(thread, at, path), path).rejects.toMatchObject({ code: 'file_not_found' })
     // A long video there is refused before any of it is read.
-    const video = join(sent, '0123abcd-clip.mp4')
+    const video = join(folder, '0123abcd-clip.mp4')
     writeFileSync(video, '')
     truncateSync(video, 2 * 1024 ** 3)
-    await expect(readThreadFilePage('t1', video, 0, roots)).rejects.toMatchObject({ code: 'file_too_large' })
+    await expect(readThreadFilePage('t1', at, video)).rejects.toMatchObject({ code: 'file_too_large' })
   })
 
   it('refuses SVG put in the folder, and a file with another name outside it', async () => {
     const at = root()
-    mkdirSync(join(at, 't1'))
-    writeFileSync(join(at, 't1', 'pic.txt'), SVG)
-    await expect(readThreadFilePage('t1', join(at, 't1', 'pic.txt'), 0, at)).rejects.toMatchObject({ code: 'file_refused' })
+    const folder = threadFilesFolder('t1', at)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'pic.txt'), SVG)
+    await expect(readThreadFilePage('t1', at, join(folder, 'pic.txt'))).rejects.toMatchObject({ code: 'file_refused' })
     const outside = join(at, 'secret.txt')
     writeFileSync(outside, 'secret')
-    linkSync(outside, join(at, 't1', 'linked.txt'))
-    expect(statSync(join(at, 't1', 'linked.txt')).nlink).toBe(2)
-    await expect(readThreadFilePage('t1', join(at, 't1', 'linked.txt'), 0, at)).rejects.toMatchObject({ code: 'file_refused' })
+    linkSync(outside, join(folder, 'linked.txt'))
+    expect(statSync(join(folder, 'linked.txt')).nlink).toBe(2)
+    await expect(readThreadFilePage('t1', at, join(folder, 'linked.txt'))).rejects.toMatchObject({ code: 'file_refused' })
   })
 })
 

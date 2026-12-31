@@ -171,7 +171,7 @@ vi.mock('../src/main/windowResume', () => ({
 }))
 vi.mock('../src/main/contextMenu', () => ({ attachContextMenu: vi.fn(), copyText: vi.fn(), writePngToClipboard: vi.fn() }))
 vi.mock('../src/main/applicationMenu', () => ({ setupApplicationMenu: vi.fn() }))
-vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn() }))
+vi.mock('../src/main/zoomShortcuts', () => ({ attachZoomShortcuts: vi.fn(), keptZoomPreferences: () => ({}) }))
 vi.mock('../src/main/devgui/devGuiMain', () => ({ isDevGuiMainEnabled: () => false }))
 vi.mock('../src/main/devgui/devGuiPoller', () => ({ startDevGuiPoller: vi.fn() }))
 vi.mock('../src/main/linuxRendering', () => ({ configureLinuxGpuEnvironment: () => false, configureLinuxGraphics: () => false, configureLinuxVsync: () => false, configureLinuxWindowing: () => false, linuxTransparencyOptions: () => ({}), restoreWaylandDisplay: () => false }))
@@ -227,6 +227,23 @@ it.each([false, true])('keeps the hidden browser host after the last window only
     expect(dispose).toHaveBeenCalledTimes(enabled || process.platform === 'darwin' ? 0 : 1)
   } finally {
     startup.tray.enabled = false
+  }
+})
+
+it('starts the service before the first window loads, also when that window fails to load', async () => {
+  vi.resetModules()
+  startup.windows.length = 0
+  startup.failLoads = 1
+  try {
+    await startMain()
+    await vi.waitFor(() => expect(startup.failLoads).toBe(0))
+    expect(startup.windows).toHaveLength(1)
+    const { start } = startup.controller
+    expect(start).toHaveBeenCalled()
+    const load = startup.windows[0].loadURL.mock.invocationCallOrder[0] ?? startup.windows[0].loadFile.mock.invocationCallOrder[0]
+    expect(start.mock.invocationCallOrder[0]).toBeLessThan(load)
+  } finally {
+    startup.failLoads = 0
   }
 })
 

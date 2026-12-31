@@ -11,9 +11,8 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { FakeClaudeCli, lifecycle, resultFrame, textDelta, type FakeClaudeProcess } from './fakeClaudeCli'
-import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
+import { CLAUDE, claudeDriverOver, phase6Daemon, waitFor } from './phase6Fixture'
 
 const later = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -57,14 +56,14 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
       probe: () => ({ kind: 'signed_in', account: { subject: 'test-account', credential: 'subscription' } })
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Steer')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
 
-    const first = d.orch.send('first', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    const first = d.orch.send('first', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
     await waitFor(() => cli.processes.length === 1 && cli.last.inputs.length === 1, 'the first prompt to be read')
-    expect(d.orch.steerThreadOrEnqueue(thread.id, 'STEER', { source: 'gui-steer' })).toMatchObject({ steered: true })
+    expect(d.orch.steerThreadOrEnqueue(thread.id, 'STEER', { starter: 'local', source: 'gui-steer' })).toMatchObject({ steered: true })
     await waitFor(() => cli.last.inputs.length === 2, 'the steer to be pushed')
     const claude = cli.last
     expect(claude.inputs[1]).toMatchObject({ priority: 'now' })
@@ -117,7 +116,7 @@ describe('a steer still unread when Claude Code\'s reply ends', () => {
       // The next prompt goes to the same process, which runs a turn for the old steer first (it may run twice). Only
       // that turn's first frame names the steer.
       t.claude.onInput = null
-      const second = t.d.orch.send('second', false, { threadId: t.thread.id, clientRequestId: 'turn-2' })
+      const second = t.d.orch.send('second', false, { starter: 'local', threadId: t.thread.id, clientRequestId: 'turn-2' })
       await waitFor(() => t.claude.inputs.length === 4, 'the next prompt to be read')
       t.claude.emit(lifecycle(t.steer, 'started'))
       t.claude.answer(t.steer, 'STEERANSWER-1STEERANSWER-2', ['STEERANSWER-1', 'STEERANSWER-2'])

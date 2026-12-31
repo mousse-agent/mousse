@@ -83,6 +83,9 @@ function serve(owner: Computer, inbound: EngineConnection, proof: HelloProofPort
   /** Each upload the owner opened a writer for (`stagedWrite`), by its stage, and the bytes each took. */
   const writes: Array<{ stage: string; bytes: number }> = []
   const host = new EngineHost(inbound, {
+    gate: () => undefined,
+    level: () => 'full',
+    check: () => undefined,
     caller: () => ({ source: 'engine', node: owner.row, grant: '1' }) as never,
     revoked: () => new AbortController().signal,
     now: () => Date.now(),
@@ -335,10 +338,14 @@ describe('a proof is refused, the connection closed and the row marked', () => {
 describe('a peer that sends no proof', () => {
   it('an older build or today’s phone: its plain hello opens the gate on a pairing never proven', async () => {
     const { caller, owner } = pair()
-    const { link, dispatched } = connect(caller, owner)
+    const { link, dispatched, crossed } = connect(caller, owner)
     // No proof port: the hello carries no proof, as from a build before proofs.
     const client = new EngineClient(link.outbound, {})
     await expect(client.hello('Phone')).resolves.toMatchObject({ name: 'Owner' })
+    // The reply says which computer this is, for the references a phone let in by the account copies, and claims no proof.
+    const reply = JSON.stringify(crossed)
+    expect(reply).toContain(`"computerId":"${owner.identity.id()}"`)
+    expect(reply).not.toContain('"computer":')
     await expect(call(client)).resolves.toEqual({ ok: 'pullRequests.list' })
     expect(dispatched).toEqual(['pullRequests.list'])
     expect(owner.computers.computerOf(owner.row)).toBeUndefined()

@@ -21,12 +21,6 @@ export const LOCAL_RUNTIME_LABELS: Readonly<Record<LocalRuntimeKind, string>> = 
 }
 
 /**
- * The window a model with no reported window is planned at (chat and titles). Agent turns need a real number first
- * (`Window unknown · Set`): Ollama's OpenAI endpoint silently cuts a longer prompt.
- */
-export const LOCAL_PLANNING_WINDOW = 4096
-
-/**
  * Tool calling, best evidence first: `passed` a round-trip check on this model; `failed` it; `reported` the server
  * says yes; `none` the server says no; `unknown` nothing said.
  */
@@ -34,7 +28,10 @@ export type LocalToolSupport = 'passed' | 'failed' | 'reported' | 'none' | 'unkn
 
 /** What Mousse knows of one model a local server lists, beside its pi-ai definition. */
 export interface LocalModelFacts {
-  /** The window the server runs the model at, when it said; absent: unknown (planned at {@link LOCAL_PLANNING_WINDOW}). */
+  /**
+   * The window the server runs the model at, when it said; absent: unknown. Agent turns need a real number first
+   * (`Window unknown · Set`): Ollama's OpenAI endpoint silently cuts a longer prompt.
+   */
   loadedWindow?: number
   /** The window the person set (`Window unknown · Set`); wins over the server's. */
   windowOverride?: number
@@ -47,17 +44,29 @@ export interface LocalModelFacts {
    * nothing about memory is asked, and a request may count toward the API's usage.
    */
   hosted?: true
+  /** The person saved a key for this server: it may be an API that bills, added by its address. */
+  keyed?: true
   /** In memory on the server now, when the server says. Absent: unknown. */
   loaded?: boolean
   /**
-   * The model's chat template thinks (llama.cpp `/props`), so a turn chooses how long it thinks: Off, or a token
-   * budget per level. Absent: unknown, and nothing about thinking is sent (the server's default applies).
+   * How the model thinks, as its server says; false: it says the model does not. Absent: the server did not say, and
+   * nothing about thinking is sent (the server's default applies).
    */
-  thinking?: boolean
+  reasoning?: LocalReasoning | false
+  /** The most tokens one reply may use, thinking included, when the server's list says. */
+  replyLimit?: number
 }
 
-/** A local thinking model's level when a thread chose none: Medium, near llama.cpp's own default budget. */
-export const LOCAL_THINKING_DEFAULT_EFFORT = 'medium'
+/** The thinking levels a server offers for a model. */
+export interface LocalReasoning {
+  /**
+   * What a request carries for each level, lowest first: the server's own names, `off` where thinking can be turned
+   * off, and `on` where the server names no levels.
+   */
+  levels: Record<string, Record<string, unknown>>
+  /** The level a turn runs at when its thread chose none. */
+  default: string
+}
 
 /** One model as the picker and the Providers page see it. */
 export interface LocalModelView extends LocalModelFacts {

@@ -1,7 +1,7 @@
 import { modelIdWithEffort, pickedSelection, type ModelPick } from '../../../shared/modelSelection'
 import { useEffect, useRef, useState } from 'react'
 import type { LlmProviderOption } from '../../../shared/settings'
-import { ChevronDown } from '../../lib/icons'
+import { ChevronDown, ChevronsUpDown } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
 import { providerInstanceBadges } from '../../lib/providerSnapshots'
 import { listingKey, listingServes } from '../../../shared/providerInstances'
@@ -31,7 +31,8 @@ export function SettingsModelPicker({
   disabled,
   clear,
   offeredBy,
-  selectEffort = true
+  selectEffort = true,
+  quiet = false
 }: {
   providers: LlmProviderOption[]
   unavailableProviders?: readonly UnavailableModelProvider[]
@@ -64,6 +65,11 @@ export function SettingsModelPicker({
   offeredBy?: string
   /** When false, picking a model closes the menu immediately with no reasoning column (e.g. Thread titles). */
   selectEffort?: boolean
+  /**
+   * A value at the right of its row instead of a box: the model, its level muted after it, and an up-down arrow. The entry
+   * is left to the logo and the tooltip.
+   */
+  quiet?: boolean
 }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -79,7 +85,8 @@ export function SettingsModelPicker({
   const faster = selected ? runFasterSpeed(selection) : ''
   const named = selected ? getGroupedModelButtonParts(providerId, { model: modelId, effort }, providers, false, instanceId) : [placeholder]
   const parts = faster ? [named[0]!.replace(/\s*\((?:ultra)?fast\)$/i, ''), ...named.slice(1)] : named
-  const label = [...parts, selected && selectEffort ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
+  const level = [selected && selectEffort ? runLevelText(selection) : '', faster].filter(Boolean).join(' · ')
+  const label = [...parts, level].filter(Boolean).join(' · ')
   const where = selected && entry ? entry : ''
 
   useEffect(() => {
@@ -136,7 +143,7 @@ export function SettingsModelPicker({
       }
 
   return (
-    <div className="settings-model-picker">
+    <div className={`settings-model-picker${quiet ? ' quiet' : ''}`}>
       <button
         ref={buttonRef}
         id={id}
@@ -151,10 +158,11 @@ export function SettingsModelPicker({
       >
         {selected && <ProviderIcon providerId={providerId || listing?.id || instanceId || ''} size={14} badge={badge} />}
         {/* With an entry, model and entry each shrink and cut with an ellipsis, so a narrow control still shows both. */}
-        <span className={`settings-model-btn-label${where ? ' with-entry' : ''}`}>
-          {where ? <><span className="settings-model-btn-model">{label}</span><span className="settings-model-btn-entry">· {where}</span></> : label}
+        <span className={`settings-model-btn-label${where || quiet ? ' with-entry' : ''}${selected ? '' : ' empty'}`}>
+          {quiet ? <><span className="settings-model-btn-model">{parts.join(' · ')}</span>{level ? <span className="settings-model-btn-level">{level}</span> : null}</>
+            : where ? <><span className="settings-model-btn-model">{label}</span><span className="settings-model-btn-entry">· {where}</span></> : label}
         </span>
-        <ChevronDown size={12} aria-hidden="true" />
+        {quiet ? <ChevronsUpDown size={13} aria-hidden="true" /> : <ChevronDown size={12} aria-hidden="true" />}
       </button>
       {open && !disabled && (
         <ModelFamilyMenu

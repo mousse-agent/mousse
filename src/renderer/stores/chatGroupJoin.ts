@@ -1,7 +1,9 @@
-import type { GroupCalls, GroupCreationAdapter, GroupJoinAdapter, JoinResult, Prepared } from '../../shared/groups'
+import type { GroupCalls, GroupJoinAdapter, JoinResult, Prepared } from '../../shared/groups'
+import type { HostedAdapter } from './hostedGroupCreation'
+import { serverTrust, type TrustCall } from './serverTrust'
 
 type JoinMethod = 'groups.join.preview' | 'groups.join' | 'groups.join.status' | 'groups.join.cancel'
-type Call = <M extends JoinMethod>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
+type Call = <M extends JoinMethod | 'groups.devices' | 'groups.info'>(method: M, input: GroupCalls[M][0]) => Promise<GroupCalls[M][1]>
 export const CHAT_JOIN_METHODS: readonly JoinMethod[] = [
   'groups.join.preview',
   'groups.join',
@@ -43,16 +45,45 @@ export function chatGroupJoin(
   scope: string,
   call: Call,
   /** The Mousse Plus adapter, when this profile offers hosted Groups: a Plus invitation signs in through it first. */
-  hosted: () => GroupCreationAdapter | undefined = () => undefined
+  hosted: () => HostedAdapter | undefined = () => undefined,
+  /** Only when the client can review and trust a server this profile doesn't know. */
+  trust?: TrustCall
 ): GroupJoinAdapter {
   const handles = new Map<string, string>()
-  // A previewed locator. `operationId` binds it once the person confirms the reviewed destination.
-  const candidates = new Map<string, { locator: string; managed: boolean; operationId?: string }>()
+  // Bind each local preview to its operation before parsing, so Back can retire even an unfinished preview.
+  const candidates = new Map<
+    string,
+    { candidateId: string; locator: string; managed: boolean; ready: boolean; changed?: boolean; device?: boolean; server?: ReturnType<typeof serverTrust> }
+  >()
   // Each submitted operation keeps the candidate it was bound to: status never trusts the caller's.
   const operations = new Map<string, string>()
+  // Those that add this computer to a member instead: the client finishes one by the same call, so its link is kept.
+  const devices = new Map<string, string>()
+  // It asks nothing of the Group's admins. The member approves it on their other device, by the code shown on both.
+  async function addDevice(operationId: string, candidateId: string, locator: string): Promise<JoinResult> {
+    const binding = { operationId, candidateId }
+    try {
+      const value = await call('groups.devices', { action: 'add', operationId, locator })
+      if (!('operationId' in value) || value.operationId !== operationId) throw fail()
+      if (value.state === 'pending') return { ...binding, state: 'pending', comparison: value.comparison, expires: value.expires }
+      const { groupId, myMemberId } = await call('groups.info', { groupId: value.groupId })
+      if (groupId !== value.groupId) throw fail()
+      devices.delete(operationId)
+      return { ...binding, state: 'joined', groupId, memberId: myMemberId }
+    } catch (error) {
+      const code = codeOf(error)
+      if (code !== 'existing' && code !== 'access_denied' && code !== 'trust_failed') throw error
+      devices.delete(operationId)
+      return { ...binding, state: 'failed', errorCode: code === 'trust_failed' ? code : 'device_' + code }
+    }
+  }
   // The child's answer for one operation, with the candidate the window bound to it.
   const result = (candidateId: string, value: GroupCalls['groups.join'][1]): JoinResult => {
     const binding = { operationId: value.operationId, candidateId }
+    // Terminal receipts need only their IDs for later status reads. Only a retry can need the locator again.
+    if (value.state === 'failed' || value.state === 'cancelled' || value.state === 'joined') {
+      if (candidates.get(value.operationId)?.candidateId === candidateId) candidates.delete(value.operationId)
+    }
     switch (value.state) {
       case 'pending':
         return { ...binding, state: 'pending', comparison: value.comparison, expires: value.expires }
@@ -90,31 +121,64 @@ export function chatGroupJoin(
       handles.set(handle, value)
       return handle
     },
-    async 'groups.connect'({ codeHandle }) {
+    async 'groups.connect'({ codeHandle, operationId }) {
       const locator = handles.get(codeHandle)
       handles.delete(codeHandle)
-      if (!locator) throw fail()
-      const preview = await call('groups.join.preview', { locator })
+      if (!locator || candidates.has(operationId)) throw fail()
       const candidateId = random()
-      if (preview.kind === 'managed') {
-        candidates.set(candidateId, { locator, managed: true })
-        return { candidateId, expires: preview.expires, kind: 'managed' }
+      const candidate: NonNullable<ReturnType<typeof candidates.get>> = { candidateId, locator, managed: false, ready: false }
+      candidates.set(operationId, candidate)
+      try {
+        const preview = await call('groups.join.preview', { locator })
+        if (candidates.get(operationId) !== candidate) throw fail()
+        if (preview.kind === 'managed') {
+          candidate.managed = true
+          return { candidateId, expires: preview.expires, kind: 'managed' }
+        }
+        const host = serverHost(preview.host)
+        const { fingerprint } = preview
+        const device = preview.kind === 'device'
+        candidate.device = device
+        const shown = { candidateId, expires: preview.expires, kind: 'standalone' as const, host, fingerprint, ...(device && { device }) }
+        // The link never makes a server known. A changed one is shown, and nothing leads on from it.
+        if (preview.trust === 'changed') {
+          candidate.changed = true
+          return { ...shown, trust: 'changed' }
+        }
+        if (preview.trust !== 'new') return shown
+        if (!trust) throw Object.assign(new Error(), { code: 'trust_failed' })
+        candidate.server = serverTrust(trust, locator, { host, fingerprint })
+        return { ...shown, trust: 'new' }
+      } catch (error) {
+        if (candidates.get(operationId) === candidate) candidates.delete(operationId)
+        throw error
       }
-      const host = serverHost(preview.host)
-      candidates.set(candidateId, { locator, managed: false })
-      return { candidateId, expires: preview.expires, kind: 'standalone', host, fingerprint: preview.fingerprint }
     },
     // A standalone server needs no sign-in. A Mousse Plus invitation needs this profile signed in to Plus.
     async 'groups.confirm'(input) {
       const { operationId, candidateId, decision } = input
-      const candidate = candidates.get(candidateId)
+      const candidate = candidates.get(operationId)
       const refused = { operationId, candidateId, state: 'failed' as const, errorCode: 'unsupported' }
-      if (!candidate || (candidate.operationId !== undefined && candidate.operationId !== operationId)) return refused
+      if (!candidate || candidate.candidateId !== candidateId) return refused
       if (!candidate.managed) {
-        if (decision !== 'connect') return refused
-        candidate.operationId = operationId
+        if (candidate.changed) return { ...refused, errorCode: 'changed' }
+        if (decision === 'sign_in') return refused
+        if (candidate.server && !candidate.ready) {
+          // An answer that was lost may have saved it already: then there is nothing left to ask.
+          const known = decision === 'connect' && (await call('groups.join.preview', { locator: candidate.locator }))
+          const answer =
+            decision === 'trust'
+              ? await candidate.server.trust(input.fingerprint)
+              : known && known.kind !== 'managed' && known.trust === 'known'
+                ? { state: 'ready' as const }
+                : await candidate.server.review()
+          if (candidates.get(operationId) !== candidate) return refused
+          if (answer.state !== 'ready') return { operationId, candidateId, ...answer }
+        } else if (decision === 'trust') return refused
+        candidate.ready = true
         return { operationId, candidateId, state: 'ready' }
       }
+      if (decision === 'trust') return refused
       const adapter = hosted()
       if (!adapter) return refused
       let prepared: Prepared
@@ -123,36 +187,49 @@ export function chatGroupJoin(
         const code = input.codeHandle === undefined ? undefined : handles.get(input.codeHandle)
         if (input.codeHandle !== undefined) handles.delete(input.codeHandle)
         if (input.codeHandle !== undefined && !code) throw fail()
-        prepared = await adapter['groups.confirm']({
-          operationId,
-          decision: 'sign_in',
-          ...(code ? { codeHandle: adapter.protectInput(code) } : {})
-        })
+        prepared = await adapter['groups.confirm'](
+          {
+            operationId,
+            decision: 'sign_in',
+            ...(code ? { codeHandle: adapter.protectInput(code) } : {})
+          },
+          () => candidates.get(operationId) === candidate && hosted() === adapter
+        )
       }
+      if (candidates.get(operationId) !== candidate) return refused
       const answer = plus(operationId, candidateId, prepared)
-      if (answer.state === 'ready') candidate.operationId = operationId
+      if (answer.state === 'ready') candidate.ready = true
       return answer
     },
     // Only a confirmed candidate, and only under the operation it was confirmed for.
     async 'groups.join'({ opId, candidateId, displayName }) {
-      const candidate = candidates.get(candidateId)
-      if (!candidate || candidate.operationId !== opId) throw fail()
+      const candidate = candidates.get(opId)
+      if (!candidate?.ready || candidate.candidateId !== candidateId) throw fail()
       const bound = operations.get(opId)
       if (bound !== undefined && bound !== candidateId) throw fail()
       operations.set(opId, candidateId)
       const { locator } = candidate
+      if (candidate.device) {
+        devices.set(opId, locator)
+        candidates.delete(opId)
+      }
+      if (devices.has(opId)) return addDevice(opId, candidateId, locator)
       try {
         return result(candidateId, await call('groups.join', { operationId: opId, locator, displayName }))
       } catch (error) {
         // Already a member through another invitation: say so instead of a generic failure.
-        if (codeOf(error) === 'existing')
+        if (codeOf(error) === 'existing') {
+          candidates.delete(opId)
           return { operationId: opId, candidateId, state: 'failed', errorCode: 'existing' }
+        }
         throw error
       }
     },
     async 'groups.status'({ operationId, candidateId: asked }) {
       const candidateId = operations.get(operationId)
       if (!candidateId || candidateId !== asked) throw fail()
+      const link = devices.get(operationId)
+      if (link !== undefined) return addDevice(operationId, candidateId, link)
       try {
         return result(candidateId, await call('groups.join.status', { operationId }))
       } catch (error) {
@@ -162,11 +239,18 @@ export function chatGroupJoin(
       }
     },
     async 'groups.cancel'({ operationId }) {
+      // A dismissed preview never sent an application. Release its locator locally, without a server call.
+      if (!operations.has(operationId)) {
+        candidates.delete(operationId)
+        return { state: 'cancelled', operationId }
+      }
+      // Adding a device can't be withdrawn, and gives nothing before it is approved. It is not finished from here any more,
+      // and runs out by itself.
+      if (devices.delete(operationId)) return { state: 'cancelled', operationId }
       const value = await call('groups.join.cancel', { operationId })
-      // Nothing is held on the server: there is nothing left to withdraw.
-      if (value.state === 'retry') return { state: 'cancelled', operationId }
       // An approval that committed first is not a withdrawal: let status report the join.
-      if (value.state !== 'cancelled') throw fail()
+      if (value.state !== 'cancelled' && value.state !== 'retry') throw fail()
+      candidates.delete(operationId)
       return { state: 'cancelled', operationId }
     }
   }

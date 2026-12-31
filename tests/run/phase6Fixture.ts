@@ -3,7 +3,9 @@
  * worker over a temporary profile, with scripted adapters standing in for the providers. Callers set
  * `MOUSSE_HOME` to `home` before building it (threads, projects and worktrees live there).
  */
+import { cpSync, existsSync, renameSync, rmSync } from 'node:fs'
 import type { Message } from '@earendil-works/pi-ai'
+import { vi } from 'vitest'
 import { AgentRegistry } from '../../src/mms/agents/AgentRegistry'
 import { ProjectManager } from '../../src/mms/data/ProjectManager'
 import { ThreadDataStore } from '../../src/mms/data/ThreadDataStore'
@@ -11,9 +13,10 @@ import { OrchestratorService } from '../../src/mms/orchestrator/OrchestratorServ
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import type { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import type { ProviderDriverKind } from '../../src/shared/providerInstances'
-import { testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
 import type { HarnessDriver } from '../../src/mms/harness/driver'
-import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
+import { CLAUDE_SUBSCRIPTION_CAPABILITIES, ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
+import type { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { PI_TEST_CAPABILITIES } from '../support/piStub'
 import type {
   AdapterHost,
@@ -87,7 +90,6 @@ export class ScriptedAdapter implements ProviderAdapter {
     }
     const text = await this.script(input, host)
     sink.text({ phase: 'complete', content: text, contentIndex: 0 })
-    host.context.headEntryIdAfterTurn(text)
     return {
       text,
       aborted: false,
@@ -117,6 +119,10 @@ export const piAdapter = (script: Script, caps: Partial<ProviderCapabilities> = 
 /** A Claude-subscription-shaped adapter (weak containment). */
 export const claudeAdapter = (script: Script): ScriptedAdapter =>
   new ScriptedAdapter('claude', CLAUDE_SUBSCRIPTION_CAPABILITIES, script)
+
+/** The real Claude adapter over a provider service of the test's own, told where each run ended as the real driver is. */
+export const claudeDriverOver = (service: ClaudeSubscriptionProviderService): HarnessDriver =>
+  adapterDriver(new ClaudeSubscriptionAdapter(() => service), { runtime: { commitConversation: (threadId, headEntryId) => service.commitConversation(threadId, headEntryId) } })
 
 export async function waitFor(cond: () => boolean, label: string, timeoutMs = 10_000): Promise<void> {
   const start = Date.now()
@@ -152,7 +158,7 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
     engine.reconcileOnBoot = (...args) => (boot = reconcile(...args))
     orch.recoverRunEngineOnBoot()
   } else boot = engine.reconcileOnBoot()
-  const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner })
+  const worker = new EffectWorker({ outbox: engine.outbox, executors: orch.effectExecutors(), owner: engine.leaseOwner, begun: orch.turnsBegun })
   worker.start()
   orch.attachEffectWorker(worker)
   let stopped = false
@@ -190,6 +196,26 @@ export function phase6Daemon(home: string, adapters: ProviderAdapter[], options:
 }
 
 export type Phase6Daemon = ReturnType<typeof phase6Daemon>
+
+/**
+ * Kills `daemon`: what is on the disk now, or as it first calls `at` (a method of its orchestrator, which `reach` leads
+ * to), is all it leaves in `home`. `crash` alone lets what still runs settle its messages first.
+ */
+export async function kill(home: string, daemon: Phase6Daemon, at?: string, reach?: () => unknown): Promise<void> {
+  const left = `${home}-at-kill`
+  const copy = (): void => { if (!existsSync(left)) cpSync(home, left, { recursive: true }) }
+  if (at) {
+    vi.spyOn(daemon.orch as any, at).mockImplementation(() => {
+      copy()
+      throw new Error('killed')
+    })
+    reach?.()
+    await waitFor(() => existsSync(left), `the kill at ${at}`)
+  } else copy()
+  await daemon.crash()
+  rmSync(home, { recursive: true, force: true })
+  renameSync(left, home)
+}
 
 /** Holds a thread's turn lane while its real worker is still accepting effects. */
 export function holdTurnStarts(engine: RunEngine, threadId: string): () => void {

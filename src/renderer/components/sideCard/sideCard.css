@@ -1,7 +1,6 @@
 /* Thread side card: a floating card on the right of the full-width thread view. */
 
 .sidebar {
-  --side-card-width: 296px;
   /* The gap between the card and the conversation column. */
   --side-card-gutter: 12px;
   /* The card sits flush with the pane's top and right edges. */
@@ -21,10 +20,8 @@
    edge is the column's edge, not the scrollbar's). The column is border-box and
    its width includes its own gutters. The layout moves with the card's fade
    (SIDE_CARD_FADE_MS), so the transcript does not jump when the card is gone. */
-.sidebar.sidebar-full .an-message-list > div,
-.sidebar.sidebar-full .chat-input-area,
-.sidebar.sidebar-panel-closing .an-message-list > div,
-.sidebar.sidebar-panel-closing .chat-input-area {
+.sidebar .an-message-list > div,
+.sidebar .chat-input-area {
   --side-card-chat-space: calc(100% - var(--side-card-reserved, 0px));
   width: min(var(--side-card-chat-space), var(--an-max-width, 680px));
   margin-left: max(0px, calc((var(--side-card-chat-space) - var(--an-max-width, 680px)) / 2));
@@ -32,13 +29,17 @@
   transition: width calc(180ms * var(--ui-motion-scale)) ease, margin-left calc(180ms * var(--ui-motion-scale)) ease;
 }
 
-/* The pane grows as the panel slides away (App sets .sidebar-panel-closing then). Stop the column growing when it reaches
-   the width it will have beside the card. A class on the pane, not .sidebar:has(~ .main-area.is-closing): that :has()
+/* With the panel open, or sliding in or out, the column is centered in the pane, but no further right than the place it
+   has beside the card. ThreadSideCard gives that place (--side-card-column-width) while the panel slides, so the column
+   stands still until the panel reaches it. A class on the pane, not .sidebar:has(~ .main-area.is-closing): that :has()
    made Chromium restyle the whole transcript whenever an element was added (style-recalc-scope-electron.test.ts). */
-.sidebar.sidebar-panel-closing .an-message-list > div,
-.sidebar.sidebar-panel-closing .chat-input-area {
+.sidebar:not(.sidebar-full) .an-message-list > div,
+.sidebar:not(.sidebar-full) .chat-input-area {
   --side-card-chat-space: min(100%, var(--side-card-column-width, 100%));
   transition: none;
+}
+.sidebar:not(.sidebar-full) .an-message-list > div {
+  --side-card-chat-space: min(100%, var(--side-card-column-width, 100%) - var(--side-card-scrollbar, 0px));
 }
 
 /* The room the card keeps at launch is in the first frame, not slid into (ThreadSideCard's launch frame). */
@@ -58,6 +59,10 @@
     background-color var(--ui-dur) ease,
     color var(--ui-dur) ease,
     left calc(180ms * var(--ui-motion-scale)) ease;
+}
+
+.sidebar:not(.sidebar-full) .chat-jump {
+  left: calc(min(100%, var(--side-card-column-width, 100%)) / 2);
 }
 
 /* The app panel opens by narrowing this aside while the card fades out pinned to

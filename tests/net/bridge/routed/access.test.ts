@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { NetService } from '../../../../src/mms/net/NetService'
 import { forbiddenReason, newId, type NodeId } from '../../../../src/shared/net'
 import { routedVersions } from '../../../../src/shared/bridge/routed'
+import { allow } from '../../../access/modes'
 
 const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
@@ -41,32 +42,35 @@ async function authority() {
       () => expect(device.status().peers).toContainEqual({ node: self.node, state: 'open' }),
       { timeout: 10_000 }
     )
+    allow(a.runtime().devices, joined.node, 'full')
     return { net: device, node: joined.node }
   }
   return { a, self, join }
 }
 
+/** Names the gate knows, of rows only the Bridge serves: here a stand-in does. */
+const READ = 'routed.threads.list'
+const TERMINAL = 'routed.pty.list'
+const WRITE = 'routed.threads.rename'
+const NUMBERED = 'routed.pty.write'
+
 /** A routed row of every shape the checks tell apart, each answering with its own name. */
 function registerRows(a: NetService) {
   const rpc = a.runtime().rpc
-  for (const [name, extra] of [
-    ['read', {}],
-    ['terminal', { needsTerminal: true }]
+  for (const [name, method] of [
+    ['read', READ],
+    ['terminal', TERMINAL]
   ] as const)
     rpc.register({
-      method: `routed.test.${name}`,
-      family: 'routed',
+      method,
       capability: 'read',
       requires: ['settings'],
-      ...extra,
       mutating: false,
-      ephemeral: true,
       handle: async () => ({ row: name })
     })
   let writes = 0
   rpc.register({
-    method: 'routed.test.write',
-    family: 'routed',
+    method: WRITE,
     capability: 'write',
     requires: ['settings'],
     mutating: true,
@@ -99,65 +103,29 @@ describe('who may call a routed method', () => {
   it('is refused to a device without Works on threads, and says so', async () => {
     const { a, join } = await authority()
     registerRows(a)
-    await a.request('bridge.workOnThreads', { enabled: true })
     const computer = await join(await inviteText(a), 'laptop')
     const phone = await join(await inviteText(a, { caps: ['read', 'chat', 'write'] }), 'pocket')
-    expect(await call(computer.net, a, 'routed.test.read')).toEqual({ row: 'read' })
-    expect(await refusedWith(call(phone.net, a, 'routed.test.read'))).toBe('capability')
+    expect(await call(computer.net, a, READ)).toEqual({ row: 'read' })
+    expect(await refusedWith(call(phone.net, a, READ))).toBe('capability')
     // Neither the phone's reads nor its writes get through, and no write ran.
-    expect(await refusedWith(call(phone.net, a, 'routed.test.write', 'w-1'))).toBe('capability')
+    expect(await refusedWith(call(phone.net, a, WRITE, 'w-1'))).toBe('capability')
   }, 60_000)
 
-  it('is allowed while the owner switch is on, which is the default, and refused once it is off', async () => {
+  it('is refused to a device that is Off, the result of an earlier call too, and answered once it has Full', async () => {
     const { a, join } = await authority()
     registerRows(a)
+    const { devices } = a.runtime()
     const laptop = await join(await inviteText(a), 'laptop')
-    expect(a.status().workOnThreads).toBe(true)
-    expect(await call(laptop.net, a, 'routed.test.read')).toBeDefined()
-    // Off, then on again: the choice is kept, and nothing else changes it.
-    await a.request('bridge.workOnThreads', { enabled: false })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.read'))).toBe('setting_off')
-    expect(await a.request('bridge.workOnThreads', { enabled: true })).toEqual({ enabled: true })
-    expect(a.status().workOnThreads).toBe(true)
     const written = newId('rpc')
-    expect(await call(laptop.net, a, 'routed.test.write', 'w-1', written)).toEqual({ writes: 1 })
-
-    // Turning it off is a kill switch: the next call, and the result of an earlier one, are refused.
-    await a.request('bridge.workOnThreads', { enabled: false })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.read'))).toBe('setting_off')
-    expect(
-      await refusedWith(
-        laptop.net
-          .session(a.runtime().identity.self()!.node)
-          .rpcResult(written, { deadlineMs: 5000 })
-      )
-    ).toBe('setting_off')
-    expect(await a.request('bridge.workOnThreads', {})).toEqual({ enabled: false })
-  }, 60_000)
-
-  it("needs the device's terminal switch for a terminal row, and the switch is off by default", async () => {
-    const { a, join } = await authority()
-    registerRows(a)
-    await a.request('bridge.workOnThreads', { enabled: true })
-    const laptop = await join(await inviteText(a), 'laptop')
-    expect(await call(laptop.net, a, 'routed.test.read')).toEqual({ row: 'read' })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.terminal'))).toBe('terminal_off')
-    await a.request('bridge.policy', { node: laptop.node, terminal: true })
-    expect(await call(laptop.net, a, 'routed.test.terminal')).toEqual({ row: 'terminal' })
-    await a.request('bridge.policy', { node: laptop.node, terminal: false })
-    expect(await refusedWith(call(laptop.net, a, 'routed.test.terminal'))).toBe('terminal_off')
-  }, 60_000)
-
-  it('keeps the setting across a restart', async () => {
-    const dir = directory('net-routed-restart-')
-    const first = new NetService({ profileDir: dir })
-    await first.request('net.init', { name: 'owner', listen: true, port: 0 })
-    await first.request('bridge.workOnThreads', { enabled: true })
-    await first.shutdown()
-    const second = new NetService({ profileDir: dir })
-    cleanups.push(() => second.shutdown())
-    second.runtime()
-    expect(second.status().workOnThreads).toBe(true)
+    expect(await call(laptop.net, a, WRITE, 'w-1', written)).toEqual({ writes: 1 })
+    allow(devices, laptop.node, 'off')
+    expect(await refusedWith(call(laptop.net, a, READ))).toBe('off')
+    expect(await refusedWith(laptop.net.session(a.runtime().identity.self()!.node).rpcResult(written, { deadlineMs: 5000 }))).toBe('off')
+    allow(devices, laptop.node, 'read')
+    expect(await call(laptop.net, a, READ)).toEqual({ row: 'read' })
+    for (const [method, idem] of [[TERMINAL], [WRITE, 'w-2']] as const) expect(await refusedWith(call(laptop.net, a, method, idem)), method).toBe('read_only')
+    allow(devices, laptop.node, 'full')
+    expect(await call(laptop.net, a, TERMINAL)).toEqual({ row: 'terminal' })
   }, 60_000)
 
   it('advertises the version of every routed method in net.info', async () => {
@@ -185,15 +153,13 @@ describe('who may call a routed method', () => {
     expect(routed).not.toHaveProperty('browser.view.files')
   }, 60_000)
 
-  it('runs a numbered change outside the ledger, behind the same checks, and refuses one that is not routed', async () => {
+  it('runs a numbered change outside the ledger, behind the same checks, and refuses one that takes uploads or changes nothing', async () => {
     const { a, join } = await authority()
     const applied: number[] = []
     a.runtime().rpc.register({
-      method: 'routed.test.numbered',
-      family: 'routed',
+      method: NUMBERED,
       capability: 'write',
       requires: ['settings'],
-      needsTerminal: true,
       mutating: true,
       sequenced: true,
       handle: async (params) => {
@@ -201,19 +167,20 @@ describe('who may call a routed method', () => {
         return { ok: true }
       }
     })
-    await a.request('bridge.workOnThreads', { enabled: true })
     const laptop = await join(await inviteText(a), 'laptop')
     const send = (seq: number, idem?: string) =>
       laptop.net
         .session(a.runtime().identity.self()!.node)
         .rpc(
-          'routed.test.numbered',
+          NUMBERED,
           { seq },
           { id: newId('rpc'), ...(idem ? { idem } : {}), deadlineMs: 5000 }
         )
-    // The same checks as any routed method: the device's terminal switch is off by default.
-    expect(await refusedWith(send(1))).toBe('terminal_off')
-    await a.request('bridge.policy', { node: laptop.node, terminal: true })
+    // The same checks as any routed method.
+    const { devices } = a.runtime()
+    allow(devices, laptop.node, 'read')
+    expect(await refusedWith(send(1))).toBe('read_only')
+    allow(devices, laptop.node, 'full')
     const ledger = () =>
       Number(
         a.runtime().db.database.prepare('SELECT count(*) AS n FROM net_executions').get()!.n
@@ -225,22 +192,17 @@ describe('who may call a routed method', () => {
     expect(ledger()).toBe(before)
     // A key would suggest a ledger that is not there.
     await expect(send(4, 'a-key')).rejects.toMatchObject({ code: 'bad_request' })
-    // A block, and the owner's switch going off, refuse it like any other.
-    await a.request('bridge.policy', { node: laptop.node, blocked: true })
-    expect(await refusedWith(send(5))).toBe('blocked')
-    await a.request('bridge.policy', { node: laptop.node, blocked: false })
-    await a.request('bridge.workOnThreads', { enabled: false })
-    expect(await refusedWith(send(6))).toBe('setting_off')
+    // Off refuses it like any other.
+    allow(devices, laptop.node, 'off')
+    expect(await refusedWith(send(5))).toBe('off')
     expect(applied).toEqual([1, 2, 3])
 
-    // Only a routed change without uploads can be numbered instead of recorded.
+    // Only a change without uploads can be numbered instead of recorded.
     const rpc = a.runtime().rpc
     const base = { capability: 'write' as const, handle: async () => ({}) }
     for (const method of [
-      { ...base, method: 'test.numbered.plain', mutating: true, sequenced: true },
-      { ...base, method: 'routed.test.numbered.read', family: 'routed' as const, mutating: false, sequenced: true },
-      { ...base, method: 'routed.test.numbered.ephemeral', family: 'routed' as const, mutating: true, ephemeral: true, sequenced: true },
-      { ...base, method: 'routed.test.numbered.upload', family: 'routed' as const, mutating: true, uploadEnabled: true, sequenced: true }
+      { ...base, method: 'routed.test.numbered.read', mutating: false, sequenced: true },
+      { ...base, method: 'routed.test.numbered.upload', mutating: true, uploadEnabled: true, sequenced: true }
     ])
       expect(() => rpc.register(method), method.method).toThrow(
         expect.objectContaining({ code: 'bad_request' })

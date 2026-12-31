@@ -22,7 +22,7 @@ import { qualifyId } from '../../../../src/shared/threadRef'
 import { threadRowAction, type Project, type Thread } from '../../../../src/shared/types'
 import { newGoal } from '../../../../src/shared/threadGoal'
 import { ListsSource } from '../../../../src/mms/bridge/live/lists'
-import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/deviceAccess'
+import { HIDDEN_BOT_NAME } from '../../../../src/shared/bots/personal/hiddenBot'
 import { threadInFilter } from '../../../../src/renderer/lib/threadFilter'
 import { scriptedViews } from '../live/scriptedViews'
 
@@ -69,6 +69,7 @@ function harness(
     launchedBotOf?: MergedListsOptions['launchedBotOf']
     botRowsChanged?: MergedListsOptions['botRowsChanged']
     groupsMoved?: MergedListsOptions['groupsMoved']
+    waiting?: MergedListsOptions['waiting']
   } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'merged-lists-')))
@@ -137,7 +138,8 @@ function harness(
       ...(options.botOf ? { botOf: options.botOf } : {}),
       ...(options.launchedBotOf ? { launchedBotOf: options.launchedBotOf } : {}),
       ...(options.botRowsChanged ? { botRowsChanged: options.botRowsChanged } : {}),
-      ...(options.groupsMoved ? { groupsMoved: options.groupsMoved } : {})
+      ...(options.groupsMoved ? { groupsMoved: options.groupsMoved } : {}),
+      ...(options.waiting ? { waiting: options.waiting } : {})
     } satisfies MergedListsOptions)
   let lists = make()
   cleanups.push(() => lists.close())
@@ -441,6 +443,24 @@ describe('Groups changed on another computer', () => {
   })
 })
 
+describe('messages that wait on another computer', () => {
+  it('are heard for a thread past the rows it lists, again whole after it was away, and no more once it is forgotten', async () => {
+    const waiting = vi.fn()
+    const h = harness({ waiting })
+    const lists = { ...snapshot(Array.from({ length: 5_001 }, (_, n) => ({ id: `t${n}`, updatedAt: iso(1) }))), waiting: [{ threadId: 't5000', messageId: 'm1' }] }
+    await h.feed(lists)
+    expect(h.lists.threads().some((thread) => thread.id === h.q('t5000'))).toBe(false)
+    expect(waiting.mock.calls).toEqual([[h.node, lists.waiting]])
+    await h.offline()
+    await h.back()
+    h.view()!.full(lists)
+    expect(waiting.mock.calls).toEqual([[h.node, lists.waiting], [h.node, lists.waiting]])
+    h.roster.list = []
+    h.lists.reconcile()
+    expect(waiting).toHaveBeenLastCalledWith(h.node, [])
+  })
+})
+
 describe('a change on another computer', () => {
   const row = (id: string, more: Record<string, unknown> = {}) => ({ ...snapshot([{ id, updatedAt: iso(1) }]).threads[0]!, ...more })
 
@@ -466,6 +486,10 @@ describe('a change on another computer', () => {
     status('processing')
     status('completed')
     expect(h.ofType('activity').map((event) => event.data.state)).toEqual(['processing', 'completed'])
+    // Finished and seen there at once: idle, and said to have finished.
+    status('processing')
+    h.view()!.changes(['lists.thread', { id: 'a', thread: row('a', { marks: { finished: true } }) }])
+    expect(h.ofType('activity').at(-1)!.data).toEqual({ threadId: h.q('a'), state: 'idle', finished: true })
     await h.offline()
     await h.back()
     const from = h.events.length

@@ -40,7 +40,7 @@ The chat shows at most one live bubble: the newest job's line, with "+N more" wh
 
 ### One voice
 
-- A turn posts one message. A turn that asks keeps its text, files and cards in that message and attaches the question to it; there is no second question bubble.
+- A turn posts one message. The exception: when the owner writes again after a reply that hands over a file, that reply is posted at once and the next one follows it. A turn that asks keeps its text, files and cards in that message and attaches the question to it; there is no second question bubble.
 - A reply interrupted by the owner's next message is not posted. The continuation is told its draft was not sent and answers both messages in one reply. The prompts that now say "your reply so far was already sent" change with it.
 - The report-rewrite turn (`prepareWorkReplies`, `workReply`, `managesReport` in `BotEngine.ts`) goes. A job's own report is the reply. A managed owner-ask item closes when that report lands, which the rewrite turn used to do.
 - Wake-ups, thread messages and other bots' news keep their own lane, so the owner never waits behind them. Their messages wait until the owner's running turn has posted, so replies never interleave.
@@ -59,9 +59,9 @@ The message box stays free. Typed text goes straight to a job only when exactly 
 
 The window and the phone report whether the owner is here and reading, typing, or away. Reading is already tracked (`bots.chat.markRead`); typing is new.
 
-- While the owner types, no update they haven't seen posts: job reports, notices and wake-ups wait. The reply to their own message, which they watched stream, posts at once, and so does anything that needs them. The hold ends 10 seconds after the last typing signal, so a closed laptop never holds a bot forever. Held messages post right after the owner's message lands.
-- While the owner has not read the bot's latest message, new updates show grouped in one "While you were away" view, one line each, expandable. Grouping is display only, like the fold for other bots' messages; stored messages never change. Notifications reuse the existing batching in `BotTellings`. Reports open with a line that stands on its own, which is what the grouped view shows.
-- Anything that needs the owner goes to the needs-you slot and is never grouped. Output of schedules and automations is never grouped: the owner asked for it.
+- While the owner types, and until their message has its answer, no update they haven't seen posts: job reports, notices and wake-ups wait. The reply to their own message, which they watched stream, posts at once, and so does anything that needs them. The hold ends 10 seconds after the last typing signal when no message comes, and after two minutes at most, so a closed laptop or a long answer never holds a bot forever. Held messages post right after the answer.
+- What the owner read stays. Every finished text of the bot's turn is a message, in the place it was read, also when the owner writes meanwhile; the next answer follows it and never replaces it.
+- What the bot says or asks of its own accord follows [`bot-asks-one-thing.md`](bot-asks-one-thing.md): updates are messages like any other, and questions wait above the message box and come up one at a time.
 
 ### One honest internet monitor
 
@@ -94,7 +94,7 @@ Each slice merges on its own and leaves the app working. Slices 1 and 2 share no
 
 - Two jobs that both need the owner: one live bubble, and one item in the slot at a time. Answering leaves no buttons in the history.
 - Writing about something else while a chat question is open closes it, with no options left on screen.
-- Typing while a job is about to post holds it until the message is sent. A typed answer to the one waiting question moves the job on within a second, with no "Got it".
+- Typing while a job is about to post holds it until the message is answered. A typed answer to the one waiting question moves the job on within a second, with no "Got it".
 - Away while three jobs finish, then back: one grouped view and one notification. A scheduled digest still arrives as its own message.
 - 15 or more turns at once with the internet up: no "Waiting for internet". With the network off: one line, and work carries on when it is back.
 

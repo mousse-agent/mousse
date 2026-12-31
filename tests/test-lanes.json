@@ -2,6 +2,7 @@
   "comment": "Explicit resource inventory. In-process tests are the unit complement; list new subprocess, multi-profile TLS and browser tests here. Heavy categories share a two-worker project; lightweight processes use three workers. Categories describe the real fixture, not words in its source. Tests that use the real system clipboard share one OS clipboard, so the clipboard lane runs one at a time.",
   "process": [
     "tests/profilerDescendants.test.ts",
+    "tests/newProfileStartsEmpty.test.ts",
     "tests/cliClosedOutput.test.ts",
     "tests/agentLifecycleStatus.test.ts",
     "tests/asyncFileLock.test.ts",
@@ -23,6 +24,7 @@
     "tests/gitServiceConfiguredUpstream.test.ts",
     "tests/gitServiceWrites.test.ts",
     "tests/gitSpawnWorker.test.ts",
+    "tests/groupsBench.test.ts",
     "tests/guiMmsController.test.ts",
     "tests/harness/claudeMcpCommandLine.test.ts",
     "tests/harness/agentLock.test.ts",
@@ -43,6 +45,7 @@
     "tests/harness/piRpcLifecycle.test.ts",
     "tests/harness/piRpcProcess.test.ts",
     "tests/harness/piRuntimeProcess.test.ts",
+    "tests/harness/piVercelGateway.test.ts",
     "tests/mmsOwnerLease.test.ts",
     "tests/monitors/threadMonitorsProcess.test.ts",
     "tests/net/bridge/dispatch/git.test.ts",
@@ -116,6 +119,7 @@
     "tests/platformMainBundleImports.test.ts",
     "tests/preloadIsolation-electron.test.ts",
     "tests/renderer/bot-chat-pin-electron.test.ts",
+    "tests/renderer/bot-chat-quote-electron.test.ts",
     "tests/renderer/bot-html-card-electron.test.ts",
     "tests/renderer/island-notice-electron.test.ts",
     "tests/renderer/menu-shortcut-gate-electron.test.ts",
@@ -127,7 +131,8 @@
     "tests/renderer/thread-card-title-electron.test.ts",
     "tests/renderer/thread-open-blank-electron.test.ts",
     "tests/renderer/turn-window-electron.test.ts",
-    "tests/resourceLifecycleFullShell.test.ts"
+    "tests/resourceLifecycleFullShell.test.ts",
+    "tests/windowZoom-electron.test.ts"
   ],
   "clipboard": [
     "tests/clipboard-roundtrip-electron.test.ts",

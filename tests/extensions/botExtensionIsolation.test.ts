@@ -4,7 +4,7 @@
  * inherits the profile's thread defaults, and switching the connection off refuses the very next skill load or MCP call
  * of a running turn while the grant and its digest stay as they were.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { testProfileContext } from '../fixtures/agent-platform/integrations/helpers'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -21,6 +21,8 @@ import { injectedFactory, settingsStore, testServerConfig } from '../fixtures/ag
 import { appTurn } from '../run/appToolsFixture'
 import { createBotAuthority, extensionServerOf, extensionSkillOf } from '../../src/mms/bots/authority/botAuthority'
 import { botManifestDigest, compileBotThread, type CompileResult } from '../../src/mms/bots/grants/compile'
+import { aloneKey } from '../../src/mms/bots/actions/BotAlone'
+import { actionDigest } from '../../src/mms/bots/actions/BotActions'
 import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { PI_NATIVE_TOOLS } from '../../src/mms/harness/pi/nativeTools'
@@ -377,6 +379,50 @@ describe('a bot\'s extension connection end to end', () => {
     expect(() => f.bots.service.setExtensionConnection(b, 'Not An Id', true)).toThrow()
   })
 
+  it('an uninstall with its data takes the extension from every bot, switched off ones too, and nothing else', async () => {
+    const on = await connectedBot('Ava', [EXT, OTHER])
+    const off = await connectedBot('Ben', [EXT])
+    const paused = await connectedBot('Cleo', [EXT])
+    const other = await connectedBot('Dan', [OTHER])
+    f.bots.service.setExtensionConnection(off, EXT, false)
+    f.bots.service.pause(paused)
+    const digest = f.store.activeGrant(other)!.digest
+    // What a live automation may do without asking, with this extension's tool and with another server's. Dan no longer has the extension.
+    const exceptions = (botId: string) => f.store.all("SELECT key FROM bot_memory_state WHERE bot_id = ? AND key GLOB 'alone:*'", botId).map((row) => String(row.key).split(':').slice(2).join(':')).sort()
+    for (const botId of [paused, other]) {
+      const { scheduleId, prompt } = f.book.add(botId, { when: { kind: 'interval', minutes: 60 }, prompt: 'Cut the video.' }, 'owner', { starter: 'local' })
+      for (const serverId of [EXT_SERVER, 'srv-notes']) f.store.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, aloneKey({ scheduleId, serverId, tool: 'make' }), JSON.stringify({ scheduleId, serverId, tool: 'make', promptDigest: actionDigest(prompt) }))
+    }
+    const turn = await work(on, 'a1')
+
+    f.bots.forgetExtension(EXT)
+    expect(turn.prepared.authority.check({ kind: 'skill', skill: EXT_SKILL }).ok).toBe(false)
+    await finish(f, turn.payload)
+    for (const [botId, left] of [[on, [OTHER]], [off, undefined], [paused, undefined]] as const) {
+      expect(f.store.activeGrant(botId)!.manifest.extensions).toEqual(left)
+      expect(f.bots.definitionOf(botId)!.permissions.extensions).toEqual(left)
+      // Neither the installed extension nor a switch brings it back; only the owner adding it does.
+      expect(f.store.disabledPermissions(botId).map((row) => row.id)).not.toContain(botExtensionSwitch(EXT))
+      expect(f.store.botExtensionConnected(botId, EXT)).toBe(false)
+    }
+    expect(f.store.activeGrant(other)!.digest).toBe(digest)
+    for (const botId of [paused, other]) expect(exceptions(botId)).toEqual(['srv-notes:make'])
+    f.bots.service.setExtensionConnection(off, EXT, true)
+    expect(f.store.botExtensionConnected(off, EXT)).toBe(true)
+    // Switching, uninstalling and adding it back leave nothing in any bot's chat.
+    expect(f.store.all("SELECT text FROM bot_messages WHERE kind = 'notice'")).toEqual([])
+  })
+
+  it('an uninstall with its data goes on past a bot whose files are damaged, and that bot has no access either', async () => {
+    const [unpublished, unreadable, last] = [await connectedBot('Ava', [EXT]), await connectedBot('Ben', [EXT]), await connectedBot('Cleo', [EXT])]
+    const files = (botId: string) => join(f.store.directory, 'definitions', botId)
+    rmSync(join(files(unpublished), 'revisions'), { recursive: true })
+    writeFileSync(join(files(unreadable), 'draft.json'), '{')
+    f.bots.forgetExtension(EXT)
+    for (const botId of [unpublished, unreadable, last]) expect(f.store.botExtensionConnected(botId, EXT)).toBe(false)
+    expect(f.store.activeGrant(last)!.manifest.extensions).toBeUndefined()
+  })
+
   it('R9: disconnecting through About → Can use (setPermission) tells the profile, so its panels and media end', async () => {
     const a = await connectedBot('Ava', [EXT])
     const told: Array<[string, string]> = []
@@ -406,13 +452,13 @@ describe('a bot\'s extension connection end to end', () => {
 
   it('R4: a bot\'s call to an extension server carries that bot\'s session, without any run on its actor', async () => {
     const a = await connectedBot('Ava', [EXT])
-    const seen: Array<{ actor: unknown; session: unknown }> = []
+    const seen: Array<{ actor: unknown; session: unknown; caller: unknown }> = []
     const sessionMcp = new BotMcp({
       catalog: { ensure: async () => undefined, servers: () => servers.map((server) => ({ ...server, failing: false, starting: false })), listing },
       manager: {
         callTool: async (_providerName, _args, _project, _signal, actor, pin, options) => {
           pin?.assertDispatchActive?.()
-          seen.push({ actor, session: options?.extensionSession })
+          seen.push({ actor, session: options?.extensionSession, caller: options?.extensionCaller })
           return { content: [{ type: 'text', text: 'ok' }] } as never
         }
       },
@@ -427,6 +473,8 @@ describe('a bot\'s extension connection end to end', () => {
     await callForBot({ bot: turn.prepared.authority, name: render.name, args: {}, signal: new AbortController().signal, mcp: sessionMcp, runId: 'run-a1' })
     await callForBot({ bot: turn.prepared.authority, name: render.name, args: {}, signal: new AbortController().signal, mcp: sessionMcp, botId: a })
     expect(seen[0]).toMatchObject({ actor: { kind: 'main', runId: 'run-a1' } })
+    // Both are the bot's own calls, by its turn's authority: which of the extension's accounts they reach is the bot's choice.
+    expect(seen.map((call) => call.caller)).toEqual([{ ownerKind: 'bot', ownerId: a }, { ownerKind: 'bot', ownerId: a }])
     expect(seen[1]).toMatchObject({ session: { extensionId: EXT, ownerKind: 'bot', ownerId: a, sessionKey: `${EXT}/editor/bot:${a}` } })
     await finish(f, turn.payload)
   })
@@ -440,9 +488,10 @@ describe('a bot\'s extension connection end to end', () => {
       tools: [{ ...tool(EXT_SERVER, 'Render', 'peek'), readOnlyHint: true }, { ...tool(EXT_SERVER, 'Render', 'make'), readOnlyHint: false }]
     }
     const sent: string[] = []
+    let accounts = ''
     const asking = new BotMcp({
       catalog: { ensure: async () => undefined, listed: () => true, servers: () => [extension], listing: () => extension.tools.map((entry) => ({ name: `Render__${entry.toolName}`, description: '', inputSchema: {}, installationId: EXT_SERVER, serverName: 'Render', toolName: entry.toolName, providerName: entry.providerName })) },
-      manager: { callTool: async (providerName, _args, _project, _signal, _actor, pin) => { pin?.assertDispatchActive?.(); sent.push(providerName); return { content: [{ type: 'text', text: 'ok' }] } as never } },
+      manager: { callTool: async (providerName, _args, _project, _signal, _actor, pin) => { pin?.assertDispatchActive?.(); sent.push(providerName); return { content: [{ type: 'text', text: 'ok' }] } as never }, accountsOfCaller: () => accounts },
       enabled: () => true
     })
     asking.setExtensionConnectionChecker((botId, extensionId) => f.store.botExtensionConnected(botId, extensionId))
@@ -472,6 +521,16 @@ describe('a bot\'s extension connection end to end', () => {
     await f.bots.actions.answer({ actionId: action.id, digest: action.args_digest, answer: 'send' })
     expect(sent).toEqual(['mcp__Render__peek', 'mcp__Render__make'])
     expect(f.bots.actions.get(action.id)!.status).toBe('done')
+
+    // Held while it could use every account, answered once it is limited to some: not sent.
+    const again = await f.bots.tools.work.start(a, chat.id, { title: 'Video', brief: 'Cut the video', key: 'video-2' })
+    const next = await start(f, again.workId)
+    expect((await callForBot({ bot: next.prepared.authority, name: 'Render__make', args: { clip: 2 }, toolCallId: 'call-again', signal: new AbortController().signal, mcp: asking })).text).toBe('This call is held for your owner. End your turn now.')
+    await finish(f, next.payload)
+    const second = f.bots.actions.forWork(again.workId)!
+    accounts = 'only-orders'
+    await expect((async () => f.bots.actions.answer({ actionId: second.id, digest: second.args_digest, answer: 'send' }))()).rejects.toThrow()
+    expect(sent).toHaveLength(2)
   })
 })
 

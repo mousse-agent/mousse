@@ -9,12 +9,13 @@ const NONE: SecretRequestView[] = []
 /**
  * The open secret cards of the thread on screen (#595). They are read from the daemon when the thread changes and
  * whenever it says that thread's cards changed. A thread another computer runs has its cards read there, through this
- * computer (`secrets.requests.list`, routed), and answered the same way; the value goes only to that computer.
+ * computer (`secrets.requests.list`, routed), and answered the same way; the value goes only to that computer. A bot of
+ * another computer stands where a thread does, by its qualified id, with a client that asks for its cards (`BotSecretRequests`).
  *
  * `outdated`: the thread's computer runs a Mousse from before routed cards, so they are answered there
  * (`useSecretRequestsElsewhere`).
  */
-export function usePendingSecretRequests(threadId: string | null | undefined, client: SecretsClient, listedOpen = 0): { requests: SecretRequestView[]; outdated: boolean; refresh(): void } {
+export function usePendingSecretRequests(threadId: string | null | undefined, client: Pick<SecretsClient, 'requests'>, listedOpen = 0): { requests: SecretRequestView[]; outdated: boolean; refresh(): void } {
   // Each read is kept with its thread: another thread's cards are never shown or answered while this one's are read.
   const [read, setRead] = useState<{ threadId: string; requests: SecretRequestView[] } | null>(null)
   const [outdated, setOutdated] = useState(false)
@@ -44,7 +45,7 @@ export function usePendingSecretRequests(threadId: string | null | undefined, cl
 
   useEffect(() => {
     const off = window.mousse?.orchestrator?.onSecretRequestsChanged?.((payload) => {
-      if (payload.threadId === threadId) refresh()
+      if ((payload.threadId ?? payload.botId) === threadId) refresh()
     })
     return () => off?.()
   }, [threadId, refresh])

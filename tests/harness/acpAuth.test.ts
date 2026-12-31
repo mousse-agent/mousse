@@ -61,6 +61,7 @@ function setup(agentOptions: AgentOptions, pty?: { available: () => boolean; spa
     profileHome: stateDir,
     installationHome: stateDir,
     stateDir,
+    signedOut: () => false,
     questions: new UserQuestionService(),
     findBinary: () => undefined,
     changed: vi.fn()

@@ -224,6 +224,7 @@ function classify(name: string, input: unknown, ctx: BotChipContext): Classified
       const server = str(args.server)
       return { kind: 'mcp', icon: 'think', live: server ? 'using' : 'using a tool', ...(server ? { detail: shortChipText(server, 30) } : {}) }
     }
+    case 'command_run':
     case 'shell': return { kind: 'tool', icon: 'think', live: 'running a command' }
     case 'make_image': return { kind: 'picture', icon: 'think', live: 'making a picture' }
     // The chat's work and reminders (docs/plans/bot-always-free.md), worded as the bot's own doing: never a hand-off.

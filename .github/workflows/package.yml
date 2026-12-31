@@ -282,8 +282,8 @@ jobs:
       # Setup unpacks the app with the Nsis7z 19.00 plugin, which cannot read 7-Zip's ARM64 filter;
       # the 7-Zip electron-builder packs with picks that filter for arm64 programs, and Setup then
       # installs no Mousse.exe. The x86 BCJ filter is one that plugin reads. x64 keeps the default.
-      # The x64 installer and its update feed keep their names; the arm64 installer is named for its
-      # architecture and has no update feed of its own.
+      # The x64 installer keeps its name; the arm64 installer is named for its architecture, which is
+      # how the updater tells them apart in the one feed they share.
       - run: |
           switch ("$env:PART-$env:ARCH") {
             'app-x64'   { npx electron-builder --win --publish never }
@@ -341,24 +341,19 @@ jobs:
           $out = (& "$env:UNPACKED\mousse-cli.exe" --version | Out-String).Trim()
           $out
           if ($out -ne "mousse-cli $env:VERSION") { throw "Unexpected version output: $out" }
-      # One flat folder. The in-app updater reads latest.yml on stable releases and nightly.yml
-      # on nightlies, and downloads only the changed blocks listed in the .blockmap. Those name
-      # the x64 installer; the arm64 one is collected without a feed.
+      # One flat folder. In-app updates download only the changed blocks listed in the .blockmap. latest.yml goes
+      # to the job that writes the one feed both architectures read; it is not a release file itself, so its
+      # artifact's name does not start with `mousse-`.
       - name: Collect the installer and update files
         if: startsWith(matrix.target, 'app-')
         run: |
-          New-Item -ItemType Directory upload | Out-Null
+          New-Item -ItemType Directory upload, feed | Out-Null
           if (-not (Select-String -Path "$env:UNPACKED\resources\app-update.yml" -SimpleMatch -Quiet 'provider: github')) { throw 'The packaged app has no update feed' }
-          if ($env:ARCH -eq 'x64') {
-            $installer = "Mousse.Setup.$env:VERSION.exe"
-            $channel = if ($env:VERSION -match '-nightly\.') { 'nightly' } else { 'latest' }
-            if (-not (Select-String -Path release\latest.yml -SimpleMatch -Quiet "path: $installer")) { throw "latest.yml does not name $installer" }
-            Copy-Item "release\$installer", "release\$installer.blockmap" upload
-            Copy-Item release\latest.yml "upload\$channel.yml"
-          } else {
-            $installer = "Mousse.Setup.$env:VERSION-$env:ARCH.exe"
-            Copy-Item "release\$installer", "release\$installer.blockmap" upload
-          }
+          $installer = if ($env:ARCH -eq 'x64') { "Mousse.Setup.$env:VERSION.exe" } else { "Mousse.Setup.$env:VERSION-$env:ARCH.exe" }
+          if (-not (Select-String -Path release\latest.yml -SimpleMatch -Quiet "path: $installer")) { throw "latest.yml does not name $installer" }
+          Copy-Item "release\$installer", "release\$installer.blockmap" upload
+          node scripts/mac-update-feed.mjs to-json release\latest.yml "feed\windows-feed-$env:ARCH.json"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Collect the CLI
         if: startsWith(matrix.target, 'cli-')
         run: |
@@ -367,6 +362,48 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.target == 'app-x64' && 'mousse-windows-app' || matrix.target == 'cli-x64' && 'mousse-windows-cli' || matrix.target == 'app-arm64' && 'mousse-windows-arm64-app' || 'mousse-windows-arm64-cli' }}
+          if-no-files-found: error
+          path: upload/*
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: startsWith(matrix.target, 'app-')
+        with:
+          name: windows-feed-${{ env.ARCH }}
+          if-no-files-found: error
+          path: feed/*
+
+  # The in-app updater reads latest.yml on stable releases and nightly.yml on nightlies, on x64 and arm64 alike.
+  # The nightly packages each architecture in a call of its own and writes the feed itself.
+  windows-feed:
+    name: Windows update feed
+    if: contains(inputs.windows-targets, 'app-x64') && contains(inputs.windows-targets, 'app-arm64')
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts/mac-update-feed.mjs
+            scripts/windows-update-feed.mjs
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24.20.0'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: windows-feed-*
+          path: feed
+          merge-multiple: true
+      - name: Write the feed
+        run: |
+          mkdir upload
+          channel=latest; case "$VERSION" in *-nightly.*) channel=nightly ;; esac
+          node scripts/windows-update-feed.mjs "upload/$channel.yml" feed/windows-feed-x64.json feed/windows-feed-arm64.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mousse-windows-feed
           if-no-files-found: error
           path: upload/*
 

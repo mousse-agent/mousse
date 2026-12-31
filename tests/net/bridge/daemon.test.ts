@@ -83,6 +83,9 @@ it.skipIf(process.platform === 'win32')(
         () => cli(homes[1], ['net', 'status']),
         (state) => state.peers.some((peer: any) => peer.node === target && peer.state === 'open')
       )
+      // Off until somebody picks what it may do.
+      const { devices } = await cli(homes[0], ['access'])
+      await cli(homes[0], ['access', 'set', devices[0].device, 'full'])
       const id = newId('rpc'),
         created = await cli(homes[1], ['bridge', 'create', target, 'process thread', '--id', id])
       expect(created.id).toBe(id)

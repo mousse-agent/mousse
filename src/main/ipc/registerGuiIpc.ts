@@ -23,24 +23,29 @@ import type { SubagentForkRequest, SubagentForkResult, SubagentSummary, Subagent
 import type { ThreadBackgroundWork } from '../../shared/backgroundWork'
 import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
-import { GROUP_BOT_BINDING_METHODS, GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten } from '../../shared/groups'
+import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
+import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
+import { RESPONDER_METHODS } from '../../shared/groupResponders'
+import { ROLLUP_METHODS } from '../../shared/groupRollups'
+import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
+import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
+import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
 import { NET_ENGINE_LOCAL_METHODS } from '../../shared/netEngine/local'
 import { asksOf, createInviteAskNotices, INVITE_ASK_IPC } from '../inviteAsks'
 import { BRIDGE_HUB_LOCAL_METHODS } from '../../shared/bridge/types'
-import { BRIDGE_ACTIVITY_METHODS } from '../../shared/bridge/deviceActivity'
 import { BRIDGE_LISTS_METHODS } from '../../shared/bridge/computerProjects'
 import { BOTS_ELSEWHERE_METHODS, BOTS_PERSONAL_V2_METHODS, BOTS_WORK_METHODS } from '../../shared/bots/personal/methods'
 import { REMOTE_THREAD_BROWSER_METHODS } from '../../shared/bots/personal/remoteBrowser'
-import { BOT_DEVICE_METHODS, BOT_OFFERS_SWITCH_METHOD, BOTS_FOR_DEVICE_METHODS } from '../../shared/bots/personal/deviceAccess'
 import { BOT_GRANT_METHODS, BOT_OFFER_METHODS } from '../../shared/bots/personal/offers'
 import { BOT_MARK_METHODS } from '../../shared/bots/personal/marks'
 import { AUTOMATIONS_METHODS, type ScheduledRunEnded } from '../../shared/automations'
 import { SECRET_METHODS } from '../../shared/secretRequests'
 import { COMPUTER_USE_METHODS } from '../../shared/computerUse'
 import { SOURCE_CONTROL_METHODS } from '../../shared/sourceControl'
-import { REMOTE_DEVICES_METHODS } from '../../shared/bridge/remoteDevices'
+import { ACCESS_METHODS } from '../../shared/access'
 import { BUG_REPORT_METHODS } from '../../shared/bugReports'
+import { VOICE_LEARNING_METHODS } from '../../shared/voiceLearning'
 /**
  * Phase 3 GUI IPC: protocol-backed agent-chat/project/thread/queue + Electron-local UI.
  * Does not take a MousseMainService / owner lease.
@@ -48,10 +53,10 @@ import { BUG_REPORT_METHODS } from '../../shared/bugReports'
 
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, powerMonitor, screen, session, shell } from 'electron'
 import { clearBrowserCache } from '../browser/clearBrowserCache'
-import { SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
+import { FILE_TEXT_MAX_BYTES, SAVE_TOO_LARGE_MESSAGE, saveExceedsRequest } from '../../shared/fileAssets'
 import { readAssetInPieces, readAssetStamp, type AssetPiece } from './assetPieces'
-import { readHandedFileInPieces, saveHandedFileCopy, saveHandedFileInPages, saveName, type HandedFilePieceReply } from './handedFiles'
-import type { HandedFileState } from '../../shared/handedFiles'
+import { saveHandedFileCopy, saveHandedFileInPages, saveName } from './handedFiles'
+import type { HandedFileNow } from '../../shared/handedFiles'
 import { attachMediaProtocol, MediaStreamRegistry, type MediaStreamEntry } from './mediaStream'
 import { RemoteAttachments, handedFileKey, handedFilePage, parseHandedFileKey, readCopyPiece, videoTypeOf, type AttachedFilePage } from './remoteAttachments'
 import { REMOTE_BOT_FILE_PAGE_BYTES } from '../../shared/bots/personal/remoteFiles'
@@ -85,12 +90,11 @@ import {
 import { SettingsStore } from '../../mms/settings/SettingsStore'
 import { listEditors, openInEditor, openRemoteInEditor } from '../editors'
 import { afterEarlierSaves } from './saveTurns'
-import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, writeFilePreview } from '../localFiles'
+import { localFileStamp, openLocalPath, readFilePreview, saveFileCopy, savePictureBytes, showFileInFolder, threadFileRemoved, writeFilePreview } from '../localFiles'
 import { createSiteFaviconCache } from '../siteFavicons'
 import { startFileDrag } from './fileDragIpc'
 import { nodeOfThread, remoteRoute } from '../remoteEditorFlow'
-import { EDITOR_PROXY_READY, type RemoteAskResult, type RemoteOpenResult, type RemoteRoute } from '../../shared/remoteEditor'
-import { askForEditorAccess } from '../remoteEditorAsk'
+import { EDITOR_PROXY_READY, type RemoteOpenResult, type RemoteRoute } from '../../shared/remoteEditor'
 import { refreshApplicationMenu } from '../applicationMenu'
 import { setGuestShortcuts } from '../menu/guestShortcutForward'
 import type { ShortcutOverrides } from '../../shared/commands'
@@ -98,12 +102,12 @@ import { DomainRpcError, type TrustedProfileBinding } from '../../mms/protocol/d
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { registerNativeBrowserIpc, type NativeBrowserHost } from '../browser/NativeBrowserHost'
+import type { SpeechConnections } from '../../shared/speechProviders'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
 import { windowConnectionEventChannel } from './windowConnectionEvents'
 import {
   LOCAL_STT_MODELS,
-  PROVIDER_STT_MAX_BYTES,
   type ProviderTranscriptionRequest,
   type ProviderTranscriptionResult
 } from '../../shared/dictation'
@@ -130,7 +134,7 @@ import { setPageKeyboard } from '../zoomShortcuts'
 import { fileFullScreenFor } from '../fileFullScreen'
 import { pickExecutable } from './pickExecutable'
 import { systemClipboard } from '../clipboard/systemClipboard'
-import { discardKeptFile, keepAttachedFile, stageBotAttachment, stageThreadAttachment } from './botAttachments'
+import { dropPastedFile, stagePastedFile } from './pastedFiles'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expandFolderPath, makeProjectFolder } from './projectFolders'
@@ -162,6 +166,8 @@ import { NotificationThreadIndex } from '../notifications/threadNotificationTarg
 import { seenReporter, showsDone } from './threadSeen'
 import { playThreadCompletionSound } from '../notifications/completionSound'
 import { VoiceChatQuiet } from '../notifications/voiceChatQuiet'
+import { GroupAlerts, notificationBody, type GroupAlert } from '../notifications/groupAlerts'
+import { GroupPrivateAlerts } from '../notifications/groupPrivateAlerts'
 import { AttentionCounts, showAttentionCount } from '../attentionBadge'
 import type {
   CreateScheduledJobInput,
@@ -197,6 +203,7 @@ import type {
   OrchestratorSendInput,
   OrchestratorSteerResult,
   PermissionMode,
+  ThreadForkOptions,
   ScheduledJobPatch,
   ScheduledSettingsUpdate,
   ScheduledWebhookDeliveryLog,
@@ -222,6 +229,9 @@ import { describeLinkError } from '../mms/guiConnectionLog'
 import { QuietTurnWatch } from '../mms/quietTurnWatch'
 import { ComputerWait } from '../mms/computerWait'
 import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionWait'
+import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
+import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS, needsSystemConsent } from '../../shared/groupPermissions'
+import { confirmGroupChange } from './groupConsent'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -231,6 +241,7 @@ import type {
   CreatePullRequestResult,
   PullRequestActionResult,
   PullRequestBaseBranches,
+  PullRequestCheckLog,
   PullRequestDetail,
   PullRequestDraft,
   PullRequestFormInput,
@@ -246,9 +257,17 @@ import type {
   StartPullRequestThreadInput,
   StartPullRequestThreadResult
 } from '../../shared/pullRequests'
+import type { IssueRead } from '../../shared/issues'
+import type { PullRequestCommits, PullRequestFileContent, PullRequestFiles } from '../../shared/pullRequestFiles'
+import type { PullRequestGuide } from '../../shared/pullRequestGuide'
+import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
+import type { PullRequestChange, PullRequestChanged, PullRequestChoiceKind, PullRequestChoices, PullRequestTarget } from '../../shared/pullRequestChanges'
 import type {
   GitHubCreateRepositoryInput
 } from '../../shared/github'
+
+const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust'])
 
 
 export interface GuiIpcServices {
@@ -280,7 +299,7 @@ export interface GuiIpcServices {
    */
   devDropTurnEnd?: boolean
   /** What each profile's window last showed, for the next launch to show before the service answers. */
-  warmStart?: Pick<WarmStartCache, 'observe' | 'noteProfile' | 'noteProjectIcon' | 'noteAppInfo' | 'view' | 'lastActiveThread' | 'forget'>
+  warmStart?: Pick<WarmStartCache, 'observe' | 'noteProfile' | 'noteAccount' | 'noteProjectIcon' | 'noteAppInfo' | 'view' | 'lastActiveThread' | 'forget'>
 }
 
 let activeGuiMms: GuiMmsController | null = null
@@ -316,36 +335,39 @@ const EARLIER_PAGE_MESSAGES = 300
  */
 export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new Set([
   ...GROUP_CHAT_METHODS,
+  ...GROUP_MESSAGE_METHODS,
+  ...GROUP_PERMISSION_METHODS,
   ...GROUP_EDIT_METHODS,
+  ...GROUP_FILE_METHODS,
   ...GROUP_SERVER_METHODS,
+  'groups.server.review',
+  'groups.server.trust',
   ...GROUP_TRANSFER_METHODS,
-  ...GROUP_BOT_BINDING_METHODS,
+  ...GROUP_BOT_NOTES_METHODS,
+  ...GROUPS_COMPUTER_LOCAL_METHODS,
+  ...RESPONDER_METHODS,
+  ...ROLLUP_METHODS,
+  ...CHANNEL_SCHEDULE_METHODS,
   'groups.capabilities',
-  // Cross-member bots in Group info; MMS still checks what the child advertised (Rule 7).
-  'groups.bots.prepare',
-  'groups.bots.register',
-  'groups.bots.approve',
-  'groups.bots.pending',
-  'groups.bots.remove',
-  'groups.bots.look',
+  // Bots in Group info; MMS still checks what the child advertised (Rule 7).
+  ...GROUP_BOT_METHODS,
   'groups.watch',
   'groups.unwatch',
+  'groups.away',
   'groups.cached',
+  ...GROUP_UNSENT_METHODS,
   ...HOSTED_GROUP_METHODS,
   ...NET_LOCAL_METHODS,
   ...NET_ENGINE_LOCAL_METHODS,
   ...ROLLOUT_METHOD_LIST,
   ...BRIDGE_HUB_LOCAL_METHODS,
-  ...BRIDGE_ACTIVITY_METHODS,
+  'threads.senders',
   ...BRIDGE_LISTS_METHODS,
   ...BOTS_PERSONAL_V2_METHODS,
   ...BOTS_ELSEWHERE_METHODS,
   ...REMOTE_THREAD_BROWSER_METHODS,
   ...BOT_MARK_METHODS,
   ...BOTS_WORK_METHODS,
-  ...BOT_DEVICE_METHODS,
-  BOT_OFFERS_SWITCH_METHOD,
-  ...BOTS_FOR_DEVICE_METHODS,
   ...BOT_OFFER_METHODS,
   ...BOT_GRANT_METHODS,
   ...AUTOMATIONS_METHODS,
@@ -354,11 +376,19 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...SOURCE_CONTROL_METHODS,
   'projects.setSettings',
   'projects.quickActions',
+  'links.preview',
   'quickActions.get',
   'quickActions.change',
   'projects.open',
-  ...REMOTE_DEVICES_METHODS,
+  ...ACCESS_METHODS,
+  'devices.read',
+  'devices.way',
+  'devices.answer',
+  'devices.ask',
+  'devices.update',
+  'devices.updateStatus',
   ...BUG_REPORT_METHODS,
+  ...VOICE_LEARNING_METHODS,
   ...SPEECH_HOST_METHODS,
   ...SPEECH_REMOTE_METHODS,
   ...WORKFLOW_RUN_METHODS,
@@ -378,7 +408,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   'skills.importPackage', 'skills.exportPackage',
   'mcp.create', 'mcp.update', 'mcp.read', 'mcp.enable', 'mcp.delete',
   'mcp.testConnection', 'mcp.beginAuth', 'mcp.cancelAuth', 'mcp.revokeAuth',
-  'orchestrator.sendAccepted', 'threads.noteHeard', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.setMute', 'threads.setHide', 'threads.chainHold',
+  'orchestrator.sendAccepted', 'threads.noteHeard', 'threads.voiceAnswer', 'computers.threadFiles', 'runs.resumeNow', 'runs.cancelPause', 'threads.goal', 'threads.setHidden', 'threads.setMute', 'threads.setHide', 'threads.chainHold',
   'threads.dismissArchiveKept',
   'ownerAddress.set', 'ownerAddress.shown'
 ])
@@ -463,6 +493,11 @@ function registerHandler(
 /** An activity event the service marked as a turn a person stopped (theirs, or the one that launched it). */
 function stoppedByPerson(data: unknown): boolean {
   return (data as { stoppedByPerson?: unknown } | null)?.stoppedByPerson === true
+}
+
+/** Whether an activity event says the work finished. A thread of another computer seen there at once is idle by the time it is told here. */
+function workFinished(state: ThreadActivityState, data: unknown): boolean {
+  return state === 'completed' || (state === 'idle' && (data as { finished?: unknown } | null)?.finished === true)
 }
 
 /** A secret request that just opened in a thread (`secrets.requests.changed` with `opened`). */
@@ -606,10 +641,14 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.instances.modelRoute': 'route',
   'providers.instances.setModelRoute': 'route',
   'providers.instances.addPreview': '.',
+  'providers.instances.computerSignIns': 'state',
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
-  'providers.local.checkTools': '.'
+  'providers.local.checkTools': '.',
+  'providers.speechConnections': '.',
+  'providers.setSpeechKey': 'ok',
+  'providers.refreshSpeechModels': 'ok'
 })
 
 export function registerGuiIpc(
@@ -675,7 +714,13 @@ export function registerGuiIpc(
     }
   }
 
-  registerHandler('platform:request', async (_event, request: unknown): Promise<PlatformResponse<unknown>> => {
+  // Bind the native review to this exact window frame, profile and request.
+  // A later review supersedes any earlier prompt, even if it finishes first.
+  const serverReviews = new WeakMap<object, {
+    current(): boolean
+    candidate?: import('../../shared/groups').ReviewedServer & { candidateId: string }
+  }>()
+  registerHandler('platform:request', async (event, request: unknown): Promise<PlatformResponse<unknown>> => {
     try {
       if (!request || typeof request !== 'object' || Array.isArray(request)) {
         throw new PlatformRequestError('platform_invalid_request', 'Expected a platform request object')
@@ -693,8 +738,49 @@ export function registerGuiIpc(
       try { encoded = JSON.stringify(params ?? null) } catch {
         throw new PlatformRequestError('platform_invalid_params', 'Platform parameters must be JSON')
       }
-      if (Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
+      // Who a channel or a bot is for grows with the Group. The connection to the service has its own limit.
+      if (!GROUP_ACCESS_METHODS.has(method) && Buffer.byteLength(encoded, 'utf8') > 512 * 1024) {
         throw new PlatformRequestError('platform_params_too_large', 'Platform parameters exceed the size limit')
+      }
+      const binding = guiMms.getWindowBinding()
+      const askedFor = binding?.profileId
+      const sameProfile = () => {
+        const now = guiMms.getWindowBindingForSender(event.sender.id)
+        return binding && now?.profileId === binding.profileId && now.epoch === binding.epoch
+      }
+      let reviewed: ReturnType<typeof serverReviews.get>
+      if (GROUP_WINDOW_METHODS.has(method)) {
+        const window = BrowserWindow.getAllWindows().find((win) => win.webContents === event.sender)
+        const frame = event.senderFrame
+        const current = () => window && !window.isDestroyed() && windows.roleOf(window) !== 'pill' &&
+          frame && frame === window.webContents.mainFrame && sameProfile()
+        if (!window || !current()) throw new PlatformRequestError('access_denied', 'A local window is required')
+        if (method === 'groups.server.review') {
+          reviewed = { current: () => !!current() }
+          serverReviews.set(event.sender, reviewed)
+        }
+        const consentMethod = method === 'groups.computers.bots.add' ? 'groups.personal.add' : method
+        if (GROUP_CONSENT_METHODS.has(consentMethod)) {
+          const trust = method === 'groups.server.trust'
+          const review = trust ? serverReviews.get(event.sender) : undefined
+          const candidate = review?.candidate
+          const matches = () => !!candidate && review === serverReviews.get(event.sender) &&
+            review?.current() && candidate.expires > Date.now()
+          if (trust) {
+            const input = params as { candidateId?: unknown; fingerprint?: unknown }
+            if (!review || !candidate || !matches() || candidate.candidateId !== input?.candidateId ||
+                candidate.fingerprint !== input?.fingerprint)
+              throw new PlatformRequestError('not_confirmed', 'Review this server again')
+            review.candidate = undefined
+          }
+          const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
+          if (!capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
+          const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
+            (await confirmGroupChange(window, candidate) && window.isFocused()))
+          if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
+          if (!confirmed) throw new PlatformRequestError('not_confirmed', 'Group change was not confirmed')
+        }
       }
       const botSend = method === 'bots.chat.send' ? params as Record<string, unknown> | undefined : undefined
       let value: unknown
@@ -703,7 +789,22 @@ export function registerGuiIpc(
         value = await sendWithSpokenHint('bots.chat.send', body, spoken)
       } else {
         value = await guiMms.request(method, params)
+        if (method.startsWith('groups.')) value = await wholeGroupReply(value, (input) => guiMms.request(GROUP_REPLY_PART, input))
+        const muted = method === 'groups.channels.mute' ? params as { groupId: string; channelId: string; muted: boolean } : undefined
+        if (muted?.muted && askedFor) groupAlerts.hush(askedFor, muted.groupId, muted.channelId)
       }
+      // The profile button's account, for the next start. A window's first request binds it; one that changed profile
+      // while this was asked is not noted.
+      const answeredFor = guiMms.getWindowBinding()?.profileId
+      if (GROUP_WINDOW_METHODS.has(method) && !sameProfile())
+        throw new PlatformRequestError('unavailable', 'Window changed')
+      if (reviewed) {
+        if (!reviewed.current() || serverReviews.get(event.sender) !== reviewed)
+          throw new PlatformRequestError('unavailable', 'Server review changed')
+        const { host, fingerprint, candidateId, expires, network } = value as NonNullable<typeof reviewed.candidate>
+        reviewed.candidate = { host, fingerprint, candidateId, expires, network }
+      }
+      if (method === 'netEngine.status' && (askedFor ?? answeredFor) === answeredFor) warmStart?.noteAccount(answeredFor, value)
       return {
         ok: true,
         value: method === 'chatReferences.resolve'
@@ -1097,30 +1198,65 @@ export function registerGuiIpc(
     viewedBots.set(event.sender.id, typeof botId === 'string' && botId ? botId : null)
   })
 
+  // The Group channel each window has on screen, so its messages don't notify while the person looks at it.
+  const viewedGroups = new Map<number, string>()
+  const groupChannel = (groupId: string, channelId: string): string => `${groupId}/${channelId}`
+  registerHandler('notifications:viewGroup', async (event, at: unknown) => {
+    const { groupId, channelId } = (at ?? {}) as { groupId?: unknown; channelId?: unknown }
+    if (typeof groupId === 'string' && typeof channelId === 'string') viewedGroups.set(event.sender.id, groupChannel(groupId, channelId))
+    else viewedGroups.delete(event.sender.id)
+  })
+  // Kept until closed: Electron drops the click of a notification that was collected. The oldest go first.
+  const groupBanners = new Set<Notification>()
+  const showsProfile = (win: BrowserWindow, profileId: string): boolean =>
+    !win.isDestroyed() && guiMms.getWindowBindingForSender(win.webContents.id)?.profileId === profileId
+  const askGroups = (win: BrowserWindow, method: string, params: object): Promise<unknown> => guiMms.runWithSender(win.webContents, async () =>
+    wholeGroupReply(await guiMms.request(method, params), (input) => guiMms.request(GROUP_REPLY_PART, input)))
+  const groupAlerts = new GroupAlerts<BrowserWindow>({
+    request: askGroups,
+    wanted: (win, profileId) => showsProfile(win, profileId) && Notification.isSupported() &&
+      (windowSettings.get(win.webContents.id) ?? settings.get()).notifications?.groupMessages !== false,
+    viewing: (profileId, groupId, channelId) => BrowserWindow.getAllWindows().some((win) =>
+      showsProfile(win, profileId) && win.isFocused() && viewedGroups.get(win.webContents.id) === groupChannel(groupId, channelId)),
+    show: showGroupAlert
+  })
+  const privateAlerts = new GroupPrivateAlerts<BrowserWindow>({
+    request: askGroups,
+    wanted: (win, profileId, kind) => {
+      const { notifications } = windowSettings.get(win.webContents.id) ?? settings.get()
+      return showsProfile(win, profileId) && Notification.isSupported() &&
+        (kind === 'private' ? notifications?.groupMessages !== false : threadNotificationChannels(notifications, 'question').system)
+    },
+    // What waits for an OK is in the list beside every page.
+    viewing: (profileId, at) => BrowserWindow.getAllWindows().some((win) => showsProfile(win, profileId) && win.isFocused() &&
+      (!at || viewedGroups.get(win.webContents.id) === groupChannel(at.groupId, at.channelId))),
+    show: showGroupAlert
+  })
+  function showGroupAlert(win: BrowserWindow, profileId: string, { title, body, ...at }: GroupAlert): void {
+    const audible = threadNotificationChannels((windowSettings.get(win.webContents.id) ?? settings.get()).notifications, 'completed').sound
+    const notification = new Notification({ title, body: notificationBody(body),
+      silent: !audible || process.platform === 'win32', ...(audible && process.platform === 'darwin' ? { sound: 'Ping' } : {}) })
+    notification.on('click', () => {
+      groupBanners.delete(notification)
+      if (win.isDestroyed()) return
+      if (win.isMinimized()) win.restore()
+      win.show()
+      win.focus()
+      if (showsProfile(win, profileId)) win.webContents.send('notifications:openGroup', at)
+    })
+    notification.on('close', () => { groupBanners.delete(notification) })
+    groupBanners.add(notification)
+    if (groupBanners.size > 50) groupBanners.delete(groupBanners.values().next().value!)
+    notification.show()
+    if (audible && process.platform === 'win32') playThreadCompletionSound()
+  }
+
   /** Another of the user's computers opened its editor on this one for the first time (an SSH login here): a desktop notification. */
   const notifyRemoteEditor = (device: string): void => {
     if (!Notification.isSupported()) return
     const notification = new Notification({
       title: 'Mousse',
       body: `${device} opened an editor connection to this computer. It is the same as shell access, and you can turn it off for ${device} in Devices.`
-    })
-    notification.on('click', () => {
-      const win = getMainWindow()
-      if (win && !win.isDestroyed()) {
-        if (win.isMinimized()) win.restore()
-        win.show()
-        win.focus()
-      }
-    })
-    notification.show()
-  }
-
-  /** Another of the user's computers asks to open its editor here (shell access): a desktop notification; the window holds the Allow / Not now prompt. */
-  const notifyRemoteEditorAsk = (device: string): void => {
-    if (!Notification.isSupported()) return
-    const notification = new Notification({
-      title: 'Mousse',
-      body: `Let ${device}’s editor connect to this computer? Gives shell access.`
     })
     notification.on('click', () => {
       const win = getMainWindow()
@@ -1399,7 +1535,7 @@ export function registerGuiIpc(
         // owning subagent is still active. Requiring a previous working or
         // waiting state dings exactly once per work cycle.
         if (isThreadActivityActive(previousState)) {
-          if (state === 'completed') {
+          if (workFinished(state, event.data)) {
             notifyThread(event.threadId, 'completed', currentPresentation().getActiveThreadId())
           } else if (state === 'awaiting_input') {
             if (!supervisedWait(event.data)) notifyThread(event.threadId, 'question', currentPresentation().getActiveThreadId())
@@ -1506,7 +1642,6 @@ export function registerGuiIpc(
       const threadName = typeof info?.threadName === 'string' ? info.threadName : ''
       if (info?.kind === 'remote-terminal') notifyRemoteTerminal(device, threadName)
       if (info?.kind === 'remote-editor') notifyRemoteEditor(device)
-      if (info?.kind === 'remote-editor-ask') notifyRemoteEditorAsk(device)
       if (info?.kind === 'remote-work') notifyRemoteWork(device, threadName)
       if (info?.kind === 'remote-project') notifyRemoteProject(device, typeof info.projectName === 'string' ? info.projectName : '')
     }
@@ -1549,7 +1684,12 @@ export function registerGuiIpc(
     }
     // The daemon sent it on this window's own connection, so only this window gets it.
     const forward = windowConnectionEventChannel(event, isPill)
-    if (forward) win.webContents.send(forward.channel, forward.payload)
+    if (!forward) return
+    win.webContents.send(forward.channel, forward.payload)
+    if (event.type === 'groups.watch') {
+      groupAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+      privateAlerts.heard(win, binding.profileId, event.data as GroupWatchEvent)
+    }
   })
   // A window's call reached a method that stays on the computer it is called on, with a thread of another computer:
   // the window that made it shows which computer the action happens on (`GuiMmsController.request`), unless it has
@@ -1571,7 +1711,7 @@ export function registerGuiIpc(
           const pill = services.pill?.getWindow()
           if (pill?.window === win) pill.recordingStarted()
         }
-        if (replay && event.type === 'voice.end') return
+        if (replay && event.type === 'voice.ask') return
         forwardPillEvent(event, pillPresentation(win), (channel, data) => win.webContents.send(channel, data), pillFollowedBots.get(win))
       }
       return
@@ -1624,9 +1764,18 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.changed' && (change.reason === 'send' || change.reason === 'list' || change.reason === 'disconnect')) {
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
+      if (change?.kind === 'groups.bots') {
+        const { groupId, node } = event.data as { groupId?: string; node?: string }
+        target('groups:bots', { groupId, node })
+      }
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten
         target('groups:forgotten', { profileId: binding.profileId, groupId, channelId, before })
+        // Only messages past their time (`before`) says nothing about access.
+        if (before === undefined) {
+          groupAlerts.hush(binding.profileId, groupId, channelId)
+          privateAlerts.hush()
+        }
       }
     }
     const activity = activityForWindow(win, binding.profileId)
@@ -1663,7 +1812,7 @@ export function registerGuiIpc(
       !registryListOf(event.data, event.type === 'agents.updated' ? 'agents' : 'tasks')
     ) requestCatchUp(senderId, REGISTRY_OMITTED, REGISTRY_OMITTED_DELAY_MS)
     // routeWindowState already broadcast activity and turn state updates; bridging them again would duplicate every IPC.
-    if (!routedState && !(replay && event.type === 'voice.end')) {
+    if (!routedState && !(replay && event.type === 'voice.ask')) {
       bridgeProtocolEvent(
         event,
         target,
@@ -1680,7 +1829,7 @@ export function registerGuiIpc(
       // A turn a person stopped (theirs, or the thread that launched it) is not announced to them as stopped.
       // A workflow's step may ask long after the turn that started it ended: news on a thread that was at rest.
       if (!replay && (isThreadActivityActive(previousActivity) || (state === 'awaiting_input' && previousActivity !== state)) && state && !isThreadActivityActive(state) && !(scheduledTurn && state !== 'awaiting_input') && !(state === 'idle' && stoppedByPerson(event.data)) && !(state === 'awaiting_input' && supervisedWait(event.data))) {
-        const kind: ThreadNotificationKind = state === 'completed'
+        const kind: ThreadNotificationKind = workFinished(state, event.data)
           ? 'completed'
           : state === 'awaiting_input'
             ? 'question'
@@ -2897,6 +3046,9 @@ export function registerGuiIpc(
     return clearBrowserCache({ userDataPath: app.getPath('userData'), partitions, fromPartition: (partition) => session.fromPartition(partition) })
   })
 
+  registerStorageHandler('storage:archivedFiles', async () => guiMms.request('storage.archivedFiles', {}, 2 * 60_000))
+  registerStorageHandler('storage:removeArchivedFiles', async () => guiMms.request('storage.removeArchivedFiles', {}, 15 * 60_000))
+
   registerHandler('projects:list', async () => {
     const res = await guiMms.request<{ projects: unknown[] }>('projects.list')
     return res.projects
@@ -3125,8 +3277,12 @@ export function registerGuiIpc(
   const presentationBootstraps = new Map<string, Promise<void>>()
   registerHandler('threads:initialize', (event) => {
     if (isPillSender(event.sender.id)) throw new Error('The pill has its own thread view.')
-    const binding = guiMms.getWindowBindingForSender(event.sender.id)
-    if (!binding) throw new Error('Window MMS profile binding is unavailable')
+    if (!guiMms.getWindowBindingForSender(event.sender.id)) throw new Error('Window MMS profile binding is unavailable')
+    return guiMms.untilAnswered(() => initializeThreads(event))
+  })
+  const initializeThreads = async (event: Electron.IpcMainInvokeEvent): Promise<void> => {
+    // Asked again, the window may be on a new connection by now, with a binding of its own.
+    const binding = guiMms.getWindowBindingForSender(event.sender.id) ?? await guiMms.prepareWindow(event.sender)
     const key = `${event.sender.id}:${binding.profileId}:${binding.epoch}`
     const pending = presentationBootstraps.get(key)
     if (pending) return pending
@@ -3142,15 +3298,20 @@ export function registerGuiIpc(
       event.sender.send(channel, data)
     }
     warmStart?.noteProfile(binding.profileId)
-    const promise = bootstrapPresentation(guiMms, currentPresentation(), target, {
+    const presentation = currentPresentation()
+    presentation.enterProfile(binding.profileId)
+    const promise = bootstrapPresentation(guiMms, presentation, target, {
       isCurrent,
       onTurnSnapshot: syncDaemonTurnSnapshot,
       // A new window opens on the thread this profile's window showed last, as its warm start showed it.
       preferThreadId: warmStart?.lastActiveThread(binding.profileId) ?? undefined
     }).finally(() => presentationBootstraps.delete(key))
     presentationBootstraps.set(key, promise)
-    return promise
-  })
+    await promise
+    // A connection opened again meanwhile dropped what the old one was still sending: the window is filled from the new one.
+    const now = guiMms.getWindowBindingForSender(event.sender.id)
+    if (now?.profileId === binding.profileId && now.epoch !== binding.epoch && !event.sender.isDestroyed()) await initializeThreads(event)
+  }
 
   /** Monotonic generation so rapid switches drop stale snapshot replies. */
   let selectGeneration = 0
@@ -3236,9 +3397,11 @@ export function registerGuiIpc(
   }
 
   /** `opts.node`: create the chat on another of the user's computers; the daemon sends the call there. */
-  const createParams = (name: string | undefined, projectId: string | undefined, opts: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
+  const createParams = (name: string | undefined, projectId: string | undefined, opts: { requestId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> } | undefined) => ({
     name: name?.trim() || 'New Chat',
     projectId,
+    // The window shows the chat already, under the id that follows from this: asking again makes no second one.
+    ...(typeof opts?.requestId === 'string' ? { requestId: opts.requestId } : {}),
     ...(typeof opts?.worktreeEnabled === 'boolean' ? { worktreeEnabled: opts.worktreeEnabled } : {}),
     ...(typeof opts?.node === 'string' && opts.node ? { node: opts.node } : {}),
     // A private thread stays on this computer; the daemon refuses one sent to another computer.
@@ -3247,14 +3410,14 @@ export function registerGuiIpc(
     // own computer makes one.
     ...(opts?.incognito === true ? { incognito: true } : {}),
     ...(opts?.answeredAs !== undefined ? { answeredAs: opts.answeredAs } : {}),
-    ...(typeof opts?.expiresAt === 'string' ? { expiresAt: opts.expiresAt, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
+    ...(typeof opts?.expiryMs === 'number' ? { expiryMs: opts.expiryMs, ...(opts.expiryStopsRun === true ? { expiryStopsRun: true } : {}) } : {}),
     // A new worktree started from another branch, on this computer or another (one too old to take it refuses the create).
     ...(typeof opts?.baseBranch === 'string' && opts.baseBranch ? { baseBranch: opts.baseBranch } : {}),
     // A new chat of this window takes its project's remembered choices; another computer is never asked to.
     ...(opts?.rememberedChoices === true && !opts.node ? { rememberedChoices: true } : {}),
-    // The model and mode the composer shows; another computer's create takes neither, so they are set there afterwards.
-    ...(opts?.model && !opts.node ? { model: opts.model } : {}),
-    ...(typeof opts?.permissionMode === 'string' && !opts.node ? { permissionMode: opts.permissionMode } : {}),
+    // The model and mode the composer shows.
+    ...(opts?.model ? { model: opts.model } : {}),
+    ...(typeof opts?.permissionMode === 'string' ? { permissionMode: opts.permissionMode } : {}),
     // Which of them the person picked, so only those are remembered for the project.
     ...(Array.isArray(opts?.picked) && opts.picked.length && !opts.node ? { picked: opts.picked } : {}),
     // A chat created for a message being sent is listed at once; a chat on another computer is listed when its message arrives.
@@ -3263,7 +3426,7 @@ export function registerGuiIpc(
     ...(opts?.prepare === true && opts.node ? { prepare: true } : {})
   })
 
-  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
+  registerHandler('threads:create', async (_e, name?: string, projectId?: string, opts?: { requestId?: string; worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiryMs?: number; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
       'threads.create',
       createParams(name, projectId, opts)
@@ -3272,21 +3435,6 @@ export function registerGuiIpc(
     else broadcastIfRouted([projectId], res)
     return res.thread
   })
-
-  registerHandler(
-    'threads:createAndSelect',
-    async (event, name?: string, projectId?: string, opts?: { worktreeEnabled?: boolean; node?: string; localOnly?: boolean; incognito?: boolean; answeredAs?: ThreadAnsweredAsInput; expiresAt?: string; expiryStopsRun?: boolean; baseBranch?: string; started?: boolean; prepare?: boolean; rememberedChoices?: boolean; model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode; picked?: Array<'model' | 'permissionMode' | 'worktreeEnabled'> }) => {
-      assertCanSelectThread(event.sender.id)
-      const res = await guiMms.request<{ thread: { id: string }; threads: unknown[] }>(
-        'threads.create',
-        createParams(name, projectId, opts)
-      )
-      if (opts?.node) broadcast('threads:updated', threadListPayload(res))
-      else broadcastIfRouted([projectId], res)
-      await selectThread(res.thread.id)
-      return res.thread
-    }
-  )
 
   registerHandler('threads:select', async (_event, threadId: string) => {
     await selectThread(threadId)
@@ -3340,7 +3488,7 @@ export function registerGuiIpc(
   })
   // What each file a reply hands the person (`files_attach`) is now. Reading and saving one: with the attachment copies below.
   registerHandler('threads:handedFileStates', async (_e, threadId: string, messageId: string) =>
-    guiMms.request<{ files: Array<{ id: string; state: HandedFileState }> }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))
+    guiMms.request<{ files: HandedFileNow[] }>('thread.handedFileStates', withThreadId({ messageId }, threadId)))
 
   // What a window has in view may be older than what happened on the other computer once a call there is
   // not confirmed ("may have happened"): read it again.
@@ -3389,8 +3537,8 @@ export function registerGuiIpc(
   })
 
   // `/fork`: the same fork agents make with `thread_fork`, after the thread's latest finished turn. Fork on a turn
-  // passes that turn's run: the fork starts after it, from the code it left.
-  registerHandler('threads:fork', async (event, threadId: string, options?: { atRunId?: string }) => {
+  // passes that turn's run: the fork starts after it, from the code it left. "Fork in <mode>" names the fork's mode.
+  registerHandler('threads:fork', async (event, threadId: string, options?: ThreadForkOptions) => {
     assertCanSelectThread(event.sender.id)
     const atRunId = typeof options?.atRunId === 'string' && options.atRunId ? options.atRunId : undefined
     const run = atRunId ? (await guiMms.request<{ run: { ordinal: number; threadId: string } }>('runs.get', { threadId, runId: atRunId })).run : undefined
@@ -3399,6 +3547,8 @@ export function registerGuiIpc(
     const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: run ? run.ordinal : 'latest_stable',
+      ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      ...(options?.model ? { model: options.model } : {}),
       clientRequestId: randomUUID()
     })
     if (isQualifiedId(threadId)) {
@@ -3410,15 +3560,19 @@ export function registerGuiIpc(
   })
 
   // A side chat: a fork of the thread as it is now, kept in its side panel. The open thread stays open. A side chat of a
-  // thread on another computer is made there, and reaches this computer's lists with that computer's next list.
-  registerHandler('threads:newSideChat', async (_e, threadId: string) => {
-    const forked = await guiMms.request<{ threadId: string }>('thread.fork', {
+  // thread on another computer is made there, and reaches this computer's lists with that computer's next list. The
+  // window shows it under `sideChatId` already; the id is also the request's, so asking again makes no second one.
+  registerHandler('threads:newSideChat', async (_e, threadId: string, sideChatId: string, options?: Pick<ThreadForkOptions, 'permissionMode' | 'model'>) => {
+    const forkId = unqualifyId(sideChatId)
+    await guiMms.request('thread.fork', {
       sourceThreadId: threadId,
       atRunOrdinal: 'latest_stable',
       sideChat: true,
-      clientRequestId: randomUUID()
+      forkId,
+      ...(options?.permissionMode ? { permissionMode: options.permissionMode } : {}),
+      ...(options?.model ? { model: options.model } : {}),
+      clientRequestId: forkId
     })
-    return { threadId: forked.threadId }
   })
 
   // A thread in the side panel is also shown in this window. It gets live events and keeps the same daemon lease
@@ -3507,41 +3661,21 @@ export function registerGuiIpc(
     }
   })
   /**
-   * Gives a new chat's thread the model and then the permission mode its composer showed, each only while the thread's
-   * settings revision is still the one the window last had (`ifRevision`): the one `threads.create` returned, then the one
-   * each set returned. Nothing is retried. Any refusal (a change made elsewhere meanwhile, a computer too old to take
-   * `ifRevision`, any other failure) stops it and answers with the code and the thread as it now is, so the window shows
-   * what the thread really has and sends nothing.
+   * Gives a new chat's thread the model its composer showed, only while the thread's settings revision is still the one
+   * the window last had (`ifRevision`). Nothing is retried. Any refusal answers with the code and the thread as it now
+   * is, so the window shows what the thread really has and sends nothing.
    */
-  registerHandler('threads:applySettings', async (_e, threadId: string, settings: { model?: { instanceId?: string; llmProvider: string; model: string; effort?: string }; permissionMode?: PermissionMode }, ifRevision: number) => {
-    let revision = ifRevision
-    let thread: { settingsRevision?: number } | undefined
-    const set = async (method: 'threads.setModel' | 'threads.setPermissionMode', params: Record<string, unknown>) => {
-      const res = await guiMms.request<{ thread: { settingsRevision?: number }; threads?: unknown[] }>(method, { threadId, ...params, ifRevision: revision })
-      if (Array.isArray(res.threads)) broadcast('threads:updated', threadListPayload(res))
-      // A computer that took `ifRevision` answers with the new revision; without it, the next set can't be conditional.
-      if (typeof res.thread?.settingsRevision !== 'number') throw Object.assign(new Error('The computer did not say which revision it applied.'), { code: 'computer_outdated' })
-      thread = res.thread
-      revision = res.thread.settingsRevision
-    }
+  registerHandler('threads:applyModel', async (_e, threadId: string, model: NonNullable<ThreadForkOptions['model']>, ifRevision: number) => {
     try {
-      if (settings.model) await set('threads.setModel', { model: settings.model })
-      if (settings.permissionMode) await set('threads.setPermissionMode', { mode: settings.permissionMode })
-      return { ok: true, ...(thread ? { thread } : {}) }
+      const res = await guiMms.request<{ thread: { settingsRevision?: number }; threads?: unknown[] }>('threads.setModel', { threadId, model, ifRevision })
+      if (Array.isArray(res.threads)) broadcast('threads:updated', threadListPayload(res))
+      return { ok: true, thread: res.thread }
     } catch (error) {
       const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string' ? (error as { code: string }).code : 'failed'
       let current: unknown
       try { current = (await guiMms.request<{ thread: unknown }>('threads.get', { threadId })).thread } catch { current = undefined }
       return { ok: false, code, message: error instanceof Error ? error.message : String(error), ...(current ? { thread: current } : {}) }
     }
-  })
-  registerHandler('threads:setPermissionMode', async (_e, threadId: string, mode: PermissionMode) => {
-    const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
-      'threads.setPermissionMode',
-      { threadId, mode }
-    )
-    broadcastIfRouted([threadId], res)
-    return res.thread
   })
   registerHandler('threads:setExpiry', async (_e, threadId: string, expiresAt: string | null, stopsRun?: boolean) => {
     const res = await guiMms.request<{ thread: unknown; threads: unknown[] }>(
@@ -4029,6 +4163,7 @@ export function registerGuiIpc(
     }
   })
 
+  registerHandler('app:flushStorage', (event) => event.sender.session.flushStorageData())
   registerHandler('app:gitSetup', () => guiMms.gitPrerequisite)
   registerHandler('app:installGit', (event) => {
     if (event.senderFrame !== event.sender.mainFrame || !BrowserWindow.fromWebContents(event.sender)) {
@@ -4047,7 +4182,7 @@ export function registerGuiIpc(
   // binding. The renderer supplies only an id/slug; daemon admission resolves
   // the owned profile root and changes the sender's session epoch.
   registerHandler('profiles:list', async () => {
-    const listed = await guiMms.request<{ profiles?: ProfilePublicDto[] }>('profiles.list')
+    const listed = await guiMms.untilAnswered(() => guiMms.request<{ profiles?: ProfilePublicDto[] }>('profiles.list'))
     // The bound profile's name, colour and avatar, for the warm start's profile button.
     const bound = guiMms.getWindowBinding()?.profileId
     const profile = bound ? listed?.profiles?.find((entry) => entry?.id === bound) : undefined
@@ -4085,7 +4220,7 @@ export function registerGuiIpc(
     }
     inviteAsks.shown(id, profileId, invitation, shown)
   })
-  registerHandler('profiles:status', () => guiMms.request('profiles.status'))
+  registerHandler('profiles:status', () => guiMms.untilAnswered(() => guiMms.request('profiles.status')))
   registerHandler('profiles:bind', async ({ sender }, profile: string) => {
     const result = await guiMms.request('profiles.bind', { profile })
     if (!sender.isDestroyed()) sender.send('meetings:activeChanged')
@@ -4143,11 +4278,16 @@ export function registerGuiIpc(
   const canonicalFileParams = (include: boolean, threadId?: string | null) =>
     include && !(threadId && isQualifiedId(threadId)) ? { includeCanonicalPath: true } : {}
 
-  // A read answers the folder and revision of the file; `folder` is the one an open file was read in.
+  // Another computer holds every path to its folder already.
+  const containedParams = (contained: boolean, threadId?: string | null) =>
+    contained && !(threadId && isQualifiedId(threadId)) ? { contained: true } : {}
+
+  // A read answers the folder and revision of the file. An open file is read again with both: `folder` must still be
+  // the one it was read in, and the text is left out while the file still holds `revision`.
   registerHandler(
     'fs:readFile',
-    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string) =>
-      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), path: filePath, ...(folder ? { folder } : {}) })
+    (_e, filePath: string, projectId?: string, threadId?: string | null, root?: string, folder?: string, revision?: string, contained = false) =>
+      guiMms.request<FileText>('files.read', { ...filesScope(projectId, threadId), ...browsedRoot(root), ...containedParams(contained, threadId), path: filePath, maxBytes: FILE_TEXT_MAX_BYTES, ...(folder ? { folder } : {}), ...(revision ? { revision } : {}) })
   )
   registerHandler(
     'fs:readAsset',
@@ -4290,7 +4430,7 @@ export function registerGuiIpc(
     read: (threadId, key, offset) => {
       const handed = parseHandedFileKey(key)
       return handed
-        ? guiMms.request<HandedFilePieceReply & { offset?: number }>('thread.handedFile', { threadId, ...handed, offset, length: REMOTE_BOT_FILE_PAGE_BYTES })
+        ? guiMms.request<AssetPiece & { offset?: number }>('thread.handedFile', { threadId, ...handed, offset, length: REMOTE_BOT_FILE_PAGE_BYTES })
           .then((piece) => handedFilePage(piece, handed.fileId, offset))
         : guiMms.request<AttachedFilePage>('thread.attachedFile', { threadId, path: key, offset })
     }
@@ -4309,7 +4449,7 @@ export function registerGuiIpc(
       throw knownAppError({ code: 'not_handed_file', message: 'This is not a file a reply of another computer’s thread hands over.' }, { category: 'invalid', retryable: false })
     return { threadId: threadId as string, path: handedFileKey(messageId as string, fileId as string) }
   }
-  const readCopy = async (sender: Electron.WebContents, at: CopyOf): Promise<FileAsset & { name: string; hash: string; changed?: boolean }> => {
+  const readCopy = async (sender: Electron.WebContents, at: CopyOf): Promise<FileAsset & { name: string; hash: string }> => {
     const binding = bindingOf(sender)
     const held = (await remoteAttachments.use(binding.profileId, at.threadId, at.path))!
     let data: Buffer
@@ -4326,13 +4466,11 @@ export function registerGuiIpc(
       // What Save as… checks the bytes it writes against: those the preview showed, even from a computer that does not
       // say when the file was written.
       hash: createHash('sha256').update(data).digest('hex'),
-      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
-      ...(copy.changed !== undefined ? { changed: copy.changed } : {})
+      ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
     }
   }
   /**
-   * A streaming URL for the copy of a video of type `mimeType`, and for a handed file whether it changed since it was
-   * handed; null when `cachedOnly` finds no copy here, or the window closed, left the page or switched profiles
+   * A streaming URL for the copy of a video of type `mimeType`; null when `cachedOnly` finds no copy here, or the window closed, left the page or switched profiles
    * meanwhile. Nothing is copied for a file that is not a video.
    */
   const streamCopy = async (sender: Electron.WebContents, at: CopyOf, mimeType: string | undefined, cachedOnly: boolean): Promise<FileMediaSource | null> => {
@@ -4357,8 +4495,7 @@ export function registerGuiIpc(
       }, cachedOnly)
       return {
         url, mimeType, size: copy.size,
-        ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {}),
-        ...(copy.changed !== undefined ? { changed: copy.changed } : {})
+        ...(copy.mtimeMs !== undefined ? { mtimeMs: copy.mtimeMs } : {})
       }
     } catch (error) {
       release()
@@ -4384,16 +4521,14 @@ export function registerGuiIpc(
       return asset
     }, name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown)
   })
-  // A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id;
-  // `changed` says it is no longer as it was handed. Another computer's is copied here whole (at most 25 MiB, as an
+  // A file a reply hands the person (`files_attach`), read on the thread's computer by the reply and the file's id. Another computer's is copied here whole (at most 25 MiB, as an
   // attachment is) and read or played from the copy; this computer's is read where it is.
   registerHandler('threads:handedFile', async (event, threadId: string, messageId: string, fileId: string) => {
     if (!parseQualifiedId(threadId)) {
-      return readHandedFileInPieces((offset, length) =>
-        guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)))
+      return readAssetInPieces((offset, length) =>
+        guiMms.request<AssetPiece>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)))
     }
-    const asset = await readCopy(event.sender, handedOf(threadId, messageId, fileId))
-    return { ...asset, changed: asset.changed === true }
+    return readCopy(event.sender, handedOf(threadId, messageId, fileId))
   })
   // `filePath`, the file's path on its computer, says only what kind of video it is (its name may be a label without one).
   registerHandler('threads:handedFileMedia', async (event, threadId: string, messageId: string, fileId: string, filePath: unknown): Promise<FileMediaSource | null> =>
@@ -4403,7 +4538,7 @@ export function registerGuiIpc(
   // `saveId`, when given, names the `threads:saveProgress` events sent to the window as each piece is written.
   registerHandler('threads:saveHandedFile', async (event, threadId: string, messageId: string, fileId: string, name: unknown, shown?: unknown, saveId?: unknown) =>
     saveHandedFileInPages((offset, length) =>
-      guiMms.request<HandedFilePieceReply>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)),
+      guiMms.request<AssetPiece>('thread.handedFile', withThreadId({ messageId, fileId, offset, length }, threadId)),
     name, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads'), shown,
     typeof saveId === 'string' ? (saved, size) => {
       // Progress is only shown; a window that can't hear it never fails the save.
@@ -4411,11 +4546,11 @@ export function registerGuiIpc(
     } : undefined))
   registerHandler(
     'fs:saveFile',
-    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string) => {
+    async (_e, filePath: string, content: string, opened: { folder: string; revision: string }, threadId?: string | null, root?: string, contained = false) => {
       // A request to the daemon is one frame of at most 4 MiB; say so before sending rather than fail inside the transport.
       if (saveExceedsRequest(content)) throw new Error(SAVE_TOO_LARGE_MESSAGE)
       const save = () => guiMms.request<{ revision: string }>('files.save', {
-        ...filesScope(undefined, threadId), ...browsedRoot(root), path: filePath, content, folder: opened.folder, revision: opened.revision
+        ...filesScope(undefined, threadId), ...browsedRoot(root), ...containedParams(contained, threadId), path: filePath, content, folder: opened.folder, revision: opened.revision
       })
       const node = threadId ? parseQualifiedId(threadId)?.node : undefined
       return node ? afterEarlierSaves(node, save) : save()
@@ -4567,16 +4702,51 @@ export function registerGuiIpc(
     })
     return response.detail
   })
+  const viewedParams = (identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => ({
+    ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
+    host: identity?.host,
+    nameWithOwner: identity?.nameWithOwner,
+    number: identity?.number,
+    ...(force === true ? { force } : {})
+  })
   registerHandler('pullRequests:view', async (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) => {
-    const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', {
-      ...(typeof threadId === 'string' && threadId ? { threadId } : {}),
-      host: identity?.host,
-      nameWithOwner: identity?.nameWithOwner,
-      number: identity?.number,
-      ...(force === true ? { force } : {})
-    })
+    const response = await guiMms.request<{ detail: PullRequestDetail }>('pullRequests.view', viewedParams(identity, force, threadId))
     return response.detail
   })
+  registerHandler('issues:view', (_e, identity: PullRequestIdentity | undefined, force?: boolean, threadId?: string) =>
+    guiMms.request<IssueRead>('issues.view', viewedParams(identity, force, threadId)))
+  const targetParams = (target: PullRequestTarget | undefined) => ({
+    ...viewedParams(target, false, target?.threadId),
+    ...(typeof target?.projectId === 'string' && !target.threadId ? { projectId: target.projectId } : {})
+  })
+  registerHandler('pullRequests:files', async (_e, target: PullRequestTarget | undefined, options?: { commit?: string; force?: boolean }) =>
+    (await guiMms.request<{ files: PullRequestFiles }>('pullRequests.files', {
+      ...targetParams(target),
+      ...(typeof options?.commit === 'string' ? { commit: options.commit } : {}),
+      ...(options?.force === true ? { force: true } : {})
+    })).files)
+  registerHandler('pullRequests:file', async (_e, target: PullRequestTarget | undefined, file: { path: string; headSha: string; commit?: string }) =>
+    (await guiMms.request<{ content: PullRequestFileContent }>('pullRequests.file', {
+      ...targetParams(target),
+      headSha: file?.headSha,
+      file: file?.path,
+      ...(typeof file?.commit === 'string' ? { commit: file.commit } : {})
+    })).content)
+  registerHandler('pullRequests:commits', async (_e, target: PullRequestTarget | undefined, options?: { before?: string; force?: boolean }) =>
+    (await guiMms.request<{ commits: PullRequestCommits }>('pullRequests.commits', {
+      ...targetParams(target),
+      ...(typeof options?.before === 'string' ? { before: options.before } : {}),
+      ...(options?.force === true ? { force: true } : {})
+    })).commits)
+  registerStorageHandler('pullRequests:guide', async (_e, identity: PullRequestIdentity | undefined, work: { id: string; headSha: string; projectId?: string; threadId?: string }) =>
+    (await guiMms.request<{ guide: PullRequestGuide }>('pullRequests.guide', withProjectId({ ...viewedParams(identity), id: work?.id, headSha: work?.headSha, ...(typeof work?.threadId === 'string' ? { threadId: work.threadId } : {}) }, work?.projectId))).guide)
+  registerHandler('pullRequests:cancelGuide', async (_e, id: string) => { await guiMms.request('pullRequests.cancelGuide', { id }) })
+  registerHandler('pullRequests:choices', async (_e, target: PullRequestTarget | undefined, what: PullRequestChoiceKind) =>
+    (await guiMms.request<{ choices: PullRequestChoices }>('pullRequests.choices', { ...targetParams(target), what })).choices)
+  registerHandler('pullRequests:checkLog', async (_e, target: PullRequestTarget | undefined, job: string) =>
+    (await guiMms.request<{ log: PullRequestCheckLog }>('pullRequests.checkLog', { ...targetParams(target), job })).log)
+  registerHandler('pullRequests:change', async (_e, target: PullRequestTarget | undefined, change: PullRequestChange) =>
+    (await guiMms.request<{ changed: PullRequestChanged }>('pullRequests.change', { ...targetParams(target), ...(target?.kind ? { kind: target.kind } : {}), change })).changed)
   registerHandler('pullRequests:draft', async (_e, scope: PullRequestScope, base?: string) => {
     const response = await guiMms.request<{ title: string; body: string; base: string; source: 'model' | 'heuristic' }>(
       'pullRequests.draft',
@@ -4634,6 +4804,12 @@ export function registerGuiIpc(
     })
     return response.pullRequests
   })
+  registerHandler('repository:list', async (_e, ref: PullRequestRef | undefined, request: RepositoryListRequest & { force?: boolean }) =>
+    (await guiMms.request<{ list: RepositoryListRead }>('repository.list', {
+      ...(typeof ref?.threadId === 'string' ? { threadId: ref.threadId } : {}),
+      ...(typeof ref?.projectId === 'string' ? { projectId: ref.projectId } : {}),
+      ...request
+    })).list)
   // The daemon's refusals (wrong repository, closed, already has a thread) carry codes the dialog words itself.
   registerStorageHandler('pullRequests:resolve', async (_e, projectId: string, reference: string) =>
     guiMms.request<ResolvedPullRequestSummary>('pullRequests.resolve', { projectId, reference })
@@ -4653,7 +4829,13 @@ export function registerGuiIpc(
     const response = await guiMms.request<{ target: PullRequestPushTarget }>('pullRequests.pushTarget', { threadId })
     return response.target
   })
-  // A thread's watch of its pull request: `off` or `notify` (a line in the thread).
+  registerHandler('pullRequests:link', async (_e, threadId: string, number: number) => {
+    await guiMms.request('pullRequests.link', { threadId, number })
+  })
+  registerHandler('pullRequests:unlink', async (_e, threadId: string) => {
+    await guiMms.request('pullRequests.unlink', { threadId })
+  })
+  // A thread's watch of its pull request: `off`, `notify` (a line in the thread) or `wake` (its agent acts on what changed).
   registerHandler('pullRequests:watch', async (_e, threadId: string, watch: PullRequestWatchMode, number?: number) => {
     const response = await guiMms.request<{ status: PullRequestWatchStatus }>('pullRequests.watch', {
       threadId,
@@ -4678,6 +4860,7 @@ export function registerGuiIpc(
   registerHandler('localFiles:saveCopy', async (event, path: unknown) =>
     saveFileCopy(path, BrowserWindow.fromWebContents(event.sender), app.getPath('downloads')))
   registerHandler('localFiles:stamp', async (_e, path: unknown) => localFileStamp(path))
+  registerHandler('localFiles:removed', async (_e, path: unknown) => threadFileRemoved(path))
   registerHandler('localFiles:readPreview', async (_e, folder: unknown, path: unknown, expected: unknown) => readFilePreview(folder, path, expected))
   registerHandler('localFiles:writePreview', async (_e, folder: unknown, path: unknown, preview: unknown, expected: unknown) => { await writeFilePreview(folder, path, preview, expected) })
   registerHandler('localFiles:savePicture', async (event, bytes: unknown, name: unknown) =>
@@ -4707,11 +4890,6 @@ export function registerGuiIpc(
     const { kind } = await remoteRoute((method, params) => guiMms.request(method, params), node, { proxyReady: EDITOR_PROXY_READY })
     return { kind }
   })
-  // Asks the computer that runs the thread to allow editor connections from this one. A person there answers.
-  registerHandler('editors:askAccess', async (_e, threadId: string): Promise<RemoteAskResult> =>
-    askForEditorAccess((method, params) => guiMms.request(method, params), threadId)
-  )
-
   registerHandler('github:status', async () => {
     const response = await guiMms.request<{ availability: unknown }>('github.status')
     return response.availability
@@ -4870,6 +5048,13 @@ export function registerGuiIpc(
   )
   registerHandler('readAloud:nativeCancel', (event, slotId: unknown) => nativeTts.cancel(event.sender, slotId))
   registerHandler('readAloud:nativeClose', (event, slotId: unknown) => nativeTts.close(event.sender, slotId))
+  registerHandler('providers:speechConnections', () => guiMms.request<SpeechConnections>('providers.speechConnections', {}))
+  registerHandler('providers:setSpeechKey', async (_e, providerId: string, apiKey: string | null, replace: boolean) => {
+    await guiMms.request('providers.setSpeechKey', { providerId, apiKey, replace })
+  })
+  registerHandler('providers:refreshSpeechModels', async (_e, providerId: string) => {
+    await guiMms.request('providers.refreshSpeechModels', { providerId })
+  })
   registerHandler('readAloud:synthesizeWithProvider', async (_e, request: ProviderSpeechRequest): Promise<ProviderSpeechResult> => {
     const res = await guiMms.request<{ audioBase64: string; mimeType: string }>('providers.synthesizeSpeech', {
       providerId: request?.providerId,
@@ -4908,7 +5093,6 @@ export function registerGuiIpc(
     async (_e, request: ProviderTranscriptionRequest): Promise<ProviderTranscriptionResult> => {
       const audio = request?.audio
       if (!(audio instanceof Uint8Array)) throw new Error('No recording to transcribe')
-      if (audio.byteLength > PROVIDER_STT_MAX_BYTES) throw new Error('The recording is too long to transcribe with this provider. Record a shorter message.')
       const res = await guiMms.request<{ text: string }>('providers.transcribeAudio', {
         providerId: request.providerId,
         modelId: request.modelId,
@@ -4957,6 +5141,7 @@ export function registerGuiIpc(
   const instanceModelRoute = instanceCommand('providers.instances.modelRoute', 'route')
   const setInstanceModelRoute = instanceCommand('providers.instances.setModelRoute', 'route')
   const addPreview = (params: Record<string, unknown>) => guiMms.request('providers.instances.addPreview', params as never)
+  const computerSignIns = instanceCommand('providers.instances.computerSignIns', 'state')
   const moveInstance = instanceCommand('providers.instances.move', 'result')
   const removeInstanceInstall = instanceCommand('providers.instances.removeInstall', 'result')
   const searchRegistry = instanceCommand('providers.registry.search', 'agents')
@@ -5004,6 +5189,7 @@ export function registerGuiIpc(
       route: input?.route ? { table: input.route.table, baseUrl: input.route.baseUrl } : null
     }))
   registerHandler('providers:instances:addPreview', async (_e, input: unknown) => addPreview(objectParams(input)))
+  registerHandler('providers:instances:computerSignIns', async (_e, input: unknown) => computerSignIns(objectParams(input)))
   registerHandler('providers:instances:move', async (_e, instanceId: string, toInstanceId: string, options?: { copyKey?: boolean }) =>
     moveInstance({ instanceId, toInstanceId, copyKey: options?.copyKey === true }))
   registerHandler('providers:instances:removeInstall', async (_e, instanceId: string, force: unknown) =>
@@ -5042,27 +5228,17 @@ export function registerGuiIpc(
     const result = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options)
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
-  // A file pasted into a composer has no path: it is written to the temporary folder. A bot's waits there until the
-  // service copies it; a thread's is read there by the thread's agent.
-  registerHandler('attachments:stage', async (_event, target: unknown, name: unknown, bytes: unknown) => {
-    const scope = target as { kind?: unknown; threadId?: unknown } | null
-    if (scope?.kind === 'bot') return stageBotAttachment(app.getPath('temp'), name, bytes)
-    if (scope?.kind === 'thread') return stageThreadAttachment(app.getPath('temp'), scope.threadId, name, bytes)
-    throw new Error('A pasted file needs a bot or a thread.')
+  // A file pasted into a composer has no path: it is written to the temporary folder, and waits there until the message
+  // is sent and the service copies it.
+  registerHandler('attachments:stage', async (_event, composer: unknown, name: unknown, bytes: unknown) =>
+    stagePastedFile(app.getPath('temp'), composer, name, bytes))
+  // A file attached in a thread's composer, as its message is sent: the path the message names for it, which is the
+  // copy the service keeps with the thread (`thread.keepFile`), or the file's own path when it keeps none.
+  registerHandler('attachments:keep', async (_event, threadId: unknown, path: unknown) => {
+    const kept = await guiMms.request<{ path: string }>('thread.keepFile', { threadId: String(threadId), path: String(path) })
+    if (kept.path !== path) await dropPastedFile(app.getPath('temp'), String(path))
+    return kept.path
   })
-  // A file picked or dropped into a thread's composer from outside the thread's folder: a copy is kept with the
-  // thread, so its other devices can open it (`keepAttachedFile`); otherwise, or when the copy fails, its own path.
-  registerHandler('attachments:keep', async (_event, threadId: unknown, path: unknown) => keepAttachedFile({
-    temp: app.getPath('temp'),
-    workspace: async (id) => {
-      const { thread } = await guiMms.request<{ thread?: { projectId?: string } }>('threads.get', { threadId: id })
-      if (!thread) throw new Error('Thread not found')
-      // A chat without a project has no folder of its own (its Files panel shows the home folder).
-      return thread.projectId ? (await guiMms.request<{ root?: string }>('files.root', { threadId: id })).root : undefined
-    }
-  }, threadId, path))
-  // That copy, for a message that was certainly not sent (refused, or stopped before it went): removed again.
-  registerHandler('attachments:discard', async (_event, path: unknown) => discardKeptFile(path))
   registerHandler('dialog:pickExecutable', async (event, request: unknown) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     return pickExecutable((options) => (win ? dialog.showOpenDialog(win, options) : dialog.showOpenDialog(options)), request)

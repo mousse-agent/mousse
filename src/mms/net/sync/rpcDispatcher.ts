@@ -13,8 +13,9 @@ import {
   type RpcMethod,
   type SyncSession
 } from '../contracts'
+import type { AccessCaller } from '../../access/AccessGate'
 import type { NetDatabase } from '../store/database'
-import { canonicalJson, MAX_DISPLAY_JSON_NODES } from './codec'
+import { canonicalJson, MAX_DISPLAY_JSON_NODES, withoutUndefined } from './codec'
 import type { SessionRpcPort } from './session'
 
 /** Settled request rows and their aliases are kept this long; no retry window comes close. */
@@ -51,6 +52,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     string,
     { controller: AbortController; caller: NodeId; done: Promise<void> }
   >()
+  /** Every call being answered, reads too. */
+  private readonly underWay = new Set<{ name: string; caller: RpcCaller; capability: NodeCapability; stop: AbortController }>()
   private lastPruneAt = Number.NEGATIVE_INFINITY
   private resultPublisher?: (
     result: unknown,
@@ -65,6 +68,11 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
       clock: Clock
       /** How long settled requests are kept (default 7 days). */
       ledgerRetentionMs?: number
+      /**
+       * The gate, by the method's name: asked first for every call, saved result and cancel, whatever becomes of it, and
+       * it logs what it refuses. What `authorizeMethod` and `authorizeEngine` ask again while a call runs, they don't.
+       */
+      gate?(name: string, caller: RpcCaller): void
       /** Parameter-independent current policy, including retained aliases and artifact bindings. */
       authorizeMethod?(
         method: RpcMethod,
@@ -72,10 +80,12 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         capability: NodeCapability
       ): void
       /**
-       * The whole policy for an engine caller (a pairing over the engine session): its grant, the engine
-       * allowlist and the per-node policy. Without it engine callers are refused.
+       * The whole policy for an engine caller (a pairing over the engine session): its grant and the gate. Without it
+       * engine callers are refused.
        */
-      authorizeEngine?(method: RpcMethod, caller: EngineCaller, capability: NodeCapability): void
+      authorizeEngine?(name: string, caller: EngineCaller & RpcCaller): void
+      /** The device another computer named by its network identity: `self`, or none this computer knows. */
+      nodeNamed?(identity: string): NodeId | 'self' | undefined
     }
   ) {
     options.db.database.exec(
@@ -134,17 +144,11 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   }
   register(method: RpcMethod): void {
     if (this.registry.has(method.method)) throw new NetError('conflict')
-    if (method.ephemeral && (method.mutating || method.uploadEnabled))
-      throw new NetError('bad_request', 'Only read-only methods can run outside the ledger.')
-    // The other way out of the ledger: a numbered change. It has to say so, change something, and stay small.
-    if (
-      method.sequenced &&
-      (!method.mutating || method.ephemeral || method.uploadEnabled || method.family !== 'routed')
-    )
-      throw new NetError(
-        'bad_request',
-        'Only a routed change without uploads can be sequenced instead of recorded in the ledger.'
-      )
+    if (method.uploadEnabled && !method.mutating)
+      throw new NetError('bad_request', 'A read takes no uploads.')
+    // A numbered change stays out of the ledger as a read does. It has to change something, and stay small.
+    if (method.sequenced && (!method.mutating || method.uploadEnabled))
+      throw new NetError('bad_request', 'Only a change without uploads can be sequenced instead of recorded in the ledger.')
     this.registry.set(method.method, method)
   }
   methods(): string[] {
@@ -194,22 +198,63 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     idem: string | undefined,
     context: RpcContext
   ): Promise<unknown> {
+    ;({ params, context } = this.named(name, params, context))
+    this.options.gate?.(name, context.caller)
     const method = this.registry.get(name)
     if (!method) throw new NetError('forbidden')
     params = method.validate ? method.validate(params) : params
     const capability = method.capabilityFor?.(params) ?? method.capability
     this.authorize(name, context.caller, capability)
     method.authorize?.(params, context)
-    if (method.mutating && !method.sequenced && (!idem || idem.length > 256))
+    if (method.mutating && !method.sequenced && (idem === undefined ? !method.keyOptional : !idem || idem.length > 256))
       throw new NetError('bad_request', 'Mutations need durable idempotency.')
     // A sequenced call carries its own number: sending it with a key would suggest a ledger that is not there.
     if (method.sequenced && idem !== undefined)
       throw new NetError('bad_request', 'A sequenced call takes no idempotency key.')
     if (context.signal.aborted) throw new NetError('cancelled')
-    if (method.ephemeral || method.sequenced) {
-      const returned = await method.handle(params, context)
+    const stop = new AbortController()
+    const call = { name, caller: context.caller, capability, stop }
+    this.underWay.add(call)
+    try {
+      return await this.answer(method, params, idem, capability, {
+        ...context,
+        signal: AbortSignal.any([context.signal, stop.signal]),
+        // A handler that notices the stop late says nothing more until it does.
+        progress: (data) => (stop.signal.aborted ? undefined : context.progress(data))
+      })
+    } finally {
+      this.underWay.delete(call)
+    }
+  }
+  /**
+   * `startedFrom` in a call's parameters names the other devices its work came from, by what every computer knows each by
+   * (its engine key, or its id on the older network). It is taken out here, before any method sees it, and goes with the
+   * caller, so the gate and each later check count what all of them may do. Only the calls work makes take it: the others
+   * would run as the caller's alone.
+   */
+  private named(method: string, params: unknown, context: RpcContext): { params: unknown; context: RpcContext } {
+    if (!params || typeof params !== 'object' || !Object.hasOwn(params, 'startedFrom')) return { params, context }
+    const { startedFrom, ...rest } = params as Record<string, unknown>
+    if (!/^(routed\.|bots\.(botMessage|threadMessage)\.)/.test(method) || !Array.isArray(startedFrom) || startedFrom.length > 64 || !startedFrom.every((name) => typeof name === 'string' && name.length <= 256))
+      throw new NetError('bad_request')
+    return { params: rest, context: { ...context, caller: { ...context.caller, ...this.callerFrom(context.caller.node, startedFrom) } } }
+  }
+  /** Device `node` with the others its work came from, named as in `startedFrom`; this computer is left out. */
+  callerFrom(node: NodeId, startedFrom: readonly string[]): Required<AccessCaller> {
+    return { node, startedFrom: startedFrom.map((name) => this.options.nodeNamed?.(name)).filter((each) => each !== 'self') }
+  }
+  /** Runs one call that was let in, or answers it from what the ledger has of it. */
+  private async answer(
+    method: RpcMethod,
+    params: unknown,
+    idem: string | undefined,
+    capability: NodeCapability,
+    context: RpcContext
+  ): Promise<unknown> {
+    const name = method.method
+    if (!method.mutating || method.sequenced) {
+      const result = withoutUndefined(await method.handle(params, context))
       this.authorize(name, context.caller, capability)
-      const result = returned === undefined ? null : returned
       if (canonicalJson(result).byteLength > 63 * 1024) throw new NetError('too_large')
       return result
     }
@@ -267,7 +312,8 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
           onTerminalCommit: (work) => terminalEffects.push(work)
         })
       }
-      let result: unknown = returned === undefined ? null : returned
+      // The change is made: a field left undefined must not turn its answer into a failure.
+      let result = withoutUndefined(returned)
       // A result for the owner's own devices (a long thread, a big list) may have more nodes than a wire message
       // carries; it then goes out as an artifact, like one with too many bytes.
       const bytes = canonicalJson(result, MAX_DISPLAY_JSON_NODES)
@@ -292,6 +338,14 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         if (canonicalJson(result).byteLength > 63 * 1024) throw new NetError('too_large')
       }
       const settled = canonicalJson(result)
+      const commit = (): void => {
+        for (const work of terminalEffects) {
+          const returned: unknown = work()
+          if (returned && typeof (returned as { then?: unknown }).then === 'function')
+            throw new NetError('bad_request', 'Terminal effects must be synchronous.')
+        }
+        publication?.commit()
+      }
       this.options.executions.transition(
         id,
         'completed',
@@ -307,14 +361,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
                 } satisfies OmittedResult)
               : result
         },
-        () => {
-          for (const work of terminalEffects) {
-            const returned: unknown = work()
-            if (returned && typeof (returned as { then?: unknown }).then === 'function')
-              throw new NetError('bad_request', 'Terminal effects must be synchronous.')
-          }
-          publication?.commit()
-        }
+        commit
       )
       return result
     } catch (error) {
@@ -331,14 +378,6 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
           error: { code: error.code, message: error.message, reason: error.reason }
         })
         throw error
-      } else if (record.state === 'running' && !method.mutating) {
-        // A read changed nothing, so its failure is certain: the caller gets the real reason.
-        const failure =
-          error instanceof NetError ? error : new NetError('internal', undefined, { cause: error })
-        this.options.executions.transition(id, 'failed', this.options.clock.now(), {
-          error: { code: failure.code, message: failure.message }
-        })
-        throw failure
       } else if (record.state === 'running') {
         // A thrown handler can have made an external effect; never claim rollback.
         this.options.executions.transition(id, 'uncertain', this.options.clock.now(), {
@@ -367,7 +406,9 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
   ): Promise<unknown> {
     const alias = this.alias(id, peer)
     if (!alias) throw new NetError('outcome_uncertain')
-    this.authorize(alias.method, peer, alias.capability)
+    this.options.gate?.(alias.method, peer)
+    // A read keeps no result; one of an older build stays where it is until it expires.
+    if (!this.authorize(alias.method, peer, alias.capability).mutating) throw new NetError('outcome_uncertain')
     // The method's own test of who may still have the result: the parameters it checked at the call are not kept.
     const execution = alias.execution as ExecutionRecord['id']
     const method = this.registry.get(alias.method)
@@ -391,6 +432,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     const alias = this.alias(id, peer)
     // A cancelled unsent request may never have been admitted. Cancel is idempotent.
     if (!alias) return
+    this.options.gate?.(alias.method, peer)
     this.authorize(alias.method, peer, alias.capability)
     this.running.get(alias.execution)?.controller.abort()
     // Missing live handler is not evidence that a persisted effect was rolled back.
@@ -407,6 +449,17 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
         aborted++
       }
     return aborted
+  }
+  /** Stops each call under way that `node` made, or that names it, and that may not be made any more. */
+  abortRefused(node: NodeId): void {
+    for (const { name, caller, capability, stop } of this.underWay) {
+      if (caller.node !== node && !caller.startedFrom?.includes(node)) continue
+      try {
+        this.authorize(name, caller, capability)
+      } catch {
+        stop.abort()
+      }
+    }
   }
   private alias(
     id: RpcId,
@@ -426,7 +479,7 @@ export class DurableRpcDispatcher implements RpcDispatcher, SessionRpcPort {
     if (isEngineCaller(peer)) {
       const method = this.registry.get(name)
       if (!method || !this.options.authorizeEngine) throw new NetError('forbidden')
-      this.options.authorizeEngine(method, peer, capability ?? method.capability)
+      this.options.authorizeEngine(name, peer)
       return method
     }
     const method = this.registry.get(name),

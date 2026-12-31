@@ -42,6 +42,8 @@ export interface AcpConnection {
   connection: AcpRpc
   /** Where the connection's `session/update` notifications go; set by the core. */
   onUpdate?: (update: unknown, sessionId?: string) => void
+  /** Mousse ended the process, and with it everything it started (`closeAcpConnection`). */
+  killed?: true
 }
 
 /** Requests the agent sends to Mousse. The fs handlers exist only when Mousse offers client fs. */
@@ -86,7 +88,7 @@ function handledRequestMethods(handlers: AcpClientHandlers): Set<string> {
 }
 
 /** Why a connection opens. */
-export type AcpPurpose = 'turn' | 'sign_in' | 'sign_out' | 'models' | 'handshake' | 'one_shot'
+export type AcpPurpose = 'turn' | 'sign_in' | 'models' | 'handshake' | 'one_shot'
 
 export interface AcpLaunchRequest {
   purpose: AcpPurpose
@@ -229,10 +231,11 @@ export function treeKilledChild(child: ChildProcess): AcpChild {
 }
 
 /** Closes the connection and ends the process: a polite signal, then a kill 3 s after that one has landed. */
-export function closeAcpConnection(active: Pick<AcpConnection, 'child' | 'connection'>): void {
+export function closeAcpConnection(active: Pick<AcpConnection, 'child' | 'connection' | 'killed'>): void {
   active.connection.close()
   const running = (): boolean => active.child.exitCode === null && active.child.signalCode === null
   if (!running()) return
+  active.killed = true
   void Promise.resolve(active.child.kill()).then(() => {
     if (!running()) return
     const timer = setTimeout(() => {

@@ -207,6 +207,11 @@ try {
   let botId = flag('--bot')
   if (!botId) {
     const pick = { instanceId, model }
+    // A new home has no provider entries: its first bot adds the one it runs on, and waits for its models.
+    if (!instanceId.includes(':')) await client.request('providers.instances.add', { driver: instanceId })
+    const listed = Date.now() + 30_000
+    const offered = async () => (await client.request('bots.model.choices')).providers.some((entry) => entry.instanceId === instanceId && entry.models.some((one) => one.id === model))
+    while (!(await offered()) && Date.now() < listed) await sleep(500)
     const created = await client.request('bots.create', {
       look: { colour: 'blue', accessory: 'none' },
       name: `Probe ${model}`,

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import type { NodeId } from '../../../shared/net'
-import type { PermissionMode } from '../../../shared/permissionMode'
 import type { FilesChangedEvent, Thread } from '../../../shared/types'
 import type { MmsProfileServices } from '../../MmsProfileServices'
 import { subagentAncestorsOf, subagentParentsOfEvent } from '../../run/delegation/subagentEvents'
 import { withHiddenBots } from '../remote/botReach'
 import { MmsRemoteBackend, remoteThreadEventData } from '../remote/MmsBackend'
 import { ForReader, type LiveSink, type LiveSource } from './LiveView'
+import type { SentVoiceAsk } from '../../run/voiceAsk'
 
 type Emitter = { on: Function; off: Function }
 type Message = { id: string; content?: unknown; streaming?: boolean; images?: Array<{ data?: string }> }
@@ -27,9 +27,7 @@ export class ThreadSource implements LiveSource {
     private readonly services: MmsProfileServices,
     /** Shared by every thread's view: the page `prepare` reads is kept there for the `full` that follows. */
     private readonly backend: MmsRemoteBackend,
-    private readonly threadId: string,
-    /** A device's permission limit, read each time: "Always for this thread" is offered only where it may rule. */
-    private readonly limits: { of(reader: NodeId): PermissionMode; onChange(listener: () => void): () => void }
+    private readonly threadId: string
   ) {}
 
   prepare(): Promise<void> {
@@ -37,7 +35,7 @@ export class ThreadSource implements LiveSource {
   }
 
   full(reader: NodeId): unknown {
-    return this.backend.snapshot(this.threadId, { newestOnly: true, deviceLimit: this.limits.of(reader), reader })
+    return this.backend.snapshot(this.threadId, { newestOnly: true, reader })
   }
 
   /**
@@ -104,12 +102,10 @@ export class ThreadSource implements LiveSource {
       sink.change(
         'questions',
         'questions.updated',
-        new ForReader((reader) => ({ threadId, pending: s.questions.listPendingForDevice(threadId, this.limits.of(reader)) }))
+        { threadId, pending: s.questions.listShownForThread(threadId) }
       )
     on(s.questions, 'pending', questions)
     on(s.questions, 'cleared', questions)
-    // What a card open now offers a device depends on its limit.
-    disposers.push(this.limits.onChange(() => s.questions.listPendingForThread(threadId).length && questions()))
 
     const reach = s.botReach
     const metadata = (thread: Thread): void =>
@@ -184,6 +180,13 @@ export class ThreadSource implements LiveSource {
     on(s.threadRuntimes, 'tasks.updated', notice('tasks.updated'))
     on(s.pullRequestWatch, 'updated', notice('pullRequests.updated'))
     on(s.orchestrator, 'thread-title-generation-failed', notice('thread.title-generation-failed'))
+    // Only the device whose words the turn answers hears what its agent's voice tool asks.
+    on(
+      s.orchestrator,
+      'voice-ask',
+      ({ ask, to }: SentVoiceAsk) => sink.notice(`voice\n${ask.askId}`, 'voice.ask', new ForReader((reader) => (reader === to ? ask : undefined))),
+      ({ ask }: SentVoiceAsk) => 'threadId' in ask && ask.threadId === threadId
+    )
     on(s.orchestrator, 'background-work', () => {
       try {
         sink.notice('background', 'thread.backgroundWork', s.orchestrator.backgroundWork(threadId))

@@ -46,7 +46,7 @@ describe('sending in a dirty thread workspace', () => {
       if (!next) throw new Error('Provider fixture exhausted')
       return next(input.cwd!)
     })], profileHome: mms.getProfileHomeDir() }))
-    const thread = mms.threads.createThread('Dirty start', mms.projects.openProject(f.repo).id)
+    const thread = mms.threads.createThread('Dirty start', mms.projects.openProject(f.repo).id, undefined, { started: true })
     return { thread, directory: mms.threads.getThreadDir(thread.id) }
   }
 

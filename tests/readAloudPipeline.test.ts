@@ -1,12 +1,12 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { KokoroTokenizer, kokoroPhonemes } from '../src/main/readAloud/kokoroText'
 import { readMisakiLexicon } from '../src/main/readAloud/misakiEn'
 import { phonemizeKeepingPunctuation } from '../src/renderer/readAloud/espeakPhonemes'
 import { kittenTokens } from '../src/renderer/readAloud/kittenTts'
 import { PHONON_TEXT } from '../src/renderer/readAloud/phononTts'
-import { AudioQueuePlayer, PauseGate, trackAudioElementCues, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
+import { AudioQueuePlayer, keepSounding, PauseGate, trackAudioElementCues, transitionReadAloud, trimSilence, type ReadAloudEvent, type ReadAloudStatus } from '../src/renderer/readAloud/playback'
 import { preparePocketText } from '../src/renderer/readAloud/pocketText'
 import {
   createStreamSegmenter,
@@ -143,7 +143,7 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Read pages 2—3.', 'Read pages two to three.'],
       ['Use 5 - 9 workers.', 'Use five to nine workers.'],
       ['Wait 0.5 - 1.5 seconds.', 'Wait zero point five — one point five seconds.'],
-      ['From 10:30 - 11:00.', "From ten thirty — eleven o'clock."],
+      ['From 10:30 - 11:00.', "From ten thirty to eleven o'clock."],
       ['Er sagte „ja“ dazu.', 'Er sagte "ja" dazu.'],
       ['A 27" monitor and a "big" desk.', 'A twenty-seven" monitor and a "big" desk.'],
       ['He said “ship it” and we did.', 'He said "ship it" and we did.'],
@@ -152,6 +152,27 @@ describe('markdownToSpeechChunks (single pure pipeline)', () => {
       ['Wait —, then go.', 'Wait — then go.'],
       ['Done — . Next.', 'Done. Next.'],
       ['Cached (about 2 seconds) and logged.', 'Cached, about two seconds, and logged.']
+    ]
+    for (const [markdown, spoken] of rows) expect(markdownToSpeechText(markdown), markdown).toBe(spoken)
+  })
+
+  it('says times, scores, units and dates as people do, and keeps the word after them apart', () => {
+    const rows: Array<[string, string]> = [
+      ['Between 9:30 and 10:15 tomorrow.', 'Between nine thirty and ten fifteen tomorrow.'],
+      ['**9:30** gym', 'nine thirty gym.'],
+      ['At 6:05 am, or 6:05am, or 6.05 am today.', 'At six oh five am, or six oh five am, or six oh five am today.'],
+      ['Sleep 11:00-7:30.', "Sleep eleven o'clock to seven thirty."],
+      ['Meet 9:30 pm – 10:30 pm.', 'Meet nine thirty pm to ten thirty pm.'],
+      ['It was 7/10, open 24/7, on 28/12.', 'It was seven out of ten, open twenty-four seven, on twenty-eight twelve.'],
+      ['Use 2/3 cup and 1/2 spoon.', 'Use two thirds cup and one half spoon.'],
+      ['₹1,500/month for 3-4 min.', 'one thousand five hundred rupees per month for three to four minutes.'],
+      ['30g protein, 1 L water, 10k steps.', 'thirty grams protein, one liter water, ten thousand steps.'],
+      ['Hold 30 sec, 3 x 10 at 45 lbs, about 450 kcal.', 'Hold thirty seconds, three by ten at forty-five pounds, about four hundred fifty calories.'],
+      ['A 4K screen on 5G.', 'A 4K screen on 5G.'],
+      ['Due Dec 28.', 'Due December twenty-eighth.'],
+      ['Use 9/8 of a cup, then 3/5 of the rest.', 'Use nine eighths of a cup, then three fifths of the rest.'],
+      ['Hmm, the 9:30 one. Mm-hmm.', 'the nine thirty one.'],
+      ['Use 10 mm of clearance, mmm, or 5mm.', 'Use ten millimeters of clearance, or five millimeters.']
     ]
     for (const [markdown, spoken] of rows) expect(markdownToSpeechText(markdown), markdown).toBe(spoken)
   })
@@ -281,13 +302,61 @@ describe('streaming speaker', () => {
       .toBe('The Timer and Notes applets are in the document for your reference. There are two files attached in the document for your reference.')
   })
 
-  it('preserves engine-specific parentheses and vocal tags only when the engine supports them', () => {
+  it('has a voice that can act laugh, sigh and cheer where the reply has the emoji for it, and every other voice skip it', () => {
+    const eleven = speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v4_turbo', label: 'v4 Turbo' })
+    const orpheus = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
+    expect(speechCapabilitiesFor({ source: 'provider', providerId: 'speech-groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })).toEqual(orpheus)
+    const reply = 'You have three things today. 😂 The dentist is the easy one!🎉🎉 Your flight is late.\n\n😮‍💨 It leaves at 9:30 😢'
+    const said = (capabilities: ReturnType<typeof speechCapabilitiesFor>) => markdownToSpeechText(reply, { capabilities })
+    expect(said(eleven)).toBe('You have three things today. [laughs] The dentist is the easy one! [excited] Your flight is late. [sighs] It leaves at nine thirty [sad].')
+    expect(said(orpheus)).toBe('You have three things today. [laugh] The dentist is the easy one! [excited] Your flight is late. [sigh] It leaves at nine thirty [sad].')
+    const plain = 'You have three things today. The dentist is the easy one! Your flight is late. It leaves at nine thirty.'
+    for (const target of [
+      { source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_flash_v2_5', label: 'Flash' },
+      { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' },
+      { source: 'local', modelId: 'supertonic-3', label: 'Supertonic' }
+    ] as const) expect(said(speechCapabilitiesFor(target)), target.label).toBe(plain)
+    // Another computer's voice decides for itself, so it is sent the emoji.
+    expect(said(speechCapabilitiesFor({ source: 'remote', node: 'nod_pc' }))).toContain('😂 The dentist')
+    // Other emoji, and any emoji inside code, ask for nothing.
+    expect(markdownToSpeechText('Done 👍, run `echo 😂` now.', { capabilities: eleven })).toBe('Done, run echo now.')
+  })
+
+  it('keeps stage directions out of v2 and literal examples out of the acting channel', () => {
+    const say = (modelId: string, text: string) => markdownToSpeechText(text, {
+      capabilities: speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId, label: 'Eleven' })
+    })
+    expect(say('eleven_multilingual_v2', '[laughs] Good one. [sighs] Back to work.')).toBe('Good one. Back to work.')
+    expect(say('eleven_v3', '😂 Good one.')).toBe('[laughs] Good one.')
+    expect(say('eleven_v3', 'No joke here.')).toBe('No joke here.')
+    expect(say('eleven_multilingual_v2', 'Use `[laughs]` and [label] here.')).toMatch(/laughs.*label/)
+    expect(say('eleven_multilingual_v2', '[laughs](https://example.org)')).toContain('laughs')
+    const capabilities = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
+    expect(markdownToSpeechText('<laugh> Good one. 🎉 Done.', { capabilities })).toBe('<laugh> Good one. Done.')
+    expect(markdownToSpeechChunks('<laugh>', { capabilities })).toEqual([])
+  })
+
+  it('never sends a voice an act on its own, which it would refuse', () => {
+    const capabilities = speechCapabilitiesFor({ source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v4_turbo', label: 'v4 Turbo' })
+    expect(markdownToSpeechChunks('😂', { capabilities })).toEqual([])
+    expect(markdownToSpeechChunks('- 😂\n- Milk', { capabilities }).map((chunk) => chunk.text)).toEqual(['Milk.'])
+    const [last, ...none] = markdownToSpeechSentences('The dentist is the easy one. 😂', { capabilities })
+    expect(none).toEqual([])
+    expect(last).toMatchObject({ text: 'The dentist is the easy one. [laughs]', displayText: 'The dentist is the easy one. 😂' })
+    // While the reply arrives, what was already said never changes under it.
+    const reply = 'The dentist is the easy one. 😂 Want me to move it? 😂'
+    const texts = Array.from({ length: reply.length }, (_, end) => markdownToSpeechSentences(reply.slice(0, end + 1), { capabilities }).slice(0, -1).map((sentence) => sentence.text).join(' '))
+    for (const [index, text] of texts.entries()) if (index > 0) expect(text.startsWith(texts[index - 1]!), text).toBe(true)
+  })
+
+  it('preserves engine-specific parentheses and directions only when the engine supports them', () => {
     const kokoro = speechCapabilitiesFor({ source: 'local', modelId: 'kokoro-82m', label: 'Kokoro' })
     expect(markdownToSpeechText('Cached (about 2 seconds) and empty ().', { capabilities: kokoro })).toBe('Cached (about two seconds) and empty.')
     expect(markdownToSpeechText('Hi <laugh> there [cheerful].', { capabilities: kokoro })).toBe('Hi there, cheerful.')
 
+    // Supertonic 3 says most of its own tags out loud ("yawn", "throat clear"), so emoji never add one.
     const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
-    expect(markdownToSpeechText('<LAUGH>\nHi there <sigh> <unknown>.', { capabilities: supertonic })).toBe('<laugh> Hi there <sigh>.')
+    expect(markdownToSpeechText('Hi there <sigh> <yawn>.', { capabilities: supertonic })).toBe('Hi there.')
 
     const orpheusEn = speechCapabilitiesFor({ source: 'provider', providerId: 'groq', modelId: 'canopylabs/orpheus-v1-english', label: 'Orpheus EN' })
     expect(markdownToSpeechText('[CHEERFUL] [professionally] [authoritatively] [formally] [confidently] [casual] Hi, this is for you [FYI] and [laugh](https://example.com).', { capabilities: orpheusEn, english: true }))
@@ -297,7 +366,7 @@ describe('streaming speaker', () => {
     expect(markdownToSpeechText('[whisper] Hi <laugh>.', { capabilities: orpheusAr })).toBe('whisper, Hi.')
 
     const remote = speechCapabilitiesFor({ source: 'remote', node: 'nod_pc' })
-    expect(markdownToSpeechText('<laugh> Hi (quietly) [whisper].', { capabilities: remote })).toBe('<laugh> Hi (quietly) [whisper].')
+    expect(markdownToSpeechText('Hi (quietly) [whisper].', { capabilities: remote })).toBe('Hi (quietly) [whisper].')
   })
 
   it('enforces maxChars as a hard ceiling in splitSpeechChunks for number phrases and oversized tokens', () => {
@@ -489,7 +558,7 @@ describe('transitionReadAloud (explicit playback state machine)', () => {
 
 describe('AudioQueuePlayer & trimSilence', () => {
   it('schedules clips back-to-back with pauseAfter gaps and stops all sources on dispose', () => {
-    const scheduled: Array<{ start: number; stop: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = []
+    const scheduled: Array<{ start: number; stop: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; end: () => void }> = []
     let closed = false
     vi.stubGlobal('AudioContext', class {
       currentTime = 0
@@ -505,7 +574,7 @@ describe('AudioQueuePlayer & trimSilence', () => {
           connect: () => undefined,
           disconnect: vi.fn(),
           stop: vi.fn(),
-          start: (at: number) => scheduled.push({ start: at, stop: node.stop, disconnect: node.disconnect })
+          start: (at: number) => scheduled.push({ start: at, stop: node.stop, disconnect: node.disconnect, end: () => (node.onended as (() => void) | null)?.() })
         }
         return node
       }
@@ -513,14 +582,16 @@ describe('AudioQueuePlayer & trimSilence', () => {
     try {
       const controller = new AbortController()
       const onPlaying = vi.fn()
+      const onIdle = vi.fn()
       const player = new AudioQueuePlayer({
         signal: controller.signal,
         onPlaying,
+        onIdle,
         voice: undefined,
         speed: () => 1,
         pause: new PauseGate(),
         onLevels: () => undefined
-      })
+      }, () => undefined)
       const clip = new Float32Array(24_000).fill(0.2) // 1.0s at 24kHz
       player.enqueue(clip, 24_000, 0.25)
       player.enqueue(clip, 24_000, 0)
@@ -528,10 +599,18 @@ describe('AudioQueuePlayer & trimSilence', () => {
       expect(scheduled).toHaveLength(2)
       expect(scheduled[1]!.start - scheduled[0]!.start).toBeCloseTo(1.25, 3)
 
+      // Idle only once both are over; more audio then plays anew.
+      scheduled[0]!.end()
+      expect(onIdle).not.toHaveBeenCalled()
+      scheduled[1]!.end()
+      expect(onIdle).toHaveBeenCalledTimes(1)
+      player.enqueue(clip, 24_000, 0)
+      expect(onPlaying).toHaveBeenCalledTimes(2)
+
       player.dispose()
       expect(closed).toBe(true)
       expect(player.activeCount).toBe(0)
-      for (const s of scheduled) {
+      for (const s of scheduled.slice(2)) {
         expect(s.stop).toHaveBeenCalledTimes(1)
         expect(s.disconnect).toHaveBeenCalledTimes(1)
       }
@@ -551,6 +630,87 @@ describe('AudioQueuePlayer & trimSilence', () => {
     // Sound that runs to the very end is not cut, so it does not fade either.
     const toEnd = new Float32Array(2400).fill(0.3)
     expect(trimSilence(toEnd, 24_000).at(-1)).toBeCloseTo(0.3)
+  })
+})
+
+describe('an audio output that fails while a reply is read', () => {
+  beforeEach(() => { vi.useFakeTimers() })
+  afterEach(() => { vi.useRealTimers() })
+
+  /** As Chromium does it: a failed output suspends the context and says so in an `error` event alone. */
+  function speakers({ comesBack = true } = {}) {
+    const context = {
+      state: 'running' as string,
+      currentTime: 0,
+      onerror: null as (() => void) | null,
+      resumed: 0,
+      resume: async () => {
+        context.resumed++
+        if (comesBack) context.state = 'running'
+      },
+      fail: () => {
+        context.state = 'suspended'
+        context.onerror?.()
+      }
+    }
+    return context
+  }
+  const watch = (context: ReturnType<typeof speakers>, paused = () => false) => {
+    const onLost = vi.fn()
+    keepSounding(context as unknown as AudioContext, { paused, onLost })
+    return onLost
+  }
+
+  it('sounds again each time, however often it fails, as long as it plays in between', () => {
+    const context = speakers()
+    const onLost = watch(context)
+    for (let time = 1; time <= 6; time++) {
+      context.currentTime = time * 2
+      context.fail()
+      vi.advanceTimersByTime(0)
+      expect(context.state).toBe('running')
+    }
+    expect(onLost).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['fails again each time', 12],
+    ['never answers, as after a restart of the sound server', 1]
+  ])('gives up, once, when the output %s', (_what, errors) => {
+    const context = speakers({ comesBack: false })
+    const onLost = watch(context)
+    for (let error = 0; error < errors; error++) {
+      context.fail()
+      vi.advanceTimersByTime(1_000)
+    }
+    vi.advanceTimersByTime(20_000)
+    expect(context.resumed).toBe(3)
+    expect(onLost).toHaveBeenCalledExactlyOnceWith(expect.any(Error))
+  })
+
+  it('says so when the output is still gone as a held reply goes on', () => {
+    const context = speakers({ comesBack: false })
+    let held = true
+    const onLost = watch(context, () => held)
+    context.fail()
+    vi.advanceTimersByTime(60_000)
+    expect(onLost).not.toHaveBeenCalled()
+    held = false
+    vi.advanceTimersByTime(20_000)
+    expect(onLost).toHaveBeenCalledOnce()
+  })
+
+  it.each([
+    ['held by the person speaking over it', (_context: ReturnType<typeof speakers>, hold: () => void) => hold()],
+    ['over', (context: ReturnType<typeof speakers>, _hold: () => void) => { context.state = 'closed' }]
+  ])('stays silent when the reply is %s before the output is back', (_what, meanwhile) => {
+    const context = speakers()
+    let held = false
+    watch(context, () => held)
+    context.fail()
+    meanwhile(context, () => { held = true })
+    vi.advanceTimersByTime(5_000)
+    expect(context.resumed).toBe(0)
   })
 })
 
@@ -643,11 +803,9 @@ describe('sentence highlight spans and playback clock', () => {
     expect(groqSentences[0]!.displayText).toBe('[cheerful] Welcome aboard.')
     expect(groqSentences[0]!.displayText).not.toContain('ZZQTAG')
 
-    const supertonic = speechCapabilitiesFor({ source: 'local', modelId: 'supertonic-3', label: 'Supertonic' })
-    const supertonicSentences = markdownToSpeechSentences('We are <laugh> ready.', { capabilities: supertonic })
-    expect(supertonicSentences).toHaveLength(1)
-    expect(supertonicSentences[0]!.displayText).toBe('We are ready.')
-    expect(supertonicSentences[0]!.displayText).not.toContain('ZZQTAG')
+    const acted = markdownToSpeechSentences('We are 😂 ready.', { capabilities: groq })
+    expect(acted).toHaveLength(1)
+    expect(acted[0]).toMatchObject({ text: 'We are [laugh] ready.', displayText: 'We are 😂 ready.' })
   })
 
   it('advances AudioQueuePlayer cues across weighted prose and synthetic spans, suspends rAF on pause, and clears on dispose', () => {
@@ -689,7 +847,7 @@ describe('sentence highlight spans and playback clock', () => {
         pause,
         onLevels: () => undefined,
         onActiveCue: (cue) => cues.push(cue)
-      })
+      }, () => undefined)
       const clip = new Float32Array(24_000).fill(0.2) // 1.0s clip starting at 0.01s
       player.enqueue(clip, 24_000, 0, undefined, [
         { id: 1, text: 'Yes.', weight: 1 },
@@ -723,7 +881,7 @@ describe('sentence highlight spans and playback clock', () => {
         pause: new PauseGate(),
         onLevels: () => undefined,
         onActiveCue: (cue) => proseCues.push(cue)
-      })
+      }, () => undefined)
       prosePlayer.enqueue(clip, 24_000, 0, undefined, [{ id: 5, text: 'Still speaking.', weight: 1 }])
       flushFrame(0.1)
       expect(proseCues.at(-1)).toEqual({ id: 5, text: 'Still speaking.' })

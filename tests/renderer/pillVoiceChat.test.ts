@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PillApp } from '../../src/renderer/pill/PillApp'
+import { resetPillDictation } from '../../src/renderer/pill/pillDictation'
 import { resetPillStore, usePillStore } from '../../src/renderer/pill/pillStore'
 import { resetPillVoice } from '../../src/renderer/pill/pillVoice'
 import { resetQuickChat } from '../../src/renderer/pill/quickChatStore'
@@ -20,6 +21,7 @@ import type { PillAction, PillContentBounds, PillSizeRequest } from '../../src/s
 import type { ReadAloudSelection } from '../../src/shared/readAloud'
 import { getDefaultSettings, type MousseSettings } from '../../src/shared/settings'
 import type { ChatMessage, TurnState } from '../../src/shared/types'
+import type { VoiceAsk } from '../../src/shared/voiceAsk'
 import { fakeBots, message as botRow } from './fakeBotsClient'
 import { mainFrame, pillFrameApi } from './pillFrameMock'
 
@@ -46,6 +48,7 @@ vi.mock('../../src/renderer/dictation/localEngine', async (importOriginal) => ({
   warmLocalEngine() {}
 }))
 vi.mock('../../src/renderer/voice/streamingSpeaker', () => ({ startStreamingSpeaker: mocks.startStreamingSpeaker }))
+vi.mock('../../src/renderer/voice/waitingSound', () => ({ playWaitingSound: () => () => {} }))
 vi.mock('../../src/renderer/pill/pillVoiceRuntime', async (importOriginal) => {
   mocks.runtimeLoaded()
   return importOriginal()
@@ -107,7 +110,7 @@ function channel<T>() {
 function mockBridge() {
   const settings: MousseSettings = { ...getDefaultSettings(), pill: { enabled: true, botId: null } }
   const action = channel<PillAction>()
-  const voiceEnd = channel<{ threadId: string } | { botId: string }>()
+  const voiceAsk = channel<VoiceAsk>()
   const message = channel<{ threadId: string; message: ChatMessage }>()
   const updated = channel<{ threadId: string; message: ChatMessage }>()
   const turn = channel<TurnState>()
@@ -157,7 +160,7 @@ function mockBridge() {
     claimMicrophone: vi.fn(async (): Promise<MicrophoneClaim> => ({ token: 7 })),
     releaseMicrophone: vi.fn(async () => undefined),
     voiceConversation: vi.fn(async () => undefined),
-    onVoiceEnd: voiceEnd.on
+    onVoiceAsk: voiceAsk.on
   }
   ;(window as { mousse?: unknown }).mousse = {
     platform: 'win32',
@@ -175,9 +178,13 @@ function mockBridge() {
     bots.bots = bots.bots.map((bot) => bot.id === MOUSSE.id
       ? { ...bot, state: activationId ? 'working' : 'idle', chat: activationId ? { activationId } : undefined }
       : bot)
+    const asked = lastAsked()
+    if (activationId && asked) await act(async () => { bots.emit.activity(MOUSSE.id, null, activationId, undefined, asked.id) })
     await act(async () => { bots.emit.changed(MOUSSE.id) })
     await settle()
   }
+  /** The owner's newest message, which the turn that starts reads. */
+  const lastAsked = () => (bots.chats[MOUSSE.id] ?? []).filter((row) => row.author === 'owner').at(-1)
   return {
     pill,
     threads,
@@ -194,13 +201,14 @@ function mockBridge() {
     },
     botPost: async (words: string, activationId: string) => {
       const seq = Math.max(0, ...(bots.chats[MOUSSE.id] ?? []).map((row) => row.seq)) + 1
-      const row = botRow(seq, { id: `posted${seq}`, activationId, text: words })
+      const asked = (bots.chats[MOUSSE.id] ?? []).find((row) => row.author === 'owner' && row.activationId === activationId)!
+      const row = botRow(seq, { id: `posted${seq}`, activationId, text: words, streamedAs: `a${sequence}`, replyTo: { id: asked.id, author: 'owner', text: asked.text } })
       bots.chats[MOUSSE.id] = [...(bots.chats[MOUSSE.id] ?? []), row]
       await act(async () => { bots.emit.message(MOUSSE.id, row) })
       await settle()
     },
     action: (name: PillAction) => action.emit(name),
-    voiceEnd: (conversation: { threadId: string } | { botId: string }) => voiceEnd.emit(conversation)
+    voiceAsk: (ask: VoiceAsk) => voiceAsk.emit(ask)
   }
 }
 
@@ -218,6 +226,7 @@ beforeEach(() => {
   resetQuickChat()
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
   vi.stubGlobal('Worker', VadWorker)
+  vi.stubGlobal('AudioContext', class { close = async () => {} })
   choose(STT, TTS)
   const track = { enabled: true }
   mic = {
@@ -239,7 +248,7 @@ beforeEach(() => {
   mocks.startStreamingSpeaker.mockImplementation((_key: string, _thread: string | null, options: StreamingReadOptions) => {
     speaker = options
     const { promise: done, resolve } = Promise.withResolvers<void>()
-    return { done, append: (text: string) => { spoken.push(text) }, abort: () => resolve(), setPaused: () => {}, finish: () => resolve(), heard: () => [] }
+    return { done, whole: () => true, signal: new AbortController().signal, append: (text: string) => { spoken.push(text) }, abort: () => resolve(), setPaused: () => {}, finish: () => resolve(), heard: () => [] }
   })
 })
 
@@ -248,6 +257,7 @@ afterEach(() => {
   act(() => root.unmount())
   stop()
   resetPillVoice()
+  resetPillDictation()
   document.body.replaceChildren()
   useAppStore.setState({ profileId: 'default' })
   setBotsClient(null)
@@ -421,6 +431,21 @@ describe('ending voice chat', () => {
     expect(bridge.threads.delete).not.toHaveBeenCalled()
   })
 
+  it('whose words could not be heard keeps its sound, also after voice chat ends, and Retry hears it', async () => {
+    await mount()
+    await startVoice()
+    mocks.transcribeLocalSamples.mockRejectedValueOnce(new Error('Service unavailable'))
+    await say()
+    await vi.waitFor(() => expect(toast()?.textContent).toContain('Dictation failed: Service unavailable'))
+    expect(bridge.bots.client.send).not.toHaveBeenCalled()
+    await bridge.action('voice-chat')
+    await settle()
+    expect(bar()).toBeNull()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('What is on tomorrow?')
+    await click(button('Retry'))
+    expect(toast()?.querySelector('.pill-dictation-kept')?.textContent).toBe('What is on tomorrow?')
+  })
+
   it('gives way to Quick chat: the composer opens and the microphone is released', async () => {
     await mount()
     await startVoice()
@@ -437,7 +462,7 @@ describe('ending voice chat', () => {
     await say()
     await vi.waitFor(() => expect(bridge.bots.client.send).toHaveBeenCalledOnce())
     await bridge.botTurn('run-1')
-    await bridge.voiceEnd({ botId: MOUSSE.id })
+    await bridge.voiceAsk({ botId: MOUSSE.id, askId: 'ask-1', end: true })
     await bridge.botReply('Closing voice mode.', 'run-1')
     await bridge.botPost('Closing voice mode.', 'run-1')
     await bridge.botTurn(null)

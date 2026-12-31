@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import type { ChatImageAttachment, QueuedMessage } from '../../shared/types'
+import type { ChatImageAttachment, QueuedMessage, SteerWaitState } from '../../shared/types'
+import { findWords } from '../dictation/missingSpeech'
 import { settleAnsweredItem } from '../lib/answeredItem'
 import { readableError } from '../lib/errorText'
 import { hydrateQueuedImages, queuedImagesVersion, showQueuedImagesOf, subscribeQueuedImages, withQueuedImageBytes } from '../lib/messageImages'
 import { errorCodeOf } from '../lib/threadSetup'
-import { canEditQueued, isOptimisticQueueItem, queuedWords, splitQueuedContent, type QueueEditDraft } from '../lib/queuedContent'
+import { canEditQueued, isOptimisticQueueItem, queuedWords, sameSteerWait, splitQueuedContent, type QueueEditDraft } from '../lib/queuedContent'
 import { useAppStore } from '../stores/appStore'
 
 export { isOptimisticQueueItem }
@@ -26,14 +27,21 @@ export const ANSWERED_ITEM_UNCLEAR = 'Couldn’t confirm that your message arriv
 /** Above the composer when Remove finds the message already gone from the queue. */
 export const ALREADY_LEFT_QUEUE = 'That message was no longer queued: it was already sent or removed.'
 
-/** The composer's text with `text` added: alone when the composer is empty, else on a new line after what it has. */
-export function withDraftAppended(current: string, text: string): string {
+/**
+ * The composer's text with `text` added: alone when the composer is empty, else on a new line after what it has. Words
+ * that come `instead` of others written there take their place.
+ */
+export function withDraftAppended(current: string, text: string, instead?: string): string {
+  const place = findWords(current, instead)
+  if (place) return current.slice(0, place.start) + text + current.slice(place.end)
   if (!current.trim()) return text
   return current.endsWith('\n') ? `${current}${text}` : `${current}\n${text}`
 }
 
 export interface UseThreadQueueOptions {
   threadId: string | null
+  /** The service does not have the thread yet: there is no list to read. */
+  unmade?: boolean
   /** A side panel owns only its thread. The main composer handles edits in other threads. */
   sidePanel?: boolean
   /** Messages just sent while a reply runs, shown until the daemon lists them. */
@@ -128,8 +136,14 @@ export interface ThreadQueue {
   steers: QueuedMessage[]
   /** Messages whose delivery is uncertain: shown in the reply with Resend and Dismiss. */
   uncertain: QueuedMessage[]
-  /** Send now on the live turn's wait (`TurnState.steerWait`), for the wait revision it was shown for. */
-  interrupt: (runId: string, waitRev: number) => Promise<boolean>
+  /**
+   * Send now on the live turn's wait (`TurnState.steerWait`): its button, and the steer chord. It names the wait it was
+   * shown for (`waitRev`), so one that comes after the wait changed (the tool ended and another began, a question
+   * appeared) is refused and the new wait shows instead.
+   */
+  interrupt: (wait: SteerWaitState) => Promise<void>
+  /** The wait Send now was pressed for and not refused: that wait takes no second one. */
+  interrupting: SteerWaitState | null
   /** A person's answer to a message that may have been delivered: send it again, or dismiss it. */
   resolveUncertain: (itemId: string, action: 'resend' | 'dismiss') => Promise<void>
   remove: (itemId: string) => Promise<void>
@@ -189,7 +203,7 @@ const EMPTY_QUEUE: QueuedMessage[] = []
 // A visible side composer can recover its own edits and keep their attachments with it.
 const sideQueueOwners = new Set<string>()
 
-export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = [], arrivedInThread, onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, replyTakesSteer = true }: UseThreadQueueOptions): ThreadQueue {
+export function useThreadQueue({ threadId, unmade = false, sidePanel = false, optimisticItems = [], arrivedInThread, onQueueObserved, hold = null, onDraftToComposer, lastPromptId = null, lastPromptQueueItemId = null, turnSettingUp = false, replyTakesSteer = true }: UseThreadQueueOptions): ThreadQueue {
   const [loadedItems, setItems] = useState<QueuedMessage[]>([])
   const recentQueues = useRef(new Map<string, QueuedMessage[]>())
   const queueObserved = useRef(onQueueObserved)
@@ -248,6 +262,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const toComposer = useRef(onDraftToComposer)
   toComposer.current = onDraftToComposer
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({})
+  const [interrupting, setInterrupting] = useState<SteerWaitState | null>(null)
   const itemsRef = useRef(items)
   itemsRef.current = items
   const listedRef = useRef(listedItems)
@@ -427,10 +442,11 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
     setError(null)
     setNotice(null)
     setBusyIds({})
+    setInterrupting(null)
     // Prefer the select snapshot's queue:updated so we don't race thread.snapshot with queue.list.
     // Pushes for hidden threads also reconcile sends whose acknowledgements have yet to arrive.
     let settled = false
-    if (sidePanel && threadId) sideQueueOwners.add(threadId)
+    if (sidePanel && threadId && !unmade) sideQueueOwners.add(threadId)
     const unsub = window.mousse.queue.onUpdated(({ threadId: updatedId, items: next }) => {
       if (sidePanel && updatedId !== threadId) return
       rememberQueue(updatedId, next)
@@ -446,7 +462,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       setItems(next)
       setItemsThread(updatedId)
     })
-    if (!threadId) return unsub
+    if (!threadId || unmade) return unsub
     const early = openingList.current
     openingList.current = null
     if (early?.threadId === threadId) {
@@ -471,7 +487,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (retryTimer.current !== null) window.clearTimeout(retryTimer.current)
       retryTimer.current = null
     }
-  }, [threadId, sidePanel, loadQueue, reconcileEdit, rememberQueue, holdStarting])
+  }, [threadId, unmade, sidePanel, loadQueue, reconcileEdit, rememberQueue, holdStarting])
 
   useEffect(() => {
     if (threadId && itemsThread === threadId) reconcileEdit(threadId, items)
@@ -573,17 +589,13 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
       if (live()) markBusy(itemId, false)
     }
   }, [threadId, refused, keepAnswered, markBusy, changeScope])
-  // Send now: refused when the wait it was shown for changed since (a newer one shows instead).
-  const interrupt = useCallback(async (runId: string, waitRev: number): Promise<boolean> => {
-    if (!threadId) return false
-    try {
-      const result = await window.mousse.queue.interrupt({ threadId, runId, waitRev })
-      return result.ok
-    } catch (err) {
-      setError(readableError(err, 'Could not interrupt the turn. The message still waits.'))
-      return false
-    }
-  }, [threadId])
+  const interrupt = useCallback(async (wait: SteerWaitState): Promise<void> => {
+    if (!threadId || sameSteerWait(wait, interrupting)) return
+    setInterrupting(wait)
+    // Refused or failed: the message still waits, and Send now is offered again.
+    const { ok } = await window.mousse.queue.interrupt({ threadId, runId: wait.runId, waitRev: wait.waitRev }).catch(() => ({ ok: false }))
+    if (!ok) setInterrupting((current) => (current === wait ? null : current))
+  }, [threadId, interrupting])
   const resolveUncertain = useCallback(async (itemId: string, action: 'resend' | 'dismiss') => {
     if (!threadId) return
     const live = changeScope(threadId)
@@ -709,7 +721,7 @@ export function useThreadQueue({ threadId, sidePanel = false, optimisticItems = 
   const busy = useMemo(() => (startingShown ? { ...busyIds, [startingShown.id]: true } : busyIds), [busyIds, startingShown])
 
   return useMemo(
-    () => ({ threadId, items: shownWithImages, read, opening, keepAnswered, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit }),
-    [threadId, shownWithImages, read, opening, keepAnswered, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, resolveUncertain, remove, reorder, edit]
+    () => ({ threadId, items: shownWithImages, read, opening, keepAnswered, busyIds: busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, interrupting, resolveUncertain, remove, reorder, edit }),
+    [threadId, shownWithImages, read, opening, keepAnswered, busy, error, clearError, notice, clearNotice, draftMoved, dismissDraftMoved, editDraft, startEdit, updateEdit, closeEdit, hold, steer, steers, uncertain, interrupt, interrupting, resolveUncertain, remove, reorder, edit]
   )
 }

@@ -106,7 +106,7 @@ function FullTrustDialog({ bot }: { bot: BotSummary }) {
 
 /**
  * Moves a bot from its current computer to another paired computer, after choosing the destination and confirming.
- * Offline computers and computers without Full bot access stay visible and disabled with their reason.
+ * Offline computers and computers without Full stay visible and disabled with their reason.
  */
 function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget?: string }) {
   const busy = useBotsStore((s) => s.busy)
@@ -149,7 +149,7 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
     </div>
     <p className="bot-dialog-text">
       {noneReady
-        ? 'No other computer that gives this one Full control is online. Set it in Settings → Devices on the computer the bot should move to.'
+        ? 'No other computer that gives this one Full is online. Set it in Settings → Devices on the computer the bot should move to.'
         : `Its chat, memory, open items, files, permissions, schedules and reminders move to ${destinationLabel}. Active work stops and the copy on ${sourceLabel} is removed once the move finishes.`}
     </p>
     {error && <p role="alert" className="chat-error">{error}</p>}
@@ -164,8 +164,13 @@ function TransferDialog({ bot, initialTarget }: { bot: BotSummary; initialTarget
           const wasActive = useChatsStore.getState().activeBotId === bot.id
           void useBotsStore.getState().transfer(bot.id, selected.id).then((result) => {
             if (!result) return
-            if (wasActive) void useChatsStore.getState().openBot(result.bot.id)
-            if (result.warnings?.length) useBotsStore.getState().addNote(result.bot.id, result.warnings.join(' '), true)
+            // One that isn't listed here any more (a private bot) closes its chat; a warning is about the copy left here.
+            const listed = useBotsStore.getState().bots.some((entry) => entry.id === result.bot.id)
+            if (wasActive) {
+              if (listed) void useChatsStore.getState().openBot(result.bot.id)
+              else useChatsStore.setState({ activeBotId: null, botThread: null })
+            }
+            if (result.warnings?.length) useBotsStore.getState().addNote(listed ? result.bot.id : bot.id, result.warnings.join(' '), true)
             if (result.modelsNeedPick) {
               useBotsStore.getState().addNote(result.bot.id, `Moved to ${destinationLabel}. Pick a model in About → Runs on to continue here.`)
             }

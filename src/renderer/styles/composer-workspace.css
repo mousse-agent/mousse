@@ -88,13 +88,20 @@ button.new-thread-chip:hover:not(:disabled),
 .composer-workspace-menu-item:disabled { opacity: 0.5; cursor: default; background: transparent; }
 .composer-workspace-menu-item[aria-checked='true']:not([aria-disabled='true']) { color: var(--accent); }
 .composer-workspace-menu-check { margin-left: auto; }
+/* Reduced motion gives every element a very short transition, visibility included: rows still fading in take no focus. */
+:is(.changes-menu, .changes-menu *) { transition-property: none; }
+/* A row with a checkbox (MenuButton's `box`): the box says it is on, so its text keeps its colour. */
+.composer-workspace-menu-item.with-box { padding-block: 7px; }
+.composer-workspace-menu-item.with-box[aria-checked='true'] { color: inherit; }
+.composer-workspace-menu-item.with-box > .tick-box:first-child { flex: none; overflow: visible; }
+.composer-workspace-menu-item.with-box[aria-disabled='true'] { cursor: default; }
 .composer-workspace-menu-hint { color: var(--text-secondary); font-size: 12px; }
 .composer-workspace-menu-hint + .composer-workspace-menu-check { margin-left: 8px; }
 .composer-workspace-menu-item .composer-workspace-menu-note { flex-shrink: 0; margin-left: auto; color: var(--text-secondary); }
-:is(.composer-workspace-device-menu, .composer-workspace-project-menu) .composer-workspace-menu-item[aria-disabled='true'] { color: var(--text-secondary); cursor: default; }
+:is(.composer-workspace-device-menu, .composer-workspace-project-menu, .composer-workspace-menu-fit) .composer-workspace-menu-item[aria-disabled='true'] { color: var(--text-secondary); cursor: default; }
 /* It can't run there until something is done on that computer's card, which the row opens. */
 .composer-workspace-device-menu .composer-workspace-menu-item.fix { color: var(--text-secondary); }
-:is(.composer-workspace-device-menu, .composer-workspace-project-menu) .composer-workspace-menu-item[aria-disabled='true']:hover:not(:focus-visible) { background: transparent; }
+:is(.composer-workspace-device-menu, .composer-workspace-project-menu, .composer-workspace-menu-fit) .composer-workspace-menu-item[aria-disabled='true']:hover:not(:focus-visible) { background: transparent; }
 /* Its list being read: the spinner (a turning span) stands where the icon does, at the icon's size. */
 .composer-workspace-menu-item > span.turning:first-child:not(:last-child) { flex: 0 0 16px; display: inline-flex; justify-content: center; overflow: visible; }
 .composer-workspace-menu-item > span:first-child:not(:last-child) { flex: 1 1 auto; }
@@ -129,6 +136,8 @@ button.new-thread-chip:hover:not(:disabled),
   outline: none;
 }
 .new-thread-branch-search input:focus { border: 0; background: transparent; box-shadow: none; outline: none; }
+/* The filter sits straight on the menu: the light and acrylic themes paint every input. */
+html[data-theme] body .new-thread-branch-search input { background: transparent; }
 .new-thread-branch-list { max-height: 162px; overflow-y: auto; }
 .composer-workspace-menu .new-thread-branch-option { height: 32px; padding-block: 0; }
 .new-thread-branch-option span { flex: 1 1 auto; }

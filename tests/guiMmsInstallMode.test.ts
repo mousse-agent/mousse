@@ -39,12 +39,14 @@ describe('GuiMmsController while an update installs', () => {
     const spawn = vi.spyOn(internals, 'spawnDaemon').mockRejectedValue(new Error('spawned'))
     const window = fakeWindow(41)
 
-    // What happened before: stop() re-arms the controller, so the next window request spawns the service.
+    // What happened before: stop() re-arms the controller, so the next window request spawns the service. It waits
+    // while the controller tries again, and an install ends that wait.
     await gui.stop()
-    await expect(gui.runWithSender(window, () => gui.request('threads.list'))).rejects.toThrow('spawned')
-    expect(spawn).toHaveBeenCalledTimes(1)
+    const waiting = expect(gui.runWithSender(window, () => gui.request('threads.list'))).rejects.toThrow('spawned')
+    await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1))
 
     await gui.stopForInstall()
+    await waiting
     expect(gui.installingUpdate).toBe(true)
     await expect(gui.runWithSender(window, () => gui.request('threads.list'))).rejects.toThrow('installing an update')
     await expect(gui.request('threads.list')).rejects.toThrow('installing an update')

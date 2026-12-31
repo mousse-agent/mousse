@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto'
-import { NetError } from '../../../shared/net'
-import { botLevelReaches, type BotLevel } from '../../../shared/net/local'
+import { NetError, forbiddenReason, type ForbiddenReason } from '../../../shared/net'
 import {
   BROWSER_HOST_INPUT_KEYS,
   BROWSER_HOST_MAX_INPUT_TEXT_LENGTH,
@@ -20,14 +19,14 @@ import { isWebUrl } from '../../../shared/nativeBrowser'
 import type { TabControl, TabControls } from '../../browser/TabControl'
 import { isBotId } from '../../bots/definitions/BotDefinitionStore'
 import type { BotReachPort } from '../../protocol/botReachPort'
-import { Channel, toWireError, type EngineStream } from '../../netEngine/session/transport'
+import { toWireError, type Channel } from '../../netEngine/session/transport'
 import type { EngineMessage } from '../../netEngine/session/frame'
 import { engineLimits } from '../../netEngine/limits'
 
 /**
- * The phone apps released before the native browser watch and use a bot's browser through the rows `bots.browser.get`,
- * `hold`, `send` (version 2, focus-checked typing) and `tab`, and its pictures on a `mousse.botview` stream of their
- * own. This keeps that contract over the native browser host, with the wire shapes the old bot browser had
+ * The phone apps and the user's other computers (`RemoteBrowsers`) watch and use a bot's browser through the rows
+ * `bots.browser.get`, `hold`, `send` (version 2, focus-checked typing), `tab` and `resume`, and its pictures on a
+ * `mousse.botview` stream of their own. This keeps that contract over the native browser host, with the wire shapes the old bot browser had
  * (`WatchedBrowserView`, `WatchedBrowserUpdate`, holds and numbered input):
  *
  * - The browser is the bot's own tabs (`owns`): its threads' tabs in its session. Nothing else is listed or reached.
@@ -38,8 +37,7 @@ import { engineLimits } from '../../netEngine/limits'
  *   page key names the tab and its document version. Input lands only while the hold's control is still this device's,
  *   on the document the person saw (`page-changed` otherwise), and typed text only into the field it was typed for
  *   (`focus-changed`).
- * - Watching needs Use and the bot within the device's reach; holds and input need Full. Both are read again on each
- *   watch and call, and a device that loses them loses its views and holds at once (`reconcile`).
+ * - Whoever sees the bot may watch and use it. That is read again on each watch and call, and a device that loses it loses its views and holds at once (`reconcile`).
  */
 
 /** The most pictures a second a view is sent: each is a fresh capture of the page. */
@@ -247,17 +245,14 @@ export interface LegacyScope {
   watch: { t: string; key: string; isId(value: unknown): value is string }
   /** Whether a tab of `threadId` is this scope's own. */
   owns(source: LegacyBotBrowserSource, scopeId: string, threadId: string): boolean
-  /** Throws unless the device may watch now (`forbidden`, or `stream_unknown` for one that is gone or not shared). */
+  /** Throws unless the device may watch and use it now (`forbidden`, or `stream_unknown` for one that is gone or not shared). */
   admit(node: string, caller: unknown, scopeId: string): void
-  /** Whether the device may watch (`use`), or hold and use (`full`), now. */
-  allowed(node: string, caller: unknown, scopeId: string, level: 'use' | 'full'): boolean
   /** Whether it is still there. */
   present(scopeId: string): boolean
   /** Hears every change of access, so views and holds end at once (`reconcile`); answers how to stop. */
   onChange?(listener: () => void): () => void
   /** What a take of a browser with no page says. */
   empty: string
-  /** The tab operations it offers a view. */
   tabOps: LegacyTabOp[]
   /** The thread a new tab of it opens in; none where it opens none. */
   opensIn?(scopeId: string): string | undefined
@@ -294,6 +289,7 @@ interface Told {
   tabId?: string
   tab?: string
   tabs?: string
+  tabOperations?: string
   control?: string
   holder?: string
   loading?: boolean
@@ -324,6 +320,8 @@ interface View {
   told: Told
   /** The picture waiting for the viewer's ack. */
   unacked?: number
+  /** The tab of the last picture that reached the viewer: the one the person looks at, wherever the agent went since. */
+  seen?: string
   /** The pictures this view was sent, newest last: input made on one lands on that page, at that size. */
   frames: Map<number, Shown>
   holdEnded?: LegacyHoldEnd
@@ -416,8 +414,15 @@ export class LegacyBrowsers {
     return device.node
   }
 
-  private allowed(node: string, scopeId: string, level: 'use' | 'full'): boolean {
-    return this.options.scope.allowed(node, this.callers.get(node), scopeId, level)
+  /** Why the device may not watch and use it any more, or undefined while it may. */
+  private lost(node: string, scopeId: string): 'forbidden' | 'stream_unknown' | undefined {
+    if (!this.present(scopeId)) return 'stream_unknown'
+    try {
+      this.admit(node, scopeId)
+      return undefined
+    } catch (error) {
+      return error instanceof NetError && error.code === 'stream_unknown' ? error.code : 'forbidden'
+    }
   }
 
   private present(scopeId: string): boolean {
@@ -558,10 +563,12 @@ export class LegacyBrowsers {
     return hold && this.live(hold) ? hold : undefined
   }
 
-  private async state(node: string, scopeId: string, viewId: string | undefined, signal: AbortSignal): Promise<State> {
+  /** `aimed`: the tab a view that chose none is on, whatever the agent uses now. */
+  private async state(node: string, scopeId: string, viewId: string | undefined, signal: AbortSignal, aimed?: string): Promise<State> {
     const source = this.source()
     const all = await source.list(signal)
     signal.throwIfAborted()
+    this.admit(node, scopeId)
     const owned = all.filter((tab) => this.owns(scopeId, tab.threadId))
     // What was known of tabs that closed goes with them.
     for (const map of [this.focused, this.viewports, this.appliedPages]) for (const id of map.keys()) if (!all.some((tab) => tab.id === id)) map.delete(id)
@@ -572,7 +579,7 @@ export class LegacyBrowsers {
       this.chosen.delete(choiceKey!)
       chosen = undefined
     }
-    const wanted = hold?.tabId ?? chosen ?? source.latestTarget?.(owned)
+    const wanted = hold?.tabId ?? chosen ?? aimed ?? source.latestTarget?.(owned)
     const page = owned.find((tab) => tab.id === wanted) ?? owned.at(-1)
     const control = page ? source.controls.observe(page.id, page.documentVersion) : undefined
     const now = control?.current
@@ -582,15 +589,12 @@ export class LegacyBrowsers {
     const known = page ? this.focused.get(page.id) : undefined
     const focus = holder === 'this-view' && known && known.documentVersion === page!.documentVersion ? known.focus : undefined
     const viewport = page ? this.viewports.get(page.id) : undefined
-    const canControl = this.allowed(node, scopeId, 'full')
     const hostAsks: LegacyHostAsk[] = []
-    if (canControl) {
-      for (const tab of owned) {
-        const openAsk = source.controls.get(tab.id)?.openAsk
-        if (openAsk) hostAsks.push({ requestId: openAsk.askId, tabId: tab.id, reason: openAsk.reason })
-      }
+    for (const tab of owned) {
+      const openAsk = source.controls.get(tab.id)?.openAsk
+      if (openAsk) hostAsks.push({ requestId: openAsk.askId, tabId: tab.id, reason: openAsk.reason })
     }
-    const pageAsk = canControl ? control?.openAsk : undefined
+    const pageAsk = control?.openAsk
     const ask: LegacyAskRef | undefined = page && pageAsk ? { tabId: page.id, requestId: pageAsk.askId } : undefined
     return {
       page,
@@ -657,8 +661,12 @@ export class LegacyBrowsers {
       const { view } = await this.state(node, scopeId, viewId, within)
       return { browser: view, hold: this.told(mine) }
     }
-    const { page } = await this.state(node, scopeId, viewId, within)
+    // The tab the person sees, not the one the agent went to meanwhile; never another in place of one that closed.
+    const aimed = this.chosen.get(LegacyBrowsers.key(node, scopeId, viewId)) ??
+      [...this.views].find((view) => view.node === node && view.scopeId === scopeId && view.viewId === viewId)?.seen
+    const { page } = await this.state(node, scopeId, viewId, within, aimed)
     if (!page) throw new NetError('conflict', this.options.scope.empty, { details: { reason: 'browser_tab_not_ready' } })
+    if (aimed && page.id !== aimed) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
     // Taken from another view mid long-press: its button is let go first, while that view still has the tab, after the
     // input it still has on its way (a drag's move, or the press itself).
     if (request.force === true) {
@@ -666,6 +674,7 @@ export class LegacyBrowsers {
         if (other.tabId === page.id) await this.inTurn(other, () => this.release(other, within)).catch(() => undefined)
       }
     }
+    this.admit(node, scopeId)
     this.take(node, scopeId, viewId, page, request.force === true)
     await this.syncTabPage(page.id, page.threadId)
     this.wakeScope(scopeId)
@@ -778,6 +787,7 @@ export class LegacyBrowsers {
       const threadId = this.options.scope.opensIn?.(scopeId)
       if (!threadId) throw new NetError('conflict', 'That can’t be done with this browser’s tabs.', { details: { reason: 'browser_tab_not_ready' } })
       const opened = await source.open!(threadId, request.url, within)
+      this.admit(node, scopeId)
       const held = this.holdOf(node, scopeId, viewId)
       if (held) {
         this.take(node, scopeId, viewId, opened, false)
@@ -786,6 +796,7 @@ export class LegacyBrowsers {
       this.chosen.set(choice, opened.id)
     } else {
       const all = await source.list(within)
+      this.admit(node, scopeId)
       const page = all.find((tab) => tab.id === request.tabId && this.owns(scopeId, tab.threadId))
       if (!page) throw new NetError('conflict', 'The tab closed.', { details: { reason: 'browser_tab_not_ready' } })
       if (request.op === 'show') {
@@ -801,7 +812,10 @@ export class LegacyBrowsers {
         const mine = this.holdOfDevice(node, scopeId)
         if (now?.kind === 'human' && !(mine && mine.tabId === page.id && now.connection === mine.owner.signal))
           throw new NetError('conflict', 'Someone else is using the page.', { details: { reason: 'held_elsewhere' } })
+        const runId = now?.kind === 'agent' || now?.kind === 'asked' ? now.runId
+          : now?.kind === 'human' || now?.kind === 'paused' ? now.interrupted : null
         await source.close!(page.threadId, page.id, within)
+        source.personClosed?.(page.threadId, page.id, runId)
         if (this.chosen.get(choice) === page.id) this.chosen.delete(choice)
       }
     }
@@ -1062,15 +1076,9 @@ export class LegacyBrowsers {
 
   // ---------------------------------------------------------------- the live view (`mousse.botview`)
 
-  /** A view's stream another device opened (the engine checked its pairing; each watch checks the scope's access). */
-  accept(device: LegacyDevice, stream: EngineStream): void {
-    const channel = new Channel(stream)
-    channel.onMessage(this.attach(device, channel))
-  }
-
   /**
-   * A view's stream whose first message the engine already read (a thread's watch rides a `mousse.rpc` stream): answers
-   * the listener for its messages, that first one included.
+   * A view's stream another device opened, whose first message the engine already read (it passed the gate): answers the
+   * listener for its messages, that first one included. Each watch checks the scope's access.
    */
   attach(device: LegacyDevice, channel: Channel): (message: EngineMessage) => void {
     const node = this.seen(device)
@@ -1096,6 +1104,7 @@ export class LegacyBrowsers {
     let queue = Promise.resolve()
     return (message) => {
       if (message.header.t === 'ack') {
+        view.seen = view.frames.get(message.header.n as number)?.tabId ?? view.seen
         if (message.header.n === view.unacked) {
           view.unacked = undefined
           view.wake?.()
@@ -1159,6 +1168,7 @@ export class LegacyBrowsers {
         ...(browser.focus ? { focus: focusKey(browser.focus) } : {}),
         open: browser.open,
         tabs: JSON.stringify(browser.tabs),
+        tabOperations: JSON.stringify(browser.tabOperations),
         control: browser.control,
         holder: browser.holder,
         loading: browser.loading,
@@ -1189,6 +1199,12 @@ export class LegacyBrowsers {
     if (tabs !== told.tabs) {
       event.tabs = state.tabs
       told.tabs = tabs
+    }
+    // What the device may do changed.
+    const tabOperations = JSON.stringify(state.tabOperations)
+    if (tabOperations !== told.tabOperations) {
+      event.tabOperations = state.tabOperations
+      told.tabOperations = tabOperations
     }
     if (state.tabId !== told.tabId || JSON.stringify(state.tab) !== told.tab) {
       if (state.tabId) {
@@ -1246,7 +1262,8 @@ export class LegacyBrowsers {
       const started = this.now()
       if (started - view.renewedAt > LEGACY_WATCH_LEASE_MS) return this.finish(view, 'cancelled')
       const scopeId = view.scopeId!
-      if (!this.allowed(view.node, scopeId, 'use') || !this.present(scopeId)) return this.finish(view, this.present(scopeId) ? 'forbidden' : 'stream_unknown')
+      const lost = this.lost(view.node, scopeId)
+      if (lost) return this.finish(view, lost)
       if (view.acks && view.unacked !== undefined) {
         const sentAt = this.now()
         await sleep(ACK_WAIT_MS, signal, wake)
@@ -1342,6 +1359,7 @@ export class LegacyBrowsers {
     // The phone reads every picture as a JPEG, which is what the native host captures.
     const meta = { mimeType: 'image/jpeg', width: frame.width, height: frame.height, at: this.now(), id, pageKey: pageKey(page.id, frame.documentVersion) }
     if (view.acks) view.unacked = id
+    else view.seen = page.id
     view.channel.send({ t: 'update', event: { ...event, frame: meta }, pieces: parts.length, n: id }, [parts[0]!])
     for (const part of parts.slice(1)) view.channel.send({ t: 'part' }, [part])
     await view.channel.drained()
@@ -1377,17 +1395,27 @@ export class LegacyBrowsers {
     }
   }
 
-  /** Ends a view in order on its stream: why it ends, then the stream's FIN. */
+  /** Ends a view in order on its stream: why it ends (`why`: what a refusal of its device says), then the stream's FIN. */
   private finish(view: View, reason: string): void {
     if (view.ended) return
     try {
       if (view.holdEnded && view.watchId) view.channel.send({ t: 'update', event: { watchId: view.watchId, holdEnded: view.holdEnded, control: 'bot', holder: 'bot' } })
-      view.channel.send({ t: 'end', reason })
+      const why = reason === 'forbidden' ? this.refusalOf(view) : undefined
+      view.channel.send({ t: 'end', reason, ...(why ? { why } : {}) })
     } catch {
       this.reset(view, reason)
       return
     }
     this.end(view)
+  }
+
+  private refusalOf(view: View): ForbiddenReason | undefined {
+    try {
+      if (view.scopeId !== undefined) this.admit(view.node, view.scopeId)
+    } catch (error) {
+      return error instanceof NetError ? forbiddenReason(error.details) : undefined
+    }
+    return undefined
   }
 
   /**
@@ -1396,11 +1424,11 @@ export class LegacyBrowsers {
    */
   reconcile(): void {
     for (const hold of [...this.holds.values()]) {
-      if (!this.allowed(hold.node, hold.scopeId, 'full') || !this.present(hold.scopeId)) this.endHold(hold, 'expired', true)
+      if (this.lost(hold.node, hold.scopeId)) this.endHold(hold, 'expired', true)
     }
     for (const view of [...this.views]) {
       if (view.scopeId === undefined) continue
-      const reason = !this.present(view.scopeId) ? 'stream_unknown' : !this.allowed(view.node, view.scopeId, 'use') ? 'forbidden' : undefined
+      const reason = this.lost(view.node, view.scopeId)
       if (reason) this.finish(view, reason)
     }
   }
@@ -1436,33 +1464,19 @@ export class LegacyBotBrowsers extends LegacyBrowsers {
     source(): LegacyBotBrowserSource | undefined
     /** Whether the bot is there; throws when it is not. */
     bot(botId: string): void
-    reach?: Pick<BotReachPort, 'level' | 'canReach'> & Partial<Pick<BotReachPort, 'onChange'>>
-    /** A device this computer blocked: Off here, whatever its bot level says. */
-    blocked?(node: string): boolean
+    reach?: Pick<BotReachPort, 'canReach'> & Partial<Pick<BotReachPort, 'onChange'>>
     computer?(): string
     now?(): number
     lingerMs?: number
     framesKept?: number
   }) {
-    const { bot, reach, blocked, ...rest } = options
-    super({ ...rest, scope: botScope({ bot, ...(reach ? { reach } : {}), ...(blocked ? { blocked } : {}) }) })
+    const { bot, reach, ...rest } = options
+    super({ ...rest, scope: botScope({ bot, ...(reach ? { reach } : {}) }) })
   }
 }
 
-/** Watching needs Use and the bot within the device's reach, holds Full; a bot that is not there answers alike. */
-function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[0], 'bot' | 'reach' | 'blocked'>): LegacyScope {
-  const level = (node: string): BotLevel => {
-    try {
-      if (options.blocked?.(node)) return 'off'
-      return options.reach?.level(node) ?? 'full'
-    } catch {
-      return 'off'
-    }
-  }
-  const allowed = (node: string, botId: string, wanted: 'use' | 'full'): boolean => {
-    if (!options.reach) return !options.blocked?.(node)
-    return botLevelReaches(level(node), wanted) && options.reach.canReach(botId, node)
-  }
+/** A bot's browser is for whoever sees the bot; one that is not there answers alike. */
+function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[0], 'bot' | 'reach'>): LegacyScope {
   const present = (botId: string): boolean => {
     try {
       options.bot(botId)
@@ -1475,14 +1489,12 @@ function botScope(options: Pick<ConstructorParameters<typeof LegacyBotBrowsers>[
     watch: { t: 'watch', key: 'botId', isId: isBotId },
     owns: (source, botId, threadId) => source.owns(botId, threadId),
     admit: (node, _caller, botId) => {
-      if (level(node) === 'off') throw new NetError('forbidden', "This computer doesn't let this device reach its bots.", { details: { reason: 'bots_off' } })
-      if (!allowed(node, botId, 'use') || !present(botId)) throw new NetError('stream_unknown', 'This bot is gone.')
+      if ((options.reach && !options.reach.canReach(botId, node)) || !present(botId)) throw new NetError('stream_unknown', 'This bot is gone.')
     },
-    allowed: (node, _caller, botId, wanted) => allowed(node, botId, wanted),
     present,
     ...(options.reach?.onChange ? { onChange: (listener: () => void) => options.reach!.onChange!(listener) } : {}),
     empty: 'The bot has no page open.',
-    // A bot's tabs are its own runs': a device shows one, or closes one (#3170); it opens none of its own.
+    // A bot's tabs are its own runs': a device shows one or closes one (#3170); it opens none of its own.
     tabOps: ['show', 'close']
   }
 }
@@ -1495,16 +1507,13 @@ const isThreadId = (value: unknown): value is string => typeof value === 'string
  * A thread's browser, as the user's other computers and its released phones watch and use it (issue #2706): the routed
  * rows `browser.view.get`, `hold`, `send` (version 2) and `tab`, and a view stream that is a `mousse.rpc` stream of the
  * thread's lane whose first message is a `browser.watch`. Its tabs are that thread's own native tabs. Access is the
- * routed family's: watching as a `browser.view.get` call would be checked (and only a thread this computer shares),
- * holding and input as `browser.view.hold`; both read again on every watch and on each change of a device's access.
+ * routed family's, as a `browser.view.get` call would be checked (and only a thread this computer shares), read again on every watch and on each change of a device's access.
  */
 export class LegacyThreadBrowsers extends LegacyBrowsers {
   constructor(options: {
     source(): LegacyBotBrowserSource | undefined
     /** Throws unless `caller` may watch `threadId` here now (`forbidden`, or `stream_unknown` for a thread not shared). */
     admit(caller: unknown, threadId: string): void
-    /** Throws unless `caller` may still take and use a thread's browser here. */
-    mayUse(caller: unknown): void
     /** Whether this computer still shares the thread with the user's other devices. */
     shared(threadId: string): boolean
     /** Hears every change of a device's access. */
@@ -1514,27 +1523,16 @@ export class LegacyThreadBrowsers extends LegacyBrowsers {
     lingerMs?: number
     framesKept?: number
   }) {
-    const { admit, mayUse, shared, onChange, ...rest } = options
-    const passes = (check: () => void): boolean => {
-      try {
-        check()
-        return true
-      } catch {
-        return false
-      }
-    }
-    const admitted = (caller: unknown, threadId: string): void => {
-      if (caller === undefined) throw new NetError('forbidden', 'This device has not called this computer.')
-      admit(caller, threadId)
-    }
+    const { admit, shared, onChange, ...rest } = options
     super({
       ...rest,
       scope: {
         watch: { t: THREAD_VIEW_WATCH, key: 'threadId', isId: isThreadId },
         owns: (_source, threadId, tabThreadId) => tabThreadId === threadId,
-        admit: (_node, caller, threadId) => admitted(caller, threadId),
-        allowed: (_node, caller, threadId, level) =>
-          passes(() => admitted(caller, threadId)) && (level === 'use' || passes(() => mayUse(caller))),
+        admit: (_node, caller, threadId) => {
+          if (caller === undefined) throw new NetError('forbidden', 'This device has not called this computer.')
+          admit(caller, threadId)
+        },
         present: shared,
         ...(onChange ? { onChange } : {}),
         empty: 'The thread has no page open.',

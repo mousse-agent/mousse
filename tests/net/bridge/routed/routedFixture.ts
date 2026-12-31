@@ -21,9 +21,7 @@ import {
   type RoutedReply
 } from '../../../../src/shared/bridge/routed'
 import { newId, type NodeId } from '../../../../src/shared/net'
-import type { PermissionMode } from '../../../../src/shared/permissionMode'
 import { fixture, resources } from '../hub/fixture'
-import type { BotBrowserSource } from '../../../../src/mms/bridge/remote/botBrowser'
 import { remoteBotMethods } from '../../../../src/mms/bridge/remote/RemoteBots'
 import { botFixture, createBot, type BotFixture } from '../../../bots/botFixture'
 
@@ -66,7 +64,6 @@ export function testClock(
 }
 
 export interface RoutedOwnerOptions {
-  maxMode?: PermissionMode
   /** Offers staged uploads, with these limits (bytes); `freeBytes` stands for the disk's free space. */
   staging?: { item?: number; caller?: number; total?: number; ttlMs?: number; diskReserve?: number; freeBytes?: () => number | undefined }
   clock?: Clock
@@ -74,7 +71,7 @@ export interface RoutedOwnerOptions {
    * Offers the owner's personal bots to the other computer (`remoteBotMethods`), one bot made, with a message's files
    * held in `staging` (`sends`). `reaches` says whether the other computer reaches that bot now (default yes).
    */
-  bots?: { level?: 'use' | 'full'; reaches?: () => boolean; browser?: BotBrowserSource }
+  bots?: { level?: 'use' | 'full'; reaches?: () => boolean }
   /** The threads' browsers the `browser.view.*` rows reach (`LegacyThreadBrowsers`). */
   threadBrowsers?: ConstructorParameters<typeof OwnerRoutes>[0]['threadBrowsers']
   /** What the owner's terminals are told about the devices: its name, a first terminal. */
@@ -92,9 +89,8 @@ export interface RoutedOwnerOptions {
 export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const f = await fixture()
   const clock = options.clock ?? systemClock
-  const { policy } = f
+  const { devices } = f
   const audit = new SqliteBridgeAudit(f.targetDb, systemClock)
-  if (options.maxMode) policy.set(f.callerNode, { maxPermissionMode: options.maxMode })
   const folder = options.staging ? stagingFolder() : undefined
   const staging = options.staging
     ? new RoutedStaging({
@@ -110,7 +106,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   const routes = new OwnerRoutes({
     services: f.mms,
     rpc: f.targetRpc,
-    policy,
+    access: f.access,
     audit,
     clock,
     track: (work) => work,
@@ -132,7 +128,6 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
     const reaches = options.bots.reaches ?? (() => true)
     for (const method of remoteBotMethods({
       bots: () => owned.bots.service,
-      browser: options.bots.browser,
       ...(staging ? { sends: staging } : {}),
       reach: { level: () => options.bots?.level ?? 'use', canReach: () => reaches() }
     }))
@@ -196,7 +191,7 @@ export async function routedOwner(options: RoutedOwnerOptions = {}) {
   return {
     f,
     routes,
-    policy,
+    devices,
     audit,
     staging,
     /** Where `staging` keeps values sent a part at a time, for a second `RoutedStaging` that stands for a restart. */

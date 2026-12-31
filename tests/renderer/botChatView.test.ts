@@ -37,8 +37,8 @@ const voice = vi.hoisted(() => ({ options: null as import('../../src/renderer/vo
 vi.mock('../../src/renderer/voice/VoiceSession', () => ({
   VoiceSession: class {
     constructor(options: NonNullable<typeof voice.options>) { voice.options = options }
-    async start() { voice.options!.onChange({ state: 'listening', partial: '', levels: null }); return true }
-    end() { voice.options!.onChange({ state: 'ended', partial: '', levels: null }) }
+    async start() { voice.options!.onChange({ state: 'listening', words: null, levels: null }); return true }
+    end() { voice.options!.onChange({ state: 'ended', words: null, levels: null }) }
   }
 }))
 const markdown = vi.hoisted(() => ({ renders: 0 }))
@@ -297,8 +297,19 @@ describe('the transcript', () => {
     })
   })
 
+  it('says how long the bot worked for a reply, not how long after the message it answers it came', async () => {
+    const reply = (seq: number, more: Partial<BotChatMessage>) => message(seq, { at: '2026-11-12T17:30:35.000Z', kind: 'run_report', chips: [{ icon: 'read', text: 'read the log' }], replyTo: { id: 'o1', author: 'owner', text: 'No' }, ...more })
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: '2026-11-12T10:00:00.000Z', text: 'No' }), reply(2, { workedMs: 36_000 }), reply(3, { workedMs: 3_725_000 }), reply(4, {})]
+    await open()
+    expect([...transcript().querySelectorAll('.bot-worked')].map((line) => [line.textContent, line.getAttribute('aria-label')]))
+      .toEqual([['36s', 'Worked for 36s'], ['1h 2m', 'Worked for 1h 2m'], ['Steps', 'Steps']])
+  })
+
   it('a message on its way joins its group, and shows its time with a small clock beside it, never "Sending…"', async () => {
-    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: new Date().toISOString(), text: 'First' })]
+    // Both within one minute, or each would keep its time.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-11-12T10:00:10.000Z') })
+    onTestFinished(() => { vi.useRealTimers() })
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: '2026-11-12T10:00:00.000Z', text: 'First' })]
     await open()
     vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
     await type(box(), 'Second')
@@ -310,8 +321,8 @@ describe('the transcript', () => {
     expect(time.querySelector('[aria-label="Sending"]')).not.toBeNull()
     expect(transcript().textContent).not.toContain('Sending')
     expect(sending.querySelector('.bot-not-sent')).toBeNull()
-    // The message above has no other time to lean on until this one is sent: it keeps its own.
-    expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).not.toBeNull()
+    // The message above gives up its time now, not once this one is sent: that would move the chat a second time.
+    expect(transcript().querySelector('[data-message-id="o1"] time.bot-bubble-time')).toBeNull()
   })
 
   it('says which messages wait for the owner’s answer, until the card is gone', async () => {
@@ -399,6 +410,21 @@ describe('while it works', () => {
     await act(async () => answer!(message(2, { id: 'srv-2', author: 'owner', text: '' })))
     expect(order()).toEqual(['again', 'and this', 'typing'])
     expect(transcript().querySelector('.bot-you.is-pending')).toBeNull()
+  })
+
+  it('starts the words beside its dots anew under a reply it posts while it works on', async () => {
+    const chat = { ...inbox, state: 'working' as const, stateText: 'Working…', chat: { activationId: 'act1' } }
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'plan it, then a quiz' })]
+    fake.live.inbox = { activationId: 'act1', status: 'Writing the plan' }
+    await open(chat)
+    await settle()
+    const doing = () => transcript().querySelector('.bot-typing')?.textContent
+    expect(doing()).toContain('Writing the plan')
+    fake.live.inbox = { activationId: 'act1' }
+    await act(async () => { useBotsStore.setState({ statuses: {} }); fake.emit.message('inbox', message(2, { text: 'Your plan: plan.md', activationId: 'act1' })) })
+    // The dots come back a moment after its reply, as it works on.
+    await vi.waitFor(async () => { await settle(); expect(doing()).toBeDefined() }, { timeout: 5_000 })
+    expect(doing()).not.toContain('Writing the plan')
   })
 })
 
@@ -872,6 +898,23 @@ describe('reply quotes', () => {
   })
 })
 
+it('a double-click beside a message replies to it, and never on its words or while the bot’s computer is away', async () => {
+  fake.chats.inbox = [message(1, { text: 'First' })]
+  await open()
+  const twice = (where: string) => act(async () => {
+    for (const type of ['mousedown', 'dblclick']) transcript().querySelector(where)!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+  })
+  const beside = '[data-message-id="m1"]'
+  await twice('[data-find-text]')
+  expect(useBotsStore.getState().replyingTo.inbox ?? null).toBeNull()
+  await twice(beside)
+  expect(useBotsStore.getState().replyingTo.inbox).toMatchObject({ id: 'm1', author: 'bot' })
+  await act(async () => useBotsStore.getState().setReplyingTo('inbox', null))
+  await act(async () => useBotsStore.setState((state) => ({ bots: state.bots.map((bot) => ({ ...bot, lives: { node: 'laptop', name: 'Laptop', offline: true as const } })) })))
+  await twice(beside)
+  expect(useBotsStore.getState().replyingTo.inbox ?? null).toBeNull()
+})
+
 describe('long replies', () => {
   /** Makes every message whose words start with "Long" tall enough to fold, measured when `measure` runs. */
   function tallLongMessages() {
@@ -891,6 +934,11 @@ describe('long replies', () => {
 
   it('a long reply that arrives while the chat is open starts expanded, keeps a fold you chose, and folds when you come back', async () => {
     const measure = tallLongMessages()
+    // The service saves a message before it announces it, so a chat read again has it.
+    const arrives = async (row: BotChatMessage) => {
+      fake.chats.inbox = [...fake.chats.inbox!, row]
+      await act(async () => fake.emit.message('inbox', row))
+    }
     fake.chats.inbox = [message(1, { text: 'Long answer from before' }), message(2, { author: 'owner', text: 'And now?' })]
     fake.bots = [inbox, summary('garden', { name: 'Garden' })]
     await act(async () => useChatsStore.getState().activate('p1'))
@@ -898,12 +946,12 @@ describe('long replies', () => {
     await act(async () => useChatsStore.getState().openBot('inbox'))
     await measure()
     expect(expanded('m1')).toBe('false')
-    await act(async () => fake.emit.message('inbox', message(3, { text: 'Long answer just now' })))
+    await arrives(message(3, { text: 'Long answer just now' }))
     await measure()
     expect(expanded('m3')).toBe('true')
     // Folded by hand, it stays folded as more arrives.
     await click(transcript().querySelector('[data-turn-key="m3"] .bot-message-fold-toggle'))
-    await act(async () => fake.emit.message('inbox', message(4, { text: 'Long second answer' })))
+    await arrives(message(4, { text: 'Long second answer' }))
     await measure()
     expect([expanded('m3'), expanded('m4')]).toEqual(['false', 'true'])
     // Away and back, every long reply is folded.
@@ -1789,7 +1837,9 @@ it('keeps a private draft across bot switches and merges applet text and memory 
   const field=()=>host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')!
   await type(field(), `Please use ${key} tomorrow`)
   const {botAppletConversation}=await import('../../src/renderer/components/bots/BotApplets')
-  await act(async()=>{botAppletConversation('inbox',{threadId:'home'}).addToDraft('Add the report');useBotsStore.getState().askAboutMemory('inbox','A remembered preference')})
+  const {addAppletInputToDraft}=await import('../../src/renderer/components/applets/appletActions')
+  const report={appletId:'report',revisionId:'r1',sourceHash:'h',title:'Report',description:''}
+  await act(async()=>{addAppletInputToDraft(null,'home',report,'Add the report',botAppletConversation('inbox',{threadId:'home'}));useBotsStore.getState().askAboutMemory('inbox','A remembered preference')})
   expect(field().value).toContain('Add the report')
   fake.bots.push(summary('other'))
   await act(async()=>useBotsStore.setState({bots:[...fake.bots]}))

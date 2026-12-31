@@ -193,13 +193,14 @@ export interface BotSandboxUnavailable {
  * - `open`: the sandbox is off; commands run on the owner's ordinary launch path, with the bot's permissions,
  *   approvals, secret masking and filtered environment still applied;
  * - `held`: commands run in the sandbox, changing files only in the allowed folders, with the network the setting says.
- *   `readsAll`: they can still read other files (Codex on Windows);
+ *   `readsAll`: they can still read other files (Codex on Windows). `runner`: the turn's provider can't hold them with
+ *   this network itself, so they run on Mousse's runner, through `command_run`, and the provider runs none;
  * - `unavailable`: the sandbox is on but can't start here: no command runs, and the owner is shown why.
  * `allowance`: open or held only because of what the owner keeps allowing (`BotSandboxAllowance`, its id).
  */
 export type BotSandboxPolicy =
   | { kind: 'open'; revision: number; allowance?: string }
-  | { kind: 'held'; revision: number; network: BotSandboxGivenNetwork; readsAll?: true; allowance?: string }
+  | { kind: 'held'; revision: number; network: BotSandboxGivenNetwork; readsAll?: true; runner?: true; allowance?: string }
   | ({ kind: 'unavailable'; revision: number } & BotSandboxUnavailable)
 
 /** About → Sandbox's view of the sandbox, read on the bot's computer (`bots.sandbox.get`). */
@@ -292,6 +293,11 @@ export const BOT_SANDBOX_RUNNER_PROVIDER = 'Mousse'
 export const BOT_SANDBOX_LABEL = 'Sandbox'
 export const BOT_SANDBOX_TURN_OFF = 'Turn off this limit'
 export const BOT_SANDBOX_INSTALL = 'Repair'
+/**
+ * What a provider's own command is answered while Mousse's runner runs the bot's commands (`BotSandboxPolicy.runner`),
+ * and what its work is told of them.
+ */
+export const BOT_COMMAND_RUN_LINE = 'Run commands with command_run, not a shell tool of your own.'
 /** Where the owner changes it, as the bot names it. */
 export const BOT_SANDBOX_WHERE = 'Sandbox in About'
 export const BOT_SANDBOX_WAITING = "This bot's work is waiting. Mousse checks again on the next turn."
@@ -413,17 +419,22 @@ function networkWords(network: BotSandboxGivenNetwork): string {
 
 /**
  * The bot's system line on its sandbox, under "What your owner allows now", when it may run commands. `allowances`: what
- * the owner keeps allowing background commands (`BotSandboxAllowance`), said while the sandbox is on.
+ * the owner keeps allowing background commands (`BotSandboxAllowance`), said while the sandbox is on. `work`: a turn that
+ * runs commands itself (never the chat), so it is told how.
  */
-export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string, allowances?: readonly BotSandboxAllowance[]): string {
+export function botSandboxSystemLine(policy: BotSandboxPolicy, computer: string, allowances?: readonly BotSandboxAllowance[], work = true): string {
   if (policy.kind === 'open') return "- Your command sandbox is off. Commands run like your owner's own. Your permissions and approvals still apply."
   const kept = (allowances ?? []).map((allowance) => ` ${botSandboxAllowanceForBot(allowance, computer)}`).join('')
   if (policy.kind === 'unavailable')
     return `- Your command sandbox can't start on ${computer}: ${clause(botSandboxReasonText(policy))}. Commands can't run now. Point your owner to "${BOT_SANDBOX_TURN_OFF}" on the card or under ${BOT_SANDBOX_WHERE}, and to "${BOT_SANDBOX_INSTALL}" when the card shows it. Never tell them to type install commands or restart Mousse.${kept}`
+  const run = policy.runner && work ? ` ${BOT_COMMAND_RUN_LINE}` : ''
   return policy.network.kind !== 'blocked'
-    ? `- Your command sandbox is on. Commands can change files only in allowed folders and ${networkWords(policy.network)}.${policy.network.kind === 'public' ? ` ${BOT_PUBLIC_WEB_TOOLS}` : ''}${kept}`
-    : `- Your command sandbox is on. Commands can change files only in allowed folders and can't use the network. If a command needs the network, tell your owner they can choose a network under ${BOT_SANDBOX_WHERE}. Don't work around it.${kept}`
+    ? `- Your command sandbox is on. Commands can change files only in allowed folders and ${networkWords(policy.network)}.${policy.network.kind === 'public' ? ` ${BOT_PUBLIC_WEB_TOOLS}` : ''}${run}${kept}`
+    : `- Your command sandbox is on. Commands can change files only in allowed folders and can't use the network: ${BOT_NETWORK_BLOCKED_LINE} Don't work around it.${run}${kept}`
 }
+
+/** What the bot says when a command needs the network its owner blocked: whose setting it is, and where to change it. */
+export const BOT_NETWORK_BLOCKED_LINE = `your owner set Network to ${BOT_SANDBOX_NETWORK_NAMES.blocked}. When a command fails for that, say it is their setting and that they can choose another network under ${BOT_SANDBOX_WHERE}.`
 
 /** What the bot is told of the tools it runs with the public web: how they reach it, and `gh`'s sign-in. */
 export const BOT_PUBLIC_WEB_TOOLS = "curl, git, gh, npm, pip and Node's fetch reach it through Mousse's proxy with no setup from you. gh is not signed in and refuses every call without a token, public reads too, so read public GitHub with curl or git. To use gh, run it with secret_run and a GitHub token secret your owner gave you, named GH_TOKEN; if you have none, ask for one with secret_request. git push doesn't use GH_TOKEN. Don't run gh auth login."

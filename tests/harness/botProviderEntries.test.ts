@@ -63,7 +63,7 @@ function profile(options: { platform?: NodeJS.Platform; version?: string } = {})
   let stored: unknown = { claude: { driver: 'claude', enabled: true, config: { binaryPath: claude.binary } } }
   const instanceMap = new ProviderInstanceService({
     store: {
-      read: () => ({ instances: stored, seedVersion: 1 }),
+      read: () => ({ instances: stored }),
       write: (next) => { stored = next.instances }
     }
   })
@@ -137,7 +137,7 @@ describe('canHoldBot on owner provider entries', () => {
     const questions = new UserQuestionService()
     const instanceMap = new ProviderInstanceService({
       store: {
-        read: () => ({ instances: { 'pi:local-server-2': { driver: 'pi', enabled: true } }, seedVersion: 1 }),
+        read: () => ({ instances: { 'pi:local-server-2': { driver: 'pi', enabled: true } } }),
         write: () => {}
       }
     })
@@ -163,7 +163,6 @@ describe('canHoldBot on owner provider entries', () => {
             'acp:custom': { driver: 'acp', enabled: true },
             cursor: { driver: 'cursor', enabled: true }
           },
-          seedVersion: 1
         }),
         write: () => {}
       }

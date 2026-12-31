@@ -1,9 +1,13 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type RequestListener } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { WebSocketServer } from 'ws'
+import { OpenRouterVoices } from '../src/mms/providers/voice/openRouterVoices'
+import { speechConnection, speechPlug } from '../src/mms/providers/voice/speechProviders'
+import { normalizeAppError } from '../src/shared/errors'
 import { ProviderAuthService } from '../src/mms/providers/ProviderAuthService'
 import { loadDictationSelection } from '../src/renderer/dictation/selection'
 import { profilePreferenceKey } from '../src/renderer/lib/profilePreferences'
@@ -151,10 +155,21 @@ describe('what is sent to the provider', () => {
 
   it.each([['speaking', speak], ['listening', listen]])('says who refused and why when %s fails, briefly and without the key', async (_what, run) => {
     const refusal = JSON.stringify({ error: { message: 'bad '.repeat(200) } })
-    const { message } = await run((async () => new Response(refusal, { status: 401 })) as typeof fetch).then(() => new Error('it worked'), (cause: Error) => cause)
+    const refused = await run((async () => new Response(refusal, { status: 401 })) as typeof fetch).then(() => new Error('it worked'), (cause: Error) => cause)
+    // As the window gets it: any other error is only "Something went wrong" there.
+    const { message } = normalizeAppError(refused)
     expect(message).toMatch(/^OpenAI .* failed \(HTTP 401\): .*bad bad/)
     expect(message).not.toContain('sk-openai-test')
     expect(message.length).toBeLessThan(320)
+  })
+
+  it.each<[string, string | undefined, object]>([
+    ['{"error":{"message":"Slow down","code":"rate_limit_exceeded"}}', '7', { status: 429, retryAfterMs: 7_000 }],
+    ['{"error":{"message":"Slow down","code":429}}', undefined, { status: 429 }],
+    ['{"error":{"message":"You exceeded your current quota","code":"insufficient_quota"}}', '7', { status: 429, reason: 'out_of_credit' }]
+  ])('says how long to wait after "too many requests": %s', async (body, wait, details) => {
+    const refused = await listen((async () => new Response(body, { status: 429, headers: wait ? { 'retry-after': wait } : {} })) as typeof fetch).then(() => null, (cause: unknown) => cause)
+    expect(normalizeAppError(refused).details).toEqual(details)
   })
 
   it('does not take an empty answer for words or sound', async () => {
@@ -297,6 +312,27 @@ describe('OpenRouter and addresses the person added', () => {
     expect(requests.at(-1)).toMatchObject({ url: `${OR}/audio/speech`, authorization: 'Bearer sk-or-browser' })
   })
 
+  it('takes what OpenRouter\'s models cost from its own price lists, and offers the free variant of a model', async () => {
+    const priced = (id: string, prompt: string, completion = '0', name = `Name of ${id}`) => ({ id, name, pricing: { prompt, completion } })
+    web[`${OR}/models?output_modalities=transcription`] = { data: [priced('openai/whisper-1', '0.0001'), priced('openai/whisper-1:batch', '0.00005'), priced('openai/whisper-1:free', '0', '0', 'Whisper (free)'), priced('unknown/one', '0.1')] }
+    web[`${OR}/models?output_modalities=speech`] = { data: [priced('hexgrad/kokoro-82m', '0.00000062'), priced('google/gemini-tts', '0.000001', '0.00002'), priced('sesame/csm-1b', 'soon')] }
+    await signInToOpenRouter()
+    const prices = () => Object.fromEntries(service.voiceModels([openRouter]).map((model) => [model.modelId, model.price]))
+    const expected = { 'openai/whisper-1': { listen: expect.closeTo(0.36) }, 'openai/whisper-1:free': { listen: 0 }, 'hexgrad/kokoro-82m': { speak: 0.00000062 }, 'google/gemini-tts': { speak: 'varies' }, 'sesame/csm-1b': undefined }
+    expect(prices()).toEqual(expected)
+    // An hour's price, where OpenRouter gives that instead of a second's.
+    service.stop()
+    for (const url of Object.keys(web)) if (url.includes('/models')) delete web[url]
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+    expect(prices()).toEqual(expected)
+    rmSync(join(dir, 'openrouter-voices.json'))
+    service.stop()
+    service = new ProviderAuthService(join(dir, 'auth.json'))
+    web[`${OR}/models?output_modalities=transcription`] = { data: [priced('openai/whisper-1', '0.2')] }
+    await signInToOpenRouter()
+    expect(prices()['openai/whisper-1']).toEqual({ listen: 0.2 })
+  })
+
   const voiceFile = () => join(dir, 'openrouter-voices.json')
   const restart = (): void => {
     service.stop()
@@ -349,6 +385,47 @@ describe('OpenRouter and addresses the person added', () => {
     await reading
     restart()
     expect(offeredNow()).toEqual(offered)
+  })
+
+  it('asks for a price list only once an hour, and keeps the prices it had when that list then comes back empty', async () => {
+    const list = `${OR}/models?output_modalities=transcription`
+    web[list] = { data: [{ id: 'openai/whisper-1', name: 'Whisper', pricing: { prompt: '0.0001', completion: '0' } }] }
+    await signInToOpenRouter()
+    const price = () => service.voiceModels([openRouter]).find((model) => model.modelId === 'openai/whisper-1')!.price
+    expect(price()).toEqual({ listen: expect.closeTo(0.36) })
+    await service.refreshVoices()
+    expect(requests.map((request) => request.url)).not.toContain(list)
+    const saved = JSON.parse(readFileSync(voiceFile(), 'utf8'))
+    for (const kind of Object.values(saved.prices) as Array<{ readAt: number }>) kind.readAt = 1
+    writeFileSync(voiceFile(), JSON.stringify(saved))
+    restart()
+    web[list] = { data: [] }
+    await service.refreshVoices()
+    expect(requests.map((request) => request.url)).toContain(list)
+    // Two hours later the other lists come in again, and this one does not: they are joined with the prices kept.
+    const later = Date.now() + 2 * 3_600_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => later)
+    onTestFinished(() => clock.mockRestore())
+    delete web[list]
+    requests = []
+    await service.refreshVoices()
+    expect(requests.map((request) => request.url)).toContain(`${OR}/audio/transcriptions/models`)
+    expect(price()).toEqual({ listen: expect.closeTo(0.36) })
+  })
+
+  it('offers a list that cannot be saved, says so at once, and logs why it was not saved', async () => {
+    await signInToOpenRouter()
+    rmSync(voiceFile())
+    // A folder where the file belongs: nothing can be written there.
+    mkdirSync(voiceFile())
+    restart()
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    onTestFinished(() => warned.mockRestore())
+    const told: number[][] = []
+    service.onCatalogChanged(() => told.push(offeredNow()))
+    await service.refreshVoices()
+    expect(told.at(-1)).toEqual([1, 3])
+    expect(warned).toHaveBeenCalledWith("OpenRouter's voice models could not be saved", { error: expect.any(String) })
   })
 
   it('gives up on a silent list before long, and asks for it again at the next refresh', async () => {
@@ -518,5 +595,212 @@ describe('a choice saved earlier', () => {
     store('readAloudModel', choice)
     expect(loadDictationSelection(PROFILE)).toBeNull()
     expect(loadReadAloudSelection(PROFILE)).toBeNull()
+  })
+})
+
+describe('speech-only connections', () => {
+  // Hand-authored responses for the REST formats. No provider account or network is used.
+  it('ignores a late list from a replaced ElevenLabs account', async () => {
+    const providerId = 'speech-elevenlabs'
+    let finish!: (answer: Response) => void
+    const old = new Promise<Response>((resolve) => { finish = resolve })
+    let started!: () => void
+    const pending = new Promise<void>((resolve) => { started = resolve })
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      if (new Headers(init?.headers).get('xi-api-key') === 'first-key') {
+        started()
+        return old
+      }
+      return Response.json({ voices: [{ voice_id: 'new', name: 'New account' }] })
+    })
+    onTestFinished(() => read.mockRestore())
+    await service.setSpeechKey(providerId, 'first-key')
+    const reading = service.refreshVoices()
+    await pending
+    await service.setSpeechKey(providerId, 'second-key', true)
+    await service.refreshVoices()
+    finish(Response.json({ voices: [{ voice_id: 'old', name: 'Old account' }] }))
+    await reading
+    expect(service.voiceModels([]).find((entry) => entry.can.speak)?.can.speak?.voices).toEqual([{ id: 'new', label: 'New account' }])
+  })
+
+  it('lists account voices across pages and keeps the chosen clone when the next key cannot list voices', async () => {
+    const providerId = 'speech-elevenlabs'
+    const modelId = 'eleven_multilingual_v2'
+    const clone = 'clone_123'
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      if (new Headers(init?.headers).get('xi-api-key') !== 'fixture-key') return new Response(null, { status: 403 })
+      if (init?.redirect !== 'manual' || !String(url).startsWith('https://api.elevenlabs.io/v2/voices?')) return new Response(null, { status: 400 })
+      return Response.json(new URL(String(url)).searchParams.get('next_page_token') === 'a+b'
+        ? { voices: [{ voice_id: clone, name: 'My voice', category: 'cloned', private: 'hidden' }, { voice_id: '../bad', name: 'Bad' }] }
+        : { voices: [{ voice_id: 'one', name: 'First' }], has_more: true, next_page_token: 'a+b' })
+    })
+    onTestFinished(() => read.mockRestore())
+    await service.setSpeechKey(providerId, 'fixture-key')
+    await service.refreshVoices()
+    const models = service.voiceModels([]).filter((entry) => entry.can.speak)
+    expect(models.map((entry) => entry.modelId)).toEqual(expect.arrayContaining([modelId, 'eleven_v3', 'eleven_v4_turbo']))
+    for (const model of models) {
+      expect(model.can.speak!.voices).toContainEqual({ id: clone, label: 'My voice' })
+    }
+    expect(JSON.stringify(models)).not.toMatch(/fixture-key|hidden|bad/)
+    await service.setSpeechKey(providerId, 'restricted', true)
+    await service.refreshVoices()
+    const fallback = service.voiceModels([]).find((entry) => entry.modelId === modelId)!
+    expect(fallback.can.speak!.voices.map((v) => v.label)).toEqual(['George', 'Bella'])
+    tellVoiceAbility(providerId, modelId, fallback.can)
+    const voice = voiceFor(parseSpeechPreferences({ voices: { [`provider:${providerId}:${modelId}`]: clone } }), { source: 'provider', providerId, modelId, label: 'Eleven' })
+    const paths: string[] = []
+    const play: typeof fetch = async (input) => {
+      paths.push(new URL(String(input)).pathname)
+      return new Response('mock', { headers: { 'content-type': 'audio/mpeg' } })
+    }
+    await service.synthesizeSpeech({ providerId, modelId, voice, text: 'Preview' }, play)
+    await expect(service.synthesizeSpeech({ providerId, modelId, voice: '../bad', text: 'Preview' }, play)).rejects.toThrow()
+    expect(paths).toEqual([`/v1/text-to-speech/${clone}`])
+  })
+
+  it.each([
+    { account: ['clone', 'JBFqnCBsd6RMkjVDRZzb'], picked: undefined, spoken: 'JBFqnCBsd6RMkjVDRZzb', what: 'keeps George while no voice is picked, wherever the account lists him' },
+    { account: ['clone', 'JBFqnCBsd6RMkjVDRZzb'], picked: 'clone', spoken: 'clone', what: 'speaks with the picked voice' },
+    { account: ['clone', 'other'], picked: undefined, spoken: 'clone', what: 'takes the first voice of an account without George' }
+  ])('$what, once the ElevenLabs list is in', async ({ account, picked, spoken }) => {
+    const providerId = 'speech-elevenlabs'
+    const modelId = 'eleven_multilingual_v2'
+    const read = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({ voices: account.map((id) => ({ voice_id: id, name: id })) }))
+    onTestFinished(() => read.mockRestore())
+    const paths: string[] = []
+    const play: typeof fetch = async (input) => {
+      paths.push(new URL(String(input)).pathname)
+      return new Response('mock', { headers: { 'content-type': 'audio/mpeg' } })
+    }
+    await service.setSpeechKey(providerId, 'fixture-key')
+    await service.refreshVoices()
+    const { can } = service.voiceModels([]).find((entry) => entry.modelId === modelId)!
+    expect(can.speak!.voices.map(({ id }) => id)).toEqual(account)
+    tellVoiceAbility(providerId, modelId, can)
+    const voice = voiceFor(parseSpeechPreferences({ voices: picked ? { [`provider:${providerId}:${modelId}`]: picked } : {} }), { source: 'provider', providerId, modelId, label: 'Eleven' })
+    // What the window asks for, and what the service takes by itself when a request names no voice.
+    await service.synthesizeSpeech({ providerId, modelId, voice, text: 'Hello' }, play)
+    if (!picked) await service.synthesizeSpeech({ providerId, modelId, text: 'Hello' }, play)
+    expect(new Set(paths)).toEqual(new Set([`/v1/text-to-speech/${spoken}`]))
+  })
+
+  it.each([
+    ['cartesia', 'api.cartesia.ai', '/stt', '/tts/bytes'],
+    ['deepgram', 'api.deepgram.com', '/v1/listen', '/v1/speak'],
+    ['elevenlabs', 'api.elevenlabs.io', '/v1/speech-to-text', '/v1/text-to-speech/JBFqnCBsd6RMkjVDRZzb'],
+    ['groq', 'api.groq.com', '/openai/v1/audio/transcriptions', '/openai/v1/audio/speech'],
+    ['inworld', 'api.inworld.ai', null, '/tts/v1/voice'],
+    ['mistral', 'api.mistral.ai', '/v1/audio/transcriptions', '/v1/audio/speech'],
+    ['openai', 'api.openai.com', '/v1/audio/transcriptions', null],
+    ['openrouter', 'openrouter.ai', '/api/v1/audio/transcriptions', '/api/v1/audio/speech'],
+    ['sarvam', 'api.sarvam.ai', '/speech-to-text', null],
+    ['together', 'api.together.ai', '/v1/audio/transcriptions', '/v1/audio/speech'],
+    ['vercel', 'ai-gateway.vercel.sh', '/v4/ai/transcription-model', '/v4/ai/speech-model'],
+    ['xai', 'api.grok.com', '/v1/stt', '/v1/tts']
+  ] as const)('sends only the selected audio or text to %s, with its own credentials', async (id, host, listen, speak) => {
+    const providerId = `speech-${id}`
+    vi.spyOn(service, 'refreshVoices').mockResolvedValue()
+    await service.setSpeechKey(providerId, 'fixture')
+    const models = service.voiceModels([])
+    const input = models.find((model) => model.can.listen)
+    const output = models.find((model) => model.can.speak)
+    expect(Boolean(input)).toBe(Boolean(listen))
+    expect(Boolean(output)).toBe(Boolean(speak))
+    const check = (url: unknown, init: RequestInit | undefined, path: string | null) => {
+      const dest = new URL(String(url))
+      expect(dest.origin + dest.pathname).toBe(`https://${host}${path}`)
+      expect(init?.redirect).toBe('manual')
+      const headers = new Headers(init?.headers)
+      if (id === 'elevenlabs') expect(headers.get('xi-api-key')).toBe('fixture')
+      else if (id === 'sarvam') {
+        expect(headers.get('api-subscription-key')).toBe('fixture')
+        expect(headers.has('authorization')).toBe(false)
+      }
+      else expect(headers.get('authorization')).toBe(id === 'deepgram' ? 'Token fixture' : id === 'inworld' ? 'Basic fixture' : 'Bearer fixture')
+    }
+    const audio = new Uint8Array([1, 2, 3])
+    if (input) {
+      const transcript = await service.transcribeAudio({ providerId, modelId: input.modelId, audio, mimeType: 'audio/webm;codecs=opus' }, async (url, init) => {
+        check(url, init, listen)
+        if (id === 'vercel') {
+          expect(new Headers(init?.headers).get('ai-model-id')).toBe(input.modelId)
+          expect(JSON.parse(String(init?.body))).toEqual({ audio: 'AQID', mediaType: 'audio/webm' })
+        } else if (id === 'deepgram') {
+          expect(await (init?.body as Blob).bytes()).toEqual(audio)
+          return Response.json({ results: { channels: [{ alternatives: [{ transcript: ' Hello ' }] }] } })
+        } else {
+          const form = init?.body as FormData
+          expect(form.get(id === 'elevenlabs' ? 'model_id' : 'model')).toBe(input.modelId)
+          expect(await (form.get('file') as File).bytes()).toEqual(audio)
+          if (id === 'sarvam') {
+            expect(form.get('mode')).toBe('codemix')
+            expect(form.get('language_code')).toBe('unknown')
+            return Response.json({ transcript: ' Hello నమస్తే வணக்கம் ' })
+          }
+        }
+        return Response.json({ text: ' Hello ' })
+      })
+      expect(transcript.text).toBe(id === 'sarvam' ? 'Hello నమస్తే வணக்கம்' : 'Hello')
+    }
+    if (output) {
+      const result = await service.synthesizeSpeech({ providerId, modelId: output.modelId, text: 'Hello' }, async (url, init) => {
+        check(url, init, speak)
+        const body = JSON.parse(String(init?.body))
+        expect(body.text ?? body.input ?? body.transcript).toBe('Hello')
+        if (id === 'vercel') {
+          expect(new Headers(init?.headers).get('ai-model-id')).toBe(output.modelId)
+          expect(body.outputFormat).toBe('mp3')
+          return Response.json({ audio: 'AQID' })
+        }
+        if (id === 'inworld') return Response.json({ audioContent: 'AQID' })
+        if (id === 'mistral') return Response.json({ audio_data: 'AQID' })
+        return new Response(audio)
+      })
+      expect([...result.audio]).toEqual([1, 2, 3])
+      expect(result.mimeType).toBe(['cartesia', 'groq'].includes(id) ? 'audio/wav' : 'audio/mpeg')
+    }
+  })
+
+  it('keeps only final Soniox words across languages and refuses an interrupted transcript', async () => {
+    const id = 'speech-soniox'
+    await service.setSpeechKey(id, 'fixture')
+    const [model] = service.voiceModels([])
+    expect(model?.can.listen).toBe(true)
+    expect(model?.can.speak).toBeUndefined()
+    const connection = speechConnection(id, 'fixture', fetch)
+    expect(connection.baseUrl).toBe('wss://stt-rt.soniox.com/transcribe-websocket')
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 2097144 })
+    onTestFinished(() => {
+      for (const client of server.clients) client.terminate()
+      server.close()
+    })
+    await new Promise<void>((resolve, reject) => server.once('listening', resolve).once('error', reject))
+    connection.baseUrl = `ws://127.0.0.1:${(server.address() as AddressInfo).port}`
+    const plug = speechPlug(id, new OpenRouterVoices(dir))
+    const audio = new Uint8Array(2 ** 21).fill(42)
+    const listen = () => plug.listen(connection, { audio, modelId: model!.modelId, mimeType: 'audio/webm' })
+    // Hand-authored Soniox messages over a real socket. A zero-length text frame finishes the recording.
+    server.once('connection', (client, request) => {
+      const chunks: Buffer[] = []
+      client.once('message', (start) => {
+        const config = JSON.parse(start.toString())
+        if (request.headers.authorization !== 'Bearer fixture' || config.model !== 'stt-rt-v6' || config.audio_format !== 'auto') return client.close()
+        client.on('message', (frame, binary) => {
+          if (binary) return chunks.push(frame as Buffer)
+          if (frame.toString() !== '' || !Buffer.concat(chunks).equals(audio)) return client.close()
+          client.send(JSON.stringify({ tokens: [{ text: 'Hello', is_final: true }, { text: ' world', is_final: false }] }))
+          client.send(JSON.stringify({ tokens: [{ text: ' నమస్తే', is_final: true }, { text: ' வணக்கம்', is_final: true }] }))
+          client.send(JSON.stringify({ finished: true, tokens: [] }))
+        })
+      })
+    })
+    await expect(listen()).resolves.toEqual({ text: 'Hello నమస్తే வணக்கம்' })
+    server.once('connection', (client) => {
+      client.send(JSON.stringify({ tokens: [{ text: 'Partial', is_final: true }] }))
+      client.close()
+    })
+    await expect(listen()).rejects.toThrow(/disconnected/)
   })
 })

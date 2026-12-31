@@ -1,9 +1,9 @@
 /**
  * `files_attach` from a vendor turn over the Mousse MCP server (docs/plans/handed-files.md): the files that pass the
- * check land on the turn's reply as handed files, the model is told which and why the others didn't, and a turn that
+ * check land on the turn's reply as handed files, with a copy in the thread's folder by the time the call answers, the model is told which and why the others didn't, and a turn that
  * fails after handing files still shows them.
  */
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, afterEach, describe, expect, it } from 'vitest'
@@ -29,6 +29,8 @@ describe('files_attach from a vendor turn', () => {
     const vendor = new VendorAdapter(async ({ mcp }) => {
       listed = await listTools(mcp!)
       result = await callTool(mcp!, 'files_attach', { files: [{ path: report, caption: 'This week' }, { path: join(folder, 'gone.md') }] })
+      // The model cleans up after itself as soon as the call answers.
+      rmSync(report)
       return 'Here is the report.'
     })
     d = await vendorDaemon([vendor])
@@ -44,5 +46,6 @@ describe('files_attach from a vendor turn', () => {
     const reply = replies().at(-1)!
     expect(reply.content).toBe('Here is the report.')
     expect(reply.handedFiles).toEqual([expect.objectContaining({ id: answer.attached[0].id, name: 'report.md', path: report, caption: 'This week', type: 'text' })])
+    expect(readFileSync(join(d.store.getThreadDir(d.thread.id), 'shown-files', ...reply.handedFiles![0]!.kept!.split('/')), 'utf8')).toBe('# Report\n')
   })
 })

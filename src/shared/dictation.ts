@@ -26,6 +26,7 @@ export type LocalSttModelId =
   | 'parakeet-tdt-0.6b-v2'
   | 'whisper-small'
   | 'cohere-transcribe-2-nano'
+  | 'tinyasr-en-es-it-pt'
 
 interface LocalSttModelBase extends LocalModelManifest {
   id: LocalSttModelId
@@ -102,7 +103,22 @@ export interface CohereAsrSttModel extends LocalSttModelBase {
   headSize: number
 }
 
-export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel
+/**
+ * A TinyASR (Telegram) language pack run by the TinyASR library compiled to WebAssembly
+ * (`tinyasrRecognizer.ts`). The library needs the pack and the Silero voice-activity model from the
+ * same repository, both stored unpacked from their `.gz` copies.
+ */
+export interface TinyAsrSttModel extends LocalSttModelBase {
+  runtime: 'tinyasr'
+  /** The int4 recognizer pack (`.tzf`). */
+  recognizer: string
+  /** Silero VAD (`.onnx`) the library detects pauses with. */
+  voiceActivity: string
+  /** Language codes the pack names, in its order; the first is used when the chosen one is missing. */
+  languages: readonly string[]
+}
+
+export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | CohereAsrSttModel | TinyAsrSttModel
 
 /**
  * `compare.englishWer` is the average word error rate of the original model on the Hugging Face
@@ -111,13 +127,6 @@ export type LocalSttModel = TransformersSttModel | NemoTransducerSttModel | Cohe
  * https://github.com/huggingface/open_asr_leaderboard/blob/16743c6dabc69abcb8fd5bf529a95e3c6c16ac3c/scripts/data/en_shortform.csv
  * Mousse runs quantized copies, which may differ slightly. A model missing from that file takes
  * the figure its model card reports for the same eight sets, as noted on the model.
- *
- * `compare.stopWaitMs` is measured: local models transcribe while you speak, so stopping waits for
- * the audio after the last pause. Recorded speech (13 s and 54 s clips) was played through a fake
- * microphone into the composer's dictation hook in Electron, three runs each with the model loaded,
- * on a 24-thread desktop CPU. The figure is the median of the slower clip. Whisper pads every piece
- * to 30 s, so even a short last piece takes seconds. A model measured only once is given a
- * conservative estimate from its size instead, as noted on the model.
  */
 const ENGLISH = { count: 1, name: 'English' }
 
@@ -130,7 +139,7 @@ export const MOONSHINE_TINY: MoonshineSttModel = {
   id: 'moonshine-tiny',
   label: 'Moonshine Tiny',
   description: 'English, fastest',
-  compare: { languages: ENGLISH, englishWer: 12.65, stopWaitMs: 104 },
+  compare: { languages: ENGLISH, englishWer: 12.65 },
   parameters: '27M',
   license: 'MIT',
   homepage: 'https://huggingface.co/moonshine-ai/moonshine-tiny',
@@ -160,7 +169,7 @@ export const MOONSHINE_BASE: MoonshineSttModel = {
   id: 'moonshine-base',
   label: 'Moonshine Base',
   description: 'English',
-  compare: { languages: ENGLISH, englishWer: 9.99, stopWaitMs: 45 },
+  compare: { languages: ENGLISH, englishWer: 9.99 },
   parameters: '61M',
   license: 'MIT',
   homepage: 'https://huggingface.co/UsefulSensors/moonshine-base',
@@ -192,7 +201,7 @@ export const PARAKEET_TDT_110M: NemoTransducerSttModel = {
   id: 'parakeet-tdt-110m',
   label: 'Parakeet TDT 110M',
   description: 'English with punctuation',
-  compare: { languages: ENGLISH, englishWer: 7.49, stopWaitMs: 127 },
+  compare: { languages: ENGLISH, englishWer: 7.49 },
   parameters: '110M',
   license: 'CC-BY-4.0',
   homepage: 'https://huggingface.co/nvidia/parakeet-tdt_ctc-110m',
@@ -225,7 +234,7 @@ export const WHISPER_BASE: WhisperSttModel = {
   label: 'Whisper Base',
   description: '99 languages',
   // The leaderboard lists only the English-only whisper-base.en, not this multilingual model.
-  compare: { languages: { count: 99 }, stopWaitMs: 2980 },
+  compare: { languages: { count: 99 } },
   parameters: '74M',
   license: 'Apache-2.0',
   homepage: 'https://huggingface.co/openai/whisper-base',
@@ -257,7 +266,7 @@ export const PARAKEET_TDT_06B_V3: NemoTransducerSttModel = {
   id: 'parakeet-tdt-0.6b-v3',
   label: 'Parakeet TDT 0.6B v3',
   description: '25 European languages',
-  compare: { languages: { count: 25 }, englishWer: 6.32, stopWaitMs: 216 },
+  compare: { languages: { count: 25 }, englishWer: 6.32 },
   parameters: '600M',
   license: 'CC-BY-4.0',
   homepage: 'https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3',
@@ -294,7 +303,7 @@ export const PARAKEET_UNIFIED_EN: NemoTransducerSttModel = {
   // sets (AMI 10.14, Earnings-22 11.16, GigaSpeech 10.05, LibriSpeech 1.63 and 3.11, SPGISpeech
   // 2.04, TED-LIUM 3.39, VoxPopuli 5.77),
   // https://huggingface.co/nvidia/parakeet-unified-en-0.6b/blob/fe53cd885760c96b6a5f51a0bfd362cb4584a98b/README.md
-  compare: { languages: ENGLISH, englishWer: 5.91, stopWaitMs: 136 },
+  compare: { languages: ENGLISH, englishWer: 5.91 },
   parameters: '600M',
   license: 'NVIDIA Open Model License',
   homepage: 'https://huggingface.co/nvidia/parakeet-unified-en-0.6b',
@@ -327,7 +336,7 @@ export const PARAKEET_TDT_06B_V2: NemoTransducerSttModel = {
   label: 'Parakeet TDT 0.6B v2',
   description: 'English with punctuation',
   // Wait: one run on an 8 s clip took 12 ms; estimated as v3's 216 ms, the same size of encoder.
-  compare: { languages: ENGLISH, englishWer: 6.05, stopWaitMs: 216 },
+  compare: { languages: ENGLISH, englishWer: 6.05 },
   parameters: '600M',
   license: 'CC-BY-4.0',
   homepage: 'https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2',
@@ -359,7 +368,7 @@ export const WHISPER_SMALL: WhisperSttModel = {
   description: '99 languages',
   // The leaderboard lists only the English-only whisper-small.en. Wait: one run on an 8 s clip took
   // 3.5 s; estimated at 5 s, as Whisper Base waited longer on the longer clip.
-  compare: { languages: { count: 99 }, stopWaitMs: 5000 },
+  compare: { languages: { count: 99 } },
   parameters: '242M',
   license: 'Apache-2.0',
   homepage: 'https://huggingface.co/openai/whisper-small',
@@ -396,7 +405,7 @@ export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
   // Cohere reports English WER only on the leaderboard's newer sets (5.22 on its seven public sets),
   // not on the eight sets the other figures use, so none is shown. Wait: three runs of a 26 s clip
   // (FLEURS, from the checkpoint's tests) took 556, 641 and 105 ms; a 104 s recording took 616 ms.
-  compare: { languages: { count: 14 }, stopWaitMs: 556 },
+  compare: { languages: { count: 14 } },
   parameters: '450M',
   license: 'Apache-2.0',
   homepage: 'https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano',
@@ -442,6 +451,45 @@ export const COHERE_TRANSCRIBE_2_NANO: CohereAsrSttModel = {
       size: 369399808,
       sha256: '8447360f0ff3d0996b83f4864ff0e4a01649c5e06225a7fa4a8b222d72f22870',
       packed: { path: 'encoder/model.onnx.data.bsgz', size: 223459963, sha256: '0116380d777d37eb485b025a3e1d73b1fed01cc0fa5278c3b5ee344c958f8ac9', encoding: 'byte-shuffle-gzip' }
+    }
+  ]
+}
+
+/**
+ * TinyASR English, Spanish, Italian and Portuguese, the official int4 pack from Telegram's
+ * `TelegramMessenger/TinyASR`. Punctuation and capitals. The library takes one language per pass and
+ * never detects it: dictation uses the language chosen in Settings when the pack has it, else English.
+ */
+export const TINYASR_EN_ES_IT_PT: TinyAsrSttModel = {
+  id: 'tinyasr-en-es-it-pt',
+  label: 'TinyASR English, Spanish, Italian, Portuguese',
+  description: '4 languages, smallest download',
+  // The model card's English figure is FLEURS (7.8), not the leaderboard sets, so none is shown.
+  compare: { languages: { count: 4 } },
+  // Counted from the float32 checkpoint (checkpoints/float32/en-es-it-pt); Mousse runs its int4 pack.
+  parameters: '66M',
+  license: 'Apache-2.0',
+  homepage: 'https://huggingface.co/TelegramMessenger/TinyASR',
+  repo: 'TelegramMessenger/TinyASR',
+  revision: '0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239',
+  runtime: 'tinyasr',
+  sampleRate: 16000,
+  maxSegmentSeconds: 30,
+  recognizer: 'models/en-es-it-pt.tzf',
+  voiceActivity: 'models/silero_vad.onnx',
+  languages: ['en', 'es', 'it', 'pt'],
+  files: [
+    {
+      path: 'models/silero_vad.onnx',
+      size: 2204103,
+      sha256: 'f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31',
+      packed: { path: 'models/silero_vad.onnx.gz', size: 1936861, sha256: '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13', encoding: 'gzip' }
+    },
+    {
+      path: 'models/en-es-it-pt.tzf',
+      size: 36923569,
+      sha256: '93d31b5893148bc52012611ad0075fd84d1b51eee5b32bac8fca39fa1c8afdf3',
+      packed: { path: 'models/en-es-it-pt.tzf.gz', size: 32201841, sha256: '7f2dcfcf16abd076769291aff538afa48ae08697c1ec69b90c7b9896f28b2e20', encoding: 'gzip' }
     }
   ]
 }
@@ -511,7 +559,8 @@ export const LOCAL_STT_MODELS: readonly LocalSttModel[] = [
   PARAKEET_UNIFIED_EN,
   PARAKEET_TDT_06B_V2,
   WHISPER_SMALL,
-  COHERE_TRANSCRIBE_2_NANO
+  COHERE_TRANSCRIBE_2_NANO,
+  TINYASR_EN_ES_IT_PT
 ]
 
 /** Suggested first in the model dialog: the fewest wrong words in English, with punctuation. */
@@ -528,8 +577,8 @@ export type LocalSttModelStatus = LocalModelStatus<LocalSttModelId>
 // ---------------------------------------------------------------------------------------------
 
 /**
- * Largest recording sent to a provider. The audio travels to the daemon base64-encoded in one
- * protocol frame (4 MiB), which leaves room for about 2.2 MB of compressed audio.
+ * Most sound a provider request may carry; the app sends pieces of at most 0.9 MB. It travels to the daemon
+ * base64-encoded in one protocol frame (4 MiB).
  */
 export const PROVIDER_STT_MAX_BYTES = 2_200_000
 
@@ -537,7 +586,7 @@ export interface ProviderTranscriptionRequest {
   providerId: string
   modelId: string
   audio: Uint8Array
-  /** Recorded container type, e.g. `audio/webm;codecs=opus`. */
+  /** What kind of sound file it is, e.g. `audio/wav`. */
   mimeType: string
 }
 

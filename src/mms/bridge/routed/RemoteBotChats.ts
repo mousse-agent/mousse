@@ -4,6 +4,7 @@ import type { LiveReader, LiveState } from '../../../shared/bridge/liveReader'
 import type { BotReplyEvent } from '../../../shared/bots/personal/methods'
 import type { RoutedClient } from './RoutedClient'
 import type { BotFeedRow, BotStreamEvents } from '../live/bots'
+import { UnpostedReplies } from '../live/unpostedReplies'
 import type { RemoteBotMessage } from '../remote/RemoteBots'
 import type { SqliteRemoteBots } from './remoteBotStore'
 
@@ -26,7 +27,7 @@ export interface RemoteBotChatListener {
   row?(bot: BotFeedRow): void
   /** The usage of the provider the bot talks on, as its computer told it with the bot's row (`talk`, `BotTalkRow`), unchecked. */
   usage?(usage: unknown): void
-  /** Its live chip or its reply as it is written (`bots.activity`, `bots.reply`): shown, never kept. */
+  /** Its live chip or its reply as it is written (`bots.activity`, `bots.reply`), what the bot's voice tool asks this computer (`voice.ask`), or that its open secret cards changed (`secrets.requests.changed`): never kept. */
   delta?(type: string, data: unknown): void
   /** Where the chat stands. `refused`: this computer lost the bot, or its computer does not show it the chat. */
   state?(state: LiveState): void
@@ -48,8 +49,8 @@ interface OpenChat {
   listeners: Set<RemoteBotChatListener>
   /** None while the bot is not listed here: the chat is followed once it is. */
   reader?: LiveReader
-  /** The replies being written now, by the turn they answer: for a window that opens the chat meanwhile. */
-  writing: Map<string, BotReplyEvent>
+  /** What its turns wrote and have not posted yet: for a window that opens the chat meanwhile. */
+  writing: UnpostedReplies
 }
 
 const keyOf = (node: NodeId, botId: string): string => `${node}\u0000${botId}`
@@ -103,7 +104,7 @@ export class RemoteBotChats {
 
   /** The replies the bot is writing now, as far as they came. */
   writing(node: NodeId, botId: string): BotReplyEvent[] {
-    return [...(this.chats.get(keyOf(node, botId))?.writing.values() ?? [])]
+    return this.chats.get(keyOf(node, botId))?.writing.list() ?? []
   }
 
   /**
@@ -113,7 +114,7 @@ export class RemoteBotChats {
   open(node: NodeId, botId: string, listener: RemoteBotChatListener = {}): { close(): void } {
     const key = keyOf(node, botId)
     let chat = this.chats.get(key)
-    if (!chat) this.chats.set(key, (chat = { node, botId, listeners: new Set(), writing: new Map() }))
+    if (!chat) this.chats.set(key, (chat = { node, botId, listeners: new Set(), writing: new UnpostedReplies() }))
     chat.listeners.add(listener)
     this.follow(chat)
     return { close: () => this.release(chat, listener) }
@@ -150,26 +151,23 @@ export class RemoteBotChats {
     if (type === 'bots.message') {
       const { message } = data as unknown as BotStreamEvents['bots.message']
       if (!isMessage(message)) return
-      this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept()))
-      if (message.author === 'bot') chat.writing.clear()
+      // One that is not in the chat yet (`waiting`) is its bot's list's: a copy of the chat has none.
+      if (!message.waiting) this.options.safely('copy a bot chat message', () => this.options.store.putMessage(chat.node, chat.botId, message, this.kept()))
+      chat.writing.message(message)
       this.each(chat, (listener) => listener.message?.(message))
       this.observed(chat, [message])
     } else if (type === 'bots.changed') {
       if (isRecord(data.bot)) this.row(chat, data.bot)
-    } else if (type === 'bots.activity') {
-      if (!data.chip) chat.writing.clear()
-      this.each(chat, (listener) => listener.delta?.(type, data))
-    } else if (type === 'bots.reply' && isReply(data)) {
-      const turn = data.botMessageActivationId ?? ''
-      if (data.text) chat.writing.set(turn, { ...data, added: false })
-      else if (data.added) chat.writing.delete(turn)
-      this.each(chat, (listener) => listener.delta?.(type, data))
+    } else if (type === 'bots.activity' || type === 'voice.ask' || type === 'secrets.requests.changed') this.each(chat, (listener) => listener.delta?.(type, data))
+    else if (type === 'bots.reply' && isReply(data)) {
+      if (chat.writing.note(data)) this.each(chat, (listener) => listener.delta?.(type, data))
     }
   }
 
   /** The bot's row from its chat: the usage it carries (`talk`) is told apart, and the row goes on without it. */
   private row(chat: OpenChat, bot: Record<string, unknown>): void {
     const { talk, ...row } = bot
+    chat.writing.bot(row as unknown as BotFeedRow)
     this.each(chat, (listener) => listener.row?.(row as unknown as BotFeedRow))
     this.each(chat, (listener) => listener.usage?.(talk))
   }

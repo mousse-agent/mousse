@@ -1,5 +1,4 @@
 import { SecretBindings } from '../secrets/SecretBindings'
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   resolveEnvValue,
@@ -7,7 +6,7 @@ import {
 } from '../integrations/secrets'
 import { isKeyName } from '../../shared/automationKeys'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
-import { ensurePrivateDirectory } from '../data/privateAcl'
+import { ensurePrivateDirectory, readPrivateFile } from '../data/privateAcl'
 
 /**
  * Profile-scoped secret resolver. New profiles never read arbitrary process.env.
@@ -23,9 +22,8 @@ export function createProfileSecretAdapter(options: {
   const environment: NodeJS.ProcessEnv = options.inheritProcessEnv ? options.environment ?? process.env : {}
 
   const readFileSecrets = (): Record<string, string> => {
-    if (!existsSync(filePath)) return {}
     try {
-      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+      const parsed = JSON.parse(readPrivateFile(filePath)) as unknown
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
       const out: Record<string, string> = Object.create(null)
       for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
@@ -65,9 +63,8 @@ export function createProfileSecretAdapter(options: {
 /** The saved keys' names in the profile's secret store (never their values); other entries, such as webhook secrets, are left out. */
 export function listProfileKeyNames(profileRoot: string): string[] {
   const filePath = join(profileRoot, 'secrets', 'refs.json')
-  if (!existsSync(filePath)) return []
   try {
-    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown
+    const parsed = JSON.parse(readPrivateFile(filePath)) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return []
     return Object.entries(parsed as Record<string, unknown>).filter(([name, value]) => isKeyName(name) && typeof value === 'string' && value.length > 0).map(([name]) => name).sort()
   } catch {
@@ -75,14 +72,17 @@ export function listProfileKeyNames(profileRoot: string): string[] {
   }
 }
 
-/** Mutations must never return parser excerpts from a file containing credentials. */
+/**
+ * Empty only when the read itself finds no file: what is returned is written back. Mutations must never return parser
+ * excerpts from a file containing credentials.
+ */
 function readSecretStoreForWrite(filePath: string): Record<string, string> {
-  if (!existsSync(filePath)) return {}
   try {
-    const parsed: unknown = JSON.parse(readFileSync(filePath, 'utf8'))
+    const parsed: unknown = JSON.parse(readPrivateFile(filePath))
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
     return parsed as Record<string, string>
-  } catch {
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {}
     throw new Error('The secret store could not be read. Nothing was stored.')
   }
 }
@@ -99,10 +99,14 @@ export function writeProfileSecret(profileRoot: string, name: string, value: str
 
 /** Removes a secret written by `writeProfileSecret`; a missing name or file is not an error. */
 export function deleteProfileSecret(profileRoot: string, name: string): void {
+  takeProfileSecrets(profileRoot, (stored) => stored === name)
+}
+
+/** Removes every secret whose name matches, in one write, and returns the values that were stored. */
+export function takeProfileSecrets(profileRoot: string, matches: (name: string) => boolean): string[] {
   const filePath = join(profileRoot, 'secrets', 'refs.json')
-  if (!existsSync(filePath)) return
-  const current = readSecretStoreForWrite(filePath)
-  if (!Object.prototype.hasOwnProperty.call(current, name)) return
-  delete current[name]
-  atomicWriteJsonSync(filePath, current, { mode: 0o600 })
+  const current = Object.entries(readSecretStoreForWrite(filePath))
+  const kept = current.filter(([name]) => !matches(name))
+  if (kept.length < current.length) atomicWriteJsonSync(filePath, Object.fromEntries(kept), { mode: 0o600 })
+  return current.filter(([name]) => matches(name)).map(([, value]) => value)
 }

@@ -2,7 +2,9 @@ import { useEffect, useState } from 'react'
 import { groupedId, type NetEngineJoinCheck, type NetEngineJoinPreview, type NetEngineJoinProbe } from '../../../shared/netEngine/local'
 import { useDaemonCall } from '../devices/useDaemonCall'
 import { DelayedLoader } from '../ui/DelayedLoader'
-import { AlsoLet, CheckIcon } from './pairingParts'
+import { useMode } from './page/Mode'
+import { usePage } from './page/pageApi'
+import { CheckIcon } from './pairingParts'
 import { JoinRoutes } from './SendLinkParts'
 import { cannotUse, linkWays, waysText } from './ways'
 
@@ -10,12 +12,12 @@ import { cannotUse, linkWays, waysText } from './ways'
 const UNNAMED_HOST = 'the other computer'
 
 /**
- * "Use <name> from here": the ways its link names and whether it answered from here, or why it can't work and what
- * to do (with Check again) before anything is sent. "Also let <name> use this computer", unticked, then Connect.
+ * The computer a link is from: the ways the link names, ticked once it answered from here, or why it can't work and
+ * what to do (with Check again) before anything is sent. Then what it may do here, and Connect.
  *
- * An in-person link that was pasted (not scanned here) may have been swapped on its way, so it asks first:
- * "<name> · <device id> — same as on the other screen?". Connect is the yes: the join goes as a link with that id
- * confirmed, and the helper pairs only if it is the ticket's host's. Cancel goes back.
+ * An in-person link that was pasted (not scanned here) may have been swapped on its way, so it asks for its device id
+ * instead: "Same on the other screen?". Connect is the yes: the join goes as a link with that id confirmed, and the
+ * helper pairs only if it is the ticket's host's. Cancel goes back.
  */
 export function CheckStep({
   ticket,
@@ -31,7 +33,7 @@ export function CheckStep({
   onJoined: () => void
   onCancel?: () => void
 }) {
-  // Checking and connecting each have their own call, so a slow check never holds the checkbox.
+  // Checking and connecting each have their own call, so a slow check never holds the question.
   const checker = useDaemonCall()
   const checkCall = checker.call
   const { busy, error, call } = useDaemonCall()
@@ -41,7 +43,7 @@ export function CheckStep({
   const [probe, setProbe] = useState<NetEngineJoinProbe>()
   const [probing, setProbing] = useState(false)
   const [round, setRound] = useState(0)
-  const [back, setBack] = useState(false)
+  const { question, access, letsIn } = useMode(usePage().access?.tickable, busy)
   const [share, setShare] = useState<string[]>([])
   const [joining, setJoining] = useState(false)
 
@@ -108,10 +110,10 @@ export function CheckStep({
     setJoining(true)
     const answer = await call('netEngine.join', {
       ticket,
-      back,
+      access,
       ...(arrival === 'link' ? { arrival } : {}),
       ...(confirming && device ? { confirmed: device } : {}),
-      ...(back && share.length ? { share } : {})
+      ...(letsIn && share.length ? { share } : {})
     })
     setJoining(false)
     if (answer) onJoined()
@@ -137,27 +139,16 @@ export function CheckStep({
     )
   return (
     <div className="engine-check">
-      {confirming && device ? (
-        <p
-          className="engine-check-title"
-          title="On that computer, Add a device shows its ID under the code. Compare all 16 characters. If it differs, the link was changed on its way: Cancel."
+      {name !== UNNAMED_HOST && <p className="engine-check-title">{name}</p>}
+      {/* The name is the link's own, which nothing checks; the id is the ticket's host key's. */}
+      {confirming && device && (
+        <div
+          className="engine-check-id"
+          title="The name comes from the link, so only the ID says which computer it is. Add a device shows it there, under the code. If any of it differs, the link was changed on its way: Cancel."
         >
-          {/* The name is the link's own, which nothing checks; the id is the ticket's host key's. */}
-          {name !== UNNAMED_HOST && (
-            <>
-              {name} <span className="settings-muted">(from the link)</span> ·{' '}
-            </>
-          )}
-          <span className="engine-device-id">{groupedId(device)}</span> — same as on the other screen?
-        </p>
-      ) : (
-        <p className="engine-check-title">Use {name} from here</p>
-      )}
-      {/* The addresses below say the same with their address, when the link names any. */}
-      {ways.length > 0 && !preview?.destinations?.length && (
-        <p className="settings-muted" title={probe?.reachable === true ? probe.route : undefined}>
-          Connects over {waysText(ways)}
-        </p>
+          <span className="engine-device-id">{groupedId(device)}</span>
+          <p className="settings-muted">Same on the other screen?</p>
+        </div>
       )}
       {preview?.expired && (
         <p role="alert" className="chat-error">
@@ -185,7 +176,7 @@ export function CheckStep({
       ) : probe?.reachable === true ? (
         <p className="engine-check-line" role="status">
           <CheckIcon ok />
-          {name} can be reached from this computer
+          <span title={probe.route}>{waysText(ways) || 'It answered'}</span>
         </p>
       ) : (
         (probe || !check) && (
@@ -194,20 +185,12 @@ export function CheckStep({
           </p>
         )
       )}
-      <AlsoLet
-        name={name}
-        checked={back}
-        disabled={busy}
-        onChange={(next) => {
-          setBack(next)
-          if (!next) setShare([])
-        }}
-      />
+      {question}
       {preview && (
         <JoinRoutes
           preview={preview}
           name={name}
-          back={back}
+          back={letsIn}
           share={share}
           onShare={(route, on) =>
             setShare((list) => (on ? [...list, route] : list.filter((item) => item !== route)))
@@ -229,7 +212,7 @@ export function CheckStep({
           type="button"
           className="settings-btn ui-btn-primary"
           disabled={
-            busy || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
+            busy || !access || !!blocked || !!preview?.expired || (arrival === 'link' && kind === undefined) || (confirming && !device)
           }
           onClick={() => void connect()}
         >

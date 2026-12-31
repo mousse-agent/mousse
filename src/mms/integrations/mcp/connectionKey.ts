@@ -78,6 +78,11 @@ export function buildConnectionKey(
   })
 }
 
+/** What tells connections with different accounts apart: '' for every account, else a digest of the set. */
+export function accountSetKey(accounts: readonly string[] | undefined): string {
+  return accounts ? revisionFromValue([...new Set(accounts)].sort()) : ''
+}
+
 export function mcpInstallationId(server: Pick<McpServerConfig, 'id' | 'installationId' | 'source' | 'name'>): string {
   return server.installationId ?? server.id ?? `${server.source}:${server.name}`
 }

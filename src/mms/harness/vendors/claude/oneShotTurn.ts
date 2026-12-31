@@ -5,6 +5,13 @@ import { echoedIds, isTaskOrigin, lifecycleOf, mainTurnModelOutput } from './liv
 export class OneShotTurnOutput {
   private root: 'unknown' | 'current' | 'other' = 'unknown'
   private pending: SDKMessage[] = []
+  /**
+   * Nothing more answers the prompt, so the process may lose its input (`promptUntil`): its own result came, or Claude
+   * Code said it is over.
+   */
+  settled = false
+  /** A turn ended and no other has begun: a prompt still unanswered now may never have been taken. */
+  idle = false
 
   constructor(private readonly promptId: string, private readonly resumed: boolean) {}
 
@@ -19,6 +26,8 @@ export class OneShotTurnOutput {
   /** Process notices still reach the caller. Only frames of the prompt can supply its answer or its result. */
   take(message: SDKMessage): SDKMessage[] {
     const lifecycle = lifecycleOf(message)
+    if (message.type === 'result') this.idle = true
+    else if (lifecycle?.state === 'started' || (message.type === 'system' && message.subtype === 'init') || mainTurnModelOutput(message)) this.idle = false
     if (lifecycle) {
       if (lifecycle.id !== this.promptId) {
         if (lifecycle.state === 'started' && this.root !== 'current') {
@@ -30,7 +39,7 @@ export class OneShotTurnOutput {
       if (lifecycle.state === 'started') {
         this.root = 'current'
         this.pending = []
-      }
+      } else if (lifecycle.state === 'completed' || lifecycle.state === 'cancelled') this.settled = true
       return [message]
     }
 
@@ -40,6 +49,7 @@ export class OneShotTurnOutput {
       const owned = ids.includes(this.promptId)
       if (owned) {
         this.root = result ? 'unknown' : 'current'
+        if (result) this.settled = true
         const pending = this.pending
         this.pending = []
         // The matching result can identify a legacy stream whose earlier frames did not carry an ID.
@@ -65,6 +75,7 @@ export class OneShotTurnOutput {
       const pending = this.pending
       this.pending = []
       if (message.subtype === 'success' && !message.is_error && message.num_turns === 0 && !message.result?.trim() && this.root !== 'current') return []
+      this.settled = true
       this.root = 'unknown'
       return [...pending, message]
     }

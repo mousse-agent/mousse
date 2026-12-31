@@ -23,11 +23,13 @@ Run each tier's checks once. Interactive UI logic still runs its tests; screensh
 
 ## Scope
 
-1. Confirm the requested outcome. Discussing a change is not implementing it.
+1. State the requested outcome and how to tell it holds. Use the issue’s “Done when” list if there is one. A small change can use the PR title. Keep the agreed audience and settings explicit, including any requested opt-in or pilot. Discussing a change is not implementing it.
 2. Decide: local-only (testing or combining existing PRs, conflict resolution for a trial, experiments) or shared (a durable change meant to ship). Local-only work creates no issue, PR, push or GitHub update unless asked; follow [local-only](local-only.md). The policy's "Decide what needs tracking" has the full rules.
 3. Once per task, and again when resuming later: `node scripts/team-status.mjs --fetch`. Do not switch, stash or commit unrelated work; use a worktree (`git worktree list` first, reuse the task's).
 4. After a context reset or when resuming, run `node scripts/task-notes.mjs show`. It lists tier, related-work verdict, claim, tested results with the commands run, and PR. Reuse a tested result only when `show` calls it current, meaning the working-tree fingerprint (the exact file contents, not just the commit) matches; "NOT VERIFIED" means the files changed since, so rerun `verify.mjs`. Do not rerun checks it records as current.
 5. Work that will not fit one PR is planned with [slice](../slice/SKILL.md) before any of it starts, and a new subsystem with [design](../design/SKILL.md) before that. Handing part of a task to a subagent: [subagents](subagents.md).
+
+If a constraint would change what the person gets, explain the tradeoff and get agreement before narrowing the goal. Record the decision where the work is tracked. Reordering work or splitting a PR needs no new approval.
 
 ## Shared work: check, claim, branch
 
@@ -57,6 +59,7 @@ This is the only place the pre-PR test rule lives. Run on the commit you will pu
 - A failure is fixed, or the work stays on its pushed branch without a PR with the failing tests reported. One you think is unrelated still blocks the PR until shown to fail on the default branch too; the PR then names it. Once shown, add it to `tests/known-failures.json` in the same PR, with the file, the test's name, how it fails and an issue number (open the issue if none exists). `verify.mjs` then reports it as known and passes, for this task and every one after it, so nobody proves it again. It also says when a listed test passes again: remove the entry then. Never list a failure you have not seen fail on the default branch; "Known failures" in `docs/testing.md` has the format.
 - Documentation-only changes need diff and consistency review, not application tests. Hosted CI runs only basic checks; the local run is the real gate. Once the checks pass, do not broaden or repeat testing without a new change, a failure, or a concrete unresolved concern.
 - When the tests are what is slowing the task (a test that fails some runs, a file that takes minutes, dozens of tests asserting one thing), read [test-trouble](test-trouble.md). Small test problems are fixed in this PR; larger ones go to a separate task so this one keeps moving.
+- For UI or behaviour changes, plan the real build check before opening the PR. Publish the [`verification-report` artifact](../gh-attach-images/SKILL.md) on the final PR commit. [Merge and sync](merge-and-sync.md) checks it again before merge.
 - Before writing or changing tests, read [test-the-claim](../test-the-claim/SKILL.md). Most changes need fewer tests than they seem to: a layout, wording or small-helper change usually needs none, and a new test goes in an existing table before a new file. To launch the app for a direct check, read [run-the-app](run-the-app.md).
 
 ## Write it up and hand off
@@ -64,8 +67,8 @@ This is the only place the pre-PR test rule lives. Run on the commit you will pu
 - Reading "Writing PRs and issues" in the policy, and the templates in `.github/`, is for the moment you create or edit an issue, PR or comment. Rewrite the body when scope changes; never append a log.
 - A change people will notice adds one line under `## Unreleased` in `CHANGELOG.md`: plain words, one short line, no jargon, no em dashes. The app shows it in Settings and in "What's new" after an update; builds file it under the right version ("The changelog" in `docs/releases.md`).
 - The PR body must contain `Closes #N` (merging finishes the issue), `Refs #N` (partial; keeps it open) or `No issue`; a workflow checks it. Copy the Verification section from `task-notes.mjs show`: it lists each check with the exact command run, which is the evidence the PR needs.
-- Review: [review](../review/SKILL.md) says who reviews at each tier. One pass, then merge; a re-check reads only the fix.
-- Report the published commit and links. This is ordinary task completion; do not start a session-end menu.
-- Merging, and syncing the primary worktree afterwards: [merge-and-sync](merge-and-sync.md), read only when asked to merge or after a merge.
+- Review: [review](../review/SKILL.md) says who reviews at each tier. One pass, then re-check only the fix.
+- Compare the result with the request before using `Closes` or reporting completion. Say what works now, what you checked and anything still unavailable or unverified. Use `Refs` while any agreed outcome remains. Include the published commit and links.
+- Merging, and syncing the primary worktree afterwards: [merge-and-sync](merge-and-sync.md), for every authorized merge, including session end and nightly fixes.
 - Nightly builds: [nightly-build-release](../nightly-build-release/SKILL.md). Session end, only when explicitly asked: [end-session](../end-session/SKILL.md).
 - GitHub access, ownership or publishing blocked: follow the policy's "Failures and interruptions". Report what was verified and published, and what still needs attention.

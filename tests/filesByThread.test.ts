@@ -86,6 +86,24 @@ describe('files and Git reads by thread, through the daemon', () => {
       expect(existsSync(o.file)).toBe(false)
     })
 
+    // A pull request names the file, so where the name leads counts and not only how it is spelled.
+    it.each<[string, string, (o: Awaited<ReturnType<typeof opened>>) => void, string]>([
+      ['a link to a file outside', 'link.txt', (o) => symlinkSync(join(f.root, 'outside.txt'), join(o.t.path, 'link.txt')), 'path_outside_folder'],
+      ['a folder link that leads outside', 'linked/outside.txt', (o) => symlinkSync(f.root, join(o.t.path, 'linked'), 'junction'), 'path_outside_folder'],
+      ['a step out of the folder', '../outside.txt', () => undefined, 'path_outside_folder'],
+      ['a full path', join('/', 'etc', 'hosts'), () => undefined, 'path_outside_folder'],
+      ["Git's own file", '.git', () => undefined, 'path_protected']
+    ])('held to its folder: %s is not written', async (_name, path, prepare, code) => {
+      const o = await opened(), outside = join(f.root, 'outside.txt')
+      writeFileSync(outside, 'outside\n')
+      prepare(o)
+      const before = readFileSync(join(o.t.path, '.git'), 'utf8')
+      const { revision } = await window.request<Opened>('files.read', { threadId: o.t.threadId, path }).catch(() => ({ revision: 'v' }))
+      await expect(window.request('files.save', { threadId: o.t.threadId, path, folder: o.t.path, revision, content: 'mine\n', contained: true })).rejects.toMatchObject({ code })
+      if (code === 'path_outside_folder') await expect(window.request('files.read', { threadId: o.t.threadId, path, contained: true })).rejects.toThrow()
+      expect([readFileSync(outside, 'utf8'), readFileSync(join(o.t.path, '.git'), 'utf8')]).toEqual(['outside\n', before])
+    })
+
     it('needs the folder and revision of the read', async () => {
       const o = await opened()
       for (const missing of ['folder', 'revision'])

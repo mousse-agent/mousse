@@ -98,6 +98,40 @@ describe('startAfterExit', () => {
   })
 })
 
+describe.skipIf(process.platform !== 'linux')('startAfterExit and the service of the new version', () => {
+  const HOME = process.env.HOME
+  afterEach(() => { process.env.HOME = HOME })
+
+  it.each([
+    { name: 'its unit starts it while the old copy still quits', unitHome: 'home', starts: true },
+    { name: 'a unit of another home is left alone', unitHome: 'other', starts: false }
+  ])('$name', async ({ unitHome, starts }) => {
+    const { spawn } = await import('node:child_process')
+    process.env.HOME = root
+    const units = join(root, '.config', 'systemd', 'user')
+    mkdirSync(units, { recursive: true })
+    writeFileSync(join(units, 'mousse-mms.service'), `[Service]\nExecStart=/x service run\nEnvironment=MOUSSE_HOME=${join(root, unitHome)}\n`)
+    const calls = join(root, 'calls')
+    mkdirSync(join(root, 'bin'))
+    writeFileSync(join(root, 'bin', 'systemctl'), `#!/bin/sh\necho "$*" >> "${calls}"\n`, { mode: 0o755 })
+    const marker = join(root, 'started')
+    const program = join(root, 'apps', 'fake.AppImage')
+    writeFileSync(program, `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 })
+    const old = spawn('sleep', ['30'])
+    const until = async (done: () => boolean): Promise<void> => {
+      for (let i = 0; i < 100 && !done(); i += 1) await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    const called = (): string => existsSync(calls) ? readFileSync(calls, 'utf8') : ''
+
+    startAfterExit(old.pid!, program, [], { ...process.env, PATH: `${join(root, 'bin')}:/usr/bin:/bin` }, join(root, 'home'))
+    if (starts) await until(() => called().includes('start mousse-mms'))
+    expect(existsSync(marker)).toBe(false)
+    old.kill()
+    await until(() => existsSync(marker))
+    expect(called()).toBe(starts ? '--user daemon-reload\n--user reset-failed mousse-mms\n--user start mousse-mms\n' : '')
+  })
+})
+
 // The AppImage runtime that mounted the old copy unmounts and exits only once its keep-alive pipe has no reader left:
 // its writes to the pipe then fail. Every copy holds the reading end, and hands it on to programs it starts.
 describe.skipIf(process.platform !== 'linux')('startAfterExit and the old copy\'s mount', () => {

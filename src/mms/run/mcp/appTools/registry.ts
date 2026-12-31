@@ -483,6 +483,13 @@ function notLive(message: string): McpToolError {
   return new McpToolError('mousse_caller_not_live', message)
 }
 
+/** The question a call that asks first shows the person. */
+function approvalPromptOf(tool: MousseTool, args: Record<string, unknown>, caller: McpCaller): string {
+  return (typeof tool.approvalPrompt === 'function' ? tool.approvalPrompt(args, caller) : tool.approvalPrompt) ?? (tool.name === 'thread_return'
+    ? "Allow Mousse to hand this fork's work back to the thread it was forked from?"
+    : 'Allow this Mousse tool to change files in this workspace?')
+}
+
 /** A tool as a personal bot's thread reads it: its `botDescription`, `botInputSchema` and `botClass` where it has them. */
 function asBotTool(tool: MousseTool): MousseTool {
   return tool.botDescription || tool.botInputSchema || tool.botClass
@@ -548,10 +555,10 @@ export class ToolRegistry {
   /** Old tools that run as a variant of their new one (`toolVariant`), by old name: never listed, called only as that. */
   private readonly variants = new Map<string, MousseTool>()
   /**
-   * The user MCP tools each run's turn was offered, by the name it was offered them under: a call
-   * resolves from here and never lists again (a new listing may name a tool differently).
+   * The user MCP tools each turn was offered, by the name it was offered them under: a call
+   * resolves from here and never lists again (a new listing may name a tool differently). Gone with the turn.
    */
-  private readonly offeredUserMcp = new Map<string, { turn: AppToolTurn; tools: Map<string, McpToolDescriptor> }>()
+  private readonly offeredUserMcp = new WeakMap<AppToolTurn, Map<string, McpToolDescriptor>>()
   private readonly diagnostics: ToolCallDiagnostics
 
   constructor(private readonly options: ToolRegistryOptions) {
@@ -635,7 +642,7 @@ export class ToolRegistry {
       readOnly: this.options.readOnlyThread?.(threadId) === true,
       ...(this.options.subagentThread?.(threadId) === true ? { subagent: true } : {}),
       ...bot,
-      ...(turn?.bot && turn.threadId === threadId ? { botTurnTools: turn.bot.appTools, ...(turn.bot.catalogue ? { botCatalogue: turn.bot.catalogue } : {}) } : {})
+      ...(turn?.bot && turn.threadId === threadId ? { botTurnTools: turn.bot.appTools, ...(turn.bot.heldOnly ? { botHeldOnly: true as const } : {}), ...(turn.bot.catalogue ? { botCatalogue: turn.bot.catalogue } : {}) } : {})
     }
     const listed = this.listFor(listing)
     // A bot's thread reads each tool as a bot uses it.
@@ -645,7 +652,7 @@ export class ToolRegistry {
   /**
    * A tool as a bot's thread lists it (`asBotTool`). A thread tool with variants that are the bot's own (its work, its
    * work's subagents: S7d4a) says what each does and how a call is that variant, after its own text when the turn holds
-   * the tool itself; one entry per variant, the one the turn is offered (`variantOf`).
+   * the tool itself; one entry per variant, the one the turn is offered (`variantOf`). It is loaded in full when one of them is.
    */
   asBotListed(tool: MousseTool, listing: ToolListing, turn?: AppToolTurn): MousseTool {
     const parts = new Map<string, { variant: MousseTool; fixes: Record<string, unknown> }>()
@@ -659,7 +666,9 @@ export class ToolRegistry {
     if (!parts.size) return own
     const holdsOwn = listsTool(tool, listing)
     const description = [...(holdsOwn ? [own.description] : []), ...[...parts].map(([says, { variant }]) => `With ${says}: ${variant.description}`)].join('\n\n')
-    return { ...own, description, inputSchema: botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()]) }
+    const inputSchema = botVariantsSchema(holdsOwn ? own.inputSchema : undefined, [...parts.values()])
+    if (tool.name === 'thread_create' && !turn?.bot?.workerChoice) delete (inputSchema.properties as JsonSchema).worker
+    return { ...own, description, inputSchema, ...([...parts.values()].some(({ variant }) => variant.alwaysLoad) ? { alwaysLoad: true as const } : {}) }
   }
 
   /**
@@ -764,7 +773,7 @@ export class ToolRegistry {
     const readOnly = this.options.readOnlyThread?.(threadId) === true
     const visible = tools.filter((tool) => !this.tools.has(tool.providerName) && !this.serverHidden(threadId, tool))
     const offered = userMcpForReader(visible, turn, readOnly)
-    this.rememberOffered(runId!, turn, offered)
+    this.rememberOffered(turn, offered)
     return offered
   }
 
@@ -779,19 +788,17 @@ export class ToolRegistry {
     }
   }
 
-  /** Keeps what `runId`'s turn was offered (added to an earlier listing of the same turn), and drops ended runs'. */
-  private rememberOffered(runId: string, turn: AppToolTurn, tools: readonly McpToolDescriptor[]): void {
-    for (const [id, entry] of this.offeredUserMcp) if (this.options.turns?.get(id) !== entry.turn) this.offeredUserMcp.delete(id)
-    const current = this.offeredUserMcp.get(runId)
-    const map = current?.turn === turn ? current.tools : new Map<string, McpToolDescriptor>()
-    for (const tool of tools) map.set(tool.providerName, tool)
-    this.offeredUserMcp.set(runId, { turn, tools: map })
+  /** Keeps what `turn` was offered (added to an earlier listing of it). */
+  private rememberOffered(turn: AppToolTurn, tools: readonly McpToolDescriptor[]): void {
+    const offered = this.offeredUserMcp.get(turn) ?? new Map<string, McpToolDescriptor>()
+    for (const tool of tools) offered.set(tool.providerName, tool)
+    this.offeredUserMcp.set(turn, offered)
   }
 
   /** The user MCP tool `name` as the run's current turn was offered it, without listing again. */
-  private offeredTool(runId: string, turn: AppToolTurn, name: string): McpToolDescriptor | undefined {
-    const entry = this.offeredUserMcp.get(runId)
-    if (entry?.turn === hostingTurn(turn)) return entry.tools.get(name)
+  private offeredTool(turn: AppToolTurn, name: string): McpToolDescriptor | undefined {
+    const offered = this.offeredUserMcp.get(hostingTurn(turn))
+    if (offered) return offered.get(name)
     // A definition's tools are fixed for its run: what it was granted, never listed again.
     return turn.definition?.mcpTools?.find((tool) => tool.providerName === name && !this.tools.has(name))
   }
@@ -813,8 +820,7 @@ export class ToolRegistry {
 
   /** The user MCP tools `turn` was offered (`userMcpForTurn`), as its catalogue reads them; none before it listed them. */
   private offeredUserMcpOf(turn: AppToolTurn): McpToolDescriptor[] {
-    const entry = this.offeredUserMcp.get(turn.runId)
-    return entry?.turn === hostingTurn(turn) ? [...entry.tools.values()] : []
+    return [...(this.offeredUserMcp.get(hostingTurn(turn))?.values() ?? [])]
   }
 
   private botListing(threadId: string): { botRole?: 'activation' | 'context' | 'subagent' } {
@@ -1454,7 +1460,7 @@ export class ToolRegistry {
     if (!homes || declared.here || turn.definition) return { args: declared.args }
     const bot = turn.bot
     if (bot && (bot.turnRefusals?.has(running.name) || bot.allows?.({ kind: 'app', tool: running.name, args: declared.args }) !== true)) return { args: declared.args }
-    return locatedThreadArgs(name, declared, caller.threadId, homes)
+    return locatedThreadArgs(name, declared, caller, homes)
   }
 
   /** `callAdmitted` once the call is its variant. */
@@ -1476,9 +1482,11 @@ export class ToolRegistry {
     // A tool that changes the workspace or settings asks first unless the run's permission mode allows this variant of
     // the call; a rejection ends the call before its handler runs and writes no ledger row.
     const ask = compiled.askFirst(args)
+    let allowed: string | undefined
     if (ask) {
       trace.reach('approval')
-      const refusal = await this.askFirst(tool, caller, request.signal, args, ask, request.helper)
+      allowed = approvalPromptOf(tool, args, caller)
+      const refusal = await this.askFirst(tool, caller, request.signal, args, ask, allowed, request.helper)
       if (refusal) return refusal
       // Asking took time: a bot's grant may have narrowed while the person answered. The call runs only under what holds
       // now, never the authority it had when it asked.
@@ -1488,7 +1496,7 @@ export class ToolRegistry {
       scope = still.scope
     }
     trace.reach('handler')
-    const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}) }
+    const ctx: ToolCallContext = { caller, turn, toolCallId: request.toolCallId, signal: request.signal, transport: 'mcp', ...(scope ? { scope } : {}), ...(allowed !== undefined ? { allowed } : {}) }
     const ledger = this.options.toolLedger?.(active)
     const ledgerId = ledger?.start({ type: 'toolCall', id: ctx.toolCallId, name, arguments: args } as ToolCall)
     // A bot's call runs now: its activation counts it here, once (`BotAuthority.callRuns`).
@@ -1692,7 +1700,7 @@ export class ToolRegistry {
     const { active, turn, request } = at
     const proxy = this.options.userMcp!
     if (turn.bot) return this.callBotMcp(turn.bot, name, args, at, trace)
-    const tool = this.offeredTool(active, turn, name)
+    const tool = this.offeredTool(turn, name)
     // Offered earlier in the turn is not enough: the caller-aware extension policy is read again at dispatch.
     if (!tool || this.serverHidden(at.threadId, tool)) {
       trace.stage = 'unknown_tool'
@@ -1768,7 +1776,7 @@ export class ToolRegistry {
    * A call that asks first (`CompiledTool.askFirst`): the outcome it gets instead of running, or null when the person
    * allowed it once. An owner that cannot ask rejects, and so does a run nobody answers: nothing runs unapproved.
    */
-  private async askFirst(tool: MousseTool, caller: McpCaller, signal: AbortSignal, args: Record<string, unknown>, ask: AskFirst, helper?: McpCallRequest['helper']): Promise<ToolOutcome | null> {
+  private async askFirst(tool: MousseTool, caller: McpCaller, signal: AbortSignal, args: Record<string, unknown>, ask: AskFirst, prompt: string, helper?: McpCallRequest['helper']): Promise<ToolOutcome | null> {
     const { needs } = ask
     // A run nobody answers (`approvals: 'never'`) is refused at once rather than waiting for a person.
     if (ask.unattended) return refused('needs_person', APPROVALS_REFUSED_MESSAGE)
@@ -1780,9 +1788,7 @@ export class ToolRegistry {
         caller.threadId,
         [{
           id: 'permission',
-          prompt: (typeof tool.approvalPrompt === 'function' ? tool.approvalPrompt(args, caller) : tool.approvalPrompt) ?? (tool.name === 'thread_return'
-            ? "Allow Mousse to hand this fork's work back to the thread it was forked from?"
-            : 'Allow this Mousse tool to change files in this workspace?'),
+          prompt,
           options: [{ id: 'allow', label: 'Allow once' }, { id: 'reject', label: 'Reject' }]
         }],
         {
@@ -1796,8 +1802,8 @@ export class ToolRegistry {
             ...(helper?.kind === 'helper' ? { helper: { agentId: helper.agentId } } : {}),
             // A call that needs Full access to run unasked is the person's alone: no agent answers it for them.
             ...(needs === 'full' ? { reason: 'Only you can allow this: it needs Full access to run without asking.' } : {}),
-            // A call that asks every time (`asksEveryCall`) is the person's alone, in every mode.
-            ...(needs === 'always' ? { reason: 'Only you can allow this: Mousse asks you every time.' } : {})
+            // A call that asks in every mode is the person's alone; `asksEveryCall` asks again next time too.
+            ...(needs === 'always' ? { reason: tool.asksEveryCall ? 'Only you can allow this: Mousse asks you every time.' : 'Only you can allow this.' } : {})
           }
         }
       )

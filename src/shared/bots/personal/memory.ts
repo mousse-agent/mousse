@@ -8,10 +8,6 @@
 export const BOT_MEMORY_TOOLS = ['memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget'] as const
 export type BotMemoryTool = (typeof BOT_MEMORY_TOOLS)[number]
 
-/** A bot's memory while it answers in a chat Group, where its owner switched it on (`groupMemory.ts`). */
-export const GROUP_MEMORY_TOOLS = ['group_memory_read', 'group_memory_save', 'group_memory_forget'] as const
-export type GroupMemoryTool = (typeof GROUP_MEMORY_TOOLS)[number]
-
 /** The memory tool a call names, bare or as Mousse's MCP tool (`mcp__mousse__memory_save`); undefined for any other. */
 export function memoryToolOf(tool: string): BotMemoryTool | undefined {
   const name = /(?:^|__)(memory_[a-z]+)$/.exec(tool)?.[1]
@@ -73,7 +69,7 @@ export const BOT_CHAT_DIGEST = Object.freeze({
   timeline: 500,
   /** The whole chat summary: timeline, digests, and lines for chat folded since the last digest. */
   summary: 3_000,
-  /** Most chat one digest call reads; older rows of its range stay with the summary's lines. */
+  /** Most chat one digest call reads, oldest first; the rows after it are the next digest's. */
   input: 60_000,
   /** A digest call that has not answered by then is given up. */
   timeoutMs: 5 * 60_000,
@@ -102,6 +98,8 @@ export const BOT_RUN_PACK_BUDGET = {
   summaryHead: 600,
   reports: 1_200,
   ownerMessages: 1_500,
+  /** The recent chat, in place of the reports and owner messages, for work the chat started. */
+  chat: 3_000,
   situation: 250
 } as const
 /** Reports of the same schedule a run brief carries. */

@@ -1,7 +1,10 @@
 import { parseChatReference, parseMousseFileLink, type ChatReference } from '../../shared/chatReferences'
-import { parsePullRequestReference, type PullRequestIdentity } from '../../shared/pullRequests'
+import { parseRepositoryPage, type ViewedPullRequest } from '../../shared/pullRequests'
 import { useAppStore } from '../stores/appStore'
 import { openViewedPullRequest } from '../stores/pullRequestStore'
+import { setPullRequestPlace } from '../stores/pullRequestFilesStore'
+import { pullRequestPlace } from '../components/pullRequestFiles/pullRequestPlace'
+import { requestPanelRemark } from '../components/pullRequestPanelRequests'
 import { visibleThreads } from '../../shared/threadLineage'
 import { parseThreadLink } from '../../shared/threadLink'
 import { parseBotLink } from '../../shared/botLink'
@@ -13,6 +16,8 @@ import { isQualifiedId, parseQualifiedId } from '../../shared/threadRef'
 import { parseRef } from '../../shared/ref'
 import { readUnlistedThread } from '../lib/unlistedThreads'
 import { selectOrSettle, selectThread } from '../lib/threadActions'
+import { openBrowserTab } from '../lib/surfaces'
+import { threadHasBrowser } from '../stores/nativeBrowserStore'
 import { showToast } from '../components/ui/Toast'
 import type { HandedFileTarget } from '../stores/filesStore'
 
@@ -124,16 +129,27 @@ export function isLoopbackUrl(url: string): boolean {
     || host === '0.0.0.0' || host === '[::1]' || host === '[::]'
 }
 
-/** Parses a GitHub pull request URL (`https://github.com/<owner>/<repo>/pull/<number>[/...]`); null for other URLs. */
-export function parseGitHubPullRequestUrl(href: string): PullRequestIdentity | null {
-  if (!/^https?:\/\//i.test(href.trim())) return null
-  const parsed = parsePullRequestReference(href)
-  if (!parsed || !parsed.host || !parsed.nameWithOwner) return null
-  if (parsed.host !== 'github.com') return null
-  return { host: parsed.host, nameWithOwner: parsed.nameWithOwner, number: parsed.number }
+/** The pull request or issue a github.com address names (`/<owner>/<repo>/pull/<number>` or `/issues/<number>`, with anything after it); null for other addresses. */
+export function parseGitHubPage(href: string): ViewedPullRequest | null {
+  const page = parseRepositoryPage(href)
+  if (page?.host !== 'github.com') return null
+  const { kind, ...identity } = page
+  return kind === 'issue' ? { ...identity, kind } : identity
 }
 
-export function routeLink(href: string, context?: { threadId?: string; projectId?: string }): boolean {
+/** The click on a link: with Ctrl or Cmd it goes to the person's own browser. (The window sends a middle click there itself.) */
+export type LinkClick = { ctrlKey: boolean; metaKey: boolean }
+
+/**
+ * Follows a link. `threadId` is the thread whose words hold it; `openBeside` opens a web page beside the text where that
+ * is not a thread (a bot's chat).
+ *
+ * A click on a web link opens it in the browser beside the text: a new tab of the thread on screen, or of the bot. A
+ * GitHub pull request or issue link opens the pull request panel. Ctrl/Cmd+click goes to the person's own browser, and so does
+ * any click where no browser is beside the text: a thread of another computer, a page such as Settings, and words that
+ * are in the side panel themselves (a side chat, a subagent, a file), which a tab would cover.
+ */
+export function routeLink(href: string, context: { threadId?: string; projectId?: string; click?: LinkClick; openBeside?: (url: string) => void } = {}): boolean {
   const route = classifyLink(href)
   if (route.kind === 'reject') return false
   if (route.kind === 'thread') {
@@ -147,27 +163,41 @@ export function routeLink(href: string, context?: { threadId?: string; projectId
   }
   if (route.kind === 'web') {
     const store = useAppStore.getState()
-    const linkThreadId = context?.threadId ?? (store.sidebarMode === 'chats' ? null : store.activeThreadId)
-    const node = linkThreadId ? store.threads.find((thread) => thread.id === linkThreadId)?.node : undefined
-    if (store.sidebarMode !== 'chats') {
-      const pullRequest = parseGitHubPullRequestUrl(route.url)
-      if (pullRequest && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
+    const ownBrowser = Boolean(context.click?.ctrlKey || context.click?.metaKey)
+    const inThreads = store.sidebarMode !== 'chats' && !store.settingsOpen
+    if (inThreads && !ownBrowser) {
+      const linkThreadId = context.threadId ?? store.activeThreadId
+      const node = store.threads.find((thread) => thread.id === linkThreadId)?.node
+      const page = parseGitHubPage(route.url)
+      if (page && typeof window !== 'undefined' && typeof window.mousse?.pullRequests?.view === 'function') {
         // A link in a thread of another computer is read there first, with that computer's GitHub login.
-        openViewedPullRequest(node && linkThreadId ? { ...pullRequest, threadId: linkThreadId } : pullRequest)
+        const place = page.kind ? null : pullRequestPlace(route.url)
+        openViewedPullRequest(node && linkThreadId ? { ...page, threadId: linkThreadId } : page)
+        if (place) setPullRequestPlace(page, place)
+        else requestPanelRemark(page, route.url)
         return true
       }
     }
-    window.open(route.url, '_blank', 'noopener,noreferrer')
+    const openBeside = context.openBeside ?? (inThreads && isBesideBrowser(context.threadId) ? openBrowserTab : undefined)
+    if (openBeside && !ownBrowser) void openBeside(route.url)
+    else window.open(route.url, '_blank', 'noopener,noreferrer')
     return true
   }
   openFileInPanel({
     path: route.path,
     line: route.line,
     column: route.column,
-    threadId: context?.threadId,
-    projectId: context?.projectId
+    threadId: context.threadId,
+    projectId: context.projectId
   })
   return true
+}
+
+/** Whether the thread is the one on screen, whose browser this computer can show in the side panel. */
+function isBesideBrowser(threadId: string | undefined): boolean {
+  const { activeThreadId, threads } = useAppStore.getState()
+  return threadId !== undefined && threadId === activeThreadId && Boolean(window.mousse?.nativeBrowser)
+    && threadHasBrowser(threads.find((thread) => thread.id === threadId))
 }
 
 /**

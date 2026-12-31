@@ -1,56 +1,28 @@
 import { randomUUID } from 'node:crypto'
 import type { BigIntStats } from 'node:fs'
-import { constants, statfsSync } from 'node:fs'
-import { copyFile, link, lstat, mkdir, open, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, join } from 'node:path'
+import { lstat, open, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { NetError } from '../../../shared/net'
 import { formatAttachedFilesMarker, type AttachedFileEntry } from '../../../shared/attachedFilesMarker'
 import { attachmentFileName } from '../../../shared/bots/personal/attachments'
 import {
-  THREAD_ATTACHMENTS_FOLDER,
-  THREAD_ATTACHMENTS_KEEP_MS,
-  THREAD_ATTACHMENTS_THREAD,
+  FILES_REMOVED_MARK,
   THREAD_FILES_MAX,
   THREAD_FILES_MAX_BYTES,
   THREAD_FILE_NAME_MAX,
   THREAD_FILE_TYPES,
   THREAD_SENT_FILE_BYTES,
   THREAD_SENT_FILES_FOLDER,
+  fileRemovedText,
+  isThreadAttachmentPath,
   threadFileExtension,
   type ThreadFileKind
 } from '../../../shared/bridge/threadFiles'
-import { isStageId, ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../../shared/bridge/routed'
+import { isStageId } from '../../../shared/bridge/routed'
 import { stageNoRoomText } from '../../../shared/net/errors'
 import { DomainRpcError } from '../../protocol/domainRegistry'
-import { removeOwnedEntry, type RemoveOwnedResult } from '../../data/removeOwnedEntry'
+import { keepCopy, keptFile, linkOrCopy, makeThreadFilesFolder, NoRoom, threadFilesFolder } from '../../threadFiles/keepCopy'
 import { looksLikeSvg, readBotFilePage, type BotFilePage } from '../remote/botFiles'
-
-/** `<temp>/mousse-attachments`, where every thread's attached files are kept. */
-export function threadAttachmentsRoot(temp = tmpdir()): string {
-  return join(temp, THREAD_ATTACHMENTS_FOLDER)
-}
-
-/**
- * Removes a thread's attachment folder (`<temp>/mousse-attachments/<threadId>`) with all it holds: the thread was deleted
- * for good. The service owns this, not the window that pasted the files: a delete can run with no window open (an
- * incognito chat's after a crash), and the service writes and reads the same folder (`keepThreadFiles`,
- * `thread.attachedFile`). Nothing happens when there is none; a failure throws, so the delete tries again.
- */
-export async function removeThreadAttachments(threadId: string, temp = tmpdir()): Promise<RemoveOwnedResult> {
-  // An id that cannot name a folder there (a workflow agent's) never had one.
-  if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || threadId === '.' || threadId === '..') return { result: 'absent' }
-  // Never outside the temporary folder, whatever links are on the way (`removeOwnedEntry`).
-  return removeOwnedEntry(temp, join(threadAttachmentsRoot(temp), threadId))
-}
-
-/**
- * `<thread folder>/sent-files/mousse-attachments`, where a thread's files sent raw with a message (`sentFiles`) are kept,
- * each in `<root>/<threadId>/<unique>-<name>`: with the thread, so they go wherever its folder goes.
- */
-export function sentThreadFilesRoot(threadDir: string): string {
-  return join(threadDir, THREAD_SENT_FILES_FOLDER, THREAD_ATTACHMENTS_FOLDER)
-}
 
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/
 
@@ -240,23 +212,6 @@ export function checkThreadFiles(value: unknown): CheckedThreadFile[] {
   return files
 }
 
-/** The disk's free bytes were too few for a copy (`keepSentThreadFiles`). */
-class NoRoom extends Error {
-  constructor(readonly free: number) {
-    super('no room')
-  }
-}
-
-/** Bytes free on the disk of `folder`; undefined when unreadable. */
-function diskFree(folder: string): number | undefined {
-  try {
-    const disk = statfsSync(folder)
-    return disk.bavail * disk.bsize
-  } catch {
-    return undefined
-  }
-}
-
 /** How much of a sent file's start is read to tell what it holds: every kind but text is told by these. */
 export const THREAD_FILE_HEAD_BYTES = 64 * 1024
 /** How much of a sent text file is read at once to check it is text through to its end. */
@@ -334,7 +289,7 @@ async function fileMatchesKind(kind: ThreadFileKind, path: string, size: number)
  * Keeps files sent raw with a message (`sentFiles`), whose bytes are already on this disk where the send's values are
  * (`files`: each one's name and that path): each checked as `checkThreadFiles` checks a file (a type the thread takes by
  * its name, holding what that type holds by its bytes, at most `THREAD_SENT_FILE_BYTES`), then put in the thread's own
- * folder (`sentThreadFilesRoot`) under a new name of its own, readable by this user only. Each is linked to the file
+ * folder (`threadFilesFolder`) under a new name of its own, readable by this user only. Each is linked to the file
  * that arrived, so no byte is read or written however large it is, and copied off the service's own turn only where the
  * disk can't link it. Refusals are certain: nothing has been kept when one is thrown.
  */
@@ -343,7 +298,6 @@ export async function keepSentThreadFiles(
   threadDir: string,
   files: ReadonlyArray<{ name: string; path: string }>
 ): Promise<KeptThreadFiles> {
-  if (!THREAD_ATTACHMENTS_THREAD.test(threadId)) throw refused('invalid_params', 'That thread takes no files.')
   const checked: Array<{ name: string; path: string }> = []
   for (const file of files) {
     const name = attachmentFileName(file.name)
@@ -357,55 +311,11 @@ export async function keepSentThreadFiles(
     if (!(await fileMatchesKind(kind, file.path, size))) throw refused('file_unsupported', `${name} doesn't hold what its name says.`, { file: name })
     checked.push({ name, path: file.path })
   }
-  const folder = join(sentThreadFilesRoot(threadDir), threadId)
-  const written: string[] = []
-  const discard = async () => {
-    await Promise.all(written.map((path) => rm(path, { force: true }).catch(() => undefined)))
-  }
-  try {
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    // A link put where the folder goes would send the files elsewhere.
-    if (!(await lstat(folder)).isDirectory()) throw new Error('not a folder')
-    const entries: Array<AttachedFileEntry & { path: string }> = []
-    for (const file of checked) {
-      const path = join(folder, `${randomUUID().slice(0, 8)}-${file.name}`)
-      try {
-        await link(file.path, path)
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw error
-        // The disk can't link it: the copy may be as large as the file, so the disk must keep its reserve after it.
-        const free = diskFree(folder)
-        if (free !== undefined && free - (await stat(file.path)).size < ROUTED_STAGE_DISK_RESERVE_BYTES) throw new NoRoom(free)
-        await copyFile(file.path, path, constants.COPYFILE_EXCL)
-      }
-      written.push(path)
-      entries.push({ name: file.name, path })
-    }
-    return { entries, discard }
-  } catch (error) {
-    await discard()
-    if (error instanceof NoRoom) throw refused('file_unavailable', stageNoRoomText(error.free), { freeBytes: Math.max(0, Math.floor(error.free)) })
-    const code = (error as NodeJS.ErrnoException | undefined)?.code
-    throw refused('file_unavailable', code === 'ENOSPC' || code === 'EDQUOT' ? 'The computer has no room for these files.' : 'The computer could not keep these files.')
-  }
-}
-
-/** Removes thread folders in `root` untouched longer than `THREAD_ATTACHMENTS_KEEP_MS`, as a paste here does. */
-async function sweep(root: string, now: number): Promise<void> {
-  let entries: string[]
-  try {
-    entries = await readdir(root)
-  } catch {
-    return
-  }
-  for (const entry of entries) {
-    const path = join(root, entry)
-    try {
-      if (now - (await stat(path)).mtimeMs > THREAD_ATTACHMENTS_KEEP_MS) await rm(path, { recursive: true, force: true })
-    } catch {
-      // Gone already, or not ours to remove.
-    }
-  }
+  return keepEach(threadId, threadDir, checked, async (folder, file) => {
+    const path = join(folder, `${randomUUID().slice(0, 8)}-${file.name}`)
+    await linkOrCopy(file.path, path)
+    return { path, made: true }
+  })
 }
 
 /** The files a message brought, written; `discard` removes them again when the message is refused. */
@@ -414,52 +324,39 @@ export interface KeptThreadFiles {
   discard(): Promise<void>
 }
 
-/**
- * Writes checked files to the thread's attachment folder (`<root>/<threadId>`), each under a new name of its own
- * (`<unique>-<name>`, never over another file), readable by this user only. Nothing is opened or run. With `keepNames`
- * (files for a page of the thread's browser, which sees each file's name) each goes in a new folder of its own instead,
- * under its own name (`<unique>/<name>`).
- */
-export async function keepThreadFiles(
+/** Keeps each of a message's files in the thread's own folder (`keep`): all of them, or none and a refusal. */
+async function keepEach<T extends { name: string }>(
   threadId: string,
-  files: readonly CheckedThreadFile[],
-  options: { root?: string; now?: number; keepNames?: boolean } = {}
+  threadDir: string,
+  files: readonly T[],
+  keep: (folder: string, file: T) => Promise<{ path: string; made: boolean }>
 ): Promise<KeptThreadFiles> {
-  if (!THREAD_ATTACHMENTS_THREAD.test(threadId)) throw refused('invalid_params', 'That thread takes no files.')
-  const root = options.root ?? threadAttachmentsRoot()
-  await sweep(root, options.now ?? Date.now())
-  const folder = join(root, threadId)
-  // The files written, or with `keepNames` the folders made for them.
+  // The copies made for this message; one an earlier message has too stays when this one is refused.
   const written: string[] = []
   const discard = async () => {
-    await Promise.all(written.map((path) => rm(path, { force: true, recursive: true }).catch(() => undefined)))
+    await Promise.all(written.map((path) => rm(path, { force: true }).catch(() => undefined)))
   }
   try {
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    // A link put where the folder goes would send the files elsewhere.
-    if (!(await lstat(folder)).isDirectory()) throw new Error('not a folder')
+    const folder = await makeThreadFilesFolder(threadId, threadDir)
     const entries: Array<AttachedFileEntry & { path: string }> = []
     for (const file of files) {
-      const unique = randomUUID().slice(0, 8)
-      let path = join(folder, `${unique}-${file.name}`)
-      if (options.keepNames) {
-        const own = join(folder, unique)
-        // A new folder, never one that is there already.
-        await mkdir(own, { mode: 0o700 })
-        written.push(own)
-        path = join(own, file.name)
-      }
-      await writeFile(path, file.bytes, { flag: 'wx', mode: 0o600 })
-      if (!options.keepNames) written.push(path)
+      const { path, made } = await keep(folder, file)
+      if (made) written.push(path)
       entries.push({ name: file.name, path })
     }
     return { entries, discard }
   } catch (error) {
     await discard()
     if (error instanceof DomainRpcError) throw error
+    if (error instanceof NoRoom) throw refused('file_unavailable', stageNoRoomText(error.free), { freeBytes: Math.max(0, Math.floor(error.free)) })
     const code = (error as NodeJS.ErrnoException | undefined)?.code
     throw refused('file_unavailable', code === 'ENOSPC' || code === 'EDQUOT' ? 'The computer has no room for these files.' : 'The computer could not keep these files.')
   }
+}
+
+/** Keeps checked files, whose bytes came with the message, in the thread's own folder (`keepCopy`). Nothing is opened or run. */
+export async function keepThreadFiles(threadId: string, threadDir: string, files: readonly CheckedThreadFile[]): Promise<KeptThreadFiles> {
+  return keepEach(threadId, threadDir, files, (folder, file) => keepCopy(folder, file.name, [file.bytes]))
 }
 
 /** A message's text with the marker that names its files, as the composer here writes it. */
@@ -476,47 +373,33 @@ function msOf(ns: bigint): number {
 }
 
 /**
- * A page of a file in the thread's attachment folder, for another device: only a file directly in
- * `<root>/<threadId>` for one of `roots` (a file pasted into the thread here, or one a device sent with a message, in
- * `<temp>` or in the thread's own folder), reached by its real path, never through a link, never SVG, at most
- * `REMOTE_BOT_FILE_BYTES`, in pages of `REMOTE_BOT_FILE_PAGE_BYTES`. A larger file is refused (`file_too_large`) before
- * any of it is read.
+ * A page of a file kept with the thread, for another device: only a file directly in the thread's own folder of files
+ * (`threadFilesFolder`), found there by the name at the end of `path` (so a message still finds its file after the home
+ * folder moved), reached by its real path, never through a link, never SVG, at most `REMOTE_BOT_FILE_BYTES`, in pages of
+ * `REMOTE_BOT_FILE_PAGE_BYTES`. A larger file is refused (`file_too_large`) before any of it is read.
  */
-export async function readThreadFilePage(
-  threadId: string,
-  path: string,
-  offset = 0,
-  roots: string | readonly string[] = threadAttachmentsRoot()
-): Promise<BotFilePage & { mtimeMs?: number }> {
+export async function readThreadFilePage(threadId: string, threadDir: string, path: string, offset = 0): Promise<BotFilePage & { mtimeMs?: number }> {
   const missing = () => refused('file_not_found', 'That file is no longer on the computer.')
-  if (!THREAD_ATTACHMENTS_THREAD.test(threadId) || !isAbsolute(path)) throw missing()
-  let folder: string | undefined
-  try {
-    const at = await realpath(dirname(path))
-    for (const root of typeof roots === 'string' ? [roots] : roots) {
-      const candidate = join(root, threadId)
-      if ((await realpath(candidate).catch(() => undefined)) === at) folder = candidate
-    }
-  } catch {
-    throw missing()
-  }
-  if (!folder) throw missing()
+  if (!isThreadAttachmentPath(threadId, path)) throw missing()
+  const folder = threadFilesFolder(threadId, threadDir)
+  const name = path.trim().split(/[\\/]+/).pop()!
   // Each page says when the file was written, so a reader can tell a changed file from the copy it keeps, and pages of
   // two versions apart. The file at the path before the read, the file the read opened, and the file at the path after
   // it must be one file in one version, or the page is refused: its bytes are never sent with another version's time,
   // even when a file is swapped in and back during the read. The time sent is that checked version's own.
-  const named = join(folder, basename(path))
+  const named = join(folder, name)
   const look = () => lstat(named, { bigint: true }).catch(() => undefined)
   const version = (info: BigIntStats | undefined) => info && `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`
   try {
     const before = await look()
-    const { version: opened, ...page } = await readBotFilePage(folder, basename(path), offset, { version: true })
+    const { version: opened, ...page } = await readBotFilePage(folder, name, offset, { version: true })
     if (!before || opened !== version(before) || version(await look()) !== version(before))
       throw refused('file_changed', 'The file changed while it was read. Try again.')
     return { ...page, name: shownName(page.name), mtimeMs: msOf(before.mtimeNs) }
   } catch (error) {
     if (!(error instanceof NetError)) throw error
-    if (error.code === 'stream_unknown') throw missing()
+    if (error.code === 'stream_unknown')
+      throw await keptFile(threadDir, [THREAD_SENT_FILES_FOLDER, FILES_REMOVED_MARK]) ? refused('file_not_found', fileRemovedText(shownName(name)), { reason: 'removed' }) : missing()
     if (error.code === 'too_large') throw refused('file_too_large', error.message)
     if (error.code === 'bad_request') throw refused('invalid_params', 'offset is outside the file.')
     throw refused('file_refused', error.message)

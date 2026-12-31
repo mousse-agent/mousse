@@ -15,7 +15,6 @@ import {
   type LinkAnswer
 } from './enrollment/link'
 import { hostname, networkInterfaces } from 'node:os'
-import { ACCESS_PRESETS } from '../../shared/net/accessPresets'
 import { existsSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import type { Duplex } from 'node:stream'
@@ -50,9 +49,7 @@ import type {
   BridgeAccessMine,
   BridgeAccessThere,
   BridgeNodeConnection,
-  BridgeNodePolicy,
   BridgeReach,
-  BotLevel,
   EditorProbeResult,
   NetInitInput,
   NetLinkCheck,
@@ -63,14 +60,12 @@ import type {
   NetStatus,
   SshUpdateResult
 } from '../../shared/net/local'
-import type { PermissionMode } from '../../shared/permissionMode'
 import { BOT_FILE_BLOB_VERSION } from '../../shared/bots/personal/remoteFiles'
 import { ROUTED_REPLY_BLOB_VERSION, routedVersions } from '../../shared/bridge/routed'
 import { bridgeRemoteMethodNames } from '../bridge/remote/capabilities'
 import { remoteBotVersions } from '../bridge/remote/RemoteBots'
 import { threadFilesInfo } from '../../shared/bridge/threadFiles'
 import { botFilesInfo } from '../../shared/bots/personal/remoteFiles'
-import type { AgentReach, NodePolicy } from './store/nodePolicy'
 import type {
   AddonRecordStore,
   Clock,
@@ -83,13 +78,14 @@ import type {
   TunnelLink
 } from './contracts'
 import { isEngineCaller, v1Caller, type RpcCaller } from './contracts'
-import { checkNodePolicy } from './checkNodePolicy'
+import { ONLY_HERE, AccessGate, type StarterAccess } from '../access/AccessGate'
 import { systemClock } from './clock'
 import { NetDatabase } from './store/database'
 import { SqliteStreamStore } from './store/streams'
 import { SqliteExecutionLedger } from './store/executions'
 import { SqliteOutbox } from './store/outbox'
-import { SqliteNodePolicy } from './store/nodePolicy'
+import { SqliteDeviceAccess } from './store/deviceAccess'
+import { ACCESS_VERSION, type GivenAccess } from '../../shared/access'
 import {
   SqliteConnections,
   type ConnectionEvent,
@@ -116,6 +112,7 @@ import {
 } from './editor/sshConfig'
 import {
   EditorTunnels,
+  refusalOf,
   TunnelError,
   type ClientTunnel,
   type EditorTunnelOptions
@@ -126,7 +123,8 @@ import type { ProcessHost } from './editor/endpoint/host'
 import type { EditorEndpointPort } from './editor/endpoint/port'
 import { systemProcessHost } from './editor/endpoint/systemHost'
 import { findSshdHelper } from './editor/endpoint/windowsHost'
-import type { EditorTunnelInfo, TunnelReason } from '../../shared/net/tunnel'
+import type { EditorTunnelInfo, TunnelKind, TunnelReason } from '../../shared/net/tunnel'
+import { TUNNEL_NAMES } from '../access/reachable'
 import {
   EDITOR_TUNNEL_HANDLE,
   EDITOR_TUNNEL_LOCAL_CHUNK_BYTES,
@@ -172,16 +170,6 @@ import {
   type GatewayNormalContext
 } from './enrollment'
 
-const policyView = (policy: NodePolicy): BridgeNodePolicy => ({
-  blocked: policy.blocked,
-  maxPermissionMode: policy.maxPermissionMode,
-  terminal: policy.terminal,
-  editor: policy.editor,
-  bots: policy.bots,
-  agentReach: policy.agentReach,
-  work: policy.work
-})
-
 interface NetConfiguration {
   v: 1
   enabled: boolean
@@ -189,21 +177,15 @@ interface NetConfiguration {
   routesVersion: number
   transports?: TransportConfiguration[]
   /**
-   * "Let my other computers work on this computer's threads": routed calls from other computers
-   * that hold "Works on threads" are answered unless this is turned off (on when absent). It is read on
-   * every call, so turning it off is also a kill switch.
-   */
-  workOnThreads?: boolean
-  /**
    * "Use this computer's SSH server" for editor connections from other computers: the owner's choice for this
    * computer. Off when absent: Mousse's own SSH endpoint answers. It is written only while it is on, so a profile
    * that never used it stays readable by an earlier version.
    */
   editorSystemSsh?: boolean
   /**
-   * Devices that keep the system's SSH server for editor connections: those whose "Editor connections" switch was on
-   * when the endpoint arrived, so an upgrade changes nothing for them. A device leaves the list when its switch is
-   * turned off. Its presence (even empty) says the upgrade has been looked at.
+   * Devices that keep the system's SSH server for editor connections: those that could open an editor
+   * when the endpoint arrived, so an upgrade changes nothing for them. A device leaves the list when it
+   * no longer has Full. Its presence (even empty) says the upgrade has been looked at.
    */
   editorSystemSshNodes?: NodeId[]
   /** What an add-on action changed outside Mousse, kept so it can be undone. Keyed by add-on. */
@@ -216,7 +198,6 @@ const NET_CONFIGURATION_FIELDS = {
   direct: true,
   routesVersion: true,
   transports: true,
-  workOnThreads: true,
   editorSystemSsh: true,
   editorSystemSshNodes: true,
   addonRecords: true
@@ -316,10 +297,12 @@ export interface NetRuntime {
   executions: SqliteExecutionLedger
   outbox: SqliteOutbox
   blobs: FileBlobStore
-  /** What this computer lets each other device do here (`net_node_policy`). */
-  policy: SqliteNodePolicy
+  /** What each paired device may do here (`net_device_access`). */
+  devices: SqliteDeviceAccess
   /** Which devices of this user's own list are connected here (`net_connections`). */
   connections: SqliteConnections
+  /** The gate: whether another device may open something here. */
+  access: AccessGate
   /** What other computers did on this one, and how much they read (`bridge_audit`). */
   audit: SqliteBridgeAudit
   /** What this computer remembers of its other computers' threads: row positions, openings, last lists. */
@@ -336,11 +319,10 @@ export interface NetDomainComposition {
   store?: StreamStore
   authority?: StreamAuthority
   /**
-   * Lets go of everything held for computers that may no longer work on threads here: the results waiting to be
-   * fetched in pages, the values they staged and the terminals they opened. `granted` says which computers may; with
-   * none, every computer is let go of (the owner switch is off).
+   * Lets go of everything held for computers that lost "Works on threads" on this computer's own list: the results
+   * waiting to be fetched in pages, the values they staged and the terminals they opened. `granted` says which still may.
    */
-  releaseHeld?(granted?: (node: NodeId) => boolean): void
+  releaseHeld?(granted: (node: NodeId) => boolean): void
   session?: Pick<SyncSessionOptions, 'canReceive' | 'verifyRecord' | 'capabilities'>
   /** Starts bounded domain recovery after routes and unlocked identity are ready. */
   onActivated?(): void
@@ -392,8 +374,10 @@ export class NetService {
   private readyTransportIds = new Set<string>()
   private renewal?: { cancel(): void }
   private rosterListener?: () => void
-  private policyListener?: () => void
+  private accessListener?: () => void
   private connectionsListener?: () => void
+  /** What this one caller may call besides, by version (`routed/phoneGroups.ts`). Nothing until a profile's work is here. */
+  routedFor: (caller: RpcCaller) => Promise<Readonly<Record<string, number>>> = async () => ({})
   /** This computer's user, once it has one: read on every record pushed, so not parsed from the identity each time. */
   private ownUserCache?: UserId
   private domain?: NetDomainComposition
@@ -478,6 +462,11 @@ export class NetService {
     return this.stopped ? undefined : this.state
   }
 
+  /** What a piece of work may do by who started it (`AccessGate`). */
+  get access(): StarterAccess {
+    return this.state?.access ?? ONLY_HERE
+  }
+
   runtime(): NetRuntime {
     if (this.stopped) throw new NetError('cancelled')
     if (this.state) return this.state
@@ -498,14 +487,14 @@ export class NetService {
         const parsed = parseProtocolJson(Buffer.from(String(row.value)))
         if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))
           throw new NetError('storage_corrupt')
-        // Rollout flags (`features`) and `preparedForJoin` were written by earlier releases and never restricted
-        // device access; drop them on load so existing profiles upgrade cleanly.
+        // Written by earlier releases. `workOnThreads` is each device's level since step 3 of the database, and the
+        // others never restricted access.
         const record = parsed as Record<string, unknown>
-        retiredFieldsDropped = Object.hasOwn(record, 'features') || Object.hasOwn(record, 'preparedForJoin')
-        const { features: _features, preparedForJoin: _preparedForJoin, ...rest } = record
+        retiredFieldsDropped = ['features', 'preparedForJoin', 'workOnThreads'].some((field) => Object.hasOwn(record, field))
+        const { features: _features, preparedForJoin: _preparedForJoin, workOnThreads: _workOnThreads, ...rest } = record
         const cfg = rest as unknown as NetConfiguration
         if (cfg.v !== 1) throw new NetError('downgrade_unsupported')
-        // An unknown setting may restrict access. Refuse it before loading device policy or enabling any transport.
+        // An unknown setting may restrict access. Refuse it before loading what devices may do or enabling any transport.
         if (Object.keys(cfg).some((field) => !Object.hasOwn(NET_CONFIGURATION_FIELDS, field)))
           throw new NetError('storage_corrupt', 'Stored networking settings contain unsupported fields.')
         if (
@@ -518,8 +507,6 @@ export class NetService {
           !Number.isSafeInteger(cfg.routesVersion) ||
           cfg.routesVersion < 0
         )
-          throw new NetError('storage_corrupt')
-        if (cfg.workOnThreads !== undefined && typeof cfg.workOnThreads !== 'boolean')
           throw new NetError('storage_corrupt')
         if (cfg.editorSystemSsh !== undefined && typeof cfg.editorSystemSsh !== 'boolean')
           throw new NetError('storage_corrupt')
@@ -595,28 +582,36 @@ export class NetService {
       links.cancelOpen((invite) => {
         if (identity.self()?.isAuthority) enrollment.revokeInvite(invite)
       })
-      // A phone of the account with no saved policy reads at the phone default (Full access) when the authority
-      // records it as a phone.
       const nodeKinds = new AuthorityNodeKinds(db, this.clock)
-      const policy = new SqliteNodePolicy(db, this.clock, (node) => this.kindIn({ identity, enrollment, nodeKinds }, node))
+      const devices = new SqliteDeviceAccess(db)
       if (retiredFieldsDropped) this.writeConfig(db)
+      const audit = new SqliteBridgeAudit(db, this.clock)
+      const access = new AccessGate({ devices, audit })
+      // A device of this user's list that is not connected here gets the keeper's control calls only; read on every
+      // call and on every lookup of a saved result.
+      const member = (method: string, peer: { node: NodeId; user: UserId }): void => {
+        this.assertEnabled()
+        if (!CONTROL_METHOD.test(method) && !this.connectedHere(peer)) throw notConnected()
+      }
       const rpc = new DurableRpcDispatcher({
           db,
           identity,
           executions,
           clock: this.clock,
-          // Engine callers (Phase 1a pairings) are held to the engine service's own policy: no v1 gate applies.
-          authorizeEngine: (method, caller, capability) => {
-            if (!this.engineAuthorizer) throw new NetError('forbidden')
-            this.engineAuthorizer(method, caller, capability)
+          gate: (name, caller) => {
+            if (isEngineCaller(caller)) return void access.gate(caller, name, 'engine')
+            member(name, caller)
+            access.gate(caller, name, 'net')
           },
-          authorizeMethod: (method, peer) => {
-            this.assertEnabled()
-            // A device of this user's list that is not connected here gets the keeper's control calls only, every
-            // family and the calls with none alike; read on every call and on every lookup of a saved result.
-            if (!CONTROL_METHOD.test(method.method) && !this.connectedHere(peer))
-              throw notConnected()
-            checkNodePolicy(method, peer.node, policy, this.config)
+          nodeNamed: (name) => (isId('node', name) ? (name === identity.self()?.node ? 'self' : name) : this.engineNamed?.(name)),
+          // Engine callers (Phase 1a pairings) are held to the engine service's own pairings: no v1 list applies.
+          authorizeEngine: (name, caller) => {
+            if (!this.engineAuthorizer) throw new NetError('forbidden')
+            this.engineAuthorizer(name, caller)
+          },
+          authorizeMethod: ({ method }, peer) => {
+            member(method, peer)
+            access.check(peer, method, 'net')
           }
         }),
         transfer = new AuthorityTransferDelivery({ db, identity, keys })
@@ -625,7 +620,6 @@ export class NetService {
         method: PHONE_ENDPOINTS_METHOD,
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -635,10 +629,6 @@ export class NetService {
           )
             throw new NetError('bad_request')
           return params
-        },
-        // These carry no family, so the block is checked here: a blocked phone gets no endpoints.
-        authorize: (_params, context) => {
-          if (policy.isBlocked(context.caller.node)) throw new NetError('forbidden')
         },
         // Phone routes are for v1 phones only: an engine pairing is told of none.
         handle: async (_params, context) =>
@@ -672,7 +662,6 @@ export class NetService {
         method: 'net.info',
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -691,7 +680,7 @@ export class NetService {
           protoMinor: NET_PROTO_MINOR,
           // The version of each routed method this computer accepts, so a caller sends only keys it knows
           // and says "update Mousse" for the one action that needs more. Absent: an older computer.
-          routed: routedVersions(),
+          routed: { ...routedVersions(), ...(await this.routedFor(context.caller)) },
           // The methods a phone may call here, so it offers only the actions this computer has. Absent: an older computer.
           remote: bridgeRemoteMethodNames(),
           // The version of each bot method a device may call here, so it sends only keys this computer knows (a choice
@@ -703,8 +692,8 @@ export class NetService {
           // The files a message to a bot here may carry (`bots.send.open`): one file and all of a message's files, in bytes.
           // Absent: an older computer, which takes what its `bots.send.open` version says (50 MiB a file at version 2).
           botFiles: botFilesInfo(),
-          // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build.
-          access: 1,
+          // `bridge.access.mine` is here, so a refusal of it is a refusal, not an older build. And it takes `startedFrom`.
+          access: ACCESS_VERSION,
           // A device's Stop may name the run it saw (`orchestrator.abort`'s `runId`, on the device link and routed), and
           // ends that run alone, one being set up included. Absent: an older computer, which takes no `runId` on the device
           // link and refuses a routed Stop of a run still being set up.
@@ -717,17 +706,16 @@ export class NetService {
           botFileBlob: BOT_FILE_BLOB_VERSION,
           // Its channel and whether it updates itself, so another computer can say how to update it. Absent: an
           // older computer, which is never assumed either way, and a caller this computer blocks.
-          ...(this.options.selfUpdate && !policy.isBlocked(context.caller.node) ? { update: this.selfUpdateNow() } : {})
+          ...(this.options.selfUpdate && access.of(context.caller).level === 'full' ? { update: this.selfUpdateNow() } : {})
         })
       })
       this.registerUpdateMethods(rpc)
-      // What the authority recorded each device is, for the owner's other computers (`AuthorityNodeKinds`). No family:
-      // a device of the account that is not blocked here may read it; another user's device never.
+      // What the authority recorded each device is, for the owner's other computers (`AuthorityNodeKinds`): another
+      // user's device never reads it.
       rpc.register({
         method: NODE_KINDS_METHOD,
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -739,19 +727,16 @@ export class NetService {
           return params
         },
         authorize: (_params, context) => {
-          const caller = v1Caller(context.caller)
-          if (policy.isBlocked(caller.node) || caller.user !== identity.self()?.user)
-            throw new NetError('forbidden')
+          if (v1Caller(context.caller).user !== identity.self()?.user) throw new NetError('forbidden')
         },
         handle: async () => this.recordedNodeKinds()
       })
-      // What this computer lets the caller do here, for the caller's Settings, Devices. No family, so a blocked caller
-      // is told it is blocked; one not connected here is refused above, like every call that is not control traffic.
+      // What this computer lets the caller do here, for the caller's Settings, Devices. A blocked caller is told it is
+      // blocked; one not connected here is refused above, like every call that is not control traffic.
       rpc.register({
         method: 'bridge.access.mine',
         capability: 'read',
         mutating: false,
-        ephemeral: true,
         validate: (params) => {
           if (
             !params ||
@@ -762,10 +747,10 @@ export class NetService {
             throw new NetError('bad_request')
           return params
         },
-        // An engine pairing reaches it only through `authorizeEngine` (a live owner grant, the allowlist, the policy).
+        // An engine pairing reaches it only through `authorizeEngine` (a live owner grant).
         handle: async (_params, { caller }) => {
           const access = this.accessMine(caller)
-          const reach = isEngineCaller(caller) && !access.blocked ? await this.engineReach?.(caller.node) : undefined
+          const reach = isEngineCaller(caller) && access.level !== 'off' ? await this.engineReach?.(caller.node) : undefined
           return { ...access, ...(reach ? { reach } : {}) }
         }
       })
@@ -786,23 +771,19 @@ export class NetService {
         links,
         transfer,
         outbox: new SqliteOutbox(db),
-        policy,
+        devices,
         connections,
-        audit: new SqliteBridgeAudit(db, this.clock),
+        access,
+        audit,
         remoteLists: new SqliteRemoteLists(db, this.clock),
         rpc,
         nodeKinds
       }
-      // Before the endpoint, an editor connection ended at the system's SSH server. A device that already has the switch
-      // on keeps that server, so the upgrade changes neither what it reaches nor how it signs in; every other device
-      // gets the endpoint. (Looked at once: the list is stored.)
+      // Only a profile from before the endpoint has devices whose editor connections end at the system's SSH server.
       if (this.config.editorSystemSshNodes === undefined) {
         this.config = {
           ...this.config,
-          editorSystemSshNodes: policy
-            .list()
-            .filter((row) => row.editor)
-            .map((row) => row.node)
+          editorSystemSshNodes: []
         }
         this.saveConfig()
       }
@@ -826,7 +807,7 @@ export class NetService {
       this.tunnels = new EditorTunnels({
         clock: this.clock,
         audit: this.state.audit,
-        refusal: (link) => this.tunnelRefusal(link),
+        refusal: (link, kind, opening) => this.tunnelRefusal(link, kind, opening),
         allowedDevices: () => this.allowedEditorDevices(),
         useSystemSsh: (node) =>
           this.config.editorSystemSsh === true ||
@@ -845,25 +826,19 @@ export class NetService {
         ...tunnelOptions
       })
       // A block ends what the device is doing here now, not only what it asks for next.
-      this.policyListener = policy.onChange((event) => {
-        // An editor tunnel is shell access: a block, or its switch going off, ends the device's tunnels now. This
+      this.accessListener = devices.onChange((change) => {
+        const { after, nodes } = change
+        // An editor tunnel is shell access: it ends with the Full that opened it. This
         // comes first, and cannot throw, so nothing below it that fails can leave a tunnel standing.
         this.tunnels?.reconcile()
-        // A device that turns its switch off and on again is given a new grant, and the new grant is the endpoint's.
-        if (
-          event.before.editor &&
-          !event.after.editor &&
-          this.config.editorSystemSshNodes?.includes(event.node)
-        ) {
-          this.config = {
-            ...this.config,
-            editorSystemSshNodes: this.config.editorSystemSshNodes.filter(
-              (node) => node !== event.node
-            )
-          }
+        if (change.before.level !== 'off' && (!after || after.level === 'off')) for (const node of nodes) this.endBlockedNode(node)
+        void access.revokeDevice(change).catch(() => undefined)
+        // Last: a settings file that can't be written keeps nothing above from ending.
+        const kept = this.config.editorSystemSshNodes
+        if (after?.level !== 'full' && kept?.some((node) => nodes.includes(node))) {
+          this.config = { ...this.config, editorSystemSshNodes: kept.filter((node) => !nodes.includes(node)) }
           this.saveConfig()
         }
-        if (event.after.blocked && !event.before.blocked) this.endBlockedNode(event.node)
       })
       // Connecting or disconnecting takes effect on the open sessions, with no redial.
       this.connectionsListener = connections.onChange((events) => this.connectionsChanged(events))
@@ -1209,8 +1184,6 @@ export class NetService {
           this.emit()
           return { ok: true }
         }
-        case 'bridge.policy':
-          return this.savePolicy(params)
         case 'bridge.connect':
         case 'bridge.disconnect': {
           const rt = this.requireEnrolled(),
@@ -1236,8 +1209,8 @@ export class NetService {
           return { connection: rt.connections.state(node) }
         }
         case 'bridge.allow': {
-          // A device held since a connect link: what it may do here (today's defaults) and the connection are
-          // written together, so it is never connected with no access chosen, nor the other way round.
+          // A device held since a connect link: its mode and the connection are written together. Without `access` it is
+          // connected and may do nothing until a mode is picked here.
           const rt = this.requireEnrolled(),
             node = params.node as NodeId
           if (node === rt.identity.self()!.node) throw new NetError('bad_request')
@@ -1252,24 +1225,13 @@ export class NetService {
           if (state !== 'held' && !done)
             throw new NetError('conflict', 'This device isn’t waiting for Allow.')
           if (!done) {
-            const preset = ACCESS_PRESETS.find((row) => row.id === 'work')!
             rt.db.transaction(() => {
-              rt.policy.set(node, { ...preset.fields })
+              if (params.access) rt.devices.set([node], params.access as GivenAccess)
               rt.connections.set(node, 'connected', 'allow')
             })
             this.emit()
           }
-          return {
-            connection: connectionView(rt.connections.state(node)),
-            policy: policyView(rt.policy.saved(node))
-          }
-        }
-        case 'bridge.workOnThreads': {
-          // "Let my other computers work on this computer's threads". Any computer sets it for itself; it
-          // takes effect on the next routed call, so turning it off is also the kill switch.
-          this.requireEnrolled()
-          if (params.enabled !== undefined) this.setWorkOnThreads(params.enabled === true)
-          return { enabled: this.config.workOnThreads !== false }
+          return { connection: connectionView(rt.connections.state(node)) }
         }
         case 'bridge.editorServer': {
           // "Use this computer's SSH server" for editor connections from other computers. Any computer sets it
@@ -1296,44 +1258,6 @@ export class NetService {
       available: this.tunnels?.endpointAvailable() === true
     }
   }
-  /** `bridge.policy`: what a device of the roster may do here. In the serial queue, as every other network change. */
-  private savePolicy(params: Record<string, unknown>): { policy: BridgeNodePolicy } {
-    const rt = this.requireEnrolled(),
-      node = params.node as NodeId
-    if (node === rt.identity.self()!.node) throw new NetError('bad_request')
-    // Only a device on the roster; a revoked or unknown id has nothing to limit.
-    try {
-      this.currentNode(node)
-    } catch {
-      throw new NetError('bad_request', 'Unknown device.')
-    }
-    const policy = rt.policy.set(node, {
-      ...(params.blocked === undefined ? {} : { blocked: params.blocked as boolean }),
-      ...(params.maxPermissionMode === undefined
-        ? {}
-        : { maxPermissionMode: params.maxPermissionMode as PermissionMode }),
-      ...(params.terminal === undefined ? {} : { terminal: params.terminal as boolean }),
-      ...(params.editor === undefined ? {} : { editor: params.editor as boolean }),
-      ...(params.work === undefined ? {} : { work: params.work as boolean }),
-      ...(params.agentReach === undefined
-        ? {}
-        : { agentReach: params.agentReach as AgentReach })
-    })
-    this.emit()
-    return { policy: policyView(policy) }
-  }
-
-  /**
-   * `bridge.policy` for a change another computer asked for (`DevicesHost`): `check` runs when its turn in the serial
-   * queue comes, right before the save, so a local edit queued before it, or a block, is seen.
-   */
-  policyChecked(node: NodeId, change: Record<string, unknown>, check: () => void): Promise<{ policy: BridgeNodePolicy }> {
-    return this.serial(async () => {
-      check()
-      return this.savePolicy({ ...change, node })
-    })
-  }
-
   private serial<T>(work: () => Promise<T>): Promise<T> {
     const result = this.mutation.then(() => {
       this.assertInstanceOpen()
@@ -1456,16 +1380,17 @@ export class NetService {
     return () => this.setAsideListeners.delete(listener)
   }
   private readonly setAsideListeners = new Set<(suffix: string) => Promise<void> | void>()
-  private engineAuthorizer?: (
-    method: import('./contracts').RpcMethod,
-    caller: import('./contracts').EngineCaller,
-    capability: import('../../shared/net').NodeCapability
-  ) => void
-  /** The engine service's policy for its callers on this runtime's dispatcher; unset, engine callers are refused. */
+  private engineAuthorizer?: (name: string, caller: import('./contracts').EngineCaller) => void
+  /** The engine service's check of its callers on this runtime's dispatcher; unset, engine callers are refused. */
   setEngineAuthorizer(authorize: NetService['engineAuthorizer']): void {
     this.engineAuthorizer = authorize
   }
   /** How one of the engine's pairings may dial this computer now, while its service runs. */
+  /** The device the engine knows by the key `identity`. */
+  private engineNamed?: (identity: string) => NodeId | 'self' | undefined
+  setEngineNamed(named: NetService['engineNamed']): void {
+    this.engineNamed = named
+  }
   private engineReach?: (node: NodeId) => Promise<BridgeReach | undefined>
   setEngineReach(reach: NetService['engineReach']): void {
     this.engineReach = reach
@@ -1499,38 +1424,10 @@ export class NetService {
   v1On(): boolean {
     return !this.stopped && !this.disabled && this.config.enabled
   }
-  /**
-   * "Work on threads" (`bridge.workOnThreads`, and `netEngine.workOnThreads` while v1 is off): the one setting. Off ends what is open, not only the next call: what is held for other computers (`releaseHeld`),
-   * v1's editor tunnels and, through `onWorkOnThreads`, the engine's.
-   */
-  setWorkOnThreads(enabled: boolean): void {
-    const was = this.config.workOnThreads !== false
-    this.config = { ...this.config, workOnThreads: enabled }
-    this.saveConfig()
-    if (was && !enabled) {
-      this.domain?.releaseHeld?.()
-      // ...and the editor tunnels, which are shell access on this computer.
-      this.tunnels?.reconcile()
-    }
-    if (was !== enabled)
-      for (const listener of this.workListeners) {
-        try {
-          listener()
-        } catch {
-          // The engine's own reconcile cannot stop v1's.
-        }
-      }
-    this.emit()
+  /** How many editor connections the devices `nodes` have to this computer over v1. */
+  editorsOf(nodes: readonly NodeId[]): number {
+    return this.tunnels?.openOf(nodes) ?? 0
   }
-  /**
-   * "Work on threads" turned off or on: the engine ends its editor tunnels and tells the other devices, and the live
-   * views end.
-   */
-  onWorkOnThreads(listener: () => void): () => void {
-    this.workListeners.add(listener)
-    return () => this.workListeners.delete(listener)
-  }
-  private readonly workListeners = new Set<() => void>()
   /** "Use this computer's SSH server": the engine's tunnels end at the system's SSH server too, not the endpoint. */
   editorUsesSystemSsh(): boolean {
     return this.config.editorSystemSsh === true
@@ -1544,10 +1441,6 @@ export class NetService {
         // A notice that cannot be shown never stops a tunnel.
       }
     }
-  }
-  /** "Work on threads from other devices" (on unless this computer turned it off), read by `checkNodePolicy`. */
-  nodePolicyConfig(): { workOnThreads?: boolean } {
-    return { workOnThreads: this.config.workOnThreads }
   }
   private async setAsideNetwork(label: string): Promise<void> {
     const suffix = `${label}-${Date.now()}`
@@ -1608,8 +1501,8 @@ export class NetService {
     this.presenceTimer = undefined
     this.rosterListener?.()
     this.rosterListener = undefined
-    this.policyListener?.()
-    this.policyListener = undefined
+    this.accessListener?.()
+    this.accessListener = undefined
     this.connectionsListener?.()
     this.connectionsListener = undefined
     this.ownUserCache = undefined
@@ -2030,12 +1923,20 @@ export class NetService {
     const rt = this.requireEnrolled()
     const store = this.domain?.store ?? rt.streams
     const baseAuthority: StreamAuthority = this.domain?.authority ?? NO_STREAMS
-    // A device this computer blocked reads, fetches and writes none of its Bridge streams. A device of this user's
-    // list that is not connected here has none of its streams, its Spaces' included (another user's device is
-    // governed by its Space membership alone).
-    const blockedFor = (stream: StreamId, peer: { node: NodeId; user: UserId }): boolean =>
-      !this.connectedHere(peer) ||
-      (!store.getStream(stream)?.kind.startsWith('space.') && rt.policy.isBlocked(peer.node))
+    // A Bridge stream is one call's artifact, open to a device while that call is. A device of this user's list that is
+    // not connected here has none of its streams, its Spaces' included (another user's device is governed by its Space
+    // membership alone).
+    const blockedFor = (stream: StreamId, peer: { node: NodeId; user: UserId }, ask: 'gate' | 'check' = 'check'): boolean => {
+      if (!this.connectedHere(peer)) return true
+      const found = store.getStream(stream)
+      if (found?.kind.startsWith('space.')) return false
+      try {
+        rt.access[ask](peer, found?.artifact?.method ?? '', 'net')
+        return false
+      } catch {
+        return true
+      }
+    }
     // Sessions offer editor tunnels, unless a test stands in for a build from before them.
     const offered = this.options.editorTunnel?.offer !== false
     const session = new NetSyncSession({
@@ -2046,7 +1947,6 @@ export class NetService {
       identity: rt.identity,
       store,
       blobs: rt.blobs,
-      // Method-family policy is enforced by the dispatcher on every entry point.
       rpc: rt.rpc,
       // Editor tunnels (`tunnel.v1`). A domain that lists its capabilities gets this one added to the list.
       ...(offered ? { tunnels: this.tunnels } : {}),
@@ -2058,7 +1958,7 @@ export class NetService {
       clock: this.clock,
       // A request for a stream the device may not have is answered on that stream with `forbidden` and the
       // connection stays up: the same connection carries everything else the device does here.
-      isStreamBlocked: blockedFor,
+      isStreamBlocked: (stream, peer) => blockedFor(stream, peer, 'gate'),
       authority: {
         canRead: (...args) =>
           this.v1On() &&
@@ -2070,17 +1970,17 @@ export class NetService {
           baseAuthority.canFetchBlob(...args),
         append: (...args) => {
           this.assertEnabled()
-          if (blockedFor(args[0], args[4])) throw new NetError('forbidden')
+          if (blockedFor(args[0], args[4], 'gate')) throw new NetError('forbidden')
           return baseAuthority.append(...args)
         },
         acceptBlob: (...args) => {
           this.assertEnabled()
-          if (blockedFor(args[0], args[4])) throw new NetError('forbidden')
+          if (blockedFor(args[0], args[4], 'gate')) throw new NetError('forbidden')
           baseAuthority.acceptBlob(...args)
         },
         blobCommitted: (...args) => {
           this.assertEnabled()
-          if (blockedFor(args[0], args[4])) throw new NetError('forbidden')
+          if (blockedFor(args[0], args[4], 'gate')) throw new NetError('forbidden')
           baseAuthority.blobCommitted?.(...args)
         }
       },
@@ -2354,7 +2254,7 @@ export class NetService {
   }
   /**
    * A device was just blocked: its subscriptions end and its running requests are asked to stop.
-   * Its next call is refused by the policy check itself; this is for what is already under way.
+   * Its next call is refused by the gate itself; this is for what is already under way.
    */
   private endBlockedNode(node: NodeId): void {
     this.state?.rpc.abortCaller(node)
@@ -2363,7 +2263,7 @@ export class NetService {
         if (session.state() === 'open' && session.peer.node === node)
           void session.endServing('forbidden').catch(() => {})
       } catch {
-        // Not authenticated yet: its first read is checked against the policy.
+        // Not authenticated yet: its first read is checked by the gate.
       }
     }
   }
@@ -2463,17 +2363,17 @@ export class NetService {
   /**
    * Why `link`'s device may not have an editor tunnel on this computer right now, or undefined. An editor
    * tunnel is shell access (an SSH login on this computer's own SSH server), so it needs everything a
-   * terminal needs and a switch of its own. Read from the live policy and roster on every open and on every
+   * terminal needs and a switch of its own. Read from what the device may do and the roster on every open and on every
    * change, so a tunnel never outlives its permission.
    */
-  private tunnelRefusal(link: TunnelLink): TunnelReason | undefined {
+  private tunnelRefusal(link: TunnelLink, kind: TunnelKind, opening: boolean): TunnelReason | undefined {
     let node: NodeId
     try {
       node = link.peer.node
     } catch {
       return this.state && this.v1On() ? 'capability' : 'net_off'
     }
-    return this.deviceRefusal(node)
+    return this.deviceRefusal(node, kind, opening)
   }
   /**
    * The devices of the roster that may have an editor connection now, for the sweep of what the endpoint started
@@ -2498,15 +2398,15 @@ export class NetService {
     } catch {
       return undefined
     }
-    return [...new Set(subjects)].filter((node) => this.deviceRefusal(node) === undefined)
+    return [...new Set(subjects)].filter((node) => !refusalOf(() => this.deviceRefusal(node)))
   }
   /** The same checks for a device named by id, which has no session now (what it started may still be running). */
-  private deviceRefusal(node: NodeId): TunnelReason | undefined {
+  private deviceRefusal(node: NodeId, kind: TunnelKind = 'ssh', opening = false): TunnelReason | undefined {
     const rt = this.state
     if (!rt || !this.v1On()) return 'net_off'
     // A device that is not connected here is refused as a blocked one is (the reason crosses the wire, and older
     // computers know only these words).
-    if (rt.policy.isBlocked(node) || !rt.connections.connected(node)) return 'blocked'
+    if (!rt.connections.connected(node)) return 'blocked'
     let caps: readonly NodeCapability[]
     try {
       // From the roster, not from what the session last saw: a grant taken away counts at once.
@@ -2515,66 +2415,12 @@ export class NetService {
       return 'capability'
     }
     if (!caps.includes('settings')) return 'capability'
-    if (this.config.workOnThreads === false) return 'setting_off'
-    if (!rt.policy.get(node).editor) return 'editor_off'
+    rt.access[opening ? 'gate' : 'check']({ node }, TUNNEL_NAMES[kind], 'net')
     return undefined
   }
-  /**
-   * `bridge.access.mine`: what this computer lets `caller` do here now. Each answer is a real call's checks, run through
-   * the dispatcher's own authorization (the grant, connected here, the block, "Let my other computers work here", the
-   * per-device switches) without running anything, plus the checks a method makes in its handler: an editor
-   * connection's (`deviceRefusal`) and the bots' (`botLevelOf`, which `remoteBotMethods` checks).
-   */
+  /** `bridge.access.mine`: what `caller` may do here now. */
   private accessMine(caller: RpcCaller): BridgeAccessMine {
-    const rt = this.requireEnrolled(),
-      policy = rt.policy.get(caller.node)
-    const passes = this.gatePasses(caller)
-    const threads = passes('routed.threads.list')
-    return {
-      v: 1,
-      off: this.config.workOnThreads === false,
-      blocked: rt.policy.isBlocked(caller.node),
-      threads,
-      work: threads && passes('routed.orchestrator.send'),
-      terminal: threads && passes('routed.pty.create'),
-      // An engine pairing is not on v1's roster: its editor refusal is part of the engine's own authorization.
-      editor:
-        threads &&
-        passes('routed.editor.folder') &&
-        (isEngineCaller(caller) || this.deviceRefusal(caller.node) === undefined),
-      bots: this.botGrantWith(passes, policy.bots),
-      maxPermissionMode: policy.maxPermissionMode,
-      agentReach: policy.agentReach
-    }
-  }
-  /**
-   * The bot level the gate here lets `caller` through now: `bridge.access.mine`'s `bots`, and what the bots feed tells
-   * the device that reads it (`BotsFeedSnapshot.grant`), so its window shows what its calls would get. Every call is
-   * still checked as it arrives; this decides nothing.
-   */
-  botGrant(caller: RpcCaller): BotLevel {
-    const rt = this.requireEnrolled()
-    return this.botGrantWith(this.gatePasses(caller), rt.policy.get(caller.node).bots)
-  }
-  /**
-   * Off where no bot call passes (blocked, or no read in the grant), and Full only where a Full call passes too (its
-   * grant has write), else the device's bot level.
-   */
-  private botGrantWith(passes: (method: string) => boolean, level: BotLevel): BotLevel {
-    if (!passes('bots.chat.list')) return 'off'
-    return level === 'full' && !passes('bots.update') ? 'use' : level
-  }
-  /** Whether a call of `method` from `caller` would pass the dispatcher's authorization now, without running it. */
-  private gatePasses(caller: RpcCaller): (method: string) => boolean {
-    const rt = this.requireEnrolled()
-    return (method) => {
-      try {
-        rt.rpc.authorizedMethod(method, caller)
-        return true
-      } catch {
-        return false
-      }
-    }
+    return { v: 1, level: this.requireEnrolled().devices.of(caller.node).level }
   }
   /** `net.update.there` for a device of the old networking: its version asked again, or one step of updating it. */
   private async updateThere(params: UpdateThereParams): Promise<unknown> {
@@ -2618,7 +2464,7 @@ export class NetService {
    * computer: that computer decides what its far end is. The computer's public SSH host keys come back over
    * Net and are pinned in Mousse's own `known_hosts` before the stream is handed over, so the editor's `ssh`
    * never asks anyone to trust a key. Rejects with a `TunnelError` whose `reason` is one of the fixed words
-   * (`editor_off`, `blocked`, `no_ssh_server`...), or with the error of the editor settings when the key
+   * (`blocked`, `no_ssh_server`...), or with the error of the editor settings when the key
    * cannot be pinned (the tunnel is closed then).
    */
   async openEditorTunnel(
@@ -3612,7 +3458,6 @@ export class NetService {
           peers.set(session.peer.node, { node: session.peer.node, state: 'open' })
       return {
         enabled: this.config.enabled,
-        workOnThreads: this.config.workOnThreads !== false,
         editorServer: this.editorServerView(),
         ...(this.disabled ? { restartRequired: true } : {}),
         keystore: rt.keys.state(),
@@ -3925,14 +3770,19 @@ export class NetService {
     if (!this.options.editorSsh) return undefined
     return (this.editorSshConfig ??= new EditorSshConfig(this.options.editorSsh))
   }
-  /** This computer's update report, saying it takes update requests while its app is registered for them. */
+  /** This computer's update report, with what it takes requests for now: an update, and going back to the version it kept. */
   private selfUpdateNow(): SelfUpdateReport {
-    const report = this.options.selfUpdate!()
-    return report.self && this.options.remoteUpdates?.accepts() ? { ...report, requests: true } : report
+    const { rollback, ...report } = this.options.selfUpdate!()
+    const hub = this.options.remoteUpdates
+    return {
+      ...report,
+      ...(report.self && hub?.accepts() ? { requests: true } : {}),
+      ...(rollback && hub?.takesRollback() ? { rollback } : {})
+    }
   }
   /**
-   * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here and
-   * no block (`checkNodePolicy`), on both networks; the request keeps the caller and asks again before installing.
+   * `update.*`: another of the user's computers updates this one (#476). Each call is held to Full control here by the
+   * gate, on both networks; the request keeps the caller and asks again before installing.
    */
   private registerUpdateMethods(rpc: DurableRpcDispatcher): void {
     const updates = this.options.remoteUpdates
@@ -3946,7 +3796,6 @@ export class NetService {
         capability: 'write',
         requires: ['settings'],
         mutating: method !== 'update.status',
-        ...(method === 'update.status' ? { ephemeral: true } : {}),
         validate: (params) => validateUpdateParams(method, params),
         handle: async (params, context) => {
           const p = params as { job?: string; version?: string; rollout?: string; runningTurns?: number; rollback?: true }
@@ -4126,8 +3975,6 @@ export class NetService {
           node.subject === rt.identity.self()!.node
             ? 'computer'
             : (rt.enrollment.nodeKind(node.subject) ?? 'unknown'),
-        // What this computer lets the device do here; the device's own limits are on that device.
-        policy: policyView(rt.policy.saved(node.subject)),
         self: node.subject === rt.identity.self()!.node,
         // The device that keeps the list: it signs every device's pass and its renewals.
         keeper: node.subject === roster.authorityNode,
@@ -4526,7 +4373,7 @@ export class NetService {
     this.renewal?.cancel()
     this.presenceTimer?.cancel()
     this.rosterListener?.()
-    this.policyListener?.()
+    this.accessListener?.()
     this.connectionsListener?.()
     for (const gateway of this.gateways) gateway.close()
     for (const supervisor of this.supervisors.values()) supervisor.close()

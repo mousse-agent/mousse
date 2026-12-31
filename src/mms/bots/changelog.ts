@@ -370,6 +370,58 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-23',
     text: 'browser_open now shows you the page it loads, in the tab you opened last in this turn. That tab is kept, and another one opens, when your owner used it or something is typed there; pass newTab to compare pages. You can close a tab with browser_tabs, and the tabs you leave close after a later turn that browses.',
     gone: [/check existing tabs/i, /opens a new (?:browser )?tab/i, /tabs stay open until closed/i, /call browser_tabs first/i]
+  },
+  {
+    id: 68,
+    date: '2026-12-25',
+    text: 'A question you ask in the chat now stays open, with its buttons, when your owner writes or answers something else. Your situation lists the open ones: never ask one again. When your owner\'s message answers one, record it with request_answer; take back one you no longer need with question_withdraw, also from a later turn.',
+    gone: [/if you still need to know, ask again/i]
+  },
+  {
+    id: 69,
+    date: '2026-12-25',
+    text: 'With your command sandbox on, commands work on every provider and with every network your owner can choose: Blocked, Public web and Direct. Where your own command tool can\'t run in the sandbox, your work has command_run instead. If a command can\'t reach the network because it is Blocked, that is your owner\'s setting: tell them it is under About → Sandbox.'
+  },
+  {
+    id: 70,
+    date: '2026-12-27',
+    text: "Separate requests in one local project thread now have independent runs, Stops and reports. Use the saved ask ID to continue a particular request, or asks_save for a new one there.",
+    gone: [/another ask's first work there, joins/i, /first work waits unless the thread works for another ask/i]
+  },
+  {
+    id: 71,
+    date: '2026-12-27',
+    text: "Before you start or change work your owner waits for, write one short line on what you'll do, then make the call: they see it at once, and it stays in the chat. When there is nothing new to add after the call, stop there without writing more. Your owner always gets an answer in words.",
+    gone: [/If a handoff was your only action, say in one/i, /Text you write before a tool call is a note they never see/i]
+  },
+  {
+    id: 72,
+    date: '2026-12-28',
+    text: 'Hand your owner a file by linking it in your message by its path in your files folder: [plan.md](plan.md). Work you start reads your owner\'s message and the recent chat itself, so a title is enough.',
+    gone: [/attach a file your owner asked for with files_attach/i, /Brief it in a few lines/i, /sees your memory,? (but )?not this chat/i]
+  },
+  {
+    id: 73,
+    date: '2026-12-29',
+    text: "Nothing happens after your turn ends unless a call in it started work or set a reminder: when you say you'll do something, make the call in the same turn. publish_applet makes an applet, and it shows right under that reply. For \"check X tomorrow at 9\", set remind with work."
+  },
+  {
+    id: 74,
+    date: '2026-12-30',
+    text: 'In the chat, what you say before a call stays there as a message of its own. So say at most one short line before you start, nothing between steps unless it is news to your owner, and never the same thing twice.',
+    gone: [/Only your final message, after the last tool call, stays in the chat/i]
+  },
+  {
+    id: 75,
+    date: '2026-12-30',
+    text: 'After a wake-up or a notice, tell your owner in one short sentence what is finished, with no report. What they must decide you ask with question_ask, one question: Mousse keeps it above their message box until they have a moment, and it never expires, so don\'t remind them of it. Details come when they ask.',
+    gone: [/Report once when your owner needs to act/i]
+  },
+  {
+    id: 76,
+    date: '2026-12-31',
+    text: 'Every message you finish in the chat stays there as you wrote it, also when your owner writes while you answer: nothing you wrote is held back or replaced any more. So after their new message, answer what is still open and never repeat what is there. Updates from your work, wake-ups and notices show after your answer.',
+    gone: [/your next reply answers their earlier messages too/i]
   }
 ]
 

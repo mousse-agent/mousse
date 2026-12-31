@@ -1,11 +1,12 @@
-import type { AccessPresetFields, AccessPresetId } from '../net/accessPresets'
+import type { GivenAccess } from '../access'
+import type { AskedLevel } from '../access'
 import type { DeviceAccess } from './deviceAccess'
 import { parseIpv4, parseIpv6, parseRoute, type RouteClass, type TicketDestination } from './routes'
 
 /**
  * The daemon methods a Mousse window calls for the new networking (Phase 1a): the switch, the devices and their
- * pairing. They are local only: a window of this computer calls them, and no paired computer can (they are not on
- * `ENGINE_OWNER_METHODS`).
+ * pairing. They are local only: a window of this computer calls them, and no paired computer can (they are not in
+ * `REACHABLE`).
  */
 export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.status',
@@ -36,15 +37,12 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.removeEverywhere.plan',
   'netEngine.removeEverywhere.answer',
   'netEngine.loginStart',
-  // "Work on threads", the safety switch, while v1 networking is off (its Devices group has it otherwise)
-  'netEngine.workOnThreads',
   'netEngine.plusAddress',
   // Phase 1b: routes (§1.3, §1.5, §4.3)
   'netEngine.route.remove',
   // One whole way to a device (Same network, Tailscale, relay, …) on or off, in both directions at once
   'netEngine.way.set',
   'netEngine.ended.dismiss',
-  'netEngine.accessNotice.dismiss',
   'netEngine.address.use',
   'netEngine.join.preview',
   'netEngine.routes.config',
@@ -71,18 +69,16 @@ export const NET_ENGINE_LOCAL_METHODS = [
   'netEngine.relay.allow',
   'netEngine.relay.disallow',
   'netEngine.relay.dismiss',
-  // What this computer may do on another one: ask its owner for a level, take that back, or lower it here. What
-  // another one may do here: answer what it asks for, or set it (letting it in first when it was only used)
+  // What this computer may do on another one: ask its owner for a level, or take that back. What another one may do
+  // here: answer what it asks for, or say what it may do (letting it in first when it was only used)
   'netEngine.access.ask',
   'netEngine.access.cancel',
-  'netEngine.access.lower',
   'netEngine.access.answer',
-  'netEngine.access.let',
   // A device cut off for its version: a window asks to be the one that shows its notice (pair-with-IP design §5)
   'netEngine.versionNotice.claim',
   // A phone joined the Plus account: a window asks to be the one that shows its notice
   'netEngine.accountPhoneNotice.claim',
-  // A phone on the Plus account waiting for Allow: Allow (with its level), Not now or Block; Allow… on a waiting
+  // A phone on the Plus account waiting for Allow: Allow (and what it may do), Not now or Block; Allow… on a waiting
   // phone's row opens its card again
   'netEngine.account.answer',
   'netEngine.account.reopen',
@@ -332,20 +328,15 @@ export interface NetEngineEnded {
 }
 
 export interface NetEngineDevice {
-  /** Only supplied for pairings that proved the same computer key. */
-  routePolicy?: import('../net/local').BridgeNodePolicy
   deviceKind?: 'phone'
-  /**
-   * Let in from this computer's Mousse ID account, not paired: Remove is not offered (the helper refuses it,
-   * `managed_by_account`); it is removed from the account in the dashboard.
-   */
+  /** Let in from this computer's Mousse ID account, not paired: Remove takes it off that (`account.device.remove`). */
   fromAccount?: true
   /** A two-way link authorized by the current Mousse ID account. */
   automaticComputer?: true
-  /** Paired by hand and on the Mousse ID too: Remove ends the pairing made by hand, and the account's link stays. */
+  /** Paired by hand and on the Mousse ID too: Remove ends both. */
   onAccount?: true
   phoneInvitation?: string
-  /** This computer's id for the pairing (what the picker and `bridge.policy` use). */
+  /** This computer's id for the pairing (what the picker uses). */
   node: string
   /** Stable identity of the device across pairing incarnations. */
   deviceId?: string
@@ -359,8 +350,6 @@ export interface NetEngineDevice {
   online: boolean
   /** It removed this computer: only pairing again (or Remove) helps. Kept across restarts. */
   notAccepted?: boolean
-  /** What it could do here before it was paired again, while it may do less now and its owner has not read so. */
-  hadAccess?: AccessPresetFields
   /** Paired with this computer's old network key, which was lost and replaced: it must be paired again. */
   keyReplaced?: boolean
   /** Pairing has been finishing for longer than it should (`rowStuckMs`): Retry and Remove are offered. */
@@ -487,14 +476,14 @@ export interface NetEngineNeedsUpdate {
 }
 
 /**
- * Another computer asks this owner for `level` here (`netEngine.access.answer {node, request, yes, access?, running?}`):
- * one that does nothing here yet, or one that wants more. Its owner may give another level.
+ * Another computer asks this owner for `level` here: one that does nothing here yet, or one that wants more.
+ * `netEngine.access.answer {node, request, yes, access}` answers it: with yes, what it may do from now on.
  */
 export interface NetEngineAccessAsk {
   node: string
   request: string
   name: string
-  level: AccessPresetId
+  level: AskedLevel
 }
 
 /**
@@ -597,8 +586,8 @@ export interface NetEngineInviteApproval {
   device: string
   /** Its endpoint id, when the helper names it. */
   identity?: string
-  /** What it may do here already, or could when it was last paired: an Allow that picks nothing keeps that. */
-  access?: AccessPresetFields
+  /** What it may do here already, or could when it was last paired: an Allow that says nothing keeps that. */
+  access?: GivenAccess
   /** `direct`: a Pair with IP request, one per (invitation, device), sent again whenever it changes. */
   kind?: 'direct'
   /** A Pair with IP request: whether the device is connected now, or away (it reconnects by itself). */
@@ -651,9 +640,19 @@ export const ENGINE_FEATURES = [
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
   'account-shared-allow',
-  'account-computers'
+  'account-computers',
+  // Groups across the account's computers; announced only while account trust is on.
+  'groups-slots'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
+
+/** Keeps only the helper `hello` feature names known to this desktop build (`HelperConnection.features()`). */
+export function filterEngineFeatures(features: unknown): EngineFeature[] {
+  if (!Array.isArray(features)) return []
+  return features.filter((item): item is EngineFeature =>
+    (ENGINE_FEATURES as readonly unknown[]).includes(item)
+  )
+}
 
 /** How a connection carries its bytes, by the kind of its route. */
 export type NetEngineTransport = 'tcp' | 'ws' | 'ssh' | 'relay' | 'quic'
@@ -809,6 +808,23 @@ export const PLUS_PHOTO_SIDE = 512
 
 /** The most base64 text a photo may be when the window sends it (a photo of `PLUS_PHOTO_SIDE` is far below it). */
 export const PLUS_PHOTO_MAX_TEXT = 2_000_000
+
+/** The Mousse ID account as the next start shows it before the service answers (`WarmStartView`): its name and picture. */
+export type ShownPlusAccount = Pick<NetEnginePlus, 'configured' | 'profile'> & { state: 'connected' }
+
+/** The helper states in which it may still say who is signed in. */
+const HELPER_MAY_SAY: ReadonlySet<string> = new Set(['off', 'starting', 'restarting', 'running'])
+
+/**
+ * What `status` says of this computer's Mousse ID: the signed-in account, null when signed out (or this computer has
+ * none), or undefined while it is not known: networking is on, and its helper has not said yet.
+ */
+export function shownPlusAccount(status: NetEngineStatus | undefined): ShownPlusAccount | null | undefined {
+  if (!status) return undefined
+  const plus = status.on ? status.plus : undefined
+  if (plus) return plus.configured && plusLinked(plus) ? { configured: true, state: 'connected', ...(plus.profile ? { profile: plus.profile } : {}) } : null
+  return status.enabled && !status.plusOff && HELPER_MAY_SAY.has(status.helper?.state ?? '') ? undefined : null
+}
 
 /** Whether a username is free (`netEngine.plus.checkUsername`); when it is not, why, and a free one near it. */
 export interface NetEnginePlusUsernameCheck {
@@ -1012,7 +1028,7 @@ export interface NetEngineJoinPreview {
   destinations: TicketDestination[]
   /**
    * This computer's routes of the kinds the link reaches the other computer by (a tailnet address for a link over
-   * Tailscale): with "Also let" the other computer reaches this one the same way, so pairback sends them unticked.
+   * Tailscale): when it may use this one, the other computer reaches this one the same way, so pairback sends them unticked.
    * Absent from an older service.
    */
   sameWay?: Array<{ route: string; label: string; cls: RouteClass }>
@@ -1096,8 +1112,6 @@ export interface NetEngineStatus {
    * {start}`; asked once per installation, while the switch is on.
    */
   loginStart?: 'ask'
-  /** Whether other computers may work on this computer's threads. */
-  workOnThreads: boolean
   /** This computer's own routes, while its helper runs. */
   reach?: NetEngineReach
   cloudflare?: NetEngineCloudflare

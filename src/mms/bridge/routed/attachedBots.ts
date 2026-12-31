@@ -26,7 +26,7 @@ interface Held {
   chat?: { close(): void }
   /** The usage its computer told last (`bots.usage`): undefined before any, null when that computer is too old to tell. */
   usage?: BotTalkUsage | null
-  /** The revision of the bot's model rows it told with it, at Full (`BotTalkRow.rows`). */
+  /** The revision of the bot's model rows it told with it (`BotTalkRow.rows`). */
   rows?: string
 }
 
@@ -128,7 +128,8 @@ export class AttachedBots {
       // The bot's words as they are written: its plain thread links name threads of its computer (`BOT_EVENT_REFS`).
       ...(typeof reply.text === 'string' ? { text: reply.text } : {}),
       added: reply.added,
-      ...(typeof reply.timestamp === 'string' ? { timestamp: reply.timestamp } : {})
+      ...(typeof reply.timestamp === 'string' ? { timestamp: reply.timestamp } : {}),
+      ...(typeof reply.answers === 'string' ? { answers: reply.answers } : {})
     })
   }
 
@@ -149,9 +150,13 @@ export class AttachedBots {
       message: (message) => this.emitOf(held, 'bots.message', { botId, message }),
       row: (bot) => this.emitOf(held, 'bots.changed', { botId, bot }),
       // The whole chat came: a window that shows it reads it again, for what came while it was not followed.
-      snapshot: () => this.emitOf(held, 'bots.changed', { botId, reread: true }),
+      snapshot: () => {
+        this.emitOf(held, 'bots.changed', { botId, reread: true })
+        this.emitOf(held, 'secrets.requests.changed', { botId })
+      },
       delta: (type, data) => {
-        if (type === 'bots.activity') this.emitOf(held, 'bots.activity', data as Record<string, unknown>)
+        if (type === 'bots.activity' || type === 'voice.ask') this.emitOf(held, type, data as Record<string, unknown>)
+        else if (type === 'secrets.requests.changed') this.emitOf(held, type, { botId })
         else if (type === 'bots.reply') this.emitReply(held, data as BotReplyEvent)
       }
     }

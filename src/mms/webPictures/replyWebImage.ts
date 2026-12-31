@@ -82,7 +82,8 @@ function shownSources(text: string): string[] {
 const recent = new Map<string, string[]>()
 const RECENT = 64
 
-function sourcesOf(text: string): string[] {
+/** The sources `text` shows as pictures, as written (`shownSources`). */
+export function shownSourcesOf(text: string): string[] {
   let shown = recent.get(text)
   if (!shown) {
     shown = shownSources(text)
@@ -96,7 +97,7 @@ function sourcesOf(text: string): string[] {
 export function replyWebImage(text: string, src: string): string | null {
   const address = webImageAddress(src)
   if (!address || !/https:/i.test(text)) return null
-  return sourcesOf(text).some((image) => webImageAddress(image) === address) ? address : null
+  return shownSourcesOf(text).some((image) => webImageAddress(image) === address) ? address : null
 }
 
 /**
@@ -107,7 +108,7 @@ export function replyWebImage(text: string, src: string): string | null {
 export function replyFileImage(text: string, src: string): string | null {
   const path = localImagePath(src)
   if (!path) return null
-  return sourcesOf(text).some((image) => localImagePath(image) === path) ? path : null
+  return shownSourcesOf(text).some((image) => localImagePath(image) === path) ? path : null
 }
 
 /**
@@ -115,5 +116,11 @@ export function replyFileImage(text: string, src: string): string | null {
  * read as the chat draws it. `path` is compared as it is, never decoded again: a window names the path it drew.
  */
 export function replyShowsFile(text: string, path: string): boolean {
-  return isImageFile(path) && sourcesOf(text).some((image) => localImagePath(image) === path)
+  return isImageFile(path) && shownSourcesOf(text).some((image) => localImagePath(image) === path)
+}
+
+/** The picture files `text` shows by their path, each once, read as the chat draws it. */
+export function replyPictureFiles(text: string): string[] {
+  if (!/!\[|<img/i.test(text)) return []
+  return [...new Set(shownSourcesOf(text).flatMap((image) => localImagePath(image) ?? []))]
 }

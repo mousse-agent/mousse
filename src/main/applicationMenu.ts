@@ -1,6 +1,7 @@
-import { app, BrowserWindow, Menu } from 'electron'
+import { app, BrowserWindow, Menu, webContents } from 'electron'
 import type { CommandId, ShortcutOverrides } from '../shared/commands'
 import { buildMenuTemplate } from './menu/menuTemplate'
+import { changeZoom, type ZoomChange } from './zoomShortcuts'
 
 /** The shortcuts the installed menu was built from; an identical refresh leaves the menu alone. */
 let installed: string | null = null
@@ -10,6 +11,12 @@ function runInFocusedWindow(id: CommandId): void {
   BrowserWindow.getFocusedWindow()?.webContents.send('commands:run', { id, source: 'menu' })
 }
 
+/** The page with the keyboard zooms: the window's own, or a browser page in it. */
+function zoomFocusedPage(change: ZoomChange): void {
+  const page = webContents.getFocusedWebContents()
+  if (page) changeZoom(page, change)
+}
+
 export function setupApplicationMenu(shortcuts: ShortcutOverrides = {}): void {
   const template = buildMenuTemplate({
     isMac: process.platform === 'darwin',
@@ -17,7 +24,8 @@ export function setupApplicationMenu(shortcuts: ShortcutOverrides = {}): void {
     platform: process.platform,
     shortcuts,
     appName: app.name,
-    onRun: runInFocusedWindow
+    onRun: runInFocusedWindow,
+    onZoom: zoomFocusedPage
   })
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
   installed = JSON.stringify(shortcuts)

@@ -13,6 +13,7 @@ import { build, type Plugin } from 'esbuild'
 import electron from 'electron'
 import { beforeAll, expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 /** The app's global.css is compiled by Tailwind into styles.css; the bundle's copy keeps only the app's own rules. */
 const APP_CSS_ONLY: Plugin = { name: 'app-css-only', setup(builder) {
@@ -24,7 +25,7 @@ const APP_CSS_ONLY: Plugin = { name: 'app-css-only', setup(builder) {
 
 type Frame = { fonts: string; warm: boolean; column: number[]; composer: number[] | null; turns: number[]; table: number[] | null; text: number }
 type ColumnWidths = { transcript: number; composer: number }
-let evidence: { frames: Frame[]; pageErrors: string[]; slide: { before: ColumnWidths; during: ColumnWidths[]; after: ColumnWidths } }
+let evidence: { frames: Frame[]; pageErrors: string[]; slide: { before: ColumnWidths; during: ColumnWidths[]; after: ColumnWidths }; opening: { before: number[]; during: number[][] } }
 
 beforeAll(async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-warm-start-column-'))
@@ -36,7 +37,8 @@ beforeAll(async () => {
     await build({ entryPoints: [resolve('tests/fixtures/warm-start-column/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_WARM_START_COLUMN_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    // A window is never wider than its screen, and this one needs its 1400 pixels for the card to dock.
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP, '--ozone-override-screen-size=1400,900'], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-32768) })
@@ -84,4 +86,9 @@ it('keeps the transcript and composer within their settled widths while closing 
     expect(after[column], column).toBeGreaterThan(before[column])
     expect(Math.max(...during.map(frame => frame[column])), column).toBeLessThanOrEqual(after[column] + 1)
   }
+})
+
+it('keeps the transcript and composer where they stood beside Thread details while the panel slides in', () => {
+  const { before, during } = evidence.opening
+  expect(during).toEqual([before, before, before, before])
 })

@@ -1,5 +1,4 @@
 import {
-  BROWSER_DOWNLOAD_MAX_BYTES,
   BROWSER_DOWNLOAD_MAX_RECORDS,
   BROWSER_HOST_MAX_PAGE_TEXT_CHARS,
   BROWSER_HOST_MAX_TABS,
@@ -40,7 +39,7 @@ export type TabScope = Pick<BrowserOwner, 'profileId' | 'threadId'>
 
 export type TabMount =
   | { kind: 'hidden' }
-  | { kind: 'panel' | 'pip'; window: BrowserWindow; bounds: Rectangle }
+  | { kind: 'panel'; window: BrowserWindow; bounds: Rectangle }
 
 type Tab = {
   view: WebContentsView
@@ -70,6 +69,12 @@ type Tab = {
   focusRead?: { version: number; at: string; moves: number }
   /** Phone viewport emulation while a phone holds control (`setPageSize`), absent for the desktop layout. */
   pageSize?: BrowserHostPageSize
+  /** The page's size changed since its last picture. */
+  resized?: boolean
+  /** A picture of the page was taken, so it has drawn at least once. */
+  drawn?: boolean
+  /** Set while the small preview shows the tab (`preview`): runs out once no picture was asked for a while. */
+  previewed?: ReturnType<typeof setTimeout>
   readyForEmulation: boolean
   /** Requested http(s) URL while a main-frame navigation is pending. */
   pendingUrl?: string
@@ -282,6 +287,8 @@ const pageTextScript = (maxChars: number, signInSite: boolean): string => `(() =
  * process (its main thread was busy) lands in that time.
  */
 const SIGN_IN_SETTLE_MS = 300
+/** How long a tab counts as previewed after a picture for its preview: longer than the longest gap between two. */
+const PREVIEWED_MS = 6000
 /** How long a hidden tab waits for its page to draw a wheel's scroll. */
 const WHEEL_SETTLE_MS = 1500
 /** Resolves once the page drew two more frames. */
@@ -483,8 +490,26 @@ const hostOf = (origin: string): string => {
   }
 }
 
-function viewportPoint(view: WebContentsView, x: number, y: number): { x: number; y: number } {
-  const { width, height } = view.getBounds()
+/** How much smaller a page laid out at a phone's size is drawn, so that all of it fits where the tab is shown. */
+function shownScale({ mount, pageSize }: Tab): number {
+  if (!pageSize || mount.kind === 'hidden') return 1
+  return Math.min(1, mount.bounds.width / pageSize.width, mount.bounds.height / pageSize.height)
+}
+
+/** The part of the tab's view its page is drawn in: pictures show it, and the places of remote input are in it. */
+function shownArea(tab: Tab): Rectangle {
+  const { width, height } = tab.view.getBounds()
+  if (!tab.pageSize || tab.mount.kind === 'hidden') return { x: 0, y: 0, width, height }
+  const scale = shownScale(tab)
+  return {
+    x: 0, y: 0,
+    width: Math.min(width, Math.max(1, Math.round(tab.pageSize.width * scale))),
+    height: Math.min(height, Math.max(1, Math.round(tab.pageSize.height * scale)))
+  }
+}
+
+function viewportPoint(tab: Tab, x: number, y: number): { x: number; y: number } {
+  const { width, height } = shownArea(tab)
   if (width < 1 || height < 1) throw new BrowserHostTransportError('host_error', 'Browser tab has no viewport')
   return {
     x: Math.min(width - 1, Math.max(0, Math.floor(x * width))),
@@ -565,7 +590,8 @@ function copyOwner(owner: BrowserOwner): BrowserOwner {
 export class NativeTabs {
   private readonly tabs = new Map<string, Tab>()
   private readonly host = new BaseWindow({ show: false, width: 1024, height: 768, useContentSize: true })
-  private readonly captures = new Map<Tab, AbortController>()
+  /** Pictures being taken. A `cancelled` one lets go of its tab a moment later (`done`); one for the `preview` gives way. */
+  private readonly captures = new Map<Tab, { stop: AbortController; cancelled: boolean; done: Promise<void>; preview: boolean }>()
   private readonly inputs = new Map<Tab, AbortController>()
   private readonly hiddenSurfaces = new Set<Tab>()
   private readonly surfaces = new WeakSet<BrowserWindow>()
@@ -635,49 +661,31 @@ export class NativeTabs {
       fail('cancelled', tab.downloadDir ? 'The download folder is unavailable.' : 'No download folder is configured for this tab.')
       return
     }
-    const knownTotal = item.getTotalBytes()
-    if (knownTotal > BROWSER_DOWNLOAD_MAX_BYTES) {
-      item.cancel()
-      fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
-      return
-    }
     const savePath = pickDownloadPath(dir, name)
     // Calling setSavePath synchronously suppresses Electron's Save dialog.
     item.setSavePath(savePath)
-    let tooLarge = false
-    const onUpdated = () => {
-      if (tooLarge) return
-      if (item.getReceivedBytes() > BROWSER_DOWNLOAD_MAX_BYTES || item.getTotalBytes() > BROWSER_DOWNLOAD_MAX_BYTES) {
-        tooLarge = true
-        item.cancel()
-      }
-    }
-    item.on('updated', onUpdated)
+    // One that could be resumed (a dropped connection) is never "done" by itself: nothing here resumes it, so it failed.
+    let interrupted = false
+    item.on('updated', (_event, state) => {
+      if (state !== 'interrupted' || interrupted) return
+      interrupted = true
+      item.cancel()
+    })
     item.once('done', (_event, state) => {
-      item.off('updated', onUpdated)
       if (!this.tabs.get(id)) {
         if (state !== 'completed') { try { rmSync(savePath, { force: true }) } catch { /* best-effort */ } }
-        return
-      }
-      if (tooLarge) {
-        try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
-        fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
         return
       }
       if (state === 'completed') {
         let size = item.getReceivedBytes()
         try { size = statSync(savePath).size } catch { /* keep reported size */ }
-        if (size > BROWSER_DOWNLOAD_MAX_BYTES) {
-          try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
-          fail('cancelled', `Exceeds the ${Math.round(BROWSER_DOWNLOAD_MAX_BYTES / (1024 * 1024))} MB download limit.`)
-          return
-        }
         this.recordDownload(tab, { name, status: 'saved', path: savePath, size })
         changed()
         return
       }
       try { rmSync(savePath, { force: true }) } catch { /* best-effort */ }
-      fail(state === 'cancelled' ? 'cancelled' : 'failed', state === 'cancelled' ? 'Download was cancelled.' : 'Download failed.')
+      const cancelled = state === 'cancelled' && !interrupted
+      fail(cancelled ? 'cancelled' : 'failed', cancelled ? 'Download was cancelled.' : 'Download failed.')
     })
   }
 
@@ -842,6 +850,7 @@ export class NativeTabs {
     const siblings = [...this.tabs].filter(([, other]) => inScope(other.owner, tab.owner)).map(([other]) => other)
     const at = siblings.indexOf(id)
     this.tabs.delete(id)
+    clearTimeout(tab.previewed)
     // A closed page leaves no dead view on the panel it was shown in.
     const parent = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
     if (!parent.isDestroyed()) parent.contentView.removeChildView(tab.view)
@@ -908,22 +917,20 @@ export class NativeTabs {
   }
 
   private applyPageSize(tab: Tab): void {
+    tab.resized = true
     const next = tab.pageSize
     const contents = tab.view.webContents
     // Electron's emulation calls dereference the renderer's view, which a fresh tab does not have yet.
     if (tab.readyForEmulation && !contents.isDestroyed() && !contents.isCrashed()) {
       if (next) {
         const screenPosition = next.width < 768 ? 'mobile' : 'desktop'
-        const scale = tab.mount.kind === 'hidden'
-          ? 1
-          : Math.min(1, Math.max(0.25, Math.min(tab.mount.bounds.width / next.width, tab.mount.bounds.height / next.height)))
         contents.enableDeviceEmulation({
           screenPosition,
           screenSize: { width: next.width, height: next.height },
           viewPosition: { x: 0, y: 0 },
           deviceScaleFactor: next.scale,
           viewSize: { width: next.width, height: next.height },
-          scale
+          scale: shownScale(tab)
         })
       } else {
         contents.disableDeviceEmulation()
@@ -1053,9 +1060,9 @@ export class NativeTabs {
   }
 
   /**
-   * A hidden tab after a wheel: stays on its wake surface until the page drew two frames (the scroll is applied and its
-   * scroll events ran before a frame's callbacks), with captures making it draw meanwhile. Bounded, and cut short when
-   * the input is cancelled; a scroll otherwise goes back to the unpainted host before it is applied.
+   * Waits until the page drew two frames, with captures making it draw meanwhile: what was asked of it before, a scroll
+   * or a new size, is then in its picture. Bounded, and cut short by `signal`. A hidden tab stays on its wake surface
+   * for it after a wheel; the scroll otherwise goes back to the unpainted host before it is applied.
    */
   private async drawnTwice(page: WebContents, signal: AbortSignal): Promise<void> {
     let drawn = false
@@ -1185,7 +1192,13 @@ export class NativeTabs {
     return owner && copyOwner(owner)
   }
 
-  /** Current mount state of a live tab ('hidden', 'panel', or 'pip'). */
+  /** Whether a person has the tab before them: in the panel, or in the small preview of it. */
+  onScreen(id: string): boolean {
+    const tab = this.tabs.get(id)
+    return tab !== undefined && (tab.mount.kind !== 'hidden' || tab.previewed !== undefined)
+  }
+
+  /** Current mount state of a live tab. */
   mountOf(id: string): TabMount | undefined {
     const mount = this.tabs.get(id)?.mount
     return mount ? (mount.kind === 'hidden' ? { kind: 'hidden' } : { kind: mount.kind, window: mount.window, bounds: { ...mount.bounds } }) : undefined
@@ -1349,7 +1362,7 @@ export class NativeTabs {
     }
     const previous = tab.mount.kind === 'hidden' ? this.host : tab.mount.window
     if (previous !== destination) {
-      this.captures.get(tab)?.abort()
+      this.captures.get(tab)?.stop.abort()
       this.inputs.get(tab)?.abort()
       destination.contentView.addChildView(tab.view)
     }
@@ -1436,18 +1449,54 @@ export class NativeTabs {
     if (!tab.view.webContents.isDestroyed() && tab.view.webContents.isFocused()) next.view.webContents.focus()
   }
 
-  async capture(id: string, caller?: AbortSignal): Promise<NativeImage> {
+  /**
+   * A picture of a tab that is not in the panel, for the small preview of it. The page keeps its own size, and is held
+   * awake until the pictures end: at each one it would otherwise be told that it shows and hides again, and some pages
+   * load anew then. Undefined while the tab is in the panel, or whenever anything else needs it.
+   */
+  async preview(id: string): Promise<NativeImage | undefined> {
+    const tab = this.tab(id)
+    if (tab.mount.kind !== 'hidden') return undefined
+    const page = tab.view.webContents
+    if (tab.previewed) clearTimeout(tab.previewed)
+    else page.setBackgroundThrottling(false)
+    tab.previewed = setTimeout(() => {
+      tab.previewed = undefined
+      if (!this.captures.has(tab) && !this.hiddenSurfaces.has(tab) && !page.isDestroyed()) page.setBackgroundThrottling(true)
+    }, PREVIEWED_MS)
+    if (this.inputs.has(tab) || this.captures.has(tab)) return undefined
+    return this.capture(id, undefined, true).catch(() => undefined)
+  }
+
+  /** Ends a preview's picture of `tab`: what an agent or a person does comes first. Settles once a cancelled one let go. */
+  private givenUp(tab: Tab): Promise<void> | undefined {
+    const last = this.captures.get(tab)
+    if (last?.preview) last.stop.abort()
+    return last?.cancelled ? last.done : undefined
+  }
+
+  async capture(id: string, caller?: AbortSignal, preview = false): Promise<NativeImage> {
     caller?.throwIfAborted()
+    const last = this.givenUp(this.tab(id))
+    if (last) {
+      await last
+      caller?.throwIfAborted()
+    }
     const tab = this.tab(id)
     if (this.captures.has(tab) || this.hiddenSurfaces.has(tab)) {
       throw new BrowserHostTransportError('busy', 'Capture in progress')
     }
-    const controller = new AbortController()
-    this.captures.set(tab, controller)
+    let finish = (): void => undefined
+    const done = new Promise<void>((resolve) => { finish = resolve })
+    const capture = { stop: new AbortController(), cancelled: false, done, preview }
+    this.captures.set(tab, capture)
+    const signal = caller ? AbortSignal.any([caller, capture.stop.signal]) : capture.stop.signal
+    signal.addEventListener('abort', () => { capture.cancelled = true }, { once: true })
     try {
-      return await this.captureFrame(tab, controller, caller)
+      return await this.captureFrame(tab, capture.stop, signal, caller)
     } finally {
       this.captures.delete(tab)
+      finish()
     }
   }
 
@@ -1500,7 +1549,7 @@ export class NativeTabs {
     const dispatch = async (): Promise<void> => {
       switch (input.kind) {
         case 'click': {
-          const point = viewportPoint(tab.view, input.x, input.y)
+          const point = viewportPoint(tab, input.x, input.y)
           assertFresh()
           page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
           page.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
@@ -1577,7 +1626,7 @@ export class NativeTabs {
           throw new BrowserHostTransportError('sign_in_refused', 'The password did not go into the password field checked, so it was cleared. Click the password box and type it again.')
         }
         case 'pointer': {
-          const point = viewportPoint(tab.view, input.x, input.y)
+          const point = viewportPoint(tab, input.x, input.y)
           assertFresh()
           if (input.type === 'down') {
             page.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1 })
@@ -1589,7 +1638,7 @@ export class NativeTabs {
           return
         }
         case 'wheel': {
-          const point = viewportPoint(tab.view, input.x, input.y)
+          const point = viewportPoint(tab, input.x, input.y)
           assertFresh()
           page.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
           page.sendInputEvent({
@@ -1611,6 +1660,11 @@ export class NativeTabs {
       if (tab.mount.kind !== 'hidden') {
         await dispatch()
         return tab.documentVersion
+      }
+      const last = this.givenUp(tab)
+      if (last) {
+        await last
+        assertFresh()
       }
       if (this.captures.has(tab) || this.hiddenSurfaces.has(tab)) {
         throw new BrowserHostTransportError('busy', 'Capture in progress')
@@ -1642,7 +1696,7 @@ export class NativeTabs {
       } finally {
         clearTimeout(wakeTimeout)
         this.hiddenSurfaces.delete(tab)
-        if (!page.isDestroyed()) page.setBackgroundThrottling(true)
+        if (!page.isDestroyed()) page.setBackgroundThrottling(!tab.previewed)
         if (!surface.isDestroyed()) {
           // A tab closed meanwhile stays gone: only one still listed goes back on the host.
           if (!this.host.isDestroyed() && surface.contentView.children.includes(tab.view) && !page.isDestroyed() && this.tabs.get(id) === tab) {
@@ -1659,7 +1713,7 @@ export class NativeTabs {
     }
   }
 
-  private async captureFrame(tab: Tab, controller: AbortController, caller?: AbortSignal): Promise<NativeImage> {
+  private async captureFrame(tab: Tab, controller: AbortController, signal: AbortSignal, caller?: AbortSignal): Promise<NativeImage> {
     const { view, mount } = tab
     const startVersion = tab.documentVersion
     const page = view.webContents
@@ -1667,7 +1721,6 @@ export class NativeTabs {
     // On Wayland the second capture on an unmapped window can stall indefinitely.
     // Give a hidden capture its own compositor without moving any other tab.
     const surface = mount.kind === 'hidden' ? new BaseWindow({ show: false, width, height, useContentSize: true }) : undefined
-    const signal = caller ? AbortSignal.any([caller, controller.signal]) : controller.signal
     let abortReason: 'cancelled' | 'changed' | 'timeout' | 'closed' = 'cancelled'
     const cancel = (reason: 'cancelled' | 'changed' | 'timeout' | 'closed') => {
       if (!controller.signal.aborted) abortReason = reason
@@ -1675,6 +1728,8 @@ export class NativeTabs {
     }
     const onDestroyed = () => cancel('closed')
     const navigating = (details: { isMainFrame: boolean }) => { if (details.isMainFrame) cancel('changed') }
+    let picture: Promise<NativeImage> | undefined
+    const over = new AbortController()
     const timeout = setTimeout(() => cancel('timeout'), 3000)
     const abortError = (): BrowserHostTransportError => {
       if (caller?.aborted) return new BrowserHostTransportError('cancelled', 'Capture cancelled')
@@ -1694,21 +1749,26 @@ export class NativeTabs {
         page.setBackgroundThrottling(false)
         page.invalidate()
       }
-      for (;;) {
-        try {
-          const frame = await Promise.race([page.capturePage(undefined, { stayHidden: true, stayAwake: true }), cancelled])
-          if (!frame.isEmpty()) {
-            if (tab.documentVersion !== startVersion) throw new BrowserHostTransportError('stale_document', 'The page changed while it was captured')
-            return frame
-          }
-        } catch (error) {
-          if (!(error instanceof Error) || !/display surface|UnknownVizError/.test(error.message)) throw error
-        }
-        await delay(20, undefined, { signal }).catch(() => { throw abortError() })
+      if (!surface && tab.resized) {
+        // A picture taken at once may still be the drawing at the old size, and a page whose window is not seen draws
+        // only while pictures are taken.
+        tab.resized = false
+        await Promise.race([this.drawnTwice(page, signal), cancelled]).catch((error) => {
+          tab.resized = true
+          throw error
+        })
       }
+      picture = this.drawnPicture(tab, over.signal)
+      const frame = await Promise.race([picture, cancelled])
+      if (tab.documentVersion !== startVersion) throw new BrowserHostTransportError('stale_document', 'The page changed while it was captured')
+      return frame
     } finally {
       clearTimeout(timeout)
-      if (surface && !page.isDestroyed()) page.setBackgroundThrottling(true)
+      // Also when it was cancelled: a page moved away before it has drawn for the first time may never draw again.
+      if (surface && !tab.drawn) await Promise.race([picture?.catch(() => undefined), delay(500)])
+      over.abort()
+      // Also after a picture in the panel: a preview may have run out meanwhile.
+      if (!page.isDestroyed()) page.setBackgroundThrottling(!tab.previewed)
       page.off('destroyed', onDestroyed)
       page.off('did-start-navigation', navigating)
       if (surface && !surface.isDestroyed()) {
@@ -1718,6 +1778,22 @@ export class NativeTabs {
         }
         surface.destroy()
       }
+    }
+  }
+
+  /** A picture as soon as the page has drawn one. Until then Electron answers with an error or an empty one. */
+  private async drawnPicture(tab: Tab, over: AbortSignal): Promise<NativeImage> {
+    for (;;) {
+      try {
+        const frame = await tab.view.webContents.capturePage(shownArea(tab), { stayHidden: true, stayAwake: true })
+        if (!frame.isEmpty()) {
+          tab.drawn = true
+          return frame
+        }
+      } catch (error) {
+        if (!(error instanceof Error) || !/display surface|UnknownVizError/.test(error.message)) throw error
+      }
+      await delay(20, undefined, { signal: over })
     }
   }
 
@@ -1738,6 +1814,9 @@ export class NativeTabs {
   }
 
   release(window: BrowserWindow): void {
+    // Mousse is exiting and the hidden window went first: no tab has anywhere to go, and an error here would hold the
+    // exit in Electron's error box.
+    if (this.host.isDestroyed()) return
     for (const [id, { mount }] of this.tabs) {
       if (mount.kind !== 'hidden' && mount.window === window) this.mount(id, { kind: 'hidden' })
     }
@@ -1746,7 +1825,7 @@ export class NativeTabs {
   close(id: string): void {
     const tab = this.tabs.get(id)
     if (!tab) return
-    this.captures.get(tab)?.abort()
+    this.captures.get(tab)?.stop.abort()
     this.inputs.get(tab)?.abort()
     this.forget(id)
     tab.view.webContents.close({ waitForBeforeUnload: false })

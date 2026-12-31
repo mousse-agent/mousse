@@ -219,6 +219,38 @@ describe('one way to a device', () => {
     })
   }, 60_000)
 
+  it('shows what the helper holds after a save that failed with the change in place, and puts it right', async () => {
+    const { a, b, bOnA } = await pair('unsaved')
+    a.fake!.failSave('grant.set_ways')
+    await expect(way(a, bOnA, 'tunnel', false)).rejects.toBeTruthy()
+    expect(letIn(a, b)).toEqual(allBut('tunnel'))
+    expect(device(a, bOnA)?.inbound?.ways).toEqual(allBut('tunnel'))
+    // Turning it off failed, so it stays on: the helper is told so again.
+    await eventually(() => {
+      expect(letIn(a, b)).toEqual(allBut())
+      expect(device(a, bOnA)?.inbound?.ways).toEqual(allBut())
+    })
+    expect(device(a, bOnA)?.waysOff).toBeUndefined()
+  }, 60_000)
+
+  it('shows a relay as the helper holds it after a save that failed with the change in place', async () => {
+    const { a, b, bOnA } = await pair('unsaved-relay')
+    const relays = relay(a, b)
+    const route = relays.peers.get(b.endpoint)!.routes[0]! as { approved: boolean }
+    await fabric.restartEngine(a)
+    await eventually(() => expect(device(a, bOnA)?.relay?.allowed).toEqual([RELAY]))
+    a.fake!.failSave('peer.relay.disallow')
+    await expect(a.dispatch('netEngine.relay.disallow', { node: bOnA, destination: RELAY }, true)).rejects.toBeTruthy()
+    expect(route.approved).toBe(false)
+    await eventually(() => expect(device(a, bOnA)?.relay?.allowed).toBeUndefined())
+    await a.dispatch('netEngine.relay.allow', { node: bOnA, destination: RELAY }, true)
+    await eventually(() => expect(device(a, bOnA)?.relay?.allowed).toEqual([RELAY]))
+    a.fake!.failSave('peer.route.remove')
+    await expect(a.dispatch('netEngine.route.remove', { node: bOnA, destination: RELAY }, true)).rejects.toBeTruthy()
+    expect(route.approved).toBe(false)
+    await eventually(() => expect(device(a, bOnA)?.relay?.allowed).toBeUndefined())
+  }, 60_000)
+
   it('keeps a way off that a new grant or an offered address would open', async () => {
     const { a, b, bOnA } = await pair('again')
     await way(a, bOnA, 'tailnet', false)

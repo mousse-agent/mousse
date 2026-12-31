@@ -36,20 +36,18 @@ export interface BotThreads {
   threadWorkModel?(botId: string, work: { slot?: string }): BotModelPick | null
   /**
    * The turn (activation) when it may start, message, stop or archive the owner's threads (a chat turn its owner's
-   * message or tapped answer started, or a run), with `limit`: the permission limit of the other device that message came from
-   * (absent: this computer's own window). Undefined for any other turn. A subagent's turn on `threadId` holds no more than
-   * its delegation inherited (read-only, or the narrower limit). Never throws.
+   * message or tapped answer started, or a run). Undefined for any other turn, and for a subagent's turn on `threadId`
+   * whose delegation is read-only. Never throws.
    */
-  ownerTurn?(activationId: string, threadId?: string): { limit?: PermissionMode } | undefined
+  ownerTurn?(activationId: string, threadId?: string): Record<string, never> | undefined
   /** Whether the current bot turn may use this durable launch receipt. */
   ownerAskLaunchAllowed?(botId: string, activationId: string, key: string): boolean
-  ownerAskLaunchLimit?(botId: string, key: string): PermissionMode | undefined
-  ownerAskRemoteAllowed?(key: string, mode: PermissionMode): boolean
+  ownerAskRemoteAllowed?(key: string): boolean
   /**
-   * The bot and other device the turn is held to, with the limit saved for it (`readOnly`: saved but unreadable), for a
-   * job it makes to keep (`ScheduledJob.heldTo`). Undefined: this computer's own turn, held to no device.
+   * Whether a message waiting on `threadId` (its request key) is for a saved ask that none of the runs `stopped` worked
+   * on: a Stop of those leaves it waiting, and it runs after them.
    */
-  ownerDevice?(activationId: string): { botId: string; node?: string; limit: PermissionMode; readOnly?: true } | undefined
+  waitsForItself?(threadId: string, requestKey: string, stopped: readonly string[]): boolean
   /**
    * The bot's chat thread (its home) for any of its threads (its chat, its work, a subagent, a consult): what it owns as
    * one bot, whichever turn made it (the scheduled jobs it made, the secrets its owner gave it). Undefined when the thread
@@ -128,6 +126,24 @@ export interface OwnerReplyBindings {
   reserve(botId: string, ownerReply: string, key: string, target: { threadId: string; requestId: string; rowId: string }): { fresh: true } | { fresh: false; was: OwnerReplyState }
   /** What became of a reserved binding: delivered to the thread (its transcript row), or closed with nothing delivered. */
   record(botId: string, ownerReply: string, outcome: { delivered: { threadId: string; rowId?: string } } | { closed: string }): void
+}
+
+/**
+ * A picture a tool returned, or a file the bot handed its owner, waiting for the activation's next message. `source`: the
+ * file it was copied from. `lost`: a handed file that was let go of, kept without its name after a Forget.
+ */
+export interface BotWaitingFile {
+  name: string
+  path: string
+  kind: 'picture' | 'file' | 'lost'
+  source?: string
+  /** Identifies a file handed over again under a new name. */
+  fileId?: string
+}
+
+export interface BotWaitingFiles {
+  read(): readonly BotWaitingFile[]
+  write(files: readonly BotWaitingFile[]): void
 }
 
 /**
@@ -258,11 +274,21 @@ export interface BotQuickCalls {
   mcpReadOnly(tool: BotMcpTool): boolean
 }
 
+/** What a call of a chat turn that waits for its owner is given (`BotAuthority.waitsForOwner`). */
+export interface BotOwnerWait {
+  /** Aborted once the owner wrote in the chat (or had, unread): the call stops waiting, so the bot reads it. */
+  personWrote: AbortSignal
+  /** The owner answered request `requestId` after the call stopped waiting: a chat turn of its own is told `text`. */
+  late(requestId: string, text: string): void
+}
+
 /**
  * A bot activation's authority over one turn, registered with the turn's app tools (never in the
  * run policy, which carries only `RunPolicy.authority`'s kind and digest).
  */
 export interface BotAuthority {
+  /** Only a message from the owner in private chat can select a previous worker. */
+  workerChoice?: true
   /** Local service-read ledger, never serialized. Only main work and scheduled turns receive it.
    * The callback releases a reserved slot when a changed response folder makes the save unsafe.
    */
@@ -279,6 +305,8 @@ export interface BotAuthority {
   ): Promise<{ text: string; isError?: boolean }>
 
   activationId: string
+  /** The bot, for what is chosen per bot elsewhere (which of an extension's accounts it may use). */
+  botId?: string
   role: BotThreadRole
   /** The activation's lane: `chat` for the bot's chat (its consults included), `run` for its work and scheduled runs. */
   lane?: BotLane
@@ -300,6 +328,8 @@ export interface BotAuthority {
   tools: ReadonlySet<NeutralTool>
   /** Granted Mousse app tools, by their app-tool name. */
   appTools: ReadonlySet<string>
+  /** A turn in a chat Group: it is shown only the tools it holds, not every one a bot can ask for. */
+  heldOnly?: true
   skills: ReadonlySet<string>
   /** Every skill the owner has is this turn's too (skills are on by default): `skills` names none of them. */
   allSkills?: true
@@ -345,8 +375,6 @@ export interface BotAuthority {
      * on a runtime that asks before calls (Claude Code, Codex on the owner's entries).
      */
     files?: string
-    /** A turn in a chat Group: Mousse's file tools reach neither of its own folders, only what `files` (the check) shares. */
-    sharedOnly?: true
   } | null
   /**
    * The owner's file access for this bot on this computer (`BotFileAccess`), read on every call: what the bot may open
@@ -380,6 +408,13 @@ export interface BotAuthority {
    * From then on the turn asks before it looks up a password.
    */
   readsOutside?(): void
+  /** Keeps what waits for the activation's next message (pictures, files it handed over) where a restart finds it. */
+  waitingFiles?: BotWaitingFiles
+  /**
+   * A call of this chat turn that waits for its owner's answer runs in here: until it returns the turn answers nothing,
+   * so what the turn held back starts (`BotEngine.waitsForOwnerTurn`). Absent outside a chat turn.
+   */
+  waitsForOwner?<T>(wait: (owner: BotOwnerWait) => Promise<T>): Promise<T>
   /** The activation's request and tool-call counts: one atomic row, shared by its main run and consults. */
   counters: CounterScope
   time: ActiveTimeScope
@@ -508,11 +543,11 @@ export interface BotCommandSandbox {
    */
   runnerFailed?(unavailable: BotSandboxUnavailable): void
   /**
-   * The policy of a command Mousse starts itself for this turn (`secret_run`, `watch_start`): its own runner's, probed
+   * The policy of a command Mousse starts itself for this turn (`command_run`, `secret_run`, `watch_start`): its own runner's, probed
    * now, not the turn's provider's. One that can't start posts the owner's card too, unless `card` is false: the caller
    * posts its own (Mousse's runner keeping a background command, `BotSandboxCard.launch`).
    */
-  runner(launch: 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
+  runner(launch: 'work' | 'watcher' | 'secret', options?: { card?: boolean }): Promise<BotSandboxPolicy>
   /**
    * What a held command of Mousse's runner joins to share the bot's own sandbox network (Linux, network Blocked or
    * Public web; `BotLocalNetworks`), started now: the program and arguments it runs under. Undefined: a network of

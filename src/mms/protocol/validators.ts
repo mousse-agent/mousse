@@ -824,7 +824,7 @@ export type CreateScheduledJobInputValidated = {
   schedule: ReturnType<typeof asJobSchedule>
   threadId?: string
   projectId?: string
-  createThread?: boolean
+  newThreadEachRun?: boolean
   selection?: ModelOverride
   agent?: ScheduledJobAgent
   permissionMode?: PermissionMode
@@ -884,7 +884,7 @@ function assertRetiredJobMode(v: unknown, name: string): void {
   if (v !== undefined && v !== null && v !== 'agent') throw new Error(`${name} is no longer supported: a job runs as an agent turn`)
 }
 
-/** A job's permission mode. The job's ceiling has no validator: no request may carry one (the key is refused). */
+/** The mode of the threads a job opens (`ScheduledJob.permissionMode`). */
 export function asJobPermissionMode(v: unknown, name = 'permissionMode'): PermissionMode {
   if (!isPermissionMode(v)) throw new Error(`${name} must be ask|accept_edits|auto|full`)
   return v
@@ -922,7 +922,7 @@ export function asCreateScheduledJobInput(v: unknown): CreateScheduledJobInputVa
   if (threadId) input.threadId = threadId
   const projectId = asOptionalString(o.projectId, 256)
   if (projectId) input.projectId = projectId
-  if (o.createThread !== undefined) input.createThread = asBoolean(o.createThread, 'createThread')
+  if (o.newThreadEachRun !== undefined) input.newThreadEachRun = asBoolean(o.newThreadEachRun, 'newThreadEachRun')
   if (o.selection !== undefined) input.selection = asJobSelection(o.selection)
   if (o.agent !== undefined) input.agent = asJobAgent(o.agent)
   assertRetiredJobMode(o.mode, 'mode')
@@ -943,7 +943,7 @@ export function asCreateScheduledJobInput(v: unknown): CreateScheduledJobInputVa
     'schedule',
     'threadId',
     'projectId',
-    'createThread',
+    'newThreadEachRun',
     'selection',
     'agent',
     'mode',
@@ -967,10 +967,10 @@ export function asScheduledJobPatch(v: unknown): {
   enabled?: boolean
   threadId?: string | null
   projectId?: string | null
-  createThread?: boolean
+  newThreadEachRun?: boolean
   selection?: ModelOverride | null
   agent?: ScheduledJobAgent | null
-  permissionMode?: PermissionMode | null
+  permissionMode?: PermissionMode
   workspace?: ScheduledJobWorkspace | null
   repeat?: { times?: number } | null
   tellMe?: TellMe
@@ -985,7 +985,7 @@ export function asScheduledJobPatch(v: unknown): {
     'enabled',
     'threadId',
     'projectId',
-    'createThread',
+    'newThreadEachRun',
     'selection',
     'agent',
     'mode',
@@ -1009,12 +1009,11 @@ export function asScheduledJobPatch(v: unknown): {
   else if (o.threadId !== undefined) patch.threadId = asString(o.threadId, 'threadId', 256)
   if (o.projectId === null) patch.projectId = null
   else if (o.projectId !== undefined) patch.projectId = asString(o.projectId, 'projectId', 256)
-  if (o.createThread !== undefined) patch.createThread = asBoolean(o.createThread, 'createThread')
+  if (o.newThreadEachRun !== undefined) patch.newThreadEachRun = asBoolean(o.newThreadEachRun, 'newThreadEachRun')
   // `null` clears the field: the job goes back to the default.
   if (o.selection === null) patch.selection = null
   else if (o.selection !== undefined) patch.selection = asJobSelection(o.selection)
-  if (o.permissionMode === null) patch.permissionMode = null
-  else if (o.permissionMode !== undefined) patch.permissionMode = asJobPermissionMode(o.permissionMode)
+  if (o.permissionMode !== undefined) patch.permissionMode = asJobPermissionMode(o.permissionMode)
   if (o.workspace === null) patch.workspace = null
   else if (o.workspace !== undefined) patch.workspace = asJobWorkspace(o.workspace)
   if (o.tellMe !== undefined) patch.tellMe = asTellMe(o.tellMe)

@@ -8,8 +8,8 @@ import { computerWords } from './botMessages'
  * it keeps each message waiting (the sender's outbox), its bots feed tells each computer that reaches the sending bot how
  * many wait for it (`BotFeedRow.outbox`), and that computer pulls them over the link it already reads the bot through
  * (`bots.botMessage.outbox`), checks each against its own records, delivers it as outside text, and says what became of
- * it (`bots.botMessage.outboxOutcome`). So a bot's Devices list stays the only way in: the computer that owns the
- * receiving bot fetches, and the sender's computer learns nothing of it but its name when a tag reaches it.
+ * it (`bots.botMessage.outboxOutcome`). So the computer that owns the receiving bot fetches, and the sender's computer
+ * learns nothing of it but its name when a tag reaches it.
  *
  * Three kinds, text only (no files, tool calls, threads or memory):
  * - `reply`: an answer to a message the other bot sent first (`replyChannel`), up to `MAX_REPLIES_PER_MESSAGE` per
@@ -71,13 +71,18 @@ export interface BotOutboxItem {
    * computers.
    */
   messageId?: string
+  /**
+   * The other devices it came from, by what every computer knows each by, as in a call's `startedFrom`. A computer that
+   * does not say it reads them (`readsStarters` in its pull) is offered no such message.
+   */
+  startedFrom?: string[]
 }
 
 /**
  * The method a computer carries a message on with, between two bots of the owner's other computers that it reaches and
  * that do not reach each other (docs/bots.md, "Carried by a device that reaches both"). It pulled the message from the
  * sending bot's outbox over its own link, and gives it to the receiving bot's computer over its own link: that computer
- * checks this computer's bot access there and the bot's Devices, as for any other call, and the bot's switch.
+ * checks this computer's bot access there and that the bot isn't private, as for any other call, and the bot's switch.
  */
 export const BOT_CARRY_METHOD = 'bots.botMessage.carry'
 

@@ -4,6 +4,7 @@ import { acceptsMove, foldedInto, foldedTarget, type MoveResult } from '../../..
 import { piProviderIdOf } from '../../../shared/providerInstances'
 import { applySnapshot } from '../../lib/providerSnapshots'
 import { Modal } from '../ui/Modal'
+import { Checkbox } from '../ui/Tick'
 import { SettingsRow } from '../settings/SettingsRow'
 import { useAsyncAction } from './parts'
 import { DRIVER_INFO } from './providerView'
@@ -220,7 +221,7 @@ export function MoveProviderDialog({
           </div>
           {offerKey ? (
             <label className="prov-check-row">
-              <input type="checkbox" checked={copyKey} onChange={(event) => setCopyKey(event.target.checked)} />
+              <Checkbox checked={copyKey} onChange={(event) => setCopyKey(event.target.checked)} />
               <span>{kind ? 'Copy my API key' : `Use the same API key for ${agentLabel}`}</span>
             </label>
           ) : (

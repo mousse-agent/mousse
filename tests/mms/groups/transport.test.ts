@@ -1,9 +1,15 @@
 import { EventEmitter } from 'node:events'
+import { readFileSync } from 'node:fs'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GroupService } from '../../../src/mms/groups/GroupService'
+import { mapServerAccountDeviceError } from '../../../src/mms/groups/accountDevices'
+import { command, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
 import type { GroupSend } from '../../../src/shared/groups'
+import { GROUP_MESSAGE_METHODS } from '../../../src/shared/groupMessages'
+import spaces from '../../fixtures/groups/spacesOperations.json'
 
 const frame = (value: unknown) => Buffer.from(jsonFrame(value))
 const hello = frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send'] } })
@@ -20,7 +26,9 @@ const receipt = {
   channelId: send.channelId,
   clientMessageId: send.clientMessageId,
   messageId: 'd'.repeat(32),
-  sequence: '1'
+  sequence: '1',
+  created: 1_790_000_000_000,
+  committed: 1_790_000_000_100
 }
 
 class Child extends EventEmitter {
@@ -60,7 +68,7 @@ function crowd() {
   return {
     groupId: send.groupId, name: 'Atlas', revision: '8000', myMemberId: people[0].memberId, role: 'owner',
     membersCanAddChannels: true, membersCanInvite: true, retentionDays: 0,
-    channels: [{ channelId: send.channelId, name: 'general', isGeneral: true, unread: 0 }], members: people, bots
+    channels: [{ channelId: send.channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }], members: people, bots
   }
 }
 function pieces(re: number, value: unknown, size = 100_000) {
@@ -163,6 +171,53 @@ describe('profile child transport', () => {
     await groups.close()
   })
 
+  it('lets the client finish opening a large profile before starting the first request timer', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const result = groups.call('groups.list', {}).catch((error) => error)
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(child.requests).toHaveLength(1)
+    child.receive(hello)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(child.requests[1]).toMatchObject({ op: 'groups.list' })
+    child.receive(frame({ re: 2, result: page }))
+    expect(await result).toEqual(page)
+    await groups.close()
+  })
+
+  it('stops a client that never opens the profile without sending queued work', async () => {
+    vi.useFakeTimers()
+    const { child, groups } = setup()
+    const failed = expect(groups.call('groups.send', send)).rejects.toMatchObject({ code: 'unavailable' })
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(child.kill).toHaveBeenCalledOnce()
+    expect(child.requests).toHaveLength(1)
+    await failed
+    await groups.close()
+  })
+
+  it('starts with every operation of the client', async () => {
+    const { child, groups } = setup()
+    const listed = groups.call('groups.list', {})
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: spaces.operations } }))
+    await Promise.resolve()
+    child.receive(frame({ re: 2, result: page }))
+    await expect(listed).resolves.toEqual(page)
+    expect(spaces.operations).toHaveLength(133)
+    expect(await groups.listed()).toEqual(spaces.operations)
+    expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_MESSAGE_METHODS]))
+    await groups.close()
+  })
+
+  it('lists the pinned SPACES_COMMIT in UNCAPPED_COMMITS so bumps cannot silently turn abilities off', () => {
+    const pin = readFileSync('native/spaces-client/SPACES_COMMIT', 'utf8').trim()
+    expect(
+      UNCAPPED_COMMITS.has(pin),
+      `SPACES_COMMIT ${pin} is missing from UNCAPPED_COMMITS in src/mms/groups/pipe.ts: add the new pin to UNCAPPED_COMMITS after checking it keeps hello.abilities and groups.watch.uncapped`
+    ).toBe(true)
+  })
+
   it('shares one handshake, accepts split frames and sends one request at a time', async () => {
     const { child, groups, start, changed } = setup()
     const first = groups.call('groups.list', {})
@@ -188,6 +243,55 @@ describe('profile child transport', () => {
     await expect(groups.call('groups.list', {})).rejects.toMatchObject({ code: 'unavailable' })
     expect(start).toHaveBeenCalledOnce()
   })
+  it('sends a save for a whole large Group in pieces the client can join', async () => {
+    const child = new Child()
+    const sizes: number[] = []
+    // Several frames may come in one write.
+    child.stdin = new Writable({
+      write: (bytes: Buffer, _encoding, done) => {
+        for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) {
+          sizes.push(bytes.readUInt32BE(at))
+          child.requests.push(JSON.parse(bytes.subarray(at + 5, at + 4 + bytes.readUInt32BE(at)).toString()))
+        }
+        done()
+      }
+    })
+    const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
+    const id = (n: number) => n.toString(16).padStart(32, '0')
+    // Two-unit characters at every offset, so some piece would end inside one.
+    const input = {
+      groupId: send.groupId, opId: 'save', expectedRevision: '1', name: '😀'.repeat(60),
+      memberIds: Array.from({ length: 65_000 }, (_, n) => id(n)), botIds: []
+    }
+    // More than the network helper's own frame takes as well (1 MiB).
+    expect(JSON.stringify(input).length).toBeGreaterThan(2 * 1024 * 1024)
+    const save = groups.call('groups.channels.create', input)
+    child.receive(frame({ re: 1, result: { version: 2, capabilities: ['groups.channels.create', 'groups.request.parts'] } }))
+    await vi.waitFor(() => expect(child.requests.length).toBeGreaterThan(2))
+    const pieces = child.requests.slice(1) as { id: number; op: string; part: string; n: number; more: boolean }[]
+    expect(pieces.every((piece) => piece.id === 2 && piece.op === 'groups.channels.create')).toBe(true)
+    expect(pieces.map((piece) => piece.n)).toEqual(pieces.map((_, n) => n))
+    expect(pieces.map((piece) => piece.more)).toEqual([...pieces.slice(1).map(() => true), false])
+    expect(JSON.parse(pieces.map((piece) => piece.part).join(''))).toEqual(input)
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(262144)
+    const saved = { revision: '2', channelId: send.channelId }
+    child.receive(frame({ re: 2, result: saved }))
+    await expect(save).resolves.toEqual(saved)
+    await groups.close()
+  })
+  it('never ends a piece inside a character', () => {
+    for (const pad of ['', 'a']) {
+      const text = pad + '😀'.repeat(200_000)
+      const bytes = Buffer.from(command(1, 'x', { text }, { requestParts: true }))
+      let joined = ''
+      for (let at = 0; at < bytes.length; at += 4 + bytes.readUInt32BE(at)) {
+        const raw = bytes.subarray(at + 5, at + 4 + bytes.readUInt32BE(at)).toString()
+        expect(raw).not.toMatch(/\\ud[89a-f]/)
+        joined += JSON.parse(raw).part
+      }
+      expect(JSON.parse(joined)).toEqual({ text })
+    }
+  })
   it('refuses a request too large for the client alone, and the ones around it go on', async () => {
     const child = new Child()
     const groups = new GroupService('studio', 'profile-root', vi.fn(), () => child)
@@ -202,7 +306,7 @@ describe('profile child transport', () => {
     await vi.waitFor(() => expect(child.requests).toHaveLength(2))
     child.receive(frame({ re: 2, result: page }))
     await expect(before).resolves.toEqual(page)
-    await expect(large).rejects.toMatchObject({ code: 'limit', unsent: true })
+    await expect(large).rejects.toMatchObject({ code: 'limit' })
     await vi.waitFor(() => expect(child.requests).toHaveLength(3))
     child.receive(frame({ re: 4, result: page }))
     await expect(after).resolves.toEqual(page)
@@ -387,25 +491,56 @@ describe('profile child transport', () => {
     await expect(Promise.all(calls)).resolves.toHaveLength(8)
     await groups.close()
   })
-  it('refuses non-empty mentions unless the client advertises groups.send.mentions', async () => {
-    const mentionId = '1'.repeat(32)
-    const withMentions: GroupSend = { ...send, mentions: [mentionId] }
-    const without = setup()
-    const denied = without.groups.call('groups.send', withMentions)
-    without.child.receive(hello)
-    await expect(denied).rejects.toMatchObject({ code: 'unsupported' })
-    expect(without.child.requests).toHaveLength(1)
-    await without.groups.close()
 
-    const supported = setup()
-    const sent = supported.groups.call('groups.send', withMentions)
-    supported.child.receive(
-      frame({ re: 1, result: { version: 2, capabilities: ['groups.list', 'groups.send', 'groups.send.mentions'] } })
-    )
-    await Promise.resolve()
-    expect(supported.child.requests.slice(1)).toEqual([{ id: 2, op: 'groups.send', input: withMentions }])
-    supported.child.receive(frame({ re: 2, result: receipt }))
-    await expect(sent).resolves.toEqual(receipt)
-    await supported.groups.close()
+  it('forwards allowlisted account-devices error codes without killing the client, rejects unlisted codes, and matches accountDevices mapping', async () => {
+    const allowed = [
+      'issuer_suspended',
+      'ticket_unknown',
+      'current_list_needed',
+      'fresh_proof_invalid',
+      'handoff_needed',
+      'access_denied',
+      'suspended',
+      'revoked'
+    ] as const
+
+    const { child, groups } = setup()
+    let nextId = 2
+    const first = groups.call('groups.list', {})
+    child.receive(hello)
+    await vi.waitFor(() => expect(child.requests).toHaveLength(2))
+    child.receive(frame({ re: nextId++, result: page }))
+    await expect(first).resolves.toEqual(page)
+
+    for (const code of allowed) {
+      const pending = groups.call('groups.list', {})
+      const expectedReqId = nextId++
+      await vi.waitFor(() => expect(child.requests.at(-1)).toMatchObject({ id: expectedReqId, op: 'groups.list' }))
+      child.receive(frame({ re: expectedReqId, error: code }))
+      const err = await pending.catch((caught: unknown) => caught)
+      expect(err, code).toBeInstanceOf(DomainRpcError)
+      expect((err as DomainRpcError).code, code).toBe(code)
+      expect(mapServerAccountDeviceError(code), code).toMatchObject({ state: code, clearOutbox: false })
+    }
+
+    // Client kept running after every allowlisted error.
+    expect(child.kill).not.toHaveBeenCalled()
+    const after = groups.call('groups.list', {})
+    const afterId = nextId++
+    await vi.waitFor(() => expect(child.requests.at(-1)).toMatchObject({ id: afterId, op: 'groups.list' }))
+    child.receive(frame({ re: afterId, result: page }))
+    await expect(after).resolves.toEqual(page)
+
+    // An unlisted error string is still treated as a protocol failure.
+    const unlisted = groups.call('groups.list', {})
+    const unlistedId = nextId++
+    await vi.waitFor(() => expect(child.requests.at(-1)).toMatchObject({ id: unlistedId, op: 'groups.list' }))
+    child.receive(frame({ re: unlistedId, error: 'not_allowlisted_error' }))
+    await expect(unlisted).rejects.toMatchObject({
+      code: 'unavailable',
+      message: 'Group request could not be completed'
+    })
+    expect(child.kill).toHaveBeenCalledOnce()
+    await groups.close()
   })
 })

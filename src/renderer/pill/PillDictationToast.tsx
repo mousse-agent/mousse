@@ -1,8 +1,10 @@
 import { useEffect, useState, type CSSProperties } from 'react'
 import type { KeyFailure } from '../../shared/pillTextDelivery'
+import type { MissingSpeech } from '../dictation/missingSpeech'
 import { Copy, X } from '../lib/icons'
+import { normalizeTranscriptionError } from '../utils/voiceErrors'
 import { copyText, useToastHeight } from './PillToast'
-import { clearPillDictationToast, dismissPillDictationToast, undoPillDictation, type PillDictationToast as Toast } from './pillDictation'
+import { clearPillDictationToast, dismissPillDictationToast, hearMissingPillDictation, undoPillDictation, type PillDictationToast as Toast } from './pillDictation'
 
 /** How long "Copied" shows, as in the app's toast. */
 const COPIED_MS = 1_400
@@ -44,13 +46,18 @@ function CopyButton({ text }: { text: string }) {
  * - Not typed: the pill was hidden or taken by another mode after Done, so the text was kept instead.
  * - Nothing heard.
  * - Why dictation could not start or could not transcribe; a missing model offers Open Mousse.
- * Under any of them, or alone, the text that was neither typed nor copied, with Copy (rule 9).
+ * Under any of them, or alone, the text that was neither typed nor copied, with Copy (rule 9), and why part of a
+ * recording could not be heard, with Retry.
  * Typed and Nothing heard leave after `seconds` while nobody is on them, and kept text stays; the rest stay until ×,
  * which also lets kept text go. Nothing here takes focus (rule 10).
  */
-export function PillDictationToast({ toast, kept, style, placed, seconds, transient, onHeight }: {
+export function PillDictationToast({ toast, kept, missing, hearing, style, placed, seconds, transient, onHeight }: {
   toast: Toast | null
   kept: string | null
+  /** The last recording with a part that could not be heard. */
+  missing: MissingSpeech | undefined
+  /** That part is being tried again. */
+  hearing: boolean
   style: CSSProperties
   /** Main has made the window room for it: until then it is laid out, to be measured, but not shown. */
   placed: boolean
@@ -69,7 +76,7 @@ export function PillDictationToast({ toast, kept, style, placed, seconds, transi
     return () => clearTimeout(timer)
   }, [timed, held, placed, seconds, toast])
 
-  const tone = toast?.kind === 'error' || toast?.kind === 'failed' ? 'error' : toast?.kind === 'copied' || toast?.kind === 'interrupted' ? 'attention' : 'neutral'
+  const tone = missing || toast?.kind === 'error' || toast?.kind === 'failed' ? 'error' : toast?.kind === 'copied' || toast?.kind === 'interrupted' ? 'attention' : 'neutral'
   const paste = window.mousse.platform === 'darwin' ? 'Cmd+V' : 'Ctrl+V'
   const openMousse = () => {
     dismissPillDictationToast()
@@ -139,6 +146,11 @@ export function PillDictationToast({ toast, kept, style, placed, seconds, transi
               )}
             </>
           )}
+          {missing && (
+            <div className="pill-toast-error">
+              <span className="ui-toast-title">{normalizeTranscriptionError(missing).message}</span>
+            </div>
+          )}
           {kept && (
             <>
               {toast?.kind === 'interrupted' && (
@@ -148,10 +160,13 @@ export function PillDictationToast({ toast, kept, style, placed, seconds, transi
               )}
               {toast?.kind !== 'failed' && toast?.kind !== 'interrupted' && <div className="pill-toast-question">Not typed</div>}
               <div className="pill-toast-reply pill-dictation-kept">{kept}</div>
-              <div className="ui-toast-tools pill-toast-tools">
-                <CopyButton text={kept} />
-              </div>
             </>
+          )}
+          {(kept || missing) && (
+            <div className="ui-toast-tools pill-toast-tools">
+              {kept && <CopyButton text={kept} />}
+              {missing && <button type="button" className="ui-toast-action" disabled={hearing} onClick={() => void hearMissingPillDictation()}>Retry</button>}
+            </div>
           )}
         </div>
         <span className="ui-toast-corner">

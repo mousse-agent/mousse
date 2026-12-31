@@ -1,147 +1,137 @@
 /**
- * Settings → Devices of another of the user's computers: what that computer shows of its own Devices page to this one
- * (`devices.read`), and the four changes it takes from it (`devices.policy`, `devices.block`, `devices.remove`,
- * `devices.workOnThreads`). The computer that is read decides everything here, from its own policy row for the caller
- * (`devicesAccess`); this computer only shows what it answered.
+ * How a computer is connected to each of its devices, for its Devices page as another computer shows it (`devices.read`).
+ * What each may do there is `deviceAccess.list` (`shared/access.ts`). Whoever reads the one reads the other, and changes
+ * both: what a device may do (`deviceAccess.*`), the ways to it (`devices.way`), what waits for a yes there
+ * (`devices.answer`), what that computer asks for (`devices.ask`) and which version a device runs (`devices.update`).
  */
-import { accessPresetOf } from '../net/accessPresets'
-import type { AgentReach, BridgeNodePolicy } from '../net/local'
-import type { PermissionMode } from '../permissionMode'
-
-/** The routed rows: one read and one durable write per owner operation. */
-export const REMOTE_DEVICES_METHODS = [
-  'devices.read',
-  'devices.policy',
-  'devices.block',
-  'devices.remove',
-  'devices.workOnThreads'
-] as const
-export type RemoteDevicesMethod = (typeof REMOTE_DEVICES_METHODS)[number]
-export type RemoteDevicesWrite = Exclude<RemoteDevicesMethod, 'devices.read'>
-
-/** What the caller may do with that computer's Devices page: change it, view it, or nothing (it is not shown). */
-export type RemoteDevicesLevel = 'full' | 'read' | 'none'
+import type { AskedLevel, GivenAccess } from '../access'
+import type { DeviceAsk } from '../netEngine/asks'
+import type { LinkFacts } from '../netEngine/deviceState'
+import type { DeviceWay, NetEngineDevice, NetEngineDirectMiss } from '../netEngine/local'
+import type { RemoteWay } from '../netEngine/pairWays'
+import type { SelfUpdateReport } from '../updates'
 
 /**
- * The one rule, run on the computer that is read, on every read and every write: its own row for the caller. Blocked,
- * or "Let my other devices work here" off, is nothing; Full control (its control fields, `accessPresetOf`) and not
- * blocked may change; every other row, Custom included, may view.
+ * What a Devices page draws a pairing from, that computer's own page and the same page from afar alike. Nothing in it
+ * says where a device is: no address, relay, SSH name or key.
  */
-export function devicesAccess(
-  policy: Pick<BridgeNodePolicy, 'blocked' | 'terminal' | 'editor' | 'maxPermissionMode' | 'agentReach' | 'work'>,
-  workOnThreads: boolean
-): RemoteDevicesLevel {
-  if (policy.blocked || !workOnThreads) return 'none'
-  return accessPresetOf(policy) === 'full' ? 'full' : 'read'
+export type RemoteLink = Pick<
+  NetEngineDevice,
+  keyof LinkFacts | 'access' | 'deviceKind' | 'fromAccount' | 'automaticComputer' | 'onAccount' | 'waysOff' | 'route' | 'transport' | 'rttMs' | 'dialledThere'
+> & {
+  /** The start of its network id, to tell two devices of one name apart. */
+  shortId?: string
+  directMisses?: Array<Pick<NetEngineDirectMiss, 'kind' | 'why' | 'at'>>
 }
 
-/** The fields one `devices.policy` may change: what the access rows and Limits set. Block has its own write. */
-export interface RemoteDevicePolicyChange {
-  maxPermissionMode?: PermissionMode
-  terminal?: boolean
-  editor?: boolean
-  agentReach?: AgentReach
-  work?: boolean
-}
-export const REMOTE_POLICY_FIELDS: ReadonlyArray<keyof RemoteDevicePolicyChange> = [
-  'maxPermissionMode',
-  'terminal',
-  'editor',
-  'agentReach',
-  'work'
-]
+/** The facts of a link that travel as they are. */
+export const LINK_FIELDS = [
+  'state',
+  'online',
+  'access',
+  'deviceKind',
+  'fromAccount',
+  'automaticComputer',
+  'onAccount',
+  'notAccepted',
+  'keyReplaced',
+  'unfinished',
+  'linkValid',
+  'stuck',
+  'certificateWindow',
+  'sshParked',
+  'unreachable',
+  'direction',
+  'waysOff',
+  'route',
+  'transport',
+  'rttMs',
+  'dialledThere'
+] as const satisfies ReadonlyArray<keyof RemoteLink>
 
-/** One device of that computer's list, as its page shows it. Never its keys, addresses, routes, SSH records or invitations. */
+/**
+ * One device of that computer's list, as its page shows it, however many pairings with it there are. Never its keys,
+ * addresses, SSH records or invitations.
+ */
 export interface RemoteDevice {
   device: string
+  /** Other pairings there with the same device: Remove takes them too. */
+  others: string[]
   name: string
   kind: 'computer' | 'phone'
-  /** Which way the pairing works there: `in`, it uses that computer; `out`, that computer uses it. */
-  direction: 'both' | 'in' | 'out'
   online: boolean
   version?: string
   platform?: string
-  /** What that computer lets this device do there. */
-  policy: BridgeNodePolicy
-  /** The revision of `policy` there; a write names the one it saw. */
-  revision: string
-  /** This row is the computer that reads it. */
+  /** Its version beside that computer's own. */
+  olderThanThis?: boolean
+  newerThanThis?: boolean
+  otherChannel?: boolean
+  /** Never why it can't update itself: those are its own words, which can name a path. */
+  update?: Pick<SelfUpdateReport, 'channel' | 'self' | 'requests' | 'rollback'>
+  /** It is the computer that reads this, or could be: that one is updated on itself. */
   caller?: true
-  /** Its removal there started and has not finished (Remove again finishes it). */
-  removing?: true
+  lastSeenAt?: number
+  /** It can be removed from here: not a device on that computer's Mousse ID, which only its owner takes off that. */
+  removable?: true
+  /** Its pairing there; none for a device of the old networking. */
+  link?: RemoteLink
+  /** The ways the two connect by, and the kind of route tried when they don't. */
+  ways?: RemoteWay[]
+  tried?: NonNullable<NetEngineDevice['route']>
 }
 
-/** That computer's Devices page for this one. */
 export interface RemoteDevicesView {
-  v: 1
-  level: Exclude<RemoteDevicesLevel, 'none'>
+  /** That computer's clock when it answered: the times in `devices` are its own. */
+  now: number
+  /** The Mousse it runs, and its system. */
+  about: { version: string; platform: string }
   devices: RemoteDevice[]
-  /** "Let my other devices work here" there, and its revision. */
-  workOnThreads: { on: boolean; revision: string }
+  /** The devices that wait for a yes there. */
+  asks: RemoteAsk[]
 }
-
-/** The answer to a write: what that computer holds now. `applied: false` is saved there but not applied yet. */
-export interface RemoteDevicesReceipt {
-  applied: boolean
-  /** The row as it is stored now (none after Remove). */
-  device?: RemoteDevice
-  removed?: true
-  /** Remove started but did not finish there: the row stays, `removing`, until Remove again finishes it. */
-  removing?: true
-  workOnThreads?: { on: boolean; revision: string }
-  /** The change ended the caller's own Full control there (it was confirmed): later reads of the page are refused. */
-  cut?: true
-}
-
-/** Refusal codes a write gets from that computer besides the usual ones. */
-export const DEVICES_CHANGED_THERE = 'changed_there'
-export const DEVICES_NEEDS_CONFIRM = 'needs_confirm'
-
-/** A short, stable revision of a value (FNV-1a over its JSON), the same on both computers. */
-export function shortRevision(value: unknown): string {
-  const text = JSON.stringify(value)
-  let hash = 0x811c9dc5
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(36)
-}
-
-/** The revision of one policy row: every field it holds, in one order. */
-export const policyRevision = (policy: BridgeNodePolicy): string =>
-  shortRevision([
-    policy.blocked,
-    policy.maxPermissionMode,
-    policy.terminal,
-    policy.editor,
-    policy.agentReach ?? null,
-    policy.work ?? null
-  ])
-
-export const workOnThreadsRevision = (on: boolean): string => shortRevision(['workOnThreads', on])
-
-/** A write the target is about to apply, as `cutsCaller` reads it. */
-export type RemoteDevicesOperation =
-  | { kind: 'policy'; device: string; change: RemoteDevicePolicyChange }
-  | { kind: 'block'; device: string; blocked: boolean }
-  | { kind: 'remove'; device: string }
-  | { kind: 'workOnThreads'; enabled: boolean }
 
 /**
- * Whether a write ends the caller's own Full control there: its own row stops being Full or is blocked or removed, or
- * "Let my other devices work here" turns off. Only that computer can give it back, so the target refuses it unless a
- * person confirmed it. Run on the target with its own rows.
+ * A request that waits there, by an id made for telling it: the one the engine gives a phone of the Mousse ID holds its
+ * keys. Never its keys or its invitation. One of the older network (`held`) is answered on that computer only.
  */
-export function cutsCaller(operation: RemoteDevicesOperation, caller: string, callerPolicy: BridgeNodePolicy): boolean {
-  switch (operation.kind) {
-    case 'workOnThreads':
-      return !operation.enabled
-    case 'remove':
-      return operation.device === caller
-    case 'block':
-      return operation.device === caller && operation.blocked
-    case 'policy':
-      return operation.device === caller && accessPresetOf({ ...callerPolicy, ...operation.change }) !== 'full'
-  }
+export type RemoteAsk = Pick<DeviceAsk, 'kind' | 'node' | 'request' | 'name' | 'profile' | 'phone' | 'platform' | 'shortId' | 'wants' | 'letting'>
+
+/** `devices.answer`: one open request by its id, and what the device may do from now on, or a no without it. */
+export interface AskAnswer {
+  request: string
+  access?: GivenAccess
+}
+
+/** `devices.ask`: that computer asks `device` for `level` there, which only that device can give; without a level it takes its request back. */
+export interface AskThere {
+  device: string
+  level?: AskedLevel
+}
+
+/**
+ * What `devices.way` does with the ways of one device, each as that computer's own page does it: use this one first, pick
+ * by itself again, connect again now, and one way off or on for both directions.
+ */
+export const WAY_STEPS = ['use', 'automatic', 'retry', 'off', 'on'] as const
+export type WayStep = (typeof WAY_STEPS)[number]
+/** `{ device, do, way? }`: a way by its kind, never where it leads. The two that are about every way name none. */
+export interface WayChange {
+  device: string
+  do: WayStep
+  way?: DeviceWay
+}
+export const namesWay = (step: WayStep): boolean => step !== 'automatic' && step !== 'retry'
+
+/** What `devices.update` does: get the version that computer runs, or the one the device kept, ready there; then install it, or not. */
+export const UPDATE_STEPS = ['update', 'back', 'install', 'cancel'] as const
+/**
+ * `devices.update`, whose steps never name a version, and are answered with a `RemoteUpdateStatus`. The last two name the
+ * request (`job`) the first two were answered with; `install` says how many running turns were confirmed.
+ * `devices.updateStatus` tells how far that request is, or without one asks the device again what it runs.
+ */
+export interface UpdateChange {
+  device: string
+  do: (typeof UPDATE_STEPS)[number]
+  job?: string
+  runningTurns?: number
 }

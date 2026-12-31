@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { OFF_THE_DESKTOP } from './support/offTheDesktop'
 
 /** `reported`: the deltas the applet reported for the conversation; `hostTop`: how far the page around it scrolled. */
 interface Turn { reported: number[]; hostTop: number; scrolled: { box: number; contain: number; root: number }; zoom: number }
@@ -19,6 +20,14 @@ interface Evidence {
   /** The width of a short page, by what its style says of the page's overflow. */
   widths: Record<'plain' | 'visible' | 'auto' | 'hidden', number>
   wheel: Record<'body' | 'innerWithRoom' | 'innerAtEnd' | 'innerAtTopGoingUp' | 'containAtEnd' | 'control', Turn>
+  /** What each page's text brought to the app: one that asks unpressed, one that asks when pressed. */
+  handed: { unasked: string[]; asked: string[] }
+  /** Two applets out of sight: one that animates, one that does nothing. */
+  rest: { animatedInSight: boolean; stillInSight: boolean; drawnAsleep: number; nearInSight: boolean; backInSight: boolean; drawsAgain: boolean }
+  /** Six applets: which ran while all were near the screen, and once all had left it, the first pressed before. */
+  many: { nearby: string; away: string; ended: string }
+  /** Detailed drawings, one of which the applet itself hides and one it copies as the page starts. */
+  staged: { atStart: number; hidden: string[]; drawings: number }
   watchdog: { timersPaused: boolean; pausedErrors: string[]; pausedAlive: boolean; loopStoppedAfterMs: number | null; loopError: string | null }
 }
 
@@ -33,7 +42,7 @@ beforeAll(async () => {
     await build({ entryPoints: [resolve('tests/fixtures/applet-runtime-input/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', logLevel: 'silent', external: ['electron'] })
     const env: NodeJS.ProcessEnv = { ...process.env, MOUSSE_APPLET_INPUT_DIRECTORY: directory }
     delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
     child.stderr!.on('data', (bytes) => { output = (output + bytes.toString()).slice(-32768) })
@@ -115,6 +124,29 @@ describe('a wheel turn over an applet', () => {
     expect(evidence.wheel.containAtEnd.reported).toEqual([])
     expect(evidence.wheel.control.reported).toEqual([])
     expect(evidence.wheel.control.zoom).toBe(1)
+  })
+})
+
+describe('text an applet hands back', () => {
+  it('is passed on once for each press in it, also a moment later, and never without one', () => {
+    expect(evidence.handed.asked).toEqual(['now 1', 'now 2', 'later'])
+    expect(evidence.handed.unasked).toEqual([])
+  })
+})
+
+describe('an applet out of sight', () => {
+  it('sleeps when it animates and wakes when it comes back; one that does nothing stays drawn', () => {
+    expect(evidence.rest).toEqual({ animatedInSight: false, stillInSight: true, drawnAsleep: 0, nearInSight: false, backInSight: true, drawsAgain: true })
+  })
+
+  it('keeps running near the screen, however many there are; away from it only the last few do, and one that was pressed', () => {
+    expect(evidence.many).toEqual({ nearby: 'abcdef', away: 'adef', ended: 'bc' })
+  })
+})
+
+describe('detailed drawings shown a few at a time', () => {
+  it('are all shown in the end, except one the applet hid itself', () => {
+    expect(evidence.staged).toEqual({ atStart: 4, hidden: ['d3'], drawings: 5 })
   })
 })
 

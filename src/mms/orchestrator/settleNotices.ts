@@ -430,8 +430,6 @@ function unreachablePhrase(status: string, computer: string): string {
       return `can no longer be followed from here: ${reason === 'blocked' ? `${computer} refused this device` : reason === 'setting_off' ? `works on threads is off on ${computer}` : `${computer} does not share its threads with this computer any more`}. ${stopped}`
     case 'computer_outdated':
       return `can no longer be followed from here: Mousse on ${computer} is too old to report on it. Update Mousse there; until then Mousse does not watch it.`
-    case 'computer_not_allowed':
-      return `is no longer followed: ${computer} no longer lets this computer's agents read it (Settings → Devices on ${computer}), so Mousse stopped watching it.`
     default:
       return `can no longer be followed from here (${code ?? 'refused'}). ${stopped}`
   }

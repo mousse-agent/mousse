@@ -39,7 +39,6 @@ class GatedClaude implements ProviderAdapter {
     const providerRef = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
     sink.providerRef(providerRef)
     if (this.gated) await new Promise<void>((resolve) => this.gates.push(resolve))
-    host.context.headEntryIdAfterTurn('ok')
     return { text: 'ok', aborted: false, modelName: input.model, totalResponseTimeMs: 1, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextSignature: 's', nativeMessages: [], providerRef }
   }
 
@@ -94,7 +93,7 @@ describe('execution bindings', () => {
     authChecks = 0
     clock = Date.now()
     stored = { claude: { driver: 'claude', enabled: true }, codex: { driver: 'codex', enabled: true } }
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
     const auth = async () => {
       authChecks += 1
       return { state: 'signed_in' as const, ...(subject ? { subject } : {}) }

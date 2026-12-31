@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * About this bot (bot-ui §4.8): the whole mouse beside what it does now, its model, context and cache; then sections
- * that fold (Context opens by default): Instructions, Can use and Automations, each item with a Remove that asks first;
- * Reminders, Memory, Runs on; Pause and Delete.
+ * About this bot (bot-ui §4.8): the mouse beside what it does now, with Pause and Delete; its context and cache; its
+ * model; then one line for each page (Instructions, Can use, Devices, Automations, Reminders), which opens in the list's
+ * place, and Memory.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -10,10 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FAKE_MOUSSE_TEXT, fakeBots, installPreload, summary, type FakeBots } from './fakeBotsClient'
 import { model } from '../providerSnapshotFixture'
 import type { BotSandboxView } from '../../src/shared/bots/personal/sandbox'
+import type { AccessRow, BotDeviceSharing } from '../../src/shared/access'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const { BotAboutPanel, nextRunText, reminderWhenText } = await import('../../src/renderer/components/bots/BotAboutPanel')
+const { sharingOf } = await import('../../src/renderer/components/bots/BotDevices')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { BotDialogs } = await import('../../src/renderer/components/bots/BotDialogs')
 const { useBotSandbox } = await import('../../src/renderer/stores/botSandboxStore')
@@ -25,9 +27,9 @@ const botsInitial = useBotsStore.getInitialState()
 const bot = summary('b1', { name: 'Inbox helper', description: 'Tells me which emails need a reply.', look: { colour: 'green', accessory: 'scarf' } })
 const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>('button')].find((element) => element.getAttribute('aria-label') === label || element.textContent === label)
 const click = async (element: Element | undefined) => { await act(async () => { (element as HTMLElement).click() }); await act(async () => {}) }
-/** A section, found by its heading as a person reads it. */
-const section = (title: string) => [...host.querySelectorAll('.bot-about-fold')].find((element) => element.querySelector('.bot-about-fold-title')?.textContent === title)
-const ALL_OPEN = ['context', 'prompt', 'permissions', 'automations', 'reminders', 'setup']
+/** A line of the panel's list, found by its name as a person reads it. */
+const line = (title: string) => [...host.querySelectorAll<HTMLButtonElement>('.bot-about-nav-row')].find((element) => element.querySelector('.bot-about-nav-title')?.textContent === title)
+const openPage = (title: string) => click(line(title))
 async function show(current = bot) {
   fake.bots = [current]
   await act(async () => root.render(createElement(BotAboutPanel, { bot: current })))
@@ -35,8 +37,6 @@ async function show(current = bot) {
 }
 
 beforeEach(() => {
-  // Most cases read a section's contents: every section opens, as if the owner had opened them before.
-  window.localStorage.setItem('mousse-profile-default-mousse:bot-about-open', JSON.stringify(ALL_OPEN))
   fake = fakeBots({
     details: {
       b1: {
@@ -110,6 +110,7 @@ describe('About this bot', () => {
     fake.bots = [bot]
     await act(async () => root.render(createElement('div', null, createElement(BotAboutPanel, { bot }), createElement(BotDialogs))))
     await act(async () => {})
+    await openPage('Can use')
     const toggle = () => host.querySelector<HTMLButtonElement>('[role="switch"][aria-label="Allow everything"]')!
     expect(toggle().getAttribute('aria-checked')).toBe('false')
     await click(toggle())
@@ -122,14 +123,16 @@ describe('About this bot', () => {
     expect(fake.calls).toContainEqual(['setPermission', 'b1', 'full_trust', true])
     expect(host.querySelector('[role="dialog"]')).toBeNull()
     expect(toggle().getAttribute('aria-checked')).toBe('true')
-    expect(section('Can use')?.querySelector('.bot-about-fold-summary')?.textContent).toBe('Everything')
     await click(toggle())
     expect(fake.calls).toContainEqual(['setPermission', 'b1', 'full_trust', false])
     expect(host.querySelector('[role="dialog"]')).toBeNull()
     // An older service sends no fullTrust: no switch.
     fake.details.b1 = { ...fake.details.b1!, fullTrust: undefined }
+    await click(button('Back'))
     useBotsStore.setState({ details: {} })
     await show()
+    await act(async () => { await useBotsStore.getState().loadDetail('b1') })
+    await openPage('Can use')
     expect(toggle()).toBeNull()
   })
 
@@ -158,6 +161,7 @@ describe("the bot's prompt in About", () => {
     useBotsStore.setState({ bots: [current] })
     await act(async () => root.render(createElement(Host)))
     await act(async () => {})
+    await openPage('Instructions')
   }
   const field = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Inbox helper\'s prompt"]')
   const body = () => host.querySelector('.bot-prompt-body')?.textContent
@@ -198,8 +202,9 @@ describe("the bot's system instructions in About", () => {
     if (current.lives) useBotsStore.setState({ bots: [current] })
     await act(async () => root.render(createElement(Host)))
     await act(async () => {})
+    await openPage('Instructions')
   }
-  const line = () => [...host.querySelectorAll<HTMLButtonElement>('.bot-sysinstr-entry')][0]
+  const entry = () => [...host.querySelectorAll<HTMLButtonElement>('.bot-sysinstr-entry')][0]
   const field = () => document.body.querySelector<HTMLTextAreaElement>('textarea[aria-label="Inbox helper\'s system instructions"]')
   const dialogButton = (label: string) => [...document.body.querySelectorAll<HTMLButtonElement>('.modal button')].find((element) => element.textContent === label)
   const type = async (value: string) => {
@@ -213,7 +218,7 @@ describe("the bot's system instructions in About", () => {
 
   it('keeps a draft made from instructions edited since on another device, and says so instead of saving over them', async () => {
     await mount()
-    await click(line())
+    await click(entry())
     await type(`${FAKE_MOUSSE_TEXT}\n- Keep it short.`)
     // A phone saves its own edit meanwhile.
     fake.systemText.b1 = `${FAKE_MOUSSE_TEXT}\n- Answer in Spanish.`
@@ -246,7 +251,7 @@ describe('the command sandbox in About', () => {
   const summary = () => [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-reach"] .settings-item')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
   const state = () => host.querySelector('[data-testid="bot-sandbox"] .bot-sandbox-open')!.textContent
   const sets = () => fake.calls.filter(([name]) => name === 'setSandbox')
-  const open = async () => click(host.querySelector('[data-testid="bot-sandbox"] .bot-sandbox-open')!)
+  const open = async () => { await openPage('Can use'); await click(host.querySelector('[data-testid="bot-sandbox"] .bot-sandbox-open')!) }
   async function again(current = bot) {
     act(() => root.unmount())
     root = createRoot(host)
@@ -267,5 +272,38 @@ describe('the command sandbox in About', () => {
     await open()
     const secrets = [...dialog()!.querySelectorAll('[data-testid="bot-sandbox-secret"]')].map((item) => `${item.querySelector('.settings-item-title')!.textContent}: ${item.querySelector('.bot-sandbox-value')!.textContent}`)
     expect(secrets).toEqual(['GITHUB_TOKEN: Only GitHub, read only', 'NPM_TOKEN: One command at a time'])
+  })
+})
+
+describe('which devices see the bot', () => {
+  const row = (device: string, over: Partial<AccessRow> = {}): AccessRow => ({ device, name: device, kind: 'computer', direction: 'both', online: true, level: 'full', projects: null, ...over })
+
+  it('chooses only devices with Full, as the page shows', () => {
+    const devices = [row('phone'), row('laptop'), row('mini', { level: 'read' })]
+    const on = (device: AccessRow) => device.device !== 'phone'
+    expect(sharingOf(devices, on, false)).toEqual({ mode: 'chosen', nodes: ['laptop'] })
+    expect(sharingOf(devices, on, true)).toEqual({ mode: 'all', except: ['phone'] })
+    expect(sharingOf(devices, () => true, true)).toEqual({ mode: 'all' })
+  })
+
+  it('Devices switches one device at a time, and leaves out those below Full', async () => {
+    let choice: BotDeviceSharing = { mode: 'chosen', nodes: ['phone', 'laptop'] }
+    const sent: unknown[] = []
+    ;(window.mousse as unknown as { platformRequest: unknown }).platformRequest = { request: async (method: string, params: { choice: BotDeviceSharing }) => {
+      if (method === 'deviceAccess.setBot') { sent.push(params); choice = params.choice }
+      return { devices: [row('phone', { kind: 'phone' }), row('laptop'), row('mini', { level: 'read' })], tickable: [], bots: [{ botId: 'b1', name: bot.name, look: bot.look, choice }] }
+    } }
+    await show()
+    await vi.waitFor(() => expect(line('Devices')?.textContent).toBe('Devices2 devices'))
+    await openPage('Devices')
+    expect(button('mini can use Inbox helper')).toBeUndefined()
+    await click(button('phone can use Inbox helper'))
+    expect(sent).toEqual([{ botId: 'b1', choice: { mode: 'chosen', nodes: ['laptop'] } }])
+    await vi.waitFor(() => expect(button('phone can use Inbox helper')?.getAttribute('aria-checked')).toBe('false'))
+    // Those added later join without changing who sees it now; so does one that is given Full later.
+    await click(button('Devices added later can use Inbox helper'))
+    expect(sent.at(-1)).toEqual({ botId: 'b1', choice: { mode: 'all', except: ['phone'] } })
+    await click(button('Back'))
+    expect(line('Devices')?.textContent).toBe('Deviceslaptop')
   })
 })

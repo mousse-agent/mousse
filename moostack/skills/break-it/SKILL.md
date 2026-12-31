@@ -64,13 +64,13 @@ B1  blocker  <one-line title>
     Fix hint: <the smallest change, one line>
 ```
 
-Severity is the one in [review](../review/SKILL.md): blocker, should, note. A blocker or should without proof is a note.
+Severity is the one in [review](../review/SKILL.md): blocker or note. A blocker without proof is a note.
 
 After the findings:
 
 - **Held up:** the angles you tried that did not break, one line each, so the author knows what was covered.
 - **Outside scope:** one line each, if any.
-- Last line exactly `VERDICT: HOLDS` or `VERDICT: BREAKS` (BREAKS when there is at least one proven blocker or should).
+- Last line exactly `VERDICT: HOLDS` or `VERDICT: BREAKS` (BREAKS when there is at least one proven blocker).
 
 ## Limits
 

@@ -44,9 +44,3 @@ export function saveReadAloudSelection(profileId: string, selection: ReadAloudSe
     /* ignore quota / private mode */
   }
 }
-
-export function sameReadAloudSelection(a: ReadAloudSelection | null, b: ReadAloudSelection | null): boolean {
-  if (!a || !b) return a === b
-  if (a.source === 'local') return b.source === 'local' && a.modelId === b.modelId
-  return b.source === 'provider' && a.providerId === b.providerId && a.modelId === b.modelId
-}

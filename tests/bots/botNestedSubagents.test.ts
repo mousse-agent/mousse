@@ -50,6 +50,14 @@ describe('a bot\'s subagents nest past one level', () => {
     expect(startedBy).toEqual([prices, shops].map((turn) => f.runs.delegations.getLineage(turn.payload.threadId)?.parentThreadId))
   })
 
+  it('a secret any of its turns asks for is filed under its chat, where its owner answers it', async () => {
+    const { job, prices, shops } = await family()
+    const chat = f.bots.service.secretHome(botId).threadId
+    const turns = [job, prices, shops].map((turn) => turn.payload.threadId)
+    expect(turns).not.toContain(chat)
+    expect([...turns, chat].map((threadId) => f.bots.homeOf(threadId))).toEqual([chat, chat, chat, chat])
+  })
+
   describe('refusals', () => {
     it('a permission removed mid-run applies at every depth\'s next call, and nobody below asks the owner for it', async () => {
       const { job, prices, shops } = await family()

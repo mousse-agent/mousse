@@ -5,10 +5,11 @@ import { fileTabTarget, useFileWorkspaceStore } from '../stores/filesStore'
 import { closeFileTab, fileTabRoot, useFileTabStatus } from '../services/fileTabs'
 import { useActiveFileWorkspace } from '../hooks/useActiveFileWorkspace'
 import { useEffect, useRef, useState, type DragEvent } from 'react'
+import { useShallow } from 'zustand/react/shallow'
 import { PanelTabStrip, type PanelStripTab } from './PanelTabStrip'
 import type { MainView } from '../../shared/types'
-import { ChevronLeft, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
-import { sideChatTitle, useOpenSideChat, useSideChatsStore } from '../stores/sideChatsStore'
+import { CircleDot, FileText, FolderOpen, GitCompare, GitPullRequest, Globe, LayoutGrid, MessageSquare, MessagesSquare, RowSubagent, Terminal } from '../lib/icons'
+import { closeSideChat, newSideChat, openSideChat, openSideChats, listedSideChats, showSideChat, shownSideChat, sideChatTitle } from '../stores/sideChatsStore'
 import { useShownBotThread } from '../lib/botThread'
 import { useOpenSubagent } from '../stores/sideThreadStore'
 import { rememberClosedTab, takeClosedTab, useClosedPanelTabs, type ClosedPanelTab } from '../stores/closedPanelTabs'
@@ -16,7 +17,9 @@ import { showToast } from './ui/Toast'
 import { closeSubagentSideTab, showNativeSubagentBeside, showSubagentBeside } from '../lib/sideThreadActions'
 import { documentTabsForThread, shownDocumentTab, useAppStore } from '../stores/appStore'
 import { confirmNavigation } from '../services/navigationGuards'
-import { surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
+import { viewedPullRequestKey, withPullRequestLists, withPullRequestOpen, withoutPullRequest, withoutPullRequestLists } from '../lib/openPullRequests'
+import { useOpenPullRequests } from '../stores/pullRequestStore'
+import { openSurface, surfaceTabItems, tabDevices, type SurfaceTabItem } from '../lib/surfaces'
 import { closeAttachedTerminal, terminalRoute } from '../lib/localTabs'
 import { terminalLocations } from '../lib/folderLabel'
 import { UNKNOWN_COMPUTER_NAME, useComputers } from '../lib/computers'
@@ -25,7 +28,7 @@ import { panelOwnerKey, useExtensionsStore } from '../stores/extensionsStore'
 import { Puzzle } from './extensions/extensionIcons'
 import { openExtensionPanel, ownerPanelTabs, threadPanelChoices, useProfilePanelOwners } from './extensions/panelHosts'
 import './extensions/extensionPanels.css'
-import { closeNativeTab, openNativeTab, openNativeWebTab, selectNativeTab, useBrowserThread, useNativeBrowser } from '../stores/nativeBrowserStore'
+import { closeNativeTab, openNativeTab, selectNativeTab, useBrowserThread, useNativeBrowser } from '../stores/nativeBrowserStore'
 
 const TAB_ICONS = {
   browser: Globe,
@@ -50,13 +53,16 @@ function ThreadViewTabs() {
   const profileId = useAppStore((state) => state.profileId)
   const activeThreadId = useAppStore((state) => state.activeThreadId)
   const opened = useAppStore((state) => state.openedSurfaceKinds)
+  const shownPullRequest = useAppStore((state) => (state.viewedPullRequest ? viewedPullRequestKey(state.viewedPullRequest) : undefined))
+  const pullRequests = useOpenPullRequests()
   const terminals = useAppStore((state) => state.projectTerminalTabs)
   const threads = useAppStore((state) => state.threads)
   const documentTabs = useAppStore((state) => state.documentTabs)
   const documents = documentTabsForThread(documentTabs, activeThreadId)
   const activeTerminalId = useAppStore((state) => state.activeProjectTerminalTabByThread[state.activeThreadId ?? '__standalone__'])
   const activeDocumentId = useAppStore((state) => shownDocumentTab(state)?.id)
-  const openSideChat = useOpenSideChat(activeThreadId)
+  const sideChats = useAppStore(useShallow((state) => openSideChats(state, activeThreadId)))
+  const shownSideChatId = useAppStore((state) => shownSideChat(state, activeThreadId)?.id)
   const openSubagent = useOpenSubagent(activeThreadId)
   const subagentOnly = useShownBotThread() !== null
   const installedExtensions = useExtensionsStore((state) => state.installed)
@@ -89,12 +95,13 @@ function ThreadViewTabs() {
     opened,
     terminals: visibleTerminals,
     documents,
-    ...(openSideChat ? { openSideChat: sideChatTitle(openSideChat) } : {}),
+    sideChats: sideChats.map((chat) => ({ id: chat.id, title: sideChatTitle(chat) })),
     ...(openSubagent ? { openSubagent: { id: openSubagent.id, title: openSubagent.title } } : {}),
     ...(devices ? { devices } : {}),
     extensionPanels,
     ...(browserState ? { browsers: browserState.tabs } : {}),
     remoteBrowser: Boolean(threadNode),
+    pullRequests,
     terminalLocations: terminalLocations(terminalNodes.map(({ tab, node }) => ({
       id: tab.id,
       cwd: tab.cwd,
@@ -128,11 +135,6 @@ function ThreadViewTabs() {
 
   /** Shows a tab. False when the view shown now would not be left, or the thread changed meanwhile. */
   const select = async (item: SurfaceTabItem): Promise<boolean> => {
-    // The open side chat's tab, shown: back to the list.
-    if (item.back && item.view === useAppStore.getState().mainView && activeThreadId) {
-      useSideChatsStore.getState().open(activeThreadId, null)
-      return true
-    }
     // Leaving the current view may discard an unsaved agent draft.
     if (item.view !== useAppStore.getState().mainView && !await confirmNavigation()) return false
     const store = useAppStore.getState()
@@ -146,6 +148,11 @@ function ThreadViewTabs() {
       const files = useFileWorkspaceStore.getState()
       if (item.resourceId) files.activateFile(scope, item.resourceId)
       else files.deactivateFile(scope)
+    }
+    if (item.view === 'sideChats' && activeThreadId) showSideChat(activeThreadId, item.resourceId ?? null)
+    if (item.view === 'pullRequest') {
+      const page = pullRequests.find((tab) => viewedPullRequestKey(tab) === item.resourceId)
+      useAppStore.setState((state) => (page ? withPullRequestOpen(state, page) : withPullRequestLists(state)))
     }
     if (item.view === 'terminal' && item.resourceId) {
       store.setActiveProjectTerminalTab(store.activeThreadId, item.resourceId)
@@ -179,7 +186,7 @@ function ThreadViewTabs() {
     if (item.view === 'browser' && id) {
       const url = browserState?.tabs.find((tab) => tab.id === id)?.url
       return browserThread ? async () => {
-        await (url ? openNativeWebTab(browserThread, url) : openNativeTab(browserThread))
+        await openNativeTab(browserThread, url || undefined)
         const store = useAppStore.getState()
         if (store.activeThreadId === activeThreadId && store.profileId === profileId) show('browser')
       } : undefined
@@ -193,12 +200,21 @@ function ThreadViewTabs() {
       const panel = extensionPanels.find((entry) => entry.sessionKey === id)
       return panel && (() => openPanelChoice(panel.extensionId, panel.panelId))
     }
-    const viewedPullRequest = item.view === 'pullRequest' ? useAppStore.getState().viewedPullRequest : null
-    return () => {
-      if (viewedPullRequest) useAppStore.setState({ viewedPullRequest })
-      if (item.view === 'files') useFileWorkspaceStore.getState().deactivateFile(scope)
-      useAppStore.getState().openSurfaceKind(item.view)
+    if (item.view === 'sideChats' && id && activeThreadId) {
+      // One nobody wrote in went with its tab: a new one takes its place.
+      return () => {
+        if (listedSideChats(useAppStore.getState(), activeThreadId).some((chat) => chat.id === id)) openSideChat(activeThreadId, id)
+        else newSideChat(activeThreadId)
+      }
     }
+    if (item.view === 'pullRequest' && id) {
+      const page = pullRequests.find((tab) => viewedPullRequestKey(tab) === id)
+      return page && (() => {
+        useAppStore.setState((state) => withPullRequestOpen(state, page))
+        show('pullRequest')
+      })
+    }
+    return () => openSurface(item.view)
   }
 
   const close = async (item: SurfaceTabItem, last = items.length === 1): Promise<boolean> => {
@@ -266,6 +282,30 @@ function ThreadViewTabs() {
       if (activeThreadId) closeSubagentSideTab(activeThreadId)
       return true
     }
+    if (item.view === 'sideChats' && activeThreadId && (item.resourceId || sideChats.length)) {
+      if (item.resourceId) closeSideChat(activeThreadId, item.resourceId)
+      else {
+        // The list closes; the side chats open beside it stay, and one of them shows in its place.
+        if (!shownSideChatId) showSideChat(activeThreadId, sideChats[0]!.id)
+        const { mainView: view } = useAppStore.getState()
+        store.closeSurfaceKind('sideChats')
+        useAppStore.setState({ mainView: view })
+      }
+      closePanelIfLast()
+      return true
+    }
+    if (item.view === 'pullRequest' && pullRequests.length > 0) {
+      const page = pullRequests.find((tab) => viewedPullRequestKey(tab) === item.resourceId)
+      if (page) useAppStore.setState((state) => withoutPullRequest(state, page))
+      else {
+        useAppStore.setState(withoutPullRequestLists)
+        const { mainView: view } = useAppStore.getState()
+        store.closeSurfaceKind('pullRequest')
+        useAppStore.setState({ mainView: view })
+      }
+      closePanelIfLast()
+      return true
+    }
     if (item.view === 'extensionPanel' && item.resourceId) {
       await useExtensionsStore.getState().closePanel(item.resourceId)
       closePanelIfLast()
@@ -301,13 +341,18 @@ function ThreadViewTabs() {
     if (item.view !== mainView) return false
     if (item.view === 'terminal') return item.resourceId === activeTerminalId || (!activeTerminalId && item === items.find((entry) => entry.view === 'terminal'))
     if (item.view === 'files') return (item.resourceId ?? null) === (workspace?.activePath ?? null)
+    if (item.view === 'sideChats') return item.resourceId === shownSideChatId
+    if (item.view === 'pullRequest') return item.resourceId === shownPullRequest
     if (item.view === 'documents') return item.resourceId === activeDocumentId
     if (item.view === 'browser') return item.resourceId === undefined || item.resourceId === browserState?.selectedId
     if (item.view === 'extensionPanel') return item.resourceId === activePanelSession || (!extensionPanels.some((panel) => panel.sessionKey === activePanelSession) && item === items.find((entry) => entry.view === 'extensionPanel'))
     return true
   }
 
-  const openViews = new Set<MainView>(items.map((item) => item.view))
+  const isChatTab = (item: SurfaceTabItem) => item.view === 'sideChats' && Boolean(item.resourceId)
+  // The list's own row in the menu: the tab of a side chat, pull request or issue is not it.
+  const isListed = (item: SurfaceTabItem) => isChatTab(item) || (item.view === 'pullRequest' && Boolean(item.resourceId))
+  const openViews = new Set<MainView>(items.filter((item) => !isListed(item)).map((item) => item.view))
   // The + menu's Extensions: panels of extensions on for this thread. A thread of another computer runs its own.
   const activeProjectId = threads.find((thread) => thread.id === activeThreadId)?.projectId ?? null
   const panelChoices = activeThreadId && !threadNode ? threadPanelChoices(installedExtensions, extensionConnections, { id: activeThreadId, projectId: activeProjectId }) : []
@@ -323,15 +368,15 @@ function ThreadViewTabs() {
   }
   // An open panel's menu row focuses its tab.
   const focusOpen = (view: MainView) => {
-    const item = items.find((entry) => entry.view === view)
+    const item = items.find((entry) => entry.view === view && !isListed(entry))
     if (item) void select(item)
   }
 
   const tabs = items.map((item) => {
     const shownDocument = item.view === 'documents' ? documents.find((tab) => tab.id === item.resourceId) : undefined
     // A document says what it is, as the Documents view's own strip did: an applet, a turn's diff, or Markdown.
-    const icon = item.back ? ChevronLeft : item.view === 'files' && item.resourceId ? FileText
-      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : TAB_ICONS[item.view]
+    const icon = isChatTab(item) ? MessageSquare : item.view === 'files' && item.resourceId ? FileText
+      : shownDocument?.applet ? LayoutGrid : shownDocument?.turnFile ? GitCompare : item.issue ? CircleDot : TAB_ICONS[item.view]
     const dirty = Boolean(item.view === 'files' && item.resourceId && dirtyPaths?.includes(item.resourceId))
     // A handed file of another computer's thread is named by its path there, and is not a file here to drag or read aloud.
     const handed = item.view === 'files' && item.resourceId ? fileTabTarget(workspace, item.resourceId)?.handed : undefined
@@ -347,9 +392,9 @@ function ThreadViewTabs() {
       ...(item.image ? { image: item.image } : {}),
       selected: active(item),
       closable: Boolean(item.closable),
-      // Files and documents close with Delete; a terminal does not by a stray key.
-      closesWithDelete: (item.view === 'files' || item.view === 'documents') && Boolean(item.resourceId),
-      className: item.back || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
+      // Files, documents, side chats, pull requests and issues close with Delete; a terminal does not by a stray key.
+      closesWithDelete: (item.view === 'files' || item.view === 'documents' || isListed(item)) && Boolean(item.resourceId),
+      className: isListed(item) || item.view === 'subagent' ? 'is-side-chat' : item.view === 'browser' ? 'is-browser' : '',
       ...(file ? {
         extra: <MarkdownFileSpeechControls scope={scope} path={file} />,
         onDragStart: (event: DragEvent<HTMLButtonElement>) => {

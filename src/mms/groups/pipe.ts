@@ -16,7 +16,7 @@ import { randomBytes } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
-import { FRAME_JSON, jsonFrame } from '../netEngine/helper/appChannel'
+import { encodeFrame, FRAME_JSON, jsonFrame } from '../netEngine/helper/appChannel'
 import { packagedBuild } from '../netEngine/limits'
 
 export interface GroupChild extends EventEmitter {
@@ -65,11 +65,46 @@ export function groupClientInstalled(): boolean {
 }
 
 /**
+ * Commits of mousse-spaces known to accept `hello.abilities` and `groups.watch { uncapped: true }`. No older one has the
+ * calls this app makes.
+ * Guarded by `tests/mms/groups/transport.test.ts` so a SPACES_COMMIT bump cannot silently turn these off.
+ * Remove this allowlist once mousse-spaces offers a hello-level marker.
+ */
+export const UNCAPPED_COMMITS: ReadonlySet<string> = new Set([
+  'a46e885a0cf2d8eff3887c3b3916294c4729cf67cd1aa25ce6593281ca9531c1'
+])
+
+/** Whether the bundled client's `SPACES_COMMIT` stamp supports `hello.abilities` and `groups.watch.uncapped`. */
+export function groupClientSupportsUncapped(): boolean {
+  try {
+    const path = findClient()
+    if (!path || !installed(path)) return false
+    const stamp = readFileSync(join(dirname(path), 'SPACES_COMMIT'), 'utf8').trim()
+    return UNCAPPED_COMMITS.has(stamp)
+  } catch {
+    return false
+  }
+}
+
+/**
  * Whether this profile has a Spaces chat profile for the client to open. Hosted Groups also keep files in `groups/`,
  * so the folder alone is not enough: without `groups/profile.json` the client has nothing to load.
  */
 export function groupProfileProvisioned(home: string): boolean {
   return !!home && isAbsolute(home) && installed(join(home, 'groups', 'profile.json'))
+}
+
+/** A local window can start the client before sign-in. This grants no trust.
+ * A later Plus sign-in installs issuer keys with groups.issuers.set. */
+export function provisionEmptyProfile(home: string): boolean {
+  if (!home || !isAbsolute(home) || groupProfileProvisioned(home)) return false
+  const dir = join(home, 'groups')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stat = lstatSync(dir)
+  if (!stat.isDirectory() || (process.platform !== 'win32' && (stat.mode & 0o077) !== 0)) return false
+  return publishExclusive(join(dir, 'profile.json'), JSON.stringify({
+    version: 1, profileId: randomBytes(16).toString('hex')
+  }))
 }
 
 /**
@@ -171,17 +206,25 @@ export function publishExclusive(path: string, data: string, write: WriteFn = wr
   }
 }
 
-/**
- * Whether this profile's own server is at a loopback or link-local address. Nobody else can reach it there, so the
- * client cannot make an invitation for it. Reads only the public `address` from `groups/profile.json`.
- */
+// Capabilities apply to the entire profile. Keep invitations available if another server can issue one.
+// The native client checks the selected Group's own address when making the invitation.
 export function groupServerLocalOnly(home: string): boolean {
-  let address: unknown
   try {
-    address = (JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8')) as { address?: unknown })?.address
+    const profile = JSON.parse(readFileSync(join(home, 'groups', 'profile.json'), 'utf8')) as {
+      address?: string
+      servers?: { address: string }[]
+      plusIssuers?: string[]
+    }
+    if (profile.plusIssuers?.length) return false
+    const addresses = (profile.servers ?? []).map((server) => server.address)
+    if (profile.address) addresses.push(profile.address)
+    return addresses.length > 0 && addresses.every(localOnly)
   } catch {
     return false
   }
+}
+
+function localOnly(address: unknown): boolean {
   if (typeof address !== 'string') return false
   // The URL parser writes any IPv4 or IPv6 spelling in one canonical form (`[0:0:0:0:0:0:0:1]` becomes `[::1]`).
   let host: string
@@ -210,11 +253,29 @@ export function spawnGroupClient(home: string): GroupChild | undefined {
 }
 
 const limit = 262144
-/** `parts`: the client may answer in several frames, each a piece of the result's JSON (`groups.reply.parts`). */
-export function command(id: number, op: string, input: unknown, parts = false) {
-  const frame = jsonFrame({ id, op, input, ...(parts ? { parts } : {}) })
-  if (frame.byteLength > limit + 4) throw new Error('Frame too large')
-  return frame
+// UTF-16 units of input in one piece. At most three bytes each, escaped or not, so a piece always fits a frame.
+const PIECE = 40_000
+
+/**
+ * The bytes of one request. `replyParts`: the client may answer in several frames, each a piece of the result's JSON
+ * (`groups.reply.parts`). `requestParts`: it takes an input too large for one frame the same way (`groups.request.parts`).
+ */
+export function command(id: number, op: string, input: unknown, { replyParts = false, requestParts = false } = {}): Uint8Array {
+  const parts = replyParts ? { parts: true } : {}
+  // Measured before it is framed: a frame of its own takes far less than the largest save.
+  const whole = Buffer.from(JSON.stringify({ id, op, input, ...parts }))
+  if (whole.byteLength < limit) return encodeFrame(FRAME_JSON, whole)
+  if (!requestParts) throw new Error('Frame too large')
+  const text = JSON.stringify(input)
+  const frames: Uint8Array[] = []
+  for (let from = 0; from < text.length; ) {
+    let end = Math.min(from + PIECE, text.length)
+    // Never cut a character in two.
+    if (/[\ud800-\udbff]/.test(text[end - 1])) end -= 1
+    frames.push(jsonFrame({ id, op, part: text.slice(from, end), n: frames.length, more: end < text.length, ...parts }))
+    from = end
+  }
+  return Buffer.concat(frames)
 }
 
 // The network helper framing is shared, but this pipe admits only bounded JSON.

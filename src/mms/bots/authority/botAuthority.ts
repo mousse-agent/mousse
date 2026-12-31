@@ -41,6 +41,8 @@ interface FileObservation { version: string; lines?: number; bytes: number }
 
 export interface BotAuthorityInput {
   activationId: string
+  /** The bot whose turn it is (`BotAuthority.botId`). */
+  botId?: string
   /** Read versions and contiguous page coverage, shared by dispatches. Memory only, fresh after a restart. */
   fileReads?: Map<string, BotFileReadState>
   role: BotThreadRole
@@ -112,6 +114,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
   const readOnlyRoots = workspace ? workspace.roots.filter((root) => !workspace.writeRoots.includes(root)) : []
   const authority: BotAuthority = {
     activationId: input.activationId,
+    ...(input.botId ? { botId: input.botId } : {}),
     role: input.role,
     sandbox: input.sandbox,
     files: input.files,
@@ -127,8 +130,7 @@ export function createBotAuthority(input: BotAuthorityInput): BotAuthority {
     ...(input.catalogueOff ? { catalogueOff: input.catalogueOff } : {}),
     workspace: workspace ? {
       roots: [...workspace.roots], access: workspace.access, writeRoots: [...workspace.writeRoots], scratch: workspace.scratch,
-      ...(permissions.workspace?.files !== undefined ? { files: permissions.workspace.files } : {}),
-      ...(permissions.workspace?.sharedOnly ? { sharedOnly: true as const } : {})
+      ...(permissions.workspace?.files !== undefined ? { files: permissions.workspace.files } : {})
     } : null,
     waiting: input.waiting,
     counters: input.counters,

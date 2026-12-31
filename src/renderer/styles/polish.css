@@ -54,6 +54,8 @@
   --ui-menu-drop: 0 16px 44px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.2);
 
   --ui-hover: color-mix(in srgb, var(--text-primary) 6%, transparent);
+  /* The thread used last, in the thread list: under hover's step, neutral in every theme. */
+  --last-used-row-fill: color-mix(in srgb, var(--text-primary) 4.5%, transparent);
   /* The selected main-area tab: a quiet neutral fill. */
   --main-tab-selected: color-mix(in srgb, var(--text-primary) 9%, transparent);
   --ui-pressed: color-mix(in srgb, var(--text-primary) 10%, transparent);
@@ -131,6 +133,8 @@
 
 html[data-theme='light'] {
   --ui-raised: #ffffff;
+  /* The open thread's shade is lighter here too (specular.css). */
+  --last-used-row-fill: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
   /* White barely differs from the light page, so selection shades it instead. */
   --ui-selected-fill: color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--text-primary) 9%, var(--surface-base)));
   --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
@@ -173,6 +177,7 @@ html[data-theme='light'] {
 @media (prefers-color-scheme: light) {
   html[data-theme='system'] {
     --ui-raised: #ffffff;
+    --last-used-row-fill: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
     --ui-selected-fill: color-mix(in srgb, var(--accent) 14%, color-mix(in srgb, var(--text-primary) 9%, var(--surface-base)));
     --ui-specular-accent: inset 0 1px 0 rgba(255, 255, 255, 0.45), inset 0 -1px 0 rgba(0, 0, 0, 0.16);
     --ui-glint: transparent;
@@ -514,28 +519,11 @@ html[data-theme='high-contrast'] {
   padding: 0 var(--ui-gutter) 8px;
 }
 
-.chat-avatar { color: var(--ui-on-accent); }
 .chat-color-0 { --chat-hue: var(--hue-1); }
 .chat-color-1 { --chat-hue: var(--hue-2); }
 .chat-color-2 { --chat-hue: var(--hue-3); }
 .chat-color-3 { --chat-hue: var(--hue-4); }
 .chat-color-4 { --chat-hue: var(--hue-5); }
-
-html .chat-avatar[class*='chat-color-'] {
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--chat-hue) 82%, #ffffff) 0%,
-    var(--chat-hue) 60%,
-    color-mix(in srgb, var(--chat-hue) 82%, #000000) 100%
-  );
-}
-
-.app .chats-sidebar-content .chat-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  font-size: 13px;
-}
 
 .app .chat-list-name {
   font-size: 13px;
@@ -873,10 +861,6 @@ html .threads-context-menu-item-danger:focus-visible {
 
 /* ---------- Settings and overlay pages ---------- */
 html .settings-nav {
-  border-color: var(--ui-line);
-}
-
-html .settings-nav {
   gap: 1px;
 }
 
@@ -894,8 +878,6 @@ html .settings-nav-item:hover {
 }
 
 html .settings-nav-item.active {
-  background: var(--ui-selected-fill);
-  box-shadow: var(--ui-specular);
   font-weight: 550;
 }
 
@@ -941,7 +923,6 @@ html .composer-workspace-menu {
 .app .threads-sidebar-tab.active,
 .app .header-toggle-active,
 .app .header-actions .icon-btn-ghost.header-toggle-active,
-html .settings-nav-item.active,
 html .composer-command-suggestion.selected {
   position: relative;
 }
@@ -949,7 +930,6 @@ html .composer-command-suggestion.selected {
 .app .threads-sidebar-tab.active::before,
 .app .header-toggle-active::before,
 .app .header-actions .icon-btn-ghost.header-toggle-active::before,
-html .settings-nav-item.active::before,
 html .composer-command-suggestion.selected::before {
   content: "";
   position: absolute;
@@ -1007,7 +987,6 @@ html[data-theme='high-contrast'] .app .main-view-tab.active::before,
 html[data-theme='high-contrast'] .app .threads-sidebar-tab.active::before,
 html[data-theme='high-contrast'] .app .header-toggle-active::before,
 html[data-theme='high-contrast'] .app .header-actions .icon-btn-ghost.header-toggle-active::before,
-html[data-theme='high-contrast'] .settings-nav-item.active::before,
 html[data-theme='high-contrast'] .composer-command-suggestion.selected::before {
   content: none;
 }
@@ -1076,10 +1055,6 @@ html :is(
   color: var(--text-primary);
   opacity: 0.5;
   cursor: default;
-}
-
-html .chat-avatar[class*='chat-color-'] {
-  box-shadow: none;
 }
 
 /* Fade the transcript itself to transparency at its visible edges. */

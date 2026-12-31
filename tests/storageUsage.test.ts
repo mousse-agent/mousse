@@ -156,6 +156,18 @@ describe('StorageUsageService', () => {
     expect(snapshot.names).toEqual({ projects: { p1: 'Alpha', p2: 'Beta' }, threads: { t1: 'First', t2: 'Second' } })
   })
 
+  it('counts the files kept with threads apart from the rest of them, a subagent\'s with its thread, and each byte once', async () => {
+    const w = world({ minimal: true })
+    const before = await w.service().measure({ refresh: true })
+    file(join(w.location('t1'), 'sent-files', 'mousse-attachments', 't1', '0a1b2c3d-plan.pdf'), 300)
+    file(join(w.location('t3'), 'shown-files', '0a1b2c3d', 'report.pdf'), 200)
+    const after = await w.service().measure({ refresh: true })
+    expect(after.entries.filter((entry) => entry.part)).toEqual([expect.objectContaining({ kind: 'threads', part: 'thread-files', threadId: 't1', projectId: 'p1', files: 2, bytes: 500 * KB })])
+    const total = (snapshot: StorageUsageSnapshot) => snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)
+    expect(total(after) - total(before)).toBeGreaterThanOrEqual(500 * KB)
+    expect(total(after) - total(before)).toBeLessThan(501 * KB + 64 * KB)
+  })
+
   it('reads worktrees from the worktree list, and finds none in the thread\'s own records', async () => {
     const w = world({ minimal: true })
     const folder = join(w.root, 'repositories', 'r1', 'worktrees', 'threads', 'named')
@@ -317,7 +329,7 @@ describe('StorageUsageService', () => {
         w.threads.push(thread(`thread-${index}`, longChinese(index), { projectId: 'p1' }))
         return { id: index.toString(16).padStart(16, '0'), kind: 'threads', threadId: `thread-${index}`, bytes: 10_000 + index, files: 2, measuredAt: 1_700_000_000_000, generation: 1 }
       })
-      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 2, generation: 1, complete: true, durationMs: 5, results }))
+      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 3, generation: 1, complete: true, durationMs: 5, results }))
       const snapshot = await w.service().measure()
       expect(sizes(snapshot).bytes).toBeLessThanOrEqual(USAGE_SNAPSHOT_MAX_BYTES)
       expect(sizes(snapshot).canonical).toBeLessThanOrEqual(64 * 1024)

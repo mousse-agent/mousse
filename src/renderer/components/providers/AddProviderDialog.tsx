@@ -2,16 +2,16 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNod
 import { outdatedComputerName } from '../../../shared/bridge/computerErrors'
 import { FOLDED_TARGETS, foldedInto, type FoldedTarget } from '../../../shared/harness/move'
 import type { InstanceSnapshot } from '../../../shared/harness/status'
-import type { AddOptionMethod, AddPreview, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, RegistryAgentView } from '../../../shared/harness/types'
+import type { AddOptionMethod, AddPreview, ComputerSignInState, HarnessDriverKind, InstanceConfigPatch, ProviderAddOption, ProviderOperationStarted, RegistryAgentView } from '../../../shared/harness/types'
 import { Check } from '../../lib/icons'
 import { ProviderIcon } from '../../lib/providerIcons'
-import { llmProviderOf, operationOutcome } from '../../lib/providerSnapshots'
+import { llmProviderOf } from '../../lib/providerSnapshots'
 import { providersApi, useProvidersComputer } from '../../lib/providersComputer'
 import { Modal } from '../ui/Modal'
 import { WizardSteps } from '../ui/WizardSteps'
 import { Segmented, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { BrowseButton, useAsyncAction } from './parts'
-import { commandLabel, DRIVER_INFO, isApiInstance, nextInstanceLabel, parseArgs, parseEnvLines, registrySourceOf } from './providerView'
+import { awaitsSignIn, commandLabel, DRIVER_INFO, isApiInstance, isMissing, nextInstanceLabel, parseArgs, parseEnvLines, registrySourceOf } from './providerView'
 import { EndpointStep, LocalModelsStep } from './LocalModelsStep'
 import { RegistryAgentList, RegistryConfirmStep } from './RegistryAgents'
 
@@ -92,6 +92,34 @@ function useSetupFiles(choice: Extract<AddChoice, { kind: 'new' }> | undefined, 
 }
 
 /**
+ * What the computer the page shows says of its own sign-in to each of `agents`, asked once while the dialog is open
+ * (`agents` is empty while it is closed). The computer decides which agents have one: any other reads `unknown`.
+ */
+function useComputerSignIns(agents: readonly HarnessDriverKind[]) {
+  const { api } = useProvidersComputer()
+  const asked = useRef(new Map<HarnessDriverKind, Promise<ComputerSignInState>>())
+  const [signedIn, setSignedIn] = useState<readonly HarnessDriverKind[]>([])
+  const key = [...new Set(agents)].join(' ')
+  useEffect(() => {
+    if (!key) {
+      asked.current = new Map()
+      setSignedIn([])
+      return
+    }
+    const answers = asked.current
+    for (const driver of key.split(' ') as HarnessDriverKind[]) {
+      if (answers.has(driver)) continue
+      const answer = (async () => api.instances.computerSignIns({ driver }))().catch((): ComputerSignInState => 'unknown')
+      answers.set(driver, answer)
+      void answer.then((state) => { if (state === 'signed_in' && asked.current === answers) setSignedIn((known) => [...known, driver]) })
+    }
+    // The page is mounted again for another computer: `api` is the one it was mounted for.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key])
+  return { signedIn, answer: (driver: HarnessDriverKind) => asked.current.get(driver) ?? Promise.resolve<ComputerSignInState>('unknown') }
+}
+
+/**
  * The settings file a setup reads: `shared` when the user's terminal Codex reads it too, `addedAs` the name of the
  * entry that already reads it (that setup is added, so the choice is too).
  */
@@ -131,6 +159,16 @@ export type AddChoice =
        * its sign-in at once; an agent with setups adds it as managed.
        */
       another?: boolean
+      /**
+       * `existing` was looked for and is not on this computer, so nothing is set up yet: this choice sets that entry up
+       * (`setUp`), or, for an agent with setups, puts the one Mousse manages in its place (`replace`).
+       */
+      missing?: 'setUp' | 'replace'
+      /**
+       * `existing` is the agent's only entry and nobody signed in to it yet: the choice carries the agent's plain name
+       * and its sign-in path signs in to that entry. Configure manually still adds another account (`label`).
+       */
+      signInFirst?: boolean
       /** The agent on a model API's key (`FOLDED_TARGETS`): Claude Code with an Anthropic API key. */
       target?: FoldedTarget
     }
@@ -160,8 +198,11 @@ export function onFoldedKey(snapshot: Pick<InstanceSnapshot, 'driver' | 'config'
   return Object.entries(FOLDED_TARGETS).some(([providerId, target]) => foldedInto(providerId) === snapshot.driver && snapshot.config?.loginMethod === target.loginMethod)
 }
 
-/** What the dialog offers, from the device snapshots and the model APIs not added yet. */
-export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: readonly ProviderAddOption[]): AddChoice[] {
+/**
+ * What the dialog offers, from the device snapshots and the model APIs not added yet. `replaceable`: whether an entry
+ * whose agent is missing can go when the one Mousse manages is added (nothing uses it).
+ */
+export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: readonly ProviderAddOption[], replaceable: (entry: InstanceSnapshot) => boolean = () => false): AddChoice[] {
   const choices: AddChoice[] = []
   for (const [driver, info] of Object.entries(DRIVER_INFO) as Array<[HarnessDriverKind, (typeof DRIVER_INFO)[HarnessDriverKind]]>) {
     if (info.family !== 'agent') continue
@@ -169,7 +210,12 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
     // An entry on a model API's key (`claude:api`) is not the agent's own setup.
     const existing = snapshots.find((snapshot) => snapshot.driver === driver && !onFoldedKey(snapshot))
     // A further entry is named "<Label> 2", "<Label> 3", ... (the first free number), and is another account.
-    const another = Boolean(existing && !info.customCommand)
+    // One that is not on this computer is no account yet: it is set up itself, not joined by a second.
+    const missing = !existing || info.customCommand || !isMissing(existing) ? undefined
+      : !info.setups ? 'setUp' as const : !existing.install.canInstall && replaceable(existing) ? 'replace' as const : undefined
+    const another = Boolean(existing && !info.customCommand && !missing)
+    const signInFirst = another && Boolean(info.signInLabel) && awaitsSignIn(existing!) &&
+      !snapshots.some((snapshot) => snapshot.driver === driver && snapshot !== existing && !onFoldedKey(snapshot))
     const label = info.addLabel ?? (another ? nextInstanceLabel(info.label, snapshots) : info.label)
     if (info.setups) {
       // The user's own Codex is added once, on their home: the computer says when it is (`AddPreview.addedAs`).
@@ -182,7 +228,9 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
         driver,
         existing,
         setups: ['managed', 'existing'],
-        ...(another ? { another } : {})
+        ...(another ? { another } : {}),
+        ...(missing ? { missing } : {}),
+        ...(signInFirst ? { signInFirst } : {})
       })
     } else if (!existing || info.multiInstance) {
       choices.push({
@@ -193,7 +241,9 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
         group: 'Agents',
         driver,
         existing,
-        ...(another ? { another } : {})
+        ...(another ? { another } : {}),
+        ...(missing ? { missing } : {}),
+        ...(signInFirst ? { signInFirst } : {})
       })
     }
     // A registry agent is always a new entry, so this choice stays whatever is already added.
@@ -231,6 +281,11 @@ export function addChoices(snapshots: readonly InstanceSnapshot[], addOptions: r
   return choices
 }
 
+/** The name a choice is offered under. */
+export function choiceName(choice: AddChoice): string {
+  return choice.kind === 'new' && choice.signInFirst ? DRIVER_INFO[choice.driver].label : choice.label
+}
+
 /** The choice's tooltip: a model API's sign-in methods, an agent's one-line description. */
 function choiceHint(choice: AddChoice): string | undefined {
   if (choice.kind === 'api') return choice.option.description
@@ -256,6 +311,15 @@ export function signInPathOf(choice: AddChoice): string | undefined {
   return unrunnable && !choice.setups ? undefined : info.signInLabel
 }
 
+/** Names people know a model API by that its label does not say. */
+const API_KNOWN_AS: Record<string, string> = { openai: 'ChatGPT', google: 'Gemini', 'google-vertex': 'Gemini' }
+
+/** What finds a choice in the search: its name, what it says about itself, and the names people know it by. */
+function searchText(choice: AddChoice): Array<string | undefined> {
+  const info = choice.kind === 'new' ? DRIVER_INFO[choice.driver] : undefined
+  return [choice.label, choice.key, choiceHint(choice), signInPathOf(choice), info?.knownAs, choice.kind === 'api' ? API_KNOWN_AS[choice.option.id] : undefined]
+}
+
 function matches(query: string, ...fields: Array<string | undefined>): boolean {
   const q = query.trim().toLowerCase()
   return !q || fields.some((field) => field?.toLowerCase().includes(q))
@@ -264,6 +328,8 @@ function matches(query: string, ...fields: Array<string | undefined>): boolean {
 export interface AddProviderHandlers {
   /** Adds a new instance (its id from `slug` when given); resolves with its id. */
   add: (driver: HarnessDriverKind, config: InstanceConfigPatch, slug?: string) => Promise<string>
+  /** Removes an entry the one just added took the place of. */
+  remove: (instanceId: string) => Promise<void>
   /**
    * Adds a model API (`option.add`), then saves `apiKey` or runs its sign-in with `method`
    * (nothing when a credential is saved on this device already); resolves with the entry's id.
@@ -271,9 +337,10 @@ export interface AddProviderHandlers {
   connectApi: (option: ProviderAddOption, method: AddOptionMethod, apiKey: string) => Promise<string>
   /**
    * Starts the sign-in of an entry just added, in the sign-in dialog. `unlessSignedIn`: checks the entry first and
-   * starts nothing when it is signed in already (the person's own setup, signed in from their terminal).
+   * starts nothing when it is signed in already (the person's own setup, signed in from their terminal). `after`: waits
+   * for that install, and starts nothing when it fails, is cancelled, or the page was left meanwhile.
    */
-  signIn: (instanceId: string, name: string, options?: { unlessSignedIn?: boolean }) => void
+  signIn: (instanceId: string, name: string, options?: { unlessSignedIn?: boolean; after?: ProviderOperationStarted }) => void
   /** Adds the entry of a local server already connected (`pi:<providerId>`) and turns it on; resolves with its id. */
   connectLocal: (providerId: string) => Promise<string>
 }
@@ -287,6 +354,7 @@ export function AddProviderDialog({
   open,
   snapshots,
   addOptions,
+  replaceable,
   handlers,
   onClose,
   onFinished
@@ -294,6 +362,7 @@ export function AddProviderDialog({
   open: boolean
   snapshots: readonly InstanceSnapshot[]
   addOptions: readonly ProviderAddOption[]
+  replaceable: (entry: InstanceSnapshot) => boolean
   handlers: AddProviderHandlers
   onClose: () => void
   /** The instance that was added or turned on; select it in the list. */
@@ -332,15 +401,16 @@ export function AddProviderDialog({
     registryAdded.current = null
   }, [open, setError])
 
-  const choices = useMemo(() => addChoices(snapshots, addOptions), [snapshots, addOptions])
-  const shown = choices.filter((choice) => matches(query, choice.label, choice.key))
+  const choices = useMemo(() => addChoices(snapshots, addOptions, replaceable), [snapshots, addOptions, replaceable])
+  const shown = choices.filter((choice) => matches(query, ...searchText(choice)))
   const groups = GROUP_ORDER.map((group) => ({
     group,
-    items: shown.filter((choice) => choice.group === group).sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: 'base' }))
+    items: shown.filter((choice) => choice.group === group).sort((a, b) => choiceName(a).localeCompare(choiceName(b), undefined, { sensitivity: 'base' }))
   })).filter((group) => group.items.length > 0)
   const selected = choices.find((choice) => choice.key === selectedKey) ?? (step > 0 && picked?.key === selectedKey ? picked : null)
   /** The sign-in method of a model API: the one chosen in its step, else its first. */
   const apiMethod = selected?.kind === 'api' ? (selected.methods.find((entry) => entry === method) ?? selected.methods[0]!) : undefined
+  const computer = useComputerSignIns(open ? choices.flatMap((choice) => (choice.kind === 'new' && !choice.target ? [choice.driver] : [])) : [])
   // Asked when the setup step opens: the computer says which config.toml each setup would read.
   const setupFiles = useSetupFiles(open && step > 0 && selected?.kind === 'new' && selected.setups ? selected : undefined, label)
 
@@ -361,39 +431,63 @@ export function AddProviderDialog({
 
   /**
    * The sign-in path: adds the agent with its defaults under its name and starts its sign-in, with no step in between.
-   * An agent with setups adds it as managed (its own download, started now). A further entry (`another`) is another
-   * account with a home of its own, on the executable the first entry was set to. When the agent is not installed, the
-   * install starts instead and the sign-in waits for it. The first entry on the person's own setup signs in only when
-   * it is not signed in already (their terminal may be).
+   * The entry is always an account of its own, never this computer's sign-in (`addOnComputer`): an agent with setups is
+   * added as managed (its own download, started now), any other with a home of its own, on the executable the first
+   * entry was set to. An agent that is not on this computer is installed first, in its entry when it has one
+   * (`setUpMissing`).
    */
-  const addAndSignIn = (choice: Extract<AddChoice, { kind: 'new' }>) =>
-    void run(choice.key, async () => {
-      const { instances } = api
-      const name = choice.another ? choice.label : DRIVER_INFO[choice.driver].label
-      const known = choice.existing
-      if (choice.setups) {
-        const instanceId = await handlers.add(choice.driver, setupConfig(choice, 'managed', name))
-        // Mousse signs a managed entry in itself: the sign-in does not wait for the download.
-        await instances.install(instanceId)
-        finish(instanceId)
-        handlers.signIn(instanceId, name)
+  const addAndSignIn = async (choice: Extract<AddChoice, { kind: 'new' }>) => {
+    const { instances } = api
+    const name = choice.another ? choice.label : DRIVER_INFO[choice.driver].label
+    const known = choice.existing
+    if (choice.setups) {
+      const instanceId = await handlers.add(choice.driver, setupConfig(choice, 'managed', name))
+      // Mousse signs a managed entry in itself: the sign-in does not wait for the download.
+      await instances.install(instanceId)
+      if (choice.missing && known) await handlers.remove(known.instanceId)
+      finish(instanceId)
+      handlers.signIn(instanceId, name)
+      return
+    }
+    if (choice.missing && known) return setUpMissing(known, name)
+    const binaryPath = choice.another && known?.binary?.source === 'override' ? known.config?.binaryPath : undefined
+    const instanceId = await handlers.add(choice.driver, { displayName: name, home: 'private', ...(binaryPath ? { binaryPath } : {}) })
+    const install = binaryPath ? undefined : await installIfMissing(choice, instanceId)
+    finish(instanceId)
+    handlers.signIn(instanceId, name, install ? { after: install } : undefined)
+  }
+
+  /** The entry that runs on this computer's own sign-in to the agent, when there is one. */
+  const onComputer = (choice: Extract<AddChoice, { kind: 'new' }>) =>
+    snapshots.find((snapshot) => snapshot.driver === choice.driver && !onFoldedKey(snapshot) && snapshot.config?.home !== 'private')
+
+  /** "Use this computer's sign-in": the agent on the person's own setup, in the entry that has it when it is signed out in Mousse. */
+  const addOnComputer = (choice: Extract<AddChoice, { kind: 'new' }>) =>
+    void run(`${choice.key}:computer`, async () => {
+      const entry = onComputer(choice)
+      if (entry) {
+        if (!entry.enabled.device) await api.instances.setEnabled(entry.instanceId, true)
+        finish(entry.instanceId)
+        handlers.signIn(entry.instanceId, entry.displayName, { unlessSignedIn: true })
         return
       }
-      const binaryPath = choice.another && known?.binary?.source === 'override' ? known.config?.binaryPath : undefined
-      const multi = DRIVER_INFO[choice.driver].multiInstance
-      const instanceId = await handlers.add(choice.driver, {
-        displayName: name,
-        ...(choice.another ? { home: 'private' as const } : multi ? { home: 'default' as const } : {}),
-        ...(binaryPath ? { binaryPath } : {})
-      })
-      const options = choice.another ? undefined : { unlessSignedIn: true }
-      const missing = choice.another && known?.install.state === 'not_installed'
-      const install = missing && known?.install.canInstall ? await instances.install(instanceId) : undefined
-      finish(instanceId)
-      if (!missing) handlers.signIn(instanceId, name, options)
-      // Not on this computer yet: the sign-in opens once that install completes, never after a failed or cancelled one.
-      else if (install) void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, name, options) })
+      finish(await handlers.add(choice.driver, choice.setups ? setupConfig(choice, 'existing', choice.label)
+        : { displayName: choice.label, ...(DRIVER_INFO[choice.driver].multiInstance ? { home: 'default' as const } : {}) }))
     })
+
+  /**
+   * Sets up the entry of an agent that is not on this computer: installs it, or takes the executable chosen for it.
+   * Its sign-in opens once that is done, never after a failed or cancelled install.
+   */
+  const setUpMissing = async (entry: InstanceSnapshot, name: string, binaryPath?: string) => {
+    const { instances } = api
+    const { instanceId } = entry
+    if (!entry.enabled.device) await instances.setEnabled(instanceId, true)
+    if (binaryPath) await instances.configure(instanceId, { binaryPath })
+    const install = binaryPath ? undefined : await instances.install(instanceId)
+    finish(instanceId)
+    handlers.signIn(instanceId, name, { unlessSignedIn: true, ...(install ? { after: install } : {}) })
+  }
 
   /**
    * Starts the install of an entry just added when its CLI is missing and Mousse can install it. An agent not added
@@ -477,23 +571,39 @@ export function AddProviderDialog({
   /** On the first step, a provider that signs in from Mousse offers that as its primary path, beside Configure manually. */
   const signInPath = step === 0 && selected ? signInPathOf(selected) : null
   const startSignIn = (choice: AddChoice) => {
-    if (choice.kind === 'new') addAndSignIn(choice)
-    else if (choice.kind === 'api') connectAndSignIn(choice)
+    if (choice.kind === 'api') return connectAndSignIn(choice)
+    if (choice.kind !== 'new') return
+    void run(choice.key, async () => {
+      const entry = choice.signInFirst ? choice.existing : undefined
+      // Signing in to an entry on this computer's setup would take the computer's sign-in when it has one.
+      if (!entry || (entry.config?.home !== 'private' && (await computer.answer(choice.driver)) === 'signed_in')) return addAndSignIn(choice)
+      finish(entry.instanceId)
+      handlers.signIn(entry.instanceId, entry.displayName, { unlessSignedIn: true })
+    })
   }
+  /** This computer is signed in to the agent, and no entry uses that already. */
+  const offersComputer = step === 0 && selected?.kind === 'new' && !selected.target && computer.signedIn.includes(selected.driver) &&
+    (onComputer(selected)?.auth.state ?? 'signed_out') === 'signed_out'
 
   const footer = (
     <>
       <button type="button" className="btn" disabled={busy !== null} onClick={back}>
         {step === 0 ? 'Cancel' : 'Back'}
       </button>
-      {step < last && (
-        <button type="button" className={signInPath ? 'btn' : 'btn btn-primary'} disabled={!selected || busy !== null} onClick={() => goTo(step + 1)}>
-          {signInPath ? 'Configure manually' : 'Next'}
+      {signInPath && (
+        <button type="button" className="btn" disabled={busy !== null} onClick={() => goTo(1)}>
+          Configure manually
         </button>
       )}
-      {signInPath && selected && (
-        <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => startSignIn(selected)}>
-          {busy === selected.key ? 'Signing in…' : signInPath}
+      {/* Left of the main button, so a late answer never moves that one. */}
+      {offersComputer && (
+        <button type="button" className="btn" disabled={busy !== null} onClick={() => addOnComputer(selected)}>
+          Use this computer’s sign-in
+        </button>
+      )}
+      {step < last && (
+        <button type="button" className="btn btn-primary" disabled={!selected || busy !== null} onClick={() => (signInPath && selected ? startSignIn(selected) : goTo(step + 1))}>
+          {!signInPath ? 'Next' : busy === selected?.key ? 'Signing in…' : signInPath}
         </button>
       )}
     </>
@@ -542,7 +652,7 @@ export function AddProviderDialog({
                         }}
                       >
                         <ProviderIcon providerId={choice.iconId} size={16} />
-                        <span className="prov-choice-label">{choice.label}</span>
+                        <span className="prov-choice-label">{choiceName(choice)}</span>
                         {checked && (
                           <span className="prov-choice-check" aria-hidden="true">
                             <Check size={12} />
@@ -668,7 +778,7 @@ export function AddProviderDialog({
                   error={error}
                   description={selected.setups.length > 1 ? undefined : SETUP_INFO.managed.description}
                   onAdd={() =>
-                    selected.another ? addAndSignIn(selected) : void run(selected.key, async () => {
+                    selected.another || selected.missing ? void run(selected.key, () => addAndSignIn(selected)) : void run(selected.key, async () => {
                       const instanceId = await handlers.add(selected.driver, setupConfig(selected, 'managed', label))
                       // The download starts at once; it shows in the downloads indicator and the editor.
                       await api.instances.install(instanceId)
@@ -714,6 +824,7 @@ export function AddProviderDialog({
                 onAdd={(binaryPath) =>
                   void run(selected.key, async () => {
                     const target = selected.target
+                    if (selected.missing && selected.existing) return setUpMissing(selected.existing, selected.label, binaryPath)
                     const config: InstanceConfigPatch = {
                       displayName: label.trim() || target?.displayName || DRIVER_INFO[selected.driver].label,
                       ...(binaryPath ? { binaryPath } : {})
@@ -723,18 +834,17 @@ export function AddProviderDialog({
                       config.home = 'private'
                       config.loginMethod = target.loginMethod
                     } else if (DRIVER_INFO[selected.driver].multiInstance) {
-                      // A second instance of an agent is another account, so it gets its own home.
-                      config.home = selected.existing ? 'private' : 'default'
+                      // An account of its own: only "Use this computer's sign-in" adds one on the computer's.
+                      config.home = 'private'
                     }
                     const instanceId = target ? await handlers.add(selected.driver, config, target.slug) : await handlers.add(selected.driver, config)
                     // A missing CLI Mousse can install starts installing at once; a chosen executable is used as is.
                     const install = binaryPath ? undefined : await installIfMissing(selected, instanceId)
                     finish(instanceId)
-                    if (!selected.another || target) return
+                    if (!DRIVER_INFO[selected.driver].multiInstance || target) return
                     const displayName = config.displayName ?? selected.label
-                    // A further entry signs in once its install completes, never after a failed or cancelled one.
-                    if (!install) handlers.signIn(instanceId, displayName)
-                    else void operationOutcome(install).then((outcome) => { if (outcome.phase === 'completed') handlers.signIn(instanceId, displayName) })
+                    // It signs in once its install completes, never after a failed or cancelled one.
+                    handlers.signIn(instanceId, displayName, install ? { after: install } : undefined)
                   })
                 }
               />
@@ -1053,7 +1163,7 @@ export function CustomCommandStep({
 
 /**
  * The one row under a chosen model API: what to enter or do, then the connect button. A credential
- * another profile saved on this device is used as it is; a pasted key replaces it.
+ * this profile saved already is used as it is; a pasted key replaces it.
  */
 export function ConnectStep({
   option,

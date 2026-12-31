@@ -161,6 +161,8 @@ export function acpDriver(options: AcpDriverOptions = {}): HarnessDriver {
     canInstall: true,
     customModels: false,
     methodLabel: 'The agent’s own sign-in',
+    // The agent keeps it where it always does, for its installed copy and Mousse's alike.
+    sharedSignIn: true,
     // ACP updates do not name the MCP server: the bearer is kept only after a turn whose tool calls all completed.
     mcpTurnBinding: 'drained_turn',
     userMcp: 'native',
@@ -482,6 +484,12 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         await verify(session.abort.signal)
         return succeed('', session)
       }
+      // A sign-out in Mousse left the agent signed in: while that still works, nothing asks for another one.
+      if (context.signedOut() && state.auth?.authenticated) {
+        const known = state.auth.methodId
+        if (await verify(session.abort.signal).then(() => true, () => false)) return succeed(known, session)
+        session.abort.signal.throwIfAborted()
+      }
       // ACP's one sign-in that finishes without a browser on this computer is a terminal method (`auth.terminal`, which
       // Mousse offers where a sign-in terminal runs): from another computer those come first.
       const terminals = offered.filter((entry) => entry.type === 'terminal')
@@ -577,8 +585,6 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
   const standaloneWorkspace = (threadId: string): string => ensureThreadWorkspace(threadWorkspaceFolder(context.stateDir, threadId))
   const client = {
     chat: (input: Parameters<AcpSessions['chat']>[0]) => sessions.chat(input),
-    commitConversation: (threadId: string, headEntryId: string | null) => sessions.commitConversation(threadId, headEntryId),
-    commitInterrupted: (threadId: string, headEntryId: string | null) => sessions.commitInterrupted(threadId, headEntryId),
     standaloneWorkspace,
     configured: () => runtime.configured(),
     interrupt: (sessionId: string | undefined) => sessions.interrupt(sessionId)
@@ -681,23 +687,10 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
       await verify()
     },
     signIn,
+    // The agent's sign-in is this computer's, which other profiles and the user's terminal use: it is never asked to
+    // sign out. The gateway keeps the flag (`signedOutInMousse`).
     signOut: async () => {
       sessions.closeAll()
-      if (state.auth?.methodId && authMethods().some((method) => method.id === state.auth?.methodId && method.type === 'agent')) {
-        try {
-          await checkInstall()
-          const active = sessions.launch('sign_out')
-          try {
-            await sessions.initialize(active)
-            await active.connection.agent.request(methods.agent.logout, {})
-          } finally {
-            sessions.close(active)
-          }
-        } catch {
-          // An agent without `logout` keeps its own sign-in; Mousse forgets its own record below.
-        }
-      }
-      delete state.auth
       state.sessions = {}
       save()
     },
@@ -746,6 +739,7 @@ export function createAcpRuntime(context: DriverContext, preset: AcpPreset, opti
         }
       })
     } satisfies Pick<DriverRuntime, 'oneShotTransport'> : {}),
+    commitConversation: (threadId, headEntryId) => sessions.commitConversation(threadId, headEntryId),
     forgetConversation: (threadId) => sessions.forgetConversation(threadId),
     terminate: (ref) => sessions.terminate(ref.sessionId),
     setLiveHost: (host) => {

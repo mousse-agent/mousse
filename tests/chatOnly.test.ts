@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 import { showChatOnly, withoutChatOnly } from '../src/shared/chatOnly'
 import { markdownToSpeechText } from '../src/renderer/readAloud/speechText'
 import { markdownToSearchBlocks } from '../src/renderer/chat/components/agent-elements/find/search-text'
-import { awayLine } from '../src/renderer/components/bots/botChatShape'
 import { replyOf } from '../src/renderer/pill/quickChatReply'
 import { botNotificationBody } from '../src/shared/bots/personal/notification'
 import { replyPreviewText } from '../src/shared/threadPreview'
@@ -97,7 +96,6 @@ describe('chat-only blocks', () => {
     const rows: Array<[string, string]> = [
       ['the thread and bot lists', replyPreviewText(reply)],
       ['a notification', botNotificationBody({ text: reply, author: 'bot', kind: 'text' } as Parameters<typeof botNotificationBody>[0]) ?? ''],
-      ['the away view', awayLine({ text: reply })],
       ['the pill', replyOf([assistant], new Set())],
       ['find in chat', markdownToSearchBlocks(reply).join('\n')]
     ]

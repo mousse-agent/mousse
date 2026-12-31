@@ -22,7 +22,7 @@ const NOT_FOR_THREADS = new Set([
   'mcp_servers', 'set_profile', 'save_owner_name', 'view_chat_attachment', 'get_profile', 'remind', 'work_wait', 'watch_start',
   'watch_list', 'watch_stop', 'make_image', 'show_card', 'bot_list', 'bot_offer', 'use_model', 'files_read', 'files_list', 'files_write',
   'memory_search', 'memory_read', 'memory_list', 'memory_save', 'memory_forget', 'item_save', 'item_list', 'asks_save',
-  'settings_read', 'settings_set'
+  'settings_read', 'settings_set', 'command_run'
 ])
 
 /** The orchestration text's sentences a catalogue turn has none of: the ToolSearch rule (the catalogue's replaces it) and the retry-key rules (Pi's call id is the key). */

@@ -5,6 +5,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
+import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 it('renders the bound profile footer and its two-column popover: stale replies, switching, row actions, account states and narrow layout', async () => {
   const temporaryRoot = realpathSync(tmpdir())
@@ -15,7 +16,7 @@ it('renders the bound profile footer and its two-column popover: stale replies, 
     await build({ entryPoints: [resolve('tests/fixtures/profile-footer/main.ts')], outfile: join(directory, 'main.mjs'), bundle: true, platform: 'node', format: 'esm', external: ['electron'] })
     writeFileSync(join(directory, 'index.html'), '<!doctype html><meta charset="utf-8"><style>:root{--text-primary:#eee;--text-secondary:#aaa;--accent:#a99;--border:#333;--bg-secondary:#222;--titlebar-height:40px}body{margin:0;background:#111}#root{width:260px}.app{width:260px;height:600px}</style><link rel="stylesheet" href="entry.css"><div id="root"></div><script src="entry.js"></script>')
     const env = { ...process.env, MOUSSE_PROFILE_FOOTER_DIRECTORY: directory }; delete env.ELECTRON_RUN_AS_NODE
-    child = spawn(electron as unknown as string, [join(directory, 'main.mjs')], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
+    child = spawn(electron as unknown as string, [join(directory, 'main.mjs'), ...OFF_THE_DESKTOP], { cwd: process.cwd(), env, stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     child.stdout!.on('data', bytes => { output = (output + bytes.toString()).slice(-10000) })
     child.stderr!.on('data', bytes => { output = (output + bytes.toString()).slice(-10000) })

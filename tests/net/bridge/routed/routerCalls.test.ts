@@ -2,11 +2,15 @@
  * What the router does with a call on its way: refusals that reach the window unchanged, the words for
  * a computer that refused or is older, a lost reply, big replies and queue changes.
  */
+import { quoteSourcesNote } from '../../../../src/shared/quoteSources'
+import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { NetError, newId, type NodeId, type RpcId } from '../../../../src/shared/net'
+import { ROUTED_LARGE_READS_PER_CALLER as atOnce } from '../../../../src/shared/bridge/routed'
+import { FILE_TEXT_MAX_BYTES } from '../../../../src/shared/fileAssets'
 import { RoutedClient } from '../../../../src/mms/bridge/routed/RoutedClient'
 import { FIRST_SEND_BINDING_CAPABILITY } from '../../../../src/mms/protocol/types'
 import { atomicWriteJsonSync } from '../../../../src/mms/data/AtomicFs'
@@ -217,6 +221,34 @@ describe("the person's Archive of a thread on another computer", () => {
   }, 60_000)
 })
 
+it.each([2, 3])('routes a quote to a queue.edit v%d owner without exposing its note to queue readers', async (version) => {
+  const thread = t.thread()
+  const threadId = t.qualified(thread.id)
+  const words = '> retry\n\nwhy?'
+  const content = words + '\n\n' + quoteSourcesNote(words, [{ quote: 0, messageId: 'm7' }])
+  const client = clientWith((real) => ({
+    rpc: async (method: string, params: unknown, options: unknown) => {
+      const answer = await real.rpc(method, params, options)
+      if (method !== 'net.info') return answer
+      const info = answer as { routed: Record<string, number> }
+      return { ...info, routed: { ...info.routed, 'queue.edit': version } }
+    }
+  }))
+  await withClient(client, async () => {
+    await t.dispatch('queue.enqueue', { threadId, content, requestId: 'quote-' + version })
+    expect(t.owner.runEngine.queue.list(thread.id)[0]?.content).toBe(version === 3 ? content : words)
+    expect((await t.dispatch('queue.list', { threadId })).items[0].content).toBe(words)
+
+    // Direct Steer carries text instead of content. Compaction makes it wait in the same queue.
+    const held = vi.spyOn(t.owner.orchestrator as unknown as { compactionHoldsQueue(id: string): boolean }, 'compactionHoldsQueue').mockReturnValue(true)
+    try {
+      const steer = await t.dispatch('orchestrator.steer', { threadId, text: content, clientRequestId: 'quote-steer-' + version })
+      expect(steer.queued).toBe(true)
+      expect(t.owner.runEngine.queue.list(thread.id)[1]?.content).toBe(version === 3 ? content : words)
+    } finally { held.mockRestore() }
+  })
+}, 60_000)
+
 describe('refusals', () => {
   it('reach the window as the ownerâ€™s own error, with its code and details', async () => {
     const thread = t.thread()
@@ -328,20 +360,18 @@ describe('refusals', () => {
 })
 
 describe('what a computer refused, in words', () => {
-  it('says why: the ownerâ€™s switch and a block', async () => {
+  it('says why: Off, or Read-only', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    await t.workOnThreads(false)
+    t.may('off')
     const off = await t.refused(t.dispatch('threads.get', { threadId: id }))
-    expect(off).toMatchObject({ code: 'computer_forbidden', details: { reason: 'setting_off' } })
-    expect(off.message).toMatch(/^Works on threads is off on /)
-    await t.workOnThreads(true)
+    expect(off).toMatchObject({ code: 'computer_forbidden', details: { reason: 'off' } })
+    expect(off.message).toMatch(/^This device is Off on .*\. Ask for access, or change it there in Settings, Devices\.$/)
 
-    await t.policy({ blocked: true })
-    const blocked = await t.refused(t.dispatch('threads.get', { threadId: id }))
-    expect(blocked).toMatchObject({ code: 'computer_forbidden', details: { reason: 'blocked' } })
-    expect(blocked.message).toMatch(/refused this device\.$/)
-    await t.policy({ blocked: false })
+    t.may('read')
+    const change = await t.refused(t.dispatch('threads.rename', { threadId: id, name: 'Changed' }))
+    expect(change).toMatchObject({ code: 'computer_forbidden', details: { reason: 'read_only' } })
+    t.may('full')
     await expect(t.dispatch('threads.get', { threadId: id })).resolves.toBeDefined()
   }, 60_000)
 
@@ -538,63 +568,32 @@ describe('a picture a remote reply shows in HTML', () => {
   }, 60_000)
 })
 
-describe('the Auto permission mode', () => {
-  it('is set only on a computer that supports it', async () => {
-    const thread = t.thread()
-    const id = t.qualified(thread.id)
-    const stored = () => t.owner.threads.getThread(thread.id)!.permissionMode
-    // The owner lets this device use Auto at most.
-    await t.policy({ maxPermissionMode: 'auto' })
-    try {
-      await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' })
-      expect(stored()).toBe('auto')
-      await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
-      const older = clientWith((real) => ({
-        rpc: async (method: string, params: unknown, options: unknown) => {
-          const answer = await real.rpc(method, params, options)
-          if (method !== 'net.info') return answer
-          const info = answer as { routed: Record<string, number> }
-          // A computer from before Auto: version 1 of the row.
-          return { ...info, routed: { ...info.routed, 'threads.setPermissionMode': 1 } }
-        }
-      }))
-      await withClient(older, async () => {
-        expect(await t.refused(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'auto' }))).toMatchObject({ code: 'computer_outdated', details: { key: 'mode' } })
-        expect(stored()).toBe('ask')
-        // The other modes go as they are.
-        await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
-        expect(stored()).toBe('ask')
-      })
-    } finally {
-      await t.policy({ maxPermissionMode: 'accept_edits' })
-    }
-  }, 60_000)
-})
-
 describe('a conditional settings change (ifRevision)', () => {
   it('applies on the current revision across computers, refuses a stale one, and is never sent to an older computer', async () => {
+    withBuiltInAgents(t.owner.providerInstances)
+    const SONNET = { instanceId: 'claude', llmProvider: 'claude-subscription', model: 'sonnet' }
+    const OPUS = { ...SONNET, model: 'opus' }
     const thread = t.thread()
     const id = t.qualified(thread.id)
     const stored = () => t.owner.threads.getThread(thread.id)!
     const revision = stored().settingsRevision ?? 0
-    const applied = await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask', ifRevision: revision }) as { thread: { settingsRevision?: number } }
-    expect(stored().permissionMode).toBe('ask')
+    const applied = await t.dispatch('threads.setModel', { threadId: id, model: SONNET, ifRevision: revision }) as { thread: { settingsRevision?: number } }
+    expect(stored().modelOverride?.model).toBe('sonnet')
     expect(applied.thread.settingsRevision).toBe(revision + 1)
-    await expect(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'accept_edits', ifRevision: revision })).rejects.toMatchObject({ code: 'thread_settings_changed' })
-    expect(stored().permissionMode).toBe('ask')
-    // A computer from before ifRevision (version 2 of the row): the call is refused here, not sent without it.
+    await expect(t.dispatch('threads.setModel', { threadId: id, model: OPUS, ifRevision: revision })).rejects.toMatchObject({ code: 'thread_settings_changed' })
+    expect(stored().modelOverride?.model).toBe('sonnet')
+    // A computer from before ifRevision (version 1 of the row): the call is refused here, not sent without it.
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {
         const answer = await real.rpc(method, params, options)
         if (method !== 'net.info') return answer
         const info = answer as { routed: Record<string, number> }
-        return { ...info, routed: { ...info.routed, 'threads.setPermissionMode': 2, 'threads.setModel': 1 } }
+        return { ...info, routed: { ...info.routed, 'threads.setModel': 1 } }
       }
     }))
     await withClient(older, async () => {
       const before = stored().settingsRevision
-      await expect(t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'accept_edits', ifRevision: before })).rejects.toMatchObject({ code: 'computer_outdated' })
-      expect(stored().permissionMode).toBe('ask')
+      await expect(t.dispatch('threads.setModel', { threadId: id, model: OPUS, ifRevision: before })).rejects.toMatchObject({ code: 'computer_outdated' })
       expect(stored().settingsRevision).toBe(before)
     })
   }, 60_000)
@@ -604,10 +603,9 @@ describe('a send bound to what was shown (expect)', () => {
   it('is refused across computers when the mode changed, and never sent to an older computer', async () => {
     const thread = t.thread()
     const id = t.qualified(thread.id)
-    await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'ask' })
-    const revision = t.owner.threads.getThread(thread.id)!.settingsRevision
-    await t.dispatch('threads.setPermissionMode', { threadId: id, mode: 'accept_edits' })
-    // The owner's daemon compares and refuses before any turn: Ask was shown, the thread now runs in Auto-accept edits.
+    // A started thread keeps its mode: Ask was shown, and it runs in Auto-accept edits.
+    const revision = t.owner.threads.updateThreadMeta(thread.id, { permissionMode: 'accept_edits' }).settingsRevision
+    t.owner.threads.updateThreadMeta(thread.id, { startedAt: new Date().toISOString() } as never)
     await expect(t.dispatch('orchestrator.send', { threadId: id, content: 'hi', expect: { permissionMode: 'ask', settingsRevision: revision } })).rejects.toMatchObject({ code: 'thread_settings_changed' })
     const older = clientWith((real) => ({
       rpc: async (method: string, params: unknown, options: unknown) => {
@@ -716,70 +714,60 @@ describe('a call that takes too long', () => {
       look: { colour: 'blue', accessory: 'none' }, name: 'Files', description: 'Fixture', clientRequestId: 'legacy-folder-approval'
     })
     start.mockRestore()
-    t.owner.botDeviceAccess.set(bot.id, { mode: 'chosen', nodes: [t.callerNode] })
-    await t.policy({ maxPermissionMode: 'full' })
+    t.owner.botPrivacy.set(bot.id, false)
     const method = 'bots.fileAccess.set'
     const params = { botId: bot.id, window: 'person', change: { remove: 'wholeComputer' }, expectedRevision: 1 }
     const session = t.session()
     const id = newId('rpc')
     const refusal = { code: 'conflict', details: { reason: 'stale' } }
-    try {
-      await expect(session.rpc(method, params, { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
-      await expect(session.rpcResult(id, { deadlineMs: 15_000, method })).rejects.toMatchObject(refusal)
+    await expect(session.rpc(method, params, { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+    await expect(session.rpcResult(id, { deadlineMs: 15_000, method })).rejects.toMatchObject(refusal)
 
-      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
-        // The owner settled the refusal, but the caller's first wait for the reply ran out.
-        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
-        throw new NetError('deadline_exceeded')
-      })
-      const slow = clientWith(() => ({ rpc: send }))
-      await expect(slow.callBot(t.node, method, params, { write: true })).rejects.toMatchObject(refusal)
-      expect(send).toHaveBeenCalledTimes(1)
-      expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
-    } finally {
-      await t.policy({ maxPermissionMode: 'accept_edits' })
-    }
+    const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+      // The owner settled the refusal, but the caller's first wait for the reply ran out.
+      await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      throw new NetError('deadline_exceeded')
+    })
+    const slow = clientWith(() => ({ rpc: send }))
+    await expect(slow.callBot(t.node, method, params, { write: true })).rejects.toMatchObject(refusal)
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(bots.service.fileAccessGet(bot.id).setting.revision).toBe(0)
   }, 60_000)
 
   // #2746: a create the bot's computer refused for its model before it made anything is certain, on its first answer,
   // its kept result, a late reply and through the router; anything else thrown there stays an unknown outcome.
   it('keeps a bot create refused for its model a certain refusal, also when asked again, and leaves any other failure unknown', async () => {
     const bots = t.owner.personalBots!
-    await t.policy({ maxPermissionMode: 'full' })
     const gone = { instanceId: 'gone', model: 'gone' }
     const params = (clientRequestId: string) => ({ look: { colour: 'teal', accessory: 'cap' }, description: 'Fixture', clientRequestId, slots: { talk: gone, work: gone } })
     const session = t.session()
     const refusal = { code: 'conflict', details: { reason: 'model_unavailable' } }
     const made = () => bots.service.list().bots.length
     const before = made()
+    // The first answer, then the same request's kept result.
+    const id = newId('rpc')
+    await expect(session.rpc('bots.create', params('refused-first'), { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+    await expect(session.rpcResult(id, { deadlineMs: 15_000, method: 'bots.create' })).rejects.toMatchObject(refusal)
+    // A reply that came after the caller's wait ran out: the result asked for is the kept refusal.
+    const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
+      await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
+      throw new NetError('deadline_exceeded')
+    })
+    await expect(clientWith(() => ({ rpc: send })).callBot(t.node, 'bots.create', params('refused-late'), { write: true })).rejects.toMatchObject(refusal)
+    expect(send).toHaveBeenCalledTimes(1)
+    // As a window asks, through the router: the window's own code and words, the same for a repeat of its request.
+    for (let ask = 0; ask < 2; ask += 1)
+      expect(await t.refused(t.dispatch('bots.create', { ...params('refused-window'), node: t.node }))).toMatchObject({ code: 'model_unavailable', message: MODEL_UNAVAILABLE_TEXT })
+    expect(made()).toBe(before)
+    // Anything else thrown once the call is taken, even a plain engine error with the same code, stays unknown.
+    const failing = vi.spyOn(bots.service, 'create').mockRejectedValueOnce(new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT))
     try {
-      // The first answer, then the same request's kept result.
-      const id = newId('rpc')
-      await expect(session.rpc('bots.create', params('refused-first'), { id, idem: id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
-      await expect(session.rpcResult(id, { deadlineMs: 15_000, method: 'bots.create' })).rejects.toMatchObject(refusal)
-      // A reply that came after the caller's wait ran out: the result asked for is the kept refusal.
-      const send = vi.fn(async (name: string, given: unknown, options: { id: RpcId }) => {
-        await expect(session.rpc(name, given, { ...options, idem: options.id, deadlineMs: 15_000 })).rejects.toMatchObject(refusal)
-        throw new NetError('deadline_exceeded')
-      })
-      await expect(clientWith(() => ({ rpc: send })).callBot(t.node, 'bots.create', params('refused-late'), { write: true })).rejects.toMatchObject(refusal)
-      expect(send).toHaveBeenCalledTimes(1)
-      // As a window asks, through the router: the window's own code and words, the same for a repeat of its request.
-      for (let ask = 0; ask < 2; ask += 1)
-        expect(await t.refused(t.dispatch('bots.create', { ...params('refused-window'), node: t.node }))).toMatchObject({ code: 'model_unavailable', message: MODEL_UNAVAILABLE_TEXT })
-      expect(made()).toBe(before)
-      // Anything else thrown once the call is taken, even a plain engine error with the same code, stays unknown.
-      const failing = vi.spyOn(bots.service, 'create').mockRejectedValueOnce(new BotEngineError('model_unavailable', MODEL_UNAVAILABLE_TEXT))
-      try {
-        const other = newId('rpc')
-        await expect(session.rpc('bots.create', params('failed-later'), { id: other, idem: other, deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
-        await expect(session.rpcResult(other, { deadlineMs: 15_000, method: 'bots.create' })).rejects.toMatchObject({ code: 'outcome_uncertain' })
-        expect(failing).toHaveBeenCalledTimes(1)
-      } finally {
-        failing.mockRestore()
-      }
+      const other = newId('rpc')
+      await expect(session.rpc('bots.create', params('failed-later'), { id: other, idem: other, deadlineMs: 15_000 })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+      await expect(session.rpcResult(other, { deadlineMs: 15_000, method: 'bots.create' })).rejects.toMatchObject({ code: 'outcome_uncertain' })
+      expect(failing).toHaveBeenCalledTimes(1)
     } finally {
-      await t.policy({ maxPermissionMode: 'accept_edits' })
+      failing.mockRestore()
     }
   }, 60_000)
 
@@ -791,34 +779,33 @@ describe('a call that takes too long', () => {
       rpc: (method: string, params: unknown, options: { signal?: AbortSignal }) => {
         if (method !== 'routed.files.read') return real.rpc(method, params, options)
         reads += 1
-        if (reads > 2) return Promise.resolve({ ok: true, result: { content: 'later' } })
-        // The first two never answer; they end only when their call is cancelled.
+        if (reads > atOnce) return Promise.resolve({ ok: true, result: { content: 'later' } })
+        // The first ones never answer; they end only when their call is cancelled.
         return new Promise((_resolve, reject) =>
           options.signal?.addEventListener('abort', () => reject(new NetError('cancelled')), { once: true })
         )
       }
     }))
     await withClient(stuck, async () => {
-      const windows = [new AbortController(), new AbortController(), new AbortController()]
+      const windows = Array.from({ length: atOnce + 1 }, () => new AbortController())
       const call = (n: number) =>
         t.dispatch(
           'files.read',
           { threadId: id, path: 'a.txt' },
           { ...t.connection(`slot-${n}`), lifetime: windows[n].signal }
         )
-      const first = t.refused(call(0)),
-        second = t.refused(call(1))
-      await vi.waitFor(() => expect(reads).toBe(2), { timeout: 10_000 })
-      // The third waits for a slot; it is not sent while the two are stuck.
-      const third = call(2)
+      const held = windows.slice(0, atOnce).map((_window, n) => t.refused(call(n)))
+      await vi.waitFor(() => expect(reads).toBe(atOnce), { timeout: 10_000 })
+      // The next waits for a slot; it is not sent while they are stuck.
+      const next = call(atOnce)
       await new Promise((resolve) => setTimeout(resolve, 300))
-      expect(reads).toBe(2)
-      windows[0].abort()
-      windows[1].abort()
-      expect((await first).code).toBe('cancelled')
-      expect((await second).code).toBe('cancelled')
-      await expect(third).resolves.toMatchObject({ content: 'later' })
-      expect(reads).toBe(3)
+      expect(reads).toBe(atOnce)
+      // Opening a thread does not wait behind them: what is read beside its view is small.
+      await expect(t.dispatch('thread.snapshot', { threadId: id, transcript: false })).resolves.toBeDefined()
+      for (const window of windows.slice(0, atOnce)) window.abort()
+      expect((await Promise.all(held)).map((error) => error.code)).toEqual(held.map(() => 'cancelled'))
+      await expect(next).resolves.toMatchObject({ content: 'later' })
+      expect(reads).toBe(atOnce + 1)
     })
   }, 60_000)
 
@@ -834,22 +821,46 @@ describe('a call that takes too long', () => {
           : real.rpc(method, params, options)
     }))
     await withClient(stuck, async () => {
-      const windows = [new AbortController(), new AbortController(), new AbortController()]
+      const windows = Array.from({ length: atOnce + 1 }, () => new AbortController())
       const calls = windows.map((window, n) =>
         t.refused(
           t.dispatch('files.read', { threadId: id, path: 'a.txt' }, { ...t.connection(`wait-${n}`), lifetime: window.signal })
         )
       )
       await new Promise((resolve) => setTimeout(resolve, 300))
-      windows[2].abort()
+      windows[atOnce].abort()
       // It gave up waiting for one of this computer's own slots for that computer: busy, not an unanswered call.
-      expect((await calls[2]).code).toBe('rate_limited')
-      windows[0].abort()
-      windows[1].abort()
-      await Promise.all(calls.slice(0, 2))
+      expect((await calls[atOnce]).code).toBe('rate_limited')
+      for (const window of windows) window.abort()
+      await Promise.all(calls)
     })
   }, 60_000)
 })
+
+it('brings the largest text file a window opens, at its largest on the way, and leaves it out while it is the same', async () => {
+  const repo = join(t.owner.getProfileHomeDir(), 'routed-large-file')
+  mkdirSync(repo)
+  execFileSync('git', ['init', '-qb', 'main'], { cwd: repo })
+  const project = t.owner.projects.openProject(repo)
+  const thread = t.owner.threads.createThread('Large file', project.id, repo, { started: true, worktreeEnabled: false })
+  // Each byte that is not UTF-8 arrives as one character of three bytes.
+  writeFileSync(join(repo, 'large.txt'), Buffer.alloc(FILE_TEXT_MAX_BYTES, 0xff))
+  const read = (more: object) => t.dispatch('files.read', { threadId: t.qualified(thread.id), path: 'large.txt', maxBytes: FILE_TEXT_MAX_BYTES, ...more })
+  const { content, folder, revision } = await read({})
+  expect(content).toHaveLength(FILE_TEXT_MAX_BYTES)
+  expect(await read({ folder, revision })).toMatchObject({ content: '', unchanged: true, revision })
+
+  // Reading files needs Full, however it is asked: nothing of the file is looked at, not even whether it changed.
+  const opened = vi.spyOn(t.owner.fileService, 'readFileDetails')
+  for (const [level, reason] of [['read', 'read_only'], ['off', 'off']] as const) {
+    t.may(level)
+    for (const more of [{}, { folder, revision }])
+      expect(await t.refused(read(more)), level).toMatchObject({ code: 'computer_forbidden', details: { reason } })
+  }
+  expect(opened).not.toHaveBeenCalled()
+  t.may('full')
+  opened.mockRestore()
+}, 60_000)
 
 describe('a reply that is lost', () => {
   it('is found again with the same request id: exactly one item, not two', async () => {

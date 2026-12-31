@@ -49,6 +49,7 @@ export function mmsDispatchRuntime(options: {
         input: request.prompt,
         runId: request.executionId,
         source: 'cli',
+        starter: request.starter,
         signal: request.signal,
         budget: request.limits,
         host: {

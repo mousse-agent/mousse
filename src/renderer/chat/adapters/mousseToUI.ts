@@ -1,7 +1,9 @@
+import { assistantDisplayText } from '../../../shared/stoppedReply'
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
+import type { ThreadSenders } from '../../../shared/access'
 import { handedFilesOf } from '../../../shared/handedFiles'
-import { agentMessageWords } from '../../../shared/agentMessageWords'
+import { agentMessageWords, isPersonsReviewQuestion } from '../../../shared/agentMessageWords'
 import type { UIMessage } from 'ai'
 import { isToolTimelineMessage, RESTART_INTERRUPTED_TEXT, TURN_STOPPED_TEXT } from '../../../shared/types'
 import { retriesOf, retriesPhrase } from '../../../shared/providerRetry'
@@ -406,19 +408,19 @@ function toolPart(msg: ChatMessage, toolCallId: string, nativeProvider?: string)
     output,
     ...(subagentTool ? { subagentTool } : {}),
     // A bot's use_tool says which tool it ran even when its arguments were cut to fit (`cuaPresentation`).
+    ...(genericItem?.writtenTokens ? { writtenTokens: genericItem.writtenTokens } : {}),
     ...(genericItem?.useToolTarget ? { useToolTarget: genericItem.useToolTarget } : {}),
     // When the call started: its row shows the time on hover.
     ...(msg.timestamp ? { createdAt: msg.timestamp } : {}),
   }
 }
 
-/** Who sent a turn: a person on another of the user's computers. Keyed by run id, which is the `turnId` of the turn's messages. */
-export type TurnSenders = Readonly<Record<string, { name: string }>>
+/** Who sent a message, when it wasn't sent on this device: by the `turnId` of the turn it started, or by its own id when it joined one. */
+export type TurnSenders = Readonly<ThreadSenders['senders']>
 
-/** A reply's text as the transcript shows it: without the "(Stopped)" line a stopped reply ends with. */
-export function assistantDisplayText(content: string): string {
-  return content.replace(/(?:[ \t]*\r?\n)*[ \t]*\(Stopped\)\s*$/u, '')
-}
+/** `message` says who sent it (`user-message.tsx` shows it). */
+export const withSender = (message: UIMessage, sender: TurnSenders[string] | undefined): UIMessage =>
+  sender ? { ...message, metadata: { ...(message.metadata as object | undefined), sentFrom: sender } } : message
 
 /**
  * Why a Mousse line says its turn was cut off, or undefined when it says nothing of the kind. Lines written before
@@ -463,6 +465,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
       ...(msg.completedAt ? { completedAt: msg.completedAt } : {}),
       metadata: msg.responseMetadata ? { ...msg.responseMetadata } : undefined,
     } as unknown as UIMessage
+    // What the reply's pictures are, for their boxes (`ReplyPictures`).
+    if (msg.role === 'assistant' && msg.shownPictures?.length) base.metadata = { ...(base.metadata as object | undefined), shownPictures: msg.shownPictures }
 
     // A failed turn ends with Mousse's line carrying the error: it shows as the turn's error, where Retry is.
     if (msg.role === 'system' && msg.error) {
@@ -557,6 +561,16 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (msg.role === 'system' && msg.secretShare) {
       base.metadata = { ...base.metadata as object, notice: true, secretShare: msg.secretShare }
       base.parts = [{ type: 'text', text: msg.content } as unknown as UIMessage['parts'][number]]
+      base.role = 'assistant'
+      out.push(base)
+      lastAssistantText = null
+      continue
+    }
+
+    // A line of Mousse's own whose text is for the agent (what changed on a watched pull request): its short words.
+    if (msg.role === 'system' && msg.noticeLine) {
+      base.metadata = { ...base.metadata as object, notice: true }
+      base.parts = [{ type: 'text', text: msg.noticeLine } as unknown as UIMessage['parts'][number]]
       base.role = 'assistant'
       out.push(base)
       lastAssistantText = null
@@ -659,7 +673,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     // raw — images already render as previews via msg.images, other files
     // become file pills below.
     // A message another thread's agent sent shows that agent's words, without the header and closing line Mousse wrote
-    // around them for the model; which agent is said by the bubble's header, from the stored origin.
+    // around them for the model; which agent is said by the bubble's header, from the stored origin. The question of a
+    // review the person started is their own message.
     const agentOrigin = msg.role === 'user' && msg.origin?.kind === 'agent' ? msg.origin : undefined
     const text = agentOrigin ? agentMessageWords(msg.content ?? '', agentOrigin) : msg.content ?? ''
     let displayText = msg.role === 'assistant' ? assistantDisplayText(text) : text
@@ -683,10 +698,10 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (msg.role === 'user' && msg.steered) base.metadata = { ...(base.metadata as object | undefined), steered: true, ...(steerState ? { steerState } : {}) }
     // A copy of a sent message the service has: no clock while it waits to be saved.
     if (msg.role === 'user' && isTakenCopy(msg)) base.metadata = { ...(base.metadata as object | undefined), taken: true }
-    // The turn a person on another of the user's computers sent says so (the sender is kept on the run, not on the message).
-    const sender = msg.role === 'user' && msg.turnId && !msg.steered ? senders?.[msg.turnId] : undefined
-    if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: { name: sender.name } }
-    if (agentOrigin) base.metadata = { ...(base.metadata as object | undefined), origin: agentOrigin }
+    // One sent on another device says so (the sender is kept on the run, not on the message).
+    const sender = msg.role === 'user' ? senders?.[(msg.steered ? msg.id : msg.turnId) ?? ''] : undefined
+    if (sender) base.metadata = { ...(base.metadata as object | undefined), sentFrom: sender }
+    if (agentOrigin && !isPersonsReviewQuestion(msg.content ?? '', agentOrigin)) base.metadata = { ...(base.metadata as object | undefined), origin: agentOrigin }
     const subagentNotice = msg.role === 'user' && otherNotice?.length ? otherNotice : undefined
     if (subagentNotice) base.metadata = { ...(base.metadata as object | undefined), subagentNotice }
     // The same for the message a turn the provider started itself opens with: the background tasks it reports.
@@ -699,6 +714,8 @@ export function mousseToUIMessages(messages: ChatMessage[], senders?: TurnSender
     if (!displayText.trim() && !msg.images?.length && extraFiles.length === 0 && references.length === 0 && !subagentNotice && !backgroundNotice && !settleNotice && !handed.length) {
       continue
     }
+    // An automation's prompt, which nobody typed.
+    if (msg.role === 'user' && msg.scheduled) base.metadata = { ...(base.metadata as object | undefined), automation: true }
     // Fold exact-duplicate consecutive assistant text (provider double-adds,
     // persisted twins). Both sides must be settled: a streaming partial can
     // legitimately equal its predecessor transiently.

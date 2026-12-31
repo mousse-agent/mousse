@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
+import type { Starter } from '../../../shared/access'
 import { NetError, type NodeId } from '../../../shared/net'
-import { accessPresetOf } from '../../../shared/net/accessPresets'
-import { isPermissionMode, isStricter, narrowPermissionMode, normalizePermissionMode, type PermissionMode } from '../../../shared/permissionMode'
+import { isPermissionMode, LOOSER_THREAD, type PermissionMode } from '../../../shared/permissionMode'
 import {
   ROUTED_AGENT_BODY_MAX,
   ROUTED_AGENT_BOT_KEY,
@@ -23,9 +23,7 @@ import { DomainRpcError } from '../../protocol/domainRegistry'
 import { CommandRejection } from '../../run/db/RunStoreError'
 import { cleanRemoteSenderTitle } from '../../run/mcp/appTools/agentMessage'
 import type { AgentActor } from '../../run/types'
-import type { AgentReach, NodePolicy, SqliteNodePolicy } from '../../net/store/nodePolicy'
 import { jobSharedWithComputers, privateThreadOf } from '../../automations/sharedAutomations'
-import { refuseAboveDeviceLimit } from '../../scheduled/deviceLimit'
 
 /**
  * The owner side of a routed call another computer marked as an agent's (`ROUTED_AGENT_KEY`, issue #1160).
@@ -33,9 +31,8 @@ import { refuseAboveDeviceLimit } from '../../scheduled/deviceLimit'
  * The mark only narrows. This computer cannot tell whether a call really came from an agent (a process that controls
  * the calling computer can send unmarked calls), so a marked call does strictly less than the same call from a person
  * there: it runs as an agent's (source `mcp`, never "Always" rules or `person_turn`), in the narrowest mode, with an
- * envelope this computer builds, inside this computer's own limits, and only on the threads the device's agents may
- * change here (`NodePolicy.agentReach`). The device limit, the block and the audit stay the controls against a computer
- * that is not trusted.
+ * envelope this computer builds. The device's mode, and the audit, stay the controls against a
+ * computer that is not trusted.
  *
  * Nothing about the sender is looked up as if it were here: the calling computer comes from the authenticated link, its
  * name from this computer's pairing record, and the sender's thread, run, title, hops and mode from the mark, each
@@ -95,9 +92,8 @@ export function parseRoutedAgentBot(value: unknown): { id: string; name: string;
 
 /** The keys a marked call may carry besides the target and the mark; anything else a person's call takes is refused. */
 const MARKED_KEYS: Readonly<Record<string, readonly string[]>> = {
-  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'inheritDefault'],
+  'threads.create': ['name', 'projectId', 'worktreeEnabled', 'startedFromProjectId', 'hidden', 'subagent', 'readOnly', 'model'],
   'threads.setModel': ['threadId', 'model', 'ifRevision'],
-  'threads.setPermissionMode': ['threadId', 'mode', 'ifRevision'],
   'orchestrator.send': ['threadId', 'content', 'mode', 'clientRequestId', 'requestId', 'refuseWhilePaused', 'forceQueue', ROUTED_DEADLINE_KEY, ROUTED_AGENT_BOT_KEY, ROUTED_AGENT_CHAIN_KEY, ROUTED_AGENT_JOIN_KEY],
   'queue.enqueue': ['threadId', 'content', 'mode', 'requestId'],
   'orchestrator.steer': ['threadId', 'text', 'runId', 'clientRequestId'],
@@ -137,7 +133,6 @@ const isPlainRecord = (value: unknown): value is Record<string, unknown> => !!va
 
 export interface RemoteAgentDeps {
   services: MmsProfileServices
-  policy: Pick<SqliteNodePolicy, 'get'>
   /** This computer's name for a device, from its pairing record. */
   deviceName: (node: NodeId) => string
 }
@@ -145,15 +140,14 @@ export interface RemoteAgentDeps {
 /** What a marked call runs as: the sender (the calling computer from the authenticated link, the rest from the mark). */
 export interface RemoteAgentCall {
   node: NodeId
+  /** The devices the call came from: `node`, and those its work names. */
+  starter: Starter
   mark: RoutedAgentMark & { mode: PermissionMode }
   /** Runs the call the way a person's call from the device runs (`OwnerRoutes`), for what a mark changes nothing in. */
   asPerson: (method: string, params: Record<string, unknown>) => Promise<unknown>
   /** Creates a thread for the device (the backend's `threads.create`), recording who started it and its mode with it. */
   createThread: (params: Record<string, unknown>, started: { agent: NonNullable<NonNullable<Thread['startedFrom']>['agent']>; permissionMode: PermissionMode; readOnly?: true }) => Promise<unknown>
 }
-
-/** What a refusal by reach tells the sender: the reach, and the access level this computer's person sees on its row. */
-const reachDetails = (policy: NodePolicy) => ({ reach: policy.agentReach, level: accessPresetOf(policy) })
 
 export class RemoteAgentCalls {
   constructor(private readonly deps: RemoteAgentDeps) {}
@@ -166,31 +160,16 @@ export class RemoteAgentCalls {
       if (!MARKED_KEYS[method]!.includes(key))
         throw new DomainRpcError('invalid_params', `An agent's ${method} from another computer does not take ${key}.`)
     const { services } = this.deps
-    const policy = this.deps.policy.get(call.node)
-    // The most the sender may do here: what it runs in, never more than this computer allows its device.
-    const mode = narrowPermissionMode(call.mark.mode, policy.maxPermissionMode)
-    if (method === 'threads.create') return this.create(params, call, mode, policy)
-    if (method === 'thread.fork') return this.fork(params, call, mode, policy)
+    const mode = call.mark.mode
+    if (method === 'threads.create') return this.create(params, call, mode)
+    if (method === 'thread.fork') return this.fork(params, call, mode)
     const threadId = String(params.threadId)
     const thread = services.threads.getThread(threadId)
     if (!thread) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId })
     const launchedBySender = launchedBy(thread, call.node, call.mark.thread)
-    // A Stop weighs the reach itself (below): an agent may always stop its own work, and learn what became of its own
-    // message.
-    if (method !== 'orchestrator.abort' && method !== ROUTED_HELD_SEND_METHOD) this.assertReach(thread, call.node, policy)
     switch (method) {
       case 'threads.setModel':
         return call.asPerson(method, params)
-      case 'threads.setPermissionMode': {
-        const wanted = params.mode
-        if (!isPermissionMode(wanted)) throw new DomainRpcError('invalid_params', 'mode is not a permission mode.')
-        // Never above the mode the sender may use, nor above the one the thread was held to when an agent of that device
-        // started it, nor (on any other thread) above the mode the thread has now: an agent only narrows.
-        const ceiling = narrowPermissionMode(mode, thread.startedFrom?.node === call.node && thread.startedFrom.agent ? thread.startedFrom.agent.mode : services.orchestrator.threadPermissionMode(threadId))
-        if (isStricter(ceiling, wanted))
-          throw new DomainRpcError('agent_mode_above_thread', `An agent on another computer may set this thread to ${ceiling} at most.`, { ceiling })
-        return call.asPerson(method, params)
-      }
       case 'orchestrator.send':
       case 'queue.enqueue': {
         const content = String(params.content)
@@ -256,10 +235,8 @@ export class RemoteAgentCalls {
         switch (result.status) {
           case 'accepted':
             return { ok: true, ignored: false, runId }
-          case 'ceiling_exceeded':
-            throw new DomainRpcError('ceiling_exceeded', `The run works in ${result.targetMode}, looser than the agent that sent this (${result.callerMode}).`, { callerMode: result.callerMode, targetMode: result.targetMode })
           case 'rejected':
-            throw new DomainRpcError(result.reason, `The steer was refused: ${result.reason}.`)
+            throw new DomainRpcError(result.reason, result.reason === 'ceiling_exceeded' ? LOOSER_THREAD : `The steer was refused: ${result.reason}.`)
           default:
             return { ok: false, ignored: true, reason: result.reason, runId }
         }
@@ -285,16 +262,10 @@ export class RemoteAgentCalls {
         const key = this.requestKey(call, params, 'clientRequestId')
         const actor = this.actor(call, mode, 1)
         const runId = typeof params.runId === 'string' ? params.runId : undefined
-        // A Stop that names the run (`thread_stop` names the run it read) on a thread this computer lets that one's agents
-        // change stops it whoever started it, as a person's Stop here does. One that names no run (a launcher's Stop
-        // reaching what it launched, which here too leaves a thread a person took over), or one on any other thread,
-        // stops only work that computer's agents started (even after agents there were turned off). Every Stop ends what
-        // runs below the thread too, so it stops nothing while a person's work runs below in a thread they may not change.
-        const reaches = (id: string): boolean => {
-          const target = id === threadId ? thread : services.threads.getThread(id)
-          return target !== null && target !== undefined && this.reaches(target, call.node, policy.agentReach)
-        }
-        const stopped = await services.orchestrator.stopForRemoteAgent(threadId, runId, { clientRequestId: key, actor, anyRun: runId !== undefined, reaches })
+        // A Stop that names the run (`thread_stop` names the run it read) stops it whoever started it, as a person's Stop
+        // here does. One that names no run (a launcher's Stop reaching what it launched, which here too leaves a thread a
+        // person took over) stops only work that computer's agents started.
+        const stopped = await services.orchestrator.stopForRemoteAgent(threadId, runId, { clientRequestId: key, actor, anyRun: runId !== undefined })
         return { ok: true, ...stopped }
       }
     }
@@ -302,40 +273,32 @@ export class RemoteAgentCalls {
   }
 
   /**
-   * A thread an agent on the device starts: held at once, with the thread, to the sender's mode narrowed to the device
-   * limit, and marked as started by that agent (`startedFrom.agent`), so a launch cut off after this call has already
-   * left a thread no wider than its launcher. `createdByThreadId` stays unset (the sender is not a thread here). With
-   * `subagent: true` the thread is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`); with
-   * `readOnly: true` too, that subagent is held read-only here (`MmsRemoteBackend.createThread`).
+   * A thread an agent on the device starts: in the sender's mode from its first write, and marked as started by that
+   * agent (`startedFrom.agent`), so a launch cut off after this call has already left a thread no wider than its launcher. `createdByThreadId` stays unset (the sender is not a thread here). With `subagent: true` the thread
+   * is recorded as the sender's subagent (`ThreadStartedFrom.agent.subagent`); with `readOnly: true` too, that
+   * subagent is held read-only here (`MmsRemoteBackend.createThread`).
    */
-  private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, policy: NodePolicy): Promise<unknown> {
-    this.assertWorksHere(policy)
+  private async create(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode): Promise<unknown> {
     if (params.subagent !== undefined && typeof params.subagent !== 'boolean') throw new DomainRpcError('invalid_params', 'subagent must be true or false.')
-    if (params.inheritDefault !== undefined && typeof params.inheritDefault !== 'boolean') throw new DomainRpcError('invalid_params', 'inheritDefault must be true or false.')
     if (params.readOnly !== undefined && typeof params.readOnly !== 'boolean') throw new DomainRpcError('invalid_params', 'readOnly must be true or false.')
     // Read-only is a kind of subagent: a thread an agent hands off is never asked to be held read-only.
     if (params.readOnly === true && params.subagent !== true) throw new DomainRpcError('invalid_params', 'readOnly is for a subagent: send subagent: true with it.')
     const title = cleanRemoteSenderTitle(call.mark.title)
-    const { subagent, inheritDefault, readOnly, ...create } = params
-    const threadMode = inheritDefault
-      ? narrowPermissionMode(mode, normalizePermissionMode(this.deps.services.settings.get().permissions.defaultMode))
-      : mode
+    const { subagent, readOnly, ...create } = params
     return call.createThread(create, {
-      agent: { thread: call.mark.thread, title, mode: threadMode, ...(subagent === true ? { subagent: true as const } : {}) },
-      permissionMode: threadMode,
+      agent: { thread: call.mark.thread, title, ...(subagent === true ? { subagent: true as const } : {}) },
+      permissionMode: mode,
       ...(readOnly === true ? { readOnly: true as const } : {})
     })
   }
 
   /**
    * A fork an agent on the device makes of a thread here (`thread_fork`): a new thread, so held as a thread it starts
-   * is (`create`): refused when agents of that device may not work here, recorded as started by that agent, and held to
-   * the sender's mode narrowed to the device limit and to the source thread's own mode. The source is only read: any
-   * thread here this computer shares with the device may be forked, as any thread may be read. A retry with the same
-   * request answers the same fork. The answer names the device limit, so the sender can tell it from the source's mode.
+   * is (`create`): recorded as started by that agent, in the stricter of the sender's mode and the source thread's own.
+   * The source is only read: any thread here this computer shares with the device may be forked, as any thread may be
+   * read. A retry with the same request answers the same fork.
    */
-  private async fork(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode, policy: NodePolicy): Promise<unknown> {
-    this.assertWorksHere(policy)
+  private async fork(params: Record<string, unknown>, call: RemoteAgentCall, mode: PermissionMode): Promise<unknown> {
     const { services } = this.deps
     const sourceThreadId = String(params.sourceThreadId)
     if (!services.threads.getThread(sourceThreadId)) throw new DomainRpcError('thread_not_found', 'Thread not found', { threadId: sourceThreadId })
@@ -350,7 +313,7 @@ export class RemoteAgentCalls {
         atRunOrdinal: (at as number | 'latest_stable' | undefined) ?? 'latest_stable',
         ...(typeof params.title === 'string' ? { title: params.title } : {}),
         clientRequestId: this.requestKey(call, params, 'clientRequestId'),
-        // The fork thread is written with its starter and its narrowed mode, before the fork is committed or shown, so no
+        // The fork thread is written with its starter and its mode, before the fork is committed or shown, so no
         // fork of this agent's (a restart's recovery included) is ever without them. A retry replays the same fork.
         remoteAgent: { node: call.node, agent: { thread: call.mark.thread, title: cleanRemoteSenderTitle(call.mark.title) }, mode }
       })
@@ -358,40 +321,18 @@ export class RemoteAgentCalls {
       if (error instanceof CommandRejection) throw new DomainRpcError(error.reason, error.message)
       throw error
     }
-    return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId), limit: policy.maxPermissionMode }
-  }
-
-  /** Whether agents of `node` may change `thread` here, by the reach this computer's person gave that computer. */
-  private reaches(thread: Thread, node: NodeId, reach: AgentReach): boolean {
-    return reach === 'all' || (reach === 'launched' && thread.startedFrom?.node === node && Boolean(thread.startedFrom.agent))
-  }
-
-  private assertReach(thread: Thread, node: NodeId, policy: NodePolicy): void {
-    if (this.reaches(thread, node, policy.agentReach)) return
-    this.assertWorksHere(policy, thread.id)
-    throw new DomainRpcError('agent_reach', 'Agents on that computer may change only the threads they started here.', { ...reachDetails(policy), threadId: thread.id })
-  }
-
-  private assertWorksHere(policy: NodePolicy, threadId?: string): void {
-    if (policy.agentReach === 'none')
-      throw new DomainRpcError('agent_reach', 'This computer does not let agents on that computer work here.', { ...reachDetails(policy), ...(threadId ? { threadId } : {}) })
+    return { threadId: forked.threadId, transferId: forked.transferId, replayed: forked.replayed, permissionMode: services.orchestrator.threadPermissionMode(forked.threadId) }
   }
 
   /**
    * An agent's schedule tool on this computer's jobs: this computer's own schedule tools run it, with the rules an agent
    * here has (every job it shares with that device, a person's too; no webhook or pull request trigger; the shortest
-   * interval a person set; a job no wider than the sender's mode narrowed to the device limit). Only a list is answered
-   * when agents of that device may not work here. A thread a job is bound to, or that a started job runs in, is held to
-   * the same reach as the agent's own messages to it.
+   * interval a person set; a job no wider than the sender's mode).
    */
   private async schedule(method: string, params: Record<string, unknown>, call: RemoteAgentCall): Promise<unknown> {
     for (const key of Object.keys(params))
       if (!SCHEDULE_KEYS[method]!.includes(key))
         throw new DomainRpcError('invalid_params', `An agent's ${method} from another computer does not take ${key}.`)
-    const policy = this.deps.policy.get(call.node)
-    // The most the sender may do here: what it runs in, never more than this computer allows its device.
-    const mode = narrowPermissionMode(call.mark.mode, policy.maxPermissionMode)
-    if (method !== 'scheduled.list') this.assertWorksHere(policy)
     if (method === 'scheduled.create' && !isPlainRecord(params.input)) throw new DomainRpcError('invalid_params', 'input carries the job.')
     if (method === 'scheduled.update' && !isPlainRecord(params.patch)) throw new DomainRpcError('invalid_params', 'patch carries the change.')
     if (params.reason !== undefined && typeof params.reason !== 'string') throw new DomainRpcError('invalid_params', 'reason must be a string.')
@@ -408,16 +349,10 @@ export class RemoteAgentCalls {
     return services.orchestrator.scheduleForRemoteAgent(SCHEDULE_TOOLS[method]!, args, {
       node: call.node,
       mark: call.mark,
-      mode,
-      actor: this.actor(call, mode, 1),
-      checkThread: (threadId) => {
-        const thread = services.threads.getThread(threadId)
-        if (thread) this.assertReach(thread, call.node, policy)
-      },
+      mode: call.mark.mode,
+      actor: this.actor(call, call.mark.mode, 1),
       // What another computer sees of the jobs here, as a person's routed list does.
-      shares: (job) => jobSharedWithComputers(job, isPrivate),
-      // A job it starts runs no wider than this computer lets that device run, as a person's Run now from it.
-      checkStart: (job) => refuseAboveDeviceLimit(services, policy.maxPermissionMode, job)
+      shares: (job) => jobSharedWithComputers(job, isPrivate)
     })
   }
 
@@ -458,6 +393,7 @@ export class RemoteAgentCalls {
       hops,
       remote: {
         node: call.node,
+        starter: call.starter,
         computer: cleanRemoteSenderTitle(this.deps.deviceName(call.node)) || 'another computer',
         ...(computerId ? { computerId } : {}),
         title: cleanRemoteSenderTitle(call.mark.title),

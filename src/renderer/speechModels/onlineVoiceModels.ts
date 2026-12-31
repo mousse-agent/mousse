@@ -1,5 +1,8 @@
 import { tellVoiceAbility, type VoiceAbility, type VoiceModel } from '../../shared/voiceModels'
 
+/** What a saved choice of an online model keeps of it. */
+export type NamedOnlineModel = Pick<VoiceModel, 'providerId' | 'providerLabel' | 'modelId' | 'label'>
+
 /** The online models of the providers set up here that can do `what`; last the ones whose server does not say. */
 export async function onlineVoiceModels(what: keyof VoiceAbility): Promise<VoiceModel[]> {
   const { voiceModels } = await window.mousse.settings.getOptions()

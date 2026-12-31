@@ -20,7 +20,7 @@ import { heardNote } from '../src/renderer/voice/unheard'
 import { useAppStore } from '../src/renderer/stores/appStore'
 import { withoutChatOnly } from '../src/shared/chatOnly'
 
-const preferences = vi.hoisted(() => ({ speed: 1, readAloudNode: null as string | null }))
+const preferences = vi.hoisted(() => ({ speed: 1, readAloudNode: null as string | null, gone: {} }))
 vi.mock('../src/renderer/speech/speechPreferences', () => ({ currentSpeechPreferences: () => preferences, voiceFor: () => undefined }))
 vi.mock('../src/renderer/speech/audioLevels', () => ({ createLevelMeter: () => ({ analyser: { connect() {} }, levels: () => [] }) }))
 

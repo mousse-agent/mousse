@@ -10,9 +10,8 @@ import type { Options, Query } from '@anthropic-ai/claude-agent-sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
-import { ClaudeSubscriptionAdapter } from '../../src/mms/harness/drivers/claudeCode/adapter'
 import { FakeClaudeCli, resultFrame, roster, textDelta } from './fakeClaudeCli'
-import { CLAUDE, phase6Daemon, waitFor } from './phase6Fixture'
+import { CLAUDE, claudeDriverOver, phase6Daemon, waitFor } from './phase6Fixture'
 
 describe('stopping a Claude turn and continuing the thread (issue #142)', () => {
   let home: string | undefined
@@ -63,20 +62,20 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       runAuth: vi.fn(async () => JSON.stringify({ loggedIn: true, authMethod: 'claude.ai' }))
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Subagent')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
 
-    await d.orch.send('one', false, { threadId: thread.id, clientRequestId: 'turn-1' })
-    const second = d.orch.send('two', false, { threadId: thread.id, clientRequestId: 'turn-2' })
+    await d.orch.send('one', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
+    const second = d.orch.send('two', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' })
     second.catch(() => undefined)
     await waitFor(() => reachedSecondTurn, 'the second turn to start')
     const run = d.engine.listRuns(thread.id)[0]
     await d.orch.abortRun(run.runId, 'stop-2', thread.id)
     await second
     await waitFor(() => d.engine.getRun(run.runId)?.status === 'interrupted', 'the second run to end')
-    await d.orch.send('three', false, { threadId: thread.id, clientRequestId: 'turn-3' })
+    await d.orch.send('three', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-3' })
     return { inputs, d, thread }
   }
 
@@ -102,13 +101,13 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       probe: () => ({ kind: 'signed_in', account: { subject: 'test-account', credential: 'subscription' } })
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Subagent')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
 
-    await d.orch.send('one', false, { threadId: thread.id, clientRequestId: 'turn-1' })
-    const second = d.orch.send('two', false, { threadId: thread.id, clientRequestId: 'turn-2' })
+    await d.orch.send('one', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
+    const second = d.orch.send('two', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' })
     second.catch(() => undefined)
     await waitFor(() => cli.last.inputs.length === 2, 'the second turn to be read')
     await new Promise((resolve) => setTimeout(resolve, 50))
@@ -122,7 +121,7 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       if (end === 'preempt') claude.emit(resultFrame({ uuids: [claude.uuid(1)], terminalReason: 'aborted_streaming' }))
       claude.answer(String(message.uuid), 'answer to three')
     }
-    await d.orch.send('three', false, { threadId: thread.id, clientRequestId: 'turn-3' })
+    await d.orch.send('three', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-3' })
     return { cli, d, thread }
   }
 
@@ -147,11 +146,11 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
       probe: () => ({ kind: 'signed_in', account: { subject: 'test-account', credential: 'subscription' } })
     })
     stops.push(async () => service.stop())
-    const d = phase6Daemon(home, [new ClaudeSubscriptionAdapter(() => service)])
+    const d = phase6Daemon(home, [], { drivers: [claudeDriverOver(service)] })
     stops.push(d.stop)
     const thread = d.store.createThread('Subagent')
     d.orch.setThreadModelOverride(thread.id, CLAUDE)
-    await d.orch.send('one', false, { threadId: thread.id, clientRequestId: 'turn-1' })
+    await d.orch.send('one', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-1' })
     expect(service.hasBackgroundWork(thread.id)).toBe(true)
     return { cli, d, thread, service }
   }
@@ -159,14 +158,14 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
   it('two notes in flight when the result lands are each handed back with their own rows', async () => {
     const { cli, d, thread } = await threadWithHelper()
     cli.reply = undefined
-    const second = d.orch.send('two', false, { threadId: thread.id, clientRequestId: 'turn-2' })
+    const second = d.orch.send('two', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-2' })
     second.catch(() => undefined)
     await waitFor(() => cli.last.inputs.length === 2, 'the second run to start')
     const claude = cli.last
     claude.emit(textDelta('working', claude.uuid(1)))
     const run = d.engine.listRuns(thread.id).find((candidate) => candidate.status === 'running')!
     const carry = (label: string) => {
-      const row = d.engine.inbox.append({ threadId: thread.id, kind: 'reconcile_notice', payload: { text: `Helper ${label} finished.` } })
+      const row = d.engine.inbox.append({ starter: 'local', threadId: thread.id, kind: 'reconcile_notice', payload: { text: `Helper ${label} finished.` } })
       const effect = d.engine.outbox.enqueue({ threadId: thread.id, runId: run.runId, kind: 'turn.steer', availableAt: new Date(Date.now() + 3_600_000).toISOString(), payload: { runId: run.runId, threadId: thread.id, text: label, inboxIds: [row.inboxId] } })
       d.engine.inbox.markDelivered([row.inboxId], effect.effectId)
       return { row, effect }
@@ -176,10 +175,10 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     let open!: () => void
     claude.backgroundGate = new Promise<void>((resolve) => { open = resolve })
     const a = carry('A')
-    expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId })).toBe(true)
+    expect(d.orch.steerThread(thread.id, 'steer A', undefined, { inboxIds: [a.row.inboxId], effectId: a.effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     await waitFor(() => claude.inputs.length === 3, 'the first note to be pushed')
     const b = carry('B')
-    expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId })).toBe(true)
+    expect(d.orch.steerThread(thread.id, 'steer B', undefined, { inboxIds: [b.row.inboxId], effectId: b.effect.effectId }, undefined, { starter: 'local' })).toBe(true)
     await waitFor(() => claude.inputs.length === 4, 'the second note to be pushed')
     // Pushed is not read: neither row is marked read yet.
     expect([taken(a), taken(b)]).toEqual([false, false])
@@ -199,7 +198,7 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     expect(first.ok).toBe(true)
     expect(cli.processes[0].closed).toBe(true)
     // Run B starts a new process with a helper of its own.
-    await d.orch.send('b', false, { threadId: thread.id, clientRequestId: 'turn-b' })
+    await d.orch.send('b', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-b' })
     expect(cli.processes).toHaveLength(2)
     expect(service.hasBackgroundWork(thread.id)).toBe(true)
     // A's Stop is retried (same clientRequestId): the result is the first one, and B's process is left alone.
@@ -213,14 +212,14 @@ describe('stopping a Claude turn and continuing the thread (issue #142)', () => 
     const stale = await d.orch.abortRun(older.runId, 'stop-old-run', thread.id)
     expect(stale.status).toBe('ignored')
     expect(cli.processes[1].closed).toBe(true)
-    await d.orch.send('c', false, { threadId: thread.id, clientRequestId: 'turn-c' })
+    await d.orch.send('c', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-c' })
     expect(cli.processes).toHaveLength(3)
     const staleReplay = await d.orch.abortRun(older.runId, 'stop-old-run', thread.id)
     expect(staleReplay.status).toBe('ignored')
     expect(cli.processes[2].closed).toBe(false)
     await d.orch.stopThread(thread.id, 'user', { clientRequestId: 'stop-c' })
     expect(cli.processes[2].closed).toBe(true)
-    await d.orch.send('b2', false, { threadId: thread.id, clientRequestId: 'turn-b2' })
+    await d.orch.send('b2', false, { starter: 'local', threadId: thread.id, clientRequestId: 'turn-b2' })
     expect(cli.processes).toHaveLength(4)
     // A Stop that is new does end it.
     await d.orch.stopThread(thread.id, 'user', { clientRequestId: 'stop-b' })

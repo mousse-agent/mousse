@@ -1,13 +1,17 @@
-import { randomBytes } from 'node:crypto'
 import type { MethodRefs } from '../../shared/bridge/refDeclarations'
+import { availableMethods, permissionEvents, registerPermissions, type GroupPermissionSource } from './registerPermissions'
 import { CHAT_CAPABILITY } from '../../shared/chats'
-import { GROUP_BOT_METHODS, GROUP_BOT_RUNNER_METHODS, GROUP_TOOL_APP, GROUP_TOOL_FOLDERS, GROUP_TOOL_MEMORY, GROUP_TOOL_WEB, isGroupMemoryChoice, isMemoryChoiceOf, type GroupBotBindingRecord, type GroupBotMemoryTarget, type GroupBotTool, type GroupBotToolsChange, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
+import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
+import { GROUP_FILE_METHODS, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
+import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
+import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchEvent, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
-import type { GroupService } from './GroupService'
+import type { GroupSendGuard, GroupService } from './GroupService'
+import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validCachedInput, validHostedInput, methods, validInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validFileInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -32,18 +36,18 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.join': 'none',
   'groups.join.status': 'none',
   'groups.join.cancel': 'none',
-  'groups.bots.prepare': { params: { text: ['name'] }, result: { text: ['name'] } },
-  'groups.bots.register': { params: { text: ['name'] } },
-  'groups.bots.approve': 'none',
+  'groups.messages.get': { result: { text: ['messages[].text'] } },
+  'groups.messages.read': 'none',
+  'groups.messages.edit': { params: { text: ['text'] }, result: { text: ['message.text'] } },
+  'groups.messages.remove': { result: { text: ['message.text'] } },
+  'groups.messages.answer': { result: { text: ['message.text'] } },
+  'groups.react': { result: { text: ['message.text'] } },
   'groups.bots.remove': 'none',
-  'groups.bots.look': 'none',
-  'groups.bots.list': { result: { text: ['bots[].name'] } },
   'groups.bots.pending': { result: { text: ['bots[].name'] } },
-  'groups.bots.mentions': { result: { text: ['mentions[].text'] } },
-  'groups.bots.reply': { params: { text: ['text'] } },
-  'groups.bots.reply.status': 'none',
   // Private server (D4). The setup link and code go only to the client, and only `groups.protect` carries them.
   'groups.protect': 'none',
+  'groups.server.review': 'none',
+  'groups.server.trust': 'none',
   'groups.connect': 'none',
   'groups.confirm': 'none',
   'groups.create': 'none',
@@ -55,6 +59,26 @@ const refs: Record<GroupMethod, MethodRefs> = {
   'groups.transfer.status': 'none'
 }
 
+const unsentRefs: Record<GroupUnsentMethod, MethodRefs> = {
+  'groups.unsent.save': { params: { text: ['input.text', 'groupName', 'channelName'] } },
+  'groups.unsent.list': { result: { text: ['messages[].input.text', 'messages[].groupName', 'messages[].channelName'] } },
+  'groups.unsent.send': 'none',
+  'groups.unsent.mark': 'none',
+  'groups.unsent.remove': 'none'
+}
+
+const fileRefs: Record<GroupFileMethod, MethodRefs> = {
+  'groups.files.offered': 'none',
+  'groups.files.stage': { params: { text: ['name'] } },
+  'groups.files.write': 'none',
+  'groups.files.unstage': 'none',
+  'groups.files.upload': 'none',
+  'groups.files.read': 'none'
+}
+
+/** The answers that grow with a Group. */
+const LISTS: ReadonlySet<GroupMethod> = new Set(['groups.info', 'groups.channels.info', 'groups.bots.pending', ...GROUP_MESSAGE_METHODS])
+
 // These are local chat commands. Only the profile process negotiates Groups
 // operations. Registering this subset does not advertise a full Groups UI.
 export function registerGroupMethods(
@@ -62,12 +86,17 @@ export function registerGroupMethods(
   resolve: (profileId: string) => Promise<GroupService>,
   resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'state'> & Partial<Pick<HostedGroups, 'requestSync'>>>,
   /** The profile deleted or left that Group: the server said so. */
-  onLeft?: (profileId: string, groupId: string) => Promise<void> | void
+  onLeft?: (profileId: string, groupId: string) => Promise<void> | void,
+  large = new LargeReplies(),
+  permissions?: GroupPermissionSource
 ) {
   // A profile with no chat profile yet has no client to list from. While the helper serves Plus Spaces it lists no
   // Groups (nothing failed), so the window still offers creating a hosted Group, which provisions the chat profile.
-  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown) => {
+  // A window of a fresh install has none yet either: it goes on to ask what the client offers, which prepares the profile,
+  // so that a private server can be used without Mousse's networking. The list itself prepares and starts nothing.
+  const noGroupsYet = async (profileId: string, groups: GroupService, params: unknown, window: boolean) => {
     if ((params as { cursor?: unknown })?.cursor !== undefined || groups.clientInstalled()) return false
+    if (window && groups.clientShipped()) return true
     try {
       const hosted = await resolveHosted?.(profileId)
       return (await hosted?.state())?.available === true
@@ -75,15 +104,18 @@ export function registerGroupMethods(
       return false
     }
   }
+  registerPermissions(domains, resolve, large, permissions)
   for (const method of methods)
     domains.register<GroupCalls[GroupMethod][0]>({
       method,
       refs: refs[method],
+      ...(method === 'groups.channels.create' || method === 'groups.channels.update' ? { largeParams: true } : {}),
       scope: 'profile',
       capability: CHAT_CAPABILITY,
       requiredCapabilities: [CHAT_CAPABILITY],
       validate(params) {
-        if (!validInput(method, params))
+        // Files are uploaded from a message that is kept (`groups.unsent.send`): a window names no upload.
+        if (!validInput(method, params) || (method === 'groups.send' && 'files' in (params as object)))
           throw new DomainRpcError('invalid_params', 'Invalid Group request')
         return structuredClone(params)
       },
@@ -97,6 +129,10 @@ export function registerGroupMethods(
         )
           throw new DomainRpcError('access_denied', 'A local connection is required')
         const lifetime = connection?.lifetime
+        const trust = method === 'groups.server.review' || method === 'groups.server.trust'
+        const currentWindow = () => connection?.clientType === 'gui' && !lifetime?.aborted &&
+          connection.binding?.profileId === binding.profileId && connection.binding.epoch === binding.epoch
+        if (trust && !currentWindow()) throw new DomainRpcError('access_denied', 'A local window is required')
         if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
         let groups: GroupService
         try {
@@ -117,10 +153,19 @@ export function registerGroupMethods(
             .then((hosted) => hosted.requestSync?.())
             .catch(() => undefined)
         }
+        // It can wait behind other requests, and the window be hidden meanwhile.
+        const guard: [] | [GroupSendGuard] = trust ? [{ still: currentWindow }]
+          : (method === 'groups.open' || method === 'groups.messages.read') && connection ? [{ still: () => groups.seen(connection.id) }] : []
+        // A bot can only be taken out of a channel. One that is in it stays, so an edit of its people names it.
+        const { channelId, botIds } = params as { channelId?: string; botIds?: string[] }
+        if (method === 'groups.channels.update' && botIds?.length) {
+          const now = await groups.call('groups.channels.info', { groupId: (params as { groupId: string }).groupId, channelId: channelId! }, lifetime)
+          if (!botIds.every((id) => now.botIds.includes(id))) throw new DomainRpcError('access_denied', 'No bot can be added to a channel')
+        }
         const result =
-          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params))
+          method === 'groups.list' && (await noGroupsYet(binding.profileId, groups, params, connection?.clientType === 'gui'))
             ? { groups: [] }
-            : await groups.call(method, params, lifetime, connection?.clientType === 'gui')
+            : await groups.call(method, params, lifetime, connection?.clientType === 'gui', ...guard)
         if (method === 'groups.delete' || method === 'groups.leave') {
           try {
             await onLeft?.(binding.profileId, (params as { groupId: string }).groupId)
@@ -129,10 +174,28 @@ export function registerGroupMethods(
             console.warn('the bots of a Group that was left could not be unbound', error instanceof Error ? error.message : String(error))
           }
         }
-        if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
-        return result
+        if (lifetime?.aborted || (trust && !currentWindow())) throw new DomainRpcError('unavailable', 'Connection closed')
+        return LISTS.has(method) ? large.answer(connection, result) : result
       }
     })
+  domains.register<{ id: string; n: number }>({
+    method: GROUP_REPLY_PART,
+    refs: 'none',
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      const p = params as Record<string, unknown>
+      if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'id,n' || typeof p.id !== 'string' || !Number.isSafeInteger(p.n) || (p.n as number) < 0)
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { id: p.id, n: p.n as number }
+    },
+    async handle(context, params) {
+      if (!connectionIsLocal(context.connection) || context.connection?.bridgeCaller || context.routedAgent)
+        throw new DomainRpcError('access_denied', 'A local connection is required')
+      return large.part(context.connection, params)
+    }
+  })
 }
 
 /**
@@ -143,8 +206,10 @@ export function registerGroupCapabilities(
   domains: DomainHandlerRegistry,
   resolve: (profileId: string) => Promise<GroupService>,
   /** Plus-hosted Groups: a signed-in profile with no chat profile gets a hosted-only one, so it can join. */
-  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'provision'>>
+  resolveHosted?: (profileId: string) => Promise<Pick<HostedGroups, 'provision'>>,
+  permissions?: GroupPermissionSource
 ) {
+  const subscribe = permissions && permissionEvents(permissions)
   domains.register<Record<string, never>>({
     method: 'groups.capabilities',
     refs: 'none',
@@ -166,14 +231,25 @@ export function registerGroupCapabilities(
       } catch {
         throw new DomainRpcError('unavailable', 'Group profile unavailable')
       }
+      if (groups.profileId !== binding.profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
       if (!groups.clientInstalled() && groups.clientShipped() && resolveHosted)
         await (await resolveHosted(binding.profileId)).provision().catch(() => undefined)
+      if (connection?.clientType === 'gui' && !connection.lifetime?.aborted &&
+          connection.binding?.profileId === binding.profileId && connection.binding.epoch === binding.epoch &&
+          !groups.clientInstalled() && groups.clientShipped()) groups.prepareLocalProfile()
       if (!groups.clientInstalled()) return { capabilities: [] } satisfies GroupCapabilities
-      // Bot runner ops are for MMS's bot bridge: windows aren't offered them (the window bridge blocks them too).
-      const offered = (await groups.capabilities(connection?.lifetime)).filter(
-        (method) => !(GROUP_BOT_RUNNER_METHODS as readonly string[]).includes(method)
-      )
-      return { capabilities: offered } satisfies GroupCapabilities
+      const capabilities = [...await groups.capabilities(connection?.lifetime)]
+      if (connection?.clientType === 'gui' && permissions) {
+        const offered = await availableMethods(permissions, binding.profileId, connection.lifetime)
+        if (offered.length) subscribe?.(connection, binding, groups)
+        for (const method of offered) {
+          if (method !== 'groups.audience' && !capabilities.includes(method)) capabilities.push(method)
+        }
+        if (offered.length && !capabilities.includes('groups.features')) capabilities.push('groups.features')
+      }
+      if (connection?.lifetime?.aborted || connection?.binding?.profileId !== binding.profileId || connection.binding.epoch !== binding.epoch)
+        throw new DomainRpcError('unavailable', 'Connection closed')
+      return { capabilities } satisfies GroupCapabilities
     }
   })
 }
@@ -181,8 +257,10 @@ export function registerGroupCapabilities(
 /**
  * Live updates for the Group a window shows (issue #3287): `groups.watch` subscribes this window, and the client's
  * changes arrive as `groups.watch` events on this window's own connection only. `groups.unwatch` drops the window
- * (the client's watch stays until the client ends it), as does closing the window. `groups.cached` answers with the
- * messages kept from earlier reads, to the same local windows only.
+ * (the client's watch stays until the client ends it), as does closing the window. `groups.away` says that the window
+ * was hidden or shows again: a read of it that still waits is not sent while nobody can see it. `groups.cached` answers with the
+ * messages kept from earlier reads, to the same local windows only. `groups.unsent.*` keeps the messages a window wrote
+ * until they are confirmed, and sends them; they are that window's until it closes.
  */
 export function registerGroupWatch(
   domains: DomainHandlerRegistry,
@@ -209,7 +287,25 @@ export function registerGroupWatch(
       throw new DomainRpcError('unavailable', 'Group profile unavailable')
     }
     if (groups.profileId !== profileId) throw new DomainRpcError('profile_mismatch', 'Group profile changed')
+    // It closed meanwhile: nothing would forget it later.
+    if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
     return { connection, groups }
+  }
+  /** Forgets the window once it closes. Fails when it has. */
+  const track = (groups: GroupService, connection: string, lifetime?: AbortSignal) => {
+    // It closed since `local` looked: this signal says so no more, so nothing would forget the window later.
+    if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+    const key = `${groups.profileId}\n${connection}`
+    if (tracked.has(key)) return
+    tracked.add(key)
+    lifetime?.addEventListener(
+      'abort',
+      () => {
+        tracked.delete(key)
+        groups.forget(connection)
+      },
+      { once: true }
+    )
   }
   const groupOnly = (params: unknown) =>
     !!params &&
@@ -231,32 +327,18 @@ export function registerGroupWatch(
     async handle(context, params, binding) {
       const { connection, groups } = await local(context, binding?.profileId)
       const lifetime = connection.lifetime
-      const key = `${groups.profileId}\n${connection.id}`
-      if (!tracked.has(key)) {
-        tracked.add(key)
-        lifetime?.addEventListener(
-          'abort',
-          () => {
-            tracked.delete(key)
-            groups.forget(connection.id)
-          },
-          { once: true }
-        )
+      track(groups, connection.id, lifetime)
+      const tell = (event: GroupWatchEvent) => {
+        if (lifetime?.aborted) return groups.forget(connection.id)
+        // A lost change (too many frames pending) must not hide one: above all an `ended` for lost access.
+        // The window then reads its Groups again and finds what changed.
+        void connection.emitConnectionEvent!('groups.watch', event, lifetime).catch(() => {
+          if (!lifetime?.aborted) groups.stale()
+        })
       }
-      if (lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
-      const reply = await groups.watch(
-        params,
-        connection.id,
-        (event) => {
-          if (lifetime?.aborted) return groups.forget(connection.id)
-          // A lost change (too many frames pending) must not hide one: above all an `ended` for lost access.
-          // The window then reads its Groups again and finds what changed.
-          void connection.emitConnectionEvent!('groups.watch', event, lifetime).catch(() => {
-            if (!lifetime?.aborted) groups.stale()
-          })
-        },
-        lifetime
-      )
+      const reply = await groups.watch(params, connection.id, tell, lifetime)
+      // Where each channel starts goes in one stream with its changes, so none of them passes it on the way.
+      tell({ groupId: reply.groupId, reason: 'coverage', channels: reply.channels })
       if (lifetime?.aborted) {
         groups.forget(connection.id)
         throw new DomainRpcError('unavailable', 'Connection closed')
@@ -279,6 +361,96 @@ export function registerGroupWatch(
       return groups.cached(params)
     }
   })
+  const unsent: { [M in GroupUnsentMethod]: (groups: GroupService, input: GroupUnsentCalls[M][0], window: string, lifetime?: AbortSignal) => GroupUnsentCalls[M][1] | Promise<GroupUnsentCalls[M][1]> } = {
+    'groups.unsent.save': ({ unsent, files }, input, window) => {
+      const { files: named, groupId, channelId } = input.input
+      if (named) {
+        if (!files) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        files.check(named, { owner: input.owner, groupId, channelId })
+      }
+      return unsent!.save(input, window)
+    },
+    'groups.unsent.list': ({ unsent }, { owner }, window) => unsent!.list(owner, window),
+    'groups.unsent.send': (groups, { clientMessageId }, window, lifetime) => groups.sendUnsent(clientMessageId, window, lifetime),
+    'groups.unsent.mark': ({ unsent }, { clientMessageId, state, maybe }, window) => unsent!.mark(clientMessageId, state, maybe, window),
+    'groups.unsent.remove': ({ unsent }, { clientMessageId }, window) => {
+      unsent!.remove(clientMessageId, window)
+      return {}
+    }
+  }
+  const register = <M extends GroupUnsentMethod>(method: M) =>
+    domains.register<GroupUnsentCalls[M][0]>({
+      method,
+      refs: unsentRefs[method],
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validUnsentInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { connection, groups } = await local(context, binding?.profileId)
+        if (!groups.unsent) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        // Its messages go to another window once it closes.
+        track(groups, connection.id, connection.lifetime)
+        return unsent[method](groups, params, connection.id, connection.lifetime)
+      }
+    })
+  for (const method of GROUP_UNSENT_METHODS) register(method)
+  type FileHandler<M extends GroupFileMethod> = (groups: GroupService, input: GroupFileCalls[M][0], window: string, lifetime?: AbortSignal) => GroupFileCalls[M][1] | Promise<GroupFileCalls[M][1]>
+  const files: { [M in GroupFileMethod]: FileHandler<M> } = {
+    'groups.files.offered': async (groups, { groupId }, _window, lifetime) => ({ offered: await groups.offersFiles(groupId, lifetime) }),
+    'groups.files.stage': ({ files }, input, window) => files!.stage(input, window),
+    'groups.files.write': ({ files }, input, window) => files!.write(input, window),
+    'groups.files.unstage': ({ files }, { fileId }, window) => {
+      files!.unstage(fileId, window)
+      return {}
+    },
+    'groups.files.upload': (groups, { clientMessageId }, window, lifetime) => groups.uploadUnsent(clientMessageId, window, lifetime),
+    'groups.files.read': (groups, input, _window, lifetime) => groups.readFile(input, { still: () => !lifetime?.aborted })
+  }
+  const registerFile = <M extends GroupFileMethod>(method: M) =>
+    domains.register<GroupFileCalls[M][0]>({
+      method,
+      refs: fileRefs[method],
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validFileInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { connection, groups } = await local(context, binding?.profileId)
+        if (!groups.files) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        // What is in its message boxes goes when it closes.
+        track(groups, connection.id, connection.lifetime)
+        const reply = await files[method](groups, params, connection.id, connection.lifetime)
+        if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+        return reply
+      }
+    })
+  for (const method of GROUP_FILE_METHODS) registerFile(method)
+  domains.register<{ away: boolean }>({
+    method: 'groups.away',
+    refs: 'none',
+    scope: 'profile',
+    capability: CHAT_CAPABILITY,
+    requiredCapabilities: [CHAT_CAPABILITY],
+    validate(params) {
+      const away = (params as { away?: unknown } | null)?.away
+      if (typeof away !== 'boolean' || Reflect.ownKeys(params as object).length !== 1)
+        throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { away }
+    },
+    async handle(context, params, binding) {
+      const { connection, groups } = await local(context, binding?.profileId)
+      track(groups, connection.id, connection.lifetime)
+      groups.setAway(connection.id, params.away)
+      return {}
+    }
+  })
   domains.register<{ groupId: string }>({
     method: 'groups.unwatch',
     refs: 'none',
@@ -298,45 +470,19 @@ export function registerGroupWatch(
 }
 
 const hex32 = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
-const toolIds = (v: unknown): v is string[] =>
-  Array.isArray(v) && v.length <= 256 && new Set(v).size === v.length &&
-  v.every((id) => id === GROUP_TOOL_WEB || id === GROUP_TOOL_FOLDERS || (typeof id === 'string' && /^memory:((local|[0-9a-f]{32})(:[0-9a-f]{32})?)?$/.test(id)) || (typeof id === 'string' && id.startsWith(GROUP_TOOL_APP) && id.length <= 512))
-function bindingInput(params: unknown): GroupBotBindingRecord {
-  const p = params as Record<string, unknown>
-  if (
-    !p ||
-    typeof p !== 'object' ||
-    Object.keys(p).sort().join() !== 'allowed,botId,groupId,mousseBotId' ||
-    !hex32(p.groupId) ||
-    !hex32(p.botId) ||
-    typeof p.mousseBotId !== 'string' ||
-    !/^[A-Za-z0-9_:.-]{1,256}$/.test(p.mousseBotId) ||
-    !Array.isArray(p.allowed) ||
-    !p.allowed.every(hex32) ||
-    new Set(p.allowed).size !== p.allowed.length
-  )
-    throw new DomainRpcError('invalid_params', 'Invalid Group request')
-  return { groupId: p.groupId, botId: p.botId, mousseBotId: p.mousseBotId, allowed: [...(p.allowed as string[])] }
-}
 
 /**
- * The bot bindings (issue #3287, D5): which of this profile's Group bots one of this computer's own Mousse bots answers,
- * and who may mention it. Local windows only. A binding names only a Group bot this profile runs (the chat Group
- * client holds its key) and a bot of this computer: owners add only their own bots.
+ * What this computer's bots noted of a Group while they answered there (issue #4247), for their owner to delete. Local
+ * windows only; it needs neither the Group client nor its server.
  */
-export function registerGroupBotBindings(
+export function registerGroupBotNotes(
   domains: DomainHandlerRegistry,
   resolve: (profileId: string) => Promise<{
-    bindings: import('./bots/bindings').BotBindings
-    groups: Pick<GroupService, 'call'>
     localBot: (mousseBotId: string) => boolean
-    /** What that bot could be let use in a Group (`BotEngine.groupToolOptions`). */
-    tools?: (mousseBotId: string) => Promise<GroupBotTool[]>
-    /** Its notes of a Group, for the account signed in now (`GroupNotes`); undefined while that is not known. */
-    memory?: () => { account: string; keeps: boolean; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
-    /** Called before a new binding is saved (`GroupBotBridge.note`); it is not saved when this fails. */
-    note?: (binding: GroupBotBindingRecord) => Promise<void>
-  }>
+    /** The notes of the account signed in now (`GroupNotes`); undefined while that is not known. */
+    notes: () => { account: string; bots: (groupId: string) => string[]; count: (mousseBotId: string, groupId: string) => number; clear: (mousseBotId: string, groupId: string) => void } | undefined
+  }>,
+  large = new LargeReplies()
 ) {
   const local = async (context: Parameters<Parameters<typeof domains.register>[0]['handle']>[0], profileId?: string) => {
     const connection = context.connection
@@ -349,162 +495,47 @@ export function registerGroupBotBindings(
     }
   }
   const common = { refs: 'none' as const, scope: 'profile' as const, capability: CHAT_CAPABILITY, requiredCapabilities: [CHAT_CAPABILITY] }
-  domains.register<Record<string, never>>({
+  domains.register<GroupBotNotesCalls['groups.bots.notes'][0]>({
     ...common,
-    method: 'groups.bots.bindings.list',
-    validate(params) {
-      if (!params || typeof params !== 'object' || Reflect.ownKeys(params).length)
-        throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return {}
-    },
-    async handle(context, _params, binding) {
-      const { bindings, memory } = await local(context, binding?.profileId)
-      const account = memory?.()?.account
-      return { bindings: bindings.list(), ...(account === undefined ? {} : { memory: GROUP_TOOL_MEMORY + account }) }
-    }
-  })
-  domains.register<GroupBotBindingRecord>({
-    ...common,
-    method: 'groups.bots.bindings.set',
-    validate: bindingInput,
-    async handle(context, params, bound) {
-      const { bindings, groups, localBot, note } = await local(context, bound?.profileId)
-      if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
-      const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
-      if (!runs.bots.some((b) => b.botId === params.botId))
-        throw new DomainRpcError('access_denied', 'Only a Group bot this profile runs')
-      // Only a new one: a change of who may mention the bot, above all taking someone off, never waits for the Group.
-      const before = bindings.list().find((b) => b.groupId === params.groupId && b.botId === params.botId)
-      if (!before)
-        await note?.(params).catch(() => {
-          throw new DomainRpcError('unavailable', 'Group request could not be completed')
-        })
-      // What the bot may use there stays as it is (`bindings.tools.set`); another bot starts with nothing.
-      const kept = before?.mousseBotId === params.mousseBotId ? before.tools : undefined
-      const binding = { ...params, ...(kept?.length ? { tools: kept } : {}) }
-      bindings.set(binding)
-      return { binding }
-    }
-  })
-  domains.register<{ mousseBotId: string }>({
-    ...common,
-    method: 'groups.bots.bindings.tools',
+    method: 'groups.bots.notes',
     validate(params) {
       const p = params as Record<string, unknown>
-      if (!p || typeof p !== 'object' || Object.keys(p).join() !== 'mousseBotId' || typeof p.mousseBotId !== 'string')
-        throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return { mousseBotId: p.mousseBotId }
+      if (!p || typeof p !== 'object' || Object.keys(p).join() !== 'groupId' || !hex32(p.groupId)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+      return { groupId: p.groupId }
     },
-    async handle(context, params, binding) {
-      const { localBot, tools } = await local(context, binding?.profileId)
-      if (!localBot(params.mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
-      return { tools: (await tools?.(params.mousseBotId)) ?? [] }
-    }
-  })
-  domains.register<GroupBotToolsChange>({
-    ...common,
-    method: 'groups.bots.bindings.tools.set',
-    validate(params) {
-      const p = params as Record<string, unknown>
-      if (
-        !p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId,mousseBotId,off,on' ||
-        !hex32(p.groupId) || !hex32(p.botId) || typeof p.mousseBotId !== 'string' || !toolIds(p.on) || !toolIds(p.off)
-      )
-        throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return structuredClone(p) as GroupBotToolsChange
-    },
-    async handle(context, { groupId, botId, mousseBotId, on, off }, bound) {
-      const { bindings, localBot, memory } = await local(context, bound?.profileId)
-      if (!localBot(mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
-      const account = memory?.()?.account
-      if (on.some((id) => isGroupMemoryChoice(id) && id !== GROUP_TOOL_MEMORY + account)) throw new DomainRpcError('stale_revision', 'You are signed in as someone else now')
-      // Read and written in one step, so a change of people made meanwhile is never undone.
-      const now = bindings.list().find((b) => b.groupId === groupId && b.botId === botId)
-      if (now?.mousseBotId !== mousseBotId) throw new DomainRpcError('stale_revision', 'This bot changed')
-      const { tools: before = [], ...rest } = now
-      // Memory switched on gets a mark of its own (`isMemoryChoiceOf`); on already, it stays as it is.
-      const added = on.flatMap((id) => !isGroupMemoryChoice(id) ? [id] : before.some((saved) => isMemoryChoiceOf(saved, id)) ? [] : [`${id}:${randomBytes(16).toString('hex')}`])
-      const tools = [...new Set([...before, ...added])].filter((id) => !off.includes(id) && !(off.includes(GROUP_TOOL_MEMORY) && isGroupMemoryChoice(id) && !on.some((choice) => isMemoryChoiceOf(id, choice))))
-      const binding = { ...rest, ...(tools.length ? { tools } : {}) }
-      bindings.set(binding)
-      return { binding }
-    }
-  })
-  const memoryTarget = (params: unknown): GroupBotMemoryTarget => {
-    const p = params as Record<string, unknown>
-    if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId,mousseBotId' || !hex32(p.groupId) || !hex32(p.botId) || typeof p.mousseBotId !== 'string')
-      throw new DomainRpcError('invalid_params', 'Invalid Group request')
-    return { groupId: p.groupId, botId: p.botId, mousseBotId: p.mousseBotId }
-  }
-  const memoryOf = async (context: Parameters<typeof local>[0], profileId: string | undefined, { groupId, botId, mousseBotId }: GroupBotMemoryTarget) => {
-    const { bindings, localBot, memory } = await local(context, profileId)
-    if (!localBot(mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
-    if (!bindings.list().some((b) => b.groupId === groupId && b.botId === botId && b.mousseBotId === mousseBotId)) throw new DomainRpcError('stale_revision', 'This bot changed')
-    return memory?.()
-  }
-  domains.register<GroupBotMemoryTarget>({
-    ...common,
-    method: 'groups.bots.bindings.memory',
-    validate: memoryTarget,
-    async handle(context, target, bound) {
-      const memory = await memoryOf(context, bound?.profileId, target)
-      if (!memory) return { notes: 0 }
-      let notes: number | null = null
-      try {
-        notes = memory.count(target.mousseBotId, target.groupId)
-      } catch {
-        // Notes that can't be read never keep their owner from switching memory off, or from deleting them.
+    async handle(context, { groupId }, binding) {
+      const { localBot, notes } = await local(context, binding?.profileId)
+      const kept = notes()
+      if (!kept) return { bots: [] }
+      const count = (mousseBotId: string) => {
+        try {
+          return kept.count(mousseBotId, groupId)
+        } catch {
+          // Notes that can't be read never keep their owner from deleting them.
+          return null
+        }
       }
-      return { id: GROUP_TOOL_MEMORY + memory.account, notes, ...(memory.keeps ? {} : { unprotected: true as const }) }
+      const bots = kept.bots(groupId).filter(localBot).map((mousseBotId) => ({ mousseBotId, notes: count(mousseBotId) }))
+      return large.answer(context.connection, { account: kept.account, bots: bots.filter((bot) => bot.notes !== 0) })
     }
   })
-  domains.register<GroupBotMemoryTarget & { id: string }>({
+  domains.register<GroupBotNotesCalls['groups.bots.notes.clear'][0]>({
     ...common,
-    method: 'groups.bots.bindings.memory.clear',
-    validate(params) {
-      const { id, ...target } = (params ?? {}) as Record<string, unknown>
-      if (typeof id !== 'string') throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return { ...memoryTarget(target), id }
-    },
-    async handle(context, target, bound) {
-      const memory = await memoryOf(context, bound?.profileId, target)
-      if (!memory) throw new DomainRpcError('unavailable', 'Group request could not be completed')
-      // The notes its owner saw, never those of who signed in since.
-      if (target.id !== GROUP_TOOL_MEMORY + memory.account) throw new DomainRpcError('stale_revision', 'You are signed in as someone else now')
-      memory.clear(target.mousseBotId, target.groupId)
-      return {}
-    }
-  })
-  domains.register<GroupCalls['groups.bots.remove'][0]>({
-    ...common,
-    method: 'groups.bots.own.remove',
-    validate(params) {
-      if (!validInput('groups.bots.remove', params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return structuredClone(params)
-    },
-    async handle(context, params, binding) {
-      const { bindings, groups } = await local(context, binding?.profileId)
-      // Only a bot this profile runs: the server would let a moderator remove anyone's.
-      const runs = await groups.call('groups.bots.list', { groupId: params.groupId })
-      if (!runs.bots.some((b) => b.botId === params.botId))
-        throw new DomainRpcError('access_denied', 'Only a bot of your own')
-      const removed = await groups.call('groups.bots.remove', params)
-      bindings.remove(params.groupId, params.botId)
-      return removed
-    }
-  })
-  domains.register<{ groupId: string; botId: string }>({
-    ...common,
-    method: 'groups.bots.bindings.remove',
+    method: 'groups.bots.notes.clear',
     validate(params) {
       const p = params as Record<string, unknown>
-      if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'botId,groupId' || !hex32(p.groupId) || !hex32(p.botId))
+      if (!p || typeof p !== 'object' || Object.keys(p).sort().join() !== 'account,groupId,mousseBotId' || !hex32(p.groupId) || typeof p.mousseBotId !== 'string' || typeof p.account !== 'string')
         throw new DomainRpcError('invalid_params', 'Invalid Group request')
-      return { groupId: p.groupId, botId: p.botId }
+      return { groupId: p.groupId, mousseBotId: p.mousseBotId, account: p.account }
     },
-    async handle(context, params, binding) {
-      const { bindings } = await local(context, binding?.profileId)
-      bindings.remove(params.groupId, params.botId)
+    async handle(context, { groupId, mousseBotId, account }, binding) {
+      const { localBot, notes } = await local(context, binding?.profileId)
+      if (!localBot(mousseBotId)) throw new DomainRpcError('access_denied', 'Only a bot of this computer')
+      const kept = notes()
+      if (!kept) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+      // The notes its owner saw, never those of who signed in since.
+      if (account !== kept.account) throw new DomainRpcError('stale_revision', 'You are signed in as someone else now')
+      kept.clear(mousseBotId, groupId)
       return {}
     }
   })

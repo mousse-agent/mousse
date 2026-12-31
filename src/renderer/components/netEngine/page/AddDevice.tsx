@@ -18,10 +18,11 @@ import { CheckStep } from '../CheckStep'
 import { wayFix, wayReason } from '../ways'
 import { ThisComputerHead } from './HereCard'
 import { DeviceIcon, MousseMark, WayIcon } from './marks'
+import { useMode } from './Mode'
 import { usePage } from './pageApi'
 import type { DeviceView } from './deviceView'
 import { Duo } from './PairView'
-import { inWayName, WAY_NAME } from './pairWays'
+import { inWayName, WAY_NAME } from '../../../../shared/netEngine/pairWays'
 import { CardHead, Dot, IconButton, Side, TextButton } from './parts'
 import { readTyped } from './typedAddress'
 import { useDirectJoin } from './useDirectJoin'
@@ -55,7 +56,7 @@ export function AddDevice({
   first,
   initialLink,
   initialWay,
-  mine,
+  account,
   asked,
   onOpen,
   signIn,
@@ -69,7 +70,7 @@ export function AddDevice({
   /** How the new device should connect, picked on Settings → This computer. */
   initialWay?: NetEngineWay
   /** The devices the Mousse ID brought, which need no adding. */
-  mine: readonly DeviceView[]
+  account: readonly DeviceView[]
   /** The invitations devices ask on right now. */
   asked: RefObject<ReadonlySet<string | undefined>>
   onOpen: (node: string) => void
@@ -117,7 +118,7 @@ export function AddDevice({
     join.clear()
   }
   const phone = kind === 'phone'
-  const already = mine.filter((view) => view.phone === phone)
+  const already = account.filter((view) => view.phone === phone)
   // What is typed on the right takes over: this computer's own code only matters while nothing is.
   const busyThere = !!text.trim() || there.step !== 'form' || !!join.running
   const rest = usable.filter((item) => item !== way)
@@ -270,7 +271,7 @@ export function AddDevice({
                         onClick={() =>
                           fix === 'turn-on'
                             ? void ways.turnOn(item.way).then(() => setPicked(item.way))
-                            : page.thisComputer('devices-engine-reach')
+                            : page.thisComputer?.('devices-engine-reach')
                         }
                       >
                         <WayIcon way={item.way} ownRelay />
@@ -441,12 +442,13 @@ function TypedForm({
 }) {
   const [code, setCode] = useState('')
   const [wrong, setWrong] = useState('')
+  const { question, access } = useMode(usePage().access?.tickable, join.busy)
   const submit = (event: FormEvent) => {
     event.preventDefault()
     if (!typed) return setWrong('That’s not a link, address or SSH login.')
     if (typed.kind === 'link') return onLink(typed.ticket, typed.host)
     if (typed.kind === 'ssh') return canSsh ? onSsh(text.trim()) : setWrong('SSH isn’t ready on this computer yet.')
-    void join.connect(text.trim(), code)
+    if (access) void join.connect(text.trim(), code, access)
   }
   if (join.running)
     return (
@@ -495,6 +497,7 @@ function TypedForm({
           }}
         />
       )}
+      {typed?.kind === 'address' && question}
       {error && (
         <p role="alert" className="dp-warn">
           {error}
@@ -507,7 +510,7 @@ function TypedForm({
               Use SSH
             </TextButton>
           )}
-          <button type="submit" className="settings-btn ui-btn-primary" disabled={join.busy}>
+          <button type="submit" className="settings-btn ui-btn-primary" disabled={join.busy || (typed?.kind === 'address' && !access)}>
             {typed?.kind === 'link' || typed?.kind === 'ssh' ? 'Continue' : 'Connect'}
           </button>
         </div>

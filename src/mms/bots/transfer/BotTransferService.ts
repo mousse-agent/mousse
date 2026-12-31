@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import {
   closeSync,
-  copyFileSync,
+  createReadStream,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -14,6 +15,7 @@ import {
   statSync,
   writeSync
 } from 'node:fs'
+import { copyFile } from 'node:fs/promises'
 import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { withoutSettingsUndo, type BotCard } from '../../../shared/bots/personal/cards'
 import { offerCardFor } from '../../../shared/bots/personal/offers'
@@ -25,9 +27,9 @@ import {
   type BotModelPick,
   type BotModelSlots
 } from '../../../shared/bots/personal/definition'
-import type { BotDeviceAccess } from '../../../shared/bots/personal/deviceAccess'
 import { BOT_SANDBOX_DEFAULT, isBotSandboxNetwork } from '../../../shared/bots/personal/sandbox'
-import { BOT_THREADS_PERMISSION, botGrantTool, canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { canonicalManifest, manifestProblem } from '../../../shared/bots/personal/manifest'
+import { EXTENSION_ID_PATTERN } from '../../../shared/extensions/manifest'
 import type { BotModelOption } from '../../../shared/bots/personal/methods'
 import { copyPick, isPinned } from '../../../shared/bots/personal/modelSlots'
 import {
@@ -37,7 +39,7 @@ import {
   BOT_TRANSFER_FORMAT_WITH_SANDBOX,
   BOT_TRANSFER_MAX_BUNDLE_BYTES,
   BOT_TRANSFER_MAX_FILES,
-  BOT_TRANSFER_MAX_FILE_BYTES,
+  BOT_TRANSFER_PARTS_IN_FLIGHT,
   BOT_TRANSFER_TTL_MS,
   isBotTransferFilePath,
   isBotTransferId,
@@ -47,17 +49,23 @@ import {
   type BotTransferFinalizeResult,
   type BotTransferGrantRow,
   type BotTransferImportResult,
+  type BotTransferPart,
   type BotTransferPrepared,
   type BotTransferReadChunk,
   type BotTransferScheduleRow
 } from '../../../shared/bots/personal/transfer'
-import type { PermissionMode } from '../../../shared/permissionMode'
+import { ROUTED_STAGE_DISK_RESERVE_BYTES } from '../../../shared/bridge/routed'
+import { stageNoRoomText } from '../../../shared/net/errors'
+import { diskFree } from '../chat/attachments'
 import type { BotImageOption } from '../images/BotImageMaker'
 import { BotDefinitionError, definitionProblem, isBotId, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
-import type { BotDeviceAccessStore } from '../definitions/BotDeviceAccessStore'
-import { GROUP_WORDS_PREFIX, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
+import type { Starter } from '../../../shared/access'
+import type { BotPrivacyStore } from '../definitions/BotSwitchStore'
+import { GROUP_WORDS_PREFIX, JOB_BINDING_KEY, NOT_OF_GROUP, type BotPauseReason, type BotStore } from '../store/BotStore'
 import { BOT_USAGE_WINDOW_MS } from '../activation/turnUsage'
 import { ownerAskOperationOf } from '../ownerAsks'
+import { CHAT_DIGEST_KEY } from '../memory/chatSummary'
+import { endSessionsInTx, SESSION_GENERATION_KEY, WAITING_FILES_KEY, WORKER_SESSION_KEY } from '../memory/sessionGeneration'
 
 /** Transient memory state keys tied to source threads, runtime processes, or in-flight activations. */
 function isTransientMemoryStateKey(key: string): boolean {
@@ -67,7 +75,9 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith('group-question:') ||
     key.startsWith(GROUP_WORDS_PREFIX) ||
     key.startsWith('pack:') ||
-    key.startsWith('draft:') ||
+    key.startsWith(JOB_BINDING_KEY) ||
+    key.startsWith(WAITING_FILES_KEY) ||
+    key === 'promise_checks' ||
     key.startsWith('reply_copy:') ||
     key.startsWith('progress_pending:') ||
     key.startsWith('wish_over_cap_carried:') ||
@@ -75,7 +85,11 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith('changelog_carried:') ||
     key.startsWith('transfer:') ||
     key.startsWith('watch-request:') ||
+    // Conversations stay on the computer that held them; an imported bot begins its own (`endSessionsInTx`).
+    key.startsWith(WORKER_SESSION_KEY) ||
+    key === SESSION_GENERATION_KEY ||
     key === 'chat_epoch' ||
+    key === 'chat_epoch:notices' ||
     key === 'chat_digest_pending'
   )
 }
@@ -95,20 +109,25 @@ export interface BotTransferHost {
   profileHome: string
   store: BotStore
   definitions: BotDefinitionStore
-  deviceAccess?: Pick<BotDeviceAccessStore, 'get' | 'set' | 'forget'>
+  privacy?: Pick<BotPrivacyStore, 'every' | 'set' | 'dropBots'>
   filesFolder(botId: string): string
   definitionOf(botId: string): BotDefinition
   summaryOf(botId: string): BotSummary
   ensureHome(botId: string, name: string): string
-  quiesceForTransfer(botId: string): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }>
+  quiesceForTransfer(botId: string, by: Starter): Promise<{ priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }>
   restoreAfterTransferAbort(botId: string, prior: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null }): void
-  retireAfterTransfer(botId: string): Promise<void>
+  retireAfterTransfer(botId: string, by: Starter): Promise<void>
   purgeTombstoneForImport(botId: string): Promise<void>
   /** Removes a bot whose import committed in `bots.db` but whose setup after it failed: rows, schedules, definition, files. */
   discardImport(botId: string): Promise<void>
   notifyBotImported(botId: string): void
   exportSchedules(botId: string): BotTransferScheduleRow[]
   importSchedules(botId: string, schedules: readonly BotTransferScheduleRow[]): void
+  /** The accounts the bot is limited to, by extension id (`ExtensionStateStore.readAccess`). */
+  extensionAccounts?: {
+    read(botId: string): Promise<Record<string, string[]>>
+    write(botId: string, accounts: Readonly<Record<string, string[]>>): Promise<void>
+  }
   modelOptions?(): Promise<BotModelOption[]>
   imageOptions?(): Promise<BotImageOption[]>
   now(): number
@@ -126,11 +145,23 @@ interface PreparedExport {
   touchedAt: number
 }
 
+/** The bundle or one file as it arrives: the first `received` bytes are held, and the chunks at `ahead` came before their turn. */
+interface StagedFile {
+  fullPath: string
+  size: number
+  received: number
+  ahead: Set<number>
+}
+
 interface StagedImport {
   transferId: string
   dir: string
-  files: Map<string, { fullPath: string; size: number; received: number }>
-  bundle?: { fullPath: string; size: number; received: number }
+  files: Map<string, StagedFile>
+  bundle: StagedFile
+  /** Of the bytes the files were said to take, those no file has claimed yet. */
+  unclaimed: number
+  /** Bytes of the bundle and the files still to come: room other moves must leave on the disk. */
+  toCome: number
   /** When a chunk last arrived; it expires `BOT_TRANSFER_TTL_MS` after that. */
   touchedAt: number
 }
@@ -139,22 +170,11 @@ function sha256OfBuffer(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex')
 }
 
-function sha256OfFile(path: string): string {
+/** A piece at a time off the service's own turn: a bot may keep a film. */
+async function sha256OfFile(path: string): Promise<string> {
   const hash = createHash('sha256')
-  const fd = openSync(path, 'r')
-  try {
-    const chunk = Buffer.alloc(64 * 1024)
-    let offset = 0
-    for (;;) {
-      const read = readSync(fd, chunk, 0, chunk.length, offset)
-      if (read <= 0) break
-      hash.update(chunk.subarray(0, read))
-      offset += read
-    }
-    return hash.digest('hex')
-  } finally {
-    closeSync(fd)
-  }
+  for await (const chunk of createReadStream(path, { highWaterMark: 1024 * 1024 })) hash.update(chunk as Buffer)
+  return hash.digest('hex')
 }
 
 function toRelativePosix(rootReal: string, filePath: string): string | undefined {
@@ -169,7 +189,12 @@ function toRelativePosix(rootReal: string, filePath: string): string | undefined
   }
 }
 
-function walkBotFiles(folder: string): { entries: BotTransferFileEntry[]; byPath: Map<string, { fullPath: string; size: number }> } {
+interface BotFiles {
+  entries: BotTransferFileEntry[]
+  byPath: Map<string, { fullPath: string; size: number }>
+}
+
+async function walkBotFiles(folder: string): Promise<BotFiles> {
   const entries: BotTransferFileEntry[] = []
   const byPath = new Map<string, { fullPath: string; size: number }>()
   if (!existsSync(folder)) return { entries, byPath }
@@ -195,22 +220,16 @@ function walkBotFiles(folder: string): { entries: BotTransferFileEntry[]; byPath
       if (!isBotTransferFilePath(rel)) {
         throw new BotTransferError('transfer_invalid', `${dirent.name.slice(0, 120)} has a name or path that can’t be moved. Rename it and try again.`)
       }
-      if (entries.length >= BOT_TRANSFER_MAX_FILES) {
+      if (byPath.size >= BOT_TRANSFER_MAX_FILES) {
         throw new BotTransferError('transfer_too_large', `This bot has more than ${BOT_TRANSFER_MAX_FILES} files to move.`)
-      }
-      if (stat.size > BOT_TRANSFER_MAX_FILE_BYTES) {
-        throw new BotTransferError(
-          'transfer_too_large',
-          `${dirent.name} is larger than ${BOT_TRANSFER_MAX_FILE_BYTES / 1024 / 1024} MB and cannot be transferred.`
-        )
       }
       const real = realpathSync(fullPath)
       if (!real.startsWith(rootReal + sep)) continue
-      entries.push({ path: rel, size: stat.size, sha256: sha256OfFile(real) })
       byPath.set(rel, { fullPath: real, size: stat.size })
     }
   }
   visit(rootReal, '')
+  for (const [path, { fullPath, size }] of byPath) entries.push({ path, size, sha256: await sha256OfFile(fullPath) })
   return { entries, byPath }
 }
 
@@ -236,6 +255,65 @@ function remapThroughSeq(oldSeq: number, seqMap: Map<number, number>, sortedOld:
   return best
 }
 
+/** A claim an ask recorded (`itemEvidence.ts`), the only journal rows whose JSON names other rows that are acted on. */
+function isEvidenceRow(row: BotTransferBundle['journal'][number]): boolean {
+  return row.kind === 'notice' && row.sourceKey.startsWith('evidence:')
+}
+
+/**
+ * A claim's JSON with the numbers its rows got here. Every row it names comes before it, so `seqMap` has them all. A
+ * source that did not come along becomes a negative number: it names no row, now or later, and two lost sources stay two.
+ */
+function remapEvidenceJson(raw: string | null, seqMap: ReadonlyMap<number, number>): string | null {
+  if (raw === null) return null
+  let data: Record<string, unknown>
+  try {
+    data = JSON.parse(raw) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null
+  const exact = (value: unknown) => typeof value === 'number' ? seqMap.get(value) : undefined
+  return JSON.stringify({
+    ...data,
+    source: exact(data.source) ?? (typeof data.source === 'number' ? -Math.abs(data.source) : undefined),
+    itemSource: exact(data.itemSource),
+    supersedes: exact(data.supersedes)
+  })
+}
+
+/** The key of a finding's review (`review:<finding>:<item>`, `itemReviews.ts`) here; undefined when its finding is not. */
+function remapReviewKey(key: string, findings: ReadonlyMap<number, number>): string | undefined {
+  const [, seq, item] = /^review:(\d+):(i\d+)$/.exec(key) ?? []
+  const mapped = seq === undefined ? undefined : findings.get(Number(seq))
+  return mapped === undefined ? undefined : `review:${mapped}:${item}`
+}
+
+/** The rows a digest did not read whole (`j12, j15–j20`), by their numbers here; one that is gone has nothing left to read. */
+function remapUnread(unread: string, seqMap: Map<number, number>, sortedOld: number[]): string | undefined {
+  return unread.split(', ').flatMap((part) => {
+    const [, from, through] = /^j(\d+)(?:–j(\d+))?$/.exec(part) ?? []
+    if (from === undefined) return []
+    if (through === undefined) return seqMap.has(Number(from)) ? [`j${seqMap.get(Number(from))}`] : []
+    const [first, last] = [remapSeq(Number(from), seqMap, sortedOld), remapThroughSeq(Number(through), seqMap, sortedOld)]
+    return first <= last ? [`j${first}–j${last}`] : []
+  }).join(', ') || undefined
+}
+
+/** A digest's words with the rows it cites (`(j12, j15)`) and its range by their numbers here: a forget reads them. */
+function remapCitations(text: string, seqMap: ReadonlyMap<number, number>): string {
+  // Only those: a file may be called j12.pdf.
+  return text.replace(/^My digest of the chat, .*|\((?:[ij]\d+(?:\s*(?:,|;|–|-|and)\s*)?)+(?:not read whole: [^)]*)?\)/g, (refs) =>
+    refs.replace(/\bj(\d+)\b/g, (_ref, seq: string) => `j${seqMap.get(Number(seq)) ?? 0}`))
+}
+
+/** What a digest's row in the journal says it read, by the numbers here. */
+function remapDigestJson(raw: string | null, seqMap: Map<number, number>, sortedOld: number[]): string | null {
+  const range = JSON.parse(raw ?? '{}') as { fromSeq?: number; throughSeq?: number }
+  if (range.fromSeq === undefined || range.throughSeq === undefined) return raw
+  return JSON.stringify({ ...range, fromSeq: remapSeq(range.fromSeq, seqMap, sortedOld), throughSeq: remapThroughSeq(range.throughSeq, seqMap, sortedOld) })
+}
+
 function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number, number>, sortedOld: number[]): string {
   // How far the bot's replies were read for promises (`trackReplyPromises`): a row number of the old journal, so a mark
   // kept as it was would skip the new computer's replies, or read old ones again.
@@ -243,7 +321,7 @@ function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number
     const parsed = Number(rawValue)
     return JSON.stringify(!sortedOld.length || !(parsed > 0) ? 0 : remapThroughSeq(parsed, seqMap, sortedOld))
   }
-  if (!sortedOld.length) return rawValue
+  if (!sortedOld.length && !key.startsWith('item:')) return rawValue
   try {
     const parsed = JSON.parse(rawValue) as unknown
     if (key === 'window_start_seq' && typeof parsed === 'number') {
@@ -257,17 +335,22 @@ function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number
       const out: Record<string, unknown> = { ...summary }
       if (typeof summary.throughSeq === 'number') out.throughSeq = remapThroughSeq(summary.throughSeq, seqMap, sortedOld)
       if (Array.isArray(summary.sources)) {
-        out.sources = summary.sources.map((s) => (typeof s === 'number' && s > 0 ? remapThroughSeq(s, seqMap, sortedOld) : s))
+        // 0: a line whose row is not known, so a forget folds the summary again.
+        out.sources = summary.sources.map((s) => (typeof s === 'number' && s > 0 ? seqMap.get(s) ?? 0 : s))
       }
       if (Array.isArray(summary.digests)) {
+        if (typeof summary.text === 'string') out.text = remapCitations(summary.text, seqMap)
         out.digests = summary.digests.map((d) => {
           if (!d || typeof d !== 'object') return d
           const digest = d as Record<string, unknown>
           return {
             ...digest,
+            ...(typeof digest.text === 'string' ? { text: remapCitations(digest.text, seqMap) } : {}),
             ...(typeof digest.fromSeq === 'number' ? { fromSeq: remapSeq(digest.fromSeq, seqMap, sortedOld) } : {}),
             ...(typeof digest.throughSeq === 'number' ? { throughSeq: remapThroughSeq(digest.throughSeq, seqMap, sortedOld) } : {}),
-            ...(typeof digest.seq === 'number' ? { seq: remapThroughSeq(digest.seq, seqMap, sortedOld) } : {})
+            // The digest's own row, which a forget redacts: that row or none.
+            ...(typeof digest.seq === 'number' ? { seq: seqMap.get(digest.seq) } : {}),
+            ...(typeof digest.unread === 'string' ? { unread: remapUnread(digest.unread, seqMap, sortedOld) } : {})
           }
         })
       }
@@ -283,19 +366,14 @@ function remapMemoryStateValue(key: string, rawValue: string, seqMap: Map<number
     if (key.startsWith('progress:') && parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       const prog = parsed as Record<string, unknown>
       if (typeof prog.seq === 'number') {
-        return JSON.stringify({ ...prog, seq: remapThroughSeq(prog.seq, seqMap, sortedOld) })
+        // Its own row, which a forget redacts: that row or none.
+        return JSON.stringify({ ...prog, seq: seqMap.get(prog.seq) })
       }
     }
   } catch {
     // Keep original string if not JSON.
   }
   return rawValue
-}
-
-function manifestNeedsFullAccess(manifest: BotManifest): boolean {
-  if (manifest.fullTrust === true) return true
-  const tools = manifest.tools ?? []
-  return tools.some((tool) => botGrantTool(tool) === BOT_THREADS_PERMISSION)
 }
 
 function restampPick(
@@ -423,11 +501,15 @@ function assertValidBundle(raw: unknown, expectedTransferId: string): BotTransfe
       throw new BotTransferError('transfer_invalid', 'The transferred bot permissions are invalid.')
     }
   }
+  if (b.extensionAccounts !== undefined && !(b.extensionAccounts && typeof b.extensionAccounts === 'object' && Object.entries(b.extensionAccounts).every(([id, emails]) =>
+    EXTENSION_ID_PATTERN.test(id) && Array.isArray(emails) && emails.every((email) => typeof email === 'string')))) {
+    throw new BotTransferError('transfer_invalid', 'The accounts the transferred bot may use are invalid.')
+  }
   if (!Array.isArray(b.files) || b.files.length > BOT_TRANSFER_MAX_FILES) {
     throw new BotTransferError('transfer_invalid', 'The transferred file manifest is invalid.')
   }
   for (const file of b.files) {
-    if (!file || !isBotTransferFilePath(file.path) || !Number.isSafeInteger(file.size) || file.size < 0 || file.size > BOT_TRANSFER_MAX_FILE_BYTES || typeof file.sha256 !== 'string') {
+    if (!file || !isBotTransferFilePath(file.path) || !Number.isSafeInteger(file.size) || file.size < 0 || typeof file.sha256 !== 'string') {
       throw new BotTransferError('transfer_invalid', 'A file entry in the transfer manifest is invalid.')
     }
   }
@@ -446,8 +528,14 @@ export class BotTransferService {
   private readonly staged = new Map<string, StagedImport>()
   private readonly stagingRoot: string
 
-  constructor(private readonly host: BotTransferHost) {
+  constructor(
+    private readonly host: BotTransferHost,
+    /** Bytes free on the disk of a folder; undefined when unreadable. */
+    private readonly freeBytes: (folder: string) => number | undefined = diskFree
+  ) {
     this.stagingRoot = join(host.profileHome, 'bots', 'transfer-staging')
+    // What a move had brought when Mousse was cut off: that move is over.
+    rmSync(this.stagingRoot, { recursive: true, force: true })
   }
 
   /**
@@ -479,11 +567,16 @@ export class BotTransferService {
 
   // ------------------------------------------------------------------ Source side
 
+  /** A bot that some device here is kept from arrives private: the other computer has its own devices, and nobody sees a bot they didn't see before. */
+  private privateHere(botId: string): { private?: true } {
+    return this.host.privacy && !this.host.privacy.every(botId) ? { private: true } : {}
+  }
+
   /**
    * Locks `botId`, stops active work/chat/watchers/browser, pauses schedules temporarily, and snapshots all bot data
    * and file checksums for `transferId`. Idempotent when called again with the same `(botId, transferId)`.
    */
-  async prepare(botId: string, transferId: string): Promise<BotTransferPrepared> {
+  async prepare(botId: string, transferId: string, by: Starter): Promise<BotTransferPrepared> {
     this.sweep()
     if (!isBotId(botId)) throw new BotTransferError('invalid_params', 'A bot id is required.')
     if (!isBotTransferId(transferId)) throw new BotTransferError('invalid_params', 'A valid transfer id is required.')
@@ -496,7 +589,8 @@ export class BotTransferService {
         botId,
         bundleSize: existing.bundleBytes.length,
         bundleSha256: existing.bundleSha256,
-        files: existing.files
+        files: existing.files,
+        ...this.privateHere(botId)
       }
     }
 
@@ -510,8 +604,11 @@ export class BotTransferService {
     this.locksByBot.set(botId, transferId)
     let priorPause: { priorPausedReason: BotPauseReason | null; priorPausedUntil: string | null } | undefined
     try {
-      priorPause = await this.host.quiesceForTransfer(botId)
-      const { bundle, files, byPath } = this.buildExportBundle(botId, transferId, priorPause.priorPausedReason)
+      priorPause = await this.host.quiesceForTransfer(botId, by)
+      const extensionAccounts = await this.host.extensionAccounts?.read(botId)
+      const { entries: files, byPath } = await walkBotFiles(this.host.filesFolder(botId))
+      const bundle = this.buildExportBundle(botId, transferId, priorPause.priorPausedReason, files)
+      if (extensionAccounts) bundle.extensionAccounts = extensionAccounts
       const bundleBytes = Buffer.from(JSON.stringify(bundle), 'utf8')
       if (bundleBytes.length > BOT_TRANSFER_MAX_BUNDLE_BYTES) {
         throw new BotTransferError('transfer_too_large', 'This bot’s history is too large to transfer.')
@@ -527,7 +624,7 @@ export class BotTransferService {
         priorPause,
         touchedAt: this.host.now()
       })
-      return { transferId, botId, bundleSize: bundleBytes.length, bundleSha256, files }
+      return { transferId, botId, bundleSize: bundleBytes.length, bundleSha256, files, ...this.privateHere(botId) }
     } catch (error) {
       this.locksByBot.delete(botId)
       if (priorPause) {
@@ -586,7 +683,7 @@ export class BotTransferService {
    * - `commit`: permanently retires the bot on source (only called after target has committed!).
    * - `abort`: rolls back the lock and restores source pause state, leaving the bot intact.
    */
-  async finalize(botId: string, transferId: string, action: 'commit' | 'abort'): Promise<BotTransferFinalizeResult> {
+  async finalize(botId: string, transferId: string, action: 'commit' | 'abort', by: Starter): Promise<BotTransferFinalizeResult> {
     this.sweep()
     if (!isBotId(botId) || !isBotTransferId(transferId)) {
       throw new BotTransferError('invalid_params', 'Invalid bot or transfer id.')
@@ -609,7 +706,7 @@ export class BotTransferService {
       }
       return { retired: false }
     }
-    await this.host.retireAfterTransfer(botId)
+    await this.host.retireAfterTransfer(botId, by)
     this.retiredTransfers.add(transferId)
     if (this.retiredTransfers.size > 256) {
       const oldest = this.retiredTransfers.values().next().value
@@ -627,8 +724,9 @@ export class BotTransferService {
   private buildExportBundle(
     botId: string,
     transferId: string,
-    priorPausedReason: BotPauseReason | null
-  ): { bundle: BotTransferBundle; files: BotTransferFileEntry[]; byPath: Map<string, { fullPath: string; size: number }> } {
+    priorPausedReason: BotPauseReason | null,
+    files: BotTransferFileEntry[]
+  ): BotTransferBundle {
     const store = this.host.store
     const entry = this.host.definitions.get(botId)
     if (!entry) throw new BotTransferError('bot_not_found', 'No bot with that id.')
@@ -638,7 +736,6 @@ export class BotTransferService {
 
     const folder = this.host.filesFolder(botId)
     const folderReal = existsSync(folder) ? realpathSync(folder) : resolve(folder)
-    const { entries: files, byPath } = walkBotFiles(folder)
 
     // Active grant + disabled (`off:*`) grant rows.
     const grants: BotTransferGrantRow[] = store
@@ -705,7 +802,8 @@ export class BotTransferService {
           cards,
           tell: typeof row.tell === 'string' ? (row.tell as 'now' | 'soon' | 'later') : null,
           tellAt: typeof row.tell_at === 'string' ? row.tell_at : null,
-          toldAt: typeof row.told_at === 'string' ? row.told_at : null
+          toldAt: typeof row.told_at === 'string' ? row.told_at : null,
+          waiting: row.waiting === 1
         }
       })
 
@@ -887,15 +985,14 @@ export class BotTransferService {
 
     const ownerAsks = store.all('SELECT * FROM bot_owner_asks WHERE bot_id = ?', botId).map((row) => ({
       ask: String(row.ask_id), messageId: String(row.message_id), ordinal: Number(row.ordinal),
-      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at),
-      limit: typeof row.permission_limit === 'string' ? row.permission_limit : null
+      activationId: String(row.activation_id), item: String(row.item_id), createdAt: String(row.created_at)
     }))
     const ownerLaunches: NonNullable<BotTransferBundle['ownerLaunches']> = store.all(
       "SELECT l.*, a.status AS work_status FROM bot_owner_ask_launches l LEFT JOIN bot_activations a ON a.id = l.work_id WHERE l.bot_id = ?", botId
     ).map((row) => ({
       ask: String(row.ask_id), attempt: Number(row.attempt), activationId: String(row.activation_id),
       callerThreadId: String(row.caller_thread_id), kind: row.kind as 'thread' | 'remote' | 'work' | 'send',
-      key: String(row.request_key), destination: String(row.destination), limit: typeof row.device_json === 'string' ? row.device_json : null,
+      key: String(row.request_key), destination: String(row.destination),
       // A continuation, a recovery or a handoff leaves as `transferred`, whatever its state here: an older build reads every
       // row as a launch, and must never take a refused continuation for a refused launch it may start again.
       state: ownerAskOperationOf(row.payload_json) === undefined && (row.state === 'launched' || row.state === 'refused' || row.state === 'failed') ? row.state : 'transferred',
@@ -948,7 +1045,7 @@ export class BotTransferService {
         quotaJson: typeof row.quota_json === 'string' ? row.quota_json : null
       }))
 
-    const bundle: BotTransferBundle = {
+    return {
       format: BOT_TRANSFER_FORMAT_WITH_SANDBOX,
       transferId,
       botId,
@@ -976,46 +1073,36 @@ export class BotTransferService {
       files,
       sandbox: this.sandboxOf(botId)
     }
-    return { bundle, files, byPath }
   }
 
   // ------------------------------------------------------------------ Target side
 
-  /** Stages a bounded chunk of either the transfer bundle or one file inside the bot's files folder. */
-  importStage(
-    transferId: string,
-    input: { kind: 'bundle' | 'file'; path?: string; size: number; offset: number; dataB64: string }
-  ): BotTransferImportResult {
+  /**
+   * Stages one chunk of the bundle or of a file of the bot's files folder. The bundle's first chunk opens the move and
+   * says how much the files take; it is refused when the disk here has no room for all of it. A few chunks of one file
+   * may come out of order, and one that comes again is written again.
+   */
+  importStage(transferId: string, input: BotTransferPart): BotTransferImportResult {
     this.sweep()
     if (!isBotTransferId(transferId)) throw new BotTransferError('invalid_params', 'A valid transfer id is required.')
-    const maxBytes = input.kind === 'bundle' ? BOT_TRANSFER_MAX_BUNDLE_BYTES : BOT_TRANSFER_MAX_FILE_BYTES
-    if (!Number.isSafeInteger(input.size) || input.size < 0 || input.size > maxBytes) {
+    if (!Number.isSafeInteger(input.size) || input.size < 0 || (input.kind === 'bundle' && input.size > BOT_TRANSFER_MAX_BUNDLE_BYTES)) {
       throw new BotTransferError('transfer_too_large', 'The transferred payload exceeds size limits.')
     }
-    if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset > input.size) {
+    if (!Number.isSafeInteger(input.offset) || input.offset < 0 || input.offset > input.size || input.offset % BOT_TRANSFER_CHUNK_BYTES !== 0) {
       throw new BotTransferError('invalid_params', 'Invalid chunk offset.')
     }
     const chunk = Buffer.from(input.dataB64, 'base64')
-    if (chunk.length > BOT_TRANSFER_CHUNK_BYTES || input.offset + chunk.length > input.size) {
+    // Every chunk but the last is whole, so its offset alone says which bytes it holds.
+    if (chunk.length !== Math.min(BOT_TRANSFER_CHUNK_BYTES, input.size - input.offset)) {
       throw new BotTransferError('invalid_params', 'Invalid chunk size.')
     }
 
-    let state = this.staged.get(transferId)
-    if (!state) {
-      const dir = join(this.stagingRoot, transferId)
-      mkdirSync(dir, { recursive: true, mode: 0o700 })
-      state = { transferId, dir, files: new Map(), touchedAt: this.host.now() }
-      this.staged.set(transferId, state)
-    }
+    const state = this.staged.get(transferId) ?? this.openStage(transferId, input)
     state.touchedAt = this.host.now()
 
-    let target: { fullPath: string; size: number; received: number }
+    let target: StagedFile
     if (input.kind === 'bundle') {
-      if (!state.bundle) {
-        state.bundle = { fullPath: join(state.dir, 'bundle.json'), size: input.size, received: 0 }
-      } else if (state.bundle.size !== input.size) {
-        throw new BotTransferError('conflict', 'Transfer bundle size changed mid-transfer.')
-      }
+      if (state.bundle.size !== input.size) throw new BotTransferError('conflict', 'Transfer bundle size changed mid-transfer.')
       target = state.bundle
     } else {
       if (!isBotTransferFilePath(input.path)) {
@@ -1029,29 +1116,78 @@ export class BotTransferService {
         if (state.files.size >= BOT_TRANSFER_MAX_FILES) {
           throw new BotTransferError('transfer_too_large', 'Too many files in transfer.')
         }
+        if (input.size > state.unclaimed) {
+          throw new BotTransferError('transfer_too_large', 'The transferred payload exceeds size limits.')
+        }
         const filesRoot = resolve(join(state.dir, 'files'))
         const fullPath = resolve(join(filesRoot, ...input.path.split('/')))
         if (!fullPath.startsWith(filesRoot + sep)) {
           throw new BotTransferError('invalid_params', 'Invalid file path.')
         }
         mkdirSync(dirname(fullPath), { recursive: true, mode: 0o700 })
-        target = { fullPath, size: input.size, received: 0 }
+        target = { fullPath, size: input.size, received: 0, ahead: new Set() }
         state.files.set(input.path, target)
+        state.unclaimed -= input.size
       }
     }
 
-    // Allow exact next offset or idempotent rewrite of an already-received chunk.
-    if (input.offset > target.received) {
+    if (input.offset > target.received + BOT_TRANSFER_PARTS_IN_FLIGHT * BOT_TRANSFER_CHUNK_BYTES) {
       throw new BotTransferError('conflict', 'Transfer chunk arrived out of order.')
     }
-    const fd = openSync(target.fullPath, existsSync(target.fullPath) ? 'r+' : 'w', 0o600)
     try {
-      if (chunk.length > 0) writeSync(fd, chunk, 0, chunk.length, input.offset)
-    } finally {
-      closeSync(fd)
+      const fd = openSync(target.fullPath, existsSync(target.fullPath) ? 'r+' : 'w', 0o600)
+      try {
+        if (chunk.length > 0) writeSync(fd, chunk, 0, chunk.length, input.offset)
+      } finally {
+        closeSync(fd)
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOSPC' || code === 'EDQUOT') throw this.noRoom(this.freeBytes(state.dir) ?? 0)
+      throw error
     }
-    target.received = Math.max(target.received, input.offset + chunk.length)
+    if (chunk.length > 0 && input.offset >= target.received && !target.ahead.has(input.offset)) {
+      state.toCome -= chunk.length
+      target.ahead.add(input.offset)
+      while (target.ahead.delete(target.received)) target.received = Math.min(target.size, target.received + BOT_TRANSFER_CHUNK_BYTES)
+    }
     return { staged: true, received: target.received }
+  }
+
+  /** Opens a move with its bundle's first chunk, once the disk has room for all of it beside its reserve and the other moves. */
+  private openStage(transferId: string, input: BotTransferPart): StagedImport {
+    if (input.kind !== 'bundle' || input.offset !== 0) {
+      throw new BotTransferError('transfer_not_found', 'This bot transfer is no longer active. Try moving it again.')
+    }
+    const filesBytes = input.filesBytes
+    if (filesBytes === undefined || !Number.isSafeInteger(filesBytes) || filesBytes < 0) {
+      throw new BotTransferError('invalid_params', 'The size of the files is required.')
+    }
+    const dir = join(this.stagingRoot, transferId)
+    mkdirSync(dir, { recursive: true, mode: 0o700 })
+    const toCome = input.size + filesBytes
+    const free = this.freeBytes(dir)
+    const promised = [...this.staged.values()].reduce((sum, other) => sum + other.toCome, 0)
+    if (free !== undefined && free - promised - toCome < ROUTED_STAGE_DISK_RESERVE_BYTES) {
+      rmSync(dir, { recursive: true, force: true })
+      throw this.noRoom(free)
+    }
+    const state: StagedImport = {
+      transferId,
+      dir,
+      files: new Map(),
+      bundle: { fullPath: join(dir, 'bundle.json'), size: input.size, received: 0, ahead: new Set() },
+      unclaimed: filesBytes,
+      toCome,
+      touchedAt: this.host.now()
+    }
+    this.staged.set(transferId, state)
+    return state
+  }
+
+  private noRoom(free: number): BotTransferError {
+    const freeBytes = Math.max(0, Math.floor(free))
+    return new BotTransferError('stage_no_room', stageNoRoomText(freeBytes), { freeBytes })
   }
 
   /** Aborts a staged import and removes any temporary files on the target computer. */
@@ -1065,7 +1201,7 @@ export class BotTransferService {
 
   /**
    * Verifies the staged bundle and all staged files, checks permissions and conflicts, then atomically imports the bot
-   * into this computer's `bots.db`, definitions, files folder, schedules, and device access. Idempotent on `transferId`.
+   * into this computer's `bots.db`, definitions, files folder, schedules, and whether it is private. Idempotent on `transferId`.
    */
   async importCommit(
     transferId: string,
@@ -1073,8 +1209,7 @@ export class BotTransferService {
       bundleSize: number
       bundleSha256: string
       fileCount: number
-      access?: BotDeviceAccess
-      callerLimit?: PermissionMode
+      private?: true
     }
   ): Promise<BotTransferImportResult> {
     this.sweep()
@@ -1088,7 +1223,7 @@ export class BotTransferService {
     }
 
     const state = this.staged.get(transferId)
-    if (!state?.bundle || state.bundle.received !== input.bundleSize) {
+    if (!state || state.bundle.received !== input.bundleSize) {
       throw new BotTransferError('transfer_incomplete', 'The transfer bundle has not finished arriving.')
     }
     const bundleBytes = readFileSync(state.bundle.fullPath)
@@ -1112,20 +1247,10 @@ export class BotTransferService {
       if (!staged || staged.received !== file.size || !existsSync(staged.fullPath)) {
         throw new BotTransferError('transfer_incomplete', `${file.path} has not finished arriving.`)
       }
-      if (statSync(staged.fullPath).size !== file.size || sha256OfFile(staged.fullPath) !== file.sha256) {
+      // The hour of a long check is no idle time (`sweep`).
+      state.touchedAt = this.host.now()
+      if (statSync(staged.fullPath).size !== file.size || (await sha256OfFile(staged.fullPath)) !== file.sha256) {
         throw new BotTransferError('transfer_corrupt', `${file.path} failed verification. Try moving the bot again.`)
-      }
-    }
-
-    // Full bot access never widens thread access: a remote caller below Full access cannot import a bot with
-    // Allow everything or Use your threads.
-    if (input.callerLimit !== undefined && input.callerLimit !== 'full') {
-      // Every grant that is not revoked is checked: the store takes the newest as the bot's, whatever order they came in.
-      if (bundle.grants.some((g) => g.revokedAt === null && manifestNeedsFullAccess(g.manifest))) {
-        throw new BotTransferError(
-          'forbidden',
-          'Full access on this computer is needed to move a bot with Allow everything or Use your threads.'
-        )
       }
     }
 
@@ -1146,7 +1271,8 @@ export class BotTransferService {
     let wroteRows = false
 
     try {
-      // 1. Copy verified files into `<profile>/bots/files/<botId>/`.
+      // 1. Put the verified files into `<profile>/bots/files/<botId>/`: linked, so a large one takes no second copy on the
+      // disk, and copied only where the disk can't link.
       mkdirSync(targetFilesFolder, { recursive: true, mode: 0o700 })
       wroteFiles = true
       const filesRoot = realpathSync(targetFilesFolder)
@@ -1155,14 +1281,21 @@ export class BotTransferService {
         const dest = resolve(join(filesRoot, ...file.path.split('/')))
         if (!dest.startsWith(filesRoot + sep)) throw new BotTransferError('transfer_invalid', 'Invalid destination file path.')
         mkdirSync(dirname(dest), { recursive: true, mode: 0o700 })
-        copyFileSync(staged.fullPath, dest)
+        try {
+          linkSync(staged.fullPath, dest)
+        } catch {
+          await copyFile(staged.fullPath, dest)
+        }
       }
 
-      // 2. Save device access BEFORE publishing into `bots.db` so no unchosen device sees the bot even briefly.
-      if (input.access && this.host.deviceAccess) {
-        this.host.deviceAccess.set(botId, input.access)
+      // 2. A private bot is private BEFORE it is published into `bots.db`, so nobody else sees it even briefly.
+      if (this.host.privacy) {
+        this.host.privacy.set(botId, input.private === true)
         wroteAccess = true
       }
+
+      // Its account limits hold before its permissions do, for the same reason.
+      if (bundle.extensionAccounts) await this.host.extensionAccounts?.write(botId, bundle.extensionAccounts)
 
       // 3. Publish definition revision and save draft.
       const published = this.host.definitions.publishRevision(stampedDef)
@@ -1203,7 +1336,9 @@ export class BotTransferService {
         // Journal (preserving order, recording oldSeq -> newSeq for remapping).
         const journalSeqMap = new Map<number, number>()
         const sortedOldJournal: number[] = []
+        const findingSeqMap = new Map<number, number>()
         for (const row of bundle.journal) {
+          const digest = row.sourceKey.startsWith(CHAT_DIGEST_KEY) && !row.redactedAt
           store.run(
             `INSERT INTO bot_journal(bot_id, at, kind, lane, activation_id, thread_id, source_key, who, external, text, keys, json, redacted_at)
              VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1216,15 +1351,16 @@ export class BotTransferService {
             row.sourceKey,
             row.who,
             row.external,
-            row.text,
+            digest ? remapCitations(row.text, journalSeqMap) : row.text,
             row.keys,
-            row.json,
+            isEvidenceRow(row) ? remapEvidenceJson(row.json, journalSeqMap) : digest ? remapDigestJson(row.json, journalSeqMap, sortedOldJournal) : row.json,
             row.redactedAt
           )
           const inserted = store.get('SELECT last_insert_rowid() AS seq')
           const newSeq = Number(inserted?.seq ?? 0)
           journalSeqMap.set(row.seq, newSeq)
           sortedOldJournal.push(row.seq)
+          if (isEvidenceRow(row) && !row.redactedAt) findingSeqMap.set(row.seq, newSeq)
         }
 
         // Memories (remapping source_seq; FTS5 trigger indexes automatically).
@@ -1253,9 +1389,13 @@ export class BotTransferService {
         // Memory state (open items, chat_summary, window_start_seq, changelog_seen, etc.), remapping journal seqs.
         for (const row of bundle.memoryState) {
           if (isTransientMemoryStateKey(row.key)) continue
+          const key = row.key.startsWith('review:') ? remapReviewKey(row.key, findingSeqMap) : row.key
+          if (key === undefined) continue
           const value = remapMemoryStateValue(row.key, row.value, journalSeqMap, sortedOldJournal)
-          store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, row.key, value)
+          store.run('INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)', botId, key, value)
         }
+        // A thread it left here before it moved away can't be gone on in, nor copied into its history again.
+        endSessionsInTx(store.db, botId, 'history')
         // Idempotency marker for this transfer.
         store.run(
           'INSERT OR REPLACE INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?)',
@@ -1295,8 +1435,8 @@ export class BotTransferService {
           // Mark already-pending notifications as told on import so historical messages never trigger a banner flood.
           const toldAt = row.toldAt ?? (row.tell ? row.tellAt ?? row.at : null)
           store.run(
-            `INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, owner_reaction, owner_reaction_at, question_id, cards_json, tell, tell_at, told_at)
-             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, owner_reaction, owner_reaction_at, question_id, cards_json, tell, tell_at, told_at, waiting)
+             VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.id,
             botId,
             row.at,
@@ -1316,7 +1456,8 @@ export class BotTransferService {
             cards ? JSON.stringify(cards) : null,
             row.tell,
             row.tellAt,
-            toldAt
+            toldAt,
+            row.waiting ? 1 : 0
           )
           const inserted = store.get('SELECT last_insert_rowid() AS seq')
           const newSeq = Number(inserted?.seq ?? 0)
@@ -1463,17 +1604,17 @@ export class BotTransferService {
         }
 
         for (const row of bundle.ownerAsks ?? []) {
-          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, permission_limit, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.limit ?? null, row.createdAt)
+          store.run('INSERT INTO bot_owner_asks(ask_id, bot_id, message_id, ordinal, activation_id, item_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+            row.ask, botId, row.messageId, row.ordinal, row.activationId, row.item, row.createdAt)
         }
         for (const row of bundle.ownerLaunches ?? []) {
           // The original computer owns the create/send receipts. No request payload moves with the bot, only whether the
           // row continued the ask rather than launching it.
           store.run(
-            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, device_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO bot_owner_ask_launches(ask_id, attempt, bot_id, activation_id, caller_thread_id, kind, request_key, destination, payload_json, state, thread_id, run_id, work_id, work_ended, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             row.ask, row.attempt, botId, row.activationId, row.callerThreadId, row.kind, row.key, row.destination,
-            row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}', row.limit,
+            row.operation === 'continue' || row.operation === 'recover' || row.operation === 'handoff' ? JSON.stringify({ $op: row.operation }) : '{}',
             // A launch keeps its known state; a continuation or recovery its known outcome (`operationState`); anything
             // unconfirmed, and a handoff, arrives `transferred`.
             row.operation === undefined
@@ -1549,7 +1690,7 @@ export class BotTransferService {
         try { this.host.definitions.remove(botId) } catch { /* best-effort */ }
       }
       if (wroteAccess) {
-        try { this.host.deviceAccess?.forget(botId) } catch { /* best-effort */ }
+        try { this.host.privacy?.dropBots((id) => id !== botId) } catch { /* best-effort */ }
       }
       this.cleanupStage(transferId)
       if (error instanceof BotTransferError) throw error

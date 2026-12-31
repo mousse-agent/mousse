@@ -20,7 +20,7 @@ import type { TurnSpec } from '../../src/mms/harness/gateway'
 import type { ProviderAdapter } from '../../src/mms/harness/adapter'
 import { ProviderInstanceService } from '../../src/mms/harness/instanceMap'
 import { CLAUDE_SUBSCRIPTION_CAPABILITIES } from '../../src/mms/harness/drivers/claudeCode/adapter'
-import { adapterDriver, testHarness } from '../../src/mms/run/testkit/harness'
+import { adapterDriver, testHarness, withBuiltInAgents } from '../../src/mms/run/testkit/harness'
 import { OwnedStdioClientTransport } from '../../src/mms/integrations/mcp/ownedStdioTransport'
 import { noDelivery } from '../../src/mms/orchestrator/DeliveryController'
 
@@ -162,7 +162,7 @@ describe('where agents and MCP servers start', () => {
     const driver = { ...base, create: (context: Parameters<typeof base.create>[0]) => { instanceEnv = context.env.env; return base.create(context) } }
     let current: GraphicalSession | undefined
     let stored: unknown
-    const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
+    const instances = withBuiltInAgents(new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } }))
     const harness = testHarness({ drivers: [driver], instances, profileHome: home, graphicalSession: async () => current })
     const turn = async (runId: string) => {
       const binding = await harness.bind(harness.resolveStored({ instanceId: 'claude', llmProvider: '', model: 'm' }, { purpose: 'turn' }), { mode: 'agent' })
@@ -172,7 +172,7 @@ describe('where agents and MCP servers start', () => {
         input: { runId, attemptId: runId, threadId: 'thread-1', cwd: null, instanceId: 'claude', model: 'm', llmProvider: 'claude', modelPinned: true, mode: 'agent', prompt: 'hi', messages: [], signal: new AbortController().signal },
         sink: { text: noop, thinking: noop, tool: noop, nativeMessages: noop, compaction: noop, retry: noop, progress: noop, usage: noop, providerRef: noop, providerMetrics: noop, lineEdits: noop },
         control: { delivery: noDelivery(), heartbeat: noop },
-        host: { tools: {}, context: { recoverOverflow: () => null, prepareNativeContext: () => null, headEntryIdAfterTurn: () => '' } }
+        host: { tools: {} }
       }
       await harness.startTurn(spec).result
     }

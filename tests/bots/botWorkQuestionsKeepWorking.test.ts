@@ -13,6 +13,7 @@
  * - passed on from the chat in the owner's words (`question_answer`) while the work runs
  * - a restart while the work runs: it restarts as cut-off work does, and the question stays answerable
  * - a chat turn's `wait: false` changes nothing (a chat question never waits)
+ * - somebody else than who started the work answers, in time or late, or adds a note: nothing of theirs goes into the turn
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { registerPersonalBotMethods } from '../../src/mms/bots/registerMethods'
@@ -24,7 +25,8 @@ import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import type { NormalisedCall } from '../../src/shared/bots/personal/authority'
 import type { BotChatMessage } from '../../src/shared/bots/personal/chat'
 import { questionWorkKeepsWorkingText } from '../../src/shared/bots/personal/questions'
-import { botFixture, chatOf, createBot, finish, start, type BotFixture } from './botFixture'
+import type { NodeId } from '../../src/shared/net'
+import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
 
 const context = { connection: { id: 'c', binding: { profileId: 'p1', epoch: 1 }, capabilities: new Set<string>() } } as unknown as HandlerContext
 
@@ -115,5 +117,56 @@ describe('work that asks without waiting', () => {
     expect(f.store.activation(workId)!.status).toBe('done')
     expect(chatOf(f, botId).at(-1)).toMatchObject({ kind: 'run_report', text: 'I booked a viewing of Flat B.', replyTo: { id: asked.id } })
     expect(chatOf(f, botId).find((message) => message.id === bubble.id)?.question).toMatchObject({ status: 'answered', answer: 'Flat B' })
+  })
+})
+
+it('one reply to several it asked goes into the running turn as one note naming them all', async () => {
+  const { workId } = await handOff('Flat hunt', 'w1')
+  const work = await start(f, workId)
+  work.prepared.steer!.attached()
+  const { wait, ...flats } = FLATS
+  const { questionIds } = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { questions: [flats, { question: 'Which day?', choices: ['Saturday', 'Sunday'] }], wait })).text) as { questionIds: string[] }
+  const bubble = chatOf(f, botId).find((message) => message.questions && message.activationId === workId)!
+  await f.bots.service.chatSend({ botId, text: 'Flat B on Sunday', clientRequestId: 'both', replyTo: bubble.id })
+  const note = work.prepared.steer!.peek()!
+  expect(note).toContain(`[${questionIds.join(', ')}] Your owner answered your questions`)
+  expect(note.split('Flat B on Sunday')).toHaveLength(2)
+  for (const id of questionIds) expect(f.store.question(id)?.readAt).not.toBeNull()
+})
+
+describe('another device and work that runs', () => {
+  const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
+  const from = { node: LAPTOP }
+  const cameFrom = (workId: string) => mainDispatches(workId).map((dispatch) => f.runs.getRun(dispatch.runId!)!.starter)
+
+  // From then on no call the turn makes may reach further than that device.
+  it.each(['in time', 'late'])('an answer from another computer, %s, goes into the running turn, which came from there too', async (when) => {
+    if (when === 'late') Object.assign(FLATS, { ifNoAnswer: 'default', default: 'Flat A', after: 30 })
+    const { workId, work, bubble, questionId } = await workThatAsks(true).finally(() => { for (const key of ['ifNoAnswer', 'default', 'after']) delete (FLATS as Record<string, unknown>)[key] })
+    const steer = work.prepared.steer!
+    if (when === 'late') {
+      f.clock.now += 31 * 60_000
+      await f.bots.deliverDueReminders()
+      steer.accepted(steer.take()!.token)
+      await f.bots.service.chatSend({ botId, text: 'Flat B after all', clientRequestId: 'late', replyTo: bubble.id, from })
+    } else await f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat B', clientRequestId: 'tap', from })
+    expect(cameFrom(workId)).toEqual([`mixed:local+${LAPTOP}`])
+    expect(f.store.activation(workId)!.trigger.starter).toBe(`mixed:local+${LAPTOP}`)
+    expect(steer.peek()).toContain('Flat B')
+  })
+
+  it('a note from there goes in the same way, and none goes into work nobody can tell the origin of', async () => {
+    const { workId, work } = await workThatAsks(true)
+    await f.bots.service.chatSend({ botId, text: 'Cheaper ones too', clientRequestId: 'note', from })
+    const turn = f.store.laneActivations(botId, 'chat', ['running'])[0]!
+    expect(f.bots.tools.work.fromOwner!(botId, turn.id)).toBe(true)
+    await start(f, turn.id)
+    f.store.setStarter(workId, 'unknown')
+    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', turn.id)).toBe('other_starter')
+    expect(work.prepared.steer!.peek()).toBeUndefined()
+    f.store.setStarter(workId, 'local')
+    expect(f.bots.noteWork(botId, workId, 'Cheaper ones too', turn.id)).toBe('noted')
+    expect(work.prepared.steer!.peek()).toContain('Cheaper ones too')
+    expect(cameFrom(workId)).toEqual([`mixed:local+${LAPTOP}`])
   })
 })

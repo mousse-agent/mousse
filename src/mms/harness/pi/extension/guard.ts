@@ -1,5 +1,5 @@
 import { createAssistantMessageEventStream, lazyStream, type Api, type AssistantMessage, type AssistantMessageEventStream, type Model, type Provider, type ProviderStreams } from '@earendil-works/pi-ai'
-import { fallbackModels, hookCandidates, hookCap, unreservedRoute } from '../reservation'
+import { fallbackModels, hookCandidates, hookCap, unreservedRoute } from '../../piReservation'
 import { ANTHROPIC_OAUTH_REFUSED, LOGIN_REFUSED, MODEL_OPERATION_REFUSED, SPEND_CAP_MISMATCH } from './messages'
 
 /**

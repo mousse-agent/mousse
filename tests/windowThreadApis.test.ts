@@ -91,6 +91,7 @@ const THIS_FILE = 'tests/windowThreadApis.test.ts'
  * window then says which computer the action happens on), or they read this computer's service without the thread.
  */
 const LOCAL_ONLY: Readonly<Record<string, string>> = {
+  'threads.keepAttachment': 'Copies a file of this computer into a thread of this computer; a message to a thread elsewhere carries the file’s bytes.',
   'app.getFilesRoot': 'The folder of a thread of this computer, for its Files panel; another computer’s thread is browsed through files.list.',
   'editors.remoteRoute': 'Reads how this computer reaches the thread’s computer for an editor (its own SSH settings), by the computer the id names.'
 }
@@ -107,7 +108,7 @@ const WINDOW_LOCAL: Readonly<Record<string, string>> = {
   'nativeBrowser.control': 'Only a tab in this window can be taken over here.',
   'nativeBrowser.pick': 'Picks an element of a page in this window.',
   'nativeBrowser.place': 'Mounts a local view in this window.',
-  'threads.attachmentPath': 'A file picked in this window is a file of this computer; the window reads its path (a pasted one is staged by main).',
+  'nativeBrowser.preview': 'Pictures a tab in this Electron process.',
   'fileDrag.start': 'Drags a file of this computer out of the window.',
   'fileDrag.startComposerFile': 'Drags a file of this computer, attached in the composer, out of the window.',
   'pill.openThread': 'The pill asks the main window to show the thread; that window then reads it.',
@@ -124,11 +125,13 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
   'applets.get': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.mount': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.export': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
-  'extensions.setConnection': 'Registered via registerExtensionIpc; extensions stay on this computer (src/shared/bridge/routed.ts, tests/extensions/panelRuntimeSecurity.test.ts).'
+  'extensions.setConnection': 'Registered via registerExtensionIpc; another computer’s go through extensions:remote (tests/extensions/panelRuntimeSecurity.test.ts, tests/net/bridge/routed/remoteExtensions.test.ts).'
 }
 
-/** Gaps this check found that are not fixed yet: each is a follow-up of #2202. Remove an entry once its API routes. */
+/** Gaps this check found that are not fixed yet: each is a follow-up of #2202 or names its own. Remove an entry once its API routes. */
 const KNOWN_GAPS: Readonly<Record<string, string>> = {
+  'pullRequests.guide': 'A guide is written for the threads of this computer; the page says so for others. Tracked under #4376.',
+  'repository.list': 'The list page shows only what a thread of another computer links, and names that computer. Tracked under #4376.',
   'subagents.fork': 'Forked subagent reviews are local-only in Slice 1 (#3457); remote routing is tracked under #3456.',
   'subagents.attachTakeaway': 'Subagent takeaways are local-only in Slice 1 (#3457); remote routing is tracked under #3456.',
   'subagents.cancelTakeaway': 'Subagent takeaways are local-only in Slice 1 (#3457); remote routing is tracked under #3456.'
@@ -140,7 +143,7 @@ const ATTACHED = '/tmp/mousse-attachments/thread-1/1a2b3c4d-notes.txt'
 /** Arguments for APIs the types alone do not give enough to reach the service with. */
 const ARGS: Readonly<Record<string, (thread: string) => unknown[]>> = {
   'nativeBrowser.control': (thread) => [thread, 'tab-1', 'take', 1],
-  'threads.applySettings': (thread) => [thread, { permissionMode: 'default' }, 1],
+  'threads.applyModel': (thread) => [thread, { llmProvider: 'x', model: 'm' }, 1],
   // An automation of another computer is named the way its threads are.
   'scheduled.update': (thread) => [qualifyId(NODE, 'job-1'), { threadId: thread }],
   // A file in the thread's attachment folder there: main takes no other path for it.

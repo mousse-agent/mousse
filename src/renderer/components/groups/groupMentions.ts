@@ -1,72 +1,139 @@
-export type GroupMentionBot = { botId: string; name: string }
+import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
+import type { PrivateWith } from '../../../shared/groupPermissions'
+import { expandComposerAttachmentChips } from '../../lib/composerAttachmentChips'
+import { expandComposerQuotes } from '../../lib/composerQuotes'
+import { withReplyQuote } from '../../lib/composerReply'
+import { expandComposerThreadChips } from '../../lib/composerThreadChips'
+import { isGroupMessageBody } from '../../../shared/groups'
+import type { GroupView } from '../../stores/groupsStore'
+import { parseWireBotLook } from './groupBotLooks'
 
-export type MentionQuery = { start: number; query: string }
+export const MAX_MENTIONS = 32
 
-const BEFORE_AT = /[\s([{"']/u
-const WORD_CHAR = /[\p{L}\p{N}_]/u
+/** Offsets in the draft's plain text. Only a pick creates one, never a name or a pasted link. */
+export type GroupMention = { start: number; end: number; botId: string }
+/** The message a draft replies to: who wrote it and its opening (`replyOpening`). */
+export type GroupReply = { messageId: string; sender: string; text: string }
+/**
+ * `to`: written with the lock closed, for these people and bots. It is part of the draft, so the words never lose it.
+ * `reply` is part of it for the same reason: it is held, given back and forgotten with the words.
+ */
+export type GroupDraft = string | { text: string; mentions: GroupMention[]; to?: PrivateWith; reply?: GroupReply }
+export type GroupEdit = { start: number; end: number; botId?: string }
 
-/** Finds an active `@query` ending at `caret`, ignoring email-like tokens and newlines. */
-export function mentionQueryAt(text: string, caret: number): MentionQuery | null {
-  const end = Math.max(0, Math.min(caret, text.length))
-  const before = text.slice(0, end)
-  const at = before.lastIndexOf('@')
-  if (at === -1) return null
-  if (at > 0 && !BEFORE_AT.test(before[at - 1])) return null
-  const query = before.slice(at + 1)
-  if (query.length > 64 || /[\r\n]/u.test(query)) return null
-  return { start: at, query }
+export function channelBots({ group, channel }: GroupView) {
+  const ids = new Set(channel.botIds)
+  return new Map(group.bots.filter((bot) => !bot.inactive && ids.has(bot.botId)).map((bot) => [bot.botId, bot]))
 }
 
-/** Replaces the `@query` token with `@<name> ` and returns the updated text and caret position. */
-export function applyMention(
-  text: string,
-  start: number,
-  caret: number,
-  name: string
-): { text: string; caret: number } {
-  const after = text.slice(caret)
-  const trailing = after.startsWith(' ') ? '' : ' '
-  const insert = `@${name}${trailing}`
-  return { text: text.slice(0, start) + insert + after, caret: start + insert.length }
+/** Distinguish namesakes even when their owners also have the same name. */
+export function mentionChoices(view: GroupView) {
+  const active = channelBots(view)
+  const owners = new Map(view.group.members.map((member) => [member.memberId, member.name]))
+  const names = new Set<string>()
+  const duplicates = new Set<string>()
+  const label = (name: string, owner?: string) => name.toLowerCase() + '\n' + owner?.toLowerCase()
+  for (const bot of active.values()) {
+    const key = label(bot.name, owners.get(bot.ownerMemberId))
+    if (names.has(key)) duplicates.add(key)
+    names.add(key)
+  }
+  const bots = [...active.values()].map(({ botId: id, name, ownerMemberId, look }) => {
+    const owner = owners.get(ownerMemberId)
+    const detail = duplicates.has(label(name, owner)) ? id : undefined
+    return { id, name, description: [owner, detail].filter(Boolean).join(' · '), look: parseWireBotLook(look) ?? DEFAULT_BOT_LOOK }
+  })
+  return { active, bots }
+}
+
+export const draftText = (draft: GroupDraft) => typeof draft === 'string' ? draft : draft.text
+export const draftMentions = (draft: GroupDraft) => typeof draft === 'string' ? [] : draft.mentions
+/** Whom it is for, when it is private. */
+export const draftTo = (draft: GroupDraft | undefined) => (draft === undefined || typeof draft === 'string' ? undefined : draft.to)
+export const draftReply = (draft: GroupDraft | undefined) => (draft === undefined || typeof draft === 'string' ? undefined : draft.reply)
+const withMentions = (text: string, mentions: GroupMention[], to?: PrivateWith, reply?: GroupReply): GroupDraft =>
+  mentions.length || to || reply ? { text, mentions, ...(to ? { to } : {}), ...(reply ? { reply } : {}) } : text
+/** Closes the lock on a draft, or opens it. */
+export const lockDraft = (draft: GroupDraft, to: PrivateWith | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), to, draftReply(draft))
+/** Makes the draft a reply to a message, in place of any other, or no reply. */
+export const replyDraft = (draft: GroupDraft, reply: GroupReply | undefined): GroupDraft => withMentions(draftText(draft), draftMentions(draft), draftTo(draft), reply)
+
+/** `text`, typed in the box of a draft that replies to `reply`, as its readers get it: the reply and each pill written out. */
+export const sentText = (text: string, reply?: GroupReply) =>
+  withReplyQuote(expandComposerAttachmentChips(expandComposerThreadChips(expandComposerQuotes(text)), (file) => file.name), reply && { messageId: reply.messageId, text: `${reply.sender}: ${reply.text}` })
+/** Whether it can be sent: a reply needs words or files of its own, and the limit counts what is written out. */
+export const canSendText = (text: string, reply?: GroupReply, files?: readonly unknown[]) =>
+  isGroupMessageBody(text, files) && isGroupMessageBody(sentText(text, reply), files)
+
+/** Private if either was: joining never opens the lock. For two, only those who were to read both. */
+const bothFor = (a: PrivateWith | undefined, b: PrivateWith | undefined): PrivateWith | undefined =>
+  a && b ? { memberIds: a.memberIds.filter((id) => b.memberIds.includes(id)), botIds: a.botIds.filter((id) => b.botIds.includes(id)) } : (a ?? b)
+
+export function joinDrafts(first: GroupDraft | undefined, then: GroupDraft): GroupDraft {
+  if (!first) return then
+  const prefix = draftText(first) + '\n'
+  return withMentions(prefix + draftText(then), [
+    ...draftMentions(first),
+    ...draftMentions(then).map((m) => shiftMention(m, prefix.length))
+  ], bothFor(draftTo(first), draftTo(then)), draftReply(then) ?? draftReply(first))
+}
+
+function shiftMention(mention: GroupMention, by: number): GroupMention {
+  return { ...mention, start: mention.start + by, end: mention.end + by }
 }
 
 /**
- * Resolves typed `@Name` references against `bots` (case-insensitive, word boundaries, longest name first).
- * Returned list is deduplicated and sorted by `botId`, matching `spaces-core`'s `Meta::for_message` order.
+ * Keep only untouched spans either side of the edit. Bound the common prefix and suffix by the selection being
+ * replaced: two identical names can refer to different bots, and even an identical paste is just text.
  */
-export function resolveBotMentions<T extends GroupMentionBot>(
-  text: string,
-  bots: readonly T[],
-  limit = 32
-): T[] {
-  if (!text.includes('@') || !bots.length) return []
-  const lower = text.toLowerCase()
-  const ordered = [...bots].filter((b) => b.name.length > 0).sort((a, b) => b.name.length - a.name.length)
-  const claimed: [number, number][] = []
-  const found = new Map<string, T>()
-  for (const bot of ordered) {
-    const needle = `@${bot.name.toLowerCase()}`
-    let from = 0
-    while (from < lower.length) {
-      const idx = lower.indexOf(needle, from)
-      if (idx === -1) break
-      const end = idx + needle.length
-      from = idx + 1
-      if (idx > 0 && WORD_CHAR.test(lower[idx - 1])) continue
-      if (end < lower.length && WORD_CHAR.test(lower[end])) continue
-      if (claimed.some(([s, e]) => idx < e && end > s)) continue
-      claimed.push([idx, end])
-      found.set(bot.botId, bot)
-      if (found.size >= limit) break
-    }
-    if (found.size >= limit) break
+export function editDraft(view: GroupView, draft: GroupDraft, text: string, edit?: GroupEdit): GroupDraft {
+  if (typeof draft === 'string' && !edit?.botId) return text
+  const to = draftTo(draft)
+  const before = draftText(draft)
+  let start = 0
+  const limit = Math.min(edit?.start ?? before.length, before.length, text.length)
+  while (start < limit && before[start] === text[start]) start++
+  const by = text.length - before.length
+  let end = before.length
+  while (end > (edit?.end ?? start) && end + by > start && before[end - 1] === text[end + by - 1]) end--
+
+  const kept: GroupMention[] = []
+  for (const mention of draftMentions(draft)) {
+    const next = mention.end <= start ? mention : mention.start >= end ? shiftMention(mention, by) : null
+    if (!next) continue
+    if (next.start && !/[\s([{"']/u.test(text[next.start - 1]!)) continue
+    if (/^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(next.end))) continue
+    kept.push(next)
   }
-  return [...found.values()].sort((a, b) => (a.botId < b.botId ? -1 : a.botId > b.botId ? 1 : 0))
+  if (edit?.botId) {
+    const bot = channelBots(view).get(edit.botId)
+    if (bot && text.startsWith('@' + bot.name, edit.start))
+      kept.push({ botId: bot.botId, start: edit.start, end: edit.start + bot.name.length + 1 })
+  }
+  return withMentions(text, kept.sort((a, b) => a.start - b.start), to, draftReply(draft))
 }
 
-export function formatMentionList(names: readonly string[], prefix = '@'): string {
-  const labelled = names.map((n) => `${prefix}${n}`)
-  if (labelled.length <= 1) return labelled[0] ?? ''
-  if (labelled.length === 2) return `${labelled[0]} and ${labelled[1]}`
-  return `${labelled.slice(0, -1).join(', ')}, and ${labelled[labelled.length - 1]}`
+export function selectedIds(draft: GroupDraft, bots: ReadonlyMap<string, { name: string }>): Set<string> {
+  const selected = new Set<string>()
+  if (typeof draft !== 'string') {
+    for (const { botId, start, end } of draft.mentions) {
+      const bot = bots.get(botId)
+      if (bot && draft.text.slice(start, end) === '@' + bot.name) selected.add(botId)
+    }
+  }
+  return selected
+}
+
+/** A delayed save must leave a new choice intact, even if the two bots have the same name. */
+export function afterSave(now: GroupDraft, sent: GroupDraft): GroupDraft {
+  const text = draftText(now)
+  const prefix = draftText(sent)
+  if (!text.startsWith(prefix) || !!draftTo(now) !== !!draftTo(sent)) return now
+  const mentions = draftMentions(now)
+  const before = mentions.filter((m) => m.start < prefix.length)
+  const original = draftMentions(sent)
+  if (before.length !== original.length || before.some((m, i) => m.botId !== original[i]?.botId || m.start !== original[i]?.start)) return now
+  // A reply picked since, even to the same message, is for what is written next.
+  const reply = draftReply(now) === draftReply(sent) ? undefined : draftReply(now)
+  return withMentions(text.slice(prefix.length), mentions.filter((m) => m.start >= prefix.length).map((m) => shiftMention(m, -prefix.length)), undefined, reply)
 }

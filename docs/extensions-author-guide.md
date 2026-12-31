@@ -13,7 +13,7 @@ The design behind it lives in [`docs/plans/mousse-extensions.md`](plans/mousse-e
 | `skills`      | `SKILL.md` folders agents can load                             | `skills`                                    |
 | `mcpServers`  | A bundled local MCP server, or a remote HTTPS one              | `mcp:local-process`, or `mcp:remote` + `network:<host>` |
 | `sidePanels`  | A sandboxed web view beside a thread or bot chat               | `sidePanel` (+ `sidePanel:media`, `sidePanel:keepAlive`, `agent:summon-panel`) |
-| `settings`    | Declarative settings on the extension's page; secret slots     | `secrets` for `kind: "secret"`              |
+| `settings`    | Declarative settings on the extension's page; secret slots     | `secrets` for `kind: "secret"` or `"accounts"` |
 
 Your MCP server is your extension's only backend. There is no separate extension host: panels and agents both talk to
 the same server, and Mousse tells the server who is calling.
@@ -74,6 +74,7 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
   "version": "1.4.0",
   "publisher": "acme-video",
   "description": "Agentic timeline video editor with live preview",
+  "highlights": ["Cut and arrange clips", "Preview while an agent edits"],
   "engines": { "mousse": ">=0.2.1" },
   "icon": "icon.png",
   "license": "Proprietary",
@@ -141,7 +142,9 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
 | `engines.mousse` | Space-separated comparators (`>=`, `>`, `<=`, `<`, `=`, `^`, `~`) or `*`. `\|\|` and `1.x` are not supported. |
 | `permissions`    | Everything the package needs (see below). |
 | `contributes`    | The contribution points below. |
-| `icon`, `homepage`, `license`, `description` | Optional. |
+| `description`    | Optional, one plain line for people. It is the extension's line in the list once nothing else needs saying. |
+| `highlights`     | Optional, at most 5 lines of 80 characters: what people can do with it, shown as **What it can do** until it is set up. |
+| `icon`, `homepage`, `license` | Optional. |
 
 ### Contributions
 
@@ -154,15 +157,95 @@ Mousse refuses a package that would be unsafe to unpack on Windows, macOS or Lin
 - **`sidePanels[]`**: `{ id, title, entry, icon?, scope?, keepAlive?, summonable?, summonDescription?,
   summonPayloadSchema?, capabilities? }`. `scope: "thread"` (default) gives each thread or bot chat its own session;
   `"profile"` shares one session across the profile.
-- **`settings[]`**: `{ key, label, kind, description?, required?, default?, options?, minimum?, maximum? }` with
-  `kind` one of `string`, `boolean`, `number`, `select`, `secret`. Secret values are stored in Mousse's secret store
-  under `ext.<extensionId>.<key>` and never have a default.
+- **`settings[]`**: `{ key, label, kind, description?, required?, default?, options?, minimum?, maximum?, accounts? }`
+  with `kind` one of `string`, `boolean`, `number`, `select`, `secret`, `accounts`. Secret and accounts values are
+  stored in Mousse's secret store under `ext.<extensionId>.<key>` and never have a default. See
+  [Accounts](#accounts) for `accounts`. While a `required` setting has no value (an `accounts` setting: no account), the
+  extension's page shows one step to set it up and its row offers **Set up**.
 
 **Environment and headers.** In `env` and `headers`, Mousse expands only `${extensionRoot}` and
-`${secret:<key>}` (a declared secret setting). `$HOME`, `${PATH}` and `%USERPROFILE%` stay literal text: your server
+`${secret:<key>}` (a declared secret or accounts setting). `$HOME`, `${PATH}` and `%USERPROFILE%` stay literal text: your server
 never sees the user's shell environment. It starts with a small clean environment (`PATH`, home, temp and
 `SYSTEMROOT` on Windows). You may not set `NODE_OPTIONS`, `NODE_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`,
 `DYLD_*` or `ELECTRON_RUN_AS_NODE`.
+
+### Accounts
+
+An `accounts` setting lets people connect one or more Google accounts on your extension's page, without ever seeing or
+pasting a token. At most one per extension.
+
+```json
+{
+  "key": "accounts",
+  "label": "Accounts",
+  "kind": "accounts",
+  "accounts": {
+    "appPassword": {
+      "createUrl": "https://myaccount.google.com/apppasswords",
+      "note": "Needs 2-Step Verification",
+      "noteUrl": "https://myaccount.google.com/signinoptions/two-step-verification"
+    },
+    "google": {
+      "scopes": ["https://www.googleapis.com/auth/gmail.modify"],
+      "setupUrl": "https://console.cloud.google.com/auth/overview/personal?apis=ws&clientType=desktop",
+      "note": "If the account has Advanced Protection, use Gmail in the side browser instead."
+    }
+  }
+}
+```
+
+- `appPassword`: an email and a 16-letter Google app password. `createUrl` is where the "Create one" link goes; `note`
+  is one line under the field, a link when `noteUrl` is set. Your server must be able to check an account (below).
+- `google`: Sign in with Google. Each account brings its own Google key (a Desktop app OAuth client, best made
+  in Google's Personal mode, which needs no verification and keeps sign-ins from expiring); `setupUrl` is where the
+  "Create your Google key" button goes, `note` one line under the steps. Mousse runs the sign-in (loopback redirect,
+  PKCE, offline access) and adds `openid email` to your `scopes`, which must be `https://www.googleapis.com/auth/...` or
+  `https://mail.google.com/`.
+- With both, the dialog asks for an app password, and "Work or school account?" leads to the Google key.
+- Links are `https:` only.
+
+**Checking an account.** Mousse knows nothing about the service behind an app password, so it asks you: before it saves
+an account, and when your extension's page opens, to show **Reconnect** on one that stopped working. It sends an MCP
+request to your first server that reads `${secret:<key>}`. It isn't a tool, so agents never see it:
+
+```json
+{ "method": "mousse/accounts/check",
+  "params": { "key": "accounts", "account": { "email": "x@gmail.com", "method": "app-password", "appPassword": "…", "addedAt": "…" } } }
+```
+
+Sign in once with exactly that account (it may not be saved yet), keep nothing, and answer within 30 seconds:
+
+- `{ "status": "ok" }`: Mousse saves it.
+- `{ "status": "refused", "message": "…" }`: the account doesn't work (a wrong or cancelled password, access turned off).
+- `{ "status": "unreachable", "message": "…" }`: you couldn't tell (no network, a busy service). A saved account keeps
+  the status it had.
+
+`message` is one short plain line, shown in the dialog as it is; never put the password in it. Without a usable answer
+nothing is saved. Google sign-ins are checked by Mousse itself.
+
+Read the value with `"env": { "GMAIL_ACCOUNTS": "${secret:accounts}" }`. It is JSON, written only by Mousse:
+
+```json
+{
+  "v": 1,
+  "default": "me@gmail.com",
+  "accounts": [
+    { "email": "me@gmail.com", "method": "google", "clientId": "…", "clientSecret": "…", "refreshToken": "…",
+      "scopes": ["…"], "addedAt": "2026-12-11T10:00:00.000Z" },
+    { "email": "x@gmail.com", "method": "app-password", "appPassword": "abcdefghijklmnop", "addedAt": "…" }
+  ]
+}
+```
+
+Emails are lower case and unique. `default` always names one of `accounts` (the first added, or the one the person
+picks); it is absent, and the variable is empty, when there is no account. Refresh access tokens yourself with
+each account's own `clientId` and `clientSecret`. Any change restarts your servers with the new value.
+
+**Only some of the accounts.** People choose which accounts each bot, and threads, may use. Bots and threads with
+different choices get a server process each, and the value holds only the accounts chosen for them, or is empty when
+there is none; `default` is then one of those. So several of your servers may run at once, list the same tools whatever
+the accounts (Mousse reads that list from a process that may have none), and never say that an account isn't connected:
+say that it can't be used here.
 
 ### Permissions must match what you contribute
 
@@ -178,7 +261,10 @@ Mousse refuses a manifest that contributes something without the permission for 
 | a panel with `keepAlive: true`                  | `sidePanel:keepAlive` |
 | a panel with `summonable: true`                 | `agent:summon-panel` and a `summonDescription` |
 | a panel `connectHosts` entry `cdn.acme.video`   | `network:cdn.acme.video` |
-| a `secret` setting                              | `secrets` |
+| a `secret` or `accounts` setting                | `secrets` |
+
+A bundled program can reach any site, so name the ones it uses with `network:<host>` as well: people read them under
+**Details** and before they install.
 
 `workspace:read` and `workspace:write` tell the user your tools read or change files in the thread's project or the
 bot's files folder.
@@ -392,8 +478,8 @@ bot. Turning one off takes effect on the bot's next tool call. Design tools so a
    cd my-extension && chmod 755 bin/* && zip -r ../my-extension.mousse-ext . -x '.*'
    ```
 2. In Mousse, open **Extensions**, then **More extension actions → Install local package…**, and pick the
-   `.mousse-ext` file, or an unpacked folder while you iterate. Mousse validates it exactly as it would a registry download, shows the effective authority, and
-   installs it as **Local** (not vouched for by any registry).
+   `.mousse-ext` file, or an unpacked folder while you iterate. Mousse validates it exactly as it would a registry download, shows in plain words what it does (the exact
+   command under **Show the command**), and installs it as **From a file** (not vouched for by any registry).
 3. Reinstall the same way after each change. A change that widens the effective authority asks for approval again.
 4. If a registry already lists your extension id, Mousse asks you to confirm a developer override before the local
    copy replaces it.
@@ -417,7 +503,7 @@ mousse-extensions/
 { "id": "acme-video", "displayName": "Acme Video", "trustTier": "verified", "verifiedDomain": "acme.video" }
 ```
 
-`trustTier` is `official`, `verified` or `community`; the registry's maintainers set it.
+`trustTier` is `official`, `verified` or `community`; the registry's maintainers set it. It counts only in Mousse's own registry: everything from a source someone added themselves shows as `community`, made by "<the source's name>, a source you added".
 
 **`extensions/acme-video.studio/listing.json`** (the folder name is the extension id):
 
@@ -428,9 +514,27 @@ mousse-extensions/
   "categories": ["Media"],
   "iconUrl": "https://acme.video/icon.png",
   "homepageUrl": "https://acme.video/studio",
-  "license": "Proprietary"
+  "license": "Proprietary",
+  "description": "Edit videos by asking for what you want.\n\nThe timeline stays open beside the chat, so you can watch each cut land.",
+  "features": [
+    { "icon": "search", "title": "Find the moment", "detail": "Search hours of footage by what is said or shown." }
+  ],
+  "examples": ["Cut the pauses from my last recording"]
 }
 ```
+
+`description`, `features` and `examples` fill the extension's page in Mousse, always as plain text (no Markdown or HTML);
+what you leave out is left off the page:
+
+| Field         | Rules |
+| ------------- | ----- |
+| `summary`     | One line under the name, at most 500 characters. |
+| `description` | At most 4000 characters. An empty line starts a new paragraph. |
+| `features`    | At most 8, shown under **What it can do**: `{ title, detail?, icon? }`, 60 characters for `title` and 200 for `detail`. `icon` is one of `mail`, `mail-search`, `search`, `write`, `send`, `tag`, `calendar`, `clock`, `file`, `folder`, `image`, `chat`, `people`, `bell`, `check`, `chart`, `globe`, `lock`, `download`, `code`. |
+| `examples`    | At most 6 things to ask for, 200 characters each, shown under **Try asking**. |
+| `screenshots` | At most 6 of `{ url, alt? }`: PNG, JPEG or WebP, at most 1.5 MB each. |
+
+A Mousse version older than these fields refuses the whole catalog, so add them only once people have a version that knows them.
 
 **`extensions/acme-video.studio/releases.json`**: append a release for each version, with one artifact per target:
 
@@ -440,6 +544,7 @@ mousse-extensions/
     "version": "1.4.0",
     "publishedAt": "2026-11-20T00:00:00.000Z",
     "engines": { "mousse": ">=0.2.1" },
+    "notes": "Export to 4K, and faster previews.",
     "targets": [
       {
         "target": "darwin-arm64",
@@ -453,6 +558,8 @@ mousse-extensions/
 ]
 ```
 
+- `notes` is optional: what is new, in at most 600 characters of plain text. People see it beside **Update** and on the
+  extension's page.
 - `size` is the exact byte count of the archive and `sha256` its lower-case hex digest
   (`shasum -a 256 file.mousse-ext` or `sha256sum`). Mousse refuses a download that differs in either.
 - Generate `effectiveAuthority` with Mousse's own validator, so it is exactly what Mousse will derive:

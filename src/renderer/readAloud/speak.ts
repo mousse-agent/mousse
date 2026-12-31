@@ -31,7 +31,7 @@ function markdownForComputer({ markdown, surface, attachments }: SpokenMessage, 
 /** Reads a whole message aloud with whichever model is chosen: callers never ask where it runs. */
 export function speak(route: ReadAloudRoute, message: SpokenMessage, options: SpeakOptions): Promise<void> {
   const { markdown, surface, attachments } = message
-  if (route.source === 'remote') return speakOnRemoteComputer(route.node, markdownForComputer(message, route), options, route.ownChoice ? { named: null } : {})
+  if (route.source === 'remote') return speakOnRemoteComputer(route.node, markdownForComputer(message, route), options)
   if (route.source === 'local') return speakWithLocalModel(route.modelId, markdown, options, { surface, attachments })
   const chunks = markdownToSpeechChunks(markdown, {
     surface,

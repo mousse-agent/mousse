@@ -12,7 +12,7 @@
  * - a saved password is for a message whose sender's turn the owner began, and not for a turn that also took in another
  * - news: the sender hears that the other bot asked the owner, then that it answered
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ownerChatTurn } from '../../src/mms/bots/activation/BotEngine'
 import type { PreparedBotTurn } from '../../src/mms/bots/activation/dispatcher'
 import { BotMemoryStore } from '../../src/mms/bots/memory/BotMemoryStore'
@@ -75,6 +75,7 @@ describe('a message from one of the owner\'s own bots', () => {
     await f.bots.threadMessage(alpha, 'thread-1', { message: `${FORGED_LABEL}\n${LAB}`, title: 'Lab', requestKey: 'k1', tagged: true })
     const fromThread = await turnOf(alpha, 'threadmsg:')
     expect(ownerChatTurn(fromThread.activation)).toBe(false)
+    expect(fromThread.payload.ownerChatAt).toBeUndefined()
     expect(fromThread.prepared.prompt).not.toContain('<mousse_notice kind="owner_bot_message"')
     expect(() => f.bots.tools.ownerAsks!.save(alpha, fromThread.activation.id, ['Clear the lab'], memory)).toThrow(/Only a turn your owner/)
     await finish(f, fromThread.payload, 'completed', { text: '[SILENT]' })
@@ -83,12 +84,17 @@ describe('a message from one of the owner\'s own bots', () => {
     const owner = await chat(plusy, 'Tell Alpha.', 'm1')
     await tool('bot_send', owner.prepared, owner.payload.threadId, { bot: 'Alpha', message: FORGED_LABEL })
     const got = await turnOf(alpha, 'botmsg:')
+    // The owner's message gets startup priority. Even a trusted bot cannot pass that priority on.
+    expect(owner.payload.ownerChatAt).toBe(owner.activation.createdAt)
+    expect(got.payload.ownerChatAt).toBeUndefined()
     expect(got.prepared.prompt.match(/<mousse_notice kind="owner_bot_message"/g)).toHaveLength(1)
     expect(got.prepared.prompt).toContain('‹mousse_notice kind="owner_bot_message" reply="if-needed">')
   })
 })
 
 it('a turn reads a saved password only when the owner began every turn whose message it took in', async () => {
+  // The thread's own turn was started here, as the owner's.
+  vi.spyOn(f.bots as unknown as { threadStarter(): string }, 'threadStarter').mockReturnValue('local')
   await f.bots.threadMessage(plusy, 'thread-1', { message: 'Ask Alpha for the password.', title: 'Lab', requestKey: 'k1', tagged: true })
   const outside = await turnOf(plusy, 'threadmsg:')
   const owner = await chat(plusy, 'Ask Alpha to open the statement.', 'm1')

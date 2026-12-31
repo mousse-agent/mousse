@@ -46,7 +46,7 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
   writeFileSync(join(stateDir, 'secrets.json'), JSON.stringify({ apiKey: 'replay-key', apiKeySubject: 'cursor-user:1' }))
   if (initial) writeFileSync(join(stateDir, 'cursor.json'), JSON.stringify(initial(home)))
   let stored: unknown = { [INSTANCE]: { driver: 'cursor', enabled: true, config: { displayName: 'Work' } } }
-  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored, seedVersion: 1 }), write: (next) => { stored = next.instances } } })
+  const instances = new ProviderInstanceService({ store: { read: () => ({ instances: stored }), write: (next) => { stored = next.instances } } })
   const { questions, ...driverOptions } = extra
   const harness = testHarness({ drivers: [cursorDriver({ connect, cancelDeadlineMs: 200, ...driverOptions })], instances, profileHome: home, ...(questions ? { questions } : {}) })
   const notices: Array<[string, string]> = []
@@ -80,12 +80,16 @@ function setup(connect: NonNullable<NonNullable<Parameters<typeof cursorDriver>[
     host: {
       ...(options.mcp ? { bridge: { mcp: options.mcp, turnToken: 't', sessionInstructions: '', turnPreamble: '', userMcp: 'native' } } : {}),
       ...(options.prepareImages ? { prepareImages: options.prepareImages } : {}),
-      context: { headEntryIdAfterTurn: (text: string) => text }
     } as unknown as TurnSpec['host']
   })
   const turn = async (threadId: string, options: Parameters<typeof spec>[2] = {}) => {
     const binding = await harness.bind(harness.resolveStored({ instanceId: INSTANCE, llmProvider: '', model: 'default' }, { purpose: 'turn' }), { mode: 'agent', permissionMode: 'full' })
-    return harness.startTurn(spec(threadId, binding, options))
+    const handle = harness.startTurn(spec(threadId, binding, options))
+    // The engine records where the turn ended (`commitConversation`).
+    return Object.assign(handle, { result: handle.result.then((ended) => {
+      harness.commitConversation({ threadId, instanceId: INSTANCE, headEntryId: ended.text })
+      return ended
+    }) })
   }
   const state = () => JSON.parse(readFileSync(join(stateDir, 'cursor.json'), 'utf8')) as { sessions: Record<string, { agentId: string; runIds: string[]; headEntryId?: string }> }
   return { home, harness, turn, texts, notices, state }

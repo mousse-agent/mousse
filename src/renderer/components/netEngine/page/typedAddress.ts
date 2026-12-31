@@ -1,5 +1,6 @@
 import { directAddress, splitDirectAddress, type DeviceWay } from '../../../../shared/netEngine/local'
-import { classOf, readPairingLink } from '../engineRows'
+import { classOf } from '../../../../shared/netEngine/pairWays'
+import { readPairingLink } from '../engineRows'
 
 /**
  * What someone typed to add another computer: its Mousse link, an SSH login, or an address it shows with a code.

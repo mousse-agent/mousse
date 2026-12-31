@@ -11,6 +11,7 @@ import { MmsProtocolError } from '../src/mms/protocol/client'
 import type { ProtocolEvent } from '../src/mms/protocol/types'
 import type { MousseAPI } from '../src/preload'
 import type { PasteResult, UndoResult } from '../src/shared/pillTextDelivery'
+import { wireEvent, wireMessage } from './fixtures/groups/messages'
 
 type Handler = (event: unknown, ...args: unknown[]) => Promise<unknown>
 const electron = vi.hoisted(() => ({
@@ -23,6 +24,8 @@ const electron = vi.hoisted(() => ({
   banners: [] as Array<() => void>,
   sound: vi.fn()
 }))
+const groupConsent = vi.hoisted(() => vi.fn(async () => false))
+vi.mock('../src/main/ipc/groupConsent', () => ({ confirmGroupChange: groupConsent }))
 
 vi.mock('../src/main/pill/textDelivery', () => ({ pasteText: vi.fn(), undoPaste: vi.fn() }))
 vi.mock('../src/main/notifications/completionSound', () => ({ playThreadCompletionSound: electron.sound }))
@@ -79,6 +82,7 @@ let pill: ReturnType<typeof testWindow>
 let preloadSender: ReturnType<typeof testWindow>
 let roles: WindowRoles
 let pillApi: MousseAPI['pill']
+let platformApi: MousseAPI['platformRequest']
 let sequence: number
 let completedChannels: { system: boolean; toast: boolean; sound: boolean }
 let displayHandler: Parameters<Session['setDisplayMediaRequestHandler']>[0]
@@ -98,6 +102,7 @@ beforeAll(async () => {
   await import('../src/preload/index')
   const api = electron.expose.mock.calls.find(([name]) => name === 'mousse')![1] as MousseAPI
   pillApi = api.pill
+  platformApi = api.platformRequest
 })
 
 beforeEach(() => {
@@ -133,6 +138,7 @@ beforeEach(() => {
       snapshotThreadForSender: async () => ({ messages: [], queue: [], activeTurn: { active: false, running: false }, turnState: null, revision: sequence + 1 }),
       runWithSender: (sender: { id: number }, run: () => unknown) => senderContext.run(sender.id, run),
       getCurrentSenderId: () => senderContext.getStore() ?? null,
+      getWindowBinding: () => ({ profileId: 'profile' }),
       getWindowBindingForSender: () => ({ profileId: 'profile' })
     },
     settings: { get: () => ({ notifications: { events: { completed: completedChannels, question: { system: true, toast: true, sound: false } } } }) },
@@ -429,6 +435,16 @@ it.each(['pill first', 'main first'])('only the main window announces a completi
   expect(pill.webContents.send).not.toHaveBeenCalledWith('app:openThread', 't1')
 })
 
+it('says a thread of another computer finished when it was seen there at once, and stopped when it did not finish', () => {
+  const kinds = () => main.webContents.send.mock.calls.filter(([channel]) => channel === 'notifications:threadToast').map(([, toast]) => toast.kind)
+  deliver([main], 'activity', { state: 'processing' })
+  deliver([main], 'activity', { state: 'idle', finished: true })
+  expect(kinds()).toEqual(['completed'])
+  deliver([main], 'activity', { state: 'processing' })
+  deliver([main], 'activity', { state: 'idle' })
+  expect(kinds()).toEqual(['completed', 'idle'])
+})
+
 it('announces the completion in main after the pill catches up with the finished turn', async () => {
   deliver([main, pill], 'activity', { state: 'processing' })
   bus.emit('window-session-reopened', { senderId: pill.webContents.id })
@@ -462,6 +478,12 @@ it('tells a window that shows Groups which kept messages were deleted, and not t
   const what = { groupId: 'g', channelId: 'c', before: '4' }
   deliver([main, pill], 'ui.notify', { kind: 'groups.forgotten', ...what })
   expect(main.webContents.send).toHaveBeenCalledWith('groups:forgotten', { profileId: 'profile', ...what })
+  expect(pill.webContents.send).not.toHaveBeenCalled()
+})
+
+it('tells a window that shows Groups in which one a bot changed, with nothing else of it, and not the pill', () => {
+  deliver([main, pill], 'ui.notify', { kind: 'groups.bots', groupId: 'g', name: 'River' })
+  expect(main.webContents.send).toHaveBeenCalledWith('groups:bots', { groupId: 'g' })
   expect(pill.webContents.send).not.toHaveBeenCalled()
 })
 
@@ -536,7 +558,6 @@ it('sends the pill’s thread to the main window returned by Open Mousse', async
 it('refuses pill calls from main and refuses selection calls from the pill', async () => {
   await expect(invoke('pill:openThread', main, 't1')).rejects.toThrow('only available in the pill')
   await expect(invoke('threads:select', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
-  await expect(invoke('threads:createAndSelect', pill)).rejects.toThrow('Open the thread in Mousse')
   await expect(invoke('threads:fork', pill, 't1')).rejects.toThrow('Open the thread in Mousse')
   expect(openMousse).not.toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method.startsWith('thread'))).toBe(false)
@@ -647,5 +668,170 @@ describe('a voice chat speaks its replies instead of alerting', () => {
     expect(electron.banners).toHaveLength(1)
     electron.banners[0]!()
     expect(main.webContents.send).toHaveBeenCalledWith('notifications:openBot', 'b2')
+  })
+})
+
+describe('a message in a Group', () => {
+  const at = { groupId: 'a'.repeat(32), channelId: 'b'.repeat(32) }
+  let head: number
+  const latest = () => wireMessage({ sequence: String(head), memberId: 'ana', text: 'hello' })
+  beforeEach(() => {
+    head = 0
+    completedChannels.sound = true
+    request.mockImplementation(async (method: string, _params: unknown): Promise<any> => {
+      if (method === 'groups.capabilities') return { capabilities: ['groups.messages.get'] }
+      if (method === 'groups.channels.info') return { name: 'general', muted: false, unread: 1 }
+      if (method === 'groups.messages.get') return { messages: [latest()], gone: [] }
+      if (method === 'groups.info') return { name: 'Design', myMemberId: 'me', members: [], bots: [], channels: [{ channelId: at.channelId, unread: 1 }] }
+      return { connection: senderContext.getStore() }
+    })
+  })
+  const hear = async (senderId = 1) => {
+    const known = String(head++)
+    bus.emit('window-connection-event', { senderId, event: { type: 'groups.watch', profileId: 'profile', data: { ...wireEvent(at, latest()), known } } })
+    await new Promise((resolve) => setTimeout(resolve))
+  }
+
+  it('keeps the audience in the requesting app window and blocks unprompted role edits in preload', async () => {
+    const request = { method: 'groups.audience', params: at }
+    await expect(invoke('platform:request', pill, request)).resolves.toMatchObject({ ok: false })
+    await expect(invoke('platform:request', main, request)).resolves.toMatchObject({ ok: true, value: { connection: 1 } })
+    await expect(platformApi.request('groups.roles.remove', {})).rejects.toMatchObject({ code: 'not_confirmed' })
+    expect(electron.preloadInvoke).not.toHaveBeenCalled()
+  })
+
+  it('trusts only the server reviewed in this window after a fresh system confirmation', async () => {
+    const candidate = { host: 'groups.example', fingerprint: 'f'.repeat(64), candidateId: 'a'.repeat(32),
+      network: 'public', expires: Date.now() + 60_000 }
+    const review = () => invoke('platform:request', main, { method: 'groups.server.review', params: { locator: 'test' } })
+    const params = { operationId: 'trust-1', candidateId: candidate.candidateId, fingerprint: candidate.fingerprint }
+    const trust = (input = params) => invoke('platform:request', main, { method: 'groups.server.trust', params: input })
+    const writes: unknown[] = []
+    request.mockImplementation(async (method, input): Promise<any> => {
+      if (method === 'groups.capabilities') return { capabilities: ['groups.server.review', 'groups.server.trust'] }
+      if (method === 'groups.server.review') return candidate
+      if (method === 'groups.server.trust') writes.push(input)
+      return { state: 'trusted' }
+    })
+    main.focused = true
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    await review()
+    await expect(trust({ ...params, fingerprint: 'b'.repeat(64) })).resolves.toMatchObject({ ok: false })
+    groupConsent.mockResolvedValueOnce(false)
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    expect(groupConsent).toHaveBeenLastCalledWith(main, expect.objectContaining({ network: 'public' }))
+    candidate.network = 'private'
+    await review()
+    groupConsent.mockImplementationOnce(async () => { await review(); return true })
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    expect(writes).toEqual([])
+    groupConsent.mockResolvedValueOnce(true)
+    await expect(trust()).resolves.toMatchObject({ ok: true })
+    expect(groupConsent).toHaveBeenLastCalledWith(main, expect.objectContaining({ network: 'private' }))
+    await expect(trust()).resolves.toMatchObject({ ok: false })
+    expect(writes).toEqual([params])
+    groupConsent.mockClear()
+  })
+
+  it('requires the focused main window and fresh native consent before a Group role change', async () => {
+    const method = 'groups.roles.remove'
+    const params = { groupId: at.groupId, roleId: 'c'.repeat(32), expectedVersion: 2, opId: 'remove' }
+    const change = () => invoke('platform:request', main, { method, params })
+    const changed: unknown[] = []
+    let enabled = false
+    request.mockImplementation(async (op, input): Promise<any> => {
+      if (op === 'groups.capabilities') return { capabilities: enabled ? [method] : [] }
+      if (op === method) changed.push(input)
+      return {}
+    })
+    main.focused = true
+    await expect(change()).resolves.toMatchObject({ ok: false })
+    expect(groupConsent).not.toHaveBeenCalled()
+    enabled = true
+    await expect(change()).resolves.toMatchObject({ ok: false })
+    groupConsent.mockImplementationOnce(async () => { main.focused = false; return true })
+    await expect(change()).resolves.toMatchObject({ ok: false })
+    expect(changed).toEqual([])
+    main.focused = true
+    await expect(change()).resolves.toMatchObject({ ok: false, error: { code: 'not_confirmed' } })
+    groupConsent.mockResolvedValueOnce(true)
+    await expect(change()).resolves.toMatchObject({ ok: true })
+    expect(changed).toEqual([params])
+  })
+
+  it.each<[string, object, boolean]>([
+    ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'once' }, true],
+    ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'today' }, true],
+    ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: 'reject' }, false],
+    ['groups.approvals.decide', { approvalId: 'a', opId: 'o', digest: 'd', decision: ['reject'] }, true],
+    ['groups.approvals.revise', { approvalId: 'a', opId: 'o', digest: 'd', text: 'no' }, true],
+    ['groups.approvals.end', { approvalId: 'a', opId: 'o' }, false],
+    ['groups.requests.confirm', { groupId: 'g', requestId: 'r', opId: 'o', digest: 'd', yes: true }, true],
+    ['groups.requests.confirm', { groupId: 'g', requestId: 'r', opId: 'o', digest: 'd', yes: false }, false],
+    ['groups.requests.confirm', { groupId: 'g', requestId: 'r', opId: 'o', digest: 'd' }, true],
+    ['groups.requests.mine', { groupId: 'g', requestId: 'r', opId: 'o', yes: false }, true],
+    ['groups.rights.agree', { groupId: 'g', botId: 'b', agreementId: 'a', opId: 'o', expectedVersion: 1, yes: false }, false],
+    ['groups.rights.save', { groupId: 'g', botId: 'b', opId: 'o', expectedVersion: 1, yes: false, decision: 'reject' }, true]
+  ])('%s %j asks the system for the person: %s', async (method, params, asks) => {
+    const changed: unknown[] = []
+    request.mockImplementation(async (op, input): Promise<any> => {
+      if (op === 'groups.capabilities') return { capabilities: [method] }
+      if (op === method) changed.push(input)
+      return {}
+    })
+    const change = () => invoke('platform:request', main, { method, params })
+    // Without the window in front even a no is not taken.
+    main.focused = false
+    await expect(change()).resolves.toMatchObject({ ok: false, error: { code: 'not_confirmed' } })
+    main.focused = true
+    groupConsent.mockClear()
+    await expect(change()).resolves.toMatchObject({ ok: !asks })
+    expect(groupConsent).toHaveBeenCalledTimes(asks ? 1 : 0)
+    expect(changed).toEqual(asks ? [] : [params])
+  })
+
+  it('is alerted by the main window, not the pill, and a click opens its channel there', async () => {
+    await hear(2)
+    expect(electron.banners).toHaveLength(0)
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+    expect(main.focus).not.toHaveBeenCalled()
+    electron.banners[0]!()
+    expect(main.restore).toHaveBeenCalled()
+    expect(main.focus).toHaveBeenCalled()
+    expect(main.webContents.send).toHaveBeenLastCalledWith('notifications:openGroup', at)
+  })
+
+  it.each<[string, () => unknown]>([
+    ['is muted in this app', () => invoke('platform:request', main, { method: 'groups.channels.mute', params: { ...at, opId: 'c'.repeat(32), muted: true } })],
+    ['is no longer open to this person', () => bus.emit('window-event', { senderId: 1, event: { type: 'ui.notify', profileId: 'profile', sequence: ++sequence, data: { kind: 'groups.forgotten', ...at } } })]
+  ])('is not alerted when its channel %s while its text is being read', async (_name, happen) => {
+    const answer = request.getMockImplementation()!
+    const text = Promise.withResolvers<void>()
+    request.mockImplementation(async (method: string, params: unknown): Promise<any> => {
+      if (method === 'groups.messages.get') await text.promise
+      return answer(method, params)
+    })
+    await hear()
+    await happen()
+    text.resolve()
+    await new Promise((resolve) => setTimeout(resolve))
+    expect(electron.banners).toHaveLength(0)
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+  })
+
+  it('stays quiet only while its channel is on screen in a focused window', async () => {
+    await invoke('notifications:viewGroup', main, at)
+    main.focused = true
+    await hear()
+    expect(electron.banners).toHaveLength(0)
+    main.focused = false
+    await hear()
+    expect(electron.banners).toHaveLength(1)
+    main.focused = true
+    await invoke('notifications:viewGroup', main, null)
+    await hear()
+    expect(electron.banners).toHaveLength(2)
   })
 })

@@ -1,18 +1,25 @@
 import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
-import { registerGroupBotBindings, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { LargeReplies } from './groups/largeReplies'
+import { registerResponders } from './groups/bots/registerResponders'
+import { registerRollups } from './groups/rollups/registerRollups'
+import { registerSchedules } from './groups/schedules/registerSchedules'
+import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
+import { registerGroupComputerMethods } from './groups/registerComputerGroups'
+import { groupPermissionSource } from './groups/runtime/source'
 import { homedir } from 'os'
 import { join } from 'path'
 import { MousseConfigStore } from './config/MousseConfigStore'
 import { MmsProfileServices } from './MmsProfileServices'
 import { removeProjectSpare } from './worktree/spareWorktree'
 import type { MmsOptions } from './MmsOptions'
-import { ProviderAuthService } from './providers/ProviderAuthService'
+import type { ProviderAuthService } from './providers/ProviderAuthService'
 import { DomainHandlerRegistry } from './protocol/domainRegistry'
 import { acquireMmsOwnerLease, canonicalizeHome, type MmsOwnerHandle } from './ownership/MmsOwnerLease'
 import { createInstallationPaths, createProfilePaths } from './profiles/paths'
 import { ProfileManager } from './profiles/ProfileManager'
 import { ProfileHost } from './profiles/ProfileHost'
+import { moveKeysToProfiles, profileProviders } from './profiles/profileKeys'
 import { startsAtLogin } from './netEngine/loginStart'
 import { startupPhase } from './startup/startupTiming'
 import { refuseOldProfile } from './run/db/ProfileDatabase'
@@ -20,13 +27,11 @@ import { registerProfileDomain } from './profiles/profileDomain'
 import type { ProfileId } from '../shared/profiles/ids'
 import { registerEditorTunnelMethods, registerNetMethods } from './net/registerMethods'
 import { registerBridgeMethods } from './bridge/registerMethods'
-import { removeDevice, setDevicePolicy } from './bridge/routed/deviceRuns'
+import { removeDevice } from './bridge/routed/deviceRuns'
 import { registerExtensionMethods } from './extensions/registerMethods'
 import { registerPanelMethods } from './extensions/registerPanelMethods'
 import { registerAgentDefinitionMethods } from './agentDefinitions/registerMethods'
 import { registerPersonalBotMethods } from './bots/registerMethods'
-import { registerBotDeviceMethods } from './bots/deviceMethods'
-import { BotDefinitionError } from './bots/definitions/BotDefinitionStore'
 import { registerAutomationMethods } from './automations/registerMethods'
 import { registerComputerUseMethods } from './computerUse/registerMethods'
 import { registerSourceControlMethods } from './sourceControl/registerMethods'
@@ -38,16 +43,16 @@ import { registerQuickActionMethods } from './quickActions/registerMethods'
 import { registerWorkflowDefinitionMethods } from './workflows/registerDefinitionMethods'
 import { registerWorkflowRunMethods } from './workflows/registerRunMethods'
 import { registerIntegrationMethods, type IntegrationDomainRegistration } from './integrations/registerMethods'
+import { registerVoiceLearningMethods } from './voiceLearning/methods'
 import { registerSpeechHostMethods } from './speech/registerSpeechHostMethods'
 import { registerSpeechRemoteMethods } from './speech/registerSpeechRemoteMethods'
 import { registerBrowserHostMethods } from './browser/registerBrowserHostMethods'
 import { registerNetEngineMethods, registerNetEngineSshServe } from './netEngine/registerMethods'
 import { SshRemote } from './netEngine/ssh/remote'
-import { refuseAboveDeviceLimit } from './scheduled/deviceLimit'
 
 export type { MmsOptions } from './MmsOptions'
 
-/** One installation owner and shared provider catalog; profile services acquire no lease. */
+/** The installation's one owner, and its default profile. Profile services acquire no lease. */
 export class MousseMainService extends MmsProfileServices {
   private installationLease: MmsOwnerHandle | null
   private installationStopped = false
@@ -97,16 +102,17 @@ export class MousseMainService extends MmsProfileServices {
     let service: MousseMainService | undefined
     try {
       const installation = createInstallationPaths(home)
-      providers = new ProviderAuthService(installation.authJson)
-      await startupPhase('create.providers', () => providers!.init())
-
       const manager = ProfileManager.open(installation)
       if (!manager.isInitialized()) manager.initializeFresh()
 
       const defaultId = manager.getDefaultProfileId()
       const defaultPaths = createProfilePaths(installation, defaultId)
-      const installationConfig = MousseConfigStore.loadInstallation(home)
       refuseOldProfile(defaultPaths.root)
+      startupPhase('create.profileKeys', () => moveKeysToProfiles(installation, manager.list().map((record) => record.id), defaultId))
+      const providersOf = profileProviders(installation)
+      providers = providersOf(defaultPaths, true)
+      await startupPhase('create.providers', () => providers!.init())
+      const installationConfig = MousseConfigStore.loadInstallation(home)
       const profileConfig = MousseConfigStore.loadProfile(defaultPaths.root, installationConfig)
       const domains = new DomainHandlerRegistry()
 
@@ -123,7 +129,7 @@ export class MousseMainService extends MmsProfileServices {
         true
       ))
       const host = new ProfileHost({
-        providerAuth: providers,
+        providersOf,
         domains,
         // One installation store for every profile: the default profile already reads through it.
         installationConfig,
@@ -257,7 +263,6 @@ export class MousseMainService extends MmsProfileServices {
       for (const unsubscribe of this.domainCleanupSubscriptions.splice(0)) unsubscribe()
       this.integrationDomains?.dispose()
       this.integrationDomains = null
-      this.providerAuth.stop()
       this.installationLease?.release()
       this.installationLease = null
       this.installationStopped = true
@@ -282,11 +287,11 @@ export class MousseMainService extends MmsProfileServices {
       async profileId => (await profile(profileId)).net,
       async profileId => {
         const services = await profile(profileId)
-        return { peers: services.peers, nicknames: services.deviceNicknames, setPolicy: (node, change, running) => setDevicePolicy(services, { node, change, running }), revoke: (node, running) => removeDevice(services, { node, running, remove: async () => services.net.request('bridge.revoke', { node }) }).then(() => ({ ok: true })), engine: { isEngine: (node) => services.netEngine.isEngine(node), updateThere: (params) => services.netEngine.updateThere(params), accessThere: (node) => services.netEngine.accessThere(node) } }
+        return { peers: services.peers, nicknames: services.deviceNicknames, revoke: (node, running) => removeDevice(services, { node, running, remove: async () => services.net.request('bridge.revoke', { node }) }).then(() => ({ ok: true })), updateThere: (params) => services.updateThere(params), engine: { isEngine: (node) => services.netEngine.isEngine(node), accessThere: (node) => services.netEngine.accessThere(node) } }
       }
     )
     registerEditorTunnelMethods(this.domains, async profileId => (await profile(profileId)).net)
-    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal), async (profileId, change) => setDevicePolicy(await profile(profileId), change))
+    registerNetEngineMethods(this.domains, async profileId => (await profile(profileId)).netEngine, async (profileId, removal) => removeDevice(await profile(profileId), removal))
     registerUpdateRolloutMethods(this.domains, async profileId => (await profile(profileId)).updateRollouts())
     registerNetEngineSshServe(this.domains, () => this.sshRemote())
     registerBridgeMethods(this.domains, async profileId => (await profile(profileId)).bridge)
@@ -307,50 +312,38 @@ export class MousseMainService extends MmsProfileServices {
       registerSpeechRemoteMethods(this.domains, async profileId => (await profile(profileId)).peers),
       registerBrowserHostMethods(this.domains, async profileId => (await profile(profileId)).browserHost)
     )
+    registerVoiceLearningMethods(this.domains, async profileId => (await profile(profileId)).voiceLearning)
+    const largeGroupReplies = new LargeReplies()
+    const permissions = groupPermissionSource(async id => (await profile(id)).groups)
     registerGroupMethods(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
       async (profileId) => (await profile(profileId)).hostedGroups,
-      async (profileId, groupId) => {
-        const services = await profile(profileId)
-        services.groupLeft(groupId)
-        await services.groupBotBindings.leave(groupId)
-      }
+      async (profileId, groupId) => (await profile(profileId)).groupLeft(groupId),
+      largeGroupReplies,
+      permissions
     )
     registerGroupCapabilities(
       this.domains,
       async (profileId) => (await profile(profileId)).groups,
-      async (profileId) => (await profile(profileId)).hostedGroups
+      async (profileId) => (await profile(profileId)).hostedGroups,
+      permissions
     )
     registerGroupWatch(this.domains, async (profileId) => (await profile(profileId)).groups)
-    registerGroupBotBindings(this.domains, async (profileId) => {
-      const services = await profile(profileId)
-      return { bindings: services.groupBotBindings, groups: services.groups, localBot: (id) => services.isLocalBot(id), note: (binding) => services.noteGroupBot(binding), memory: () => services.groupMemory(), tools: async (id) => (await services.personalBots?.groupToolOptions(id)) ?? [] }
+    registerResponders(this.domains, async (profileId) => (await profile(profileId)).computerResponders, largeGroupReplies)
+    registerRollups(this.domains, async (profileId) => {
+      const { channelRollups, channelSchedules } = await profile(profileId)
+      return { rollups: channelRollups, schedules: channelSchedules }
     })
+    registerSchedules(this.domains, async (profileId) => (await profile(profileId)).channelSchedules)
+    registerGroupBotNotes(this.domains, async (profileId) => {
+      const services = await profile(profileId)
+      return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }
+    }, largeGroupReplies)
+    registerGroupComputerMethods(this.domains, async (profileId) => (await profile(profileId)).computerGroups)
     registerHostedGroupMethods(this.domains, async (profileId) => (await profile(profileId)).hostedGroups)
     // The Bot UI's methods (`bots.personal.v2`): the profile's bot engine answers them.
     registerPersonalBotMethods(this.domains, async (profileId) => (await profile(profileId)).personalBots?.service)
-    // About → Devices: which of the owner's devices reach each bot, kept and set on this computer only.
-    registerBotDeviceMethods(this.domains, async (profileId) => {
-      const services = await profile(profileId)
-      const engine = services.personalBots
-      if (!engine) return null
-      const shared = {
-        devices: async (prefer?: string) => services.botReach?.devices(prefer),
-        changed: (botId: string) => engine.reachChanged(botId)
-      }
-      return {
-        bot: {
-          ...shared,
-          assertBot: (botId) => {
-            if (!engine.botIds().includes(botId)) throw new BotDefinitionError('bot_not_found', 'This bot is gone.')
-          },
-          store: services.botDeviceAccess,
-          offers: services.botOfferAccess
-        },
-        device: { ...shared, bots: () => engine.service.list().bots, access: services.botDeviceAccess, reach: () => services.botReach }
-      }
-    })
     // Settings → Computer use: whether Cua Driver is here, and its installer.
     registerComputerUseMethods(this.domains, async (profileId) => {
       const { orchestrator } = await profile(profileId)
@@ -363,27 +356,21 @@ export class MousseMainService extends MmsProfileServices {
       const services = await profile(profileId)
       return {
         index: (viewer, signal) => viewer === 'window' ? services.automationIndexForWindow(signal) : viewer === 'computer' ? services.automationIndexForComputer() : services.automationIndex(),
-        keep: (jobId, limit) => services.scheduled.keepJob(jobId, { beforeRestart: (job) => refuseAboveDeviceLimit(services, limit, job) }),
-        resend: (jobId, occurrenceId, limit) => {
-          refuseAboveDeviceLimit(services, limit, services.scheduled.getJob(jobId))
-          return services.scheduled.resendWebhook(jobId, occurrenceId)
-        },
+        keep: (jobId, starter) => services.scheduled.keepJob(jobId, starter),
+        resend: (jobId, occurrenceId, starter) => services.scheduled.resendWebhook(jobId, occurrenceId, starter),
         keys: services.automationKeys,
         drafts: {
-          turnOn: (draftId) => services.automationDrafts.turnOn(draftId),
+          turnOn: (draftId, starter) => services.automationDrafts.turnOn(draftId, starter),
           discard: (draftId) => services.automationDrafts.discard(draftId),
-          blank: (projectId) => services.automationDrafts.blank(projectId),
           answered: (draftId) => services.automationDrafts.answered(draftId),
-          setWho: (draftId, who) => services.automationDrafts.setWho(draftId, who),
-          nextWho: (botId, who) => services.automationDrafts.nextWho(botId ? { botId } : {}, who)
+          setWho: (draftId, who) => services.automationDrafts.setWho(draftId, who)
         },
-        managerThread: (projectId) => services.automationManagerThread(projectId),
-        managerTurn: (runId) => services.automationManagerTurn(runId),
         inbox: {
           list: (viewer, signal) => viewer === 'window' ? services.automationInboxForWindow(signal) : viewer === 'computer' ? services.automationInboxForComputer() : services.automationInbox(),
           counts: (viewer, signal) => viewer === 'window' ? services.automationInboxCountsForWindow(signal) : viewer === 'computer' ? services.automationInboxCountsForComputer() : services.automationInboxCounts(),
+          answer: (runId) => services.automationRunAnswer(runId),
+          seen: (runId, forComputer) => services.automationRuns?.seen(runId, forComputer ? (run) => services.inboxRunShared(run) : undefined) ?? false,
           resolve: (runId) => services.automationRuns?.resolve(runId) ?? 0,
-          undo: (runId, forComputer) => services.automationRuns?.undo({ ...(runId ? { runId } : {}), ...(forComputer ? { only: (run: string) => services.inboxRunShared(run) } : {}) }),
           calibrate: (runId, kind) => {
             if (!services.automationRuns) throw new Error('The automations inbox is not available in this profile.')
             return services.automationRuns.calibrate(runId, kind)
@@ -406,7 +393,7 @@ export class MousseMainService extends MmsProfileServices {
           return services.personalBots.service.secretHome(botId)
         }, threadExists: threadId => Boolean(services.threads.getThread(threadId)) },
         shares: services.secretShares ? {
-          share: (input) => {
+          share: (input, starter) => {
             const { usableIn, ...share } = services.secretShares!.share(input)
             const text = secretShareNote(share)
             const bot = share.botId ? services.personalBots?.service : undefined
@@ -418,7 +405,7 @@ export class MousseMainService extends MmsProfileServices {
             }
             // An agent thread shows the chip, and its agent (when it may use them) gets the names with its next turn.
             if (share.threadId !== usableIn || !share.botId) {
-              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text })
+              services.orchestrator.recordSecretShare(share.threadId, share, share.botId ? undefined : { threadId: usableIn, text }, starter)
             }
             return share
           },

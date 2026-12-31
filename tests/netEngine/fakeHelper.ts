@@ -208,6 +208,10 @@ export class FakeNetwork {
   /** Grants the account made (a Plus phone's), as the helper lists them (`source: 'account'`); it never removes one. */
   readonly computerBindings = new Map<string, string>()
   readonly accountGrants = new Set<string>()
+  /** The devices (by identity) a computer took off the Mousse ID (`account.device.remove`): signed out there. */
+  readonly takenOff = new Set<string>()
+  /** The computers whose helper did not read the account's list since it started. */
+  readonly listUnread = new Set<string>()
   /**
    * As the helper does: a scanned code whose invitation still pairs runs a full ceremony with a computer let in already
    * (its owner is asked, and the new grant takes the old one's place), and a grant lets its device in over its ways
@@ -632,6 +636,24 @@ export class FakeNetwork {
     return this.peerRoles.get(`${from} ${to}`) ?? 'owner'
   }
 
+  /**
+   * `account.device.remove` at `host`: the server takes `identity` off the account, which ends what the account gave it
+   * here, and what it gives others: that device is signed out. One the account does not name is nobody's to remove.
+   */
+  takeOff(host: FakeHelper, identity: string): Record<string, unknown> {
+    const given = (at: string, to?: string) =>
+      this.grantsAt(at).filter((held) => this.accountGrants.has(String(held.grant)) && (to === undefined || held.caller === to))
+    if (this.listUnread.has(host.identity)) return { error: 'no_list', reason: 'the list is not read yet' }
+    const here = given(host.identity, identity)
+    if (this.takenOff.has(identity) || (!here.length && !host.accountNames(identity))) return { removed: false }
+    this.takenOff.add(identity)
+    for (const held of here) this.revoke(host.identity, held.grant)
+    for (const held of given(identity)) this.revoke(identity, held.grant)
+    host.emit({ ev: 'account' })
+    this.helperOf(identity)?.emit({ ev: 'account' })
+    return { removed: true }
+  }
+
   /** @internal */
   helperOf(identity: string): FakeHelper | undefined {
     return this.helpers.get(identity)
@@ -967,10 +989,20 @@ export class FakeHelper {
   refuse(op: string, error: string, reason = 'refused by the test'): void {
     this.refusals.set(op, { error, reason })
   }
+  /** Ops whose next request is done and still answered `store_failed`: its save failed after the change was in place. */
+  private readonly unsaved = new Set<string>()
+  failSave(op: string): void {
+    this.unsaved.add(op)
+  }
   /** What it answers to an op it knows nothing of by itself (the account's), from a test. */
   private readonly answers = new Map<string, () => Record<string, unknown>>()
   answer(op: string, by: () => Record<string, unknown>): void {
     this.answers.set(op, by)
+  }
+  /** Whether the account's list, as a test answers it, names `identity`. */
+  accountNames(identity: string): boolean {
+    const members = this.answers.get('account.devices')?.().members
+    return Array.isArray(members) && members.some((member) => member?.identity === identity)
   }
   /** Its relays; a helper without them answers `unknown_op` to every relay request, as a 1b helper does. */
   get relays(): FakeRelays | undefined {
@@ -1007,7 +1039,7 @@ export class FakeHelper {
   /** Approvals waiting for this host's app: the joiner and how to answer its join. */
   private readonly approvals = new Map<
     string,
-    { invitation: string; joiner: FakeHelper; answer(fields: Record<string, unknown>): void }
+    { invitation: string; joiner: FakeHelper; answer(fields: Record<string, unknown>): void; stale?: true }
   >()
   private nextRequest = 1
   /** Frames the app sent for a handle that was not open. */
@@ -1088,6 +1120,18 @@ export class FakeHelper {
   resume(): void {
     this.paused = undefined
     this.event({ ev: 'net.resumed' })
+  }
+
+  /**
+   * The connections the joins here wait on are replaced: each join fails `path_replaced`. As the helper does, nothing
+   * tells this host's app, and an answer to such a request is refused `stale`.
+   */
+  replaceJoins(): void {
+    for (const waiting of this.approvals.values()) {
+      if (waiting.stale) continue
+      waiting.stale = true
+      waiting.answer({ error: 'path_replaced', reason: 'connection closed: closed here (path_replaced)' })
+    }
   }
 
   /** @internal A joiner asks this host's app to approve it; `answer` ends the join. */
@@ -1698,10 +1742,11 @@ export class FakeHelper {
 
   private request(message: Record<string, any>): void {
     const re = message.id
-    const reply = (fields: Record<string, unknown> = {}) => this.send(jsonFrame({ re, ...fields }))
+    const op = String(message.op)
+    const reply = (fields: Record<string, unknown> = {}) =>
+      this.send(jsonFrame({ re, ...(this.unsaved.delete(op) ? { error: 'store_failed', reason: 'disk' } : fields) }))
     this.requests.push(message)
     try {
-      const op = String(message.op)
       const refusal = this.refusals.get(op)
       if (refusal) {
         this.refusals.delete(op)
@@ -1731,8 +1776,10 @@ export class FakeHelper {
         failing![op]!--
         return reply({ error: 'busy', reason: 'starting' })
       }
+      if (op === 'account.status' && this.network.takenOff.has(this.identity)) return reply({ state: 'signed_out' })
       const answer = this.answers.get(op)
       if (answer) return reply(answer())
+      if (op === 'account.device.remove') return reply(this.network.takeOff(this, String(message.identity)))
       switch (message.op) {
         case 'hello': {
           const proto = message.proto
@@ -1854,11 +1901,9 @@ export class FakeHelper {
         case 'grant.revoke_local': {
           if (!this.lists('grant-revoke-local'))
             return reply({ error: 'unknown_op', reason: 'grant.revoke_local' })
-          // As the helper: only the grant goes; its peer record, approvals and completion stay.
+          // As the helper: only the grant goes; its peer record, approvals and completion stay. False: it was gone.
           const caller = this.network.revoke(this.identity, message.grant)
-          return caller === undefined
-            ? reply({ error: 'not_found', reason: 'no such grant' })
-            : reply({ removed: true })
+          return reply({ removed: caller !== undefined })
         }
         case 'config.set':
           // As the helper: the name joins and approvals send from now on.
@@ -2266,6 +2311,8 @@ export class FakeHelper {
           )
             return reply({ error: 'bad_request', reason: 'role' })
           this.approvals.delete(String(message.request))
+          if (waiting.stale && message.yes === true)
+            return reply({ error: 'stale', reason: "the device's connection is no longer waiting for an answer" })
           if (message.yes !== true) {
             // As `host.decline`: the invitation ends with the refusal, and its other requests with it.
             for (const [uri, open] of this.network.invitations)

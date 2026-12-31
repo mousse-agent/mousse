@@ -1,6 +1,7 @@
 /**
  * Reading a handed file by its record (`handedFiles/read.ts`), for what the routed tests can't stage: a file written to
- * while a piece of it is read, and a record from before `realPath` was kept, read here and from another computer.
+ * while a piece of it is read, and a record from before `realPath` was kept, read here and from another computer. None
+ * of them has a copy in the thread's folder.
  */
 import { appendFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -47,19 +48,19 @@ describe('a piece of a handed file', () => {
     const file = await hand('growing.txt', 'first words')
     grows.path = realpathSync(file.path)
     try {
-      await expect(readHandedFilePiece(file, 0, 1024)).rejects.toMatchObject({ code: 'file_changed' })
+      await expect(readHandedFilePiece(file, folder, 0, 1024)).rejects.toMatchObject({ code: 'file_changed' })
     } finally {
       grows.path = ''
     }
-    // Read again once it is still: what it is now, said to have changed since it was handed.
-    const piece = await readHandedFilePiece(file, 0, 1024)
+    // Read again once it is still: it has no copy, so what it is now.
+    const piece = await readHandedFilePiece(file, folder, 0, 1024)
     expect(Buffer.from(piece.data, 'base64').toString()).toBe('first words and more written meanwhile')
-    expect(piece).toMatchObject({ size: 'first words and more written meanwhile'.length, changed: true })
+    expect(piece).toMatchObject({ size: 'first words and more written meanwhile'.length })
   })
 
   it('of a record from before its real path was kept, reads on its own computer and is refused to another', async () => {
     const { realPath: _kept, ...legacy } = await hand('legacy.txt', 'old record')
-    expect(Buffer.from((await readHandedFilePiece(legacy, 0, 1024)).data, 'base64').toString()).toBe('old record')
-    await expect(readHandedFilePiece(legacy, 0, 1024, lexicalGuard)).rejects.toMatchObject({ code: 'file_refused' })
+    expect(Buffer.from((await readHandedFilePiece(legacy, folder, 0, 1024)).data, 'base64').toString()).toBe('old record')
+    await expect(readHandedFilePiece(legacy, folder, 0, 1024, lexicalGuard)).rejects.toMatchObject({ code: 'file_refused' })
   })
 })

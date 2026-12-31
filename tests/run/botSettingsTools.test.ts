@@ -18,12 +18,12 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createBotAuthority } from '../../src/mms/bots/authority/botAuthority'
 import { NO_FILE_SCOPE } from '../../src/mms/bots/files/BotFileAccess'
 import { botManifestDigest, compileBotThread, type CompileInput } from '../../src/mms/bots/grants/compile'
 import { MousseConfigStore } from '../../src/mms/config/MousseConfigStore'
-import { putSettingsBack } from '../../src/mms/run/mcp/appTools/settings'
+import { putSettingsBack, settingsTools } from '../../src/mms/run/mcp/appTools/settings'
 import { entryLabel, settingsToolHost } from '../../src/mms/settings/saveSettings'
 import { SettingsStore } from '../../src/mms/settings/SettingsStore'
 import type { BotSettingsUndo } from '../../src/shared/bots/personal/cards'
@@ -505,4 +505,17 @@ describe('a bot\'s settings tools', () => {
     for (const [name, args] of [['settings_read', {}], ['settings_set', { changes: { 'appearance.renderMath': false } }]] as const) expect((await t.call(name, args)).error, name).toBe(!has)
     expect(t.settings.get().appearance.renderMath).toBe(!has)
   })
+})
+
+it('tells a bot of the Group notifications setting and lets it be changed', async () => {
+  let now = { ...getDefaultSettings(), notifications: { ...getDefaultSettings().notifications, groupMessages: false } }
+  const set = (patch: { notifications?: object }) => (now = { ...now, notifications: { ...now.notifications, ...patch.notifications } })
+  const tools = settingsTools({ settings: () => ({ get: () => now, set }) } as never)
+  const call = async (name: string, args: object) => (await tools.find((tool) => tool.name === name)!.handler(args as never, { caller: { threadId: 'home' } } as never)) as { text: string }
+
+  const told = JSON.parse((await call('settings_read', { group: 'notifications' })).text) as { settings: { setting: string }[] }
+  expect(told.settings.filter((row) => /group/i.test(row.setting))).toEqual([{ setting: 'notifications.groupMessages', name: 'Group messages', value: false }])
+  const changed = await call('settings_set', { changes: { 'notifications.groupMessages': true } })
+  expect(JSON.parse(changed.text)).toEqual({ changed: [{ setting: 'notifications.groupMessages', name: 'Group messages', before: false, now: true }] })
+  expect(now.notifications.groupMessages).toBe(true)
 })

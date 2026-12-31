@@ -24,7 +24,7 @@ export function ChatWorkspace() {
   useBotsPolling()
   const newBot = () => useBotsStore.getState().openNewBot()
   if (inGroup) return <GroupWorkspace />
-  if (pendingGroup) return <PendingGroupWorkspace item={pendingGroup} />
+  if (pendingGroup) return <PendingGroupWorkspace key={pendingGroup.scope + pendingGroup.request.opId} item={pendingGroup} />
   if (bot) return <main className="chat-workspace" aria-label="Chats workspace"><BotChatView key={bot.id} bot={bot} /></main>
   return <main className="chat-workspace" aria-label="Chats workspace">
     <section className="chat-conversation">

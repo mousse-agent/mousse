@@ -202,17 +202,16 @@ export class ThreadDbStore {
   }
 
   /**
-   * Drops the least recently used threads past the caps, never `keep` (the one in use). The byte cap passes over
-   * threads `pinned` says are loaded elsewhere: their text is shared with whoever holds it, so dropping them frees
-   * little and the next save would read them again on the event loop.
+   * Drops the least recently used threads past the caps, never `keep` (the one in use) or a thread `pinned` says is
+   * loaded elsewhere: its text is shared with whoever holds it, so dropping it frees little and the next save would
+   * read it again on the event loop.
    */
   private trim(keep: string): void {
     if (this.entries.size <= this.limits.threads && this.cachedBytes <= this.limits.bytes) return
     for (const dir of [...this.entries.keys()]) {
-      const overCount = this.entries.size > this.limits.threads
-      if (!overCount && this.cachedBytes <= this.limits.bytes) return
-      if (dir === keep || this.inFlight.has(dir)) continue
-      if (overCount || !this.pinned?.(dir)) this.drop(dir)
+      if (this.entries.size <= this.limits.threads && this.cachedBytes <= this.limits.bytes) return
+      if (dir === keep || this.inFlight.has(dir) || this.pinned?.(dir)) continue
+      this.drop(dir)
     }
   }
 
@@ -662,16 +661,25 @@ export class ThreadDbStore {
   /**
    * Whether `save(dir, change)` would write anything: a dry run of the save's comparison, with nothing written or
    * remembered. A save that has nothing to write still moves nothing, but a caller that must not move the thread's
-   * time (`updatedAt`) asks first.
+   * time (`updatedAt`) asks first. Answered from memory (`held`).
    */
   unsaved(dir: string, change: ThreadDataChange): boolean {
-    const request = this.plan(this.fresh(dir), this.toWrite(dir, change)).request
+    const request = this.plan(this.held(dir), this.toWrite(dir, change)).request
     return request.inserts.length > 0 || request.updates.length > 0 || request.deletes.length > 0 || request.state.length > 0
   }
 
   /** Whether the thread stores a state value under `key` (`context`: it has a model context). */
   hasState(dir: string, key: string): boolean {
-    return this.fresh(dir).state.has(key)
+    return this.held(dir).state.has(key)
+  }
+
+  /**
+   * What this process last read or wrote of the thread, without asking its database: a loaded thread's rows stay in
+   * memory (`trim`), and what another writer added since is not this process's to save.
+   */
+  private held(dir: string): Entry {
+    this.settleBackgroundSave(dir)
+    return this.entries.get(dir) ?? this.fresh(dir)
   }
 
   /** Every save is worked out from this. */

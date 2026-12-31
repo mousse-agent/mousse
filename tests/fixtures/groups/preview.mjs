@@ -19,9 +19,10 @@ const server = await createServer({
 })
 await server.listen()
 console.log('http://127.0.0.1:5429/tests/fixtures/groups/preview.html?view=channel&theme=dark')
-console.log('Views: collapsed, general, tree, create, group, manage, channel, access, offline, requests')
+console.log('Views: collapsed, general, tree, create, group, channel, access, offline, requests, settings (part=people, bots, permissions, advanced), bots, bots-group (with many=1 for a large Group)')
+console.log('Chat: chat, with sending=waits or fails')
 console.log(
-  'Group creation: new-group, join-side, zero, ready, server, review, connected, signin, pending, pending-slow, failed, full, refused, latency, consent'
+  'Group creation: new-group, join-side, zero, ready, server, review, connected, signin, pending, pending-slow, failed, remove, full, refused, latency, consent'
 )
 console.log(
   'Invitations: invite-settings, invite, invite-qr, invite-error, invite-expired, invite-revoked, invite-created'

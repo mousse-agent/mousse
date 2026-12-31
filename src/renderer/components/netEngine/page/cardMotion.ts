@@ -44,9 +44,9 @@ function move(el: Element, from: Edges, to: Edges): Animation[] {
   ]
 }
 
-/** Follows the cards in `page` until the returned function is called. */
-export function followCards(page: HTMLElement): () => void {
-  if (typeof page.animate !== 'function') return () => undefined
+/** Follows the cards in `page` until the returned function is called. As the page's `ref` it begins whenever the page is drawn. */
+export function followCards(page: HTMLElement | null): (() => void) | undefined {
+  if (typeof page?.animate !== 'function') return undefined
   let cards = new Map<string | Element, Card>()
   let width = page.clientWidth
   const look = () => {

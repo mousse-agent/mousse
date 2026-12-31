@@ -136,7 +136,7 @@ function optionsOf(value: Partial<Record<keyof RemoteComposerOptions, unknown>> 
     providers: Array.isArray(value?.providers) ? value.providers : [],
     defaultModel: (value?.defaultModel as RemoteDefaultModel | null | undefined) ?? null,
     ...(permission && isPermissionMode(permission.defaultMode)
-      ? { permission: { defaultMode: permission.defaultMode, ...(isPermissionMode(permission.limit) ? { limit: permission.limit } : {}) } }
+      ? { permission: { defaultMode: permission.defaultMode } }
       : {}),
     ...(skills ? { skills } : {})
   }

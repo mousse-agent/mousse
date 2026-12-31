@@ -13,6 +13,7 @@
 .skills-mcp-row .settings-item-text { flex-basis: 200px; }
 .skills-mcp-line { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .skills-mcp-row .settings-item-control { flex-shrink: 0; }
+.skills-mcp-row-error { display: block; }
 
 .skills-mcp-state {
   margin: 0;
@@ -49,7 +50,6 @@
   column-gap: var(--space-16);
 }
 .skills-mcp-access-labels {
-  margin-right: var(--space-16);
   align-self: flex-end;
   color: var(--text-secondary);
   font-size: 12px;
@@ -78,7 +78,9 @@
 .integration-error { color: var(--int-danger, #e07a8a); margin: 0; }
 .integration-dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-8, 8px); }
 .integration-modal .settings-btn { height: var(--settings-control-h, 28px); border-radius: var(--ui-control-radius); font-size: var(--settings-fs-small, 12.5px); }
-.integration-modal .btn-danger { color: var(--int-danger); }
+.integration-modal.integration-confirm > .modal { width: 420px; }
+.integration-modal .settings-btn.btn-danger, .integration-modal .settings-btn.btn-danger:hover { border-color: transparent; background: var(--int-danger); color: var(--surface-strong, #18151c); }
+.integration-modal .settings-btn.btn-danger:hover { filter: brightness(1.06); }
 .integration-modal .integration-fields { border: 0; padding: 0; margin: 0; min-width: 0; display: grid; gap: var(--space-12, 12px); }
 .integration-modal .settings-seg { height: var(--settings-control-h, 28px); }
 /* A switch row inside a dialog: the settings row anatomy, without the group divider or row padding. */

@@ -1,6 +1,8 @@
 import { join } from 'node:path'
 import type { SQLInputValue } from 'node:sqlite'
 import type { ExecutionBinding } from '../../shared/harness/types'
+import { ONLY_HERE, type StarterAccess } from '../access/AccessGate'
+import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import { ProfileDatabase } from './db/ProfileDatabase'
 import { RUN_MIGRATIONS } from './db/migrations'
 import { json, str, type Row } from './db/rows'
@@ -41,7 +43,7 @@ const TERMINAL_SQL = TERMINAL_LIST.map((status) => `'${status}'`).join(',')
 export function openRunStore(profileHome: string): RunStore {
   let db: ProfileDatabase | undefined
   try {
-    db = new ProfileDatabase({ profileHome })
+    db = new ProfileDatabase({ profileHome, migrations: RUN_MIGRATIONS })
     return new RunStore(db)
   } catch (error) {
     db?.close()
@@ -70,8 +72,43 @@ export class RunStore {
   private threadBackground: ((threadId: string) => boolean) | null = null
   private unreadSteers: ((threadId: string) => boolean) | null = null
 
+  /** What the gate says of a starter now (`setStarterAccess`). Absent: no other device reaches this computer. */
+  private access: Pick<StarterAccess, 'mayStart' | 'sameStarter' | 'covers'> = ONLY_HERE
+
   constructor(readonly db: ProfileDatabase) {
     db.migrate(RUN_MIGRATIONS)
+  }
+
+  setStarterAccess(access: Pick<StarterAccess, 'mayStart' | 'sameStarter' | 'covers'>): void {
+    this.access = access
+  }
+
+  /** Whether work of `starter` may begin here now (`AccessGate.mayStart`). */
+  mayStart(starter: Starter): boolean {
+    return this.access.mayStart(starter)
+  }
+
+  /** Whether two pieces of work came from the same devices. */
+  sameStarter(a: Starter, b: Starter): boolean {
+    return this.access.sameStarter(a, b)
+  }
+
+  /** Whether a turn of `run` takes in what came from `starter` and is still from the devices it was (`AccessGate.covers`). */
+  covers(run: Starter, starter: Starter): boolean {
+    return this.access.covers(run, starter)
+  }
+
+  /** Whether text from `starter` may join run `runId`: only when it is known where both came from. */
+  sharesRun(runId: string | null, starter: Starter): boolean {
+    const own = this.starterOf(runId)
+    return own === starter || (own !== 'unknown' && starter !== 'unknown')
+  }
+
+  /** Run `runId` is about to read what `starter` wrote: from then on it came from there too, and so does the work it makes. */
+  takeIn(runId: string, starter: Starter): void {
+    const own = this.starterOf(runId)
+    const both = commonStarter([own, starter])
+    if (both !== own) this.db.statement('UPDATE runs SET starter = ? WHERE run_id = ?').run(both, runId)
   }
 
   /**
@@ -168,6 +205,7 @@ export class RunStore {
 
   createRun(input: {
     threadId: string
+    starter: Starter
     source: string
     clientRequestId?: string
     userMessageId?: string
@@ -181,6 +219,7 @@ export class RunStore {
       const ordinal = Number(max.max) + 1
       const record: RunRecord = {
         runId: makeRunId(input.threadId, ordinal),
+        starter: input.starter,
         threadId: input.threadId,
         ordinal,
         status: 'queued',
@@ -198,10 +237,10 @@ export class RunStore {
       this.db
         .statement(
           `INSERT INTO runs(run_id, thread_id, ordinal, status, epoch, active_attempt_id, source,
-             client_request_id, user_message_id, requested_at, started_at, completed_at, outcome, stop_generation)
-           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+             client_request_id, user_message_id, requested_at, started_at, completed_at, outcome, stop_generation, starter)
+           VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
-        .run(...runParams(record), currentStopGeneration(this, record.threadId))
+        .run(...runParams(record), currentStopGeneration(this, record.threadId), record.starter)
       this.appendEvent({
         threadId: record.threadId,
         runId: record.runId,
@@ -284,6 +323,22 @@ export class RunStore {
       if (row.access_grant !== next) this.db.statement('UPDATE runs SET access_grant = ? WHERE run_id = ?').run(next, runId)
       return next
     })
+  }
+
+  /** The devices run `runId` came from, for the work it makes; `unknown` for a run that is gone, or none. */
+  starterOf(runId: string | null | undefined): Starter {
+    return (runId ? this.getRun(runId)?.starter : undefined) ?? 'unknown'
+  }
+
+  /** The devices the thread's first run came from that got going, not one cancelled before it did; `unknown` for a thread with none. */
+  firstStarterOf(threadId: string): Starter {
+    const first = this.db.statement('SELECT run_id FROM runs WHERE thread_id = ? AND started_at IS NOT NULL ORDER BY ordinal LIMIT 1').get(threadId)
+    return this.starterOf(first ? String(first.run_id) : undefined)
+  }
+
+  /** The waiting message run `runId` was made for was edited: the run comes from where the message does now. One that has started keeps its starter. */
+  setQueuedRunStarter(runId: string, starter: Starter): void {
+    this.db.statement("UPDATE runs SET starter = ? WHERE run_id = ? AND status = 'queued'").run(starter, runId)
   }
 
   /** Merges `outcomePatch` into the run outcome under the same CAS rule as `casRunStatus`. */
@@ -415,6 +470,18 @@ export class RunStore {
       .statement(`SELECT * FROM runs WHERE thread_id = ? AND status = 'queued' ORDER BY ordinal`)
       .all(threadId)
       .map(toRun)
+  }
+
+  /**
+   * The binding of every attempt on the thread, but those of `exceptRunId`. Undefined when a run started without one:
+   * what it ran on is not known.
+   */
+  threadBindings(threadId: string, exceptRunId?: string): ExecutionBinding[] | undefined {
+    const rows = this.db.statement(`SELECT DISTINCT a.execution_binding AS binding
+      FROM runs r LEFT JOIN run_attempts a ON a.run_id = r.run_id
+      WHERE r.thread_id = ? AND r.run_id IS NOT ? AND (r.started_at IS NOT NULL OR a.started_at IS NOT NULL OR a.execution_binding IS NOT NULL)`).all(threadId, exceptRunId ?? null)
+    const bindings = rows.map((row) => json<ExecutionBinding>(row.binding))
+    return bindings.every((binding) => binding !== null) ? bindings as ExecutionBinding[] : undefined
   }
 
   /** Newest first. */
@@ -745,6 +812,7 @@ function attemptParams(record: AttemptRecord): SQLInputValue[] {
 function toRun(row: Row): RunRecord {
   return {
     runId: String(row.run_id),
+    starter: readStarter(row.starter),
     threadId: String(row.thread_id),
     ordinal: Number(row.ordinal),
     status: row.status as RunStatus,

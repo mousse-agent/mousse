@@ -7,12 +7,13 @@ import type { BotLook } from './look'
 import type { BotPickReason } from './modelSlots'
 import type { BotMemoryEntry, BotMemoryForgetResult, BotMemoryListing } from './memory'
 import type { LlmProviderOption } from '../../settings'
-import type { BotDeviceChoice, NewBotAccess } from './deviceAccess'
 import type { BotCardAnswer } from './questions'
 import type { BotSandboxForwarded, BotSandboxLaunchAnswer, BotSandboxNetwork, BotSandboxView, NewBotSandbox } from './sandbox'
 import type { BotForwardChange, BotSandboxServers } from './localServers'
 import type { BotFileAccessChange, BotFileAccessView } from './fileAccess'
 import type { SecformExpiry, SecretShareView } from '../../secform'
+import type { SecretKeep, SecretRequestView } from '../../secretRequests'
+import type { SentQuoteSource } from '../../quoteSources'
 
 /**
  * An answer to an ask card (`bots.asks.answer`): Allow, Not now, or Allow once, which only a destructive command's card
@@ -46,6 +47,8 @@ export interface BotModelOption {
   efforts: string[]
   credential?: BotPickCredential
   account?: string
+  /** Never billed by use, as far as Mousse can tell (`runsUnbilled`). */
+  unbilled?: true
   /** Other words that name it (catalog id and names, family word), lower case: `use_model` checks the owner said one. */
   names?: string[]
 }
@@ -80,24 +83,8 @@ export interface BotRunsOnChoices {
   imageProviders?: LlmProviderOption[]
   /** What the owner can add for the Images row to offer a model, while it offers none (its tooltip). */
   imagesMissing?: string
-  /**
-   * The service takes `access` on `bots.create`, saved before the bot is listed anywhere. Absent from an older service,
-   * which refuses the key, so the app sends none there.
-   */
-  reachOnCreate?: true
   /** The service takes `sandbox` on `bots.create` (New bot's Sandbox step). Absent from an older service, which refuses the key. */
   sandboxOnCreate?: true
-  /**
-   * The owner's last new bot is on every device: New bot's "All my devices" starts on. Absent otherwise, and from
-   * `bots.model.get`.
-   */
-  lastEveryDevice?: true
-  /**
-   * The owner's other devices (phones too), for New bot's Devices step: a new bot reaches this computer alone plus the
-   * ones ticked there, or every device. Absent when there are none, from `bots.model.get`,
-   * and from an older service.
-   */
-  devices?: BotDeviceChoice[]
 }
 
 /** A bot's rows as Runs on shows them: each a pick on an entry, or null (Talk: Pick a model; Work: Same as Talk). */
@@ -152,6 +139,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
   'bots.chat.stop',
   'bots.chat.markRead',
   'bots.chat.typing',
+  'bots.chat.bringUp',
   'bots.asks.answer',
   'bots.permissions.set',
   'bots.permissions.revoke',
@@ -167,10 +155,12 @@ export const BOTS_PERSONAL_V2_METHODS = [
  * there, and an older service that lacks them is still compatible (`guiDaemonCompatibility` lists only the set above).
  */
 export const BOTS_WORK_METHODS = ['bots.reminders.snooze', 'bots.work.stop', 'bots.reminders.cancel', 'bots.reminders.restore', 'bots.schedules.setPaused', 'bots.model.choices', 'bots.model.setSlots', 'bots.model.setImage', 'bots.chat.react', 'bots.settings.undo', 'bots.questions.answer', 'bots.memory.edit',
-  'bots.actions.answer', 'bots.chat.heard', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
+  'bots.actions.answer', 'bots.chat.heard', 'bots.chat.voiceAnswer', 'bots.chat.clear', 'bots.memory.wipe', 'bots.reset', 'bots.model.setCustom', 'bots.chainHold.answer', 'bots.facePicture.save', 'bots.systemInstructions.get', 'bots.systemInstructions.set', 'bots.chat.webPicture',
   'bots.sandbox.get', 'bots.sandbox.set', 'bots.sandbox.install', 'bots.fileAccess.get', 'bots.fileAccess.set', 'bots.sandbox.launch', 'bots.sandbox.forward',
-  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip'] as const
+  'bots.secrets.share', 'bots.secrets.list', 'bots.secrets.revoke', 'bots.secrets.requests.list', 'bots.secrets.requests.answer', 'bots.secrets.requests.useSaved', 'bots.secrets.requests.decline', 'bots.reach.list', 'bots.browser.resumeAsk', 'bots.questions.skip', 'bots.private.set', 'bots.offers.set'] as const
 export type BotsPersonalV2Method = (typeof BOTS_PERSONAL_V2_METHODS)[number] | (typeof BOTS_WORK_METHODS)[number]
+/** How a bot's secret request was answered: under which name it was kept, or why nothing was, in words without the value. */
+export type BotSecretAnswered = { ok: true; name?: string } | { ok: false; code: 'not_found' | 'invalid' | 'not_saved'; error: string }
 export const BOTS_PERSONAL_V2_CAPABILITY = 'bots.personal.v2'
 
 /** About → System instructions, as `bots.systemInstructions.get` and `.set` return it. */
@@ -235,13 +225,11 @@ export interface BotsPersonalV2Api {
    * `slots`: the rows picked on New bot (#673), Talk and maybe Work, each a model on an entry among `bots.model.choices`'
    * `providers`. The service refuses unavailable picks with `model_unavailable`. Calls without slots leave the bot on
    * automatic model selection. `image`: the Images row (#1088), one of `imageProviders`' models; sent only to a
-   * service whose choices carry `imageProviders`. `access`: which devices reach the new bot (New bot's Devices step),
-   * saved before the bot is listed anywhere; sent only to a service whose choices carry `reachOnCreate`. Absent, or
-   * `all` from an older app, this computer alone. `node` (a window only): made on that other computer of the owner's,
-   * New bot's "Lives on", routed there; it always reaches this computer too. `sandbox`: New bot's Sandbox step, written with
+   * service whose choices carry `imageProviders`. `node` (a window only): made on that other computer of the owner's,
+   * New bot's "Lives on", routed there. `sandbox`: New bot's Sandbox step, written with
    * the bot so its first turn already runs under it; sent only to a service whose choices carry `sandboxOnCreate`.
    */
-  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; access?: NewBotAccess; sandbox?: NewBotSandbox; extensions?: string[]; node?: string }; result: { bot: BotSummary } }
+  'bots.create': { params: { look: BotLook; name?: string; description: string; clientRequestId: string; slots?: BotModelSlots; image?: BotModelPick; sandbox?: NewBotSandbox; extensions?: string[]; node?: string }; result: { bot: BotSummary } }
   'bots.get': { params: { botId: string }; result: BotDetail }
   /**
    * Renames the bot, changes its look, or (`description`) edits its prompt in About: the description it works under from
@@ -304,8 +292,18 @@ export interface BotsPersonalV2Api {
   'bots.secrets.list': { params: { botId: string }; result: { shares: SecretShareView[] } }
   /** Revoke on a chip: every secret of that form still kept is deleted now. */
   'bots.secrets.revoke': { params: { botId: string; shareId: string }; result: { share: SecretShareView } }
+  /** The secrets the bot waits for (`secret_request`), oldest first, whichever of its turns asked: never a value. */
+  'bots.secrets.requests.list': { params: { botId: string }; result: { requests: SecretRequestView[] } }
+  /** Save securely on a request's card: the value goes once to the secret store of the bot's computer. */
+  'bots.secrets.requests.answer': { params: { botId: string; requestId: string; value: string; keep: SecretKeep }; result: BotSecretAnswered }
+  'bots.secrets.requests.useSaved': { params: { botId: string; requestId: string }; result: BotSecretAnswered }
+  'bots.secrets.requests.decline': { params: { botId: string; requestId: string }; result: BotSecretAnswered }
   'bots.personal.pause': { params: { botId: string }; result: { bot: BotSummary } }
   'bots.personal.resume': { params: { botId: string }; result: { bot: BotSummary } }
+  /** A private bot is seen on its own computer alone; it takes no offered messages either. */
+  'bots.private.set': { params: { botId: string; private: boolean }; result: { bot: BotSummary } }
+  /** Whether the bot takes messages that bots of other computers offer it (`BotDetail.offers`): on its own computer only. */
+  'bots.offers.set': { params: { botId: string; open: boolean }; result: BotDetail }
   /** Archives now; everything is purged at `purgeAt` (30 days). */
   'bots.delete': { params: { botId: string }; result: { purgeAt: string } }
   'bots.chat.list': {
@@ -318,7 +316,7 @@ export interface BotsPersonalV2Api {
      */
     result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true; open?: BotChatMessage[] }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string }; result: { message: BotChatMessage } }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; quotes?: SentQuoteSource[] }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
@@ -335,8 +333,16 @@ export interface BotsPersonalV2Api {
    * `BOT_TYPING_HOLD_MS` after the last. What needs the owner, and the reply they watched stream, post at once.
    */
   'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
+  /**
+   * Something the bot asked of its own accord comes into the chat, where it is said as if now (`BotChatMessage.waiting`):
+   * the one the owner picked on the list above the message box, or, without `messageId`, at most one as they come to the
+   * chat, and none in the middle of a conversation. `message`: it, where it is in the chat now.
+   */
+  'bots.chat.bringUp': { params: { botId: string; messageId?: string }; result: { message?: BotChatMessage } }
   /** What the owner did not hear of the bot's replies in voice chat: the bot is told with its next turn, never in the chat. */
   'bots.chat.heard': { params: { botId: string; parts: import('../../heardReply').HeardPart[] }; result: Record<string, never> }
+  /** What the device a voice chat runs on answers the bot's voice tools (`voice.ask`). `taken`: it was the one asked. */
+  'bots.chat.voiceAnswer': { params: { botId: string; askId: string; values: import('../../voiceAsk').VoiceValues }; result: { taken: boolean } }
   /** The owner's reaction on one of the bot's messages: an emoji, which replaces any other, or `null` to remove it. */
   'bots.chat.react': { params: { botId: string; messageId: string; emoji: string | null }; result: { message: BotChatMessage } }
   /** Puts back what a bot changed in Mousse's settings (`BotSettingsCard`). The line as it is now. */
@@ -356,10 +362,11 @@ export interface BotsPersonalV2Api {
    */
   'bots.chainHold.answer': { params: { botId: string; holdId: string; answer: 'continue' | 'stop' }; result: { sent: number; stopped: number; failed: number } }
   /**
-   * The owner's tap on one of a question's answers (`choice`), or their answers to a card of a thread's questions
-   * (`answers`, one per question in its order, sent together: docs/plans/owner-answer-relay.md).
+   * The owner's answer to one question, given on it: a tap on one of its answers (`choice`), their own words (`text`), or
+   * their answers to a card of a thread's questions (`answers`, one per question in its order, sent together:
+   * docs/plans/owner-answer-relay.md).
    */
-  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
+  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; text?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
   /**
    * The owner's Skip on a question in the chat's needs-you slot: it closes with no answer (or the bot's named default),
    * and what asked carries on. `question`: its bubble as it is now ("Skipped").
@@ -384,10 +391,11 @@ export interface BotsPersonalV2Api {
   'bots.model.get': { params: { botId: string }; result: { slots: BotShownRows; named?: Partial<Record<BotModelSlotKey, string>>; image?: BotModelPick | null; custom?: BotCustomSlot[] } & BotRunsOnChoices }
   /**
    * What New bot's Runs on offers before the bot exists (#673): the same choices as `bots.model.get`, and `last`, the
-   * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none). `node` (a window
+   * rows of the owner's newest bot with picks, which a new bot starts from (null where it had none), and `suggested` the
+   * model it starts on without them: one never billed by use, absent when there is none. `node` (a window
    * only): what that other computer offers, for New bot's "Lives on" there; its devices mark this one `caller`.
    */
-  'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows } }
+  'bots.model.choices': { params: { node?: string }; result: BotRunsOnChoices & { last?: BotShownRows; suggested?: BotModelPick } }
   /**
    * The bots of other computers, not shared with this one, the owner may tag in bot `botId`'s chat, and what became of
    * those tags (`botOutbox.ts`, `BotEngine.reachable`). This computer's own clients only: never another device.
@@ -465,9 +473,10 @@ export interface BotsPersonalV2EventData {
   'bots.message': { botId: string; message: BotChatMessage }
   /**
    * The live chip of a working activation; null clears it. `status`: what the bot said it is doing now, its latest line
-   * before a step ("Checking prices at Indian stores now"); absent when it said none. Absent from older services.
+   * before a step ("Checking prices at Indian stores now"); absent when it said none. `answers`: the owner's message its
+   * chat turn has read last, told as the turn begins and as it takes in another, before any word written after it.
    */
-  'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string }
+  'bots.activity': { botId: string; activationId: string; chip: BotChip | null; status?: string; answers?: string }
 }
 
 /**
@@ -487,7 +496,7 @@ export const BOTS_ELSEWHERE_METHODS = ['bots.remote.list', 'bots.focus', 'bots.r
  * (`bots.remote.appletState`). The main process's alone, as `applets.*` are: the window's request bridge does not offer them.
  */
 export const BOTS_ELSEWHERE_APPLET_METHODS = ['bots.remote.applet', 'bots.remote.appletState'] as const
-/** Another computer a new bot can live on: one where this computer has Full bot access. */
+/** Another computer a new bot can live on: one where this computer has Full. */
 export interface BotElsewhereComputer {
   node: string
   name: string
@@ -501,7 +510,7 @@ export interface BotElsewhereComputer {
 export type BotsElsewhereMethod = (typeof BOTS_ELSEWHERE_METHODS)[number] | (typeof BOTS_ELSEWHERE_APPLET_METHODS)[number]
 export interface BotsElsewhereApi {
   /**
-   * `computers`: the other computers where this one has Full bot access, for New bot's "Lives on" (offline ones marked,
+   * `computers`: the other computers where this one has Full, for New bot's "Lives on" (offline ones marked,
    * not offered). `allComputers`: every other paired computer with its online and Full-access state, for showing
    * multi-computer transfer options. Absent from an older service. `unavailable`: this service lists no other computer
    * right now (its Bridge is not running), so the lists are empty without meaning those computers have no bots.
@@ -538,10 +547,10 @@ export interface BotsElsewhereApi {
 }
 
 /**
- * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): the reply's
- * text so far (`text`, assistant rows only), or a new message or step in its thread (`added`) that ends the reply
- * shown, and when that message was made (`timestamp`, that computer's clock; absent from an older one). Display only,
- * never stored; the posted message replaces it.
+ * A bot of another computer writing its chat turn's reply, while a window shows its chat (`bots.reply`): one text of the
+ * turn so far (`text`, assistant rows only) or a step of it, by its thread's row (`messageId`), and when that row began
+ * (`timestamp`, that computer's clock). `answers`: the owner's message the turn had read by then. Display only, never
+ * stored: the message posted from it takes its place (`BotChatMessage.streamedAs`).
  */
 export interface BotReplyEvent {
   botId: string
@@ -553,4 +562,5 @@ export interface BotReplyEvent {
   text?: string
   added: boolean
   timestamp?: string
+  answers?: string
 }

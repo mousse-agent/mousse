@@ -1,12 +1,12 @@
 import type { CSSProperties } from 'react'
 import type { BotFaceState } from '../components/bots/face/BotFace'
+import type { LiveWords } from '../dictation/liveWords'
 import { ArrowUp, Mic, MicOff, Square, X } from '../lib/icons'
-import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
-import { SpeechWave } from '../speech/SpeechWave'
 import type { VoiceSessionSnapshot, VoiceSessionState } from '../voice/VoiceSession'
 import type { BotLook } from '../../shared/bots/personal/look'
 import { PillBead } from './PillBead'
 import { useToastHeight } from './PillToast'
+import { PillVoiceWave } from './PillVoiceWave'
 import type { PillSigns } from './pillStore'
 import { dismissPillVoiceNotice, endPillVoice, interruptPillVoice, mutePillVoice, sendPillVoiceNow, usePillVoiceStore, type PillVoiceNotice } from './pillVoice'
 
@@ -33,23 +33,13 @@ const FACE: Record<VoiceSessionState, BotFaceState> = {
   ended: 'idle'
 }
 
-/** The words heard fill one line; past that the line keeps the latest of them. */
-const WORDS_SHOWN = 64
-
-function latestWords(words: string): string {
-  const trimmed = words.trim()
-  return trimmed.length > WORDS_SHOWN ? `…${trimmed.slice(-WORDS_SHOWN).trimStart()}` : trimmed
-}
-
-/**
- * While the reply is spoken, the read-aloud wave in the accent; otherwise the microphone's wave. One of them shows
- * whenever voice chat runs (rule 8); the speaking face at bead size looks much like the idle one, so the wave says it.
- */
-function VoiceWave({ state, levels }: { state: VoiceSessionState; levels: VoiceSessionSnapshot['levels'] }) {
-  const speakerLevels = usePillVoiceStore((store) => (state === 'speaking' ? store.speakerLevels : null))
-  return state === 'speaking'
-    ? <SpeechWave levels={speakerLevels} className="pill-voice-wave pill-voice-speaking-wave" />
-    : <SpeechHistoryWave levels={state === 'muted' ? null : levels} className="pill-voice-wave" />
+/** The words heard fill one line, which keeps the latest of them. Ones that may still change are dimmed. */
+export function PillWords({ words }: { words: LiveWords }) {
+  return (
+    <span className="pill-voice-words" data-tone="words">
+      <bdi>{words.settled}<span className="pill-words-open">{words.open}</span></bdi>
+    </span>
+  )
 }
 
 /**
@@ -68,9 +58,11 @@ export function PillVoiceBar({ name, look, signs, diameter, height, mirrored, sn
   snapshot: VoiceSessionSnapshot
   style: CSSProperties
 }) {
-  const { state, partial, levels, error } = snapshot
+  const { state, levels, error } = snapshot
+  // One wave shows whenever voice chat runs (rule 8): the reply's while it is spoken, otherwise the microphone's.
+  const speakerLevels = usePillVoiceStore((store) => (state === 'speaking' ? store.speakerLevels : null))
   const muted = state === 'muted'
-  const words = state === 'hearing' ? latestWords(partial) : ''
+  const words = state === 'hearing' ? snapshot.words : null
   const shownError = !words && state !== 'starting' && error ? error : ''
   return (
     <div
@@ -83,12 +75,12 @@ export function PillVoiceBar({ name, look, signs, diameter, height, mirrored, sn
         <PillBead name={name} look={look} signs={signs} diameter={diameter} face={FACE[state]} />
       </button>
       <div className="pill-voice-live" role="status" aria-label={`Voice chat: ${STATE_TEXT[state]}`}>
-        <VoiceWave state={state} levels={levels} />
-        <span
-          className="pill-voice-words"
-          data-tone={words ? 'words' : shownError ? 'error' : 'state'}
-          title={shownError || undefined}
-        >{words || shownError || STATE_TEXT[state]}</span>
+        <PillVoiceWave state={state} levels={state === 'speaking' ? speakerLevels : levels} height={height} mirrored={mirrored} />
+        {words ? <PillWords words={words} /> : (
+          <span className="pill-voice-words" data-tone={shownError ? 'error' : 'state'} title={shownError || undefined}>
+            {shownError || STATE_TEXT[state]}
+          </span>
+        )}
       </div>
       <button
         type="button"

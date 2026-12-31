@@ -274,7 +274,8 @@ function killPid(pid: number): Promise<void> {
  *
  * With `root` (what Mousse knows of the process it started), the pid is never taken on trust after the grace:
  * - a process its handle shows exited is not killed, whatever now has its pid;
- * - right before the kill the process list is read, and a pid whose creation time is not the anchored one is left alone;
+ * - right before the kill the process list is read, and a pid whose creation time is not the anchored one is left alone,
+ *   unless (off Windows) its handle shows it still runs;
  * - when the caller passes `close`, the Windows descendants are captured before closing and can outlive the root;
  * - on Windows the tree is the root and the descendants found by identity (`anchoredTree`: parent with the same
  *   creation time, created after it). Each descendant is checked again in a fresh list read right before the kills,
@@ -428,8 +429,9 @@ async function reapAnchored(
     if (!fresh && [...descendants.keys()].some((target) => isAlive(target))) return 'survived'
   } else if (!rootGone()) {
     const listed = (await tableOf())?.find((entry) => entry.pid === pid)
-    // A live handle still refers to the process Mousse started. Check the anchor too when available.
-    if (!rootGone() && (spawnedAt === undefined || !listed || !startDisproved(listed, spawnedAt))) {
+    // A handle that shows it running is proof: the pid goes to no other process before Node reaps it. Only without one
+    // does the anchor decide: `ps` works start times out from the boot time, up to 2 s early and off by any clock change.
+    if (!rootGone() && (root.exited?.() === false || spawnedAt === undefined || !listed || !startDisproved(listed, spawnedAt))) {
       await (options.killTree ?? ((target: number) => killTree(target, platform, tableOf, root.exited)))(pid)
       killed.push(pid)
     }

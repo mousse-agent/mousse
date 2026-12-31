@@ -24,7 +24,7 @@ const links = vi.hoisted(() => {
   return list
 })
 
-import { Fabric, relayTestLinks, routeMatches, type Computer } from './harness'
+import { Fabric, REAL_HELPER, relayTestLinks, routeMatches, type Computer } from './harness'
 
 const RELAYS = ['relay://127.0.0.1:47501', 'relay://127.0.0.1:47502']
 // Where the run writes; read when a Fabric is made.
@@ -64,7 +64,8 @@ describe('the links and routes a relay run takes', () => {
   })
 })
 
-describe('a relay run', () => {
+// Its relays are made up, so only the fake helper can add them.
+describe.skipIf(REAL_HELPER)('a relay run', () => {
   const fabric = new Fabric()
   let owner: Computer, caller: Computer
   beforeAll(async () => {

@@ -1,9 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { SQLOutputValue } from 'node:sqlite'
+import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import type { ExecutionBinding, TurnOrigin } from '../../shared/harness/types'
-import { isStricter, type PermissionMode } from '../../shared/permissionMode'
+import type { PermissionMode } from '../../shared/permissionMode'
 import { narrowAgentAccess, type AgentAccessLevel } from '../../shared/settings'
+import type { ModelOverride } from '../../shared/providerInstances'
 import type { SubagentForkOrigin } from '../../shared/subagents'
 import { DaemonEpoch } from './DaemonEpoch'
 import { CommandRejection, fail, reject, RunStoreError } from './db/RunStoreError'
@@ -16,8 +18,8 @@ import { AgentChains, chainIdOf, holdAsksNotify } from './AgentChains'
 import { isFencedSource, isFollowUpSource, isPauseHeldSource, isResumeSource } from './delegation/sources'
 import { cancelAcknowledgedWakes, recoverWakesOnBoot } from './delegation/wake'
 import { runEngineTreeFacts, webhookRootToKeep } from './webhookProvenance'
-import { deliverBotResults, withoutBotParentRows, type BotExecutionPort } from './delegation/botPort'
-import { botWorkActivationOf, botWorkInto } from './delegation/botWork'
+import { deliverBotResults, withoutBotParentRows, type BotExecutionPort, type BotWorkHold } from './delegation/botPort'
+import { botWorkInto } from './delegation/botWork'
 import { DIRECT_FORK_DELEGATION_PREFIX, isDirectForkDelegation, putTakeaway, TAKEAWAY_KIND } from './delegation/forkedSubagent'
 import { RemoteLaunchRecords } from './delegation/remoteLaunches'
 import { RemoteSubagentRecords } from './delegation/remoteSubagents'
@@ -75,10 +77,15 @@ import {
   type TransferType
 } from './types'
 
+/** Why text can't go into a running turn: it isn't known where one of them came from (`RunStore.sharesRun`). */
+const OTHER_STARTER = 'other_starter'
+
 export type RunCommand =
   | {
       kind: 'send'
       threadId: string
+      /** The devices it came from: the one that sent it, or for work a run makes, those of that run. */
+      starter: Starter
       clientRequestId: string
       source: string
       userMessageId?: string
@@ -112,11 +119,10 @@ export type RunCommand =
       /**
        * With `steer`: an agent's message that joins the thread's running reply when it may (`thread_send`), and is an
        * ordinary send when it may not. Decided inside the transaction, so no start, binding or pause slips in between:
-       * the run must be the thread's active one with its turn bound to a mode no looser than `ceiling`, the sender's
-       * mode (a running turn cannot be narrowed). `refusal` is the host's part (a waiting question, a turn that takes
+       * the run must be the thread's active one with its turn bound. `refusal` is the host's part (a waiting question, a turn that takes
        * nothing more), read in the same transaction. Why it did not join is the result's `notJoined`.
        */
-      agentJoin?: { ceiling: PermissionMode; refusal: () => string | undefined }
+      agentJoin?: { refusal: () => string | undefined }
       /**
        * SPEC §17.3: the run takes the answers of a dead run's approval requests that no turn was given yet, inside the
        * send's own admission, when no request of the thread still waits. A send never answers a request.
@@ -172,11 +178,6 @@ export type RunCommand =
        * remote bridge, source `remote`). Recorded as `outcome.sentByOwner`, so the run holds `person` (`startedByPerson`).
        */
       sentByOwner?: true
-      /**
-       * The other computer an authenticated routed call sent this from (its node). Recorded on the run's log as
-       * `run.sent_from` in the transaction that creates the run, so the run never exists without it.
-       */
-      sentFrom?: string
     }
   | { kind: 'stop'; threadId: string; clientRequestId: string; runId: string; actor?: AgentActor }
   | {
@@ -186,13 +187,6 @@ export type RunCommand =
       runId: string
       actor?: AgentActor
       delivery: Omit<SteerTurnPayload, 'runId' | 'threadId' | 'inboxIds'>
-      /**
-       * With `actor`: the permission mode the sender runs in. Decided inside the transaction against the
-       * mode the run is bound to: a run with no binding yet (it is still starting) is refused
-       * (`steer_target_not_ready`), and so is one bound to a looser mode (`ceiling_exceeded`), because a running
-       * turn cannot be narrowed. Absent with an `actor` reads as the strictest mode.
-       */
-      ceiling?: PermissionMode
     }
 
 /** The delegation row a follow-up `send` writes with its run (the child thread is the command's). */
@@ -256,6 +250,8 @@ export interface StopRequest {
   threadId: string
   /** Why: `user`, `cli`, `remote`, `task_cancel`, `thread_deleted`, `archived`, `launcher_stopped`. Recorded on the runs it cancels. */
   reason: string
+  /** Who asked: what it ends on another computer is stopped there only as theirs. Absent: it can't be told, so nothing is. */
+  starter?: Starter
   /** A repeat with the same id returns the first result and raises no generation. */
   clientRequestId?: string
   /** Aims the Stop at this run: valid only while it is the thread's active run; otherwise it is ignored without cascading. */
@@ -299,6 +295,10 @@ export interface StopResult {
   delegations: string[]
   /** Inbox rows of the subtree that were acknowledged. */
   acknowledgedRows: string[]
+  /** The bot work (activation) a Stop went to through the bot port (`stopBotWork`): a retry reaches that work or none. */
+  botWork?: string
+  /** An `ignored` Stop named a run that is not of the bot work now on the thread: nothing of the thread is touched for it. */
+  otherBotWork?: true
 }
 
 /** The receipt of a Stop with a `clientRequestId`, scoped to the thread it was aimed at. */
@@ -343,6 +343,8 @@ export interface DelegationRequest {
   model?: string
   effort?: string
   role?: string
+  /** Who asked for a person's review from the app (`fork.origin` `direct`). Any other task is its parent run's. */
+  startedBy?: Starter
   workspace: 'isolated' | 'shared'
   /**
    * A read-only child (`delegate_task` `readOnly`): it works in the parent's folder (`workspace: 'shared'`) with the
@@ -430,6 +432,11 @@ export interface ForkThreadRequest {
   clientRequestId: string
   /** A side chat (`ThreadLineage.relationship: 'side'`): the fork lives in the source's side panel, not in any list. */
   sideChat?: boolean
+  /** The fork's id, chosen by a window that showed the side chat before it was made; absent: a new one. */
+  forkId?: string
+  /** The mode and the model a person chose for the fork; absent: its source's. */
+  permissionMode?: PermissionMode
+  model?: ModelOverride
   /** The thread whose agent or bot made the fork (`ForkStarter`); absent for a person's fork. */
   startedBy?: ForkStarter
   /** An agent on another computer made the fork (`ForkRemoteAgent`): written with the fork thread itself. */
@@ -444,7 +451,7 @@ export interface ForkThreadRequest {
 export interface ForkRemoteAgent {
   node: string
   agent: { thread: string; title: string }
-  /** The sender's mode narrowed to the limit this computer set for its device. */
+  /** The sender's mode. */
   mode: PermissionMode
 }
 
@@ -488,7 +495,7 @@ export function narrowestAccess(tasks: ReadonlyArray<Pick<DelegationRecord, 'acc
 /** A thread the engine asks its host to create: a delegated child or a fork. */
 export type ThreadCreation =
   | { kind: 'delegation'; request: DelegationRequest }
-  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
+  | { kind: 'fork'; threadId: string; sourceThreadId: string; sourceRunId: string; title?: string; sideChat?: boolean; permissionMode?: PermissionMode; model?: ModelOverride; startedBy?: ForkStarter; remoteAgent?: ForkRemoteAgent }
 
 /** Source runs a fork may start after (SPEC §16.2): never `running` or `uncertain`. */
 export const FORKABLE_RUN_STATUSES: ReadonlySet<RunStatus> = new Set<RunStatus>([
@@ -526,6 +533,8 @@ export interface DelegationHost {
   buildChildTurnPayload(input: { childThreadId: string; childRunId: string; prompt: string; request: DelegationRequest }): unknown
   /** Waits for the folder a fork of the thread reads, or rejects saying it does not answer. Never under the thread's lock. */
   waitForForkFolder?(sourceThreadId: string): Promise<void>
+  /** Gives the new fork its own copies of the files its messages carry. */
+  keepForkFiles?(threadId: string, sourceThreadId: string): Promise<void>
   /** Pins a selected code checkpoint before the transfer is published. */
   pinForkCheckpoint?(threadId: string, sourceThreadId: string, sourceRunId: string): Promise<boolean>
   publishFork?(threadId: string): void
@@ -1206,11 +1215,13 @@ un_time_limits). */
       for (const effect of claimedStarts) {
         const run = effect.runId ? this.store.getRun(effect.runId) : null
         if (!run || !cutOffStart(run, effect.payload)) continue
-        // A queued message owns it: the queue runs it in its turn (an unreadable queue counts as owning it).
-        if (options.queued?.(run)) continue
+        const spent = this.startsSpent(run.runId)
+        // A queued message owns it: the queue runs it in its turn (an unreadable queue counts as owning it), a few times
+        // at most (`recoverInFlight`). A hidden one then leaves the queue and ends here, so its thread offers Continue.
+        const itemId = (effect.payload as { queueItemId?: string }).queueItemId
+        if ((itemId !== undefined || options.queued?.(run)) && !(spent && itemId !== undefined && this.queue.dropHidden(itemId))) continue
         // Its provider never had it: carried on, it is started again by rule 5, a few times at most.
-        const starts = this.outbox.listForRun(run.runId).filter((start) => start.kind === 'turn.start').length
-        if (continues && starts < RESTART_CONTINUATION_CAP && !elsewhere(run.threadId) && this.cutOffNotContinued(run, cause) === null) continue
+        if (continues && !spent && !elsewhere(run.threadId) && this.cutOffNotContinued(run, cause) === null) continue
         this.writeTerminal(run, run.epoch, 'interrupted', { interruptedBy: 'daemon_restart' })
         interrupted.push(run.runId)
         cutOff.push(run)
@@ -1309,6 +1320,11 @@ un_time_limits). */
     return chainAllowsContinuation(this.store, run, cause)
   }
 
+  /** Whether daemons stopped `RESTART_CONTINUATION_CAP` times while they set up the turn of `runId`: it may be what stops them, so nothing starts it again by itself. */
+  startsSpent(runId: string): boolean {
+    return this.outbox.listForRun(runId).filter((effect) => effect.kind === 'turn.start' && effect.status === 'cancelled' && effect.attempts > 0).length >= RESTART_CONTINUATION_CAP
+  }
+
   /**
    * Whether a thread whose provider background work the restart cut off gets a continuation of its own: not while
    * something else will run there anyway (a queued run, a paused run, whose next turn carries the restart note), nor on a
@@ -1327,7 +1343,7 @@ un_time_limits). */
 
   /**
    * Writes the run that carries on what a restart cut off on `threadId` (§12.9): `cutOff`, or only its background work
-   * when null. An ordinary send with source `restart`, in the cut-off run's mode, so the turn executor runs it, rule 5
+   * when null. An ordinary send with source `restart`, so the turn executor runs it, rule 5
    * starts it again if a later restart strands it, and the Stop fence refuses it after a Stop. Joins boot's transaction.
    */
   private startRestartContinuation(threadId: string, cutOff: RunRecord | null, cause: RestartCause, epoch: number): RunRecord {
@@ -1342,14 +1358,16 @@ un_time_limits). */
     }
     const run = store.createRun({
       threadId,
+      // Which run started the background work a restart cut off isn't recorded: it may be any of the thread's.
+      starter: cutOff ? cutOff.starter : commonStarter(store.listRuns(threadId).map((entry) => entry.starter)),
       source: RESTART_SOURCE,
       clientRequestId: `restart:${continuationOf ?? `${threadId}:epoch:${epoch}`}`,
       ...(Object.keys(outcome).length ? { outcome } : {})
     })
     const cutOffStart = cutOff ? this.outbox.listForRun(cutOff.runId).filter((effect) => effect.kind === 'turn.start').at(-1)?.payload : undefined
     const mode = modeOfTurnPayload(cutOffStart)
-    // The model and permission limit the cut-off turn ran under (a scheduled turn's own model, a job's mode).
-    const { modelOverride, permissionMode } = (isSendTurnPayload(cutOffStart) ? cutOffStart : {}) as { modelOverride?: unknown; permissionMode?: unknown }
+    // The model the cut-off turn ran on (a scheduled turn's own).
+    const { modelOverride } = (isSendTurnPayload(cutOffStart) ? cutOffStart : {}) as { modelOverride?: unknown }
     this.outbox.enqueue({
       threadId,
       runId: run.runId,
@@ -1361,8 +1379,7 @@ un_time_limits). */
         reuseLastUser: false,
         displayUserMessage: false,
         source: RESTART_SOURCE,
-        ...(modelOverride ? { modelOverride } : {}),
-        ...(typeof permissionMode === 'string' ? { permissionMode } : {})
+        ...(modelOverride ? { modelOverride } : {})
       }
     })
     store.appendEvent({ threadId, runId: run.runId, type: 'restart.continuation', payload: { continuationOf: continuationOf ?? null, cause } })
@@ -1532,40 +1549,80 @@ un_time_limits). */
   }
 
   /**
-   * The running bot work projected into `threadId` (`delegation/botWork.ts`), or null for any other thread. Reads the
-   * run database only, so an ordinary thread never waits on bots.db.
+   * The bot work that holds `threadId` now, as `bots.db` has it (`BotExecutionPort.botWorkOn`); null for a thread that is
+   * no bot work's. The projection never names it: it only tells a bot work's thread from an ordinary one when the bots
+   * can't answer (`unclear`), so an ordinary thread never needs them. `runId`: a run to check against the work.
    */
-  runningBotWork(threadId: string): { activationId: string; parentThreadId: string } | null {
-    const work = botWorkInto(this.store, threadId)
-    const activationId = work?.status === 'running' ? botWorkActivationOf(work) : undefined
-    return activationId ? { activationId, parentThreadId: work!.parentThreadId } : null
+  botWorkOn(threadId: string, runId?: string): BotWorkHold | null {
+    const port = this.botExecution
+    try {
+      if (port?.botWorkOn) return port.botWorkOn(threadId, runId) ?? null
+    } catch (error) {
+      console.warn('[run-engine] the bots could not say whose work a thread runs', { threadId, error: error instanceof Error ? error.message : String(error) })
+    }
+    return botWorkInto(this.store, threadId).length ? { state: 'unclear' } : null
   }
 
   /**
-   * A Stop of a bot work's row in the thread tree (`thread_stop`) goes to the bots through the port, which stop the work
-   * as `work_stop` does; never to the projection or the work's runs directly. Null when the thread is no running work's,
-   * and when `stopSubtree` would not stop anything for this request: a Stop it already answered (its receipt) or one
-   * naming a run that is not the thread's active run (an old turn of the work). The ordinary Stop then answers it.
+   * A Stop of a bot work's thread (`thread_stop`, the thread tree's Stop) goes to the bots through the port, which stop
+   * the work as `work_stop` does; never to the projection or the work's runs directly. Decided in this call, before any
+   * await, on the work that holds the thread now:
+   * - Null: the ordinary Stop answers (`stopSubtree`). The thread is no bot work's, its work has ended with nothing new
+   *   on it, or the Stop names an earlier run of the same work, which `stopSubtree` ignores.
+   * - A Stop that names a run of other work, or a run the bots don't know, is `ignored` (`otherBotWork`).
+   * - With no clear holder (`unclear`, or no port to ask) it is `rejected`, and a retry may still go through.
+   * The receipt names the work before the port is asked, so a retry reaches that work or none: never what holds the
+   * thread by then.
    */
-  async stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string } = {}): Promise<'stopped' | 'ended' | 'not_found' | 'no_port' | null> {
-    const work = this.runningBotWork(threadId)
-    if (!work) return null
-    const key = request.clientRequestId ? (request.runId ? request.clientRequestId : stopReceiptKey(threadId, request.clientRequestId)) : null
-    if (key && this.store.getReceipt(key)) return null
-    if (request.runId && this.staleStopTarget(request.runId, threadId)) return null
+  stopBotWork(threadId: string, request: { runId?: string; clientRequestId?: string; starter: Starter }): Promise<StopResult> | null {
+    const { runId } = request
+    const hold = this.botWorkOn(threadId, runId)
+    if (!hold) return null
+    const commandKind = runId ? 'stop' : 'stop.thread'
+    const key = request.clientRequestId ? (runId ? request.clientRequestId : stopReceiptKey(threadId, request.clientRequestId)) : null
+    const receipt = key ? this.store.getReceipt(key) : null
+    const replay = receipt ? this.replayedStop(receipt, threadId, commandKind) : null
+    if (replay && !replay.botWork && hold.state === 'ended') return null
+    // The first answer stands. Only a Stop whose own work still holds the thread is asked for again: the first may have been cut off.
+    if (replay && !(replay.botWork && hold.state === 'held' && hold.activationId === replay.botWork)) return Promise.resolve(replay)
+    const empty = { replayed: false, threadId, threads: [threadId], generations: {}, activeRuns: [], cancelledRuns: [], delegations: [], acknowledgedRows: [] }
+    if (hold.state === 'unclear') return Promise.resolve({ ...empty, status: 'rejected', reason: 'bot_work_unclear' })
+    if (hold.state === 'ended') return null
+    if (!replay && runId) {
+      const stale = this.staleStopTarget(runId, threadId) !== null
+      if (stale && hold.ownsRun) return null
+      // `stopSubtree` ignores it, with its receipt and event.
+      if (stale) return Promise.resolve({ ...this.stopSubtree({ threadId, reason: 'user', ...request }), otherBotWork: true })
+      if (!hold.ownsRun) return Promise.resolve({ ...empty, status: 'ignored', reason: 'run_not_of_bot_work', runId, otherBotWork: true })
+    }
     const port = this.botExecution
-    return port?.stopBotWork ? port.stopBotWork(work.activationId) : 'no_port'
+    if (!port?.stopBotWork) return Promise.resolve({ ...empty, status: 'rejected', reason: 'bot_work_unclear' })
+    const stopped: StopResult = { ...empty, status: 'stopped', botWork: hold.activationId }
+    if (!replay) this.putStopReceipt(key, commandKind, threadId, stopped)
+    return port.stopBotWork({ threadId, activationId: hold.activationId, ...(runId ? { runId } : {}) }, request.starter)
+      .then((outcome) => (outcome === 'stopped' ? { ...stopped, replayed: replay !== null } : { ...empty, status: 'ignored', reason: `bot_work_${outcome}`, otherBotWork: true }))
   }
 
   /**
    * A message to a bot work's row (`thread_send`) goes to the bots through the port as the owner's note (`work_note`),
-   * never into the work thread's inbox. Null when the thread is no running work's.
+   * never into the work thread's inbox. It is for the work that holds the thread now, and with a `runId` only when that
+   * run is the work's own (`changed`); a retry (`requestKey`) is for the work the first call reached, or none. Null when
+   * no work goes on there; `unclear` when the bots can't say.
    */
-  noteBotWork(threadId: string, text: string, options: { from?: string; requestKey?: string; own?: boolean } = {}): string | null {
-    const work = this.runningBotWork(threadId)
-    if (!work) return null
+  noteBotWork(threadId: string, text: string, options: { from?: string; requestKey?: string; own?: boolean; runId?: string } = {}): string | null {
+    const { runId, ...note } = options
+    const hold = this.botWorkOn(threadId, runId)
+    if (!hold || hold.state === 'ended') return null
     const port = this.botExecution
-    return port?.noteBotWork ? port.noteBotWork(work.activationId, text, options) : 'no_port'
+    if (hold.state === 'unclear' || !port?.noteBotWork) return 'unclear'
+    if (!hold.ownsRun) return 'changed'
+    if (note.requestKey) {
+      const key = `bot-work-note:${threadId}:${note.requestKey}`
+      const first = this.store.getReceipt(key)
+      if (first && (first.result as { botWork?: unknown } | null)?.botWork !== hold.activationId) return 'changed'
+      if (!first) this.store.putReceipt({ clientRequestId: key, threadId, commandKind: 'bot_work.note', status: 'accepted', result: { botWork: hold.activationId }, createdAt: this.now() })
+    }
+    return port.noteBotWork({ threadId, activationId: hold.activationId, ...(runId ? { runId } : {}) }, text, note)
   }
 
   /**
@@ -1721,6 +1778,7 @@ un_time_limits). */
         if (!depths.has(delegation.parentThreadId) && delegation.parentThreadId !== request.requesterThreadId)
           this.inbox.append({
             threadId: delegation.parentThreadId,
+            starter: this.store.starterOf(delegation.childRunId),
             runId: delegation.parentRunId,
             kind: 'reconcile_notice',
             payload: { kind: 'delegation_stopped', delegationId: delegation.delegationId, childThreadId: delegation.childThreadId }
@@ -1758,7 +1816,8 @@ un_time_limits). */
         }
         if (run.status === 'queued') {
           if (elsewhere.has(run.runId) || this.survivesStop(run, request.clearQueue === true)) continue
-          if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user' }, claimed))
+          const there = this.remoteSubagents.getByChildRun(run.runId) ? { stoppedBy: request.starter ?? 'unknown' as const } : {}
+          if (this.cancelQueuedRunInTransaction(run, request.reason, { interruptedBy: stopBy ?? 'user', ...there }, claimed))
             cancelledRuns.push({ threadId: run.threadId, runId: run.runId })
           continue
         }
@@ -1842,6 +1901,36 @@ un_time_limits). */
       again.push(run)
     }
     return again
+  }
+
+  /**
+   * Ends exactly these runs, in one transaction: a waiting one is cancelled, a paused one's pause ends, a working one is
+   * asked to stop. The tasks they are of end with them, so none of it wakes the thread that gave one. What else their
+   * threads run, wait for or were told goes on, unlike after `stopSubtree`. Returns the working ones, to abort.
+   */
+  stopRuns(runs: readonly RunRecord[], reason: string): Array<{ threadId: string; runId: string }> {
+    const claimed: string[] = []
+    const active = this.store.db.transaction(() =>
+      runs.flatMap((listed) => {
+        const run = this.store.getRun(listed.runId)
+        if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return []
+        const task = this.delegations.getByChildRun(run.runId)
+        if (task?.status === 'running') this.delegations.setStatus({ delegationId: task.delegationId, from: 'running', to: 'cancelled', completedAt: this.now() })
+        if (run.status === 'paused') this.endPause(run.runId, 'stop')
+        else if (run.status === 'queued')
+          this.cancelQueuedRunInTransaction(run, reason, { interruptedBy: 'user', ...(this.remoteSubagents.getByChildRun(run.runId) ? { stoppedBy: 'local' as const } : {}) }, claimed)
+        else {
+          const next = this.store.casRunOutcome({ runId: run.runId, expectedEpoch: run.epoch, outcomePatch: { stopRequested: true } })
+          if (this.epochs.has(run.runId)) this.epochs.set(run.runId, next.epoch)
+          if (this.needsInterrupt(run.runId)) this.outbox.enqueue({ threadId: run.threadId, runId: run.runId, kind: 'turn.interrupt', payload: { runId: run.runId, threadId: run.threadId } })
+          this.store.db.afterCommit(() => this.emit('stop-requested', { threadId: run.threadId, runId: run.runId }))
+          return [{ threadId: run.threadId, runId: run.runId }]
+        }
+        return []
+      })
+    )
+    this.cancelInFlight(claimed)
+    return active
   }
 
   /** The thread and every subagent below it (lineage `subagent`) with their depth, root first, each level after the one above it. */
@@ -2102,6 +2191,7 @@ un_time_limits). */
       })
     const child = this.store.createRun({
       threadId: childThreadId,
+      starter: input.fork?.origin === 'direct' ? readStarter(input.startedBy) : this.store.starterOf(input.parentRunId),
       source: 'delegation',
       clientRequestId: `${input.clientRequestId}:child`,
       // The subagent's task is part of the chain of the run that delegated it.
@@ -2183,7 +2273,7 @@ un_time_limits). */
       return this.store.db.transaction(() => {
         this.checkFollowUp(input.childThreadId, input.delegation)
         const tracked = input.delegation
-        const run = this.store.createRun({ threadId: input.childThreadId, source: 'delegation', clientRequestId: input.clientRequestId, outcome: { agentChain: chainIdOf(this.store, input.delegation.parentRunId) } })
+        const run = this.store.createRun({ threadId: input.childThreadId, starter: this.store.starterOf(tracked.parentRunId), source: 'delegation', clientRequestId: input.clientRequestId, outcome: { agentChain: chainIdOf(this.store, input.delegation.parentRunId) } })
         const delegation = this.delegations.create({
           parentRunId: tracked.parentRunId,
           parentThreadId: tracked.parentThreadId,
@@ -2316,8 +2406,8 @@ un_time_limits). */
 
   /**
    * `thread.fork` (SPEC §16.2), under the source thread's mutex: replay the receipt, or resolve the
-   * source run (forkable statuses only), create the fork thread (host callback, before the
-   * transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
+   * source run (forkable statuses only), create the fork thread and its copies of the conversation's files (host
+   * callbacks, before the transaction), optionally pin the fork point's code checkpoint, and then, in one transaction,
    * create its `fork` lineage and a `pending` fork transfer. A failed transaction deletes the new
    * thread and retires its pin. The checkpoint is pinned before the transfer becomes visible to the fork's first turn.
    * Pinning reads the source's folder, so a new fork first waits for the folder outside the mutex: one that never
@@ -2334,7 +2424,7 @@ un_time_limits). */
       const host = this.delegationHost
       if (!host) fail('internal', 'No thread host is attached to the run engine.')
       const source = this.forkSourceRun(input.sourceThreadId, input.atRunOrdinal)
-      const pendingId = randomUUID()
+      const pendingId = input.forkId ?? randomUUID()
       let threadId: string = pendingId
       let created = false
       this.creatingForks.add(pendingId)
@@ -2347,10 +2437,13 @@ un_time_limits). */
           sourceRunId: source.runId,
           title: input.title,
           ...(input.sideChat ? { sideChat: true } : {}),
+          ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
+          ...(input.model ? { model: input.model } : {}),
           ...(input.startedBy ? { startedBy: input.startedBy } : {}),
           ...(input.remoteAgent ? { remoteAgent: input.remoteAgent } : {})
         }).threadId
         created = true
+        await host.keepForkFiles?.(threadId, input.sourceThreadId)
         const pinned = !input.sideChat && Boolean(await host.pinForkCheckpoint?.(threadId, input.sourceThreadId, source.runId))
         accepted = this.store.db.transaction((): ForkAccepted => {
           this.delegations.createLineage({
@@ -2561,7 +2654,7 @@ un_time_limits). */
    * overwrite the active session checkpoint.
    */
   async runCompaction(
-    input: { threadId: string; instanceId: string; clientRequestId?: string },
+    input: { threadId: string; instanceId: string; starter: Starter; clientRequestId?: string },
     compact: (ctx: {
       run: RunRecord
       attemptId: string
@@ -2582,7 +2675,7 @@ un_time_limits). */
     let status: 'compacted' | 'unchanged' | 'stopped' = 'unchanged'
     try {
       const { runId } = await this.runLocalAction(
-        { threadId: input.threadId, source: 'compact', clientRequestId: input.clientRequestId },
+        { threadId: input.threadId, source: 'compact', starter: input.starter, clientRequestId: input.clientRequestId },
         async (running) => {
           const attemptId = running.activeAttemptId!
           const expectedEpoch = running.epoch
@@ -2642,7 +2735,7 @@ un_time_limits). */
    * run. `options.outcome` is merged into the completed run's outcome (e.g. the undo strategy).
    */
   async runLocalAction<T>(
-    input: { threadId: string; source: string; clientRequestId?: string },
+    input: { threadId: string; starter: Starter; source: string; clientRequestId?: string },
     action: (run: RunRecord) => Promise<T>,
     options: { gate?: () => void; outcome?: RunOutcome } = {}
   ): Promise<{ runId: string; result: T }> {
@@ -2652,7 +2745,7 @@ un_time_limits). */
       return this.store.db.transaction(() => {
         const active = this.store.getActiveRun(input.threadId)
         if (active) reject('thread_busy', `Thread ${input.threadId} has active run ${active.runId}.`)
-        return this.store.createRun({ threadId: input.threadId, source: input.source, clientRequestId: input.clientRequestId })
+        return this.store.createRun({ threadId: input.threadId, starter: input.starter, source: input.source, clientRequestId: input.clientRequestId })
       })
     })
     this.markStarting(created.runId)
@@ -2705,7 +2798,9 @@ un_time_limits). */
       return run
     }
     const run = this.store.listRuns(threadId).find((entry) => FORKABLE_RUN_STATUSES.has(entry.status))
-    if (!run) reject('no_forkable_run', `Thread ${threadId} has no completed, failed, interrupted or cancelled run to fork.`)
+    if (!run) reject('no_forkable_run', this.store.getActiveRun(threadId)
+      ? 'Nothing to fork yet: wait for the first reply to finish.'
+      : 'Nothing to fork yet: send this thread a message first.')
     return run
   }
 
@@ -2858,17 +2953,13 @@ un_time_limits). */
   }
 
   /** Why an agent's message may not join run `runId` of the thread now (`agentJoin`); undefined when it may. */
-  private agentJoinRefusal(threadId: string, runId: string, join: { ceiling: PermissionMode; refusal: () => string | undefined }): string | undefined {
+  private agentJoinRefusal(threadId: string, runId: string, join: { refusal: () => string | undefined }): string | undefined {
     if (this.store.getPausedRun(threadId)) return 'run_paused'
     const run = this.store.getRun(runId)
     if (!run || run.threadId !== threadId || TERMINAL_RUN_STATUSES.has(run.status)) return 'run_not_active'
-    const binding = this.bindingForRun(runId)
-    // A run that has not bound its turn yet has no mode to compare with: unknown, never "strictest".
-    if (this.store.getActiveRun(threadId)?.runId !== runId || !binding) return 'steer_target_not_ready'
+    if (this.store.getActiveRun(threadId)?.runId !== runId || !this.bindingForRun(runId)) return 'steer_target_not_ready'
     if (run.outcome?.stopRequested) return 'run_stopping'
-    const refusal = join.refusal()
-    if (refusal) return refusal
-    return isStricter(join.ceiling, binding.policy.permissionMode ?? 'ask') ? 'ceiling_exceeded' : undefined
+    return join.refusal()
   }
 
   private commitSend(command: Extract<RunCommand, { kind: 'send' }>, tracked?: SendDelegation): CommandResult {
@@ -2898,7 +2989,7 @@ un_time_limits). */
       if (command.chainHold && (!hold || !this.chains.settleHold(command.chainHold, 'continued', 'held', holdAsksNotify(hold) ? { watches: 'pending' } : undefined))) return refuse('hold_settled')
       if (hold) this.chains.count(hold.chainId)
       // The answers no turn was given yet go with this run, in this same transaction (SPEC §17.3).
-      const delivered = command.deliverApprovals ? this.approvals.deliveryForSend(command.threadId) : []
+      const delivered = command.deliverApprovals ? this.approvals.deliveryForSend(command.threadId, command.starter) : []
       const continuationOf = command.continuationOfRunId
       // A run that carries on agent work (a provider's continuation, the resume after a pause) keeps the count of agent
       // messages in a row; it is not itself an agent's message.
@@ -2935,13 +3026,13 @@ un_time_limits). */
       }
       const run = store.createRun({
         threadId: command.threadId,
+        starter: command.starter,
         source: command.source,
         clientRequestId: command.clientRequestId,
         userMessageId: command.userMessageId,
         ...(Object.keys(outcome).length ? { outcome } : {})
       })
       // Which computer sent it, with the run: what decides what that computer's person may reach from this turn.
-      if (command.sentFrom) store.appendEvent({ threadId: command.threadId, runId: run.runId, type: 'run.sent_from', payload: { node: command.sentFrom } })
       if (tracked) {
         // Whatever the caller recorded, the row is never wider than any earlier task of this thread.
         const accessLevel = narrowAgentAccess(tracked.accessLevel, narrowestAccess(this.delegations.listForChildThread(command.threadId)))
@@ -2980,7 +3071,9 @@ un_time_limits). */
           ...(command.prompt !== undefined ? { length: command.prompt.length } : {})
         })
       // An agent's message joins the running reply only when it may; otherwise it is the ordinary send it was before.
-      const notJoined = command.steer && command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined
+      // Neither an agent's nor a person's goes into a turn of which it isn't known where it came from.
+      const notJoined = command.steer && (!store.sharesRun(command.steer.runId, command.starter) ? OTHER_STARTER
+        : command.agentJoin ? this.agentJoinRefusal(command.threadId, command.steer.runId, command.agentJoin) : undefined)
       const steer = notJoined ? undefined : command.steer
       // A person's Steer of a run still being set up: a steer row bound to that run, which its turn takes once it runs.
       const steerItem: QueuedMessage | undefined = steer && {
@@ -3094,15 +3187,10 @@ un_time_limits). */
         this.putReceipt(command, 'ignored', { runId, activeRunId, reason, sequence })
         return { status: 'ignored', reason, runId, activeRunId, sequence }
       }
-      // An agent's steer joins the live turn as it is: its authority is the run's, which the sender must not
-      // exceed. Decided here, with the run, so no start or binding can slip in between.
-      if (kind === 'steer' && command.actor) {
-        const binding = this.bindingForRun(runId)
-        const refuse = (reason: string): CommandResult => ({ status: 'rejected', reason, sequence: store.maxSeq(threadId) })
-        // A run that has not bound its turn yet has no mode to compare with: unknown, never "strictest".
-        if (!binding) return refuse('steer_target_not_ready')
-        if (isStricter(command.ceiling ?? 'ask', binding.policy.permissionMode ?? 'ask')) return refuse('ceiling_exceeded')
-      }
+      // An agent sends it as a message instead; a person's is the next turn (`OrchestratorService.steerRun`).
+      if (kind === 'steer' && command.actor && !store.sharesRun(runId, command.delivery.starter)) return { status: 'rejected', reason: OTHER_STARTER, sequence: store.maxSeq(threadId) }
+      // An agent's steer joins a turn that is set up; decided here, with the run, so no binding can slip in between.
+      if (kind === 'steer' && command.actor && !this.bindingForRun(runId)) return { status: 'rejected', reason: 'steer_target_not_ready', sequence: store.maxSeq(threadId) }
       if (kind === 'stop') {
         const next = store.casRunOutcome({
           runId,
@@ -3225,7 +3313,7 @@ function modeOfTurnPayload(payload: unknown): string | undefined {
 }
 
 function cutOffStart(run: RunRecord, payload: unknown): boolean {
-  if (run.status !== 'queued' || !isSendTurnPayload(payload) || payload.queueItemId !== undefined) return false
+  if (run.status !== 'queued' || !isSendTurnPayload(payload)) return false
   return typeof (payload as { kind?: unknown }).kind !== 'string'
 }
 

@@ -5,7 +5,7 @@ import { promisify } from 'node:util'
 import { open, readdir, readFile, stat, lstat } from 'fs/promises'
 import { posix } from 'path'
 import type { FileAsset, FileEntry, FileText } from '../../shared/types'
-import { MAX_ASSET_BYTES, MAX_VIDEO_ASSET_BYTES } from '../../shared/fileAssets'
+import { FILE_TEXT_DEFAULT_BYTES, MAX_ASSET_BYTES, MAX_VIDEO_ASSET_BYTES } from '../../shared/fileAssets'
 import { ROUTED_STAGE_ITEM_BYTES } from '../../shared/bridge/routed'
 import { countLineEdits } from '../../shared/lineEditStats'
 import { atomicWriteFileAsync } from '../data/AtomicFs'
@@ -21,7 +21,6 @@ async function fileIdentity(path: string, include: boolean): Promise<{ canonical
   return canonicalPath ? { canonicalPath } : {}
 }
 
-const MAX_READ_BYTES = 512 * 1024
 /**
  * Lines changed are counted exactly (line by line) when both versions are this large or smaller. A larger save
  * (up to 25 MiB from another computer) counts only the difference in the number of lines.
@@ -96,15 +95,21 @@ export class FileService {
     return (await this.readFileDetails(root, filePath, guard)).content
   }
 
-  async readFileDetails(root: string, filePath: string, guard: PathGuard, includeCanonicalPath = false): Promise<Omit<FileText, 'folder'>> {
+  /**
+   * `maxBytes`: the largest text the caller takes; a binary file never comes past the default. `known`: the revision it
+   * has already, whose text is left out (`unchanged`) while the file still holds it.
+   */
+  async readFileDetails(root: string, filePath: string, guard: PathGuard, { includeCanonicalPath = false, maxBytes = FILE_TEXT_DEFAULT_BYTES, known }: { includeCanonicalPath?: boolean; maxBytes?: number; known?: string } = {}): Promise<Omit<FileText, 'folder'>> {
     const { absolute } = guard.resolve(root, filePath, 'read')
     const info = await stat(absolute)
     if (!info.isFile()) throw new Error('Not a file')
-    if (info.size > MAX_READ_BYTES) {
-      throw new Error(`File exceeds ${MAX_READ_BYTES / 1024}KB limit`)
-    }
+    const tooLarge = (limit: number) => new Error(`File exceeds ${limit < 1024 * 1024 ? `${limit / 1024}KB` : `${limit / 1024 / 1024}MB`} limit`)
+    if (info.size > maxBytes) throw tooLarge(maxBytes)
     const bytes = await readFile(absolute)
-    return { content: new TextDecoder().decode(bytes), ...(isUtf8(bytes) ? {} : { notUtf8: true }), revision: fileRevision(bytes), ...await fileIdentity(absolute, includeCanonicalPath) }
+    const revision = fileRevision(bytes)
+    if (revision === known) return { content: '', unchanged: true, revision }
+    if (bytes.length > FILE_TEXT_DEFAULT_BYTES && bytes.includes(0)) throw tooLarge(FILE_TEXT_DEFAULT_BYTES)
+    return { content: new TextDecoder().decode(bytes), ...(isUtf8(bytes) ? {} : { notUtf8: true }), revision, ...await fileIdentity(absolute, includeCanonicalPath) }
   }
 
   /** The asset's file, once the root guard, the size limit and the preview types have passed. */

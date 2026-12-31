@@ -94,7 +94,7 @@ describe('ToolInvocations', () => {
     profileHome = mkdtempSync(join(tmpdir(), 'mousse-tools-'))
     db = new ProfileDatabase({ profileHome })
     const store = new RunStore(db)
-    const run = store.createRun({ threadId: 't', source: 'gui' })
+    const run = store.createRun({ starter: 'local', threadId: 't', source: 'gui' })
     const attempt = store.createAttempt({ runId: run.runId, reason: 'initial' })
     return { store, tools: new ToolInvocations(store), run, attempt }
   }

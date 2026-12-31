@@ -128,10 +128,12 @@ export interface EngineConnection {
    * is the dialler's, so the path switch never names it.
    */
   readonly reversed?: boolean
-  /** Opens a stream; `method` names the call a `mousse.rpc` stream carries, which decides its class. */
-  open(label: EngineLabel, method?: string): EngineStream
+  /** Opens a stream; `method` and `params` are the call a `mousse.rpc` stream carries, which decides its class. */
+  open(label: EngineLabel, method?: string, params?: unknown): EngineStream
   onStream(listener: (stream: EngineStream) => void): void
   onClose(listener: (reason: string) => void): void
+  /** Something that stays open waits for a place here: whoever holds one it can do without gives it up now. */
+  onFull?: () => void
   close(reason: string): void
   isOpen(): boolean
 }
@@ -191,8 +193,8 @@ export class Channel {
 
 /**
  * Why a stream this computer opened ended before it had a place here: it waited for one as long as it may
- * (`refusedStreamWaitMs`, `HelperConnection.open`). The other computer's refusal of a stream ends it `refused` or
- * `refused_stream` instead.
+ * (`refusedStreamWaitMs`, `HelperConnection.open`), or the helper had none for it. The other computer's
+ * refusal of a stream ends it `refused` or `refused_stream` instead.
  */
 export const REFUSED_HERE = 'refused_here'
 

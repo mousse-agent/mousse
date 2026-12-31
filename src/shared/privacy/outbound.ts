@@ -67,9 +67,17 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     label: 'Mousse Extensions registry (GitHub)',
     kind: 'contacted',
     hosts: ['raw.githubusercontent.com'],
-    when: 'When you browse or refresh the Extensions marketplace, or check for updates to installed extensions.',
+    when: 'About every six hours while Mousse runs, and when you open Extensions or check for updates there.',
     sends: 'a request for the signed official extensions catalog.',
     sources: ['src/mms/extensions/trust.ts']
+  },
+  {
+    label: 'Google sign-in for extensions',
+    kind: 'contacted',
+    hosts: ['oauth2.googleapis.com'],
+    when: 'Only when you connect a Google account to an extension with your own Google key: to finish the sign-in, to check on the Extensions page that it still works, and to end it when you disconnect, replace or delete the account.',
+    sends: 'the sign-in code or token of that account. To finish or check it, also your Google key.',
+    sources: ['src/mms/extensions/extensionAccounts.ts']
   },
   {
     label: 'ACP agent registry',
@@ -136,18 +144,50 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     sources: ['src/renderer/index.html']
   },
   {
-    label: 'Images in pull requests (GitHub image proxy)',
+    label: 'Link previews (YouTube, Instagram, Facebook)',
     kind: 'contacted',
-    hosts: ['camo.githubusercontent.com'],
-    when: 'When the pull request panel shows a description or comment with an image from outside GitHub: the panel loads GitHub\'s proxy copy of it instead of the outside server.',
-    sends: 'a request for the image, as GitHub\'s own page makes.',
+    hosts: ['www.youtube.com', 'i.ytimg.com', 'www.instagram.com', 'www.facebook.com', 'fb.watch'],
+    when: 'When a message you write or sent, in a bot\'s chat or a thread that is not private, has a link to a video, reel or post on one of these sites: once for each link, by the computer you use, or the one your phone is connected to. A preview it has not shown for 90 days is read again.',
+    sends: 'a request for that public post, by an address made of its own id, and for its picture from the site\'s picture servers (ytimg.com, cdninstagram.com, fbcdn.net): no sign-in, no cookies, and nothing else of the message.',
+    sources: ['src/shared/linkPreview.ts', 'src/mms/linkPreviews/readLinkPreview.ts']
+  },
+  {
+    label: 'Images in pull requests (GitHub)',
+    kind: 'contacted',
+    hosts: ['camo.githubusercontent.com', 'private-user-images.githubusercontent.com'],
+    when: 'When the pull request panel shows a description or comment with an image or video: one attached on GitHub, or GitHub\'s proxy copy of one from outside GitHub instead of the outside server.',
+    sends: 'a request for it, as GitHub\'s own page makes.',
     sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestMarkdown.tsx']
+  },
+  {
+    label: 'Photos of people on pull requests and issues (GitHub)',
+    kind: 'contacted',
+    hosts: ['avatars.githubusercontent.com'],
+    when: 'When the GitHub tab shows someone: in a list, on a pull request or issue, or in its list of people to ask.',
+    sends: 'a request for the small copy of that person\'s photo, as GitHub\'s own page makes.',
+    sources: ['src/shared/pullRequestText.ts', 'src/renderer/components/PullRequestPickers.tsx']
+  },
+  {
+    label: 'Pictures a pull request changes (GitHub)',
+    kind: 'contacted',
+    hosts: ['raw.githubusercontent.com'],
+    when: 'When you open a changed picture under Files in the pull request panel.',
+    sends: 'a request for the picture before and after, as GitHub\'s own page makes.',
+    sources: ['src/mms/git/githubPullRequestFiles.ts', 'src/renderer/components/pullRequestFiles/PictureSides.tsx']
+  },
+  {
+    label: 'Attachments in pull requests and issues (GitHub)',
+    kind: 'contacted',
+    hosts: ['private-user-images.githubusercontent.com'],
+    when: 'When the pull request panel shows a description or comment with an image or video attached on GitHub, in a private repository too.',
+    sends: 'a request for the file at the address GitHub gave your sign-in for it, which stops working after a few minutes.',
+    sources: ['src/shared/pullRequestText.ts']
   },
   {
     label: 'Providers you set up',
     kind: 'contacted',
     hosts: ['api.anthropic.com', 'api.openai.com', 'auth.openai.com', 'opencode.ai', 'grok.com', 'cli-chat-proxy.grok.com', 'api.x.ai', 'ai-gateway.vercel.sh', 'openrouter.ai'],
-    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway, OpenRouter. Also when one of them writes thread titles or a suggested commit message.',
+    when: 'Only for a provider you added: Claude API key, ChatGPT sign-in in Mousse, OpenCode, Grok, Vercel AI Gateway, OpenRouter. Mousse reads what a Vercel AI Gateway or OpenRouter key has left and used about once an hour. Also when one of them writes thread titles or a suggested commit message.',
     sends: 'your chats, the provider sign-in (its key or token), and requests for its models and usage. A thread title sends an excerpt of the chat; a suggested commit message sends the changes in your repository.',
     sources: [
       'src/mms/harness/claude/apiKey.ts',
@@ -157,6 +197,18 @@ export const OUTBOUND: readonly OutboundEntry[] = [
       'src/mms/providers/vercelGatewayCredits.ts',
       'src/mms/providers/xaiBilling.ts'
     ]
+  },
+  {
+    label: 'Online speech providers',
+    kind: 'contacted',
+    hosts: [
+      'api.cartesia.ai', 'api.deepgram.com', 'api.elevenlabs.io', 'api.groq.com', 'api.inworld.ai',
+      'api.mistral.ai', 'api.openai.com', 'openrouter.ai', 'api.sarvam.ai', 'api.soniox.com', 'stt-rt.soniox.com',
+      'api.together.ai', 'ai-gateway.vercel.sh', 'api.grok.com'
+    ],
+    when: 'When you use an online listening or speaking model. While connected, Mousse checks OpenRouter’s public model lists and prices, your ElevenLabs voice list and, once a day or when you press Refresh, the model lists of Cartesia, Deepgram, ElevenLabs, Mistral, Soniox, Together AI and Vercel. About once an hour, Mousse also checks usage and remaining credit for connected ElevenLabs, OpenRouter and Vercel speech keys.',
+    sends: 'your recording for transcription or the text to read aloud, along with the model, voice if selected and API key. OpenRouter and Vercel also pass the recording or text to the model provider. List and usage requests contain no recording or text, only your API key for that provider, and none for public OpenRouter lists.',
+    sources: ['src/mms/providers/elevenLabsUsage.ts', 'src/mms/providers/voice/speechProviders.ts', 'src/mms/providers/voice/speechModelLists.ts', 'src/mms/providers/voice/openRouterVoices.ts', 'src/mms/providers/voice/elevenVoices.ts']
   },
   {
     label: 'Bug reports (Mousse and GitHub)',
@@ -173,6 +225,14 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     when: 'Only when an agent reads one of these services with a key you saved and bound to it in Settings → Secrets.',
     sends: 'a read request (GET or HEAD) to the paths that service allows, with your saved key.',
     sources: ['src/shared/secretServices.ts', 'src/mms/secrets/secretFetch.ts']
+  },
+  {
+    label: 'Claude Code installer (Anthropic)',
+    kind: 'contacted',
+    hosts: ['downloads.claude.ai'],
+    when: 'When you press Install on Claude Code.',
+    sends: 'a download request for the newest version for your system.',
+    sources: ['src/mms/harness/claude/nativeInstall.ts']
   },
   {
     label: 'Computer use driver (Cua)',
@@ -195,8 +255,8 @@ export const OUTBOUND: readonly OutboundEntry[] = [
     kind: 'link',
     hosts: [
       'accounts.google.com', 'agentclientprotocol.com', 'antigravity.google', 'api.example.com', 'auth.x.ai', 'chatgpt.com', 'code.claude.com',
-      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'name.example.com', 'plus.example.com',
-      'unavailable.invalid', 'www.apple.com', 'www.w3.org'
+      'dash.cloudflare.com', 'dash.mousse.work', 'example.com', 'example.invalid', 'host', 'login.cloudflareaccess.org', 'mail.google.com', 'name.example.com', 'plus.example.com',
+      'unavailable.invalid', 'www.apple.com', 'www.googleapis.com', 'www.w3.org'
     ]
   },
   {

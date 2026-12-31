@@ -25,7 +25,8 @@ import { TurnActionsContext, type TurnActions } from './agent-elements/turn-acti
 import { TurnProgressContext, type TurnProgressState } from './agent-elements/turn-progress'
 import { SteerWaitContext, type SteerWaitContextValue } from './agent-elements/steer-hold'
 import { QueuedMessages } from '../../components/QueuedMessages'
-import { mousseToUIMessages } from '../adapters/mousseToUI'
+import { mousseToUIMessages, withSender, type TurnSenders } from '../adapters/mousseToUI'
+import { sameSteerWait } from '../../lib/queuedContent'
 import type { ThreadQueue } from '../../hooks/useThreadQueue'
 import './agent-elements/agent-ui.css'
 
@@ -112,14 +113,18 @@ function TurnProgressProvider({ threadId, startingSince, children }: { threadId?
 }
 
 /** The Steer block's wait line and Send now (`SteerWaitLine`): only what reads it renders when the wait changes. */
-function SteerWaitProvider({ threadId, children }: { threadId?: string | null; children: ReactNode }) {
+function SteerWaitProvider({ threadId, queue, children }: { threadId?: string | null; queue?: ThreadQueue; children: ReactNode }) {
   const wait = useAppStore(state => (threadId ? state.turnStates[threadId]?.steerWait : undefined))
-  const value = useMemo<SteerWaitContextValue>(() => ({ threadId, ...(wait ? { wait } : {}) }), [threadId, wait])
+  const sendNow = queue?.interrupt
+  const sending = sameSteerWait(wait, queue?.interrupting)
+  const value = useMemo<SteerWaitContextValue>(() => ({ threadId, sending, ...(wait ? { wait } : {}), ...(sendNow ? { sendNow } : {}) }), [threadId, wait, sendNow, sending])
   return <SteerWaitContext.Provider value={value}>{children}</SteerWaitContext.Provider>
 }
 
 interface MousseAgentChatShellProps {
   threadId?: string | null
+  /** The service does not have the thread yet: nothing asks it about the thread. */
+  unmade?: boolean
   busy?: boolean
   /** A message sent here is on its way (the thread reports its turn later): "Run interrupted" gives way to it. */
   starting?: boolean
@@ -139,6 +144,8 @@ interface MousseAgentChatShellProps {
   turnActions?: TurnActions | null
   /** The thread's queued messages, drawn after the last turn. */
   queue?: ThreadQueue
+  /** Who sent the messages another device sent, those that wait too. */
+  senders?: TurnSenders
   /** Drawn above the first turn (a side chat's fork line). */
   beforeTurns?: ReactNode
   /** When an optimistically starting turn began (e.g. a subagent's `createdAt`), before the daemon reports a turn state. */
@@ -149,6 +156,7 @@ interface MousseAgentChatShellProps {
 
 export function MousseAgentChatShell({
   threadId,
+  unmade = false,
   busy = false,
   starting = false,
   messages,
@@ -162,10 +170,12 @@ export function MousseAgentChatShell({
   permissionRequests,
   turnActions,
   queue,
+  senders,
   beforeTurns,
   startingSince,
   enableFind = true,
 }: MousseAgentChatShellProps) {
+  const servedThreadId = unmade ? null : threadId
   const profileId = useAppStore(state => state.profileId)
   // Primitive selectors so step / updatedAt churn during streaming never re-renders the shell or list.
   const openingRunId = useAppStore(state => {
@@ -190,17 +200,19 @@ export function MousseAgentChatShell({
     () => ({ InputBar: MousseInputBarSlot as never }),
     []
   )
-  const subagentCards = useSubagentCardModels(threadId, messages)
+  const subagentCards = useSubagentCardModels(servedThreadId, messages)
   // Reviews a person started have no call in the transcript: the list draws them where their fork ends.
-  const subagents = useSubagents(threadId)
+  const subagents = useSubagents(servedThreadId)
   const directReviews = useMemo(() => directReviewsOf(subagents), [subagents])
   const threadProvider = useThreadProviderId(threadId)
-  const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} /> : null), [queue])
+  const queued = useMemo(() => (queue ? <QueuedMessages queue={queue} senders={senders} /> : null), [queue, senders])
   // The queued message taken for the turn now starting shows as that turn's prompt, above its Working row.
   const opening = queue?.opening ?? null
-  const openingPrompt = useMemo(() => (opening
-    ? mousseToUIMessages([{ id: `opening:${opening.id}`, role: 'user', content: opening.content, timestamp: opening.enqueuedAt, ...(opening.images?.length ? { images: opening.images } : {}) }])[0] ?? null
-    : null), [opening])
+  const openingSender = opening ? senders?.[opening.id] ?? senders?.[opening.runId ?? ''] : undefined
+  const openingPrompt = useMemo(() => {
+    const prompt = opening && mousseToUIMessages([{ id: `opening:${opening.id}`, role: 'user', content: opening.content, timestamp: opening.enqueuedAt, ...(opening.images?.length ? { images: opening.images } : {}) }])[0]
+    return prompt ? withSender(prompt, openingSender) : null
+  }, [opening, openingSender])
   // Continue of the stopped turn: sent once (the notice gives way while its run starts), or refused with the reason.
   const [continued, setContinued] = useState<{ turn: string; failed?: string } | null>(null)
   const continuedHere = continued && continued.turn === stoppedTurn ? continued : null
@@ -227,9 +239,9 @@ export function MousseAgentChatShell({
   const continueRun = useMemo(() => continueRunAction && (() => continueWith(continueRunAction)), [continueRunAction, continueWith])
   const continueUncertain = useMemo(() => continueUncertainAction && ((runId: string) => continueWith((report) => continueUncertainAction(runId, report))), [continueUncertainAction, continueWith])
   const lastTurnNotice = useMemo(() => <>
-    <WorkspaceRecoveryBanner threadId={threadId} />
+    <WorkspaceRecoveryBanner threadId={servedThreadId} />
     {interrupted ? <RunInterruptedNotice onContinue={continueRun} uncertain={uncertain} onContinueUncertain={continueUncertain} failed={failed} disabled={runStarting} /> : undefined}
-  </>, [threadId, interrupted, continueRun, uncertain, continueUncertain, failed, runStarting])
+  </>, [servedThreadId, interrupted, continueRun, uncertain, continueUncertain, failed, runStarting])
   const onSendRef = useRef(onSend)
   onSendRef.current = onSend
   const onStopRef = useRef(onStop)
@@ -237,12 +249,14 @@ export function MousseAgentChatShell({
   const stableOnSend = useCallback((message: { role: 'user'; content: string }) => onSendRef.current(message), [])
   const stableOnStop = useCallback(() => onStopRef.current(), [])
   const pillRoom = useNewPillRoom()
+  const [openedOn] = useState(threadId)
   return (
     <PillRoomProvider value={pillRoom}>
     <MousseComposerContext.Provider value={composer}>
       {/* A thread's undo starts over in another profile. Without a thread (the warm start's chat) there is none, and the
-          window learning its profile does not mount the transcript again (which would scroll it back to its end). */}
-      <PromptUndoProvider key={threadId ? `${profileId}:${threadId}` : ""} threadId={threadId} busy={busy} revision={messages}>
+          window learning its profile does not mount the transcript again (which would scroll it back to its end). Nor does
+          a new chat becoming a thread, whose box may be in use. */}
+      <PromptUndoProvider key={openedOn ? `${profileId}:${openedOn}` : ""} threadId={servedThreadId} busy={busy} revision={messages}>
       <QuickActionApprovalContext.Provider value={quickActionApproval ?? null}>
       <PermissionRequestContext.Provider value={permissionRequests ?? NO_PERMISSION_REQUESTS}>
       <SubagentCardsContext.Provider value={subagentCards}>
@@ -250,7 +264,7 @@ export function MousseAgentChatShell({
       <ForkedReviewsContext.Provider value={directReviews}>
       <TurnActionsContext.Provider value={turnActions ?? null}>
       <TurnProgressProvider threadId={threadId} startingSince={startingSince}>
-      <SteerWaitProvider threadId={threadId}>
+      <SteerWaitProvider threadId={threadId} queue={queue}>
         <AgentChat
           className="mousse-chat-shell"
           messages={messages}
