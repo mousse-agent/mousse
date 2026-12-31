@@ -1032,7 +1032,6 @@ const scheduleTime = exact({
   timeZone: isTimeZone
 })
 export const validScheduleTime = (value: unknown): value is ScheduleTime => scheduleTime(value)
-const digest: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const toolPart: Rule = (v) => typeof v === 'string' && !!v && v.length <= 200 && !/[\p{Cc}\p{Cs}]/u.test(v)
 const groupTool = exact({ serverId: toolPart, tool: toolPart, digest })
 const toolsInputs = {
