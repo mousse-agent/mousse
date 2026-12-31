@@ -42,6 +42,21 @@ type Measured = {
   header: { top: number; bottom: number; right: number }
 }
 
+/** How light the words of the prompt and of the reply are drawn, from 0 (black) to 255 (white). */
+function lightness(): Record<string, number> {
+  // The prompt's colour fades over to a new theme's.
+  for (const fade of document.getAnimations()) if (fade instanceof CSSTransition) fade.finish()
+  const pen = document.createElement('canvas').getContext('2d', { willReadFrequently: true })!
+  return Object.fromEntries(Object.entries({ prompt: 'render in html', reply: 'Some prose between the blocks.' }).map(([name, words]) => {
+    const element = Array.from(document.querySelectorAll('body *')).filter((found) => found.textContent === words).at(-1)!
+    pen.clearRect(0, 0, 1, 1)
+    pen.fillStyle = getComputedStyle(element).color
+    pen.fillRect(0, 0, 1, 1)
+    const [red, green, blue] = pen.getImageData(0, 0, 1, 1).data
+    return [name, Math.round((red! + green! + blue!) / 3)]
+  }))
+}
+
 const box = (element: Element) => element.getBoundingClientRect()
 
 function measure(): Measured[] {
@@ -78,6 +93,7 @@ function measure(): Measured[] {
   },
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   measure,
+  lightness,
   errors: () => errors,
   unmount: () => root.unmount(),
 }
