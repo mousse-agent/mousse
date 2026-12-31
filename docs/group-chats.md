@@ -69,7 +69,8 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
 - A channel keeps itself up to date; there is nothing to press. Live updates (`groups.watch`) bring the new and changed
   messages of every channel of the Group, however many there are, and how far this person read on any device. Nothing is
   asked for a message that came live, and nothing is read on a timer. When they stop, only the connection is tried again,
-  with growing pauses of up to 30 seconds.
+  with growing pauses of up to 30 seconds. A fault of the server (a full disk) or a pass that ran out stops them like a
+  lost connection: the Group and what is kept of it stay. Only `access_denied` takes them away.
 - Each live update says its `place`: how far the channel has come with it. MMS keeps the place beside the messages it
   keeps, and a watch starts from there, also after a restart. So what came meanwhile is told, and nothing is missed. A
   window hears from which place each channel goes on (`coverage`). One that shows it from another place reads its latest

@@ -861,8 +861,8 @@ const PASS_END_CODES = new Set(['pass_required', 'pass_expired', 'pass_invalid']
 const LOST = new Set(['access_denied', 'reset_required'])
 /** Failures that can pass: what was asked is worth asking once more when something changed. */
 const CAN_PASS = new Set(['unavailable', 'busy', 'storage_unavailable', 'access_denied', 'pass_required', 'pass_expired', 'pass_invalid', 'stale_generation'])
-/** Those that say something about the way to the Group's server, or the server itself. */
-const OF_SERVER = new Set(['unavailable', 'busy', 'storage_unavailable'])
+/** Those that say something about the way to the Group's server, or the server itself. `storage_unavailable` is about this computer's own files. */
+const OF_SERVER = new Set(['unavailable', 'busy'])
 /** How long one request uploads before it answers how far it came. */
 const UPLOAD_MS = 5_000
 const REVIVE_FIRST_MS = 2_000
