@@ -131,7 +131,13 @@ const qa = {
   },
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
-  reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  reply: (seq: number, steps = 0) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: Array.from({ length: steps }, (_, index) => ({ icon: 'read', text: `read file ${index + 1}` })) }),
+  /** A reply whose steps are open: its top, its time's and the steps' end, below the chat's top, and how tall the chat is. */
+  steps: (id: string) => {
+    const article = document.querySelector(`[data-turn-key="${id}"]`)!
+    const fold = article.querySelector('.bot-steps-fold')!
+    return { reply: top(article)!, time: top(article.querySelector('.bot-worked'))!, end: top(fold)! + Math.round(fold.getBoundingClientRect().height), chat: transcript().clientHeight }
+  },
   /** The whole chat, no taller than `px` (it fills the window, 760). */
   tall: (px: number) => { document.querySelector<HTMLElement>('.chat-workspace')!.style.maxHeight = `${px}px` },
   /** Until nothing has moved the chat for 20 frames. */

@@ -45,6 +45,8 @@
   outline: none;
   backdrop-filter: none;
 }
+/* The field around it carries the fill: focus and the light and acrylic themes paint every input. */
+html[data-theme] body .font-picker-search input { background: transparent; }
 
 .font-picker-error {
   flex-shrink: 0;
