@@ -2329,6 +2329,7 @@ export class MmsProfileServices {
     this.groupResponders = new GroupResponders({
       creators: { check: (groupId, botId) => this.groupCreators.check(groupId, botId) },
       reads: this.channelReads,
+      targets: this.groupTargets,
       tools: this.channelTools,
       // Its owner's targets there. They decide each call themselves, and need no grant.
       ownTools: (groupId, botId) => [
