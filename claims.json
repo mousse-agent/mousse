@@ -100,6 +100,20 @@
       "expiresAt": "2026-12-31T14:03:27.932Z"
     },
     {
+      "task": "storage-cleanup-decides-once",
+      "session": "pc-0db3bc-ed326e",
+      "machine": "pc-0db3bc",
+      "branch": "storage-cleanup-decides-once",
+      "paths": [
+        "src/mms/worktree/worktreeSave.ts",
+        "tests/worktreeSave.test.ts",
+        "CHANGELOG.md",
+        "docs/plans/storage-cleanup.md"
+      ],
+      "claimedAt": "2026-12-31T08:15:59.144Z",
+      "expiresAt": "2026-12-31T10:15:59.144Z"
+    },
+    {
       "task": "thread-pull-requests",
       "session": "pc-0db3bc-95de6a",
       "machine": "pc-0db3bc",
