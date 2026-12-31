@@ -356,6 +356,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...CHANNEL_SCHEDULE_METHODS,
   ...GROUP_REPORTING_METHODS,
   ...GROUP_CREATOR_METHODS,
+  ...GROUP_SETUP_METHODS,
   ...CHANNEL_TOOLS_METHODS,
   ...GROUP_HANDOFF_METHODS,
   'groups.capabilities',
