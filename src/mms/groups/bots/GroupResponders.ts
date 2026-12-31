@@ -82,6 +82,8 @@ export interface GroupRespondersDeps {
   reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
+  /** `listensAt` can give another answer than `later` now. */
+  listens?: () => void
   /** A missing proof holds work. Runner preferences never establish authority. */
   rights?: (groupId: string) => Authority | undefined | Promise<Authority | undefined>
 }
@@ -380,7 +382,9 @@ export class GroupResponders {
       void this.discover(account, scan.signal).catch(() => {
         // A lost session or unavailable list can be retried on the next wake.
       }).finally(() => {
-        if (this.discovering === scan) this.discovering = undefined
+        if (this.discovering !== scan) return
+        this.discovering = undefined
+        this.deps.listens?.()
       })
     }
   }
@@ -1039,7 +1043,10 @@ export class GroupResponders {
       if (run.kept.pending?.reply !== undefined) await this.post(run, true)
       const page = await this.mentions(run, run.kept.cursor)
       // Written from here on is answered.
-      run.listening = true
+      if (!run.listening) {
+        run.listening = true
+        this.deps.listens?.()
+      }
       run.begin()
       this.tell()
       if (BigInt(page.head) < BigInt(run.kept.cursor!)) throw refusal('cannot_check')
