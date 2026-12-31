@@ -1,7 +1,7 @@
 import { useContext } from 'react'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip, BotChipIcon } from '../../../shared/bots/personal/chat'
-import { AlertTriangle, BrainMemory, Clock, Edit, FileText, Globe, MessageQuestion, MessageSquare, Search, User, Wrench } from '../../lib/icons'
+import { AlertTriangle, Brain, Clock, Edit, FileText, Globe, MessageQuestion, MessageSquare, Search, User, Wrench } from '../../lib/icons'
 import type { ClickModifiers } from '../../lib/sidePanelOpen'
 import { isBotStartedThread, showBotSideThread } from '../../lib/sideThreadActions'
 import { selectThread } from '../../lib/threadActions'
@@ -18,7 +18,7 @@ function openThread(threadId: string, botId: string, event: ClickModifiers, star
 
 /** A step's icon on the rail; one about a thread it can open takes the thread's instead. */
 const STEP_ICONS: Readonly<Record<BotChipIcon, typeof Wrench>> = {
-  search: Search, web: Globe, read: FileText, edit: Edit, schedule: Clock, memory: BrainMemory, ask: MessageQuestion, think: Wrench, name: User, warning: AlertTriangle
+  search: Search, web: Globe, read: FileText, edit: Edit, schedule: Clock, memory: Brain, ask: MessageQuestion, think: Wrench, name: User, warning: AlertTriangle
 }
 
 /**

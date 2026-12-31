@@ -311,7 +311,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-rail > li { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
 .bot-rail > li:not(:last-child)::before { content: ''; position: absolute; left: 10px; top: 28px; bottom: -3px; width: 1px; background: color-mix(in srgb, var(--text-primary) 20%, transparent); }
 .bot-rail-icon { display: grid; place-items: center; flex: none; width: 21px; height: 21px; border-radius: 50%; background: color-mix(in srgb, var(--text-primary) 8%, var(--bot-bubble-fill)); }
-.bot-rail-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.bot-rail-text { flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
 .bot-rail-text > b { font-weight: 400; color: color-mix(in srgb, var(--text-primary) 88%, transparent); }
 .bot-rail .bot-step-open { flex: none; margin-left: 6px; padding: 0 8px; line-height: 20px; }
 .bot-step-commands { min-width: 0; margin: 8px 0 4px; color: var(--text-secondary); font-size: var(--bot-meta); }

@@ -25,7 +25,7 @@ const MESSAGES: BotChatMessage[] = [
   { ...row(5, 'bot', 'Short one.'), at: '2026-11-07T09:01:00.000Z' },
   // Two wide replies with steps (a Steps button in their corner), in one minute: the first without its time, the last with it.
   { ...row(8, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'read', text: 'Read the drive list' }] },
-  { ...row(9, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'search', text: 'Searched the folders' }, { icon: 'edit', text: 'started thread', highlight: 'Clean up the backup folder on the storage drive', thread: 't1' }] }
+  { ...row(9, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'search', text: 'Searched the folders' }, { icon: 'edit', text: 'started thread', highlight: 'Clean up the backup folder', thread: 't1' }] }
 ]
 /** Added for the last step only: a reply with an applet, which takes the whole reply width where bubbles keep a gutter. */
 const WITH_APPLET: BotChatMessage = { ...row(6, 'bot', 'Here it is.'), applets: [{ threadId: 'thread', reference: { appletId: 'applet', revisionId: 'revision', sourceHash: 'hash', title: 'Sudoku hint', description: '' } }] }
