@@ -150,7 +150,7 @@ Object.assign(window, {
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
-        if (method === 'groups.reporting.read') return {}
+        if (method === 'groups.reporting.read') return params.has('reporting') ? sampleReporting(params.get('reporting')) : {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
@@ -160,6 +160,24 @@ Object.assign(window, {
     }
   }
 })
+
+/** With `reporting=lines`, or `removed`: who reports to whom among the bots of `bots-group`. */
+function sampleReporting(which: string | null) {
+  const [a, b, c, d] = api.group.bots.map(({ botId }) => botId)
+  if (which === 'removed') return { account: 'sample', held: [a, b, c, d] }
+  return {
+    account: 'sample',
+    lines: {
+      groupId: 'atlas', memberId: 'mina', version: 1,
+      seats: [
+        { botId: a, channelId: 'general', kind: 'ceo', powers: ['delegate', 'targets', 'schedule'] },
+        { botId: b, channelId: 'design', kind: 'department', reportsTo: a, powers: 'inherit' },
+        { botId: c, channelId: 'general', kind: 'project', reportsTo: b, powers: ['schedule'] },
+        { botId: d, channelId: 'general', kind: 'department', reportsTo: a, powers: [] }
+      ]
+    }
+  }
+}
 
 const panels: Record<string, Panel> = {
   create: 'create',

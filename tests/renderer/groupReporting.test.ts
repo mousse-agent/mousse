@@ -73,6 +73,13 @@ it('removes nothing that changed since it was shown, and shows what is there now
   expect(host.textContent).toBe('')
 })
 
+it('says which bots are held back once their place is gone, with nothing left to remove', async () => {
+  kept[GROUP] = { account: 'mine', held: [DESIGN] }
+  await mount()
+  expect(host.textContent).toContain('Iris')
+  expect(host.querySelectorAll('button')).toHaveLength(0)
+})
+
 it('can remove lines that can’t be opened', async () => {
   kept[GROUP] = { account: 'mine', unreadable: true }
   await mount()

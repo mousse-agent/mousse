@@ -72,8 +72,8 @@ export function GroupReporting({ groupId, bots }: { groupId: string; bots: Group
     }
   }
 
-  const { lines, unreadable } = shown
-  if (!lines && !unreadable && !alert) return null
+  const { lines, held, elsewhere, unreadable } = shown
+  if (!lines && !held && !elsewhere && !unreadable && !alert) return null
   const name = (botId: string) => bots.find((bot) => bot.botId === botId)?.name ?? 'A bot that left'
   const about = ({ botId, reportsTo }: ReportingSeat) => {
     const may = [...powersOf(lines!, botId)].map((power) => REPORTING_MAY[power])
@@ -85,10 +85,12 @@ export function GroupReporting({ groupId, bots }: { groupId: string; bots: Group
       title="Who reports to whom"
       description={
         asking
-          ? 'Your bots stay in the Group, but stop giving each other work by themselves.'
+          ? 'Your bots stay in the Group and answer people. They no longer ask each other anything by themselves.'
           : unreadable
             ? 'Can’t be read right now. Your bots here don’t answer until it can, or until you remove it.'
-            : undefined
+            : elsewhere
+              ? 'Your bots here also keep to what you set on another of your computers. Change that there.'
+              : undefined
       }
       action={
         (lines || unreadable) &&
@@ -118,6 +120,9 @@ export function GroupReporting({ groupId, bots }: { groupId: string; bots: Group
     >
       {lines && inOrder(lines).map((seat) => (
         <SettingsRow key={seat.botId} className="group-bot-row" title={name(seat.botId)} description={about(seat)} />
+      ))}
+      {held?.map((botId) => (
+        <SettingsRow key={botId} className="group-bot-row" title={name(botId)} description="Has no place now. Asks no other bot by itself." />
       ))}
       {alert && (
         <p className="group-bot-alert" role="alert">
