@@ -215,6 +215,7 @@ it.each(['new login', 'first owner reply', 'edit after lost reply', 'unknown bef
         bots: [{ botId, ownerMemberId: memberId }], members: [{ memberId }, { memberId: asker }] }
       if (method === 'groups.channels.info') return { groupId, channelId, revision: '7',
         botIds: [botId], memberIds: [memberId, asker], adminsOnly: false }
+      if (method === 'groups.history') return { groupId, channelId, head: '6', messages: [] }
       throw Error(method)
     },
     async watch() { return {} },
