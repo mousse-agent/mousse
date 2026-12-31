@@ -17,7 +17,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:gui": "node scripts/ensure-deps.mjs && node scripts/gui-launch.mjs dev",
     "dev:mms": "node scripts/dev-mms.mjs",
-    "build": "node scripts/ensure-deps.mjs && node scripts/build-owned-process.mjs && electron-vite build && node scripts/build-cli.mjs",
+    "build": "node scripts/ensure-deps.mjs && node scripts/build-owned-process.mjs && node scripts/build-app.mjs",
     "build:cli": "node scripts/build-cli.mjs",
     "codex:pin": "node scripts/codex-pin.mjs",
     "build:pi-runtime": "node scripts/build-pi-runtime.mjs",
