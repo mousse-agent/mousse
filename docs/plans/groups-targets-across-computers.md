@@ -22,10 +22,13 @@ another of their computers may use them:
 2. **That only one computer keeps them.** With two, nobody can say which ones count, and the first may be off when the
    second is set up.
 
-**Recommended:** the bot's own key signs each call (section 3), and the Group's server chooses the one holder (section 4).
-Until both are there, section 2 holds.
+**Recommended:** the Group's server chooses the one holder (section 4), and then the bot's own key signs each call (section 3).
+Section 2 is what a version without them can do. It is no fallback: a version that knows the holder has no targets in a Group
+whose server doesn't.
 
-## 2. Until then: refuse
+## 2. Without them: refuse
+
+This is only for a version of Mousse that does not know the holder.
 
 | Case | What happens |
 |---|---|
@@ -59,9 +62,11 @@ checks that binding against the owner's own devices, so the server's word alone 
 
 ### One call
 
-1. The asking computer says what it wants to do: the bot, the method, a digest of the whole request and its operation ID.
-2. The keeping computer answers with a challenge: 32 random bytes and a time, 60 seconds ahead on its own clock. It keeps
-   the challenge in memory with everything from step 1 and the pairing it came over.
+1. The asking computer says what it wants to do: the bot, the method, a digest of the whole request and its operation ID. For
+   an operation that it tried before, also the holder's mark (section 4) that it was first made for.
+2. The holder answers with its mark and a challenge: 32 random bytes and a time, 60 seconds ahead on its own clock. It keeps
+   the challenge in memory with everything from step 1 and the pairing it came over. When the mark of an earlier try is not
+   its own, it refuses instead: that operation belongs to a list that is not in use any more.
 3. The asking computer's Groups client makes two fixed records with the same fields: one signed with the bot's key, one with
    the key of its own device in the Group. Each has a label of its own as its first field.
 4. The call goes out with both. The keeping computer **first takes the challenge out of its memory**, whatever comes
@@ -79,7 +84,7 @@ checks that binding against the owner's own devices, so the server's word alone 
 | A label for just this kind of record, with its version | It can't be used as a message, a command or a binding of the Group, nor those as a proof. The label is signed. The signing code's `Purpose` is not, so it protects nothing here, and no new one is needed |
 | The Group | Not for another Group |
 | The bot, and the key of the device that runs it | Not for another bot. The second signature keeps out a computer that ran the bot before and still has its key |
-| The keeping device's key | Not at another holder |
+| The holder's device key and its mark | Not at another holder, nor in a later period of the same one |
 | Both computers' proven IDs, and a digest of the pairing | A computer can't pass on a proof made elsewhere: the one that signed has to be the one that asks |
 | The method, a digest of the request, the operation ID | Not for another call, nor for the same one with other content |
 | The challenge and when it ends | Once, and soon |
@@ -89,7 +94,9 @@ cryptography. The client signs only these records, from fields that it checks, a
 (`bot_keys`) checks the running device and then gives out only the bot and its key, so it has to give out the device too.
 
 **A read** has no operation ID of its own, so it gets a random one. **A try after a lost answer** takes a new challenge and
-keeps its operation ID: the challenge stops a copy, the operation ID stops a second change. **A restart** of the keeping
+keeps its operation ID and its mark: the challenge stops a copy, the operation ID stops a second change, and the mark stops
+the same task from being made again in the empty list of a new holder. That is so for the holder's own bots too, also for
+work that is tried again later, such as the task of a handoff. **A restart** of the keeping
 computer forgets all challenges, and what was on its way is asked again.
 
 ### Bounds
@@ -101,7 +108,7 @@ more round trip between the computers, and one read of the bot's key.
 
 - **Not in every Group.** The server gives out bot keys only to a client that takes part in private conversations, and never
   in a Group whose first record names a keeper: there keys come through the log that the keeper confirms. In those Groups
-  the proof can't be checked, and section 2 stays. Changing that is a security change of its own.
+  the proof can't be checked, and bots on other computers stay refused. Changing that is a security change of its own.
 - It proves that this computer runs this bot. It does not prove what made the bot ask. Which person's words began a turn is
   the origin that handoffs carry, and that stays with the computer that runs the bot.
 - Whoever controls the computer that runs a bot can act as that bot. That is so today, in every channel the bot is in.
@@ -139,31 +146,36 @@ under way is cancelled.
 computer reads the row at start, when it can reach the Group again, after its own change, and with each call that uses it. A
 computer that still asks a former holder is refused there, and reads the row again.
 
-### The file belongs to one mark
+### One file for each mark
 
-The file with the targets carries the mark it was made under, inside what the OS vault closes. **A computer uses a file only
-while the row names this device and the very same mark.** It compares them for being equal, never for being newer. Each
-write and each cleanup also names its mark and leaves a file of another one alone. So a file from an earlier period stays
-closed, also when the same computer holds the targets again, and a late cleanup never deletes the new file.
+The targets of each period are in a file of their own, named by the mark and with the mark inside what the OS vault closes.
+**A computer uses only the file of the mark that the row shows now, and only while the row names this device.** It compares
+marks for being equal, never for being newer. Each write and each cleanup names its mark and touches no other file. So a file
+from an earlier period stays closed and whole, also when the same computer holds the targets again and writes a new one.
 
-**Setting up.**
+**Setting up.** When the row names this device already, after a take-over or an earlier setup, there is nothing to claim: the
+setup is saved under the mark that is there, in one write. Otherwise:
 
 1. The computer keeps on its disk what it is about to do: the setup, the mark it saw and the new mark.
 2. It claims with them.
 3. When the row names this device and the new mark, it saves the targets under that mark, in one write.
 
-If Mousse stops anywhere, it reads the row at the next start. Its new mark is there: it goes on with step 3. The mark it
-started from is still there: it claims again with the same operation. Any other mark: somebody else was first, and the setup
-is refused with `kept_elsewhere`. An answer that comes late is read the same way: the row counts and not the answer.
+If Mousse stops anywhere, it reads the row at the next start. This device and the new mark: it saves what is not saved yet. The
+mark it started from: it claims again with the same operation. This device and yet another mark: a later period began, so it
+saves nothing by itself, and the owner's Try again saves the setup under that one. Another device: somebody else was first,
+and the setup is refused with `kept_elsewhere`. An answer that comes late is read the same way: the
+row counts and not the answer.
 
 **In use.** The keeping computer already reads the Group from the server for each call, also for its own bots. It reads its
 row with it. So a former holder can't go on, on or off line.
 
 ### Letting go
 
-- **Release** is the owner's, from the holding computer. It says how many targets and tasks will be deleted. The server is
-  told first, and the file of that mark goes once the row shows another one. If Mousse stops in between, the file is not used
-  any more and goes at the next start.
+- **Release** is the owner's, from the holding computer. It says how many targets and tasks will be deleted. The computer first
+  keeps on its disk that it releases this mark, and with which next one. It deletes the file **only when it knows that its own
+  release went through:** the row shows the next mark it had made, or the server gives the first answer for that operation.
+  Another mark alone proves nothing, as somebody may have taken over first. Then the release was refused, and the file stays
+  closed, as after any take-over. While it can't be told, the file stays too.
 - Leaving, being removed, resetting or deleting the Group deletes the row. The file goes with the Group on that computer.
 - Moving targets to another computer with their content is not in this step. It needs a sealed copy between the two, and a
   change of holder that both sides see.
@@ -176,7 +188,8 @@ row with it. So a former holder can't go on, on or off line.
 - **It is only lost or broken:** the owner chooses "Keep targets here instead" on another computer. The page names the
   computer that has them, says that its targets stay there and that this one starts with none, and asks for the system
   check. No bot can do this, and no time that passes does it by itself: a computer that is off for a month is not gone.
-- Nothing brings the old targets back but the old computer.
+- Nothing brings the old targets back but the old computer. A closed file stays until the owner deletes it there, or the Group
+  goes from that computer.
 
 ### What an offline computer finds when it returns
 
@@ -193,12 +206,14 @@ nobody uses, and changes nothing for the new holder.
 
 ### Limits
 
-- **It needs a server that has these commands.** The client lists them only then. In a Group that never had a row, section 2
-  stays. Once a computer has seen a row or claimed one, a server without the commands means "can't be told": it refuses, for
-  its own bots too, until they are back. It never falls back to section 2.
+- **Targets need a server that has these commands.** From the first version that knows the holder, nothing is set up, read or
+  changed in a Group whose server lacks them, not even by the holder's own bots. It says that the Group's server needs an
+  update. There is no way around it: a computer that is new to a Group can't tell a server that never had the commands from one
+  that lost them, and guessing would allow a second list. What is on the disk stays there and works again with the commands.
+  Whoever runs a Group's server themselves has to update it first.
 - **Only versions that know the holder keep to it.** An older Mousse with targets goes on with its own bots and knows of no
-  row. "One holder" is therefore a promise from the first version that has the commands. If that is the first version with
-  targets at all, there is no older one to think of.
+  row. "One holder" is therefore a promise from the first version that has it. If that is the first version with targets at
+  all, there is no older one to think of, and section 2 is never needed.
 - **Computers that kept targets before.** The first one that claims becomes the holder, and its file gets the mark. If two had
   some, the second one is told, and stops as in the table above.
 - **A Group's server that was set back to an older file.** mousse-spaces does not support that: it could bring back access
@@ -216,8 +231,9 @@ nobody uses, and changes nothing for the new holder.
 |---|---|
 | The proof can't be checked: server away, too old, or no binding | Refused, nothing read or changed |
 | The bot moved, was disabled or removed during a call | Seen at the last look before the write: nothing is written. After that look: this one change stays, and the next call is refused |
-| The answer to a change was lost, or access ended after it | "Not known". The same operation, with a new challenge, gives the answer while it is the item's latest change. When something else changed the item since, it says so, and the bot reads the item again. It is never made twice |
+| The answer to a change was lost, or access ended after it | "Not known". The same operation, with a new challenge, gives the answer while it is the item's latest change. When something else changed the item since, it says so, and the bot reads the item again. When another period of holding began since, it is refused, and nobody knows whether it was in the old list. It is never made twice |
 | The keeping computer is off | The bot says that it can't read targets now. Never an old copy |
+| The server has no commands for a holder, or lost them | No targets in that Group, until it has them |
 | The server can't be reached | No claim, no take-over, and the holder answers nobody |
 
 ## 6. One shape with the other server changes
@@ -250,8 +266,9 @@ earlier try may still get through.
 
 **Order,** each step useful by itself:
 
-1. **Claim, and the mark in the file.** Every use checks the row. That ends two holders. A lost computer is dealt with by
-   removing its device from the Group or the Mousse ID, and then claiming.
+1. **Claim, and a file for each mark.** Every use checks the row, and a server without the commands means no targets. That ends
+   two holders. A lost computer is dealt with by removing its device from the Group or the Mousse ID, and then claiming. It
+   ships with the first version that has targets, so the questions to other computers in section 2 need not ship at all.
 2. **Release and take-over,** for a computer that is to stay in the Group.
 3. **The proof.** Only this opens targets to bots on other computers, after a security review of its own.
 
@@ -276,6 +293,7 @@ Each test of a refusal starts from a case that works, and changes one thing. So 
 | Not another thing | Each record sent as a Group command, message or binding, as the other record, and each of those as a record: refused | Client, server |
 | Ends with the bot | The bot is removed or its device revoked before the last look: nothing is written. After it: that one change stays, and the next call is refused | Desktop, real |
 | Ends with Full | Full access is taken away between challenge and call, and before the last look: refused. Given again: a new challenge works, the old one doesn't | Desktop, real |
+| A later period | The answer to a new task is lost, another computer takes over, and the same operation comes again: refused, and no task in the new list. The same when the first computer takes over again, and for a handoff's task on the holder itself | Desktop, real |
 | One change | The answer is lost and the same operation comes with a new challenge: one change and its answer. With another change in between: no second change, and the bot is told to read again | Desktop, real |
 | Restart | The holder restarts between challenge and call: refused, then the next try works | Desktop |
 | One holder | Many claims at one moment from two devices: one wins, each other one is told, over many rounds | Server |
@@ -284,16 +302,19 @@ Each test of a refusal starts from a case that works, and changes one thing. So 
 | Lost answer to a claim | The same operation again: the same row and mark. With another request: refused. The answer comes only after a take-over: the row counts | Server, desktop |
 | Only the owner | A bot's key, an admin, another member and a revoked device try each command: refused, and none can read the row | Server |
 | Setup stops half way | Mousse stops after each of the three steps: the next start finishes it, or says that another was first | Desktop |
-| Release stops half way | Mousse stops after the server's yes and before the file is gone. Another computer claims, and the first takes over again: it starts empty, and the late cleanup leaves the new file | Desktop, server |
+| Setup by the holder | After a take-over, and a second setup on the same holder: saved without a claim, also when Mousse stops before the save. A setup left over from an earlier period of the same computer saves nothing until the owner tries again | Desktop, server |
+| Release stops half way | Mousse stops after the server's yes and before the file is gone. Another computer claims, and the first takes over again: it starts empty, the late cleanup deletes the old file and leaves the new one | Desktop, server |
+| A release that lost | A take-over wins, the release is refused, and Mousse stops before it hears so: the file is still there after the start. The same while the server can't be reached | Desktop, server |
+| A file for each mark | Hold, lose and hold again on one computer: both files are there, and only the new one is used. Mousse stops before and after the new file is written | Desktop |
 | Each use looks | A former holder's own bot reads and changes, after a take-over and without a restart: refused | Desktop, real |
 | Removed with its owner | The owner leaves, or the Group is reset: the row and its receipts are gone | Server |
 | A Group that exists | The commands on a Group file that already has used operation IDs of mutes: they work | Server |
 | One ID, one use | An operation ID of a mute, then for a claim from the same device, and the other way: refused | Server |
-| Groups with a keeper | The proof is refused as not supported, nothing is asked twice, and section 2 holds | Client, server |
+| Groups with a keeper | The proof is refused as not supported and nothing is asked twice. The holder's own bots go on | Client, server |
 | Suspended | The holder's account is suspended for a time: a claim is refused, a take-over works, and without one it goes on afterwards | Server |
 | Gone for good | The holder's device is revoked: a claim works. It is only off: a claim is refused, a take-over with the mark shown works, with an old mark not | Server, real |
 | Comes back | A former holder returns after a take-over: it answers nobody, writes nothing and merges nothing | Real |
-| Older server | One that never had the commands: section 2 holds. One that had them and lost them: refused, also for the holder's own bots, until they are back | Client, real |
+| Older server | One that never had the commands, and one that had them and lost them, each with a computer that knows the Group and one that is new to it: no setup and no use anywhere. With the commands: the same setup works | Client, real |
 | Self-hosted | Two computers as two users: a row each, neither sees the other's. Two devices of one user: one row | Server, real |
 | No answers cancelled | A claim while a bot answers: the answer goes out | Server |
 
@@ -307,13 +328,14 @@ Before the proof ships, its record and the place of the challenge need a securit
    without targets. Recommended: yes.
 2. **The Group's server chooses the holder** (section 4)? It learns which of your devices keeps targets, and nothing about
    them. Recommended: yes, and first.
-3. **When to ship the holder:** with the first version that has targets? Then no version ever keeps them without it.
-   Recommended: yes, step 1 of the order in section 6. The other way, two lists for one Group stay possible for people who
-   set up on two computers before they update.
+3. **When to ship the holder:** with the first version that has targets, and with no targets in Groups whose server has not
+   been updated? Then there is never a second list. The price: targets wait for the server change, and for everybody who runs
+   a server of their own to update it. Recommended: yes. The other way, targets come earlier, and people who set up on two
+   computers can end up with two lists for one Group.
 4. **A holder that is lost:** only your own choice on another computer, with a system check, and it starts empty.
    Recommended: yes. The other way is a time after which it counts as gone, and then a long holiday would lose targets.
-5. **Until then** bots on other computers stay without targets, and a setup waits for a computer that can't confirm.
-   Recommended: yes.
+5. **Until the proof is there,** bots on other computers stay without targets. Recommended: yes. If targets ship before the
+   holder after all, a setup also waits for a computer that can't confirm (section 2).
 
 **Considered and left out:** the owner naming which computer acts for which bot. It needs no Rust, but it proves nothing about
 who runs the bot, and it stays after the reason for it is gone.
