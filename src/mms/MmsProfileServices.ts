@@ -207,6 +207,10 @@ import { HostedGroups } from './groups/hosted/HostedGroups'
 import { groupPermissionSource } from './groups/runtime/source'
 import { GroupSetups } from './groups/setup/GroupSetups'
 import { setupSections } from './groups/setup/sections'
+import { createChannelAccessSection } from './groups/access/accessSection'
+import { createCheckinsSection } from './groups/checkins/section'
+import { createReportingSection } from './groups/reporting/reportingSection'
+import { createTargetsSection } from './groups/targets/section'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import {
@@ -2193,8 +2197,7 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       codec: createSecretCodec,
       home: (groupId, botId) => this.groupResponders.home(groupId, botId),
-      // No bot manages another until its owner approved who reports to whom.
-      manages: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, still: () => true })
+      manages: (ask) => this.reportingLines.permit(ask)
     })
     this.channelSchedules = new ChannelSchedules({
       groups: this.groups,
@@ -2336,7 +2339,12 @@ export class MmsProfileServices {
         groups: this.groups,
         permissions: (groupId, signal) => permissions.resolve(this.profileId, groupId, signal),
         joined: (groupId, mousseBotId) => this.groupResponders.personalIn(groupId, mousseBotId),
-        sections: setupSections({}),
+        sections: setupSections({
+          access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
+          reporting: createReportingSection({ reportingLines: this.reportingLines }),
+          targets: createTargetsSection({ targets: this.groupTargets }),
+          checkins: createCheckinsSection({ schedules: this.channelSchedules })
+        }),
         changed: (mousseBotId) => this.events.emit({
           channel: 'protocol:event',
           data: { type: 'ui.notify', data: { kind: 'groups.setup', mousseBotId, profileId: this.profileId } }
