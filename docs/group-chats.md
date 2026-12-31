@@ -341,7 +341,8 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
 
 The owner of several bots in a Group can say who reports to whom: one CEO, departments that report to it, and projects
 that report to a department (`src/mms/groups/reporting/ReportingLines.ts`). They are set by an approved Group setup.
-No bot, tool, window method or other device can change them.
+No bot, tool or other device can change them. **Group settings > Bots > Who reports to whom** shows them, and its owner can
+remove them there, also offline.
 
 - **Powers:** give tasks, set targets, hand work on, plan check-ins and start tools. The CEO's list is the most the owner
   allows. Every other bot has what its own list and the list of each bot above it both hold, or all of its manager's.
@@ -351,7 +352,11 @@ No bot, tool, window method or other device can change them.
   stuck can always go to the one above it.
 - In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
 - They give no right in the Group. Who can use a bot, its place in a channel and the owner's approvals are checked as before.
-- They are kept on this computer, for this account, closed by the OS vault. A file that does not open allows nothing.
+- They are kept on this computer, for this account, closed by the OS vault. A file that does not open allows nothing, and
+  this owner's bots in that Group answer nobody until it opens or is removed.
+- A bot of the same owner that runs on another computer is not held to them.
+- A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
+- A second setup never replaces lines that are there. They have to be removed first.
 
 ### Earlier personal bots
 
