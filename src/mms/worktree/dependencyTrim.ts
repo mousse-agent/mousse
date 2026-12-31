@@ -34,16 +34,37 @@ interface Rebuildable {
   beside?: readonly string[]
   /** An entry directly in it that the tool does not put there, so a person or an agent did: the folder stays. */
   unless?: (entry: string) => boolean
-  /** The folders in it that go even then. */
+  /**
+   * What a person or an agent keeps in it, at any depth, by its name and those `beside` it: the folder stays. Left out for
+   * a folder with a name only its tool uses, which nobody takes for a place to keep things.
+   */
+  work?: (entry: string, beside: ReadonlySet<string>) => boolean
+  /** Folders in it, at any depth, that the tool alone fills, with files of any name: nothing in them is `work`. */
+  own?: RegExp
+  /** The folders in it that go even then, when nothing in them is `work`. */
   parts?: RegExp
 }
 
-/** Settings, keys, databases and uploads: work wherever they are. Windows itself leaves a Thumbs.db. */
-const PERSONAL = /^(?!thumbs\.db$)(\.env.*|uploads?|pyvenv\.cfg|(.*\.)?local(\..*)?|.*\.(db|sqlite3?|pem|key|p12|pfx|jks|keystore))$/i
-/** Notes, scripts and logs. Agents keep theirs in build folders because Git ignores those. Not CMake's own two. */
-const NOTES = /^(?!cmakecache\.txt$|install_manifest).*\.(md|txt|sh|log|csv|patch|diff|bak)$/i
-const personal = (entry: string): boolean => PERSONAL.test(entry)
+/** Settings, keys, databases, documents and uploads: work wherever they are. Windows itself leaves a Thumbs.db. */
+const PERSONAL = new RegExp(`^(?!thumbs\\.db$)(${[
+  '\\.env.*|.*\\.env|\\.(npmrc|netrc|pypirc|pgpass)|(.*\\.)?local(\\..*)?|(credentials|secrets?)\\.(json|ya?ml|toml|ini|txt)',
+  'id_(rsa|dsa|ecdsa|ed25519)|.*\\.(pem|key|p12|pfx|jks|keystore|gpg|kdbx)',
+  '.*\\.(db3?|sqlite3?|duckdb|mdb|sql)',
+  '.*\\.(ipynb|docx?|xlsx?|pptx?|od[ts])|uploads?|pyvenv\\.cfg'
+].join('|')})$`, 'i')
+/** Notes, scripts and logs. Agents keep theirs in build folders because Git ignores those. Not a licence, and not CMake's own two. */
+const NOTES = /^(?!cmakecache\.txt$|install_manifest|ofl\.|.*(licen[cs]e|copying|copyright|notices?\b)).*\.(md|txt|sh|log|csv|patch|diff|bak)$/i
 const personalOrNotes = (entry: string): boolean => PERSONAL.test(entry) || NOTES.test(entry)
+/** What a package or a site brings along: its readme and changelog, what it tells robots, and what Next writes of a page beside it. */
+const SHIPPED = /^(readme\b.*|changelog\b.*|(robots|humans|ads|app-ads|security|llms(-full)?)\.txt|__next\..*)$/i
+const personalOrNotesInSite = (entry: string, beside: ReadonlySet<string>): boolean =>
+  personalOrNotes(entry) && !SHIPPED.test(entry) && !(/\.txt$/i.test(entry) && beside.has(entry.replace(/\.txt$/i, '.html')))
+/** Deeper in, these are as often parts of the program: `strategies/local.js`, `routes/uploads/index.js`. */
+const PROGRAM = /^(local|uploads?)(\.(d\.)?[cm]?[jt]sx?(\.map)?)?$/i
+const UPLOADS = /^uploads?$/i
+const COMPILED = /\.([cm]?[jt]sx?|map|class|pyc)$/i
+/** Packages as installed, which hold files of any name. */
+const PACKAGES = /^(node_modules|site-packages|dist-packages)$/i
 /** Cargo's folders in `target`: the two usual profiles, and one per platform built for. */
 const CARGO = /^(debug|release|doc|(x86_64|aarch64|i\d86|arm\w*|thumb\w*|riscv\w*|wasm32)-[\w-]+)$/i
 const CARGO_FILES = /^(package|tmp|cachedir\.tag|\.rustc_info\.json|\.rustdoc_fingerprint\.json|\.future-incompat-report\.json)$/i
@@ -59,27 +80,28 @@ const REBUILDABLE: readonly Rebuildable[] = [
   { names: ['node_modules', '__pycache__', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nox'] },
   { names: ['.next', '.nuxt', '.svelte-kit', '.parcel-cache', '.vite', '.angular'], beside: ['package.json'] },
   // Nuxt's and Nitro's; the name alone could be anyone's.
-  { names: ['.output'], holds: 'nitro.json', beside: ['package.json'], unless: personal },
+  { names: ['.output'], holds: 'nitro.json', beside: ['package.json'], work: personalOrNotesInSite },
   // `turbo link` keeps its settings there.
   { names: ['.turbo'], beside: ['package.json'], unless: (entry) => entry.toLowerCase() === 'config.json' },
-  // A site's own robots.txt or licence is no note.
-  { names: ['out', 'dist', 'build'], beside: ['package.json'], unless: personal },
-  { names: ['target'], beside: ['Cargo.toml'], unless: (entry) => !CARGO.test(entry) && !CARGO_FILES.test(entry), parts: CARGO },
-  { names: ['target'], beside: ['pom.xml'], unless: personalOrNotes },
-  { names: ['build'], beside: [...GRADLE, 'pubspec.yaml'], unless: personalOrNotes },
+  { names: ['out', 'dist', 'build'], beside: ['package.json'], work: personalOrNotesInSite },
+  { names: ['target'], beside: ['Cargo.toml'], unless: (entry) => !CARGO.test(entry) && !CARGO_FILES.test(entry), work: personalOrNotes, own: /^(build|deps|incremental|\.fingerprint|package|bundle)$/i, parts: CARGO },
+  { names: ['target'], beside: ['pom.xml'], work: personalOrNotes, own: /^((test-)?classes|generated-.*|.*-reports|reports|site|apidocs|dependency|META-INF|WEB-INF)$/i },
+  { names: ['build'], beside: [...GRADLE, 'pubspec.yaml'], work: personalOrNotes, own: /^(intermediates|generated|resources|reports|.*-results|logs|mapping|sdk-dependencies|docs|ios|macos|linux|windows|web|flutter_assets)$/i },
   // A Gradle home kept in the project holds its settings and passwords.
   { names: ['.gradle'], beside: GRADLE, unless: (entry) => /^(gradle\.properties|init\..*)$/i.test(entry) },
   { names: ['.build'], beside: ['Package.swift'] },
   { names: ['.dart_tool'], beside: ['pubspec.yaml'] },
-  { holds: 'CMakeCache.txt', beside: ['CMakeLists.txt'], unless: personalOrNotes },
+  { holds: 'CMakeCache.txt', beside: ['CMakeLists.txt'], work: personalOrNotes, own: /^(CMakeFiles|Testing|_deps|_CPack_Packages|vcpkg_installed)$/i },
   // A Python environment, when a file beside it says what was installed. One without is somebody's only list of it, and
   // one with more in it than Python puts there has a project or an edited checkout (`src`) inside.
   { holds: 'pyvenv.cfg', beside: ['requirements.txt', 'pyproject.toml', 'Pipfile', 'setup.py'], unless: (entry) => !PYTHON.test(entry) },
   // The tool that made it says it is a cache (https://bford.info/cachedir/).
-  { holds: 'CACHEDIR.TAG', signature: 'Signature: 8a477f597d28d172789f06886806bc55', unless: personalOrNotes }
+  { holds: 'CACHEDIR.TAG', signature: 'Signature: 8a477f597d28d172789f06886806bc55', work: personalOrNotes }
 ]
 /** A folder renamed aside for deletion: `<name>.mousse-trim-<12 hex>` (a catalogue folder, or a project's own). */
 const ASIDE = /^[^/\\]+\.mousse-trim-[0-9a-f]{12}$/i
+/** Folders read at the same time, looking for what must stay. */
+const READERS = 8
 /** Folders named in one Git command, which on Windows takes 32,767 characters. */
 const GIT_FOLDERS = 100
 const foldCase = process.platform === 'win32' || process.platform === 'darwin'
@@ -113,6 +135,12 @@ async function rebuildable(root: string, folder: string): Promise<Rebuildable | 
   return undefined
 }
 
+/** What counts as `work` in `folder` when it is one of the `parts` of the folder it is in. */
+async function partOf(root: string, folder: string): Promise<Rebuildable | undefined> {
+  const whole = await rebuildable(root, dirname(folder))
+  return whole?.parts?.test(nameOf(folder)) ? { work: whole.work, own: whole.own } : undefined
+}
+
 /**
  * Mount points as `/proc/self/mountinfo` lists them (Linux), which also shows bind mounts that `lstat` cannot tell
  * apart. Undefined elsewhere. Throws when the table cannot be read on Linux, so nothing is trimmed without it.
@@ -133,27 +161,39 @@ async function holdsMount(root: string, mounts: readonly string[] | undefined): 
   return mounts.some((mount) => mount.startsWith(real + sep)) ? 'The worktree holds a mount' : undefined
 }
 
-/** The first folder at or below `path` that is a Git checkout of its own. What an install put in a `node_modules` there is not looked at. */
-async function checkoutIn(path: string): Promise<string | undefined> {
-  const pending = [path]
-  for (const folder of pending) {
-    // One that went meanwhile holds nothing; one that cannot be read may hold a checkout.
+const isGit = (name: string): boolean => name === '.git' || foldCase && name.toLowerCase() === '.git'
+
+/**
+ * What nothing makes again in the folder at `top`, at any depth and in any packages in it: a Git checkout (a clone, or a
+ * submodule's or worktree's `.git` file), or what `kind` calls `work`. Links are not followed: only the link would go.
+ */
+async function keptIn(top: string, kind: Rebuildable | undefined): Promise<{ at: string; checkout: boolean } | undefined> {
+  const pending = [{ folder: top, tool: false, uploads: false }]
+  let found: { at: string; checkout: boolean } | undefined
+  const read = async ({ folder, tool, uploads }: typeof pending[number]): Promise<void> => {
+    // One that went meanwhile holds nothing; one that cannot be read may hold anything.
     const entries = await readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error })
-    if (entries.some(({ name }) => name === '.git')) return folder
-    for (const entry of entries) if (entry.isDirectory() && entry.name !== 'node_modules') pending.push(join(folder, entry.name))
+    if (entries.some(({ name }) => isGit(name))) { found = { at: folder, checkout: true }; return }
+    const work = tool ? undefined : kind?.work
+    const beside = new Set(work && entries.map(({ name }) => name))
+    for (const entry of entries) {
+      const { name } = entry, inside = entry.isDirectory()
+      if (work && (uploads ? !inside && !COMPILED.test(name) : work(name, beside) && !PROGRAM.test(name))) found ??= { at: join(folder, name), checkout: false }
+      if (inside) pending.push({ folder: join(folder, name), tool: tool || PACKAGES.test(name) || Boolean(kind?.own?.test(name)), uploads: uploads || UPLOADS.test(name) })
+    }
   }
-  return undefined
+  while (pending.length && !found) await Promise.all(pending.splice(-READERS).map(read))
+  return found
 }
 
 /**
  * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a linked `node_modules`, or a real folder Git
  * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A folder other than
  * `node_modules` (build output, or a project's own name) with a `.git` directly in it is a checkout of its own (a
- * gh-pages worktree, say), and one with a `.git` further down holds one, as Swift and CMake keep what they fetched: a
- * person may have worked in it, so it goes only when a person `named` the folder. One that also holds what no build writes
- * stays, but for its `parts`.
+ * gh-pages worktree, say). One with a checkout or somebody's work further down (`keptIn`) stays too, but for its `parts`,
+ * and goes only when a person `named` the folder. Without `deep`, further down is not looked at.
  */
-async function problem(root: string, folder: string, whole: boolean, rootDevice: number, named = false): Promise<{ reason: string; parts?: string[] } | { link: boolean }> {
+async function problem(root: string, folder: string, whole: boolean, rootDevice: number, { named, deep = true }: { named?: boolean; deep?: boolean } = {}): Promise<{ reason: string; parts?: string[] } | { link: boolean }> {
   const path = resolve(root, folder)
   try { await assertLifecyclePathAsync(root, dirname(path)) } catch { return { reason: `A folder above ${folder} is a link` } }
   let stat
@@ -163,18 +203,16 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
   if (!stat.isDirectory() || !whole) return { reason: `${folder} is not a folder Git ignores whole` }
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
   if (!await mayDeleteInAsync(path)) return { reason: `Mousse may not delete files in ${folder}` }
-  if (nameOf(folder) === 'node_modules') return { link: false }
-  let entries: string[]
-  let checkout
   try {
-    entries = await readdir(path)
-    checkout = named ? entries.includes('.git') ? path : undefined : await checkoutIn(path)
+    const entries = await readdir(path), beside = new Set(entries)
+    if (entries.some(isGit)) return { reason: `${folder} is a Git checkout` }
+    const kind = await rebuildable(root, folder) ?? await partOf(root, folder)
+    const theirs = entries.find((entry) => kind?.unless?.(entry) || kind?.work?.(entry, beside))
+    const found = theirs !== undefined ? { at: join(path, theirs), checkout: false } : named || !deep ? undefined : await keptIn(path, kind)
+    if (!found) return { link: false }
+    const reason = found.checkout ? `${relative(root, found.at).split(sep).join('/')} is a Git checkout` : `${folder} also holds ${relative(path, found.at).split(sep).join('/')}`
+    return { reason, parts: entries.filter((entry) => kind?.parts?.test(entry)).map((entry) => `${folder}/${entry}`) }
   } catch { return { reason: `${folder} could not be read` } }
-  if (checkout) return { reason: `${relative(root, checkout).split(sep).join('/')} is a Git checkout` }
-  const kind = await rebuildable(root, folder)
-  const theirs = kind?.unless && entries.find(kind.unless)
-  if (theirs) return { reason: `${folder} also holds ${theirs}`, parts: entries.filter((entry) => kind.parts?.test(entry)).map((entry) => `${folder}/${entry}`) }
-  return { link: false }
 }
 
 /**
@@ -182,9 +220,10 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
  * whole only when Git ignores all of it) that the catalogue has (`REBUILDABLE`), with nothing in them tracked, each checked
  * as `problem` says. A linked `node_modules` counts too, and only the link would go; any other link is left, as no build
  * makes it again. `extra`: the project's own folder names (Settings → Storage → Extra folders to trim), which count at any
- * depth when Git ignores the whole folder.
+ * depth when Git ignores the whole folder. Not `deep`: a quick look for a list, never for a delete, which leaves out what is
+ * further down in each folder.
  */
-export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined, extra: readonly string[] = []): Promise<TrimCheck> {
+export async function checkTrimFolders(worktree: string, mounts: readonly string[] | undefined, extra: readonly string[] = [], deep = true): Promise<TrimCheck> {
   const listed = parseIgnoredListing(await readOnlyGitAsync(worktree, [...IGNORED_LISTING_ARGS], LISTING_MAX_BUFFER))
   const extraNames = new Set(extra.map(nameOf))
   const candidates: Array<{ folder: string; whole: boolean; named: boolean }> = []
@@ -209,7 +248,7 @@ export async function checkTrimFolders(worktree: string, mounts: readonly string
   // A folder that stays may add its parts to the end.
   for (const { folder, whole, named } of candidates) {
     if (tracked.some((path) => path === folder || path.startsWith(`${folder}/`))) { result.skipped.push({ folder, reason: `${folder} has tracked files` }); continue }
-    const found = await problem(worktree, folder, whole, rootDevice, named)
+    const found = await problem(worktree, folder, whole, rootDevice, { named, deep })
     if ('link' in found) { result.folders.push({ folder, link: found.link, ...(named ? { named } : {}) }); continue }
     result.skipped.push({ folder, reason: found.reason })
     for (const part of found.parts ?? []) candidates.push({ folder: part, whole: true, named: false })
@@ -256,7 +295,7 @@ export async function moveTrimFoldersAside(root: string, folders: readonly TrimF
   const mounted = await holdsMount(root, mounts)
   if (mounted) return { ...result, skipped: folders.map(({ folder }) => ({ folder, reason: mounted })) }
   for (const { folder, link, named } of folders) {
-    const found = await problem(root, folder, !link, rootDevice, named)
+    const found = await problem(root, folder, !link, rootDevice, { named })
     const busy = inUse()
     if (busy) { result.skipped.push({ folder, reason: busy }); break }
     if ('reason' in found) { result.skipped.push({ folder, reason: found.reason }); continue }

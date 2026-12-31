@@ -98,17 +98,17 @@ describe('the catalogue of folders a build or an install makes again', () => {
     ...['.next', '.nuxt', '.svelte-kit', '.parcel-cache', '.vite', '.angular'].map((folder) => ({ folder, files: { 'cache/data': 'x' }, beside: 'package.json' })),
     { folder: '.output', files: { 'nitro.json': '{}', 'server/index.mjs': 'x' }, beside: 'package.json' },
     { folder: '.turbo', files: { 'cache/a.tar.zst': 'x' }, beside: 'package.json' },
-    { folder: 'dist', files: { 'index.html': 'x', 'robots.txt': 'x', 'main.js.LICENSE.txt': 'x' }, beside: 'package.json' },
-    { folder: 'target', files: { 'debug/app': 'x', 'x86_64-linux-android/release/app': 'x', '.rustc_info.json': '{}' }, beside: 'Cargo.toml' },
-    { folder: 'target', files: { 'classes/App.class': 'x', 'app-1.0.jar': 'x' }, beside: 'pom.xml' },
+    { folder: 'dist', files: { 'index.html': 'x', 'robots.txt': 'x', 'main.js.LICENSE.txt': 'x', 'README.md': 'x', 'licenses/font/OFL.txt': 'x', 'about.html': 'x', 'about.txt': 'x', 'routes/uploads/index.js': 'x', 'auth/local.js': 'x', 'server/node_modules/dep/test/key.pem': 'x' }, beside: 'package.json' },
+    { folder: 'target', files: { 'debug/app': 'x', 'debug/build/openssl-sys-1/out/certs/key.pem': 'x', 'package/app-1.0.0/NOTES.md': 'x', 'doc/COPYRIGHT.txt': 'x', 'x86_64-linux-android/release/build/a/out/notes.txt': 'x', '.rustc_info.json': '{}' }, beside: 'Cargo.toml' },
+    { folder: 'target', files: { 'classes/App.class': 'x', 'classes/keys/test.pem': 'x', 'surefire-reports/AppTest.txt': 'x', 'app-1.0.jar': 'x' }, beside: 'pom.xml' },
     ...['build.gradle', 'build.gradle.kts', 'settings.gradle', 'settings.gradle.kts'].flatMap((beside) => [
-      { folder: 'build', files: { 'outputs/app.apk': 'x' }, beside }, { folder: '.gradle', files: { '8.11.1/checksums/x.lock': 'x', 'file-system.probe': 'x' }, beside }
+      { folder: 'build', files: { 'outputs/app.apk': 'x', 'outputs/logs/merger-report.txt': 'x', 'outputs/mapping/release/usage.txt': 'x', 'intermediates/symbols/R.txt': 'x' }, beside }, { folder: '.gradle', files: { '8.11.1/checksums/x.lock': 'x', 'file-system.probe': 'x' }, beside }
     ]),
     { folder: '.build', files: { 'build.db': 'x', 'debug/App': 'x' }, beside: 'Package.swift' },
     { folder: 'build', files: { 'app/outputs/app.apk': 'x' }, beside: 'pubspec.yaml' },
     { folder: '.dart_tool', files: { 'package_config.json': '{}' }, beside: 'pubspec.yaml' },
-    { folder: 'cmake-out', files: { 'CMakeCache.txt': 'x', 'install_manifest.txt': 'x', Makefile: 'x' }, beside: 'CMakeLists.txt' },
-    { folder: 'py-env', files: { 'pyvenv.cfg': 'home = /usr/bin', 'bin/python': 'x', 'lib/site.py': 'x', '.gitignore': '*' }, beside: 'requirements.txt' },
+    { folder: 'cmake-out', files: { 'CMakeCache.txt': 'x', 'install_manifest.txt': 'x', Makefile: 'x', 'lib/CMakeFiles/progress.txt': 'x', 'Testing/Temporary/LastTest.log': 'x' }, beside: 'CMakeLists.txt' },
+    { folder: 'py-env', files: { 'pyvenv.cfg': 'home = /usr/bin', 'bin/python': 'x', 'lib/python3/site-packages/certifi/cacert.pem': 'x', '.gitignore': '*' }, beside: 'requirements.txt' },
     { folder: 'tool-cache', files: { 'CACHEDIR.TAG': TAG, 'objects/a': 'x' } }
   ]
   /** A repository that ignores every kind by name (so also a link of that name), and `make` run for each kind in a folder of its own. */
@@ -158,6 +158,16 @@ describe('the catalogue of folders a build or an install makes again', () => {
   it.each<[string, Record<string, string>, string[]]>([
     ['an .env in dist', { 'package.json': '{}', 'dist/index.js': 'x', 'dist/.env': 'SECRET=1' }, []],
     ['a database in build', { 'package.json': '{}', 'build/index.js': 'x', 'build/app.sqlite3': 'x' }, []],
+    ['a database deep in build', { 'package.json': '{}', 'build/bundle.js': 'x', 'build/data/app.sqlite3': 'x' }, []],
+    ['settings deep in build', { 'package.json': '{}', 'build/bundle.js': 'x', 'build/conf/.env.local': 'x' }, []],
+    ['a key deep in out', { 'package.json': '{}', 'out/index.js': 'x', 'out/a/b/c/id_ed25519': 'x' }, []],
+    ['notes in dist', { 'package.json': '{}', 'dist/index.js': 'x', 'dist/notes.md': 'x' }, []],
+    ['uploads deep in dist', { 'package.json': '{}', 'dist/index.js': 'x', 'dist/public/uploads/photo.jpg': 'x' }, []],
+    ['a database a Cargo program left beside itself', { 'Cargo.toml': '', 'target/debug/app': 'x', 'target/debug/data/app.db': 'x', 'target/release/app': 'x' }, ['target/release']],
+    ['notes deep in a Gradle build', { 'build.gradle': '', 'build/outputs/apk/app.apk': 'x', 'build/outputs/notes.md': 'x' }, []],
+    ['a database deep in a Maven target', { 'pom.xml': '', 'target/classes/A.class': 'x', 'target/data/app.db': 'x' }, []],
+    ['results deep in a CMake build', { 'CMakeLists.txt': '', 'cmake-out/CMakeCache.txt': 'x', 'cmake-out/run/results.csv': 'x' }, []],
+    ['notes deep in a tagged cache', { 'tool-cache/CACHEDIR.TAG': TAG, 'tool-cache/a': 'x', 'tool-cache/b/notes.md': 'x' }, []],
     ['uploads in out', { 'package.json': '{}', 'out/index.js': 'x', 'out/uploads/photo.jpg': 'x' }, []],
     ['local settings in dist', { 'package.json': '{}', 'dist/index.js': 'x', 'dist/config.local.json': '{}' }, []],
     ['a signing key in a Gradle build', { 'build.gradle': '', 'build/outputs/app.apk': 'x', 'build/release.keystore': 'x' }, []],
@@ -197,12 +207,32 @@ describe('the catalogue of folders a build or an install makes again', () => {
   it.each([
     ['Package.swift', '.build', '.build/checkouts/parser'],
     ['CMakeLists.txt', 'cmake-out', 'cmake-out/_deps/parser-src'],
-    ['pubspec.yaml', 'build', 'build/ios/SourcePackages/checkouts/parser']
-  ])('keeps build output of %s with a checkout a build put deep in it, which a person may have worked in', async (beside, folder, checkout) => {
+    ['pubspec.yaml', 'build', 'build/ios/SourcePackages/checkouts/parser'],
+    ['package.json', 'node_modules', 'node_modules/custom'],
+    ['package.json', 'node_modules', 'node_modules/.pnpm/custom@1/node_modules/@scope/custom/vendor/lib'],
+    ['package.json', 'build', 'build/node_modules/custom'],
+    ['requirements.txt', 'py-env', 'py-env/lib/python3/site-packages/custom'],
+    ['package.json', '.next', '.next/cache/custom']
+  ])('keeps what a build or an install made beside %s, %s, with the checkout %s in it, which a person may have worked in', async (beside, folder, checkout) => {
     const { repo } = repository()
     writeFileSync(join(repo, '.gitignore'), `${folder}\n`)
-    write(join(repo, beside)); write(join(repo, folder, 'CMakeCache.txt')); write(join(repo, checkout, '.git', 'HEAD'), 'ref: refs/heads/main')
-    expect(await checkTrimFolders(repo, ['/'])).toEqual({ folders: [], skipped: [{ folder, reason: `${checkout} is a Git checkout` }] })
+    write(join(repo, beside)); write(join(repo, folder, 'pyvenv.cfg')); write(join(repo, folder, 'CMakeCache.txt'))
+    if (beside !== 'requirements.txt') rmSync(join(repo, folder, 'pyvenv.cfg')); else rmSync(join(repo, folder, 'CMakeCache.txt'))
+    // A clone has a `.git` folder; a submodule and a worktree have a file.
+    for (const git of ['.git/HEAD', '.git']) {
+      rmSync(join(repo, checkout), { recursive: true, force: true }); write(join(repo, checkout, git), 'x')
+      expect(await checkTrimFolders(repo, ['/']), git).toEqual({ folders: [], skipped: [{ folder, reason: `${checkout} is a Git checkout` }] })
+    }
+  })
+
+  it('trims packages that link to a checkout elsewhere, which stays', async () => {
+    const { repo, outside } = repository()
+    write(join(repo, 'node_modules', 'dep', 'index.js')); write(join(outside, '.git', 'HEAD')); symlinkSync(outside, join(repo, 'node_modules', 'custom'), 'dir')
+    const { folders } = await checkTrimFolders(repo, ['/'])
+    const { moved } = await moveTrimFoldersAside(repo, folders, new TrimJournal(join(repo, '..', 'journal.json')), ['/'])
+    expect(moved.map(({ folder }) => folder)).toEqual(['node_modules'])
+    rmSync(moved[0]!.aside, { recursive: true })
+    expect(existsSync(join(outside, '.git', 'HEAD'))).toBe(true)
   })
 
   it('trims a name the project added at any depth, project file or not, with the checkouts in it', async () => {
