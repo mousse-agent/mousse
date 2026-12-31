@@ -191,6 +191,8 @@ export class ChannelHandoffs {
   private readonly tried = new Map<string, number>()
   /** By `Hand.id`, the question that work is still to be written from. */
   private readonly questions = new Map<string, { groupId: string; text: string }>()
+  /** By `Hand.id`, work of an earlier answer that could not be dropped when a later one came. It never opens. */
+  private readonly outdated = new Set<string>()
   /** By `Hand.id`, what an answer that is being written may rest on. */
   private readonly creators = new Map<string, { proof: CreatorProof; chain?: Chain }>()
 
@@ -420,6 +422,7 @@ export class ChannelHandoffs {
     const say = this.creators.get(id)
     this.creators.delete(id)
     const creator = say?.proof.still() ? say.proof : undefined
+    this.dropHeld(question.groupId, id)
     const account = this.owner()
     let kept: KeptHandoffs | undefined
     try {
@@ -465,10 +468,31 @@ export class ChannelHandoffs {
           })
         }
       })
+      this.outdated.delete(id)
       return said
     } catch (error) {
       console.warn('[groups] work for another channel could not be kept', { code: codeOf(error) })
       return takeLines(reply, (to) => `(Not given to ${nameOf(info, to)}: it could not be saved.)`)
+    }
+  }
+
+  /**
+   * Only the latest answer to a question gives work away. An earlier one that was cut off before anybody saw it may have
+   * been made with more than this one, so what it gave goes, and nothing is reported of the question itself.
+   */
+  private dropHeld(groupId: string, id: string): void {
+    try {
+      if (!this.owner()) throw refusal('unavailable')
+      this.edit(groupId, (kept) => {
+        const held = kept.hands.find((hand) => hand.id === id && hand.state === 'held')
+        if (!held) return
+        kept.hands = kept.hands.filter((hand) => hand !== held)
+        this.questions.delete(id)
+      })
+      this.outdated.delete(id)
+    } catch (error) {
+      this.outdated.add(id)
+      console.warn('[groups] work of an earlier answer could not be dropped', { code: codeOf(error) })
     }
   }
 
@@ -485,7 +509,7 @@ export class ChannelHandoffs {
       this.edit(groupId, (kept) => {
         const now = this.now()
         const held = kept.hands.find((hand) => hand.state === 'held' && hand.messageId === messageId && hand.from.botId === botId)
-        if (held && whole) held.state = 'open'
+        if (held && whole && !this.outdated.has(held.id)) held.state = 'open'
         else if (held) kept.hands = kept.hands.filter((hand) => hand !== held)
         const result = posted.length ? { text: posted.join('\n\n') } : { why: 'it did not answer' }
         for (const hand of kept.hands) {
