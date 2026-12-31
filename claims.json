@@ -31,6 +31,17 @@
       "expiresAt": "2026-12-30T18:53:56.254Z"
     },
     {
+      "task": "group-bot-channel-context",
+      "session": "pc-edd4ed-f5bd9b",
+      "machine": "pc-edd4ed",
+      "branch": "group-bot-channel-context",
+      "paths": [
+        "src/mms/groups/bots"
+      ],
+      "claimedAt": "2026-12-31T04:13:23.553Z",
+      "expiresAt": "2026-12-31T06:13:23.553Z"
+    },
+    {
       "task": "groups-attach-picker-paste",
       "session": "pc-edd4ed-9df231",
       "machine": "pc-edd4ed",
