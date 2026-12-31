@@ -50,6 +50,7 @@ it('shows only what each bot really may do, and removes it after a second press'
   await mount()
   expect(host.textContent!.indexOf('Nova')).toBeLessThan(host.textContent!.indexOf('Iris'))
   // Iris lists tools, which Nova does not have.
+  expect(host.textContent).toContain('gives tasks')
   expect(host.textContent).not.toContain('tools')
   await click('Remove who reports to whom')
   await click('Keep')

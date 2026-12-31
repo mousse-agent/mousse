@@ -163,7 +163,7 @@ Object.assign(window, {
 
 /** With `reporting=lines`, or `removed`: who reports to whom among the bots of `bots-group`. */
 function sampleReporting(which: string | null) {
-  const [a, b, c, d] = api.group.bots.map(({ botId }) => botId)
+  const [a, b, c, d] = api.group.bots.filter((bot) => bot.ownerMemberId === 'mina').map(({ botId }) => botId)
   if (which === 'removed') return { account: 'sample', held: [a, b, c, d] }
   return {
     account: 'sample',

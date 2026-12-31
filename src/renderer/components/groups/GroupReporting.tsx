@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { powersOf, REPORTING_MAY, type GroupReportingCalls, type ReportingLines, type ReportingSeat } from '../../../shared/groupReporting'
+import { powersOf, type GroupReportingCalls, type ReportingLines, type ReportingPower, type ReportingSeat } from '../../../shared/groupReporting'
 import type { GroupInfo } from '../../../shared/groups'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 
@@ -7,6 +7,11 @@ type Shown = GroupReportingCalls['groups.reporting.read'][1]
 const request = <M extends keyof GroupReportingCalls>(method: M, input: GroupReportingCalls[M][0]) =>
   window.mousse.platformRequest.request(method as never, input as never) as Promise<GroupReportingCalls[M][1]>
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
+
+/** What a bot does without asking. The setup card says it in full. */
+const DOES: Record<ReportingPower, string> = {
+  delegate: 'gives tasks', targets: 'sets targets', handoff: 'hands work on', schedule: 'plans check-ins', tools: 'starts its tools'
+}
 
 /** Each bot right after the one it reports to. */
 function inOrder({ seats }: ReportingLines): ReportingSeat[] {
@@ -76,8 +81,8 @@ export function GroupReporting({ groupId, bots }: { groupId: string; bots: Group
   if (!lines && !held && !elsewhere && !unreadable && !alert) return null
   const name = (botId: string) => bots.find((bot) => bot.botId === botId)?.name ?? 'A bot that left'
   const about = ({ botId, reportsTo }: ReportingSeat) => {
-    const may = [...powersOf(lines!, botId)].map((power) => REPORTING_MAY[power])
-    return `Reports to ${reportsTo === undefined ? 'you' : name(reportsTo)}. ${may.length ? `Without asking, it may ${may.join('; ')}.` : 'Asks before it does anything by itself.'}`
+    const may = [...powersOf(lines!, botId)].map((power) => DOES[power])
+    return `Reports to ${reportsTo === undefined ? 'you' : name(reportsTo)} · ${may.length ? `By itself: ${may.join(', ')}` : 'Always asks first'}`
   }
   return (
     <SettingsGroup
