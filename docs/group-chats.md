@@ -337,6 +337,31 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
 - A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
 - Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
 
+### Targets and tasks
+
+Your bots in a Group can share targets and tasks: a company target, the department targets under it and their project
+tasks (`src/mms/groups/targets/GroupTargets.ts`). They begin with a Group setup that you approve on its card. Each has one
+bot, a state (open, working, blocked, done or dropped), and may have a note, a day, a count to reach and the item it serves.
+
+**They are kept only on this computer**, closed by the OS vault. The Group's server, its other members and your other
+computers don't have them. People in a channel read only what a bot says there. A bot that another computer runs has none.
+
+| A bot | May |
+|---|---|
+| In its own channel | Read the targets and tasks of every bot of yours there |
+| For another channel | Read them only when your card said so. It can then tell them to everyone in its own channel |
+| Its own | Change the state, note and count, and add tasks for itself. Not its targets, nor the title or day it was given |
+| Those of a bot that reports to it | Add tasks and targets, as far as the reporting lines you approved let it. To change one it must be able to read it |
+
+- No bot can let itself or another one read more: only your approved card does.
+- The bot's place, yours in each channel and the account are read again at each call, and the reporting line once more right
+  before a change is kept. A target the bot may not read sounds the same as one that is not there.
+- A change names the revision it was made for. An older one is refused, so two bots never overwrite each other, and the same
+  change sent again after a lost answer is made once.
+- A setup saves all of its targets in one write. One that was stopped left none of them, and can be tried again.
+- Nothing is asked on a timer: `GroupTargets.onChange` tells of each change, and `list` with `after` gives what changed
+  while Mousse was closed. Leaving or deleting the Group deletes them.
+
 ### Earlier personal bots
 
 No permission, pending reply or session from when personal bots first answered in Groups carries over.
