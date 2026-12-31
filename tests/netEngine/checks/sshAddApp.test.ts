@@ -119,6 +119,12 @@ describe('phase1b.ssh-add-app', () => {
       )
   }
 
+  /**
+   * The labels of B's profiles after an add, asked at B itself: `begin` again would be a sixth SSH connection within
+   * 30 s, which A's helper holds back until the first is that old (its limit for one computer).
+   */
+  const labelsAtB = async () =>
+    ((await b.mms.sshRemote()!.serve({ op: 'profiles' })).profiles as Array<{ label: string }>).map((profile) => profile.label)
   const bSelector = () => b.mms.sshRemote()!.selectorOf(b.mms.netEngine.profileDir)
   const sshRow = (a: Computer) =>
     a.mms.netEngine.peerRows().find((row) => row.source === 'ssh' && row.state !== 'removed')
@@ -204,7 +210,7 @@ describe('phase1b.ssh-add-app', () => {
     await step('unreachable', () =>
       eventually(() => expect(sshRow(a)!.state).toBe('connected'), 30_000)
     )
-    const labels = (await begin(a)).list.profiles.map((profile) => profile.label)
+    const labels = await labelsAtB()
     await step('duplicate_after_crash', () =>
       expect(labels.filter((label) => label === 'Fresh')).toHaveLength(1)
     )
@@ -227,8 +233,8 @@ describe('phase1b.ssh-add-app', () => {
       expect(await connect(a, resolved.routeId, { newLabel: label })).toBe(false)
       expect(sshRow(a)!.state).toBe('ssh_requested')
       await step('remote_failed', () => repeat(a))
-      const labels = (await begin(a)).list.profiles.filter((profile) => profile.label === label)
-      await step('duplicate_after_crash', () => expect(labels).toHaveLength(1))
+      const labels = await labelsAtB()
+      await step('duplicate_after_crash', () => expect(labels.filter((made) => made === label)).toHaveLength(1))
       await step('stuck_granting', () =>
         eventually(() => {
           expect(sshRow(a)!.state).toBe('connected')
