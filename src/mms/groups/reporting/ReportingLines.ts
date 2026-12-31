@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto'
-import { decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
+import { isDeepStrictEqual } from 'node:util'
+import { decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingCopy, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
 import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
-import { cleanSeats, ID, ReportingStore, type KeptLines } from './reportingStore'
+import { cleanCopy, cleanSeats, ID, ReportingStore, type KeptCopies, type KeptLines } from './reportingStore'
 
 export interface ReportingLinesDeps {
   groups: Pick<GroupService, 'call'>
@@ -16,8 +17,8 @@ export interface ReportingLinesDeps {
   codec: () => SecretCodec
   /** The bots this computer runs in that Group, also offline. */
   here: (groupId: string) => string[]
-  /** The lines of that Group are others now: what bots do under the old ones ends. */
-  changed?: (groupId: string) => void
+  /** The lines of that Group are others now: what bots do under the old ones ends. `here`: they were changed on this computer. */
+  changed?: (groupId: string, here: boolean) => void
 }
 
 export type ReportingChange = {
@@ -43,12 +44,15 @@ const READS = 3
  * - Every seat is a bot of this owner that is in its channel now, read from the Group when the lines are saved and again
  *   for each decision.
  * - A Group without lines, or a bot without a seat, has no authority here.
+ * - What another of the owner's computers keeps comes in as a copy (`learned`). It only holds bots back: `permit` never
+ *   looks at it, so a bot has powers only where its owner approved them on the computer that runs it.
  * - A bot that loses its seat stays held (`ReportingLines.held`): no change here, and no removal, lets one do more.
  */
 export class ReportingLines implements ReportingAuthority {
   private readonly store: ReportingStore
   /** What the disk says, by account and Group. */
   private readonly known = new Map<string, KeptLines | undefined>()
+  private readonly copies = new Map<string, KeptCopies | undefined>()
 
   constructor(private readonly deps: ReportingLinesDeps) {
     this.store = new ReportingStore(deps.root, deps.profileId, deps.codec)
@@ -62,8 +66,33 @@ export class ReportingLines implements ReportingAuthority {
 
   /** What holds the bots of that Group to their lines. Undefined where none were ever set. Throws like `of`. */
   bounds(groupId: string): ReportingBounds | undefined {
+    const account = this.mine()
+    const kept = this.kept(account, groupId)
+    const copies = this.copied(account, groupId)
+    if (!kept && !copies) return undefined
+    const version = createHash('sha256').update(JSON.stringify([kept?.version ?? 0, copies?.copies ?? {}])).digest('hex')
+    return reportingBounds(kept && linesOf(kept), Object.values(copies?.copies ?? {}), version)
+  }
+
+  /** What another of the owner's computers is told: only what was set here, never what it learned itself. */
+  told(groupId: string): ReportingCopy {
     const kept = this.kept(this.mine(), groupId)
-    return kept && reportingBounds(linesOf(kept))
+    return structuredClone({ seats: kept?.seats ?? [], held: kept?.held ?? [] })
+  }
+
+  /**
+   * What that computer keeps of the Group now. A bot that it named before and leaves out stays held: a computer that was
+   * set up anew, or is not the owner's any more, frees no bot.
+   */
+  learned(account: string, groupId: string, device: string, said: unknown): void {
+    const copy = cleanCopy(said)
+    if (!copy || !device || this.mine() !== account) throw refusal('cannot_check')
+    const kept = this.copied(account, groupId)
+    const old = kept?.copies[device]
+    const next: ReportingCopy = { seats: copy.seats, held: heldAfter({ seats: old?.seats ?? [], held: [...(old?.held ?? []), ...copy.held] }, copy.seats) }
+    if (isDeepStrictEqual(next, old) || (!old && !next.seats.length && !next.held.length)) return
+    this.writeCopies({ v: 1, profile: this.deps.profileId, account, groupId, copies: { ...kept?.copies, [device]: next } })
+    this.deps.changed?.(groupId, false)
   }
 
   /** The version a change must name. It goes on after the lines were taken away. */
@@ -110,7 +139,11 @@ export class ReportingLines implements ReportingAuthority {
     try {
       const lines = this.of(groupId)
       const held = this.kept(account, groupId)?.held ?? []
-      return { account, ...(lines ? { lines } : {}), ...(held.length ? { held: [...held] } : {}) }
+      const copies = Object.values(this.copied(account, groupId)?.copies ?? {})
+      return {
+        account, ...(lines ? { lines } : {}), ...(held.length ? { held: [...held] } : {}),
+        ...(copies.some((copy) => copy.seats.length || copy.held.length) ? { elsewhere: true } : {})
+      }
     } catch {
       return { account, unreadable: true }
     }
@@ -127,9 +160,18 @@ export class ReportingLines implements ReportingAuthority {
     let kept: KeptLines | undefined
     try {
       kept = this.kept(account, groupId)
+      this.copied(account, groupId)
     } catch (error) {
       if (version !== undefined) throw error
-      this.write({ v: 1, profile: this.deps.profileId, account, groupId, memberId: '', version: 1, seats: [], held: this.deps.here(groupId), opId: 'removed-1', request: '' })
+      const next = (kept?.version ?? 0) + 1
+      const held = heldAfter({ seats: kept?.seats ?? [], held: [...(kept?.held ?? []), ...this.deps.here(groupId)] }, [])
+      const whose = { v: 1 as const, profile: this.deps.profileId, account, groupId }
+      // Held first: the copies go only once every bot here is.
+      this.write({ ...whose, memberId: kept?.memberId ?? '', version: next, seats: [], held, opId: `removed-${next}`, request: '' })
+      if (!this.readable(account, groupId)) {
+        this.writeCopies({ ...whose, copies: {} })
+        this.deps.changed?.(groupId, true)
+      }
       return {}
     }
     if (!kept?.seats.length) return {}
@@ -141,7 +183,21 @@ export class ReportingLines implements ReportingAuthority {
   private write(next: KeptLines): void {
     this.store.save(next)
     this.known.set(keyOf(next.account, next.groupId), next)
-    this.deps.changed?.(next.groupId)
+    this.deps.changed?.(next.groupId, true)
+  }
+
+  private writeCopies(next: KeptCopies): void {
+    this.store.saveCopies(next)
+    this.copies.set(keyOf(next.account, next.groupId), next)
+  }
+
+  private readable(account: string, groupId: string): boolean {
+    try {
+      this.copied(account, groupId)
+      return true
+    } catch {
+      return false
+    }
   }
 
   /** Whether a bot may do this by itself now. Rejects when that can't be checked: nothing is done then. */
@@ -159,7 +215,7 @@ export class ReportingLines implements ReportingAuthority {
 
   /** This profile left or deleted that Group: its lines go, whichever account's they are. */
   left(groupId: string): void {
-    for (const [key, kept] of this.known) if (kept?.groupId === groupId) this.known.delete(key)
+    for (const known of [this.known, this.copies]) for (const [key, kept] of known) if (kept?.groupId === groupId) known.delete(key)
     this.store.deleteGroup(groupId)
   }
 
@@ -199,11 +255,17 @@ export class ReportingLines implements ReportingAuthority {
     if (!this.known.has(key)) this.known.set(key, this.store.load(account, groupId))
     return this.known.get(key)
   }
+
+  private copied(account: string, groupId: string): KeptCopies | undefined {
+    const key = keyOf(account, groupId)
+    if (!this.copies.has(key)) this.copies.set(key, this.store.loadCopies(account, groupId))
+    return this.copies.get(key)
+  }
 }
 
 const keyOf = (account: string, groupId: string) => JSON.stringify([account, groupId])
 const linesOf = ({ groupId, memberId, version, seats, held }: KeptLines): Lines =>
   ({ groupId, memberId, version, seats, ...(held?.length ? { held } : {}) })
 /** Every bot that had a place, or was held, and has none among these. */
-const heldAfter = (before: KeptLines | undefined, seats: readonly ReportingSeat[]): string[] =>
+const heldAfter = (before: Pick<Lines, 'seats' | 'held'> | undefined, seats: readonly ReportingSeat[]): string[] =>
   [...new Set([...(before?.held ?? []), ...(before?.seats ?? []).map(({ botId }) => botId)])].filter((botId) => !seats.some((seat) => seat.botId === botId))

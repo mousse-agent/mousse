@@ -102,7 +102,7 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
 }
 
 /** Everything the owner agrees to, in the order it happens. */
-export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[]): SetupLines[] {
+export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = []): SetupLines[] {
   const fresh = 'name' in plan.group
   const lines: SetupLines[] = [
     { title: 'Group', lines: [{ text: fresh ? `Make the Group “${groupName}” on Mousse Plus. You own it.` : `Change the Group “${groupName}”.` }] },
@@ -118,7 +118,10 @@ export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupN
   if (plan.bots.length)
     lines.push({
       title: 'Bots',
-      lines: plan.bots.flatMap((b) => [
+      lines: plan.bots.flatMap((b) => there.includes(b.key) ? [
+        // Nothing about it changes: who can ask it and what it is told are set in the Group.
+        { text: `${names.bot(b.key)} is in #${names.channel(b.channel)} already, and stays as it is.` }
+      ] : [
         {
           text: `${names.bot(b.key)} joins #${names.channel(b.channel)} and answers there. ${b.askedBy === 'everyone' ? 'Everyone who reads that channel can ask it, on your model account.' : 'Only you can ask it.'}`,
           grants: true as const

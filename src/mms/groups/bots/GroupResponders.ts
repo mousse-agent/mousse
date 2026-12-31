@@ -280,6 +280,12 @@ export class GroupResponders {
     await this.adopt(bot).begun
   }
 
+  /** Which personal bot runs here as that bot of that Group. */
+  personalOf(groupId: string, botId: string): string | undefined {
+    const kept = this.runs.get(botId)?.kept
+    return kept?.groupId === groupId ? kept.personal?.mousseBotId : undefined
+  }
+
   /** Where a personal bot of the signed-in owner is in that Group, when this computer runs it there. */
   personalIn(groupId: string, mousseBotId: string): { botId: string; channelId: string } | undefined {
     for (const { kept } of this.runs.values())
@@ -406,6 +412,12 @@ export class GroupResponders {
     if (!this.account || this.account !== this.owner()) throw refusal('unavailable')
     const kept = this.runs.get(botId)?.kept
     return kept?.groupId === groupId ? kept.channelId : undefined
+  }
+
+  /** The bots this computer runs that answer in that channel. Throws while they are not read yet. */
+  homes(groupId: string, channelId: string): string[] {
+    if (!this.account || this.account !== this.owner()) throw refusal('unavailable')
+    return [...this.runs].filter(([, { kept }]) => kept.groupId === groupId && kept.channelId === channelId).map(([botId]) => botId)
   }
 
   /** Whether bots can be set up here now. */
@@ -1410,9 +1422,9 @@ export class GroupResponders {
     // A try that was cut off may have acted: the second one can only read the web.
     let alone = permit.alone === true && !asks
     const lone = alone
-    // What it read elsewhere holds for this check of the question only: any change since has both done again.
-    // Work from another channel gets none of it: its result is read where the owner never agreed to show that.
+    // Work from another channel gets nothing it reads elsewhere: its result is shown where the owner never agreed to that.
     const passedOn = this.passedOn(run, mention)
+    // What it read elsewhere holds for this check of the question only: any change since has both done again.
     const elsewhere = botId || passedOn || (mine && delegated) || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit), run.over.signal)
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false

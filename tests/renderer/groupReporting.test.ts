@@ -50,6 +50,7 @@ it('shows only what each bot really may do, and removes it after a second press'
   await mount()
   expect(host.textContent!.indexOf('Nova')).toBeLessThan(host.textContent!.indexOf('Iris'))
   // Iris lists tools, which Nova does not have.
+  expect(host.textContent).toContain('gives tasks')
   expect(host.textContent).not.toContain('tools')
   await click('Remove who reports to whom')
   await click('Keep')
@@ -71,6 +72,13 @@ it('removes nothing that changed since it was shown, and shows what is there now
   await click('Remove for all')
   expect(removals().at(-1)).toMatchObject({ version: 2 })
   expect(host.textContent).toBe('')
+})
+
+it('says which bots are held back once their place is gone, with nothing left to remove', async () => {
+  kept[GROUP] = { account: 'mine', held: [DESIGN] }
+  await mount()
+  expect(host.textContent).toContain('Iris')
+  expect(host.querySelectorAll('button')).toHaveLength(0)
 })
 
 it('can remove lines that can’t be opened', async () => {
