@@ -89,19 +89,19 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     const cleanup = report.cleanup
     expect(cleanup.initialLoads).toBe(0)
     expect(cleanup.groups).toEqual([
-      { id: 'storage-group-live', title: 'In use or recent · 2', rows: ['live-1', 'live-2'] },
-      { id: 'storage-group-trimmed', title: 'Trimmed · 1', rows: ['trimmed-1'] },
-      { id: 'storage-group-saved', title: 'Saved · 2', rows: ['saved-1', 'saved-2'] },
-      { id: 'storage-group-lost', title: 'Lost · 1', rows: ['lost-1'] },
-      { id: 'storage-group-cannot-save', title: "Can't save · 1", rows: ['cannot-1'] },
-      { id: 'storage-group-unclaimed', title: 'Not made by Mousse · 1', rows: ['folder:/w/threads/stray'] }
+      { id: 'live', title: 'In use or recent · 2', rows: ['live-1', 'live-2'] },
+      { id: 'trimmed', title: 'Trimmed · 1', rows: ['trimmed-1'] },
+      { id: 'saved', title: 'Saved · 2', rows: ['saved-1', 'saved-2'] },
+      { id: 'lost', title: 'Lost · 1', rows: ['lost-1'] },
+      { id: 'cannot-save', title: "Can't save · 1", rows: ['cannot-1'] },
+      { id: 'unclaimed', title: 'Not made by Mousse · 1', rows: ['folder:/w/threads/stray'] }
     ])
     expect(cleanup.summary).toContain(`${formatBytes(1400 * MB)} in 5 folders.`)
     expect(cleanup.summary).toContain(`trimmed 2 (${formatBytes(310 * MB)}), removed 1 (${formatBytes(1200 * MB)}).`)
     expect(cleanup.rows.live).toContain(`Used recently · ${formatBytes(400 * MB)} · used 1h ago`)
     expect(cleanup.rows.saved).toContain('Saved work of deleted thread Gone thread · used 1mo ago')
     expect(cleanup.rows.unclaimed).toContain(`A Git worktree Mousse did not make on old-branch · 2 changed files · ${formatBytes(30 * MB)} · changed 3d ago`)
-    expect(cleanup.rows.cannot).toContain('More than 1,000 ignored files')
+    expect(cleanup.rows['cannot-save']).toContain('More than 1,000 ignored files')
     // The common action is an icon button; the rest, and anything that asks first, are in the row's menu.
     expect(cleanup.controls).toEqual({
       'live-1': { primary: 'trim', menu: true }, 'trimmed-1': { primary: 'restore', menu: true }, 'saved-1': { primary: 'restore', menu: true },
@@ -119,8 +119,8 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     expect(cleanup.forgetDialog).toMatchObject({ button: 'Forget', callsBefore: 2 })
     // Forget sends back what the list showed it acting on.
     expect(cleanup.forget.call).toEqual(['forget', 'saved-2', { confirm: 'c-saved-2' }])
-    expect(cleanup.forget.groups.map((group: any) => group.id)).not.toContain('storage-group-saved')
-    expect(cleanup.forget.groups[0]).toEqual({ id: 'storage-group-live', title: 'In use or recent · 3', rows: ['live-1', 'saved-1', 'live-2'] })
+    expect(cleanup.forget.status).toBe('live')
+    expect(cleanup.forget.rows).toEqual(['live-1', 'saved-1', 'live-2'])
     expect(cleanup.removeDialog.text).toContain(CLEANUP_COPY.removeTitle)
     expect(cleanup.removeDialog.text).toContain('Its files are saved first and come back with Restore. Its branch stays.')
     expect(cleanup.removeDialog.button).toBe('Remove')
@@ -140,7 +140,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
       otherProject: '.venv'
     })
 
-    // Group by changes the table; each view shows its total once, as the sum of its rows, and one donut arc per row
+    // Group by changes the table; each view shows its total once, as the sum of its rows, and one tile per row
     // whose colour matches the row's swatch; there is no separate legend.
     const { project, thread, kind } = report.usage.byGroup
     expect(project.rows.map((row: any) => row.label)).toEqual(['Mousse', 'Website', 'Other'])
@@ -151,7 +151,7 @@ it('edits policies, shows usage across machines, and lists every worktree by sta
     for (const view of [project, thread, kind]) {
       const total = view.rows.reduce((sum: number, row: any) => sum + row.bytes, 0)
       expect(view.total).toBe(`${formatBytes(total)} in total`)
-      expect(view.arcs).toBe(view.rows.length)
+      expect(view.tiles).toBe(view.rows.length)
       expect(view.legend).toBe(0)
       expect(view.swatchesMatch).toBe(true)
     }

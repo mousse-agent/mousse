@@ -221,13 +221,13 @@ function type(input: HTMLInputElement, value: string): void {
 const press = (element: HTMLElement, key: string) => element.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
 const callsOf = (method: string) => calls.filter((call) => call.method === method)
 const rowsOf = () => $$(tid('storage-usage-row')).map((row) => ({ key: row.dataset.key!, label: (row.querySelector('th')?.textContent ?? '').trim(), bytes: Number(row.dataset.bytes) }))
-// What one view draws: the total once, the table rows, one donut arc per row with the row's swatch in the arc's colour, and no legend.
+// What one view draws: the total once, the table rows, one tile per row with the row's swatch in the tile's colour, and no legend.
 const swatchesMatch = () => $$(tid('storage-usage-row')).every((row) => {
-  const arc = $$(tid('storage-donut-arc')).find((candidate) => candidate.dataset.key === row.dataset.key)
+  const tile = $$(tid('storage-tile')).find((candidate) => candidate.dataset.key === row.dataset.key)
   const swatch = row.querySelector<HTMLElement>(tid('storage-usage-swatch'))
-  return !!arc && !!swatch && swatch.style.background === arc.getAttribute('stroke')
+  return !!tile && !!swatch && swatch.style.background === tile.style.getPropertyValue('--tile')
 })
-const viewOf = () => ({ rows: rowsOf(), total: text(tid('storage-usage-total')), arcs: $$(tid('storage-donut-arc')).length, legend: $$('[data-testid="storage-legend-item"]').length, swatchesMatch: swatchesMatch() })
+const viewOf = () => ({ rows: rowsOf(), total: text(tid('storage-usage-total')), tiles: $$(tid('storage-tile')).length, legend: $$('[data-testid="storage-legend-item"]').length, swatchesMatch: swatchesMatch() })
 // The page's sections in document order.
 const pageOrder = () => $$('#storage-usage, #storage-cleanup, #storage-worktrees').map((element) => element.id)
 const valueOf = (testId: string) => $(tid(testId))?.dataset.value
@@ -252,7 +252,7 @@ async function run() {
     remove: valueOf('storage-remove-select'),
     trim: valueOf('storage-trim-select'), subagents: valueOf('storage-subagents-select'), lowDisk: valueOf('storage-low-disk-select'),
     ruleRows: ['storage-trim', 'storage-subagents', 'storage-remove', 'storage-low-disk'].map((id) => ({ id, text: text(tid(id)) })),
-    worktreesNote: text('#storage-worktrees .settings-group-desc'),
+    worktreesNote: text('#storage-cleanup .settings-muted'),
     groups: ['storage-worktrees', 'storage-usage', 'storage-cleanup'].map((id) => Boolean(document.getElementById(id))),
     machineSelect: Boolean($(tid('storage-machine-select'))),
     measuredAt: text(tid('storage-measured-at')),
@@ -278,13 +278,14 @@ async function run() {
   evidence.worktreeFolder = folder
 
   // Spare worktrees: no group with a service that has none; Remove and the switch act at once, with no question.
-  const spares: Record<string, unknown> = { older: Boolean($('#storage-spares')), page: pageOrder() }
+  const spares: Record<string, unknown> = { older: Boolean($(tid('storage-spares'))), page: pageOrder() }
   daemon.knowsSpares = true
   document.dispatchEvent(new Event('visibilitychange'))
   const spareRows = () => $$(tid('storage-spare-row')).map((row) => ({ text: (row.textContent ?? '').trim(), remove: Boolean(row.querySelector('button')) }))
-  const spareSwitch = () => $<HTMLButtonElement>('#storage-spares-switch')!
+  const spareSwitch = () => $<HTMLInputElement>('#storage-spares-switch')!
   await until(() => spareRows().length === 3, 'spares shown')
-  Object.assign(spares, { shown: spareRows(), row: text(tid('storage-spares')), on: spareSwitch().getAttribute('aria-checked') })
+  $('.storage-spare-list summary')!.click()
+  Object.assign(spares, { shown: spareRows(), row: text(tid('storage-spares')), on: String(spareSwitch().checked) })
   const usageBefore = callsOf('storage.usage').length
   $<HTMLButtonElement>('[aria-label="Remove the spare worktree of Website"]')!.click()
   await until(() => spareRows().length === 2 && callsOf('storage.usage').length > usageBefore, 'spare removed and usage read again')
@@ -292,11 +293,12 @@ async function run() {
   await until(() => !spareSwitch().disabled, 'spares free again')
   spareSwitch().click()
   await until(() => !spareRows().length && !spareSwitch().disabled, 'spares off')
-  spares.off = { on: spareSwitch().getAttribute('aria-checked'), calls: callsOf('storage.setSpareWorktrees').map((call) => call.args), dialog: Boolean($('[role="dialog"]')) }
+  spares.off = { on: String(spareSwitch().checked), calls: callsOf('storage.setSpareWorktrees').map((call) => call.args), dialog: Boolean($('[role="dialog"]')) }
   evidence.spares = spares
   await settled()
 
   // Policy editing: each setting is sent, saved by the daemon and read back.
+  $('.settings-advanced summary')!.click()
   const policy: Record<string, unknown> = {}
   // Choosing Custom and leaving the field empty, or pressing Escape, goes back to the saved value.
   await pick('storage-trim-select', 'custom')
@@ -341,41 +343,48 @@ async function run() {
   const manage = () => $<HTMLButtonElement>(tid('storage-manage'))!.click()
   manage()
   await until(() => $$(tid('storage-worktree-row')).length > 0, 'worktree rows')
-  const groupsShown = () => $$('.storage-state-group').map((group) => ({ id: group.id, title: text(`#${group.id} .settings-group-title`), rows: $$(`#${group.id} ${tid('storage-worktree-row')}`).map((row) => row.dataset.rowId) }))
   const rowText = (id: string) => text(`[data-row-id="${id}"]`)
   const rowEl = (id: string) => $(`[data-row-id="${id}"]`)
+  const selectGroup = async (value: string) => {
+    if (valueOf('storage-status') !== value) await pick('storage-status', value)
+    await until(() => $(tid('storage-worktree-row'))?.dataset.group === value, 'folder status ' + value)
+  }
   const openMenu = async (id: string, action: string) => {
     rowEl(id)!.querySelector<HTMLButtonElement>('.row-menu-btn')!.click()
     ;(await until(() => $<HTMLButtonElement>(`[role="menuitem"][data-action="${action}"]`), `${action} in the menu of ${id}`)).click()
   }
   const actionCalls = () => callsOf('storage.worktreeAction').map((call) => call.args)
-  cleanup.groups = groupsShown()
   cleanup.summary = text(tid('storage-cleanup-summary'))
-  cleanup.rows = { live: rowText('live-1'), saved: rowText('saved-2'), unclaimed: rowText('folder:/w/threads/stray'), cannot: rowText('cannot-1') }
-  cleanup.controls = Object.fromEntries(['live-1', 'trimmed-1', 'saved-1', 'lost-1', 'cannot-1', 'folder:/w/threads/stray'].map((id) => [id, {
-    primary: rowEl(id)!.querySelector<HTMLElement>('.storage-row-actions > [data-action]')?.dataset.action ?? null,
-    menu: Boolean(rowEl(id)!.querySelector('.row-menu-btn'))
-  }]))
-  cleanup.menu = {} as Record<string, string[]>
-  for (const id of ['live-1', 'saved-1', 'cannot-1', 'folder:/w/threads/stray']) {
+  const groups = []
+  const controls: Record<string, unknown> = {}
+  const menu: Record<string, string[]> = {}
+  const rows: Record<string, string> = {}
+  for (const [status, id] of Object.entries({ live: 'live-1', trimmed: 'trimmed-1', saved: 'saved-1', lost: 'lost-1', 'cannot-save': 'cannot-1', unclaimed: 'folder:/w/threads/stray' })) {
+    await selectGroup(status)
+    groups.push({ id: status, title: text(tid('storage-status')), rows: $$(tid('storage-worktree-row')).map((row) => row.dataset.rowId) })
+    rows[status] = rowText(status === 'saved' ? 'saved-2' : id)
+    controls[id] = {
+      primary: rowEl(id)!.querySelector<HTMLElement>('.storage-row-actions > [data-action]')?.dataset.action ?? null,
+      menu: Boolean(rowEl(id)!.querySelector('.row-menu-btn'))
+    }
+    if (status === 'trimmed' || status === 'lost') continue
     rowEl(id)!.querySelector<HTMLButtonElement>('.row-menu-btn')!.click()
-    ;(cleanup.menu as Record<string, string[]>)[id] = (await until(() => { const items = $$('[role="menuitem"]'); return items.length ? items : null }, `menu of ${id}`)).map((item) => item.textContent ?? '')
+    menu[id] = (await until(() => { const items = $$('[role="menuitem"]'); return items.length ? items : null }, `menu of ${id}`)).map((item) => item.textContent ?? '')
     press(document.body, 'Escape')
     await until(() => !$('[role="menu"]'), 'menu closed')
   }
-
-  // Restore acts at once: one click, no confirmation, and the row moves to its new state.
+  Object.assign(cleanup, { groups, controls, menu, rows })
+  await selectGroup('saved')
   const usageCallsBefore = callsOf('storage.usage').length
   rowEl('saved-1')!.querySelector<HTMLButtonElement>('[data-action="restore"]')!.click()
-  await until(() => rowEl('saved-1')?.dataset.group === 'live', 'restored row is live')
-  cleanup.restore = { calls: actionCalls(), dialog: Boolean($(tid('storage-confirm'))), group: rowEl('saved-1')!.dataset.group }
   await until(() => callsOf('storage.usage').length > usageCallsBefore, 'usage re-read after an action')
-
-  // Keep ready from the menu: saved by the daemon and read back.
+  await selectGroup('live')
+  cleanup.restore = { calls: actionCalls(), dialog: Boolean($(tid('storage-confirm'))), group: rowEl('saved-1')!.dataset.group }
   await openMenu('live-1', 'keepReady')
   await until(() => rowText('live-1').includes('Kept ready'), 'kept ready')
   cleanup.keepReady = { call: actionCalls().at(-1), row: rowText('live-1') }
 
+  await selectGroup('saved')
   const confirmation = () => $(tid('storage-confirm'))!.closest('[role="dialog"]')!
   // Forget asks first, says what is lost, and does nothing until confirmed.
   await openMenu('saved-2', 'forget')
@@ -383,9 +392,10 @@ async function run() {
   cleanup.forgetDialog = { text: confirmation().textContent, button: text(tid('storage-confirm-action')), callsBefore: actionCalls().length }
   $<HTMLButtonElement>(tid('storage-confirm-action'))!.click()
   await until(() => !rowEl('saved-2') && !$(tid('storage-confirm')), 'forgotten')
-  cleanup.forget = { call: actionCalls().at(-1), groups: groupsShown() }
+  cleanup.forget = { call: actionCalls().at(-1), status: valueOf('storage-status'), rows: $$(tid('storage-worktree-row')).map((row) => row.dataset.rowId) }
 
   // Remove asks first with what is deleted for good; closing the dialog sends nothing.
+  await selectGroup('unclaimed')
   await openMenu('folder:/w/threads/stray', 'remove')
   await until(() => $(tid('storage-confirm')), 'remove confirm')
   cleanup.removeDialog = { text: confirmation().textContent, button: text(tid('storage-confirm-action')) }
@@ -395,6 +405,7 @@ async function run() {
   cleanup.removeCancelled = { callsAdded: actionCalls().length - before, row: Boolean(rowEl('folder:/w/threads/stray')) }
 
   // A refused action says which row and why, and the list stays.
+  await selectGroup('live')
   daemon.actionFailure = 'Thread is in use'
   rowEl('live-2')!.querySelector<HTMLButtonElement>('[data-action="trim"]')!.click()
   await until(() => $(tid('storage-cleanup-error')), 'action error')

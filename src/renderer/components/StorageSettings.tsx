@@ -121,9 +121,9 @@ export function StorageSettings({ branches, onBranches }: { branches?: BranchNam
   // Space first, then the cleanup that frees it; the rules that clean up on their own follow.
   return <section className="settings-section storage-settings">
     <StorageUsageSection refreshKey={usageKey} />
-    <StorageCleanupSection hasRule={hasRule} onDone={() => { setUsageKey((key) => key + 1); void reload().catch(showRefreshError) }} />
 
     <StoragePolicyRows
+      manage={<StorageCleanupSection hasRule={hasRule} onDone={() => { setUsageKey((key) => key + 1); void reload().catch(showRefreshError) }} />}
       policy={policy}
       busy={busy}
       onPolicy={savePolicy}

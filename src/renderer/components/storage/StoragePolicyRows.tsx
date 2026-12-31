@@ -1,8 +1,8 @@
 import { useState, type ReactNode } from 'react'
 import { STORAGE_POLICY_MAX_DAYS, type StoragePolicy } from '../../../shared/storage'
-import { GitBranch } from '../../lib/icons'
+import { GitBranch, Sparkles } from '../../lib/icons'
 import { STORAGE_RULE_COPY, WORKTREE_GROUP_DESCRIPTION, WORKTREE_GROUP_TOOLTIP, ruleTooltip, type StorageRuleId } from '../../lib/storageCopy'
-import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
+import { SettingsAdvanced, SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Select } from '../ui/Select'
 import { ExtraTrimFoldersRow } from './ExtraTrimFoldersRow'
 
@@ -73,7 +73,7 @@ export function DaysSelect({ id, testId, value, offLabel, offValue, disabled, la
     if (days !== value) onChange(days)
   }
   return <>
-    <Select
+    <Select variant="quiet"
       id={id}
       data-testid={testId}
       value={selected}
@@ -113,6 +113,7 @@ export interface StoragePolicyRowsProps {
   policy: StoragePolicy | undefined
   busy: boolean
   onPolicy: (next: StoragePolicy) => void
+  manage?: ReactNode
   /** The Worktree folder row, first in the Worktrees group. */
   worktreeFolder?: ReactNode
   /** The Spare worktrees group, right after the Worktrees group. */
@@ -126,14 +127,12 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
   const { policy, busy } = props
   const setWorktrees = (change: Partial<StoragePolicy['worktrees']>) => { if (policy) props.onPolicy({ ...policy, worktrees: { ...policy.worktrees, ...change } }) }
   return <>
-    <SettingsGroup title="Worktrees" icon={GitBranch} id="storage-worktrees" description={<span title={WORKTREE_GROUP_TOOLTIP}>{WORKTREE_GROUP_DESCRIPTION}</span>}>
-      {props.worktreeFolder}
+    <SettingsGroup title="Automatic cleanup" icon={Sparkles} id="storage-cleanup" anchor="storage-cleanup" action={props.manage}>
       <SettingsRow
         data-testid="storage-trim"
-        title={STORAGE_RULE_COPY.trim.title}
+        title={<span title={ruleTooltip('trim')}>Trim unused dependencies</span>}
         anchor="storage-trim"
         htmlFor="storage-trim-select"
-        description={<RuleLine rule="trim" />}
         control={<DaysSelect
           id="storage-trim-select"
           testId="storage-trim-select"
@@ -148,10 +147,9 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
       />
       <SettingsRow
         data-testid="storage-remove"
-        title={STORAGE_RULE_COPY.remove.title}
+        title={<span title={ruleTooltip('remove')}>Remove unused worktrees</span>}
         anchor="storage-remove"
         htmlFor="storage-remove-select"
-        description={<RuleLine rule="remove" />}
         control={<DaysSelect
           id="storage-remove-select"
           testId="storage-remove-select"
@@ -164,6 +162,32 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           onChange={(days) => setWorktrees({ removeDays: days })}
         />}
       />
+      <SettingsRow
+        data-testid="storage-low-disk"
+        title={<span title={ruleTooltip('lowDisk')}>Trim when free space falls below</span>}
+        anchor="storage-low-disk"
+        htmlFor="storage-low-disk-select"
+        control={<DaysSelect
+          id="storage-low-disk-select"
+          testId="storage-low-disk-select"
+          value={policy ? policy.worktrees.lowDiskFreeGb : undefined}
+          offLabel="Off"
+          offValue="off"
+          presets={LOW_DISK_GB}
+          unit="GB"
+          valueLabel={(gb) => `${gb} GB free`}
+          label={STORAGE_RULE_COPY.lowDisk.title}
+          disabled={busy}
+          onChange={(gb) => setWorktrees({ lowDiskFreeGb: gb })}
+        />}
+      />
+      <p className="settings-muted" title={WORKTREE_GROUP_TOOLTIP}>{WORKTREE_GROUP_DESCRIPTION}</p>
+    </SettingsGroup>
+    <SettingsGroup title="Worktrees" icon={GitBranch} id="storage-worktrees">
+      {props.worktreeFolder}
+      {props.spares}
+    </SettingsGroup>
+    <SettingsAdvanced>
       <SettingsRow
         data-testid="storage-subagents"
         title={STORAGE_RULE_COPY.subagents.title}
@@ -183,30 +207,8 @@ export function StoragePolicyRows(props: StoragePolicyRowsProps) {
           onChange={(days) => setWorktrees({ subagentDays: days })}
         />}
       />
-      <SettingsRow
-        data-testid="storage-low-disk"
-        title={STORAGE_RULE_COPY.lowDisk.title}
-        anchor="storage-low-disk"
-        htmlFor="storage-low-disk-select"
-        description={<RuleLine rule="lowDisk" />}
-        control={<DaysSelect
-          id="storage-low-disk-select"
-          testId="storage-low-disk-select"
-          value={policy ? policy.worktrees.lowDiskFreeGb : undefined}
-          offLabel="Off"
-          offValue="off"
-          presets={LOW_DISK_GB}
-          unit="GB"
-          valueLabel={(gb) => `${gb} GB free`}
-          label={STORAGE_RULE_COPY.lowDisk.title}
-          disabled={busy}
-          onChange={(gb) => setWorktrees({ lowDiskFreeGb: gb })}
-        />}
-      />
       <ExtraTrimFoldersRow disabled={busy} />
-    </SettingsGroup>
-
-    {props.spares}
+    </SettingsAdvanced>
     {props.branches}
   </>
 }
