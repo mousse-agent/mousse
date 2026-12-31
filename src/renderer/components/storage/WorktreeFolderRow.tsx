@@ -1,4 +1,5 @@
 import type { WorktreeFolderStatus } from '../../../shared/storage'
+import { ChevronRight } from '../../lib/icons'
 import { SettingsRow } from '../settings/SettingsRow'
 
 /** What the Worktree folder row says under its title. */
@@ -39,8 +40,8 @@ export function WorktreeFolderRow({ status, busy, refusal, onChoose, onReset }: 
       {refusal && <span className="storage-rule-line storage-error" role="alert" data-testid="storage-worktree-folder-refused">{refusal}</span>}
     </>}
     control={<>
-      {status?.folder && <button type="button" className="settings-btn" data-testid="storage-worktree-folder-reset" disabled={busy} onClick={onReset}>Use default</button>}
-      <button type="button" className="settings-btn" data-testid="storage-worktree-folder-choose" disabled={busy || !status} onClick={onChoose}>Choose…</button>
+      {status?.folder && <button type="button" className="storage-link" data-testid="storage-worktree-folder-reset" disabled={busy} onClick={onReset}>Use default</button>}
+      <button type="button" className="storage-link" aria-label="Choose worktree folder" data-testid="storage-worktree-folder-choose" disabled={busy || !status} onClick={onChoose}>{status?.folder ? 'Choose…' : 'Default'} <ChevronRight size={14} /></button>
     </>}
   />
 }

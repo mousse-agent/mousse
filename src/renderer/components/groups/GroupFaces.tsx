@@ -1,7 +1,5 @@
 import type { GroupInfo } from '../../../shared/groups'
-import { BotFace } from '../bots/face/BotFace'
-import { ChatAvatar } from '../chats/ChatAvatar'
-import { parseWireBotLook } from './groupBotLooks'
+import { GroupBotFace, PersonFace } from './GroupFace'
 
 type Sender = { memberId: string; botId?: string }
 export type GroupPeople = Pick<GroupInfo, 'members' | 'bots'>
@@ -21,11 +19,11 @@ export function GroupFaces({ of, group, more = true }: { of: readonly Sender[]; 
   return (
     <span className="group-replies-faces" aria-hidden="true">
       {shown.map((one) => {
-        const look = parseWireBotLook(group.bots.find((b) => b.botId === one.botId)?.look)
+        const { botId, memberId } = one
         const name = senderName(one, group)
         return (
           <span key={idOf(one)} title={name}>
-            {look ? <BotFace look={look} state="idle" size={18} view="head" still /> : <ChatAvatar name={name} />}
+            {botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === botId) ?? { botId }} size={18} /> : <PersonFace person={{ memberId, name }} />}
           </span>
         )
       })}

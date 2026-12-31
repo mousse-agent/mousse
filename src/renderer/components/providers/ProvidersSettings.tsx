@@ -28,7 +28,7 @@ import { isThreadStarted } from '../../../shared/threadTitle'
 import { useAppStore } from '../../stores/appStore'
 import { useBotsStore } from '../../stores/botsStore'
 import { showToast } from '../ui/Toast'
-import { isLocalEntry, refreshLocalModels } from '../../lib/localModels'
+import { isLocalEntry } from '../../lib/localModels'
 import { providerComputers } from '../../lib/netDevices'
 import { takePendingAddProvider, takePendingProvider, takePendingProvidersComputer } from '../../lib/settingsNavigation'
 import { ComputerPicker } from '../settings/ComputerPicker'
@@ -46,7 +46,7 @@ export interface ProvidersSettingsProps {
   settings: MousseSettings
   refreshProviderData: () => Promise<{ opts: SettingsOptions }>
   updateSettings: (partial: MousseSettingsUpdate) => Promise<void>
-  ensureValidProviderSelection: (next: MousseSettings, providers?: LlmProviderOption[]) => Promise<MousseSettings>
+  ensureValidProviderSelection: (next: MousseSettings, providers: LlmProviderOption[]) => Promise<MousseSettings>
 }
 
 /** The sign-in dialog's sign-in, how to start it again, and what closing it ends. */
@@ -184,13 +184,6 @@ function ProvidersPage({
     void reload()
     return followRemoteProviders(node)
   }, [node, reload])
-  // Local servers' lists are read again when the page opens (once its list is known), never on a timer.
-  const localRefreshed = useRef(false)
-  useEffect(() => {
-    if (localRefreshed.current || !snapshots) return
-    localRefreshed.current = true
-    void refreshLocalModels(snapshots, node)
-  }, [snapshots, node])
   /** A snapshot a call returned, into the chosen computer's list. */
   const apply = (snapshot: InstanceSnapshot) => applySnapshot(snapshot, undefined, node)
 

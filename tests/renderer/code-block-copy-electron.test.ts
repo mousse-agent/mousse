@@ -7,11 +7,12 @@ import { build } from 'esbuild'
 import electron from 'electron'
 import { expect, it } from 'vitest'
 import { build as viteBuild } from 'vite'
+import { THEME_OPTIONS } from '../../src/shared/settings'
 import { OFF_THE_DESKTOP } from '../support/offTheDesktop'
 
 type Measured = { ownBlock: boolean; against: string | null; inHeader: boolean; button: { top: number; right: number }; header: { top: number; bottom: number; right: number } }
 
-it('puts every code block\'s copy button in that block\'s own header: only block, first, middle, last, in a list, in a quote, streaming', async () => {
+it('puts every code block\'s copy button in that block\'s own header: only block, first, middle, last, in a list, in a quote, streaming; and the words can be read in every built-in theme', async () => {
   const directory = mkdtempSync(join(realpathSync(tmpdir()), 'mousse-code-block-copy-'))
   let child: ChildProcess | undefined
   let exited: Promise<number | null> | undefined
@@ -29,7 +30,7 @@ it('puts every code block\'s copy button in that block\'s own header: only block
     exited = new Promise<number | null>((done, reject) => { child!.once('error', reject); child!.once('exit', done) })
     expect(await exited, output).toBe(0)
     const result = JSON.parse(readFileSync(join(directory, 'evidence.json'), 'utf8')) as {
-      cases: Record<string, Measured[]>; pageErrors: string[]; rendererErrors: string[]
+      cases: Record<string, Measured[]>; words: Record<string, { prompt: number; reply: number }>; pageErrors: string[]; rendererErrors: string[]
     }
     expect(result.pageErrors).toEqual([])
     expect(Object.fromEntries(Object.entries(result.cases).map(([name, blocks]) => [name, blocks.length])))
@@ -43,6 +44,15 @@ it('puts every code block\'s copy button in that block\'s own header: only block
         // At the header's right end.
         expect(block.header.right - block.button.right, where).toBeLessThan(24)
       })
+    }
+    // Light words on a dark theme, dark words on a light one ("system" follows the computer, so it can be either).
+    const themes = THEME_OPTIONS.filter(({ scheme }) => scheme !== 'system')
+    expect(themes.length).toBeGreaterThan(1)
+    for (const { id, scheme } of themes) {
+      for (const [whose, light] of Object.entries(result.words[id]!)) {
+        if (scheme === 'dark') expect(light, `${whose} in ${id}`).toBeGreaterThan(140)
+        else expect(light, `${whose} in ${id}`).toBeLessThan(110)
+      }
     }
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {

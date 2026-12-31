@@ -295,6 +295,8 @@ function hello(
 type WatchAck = Omit<GroupWatchReply, 'groupId' | 'channels'> & {
   channels: AckedChannel[]
   watchId?: string
+  /** The client was asked for `uncapped` and says it later, always, as a change on this watch. */
+  uncappedFollows?: boolean
 }
 
 type Pending = {
@@ -551,6 +553,7 @@ class Session {
     // `accept` below is a method of its own object: what this client takes is read from the session itself.
     const heard = (limits?: GroupLimits) => this.heard(limits)
     const heardUncapped = (uncapped?: GroupUncapped) => this.heardUncapped(uncapped)
+    const asksUncapped = this.offersUncapped
     return new Promise((resolve, reject) => {
       this.enqueue(GROUP_WATCH, request, {
         hold: () => (signal.aborted ? failure() : undefined),
@@ -566,6 +569,7 @@ class Session {
             // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
             ...(heard(ack.limits) ? { limits: heard(ack.limits) } : {}),
             ...(uncapped ? { uncapped } : {}),
+            ...(asksUncapped && !ack.uncapped ? { uncappedFollows: true } : {}),
             watchId: ack.watchId
           })
           resolve(events)
@@ -835,6 +839,9 @@ type Watch = {
   limits?: GroupLimits
   // Whether every enrolled device of this owner reads past old caps, on this watch.
   uncapped?: GroupUncapped
+  // Set while the client has not said `uncapped` on this watch yet. It always does, or the watch ends or is replaced.
+  untold?: Promise<void>
+  tell?: () => void
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -1435,6 +1442,7 @@ export class GroupService {
     watch.leaving = new Promise<void>((resolve) => (watch.left = resolve))
     const finish = () => {
       if (this.watches.get(groupId) === watch) this.unwatched(groupId)
+      this.told(watch)
       watch.left?.()
     }
     void watch.ready
@@ -1492,6 +1500,9 @@ export class GroupService {
       // The native restart scan emits draft notices before the watch reply.
       // Wait off the reader and never use a replacement watch for this notice.
       if (watch && !watch.watchId) await watch.ready
+      // How long it may be is not said yet. A draft found too long is over for good, so it does not start on a guess.
+      const stopped = new Promise<void>((resolve) => stop.signal.addEventListener('abort', () => resolve(), { once: true }))
+      for (let untold; current() && (untold = this.watches.get(groupId)?.untold); ) await Promise.race([untold, stopped])
       if (!current() || (watch && this.watches.get(groupId) !== watch)) return
       const offer = await this.permissionSession(groupId, stop.signal)
       if (!offer?.draftWorker || !offer.still() || !current()) return
@@ -1636,8 +1647,10 @@ export class GroupService {
     if (pushed.reason === 'uncapped') {
       if (watchId && watch.watchId && watchId !== watch.watchId) return true
       const uncapped = session.heardUncapped(pushed.uncapped)
-      if (JSON.stringify(watch.uncapped ?? null) === JSON.stringify(uncapped ?? null)) return true
+      const same = JSON.stringify(watch.uncapped ?? null) === JSON.stringify(uncapped ?? null)
       watch.uncapped = uncapped
+      this.told(watch)
+      if (same) return true
       this.deliver(watch, { groupId: pushed.groupId, reason: 'uncapped', ...(uncapped ? { uncapped } : {}) })
       return true
     }
@@ -1670,6 +1683,7 @@ export class GroupService {
         return true
       }
       this.unwatched(event.groupId)
+      this.told(watch)
       watch.left?.()
     }
     // New channels are covered first, so a window told of them misses nothing in them.
@@ -1715,8 +1729,17 @@ export class GroupService {
     })
     watch.revision = ack.revision
     watch.limits = ack.limits
-    watch.uncapped = ack.uncapped
+    this.told(watch)
+    // Not said yet: what the watch before it said stays until then.
+    if (ack.uncappedFollows) watch.untold = new Promise((resolve) => (watch.tell = resolve))
+    else watch.uncapped = ack.uncapped
     watch.watchId = ack.watchId
+  }
+
+  /** The client said `uncapped` on this watch, or no longer will. */
+  private told(watch: Watch) {
+    watch.untold = undefined
+    watch.tell?.()
   }
 
   /** Whether a running watch lacks some of these channels and can take them. */
@@ -1844,8 +1867,8 @@ export class GroupService {
             this.deliver(watch, { groupId, reason: 'coverage', channels: structuredClone(watch.channels) })
           if (wasLimits !== JSON.stringify(ack.limits ?? null))
             this.deliver(watch, { groupId, reason: 'limits', ...(ack.limits ? { limits: ack.limits } : {}) })
-          if (wasUncapped !== JSON.stringify(ack.uncapped ?? null))
-            this.deliver(watch, { groupId, reason: 'uncapped', ...(ack.uncapped ? { uncapped: ack.uncapped } : {}) })
+          if (wasUncapped !== JSON.stringify(watch.uncapped ?? null))
+            this.deliver(watch, { groupId, reason: 'uncapped', ...(watch.uncapped ? { uncapped: watch.uncapped } : {}) })
           if (then) this.deliver(watch, then)
           else if (ack.revision && ack.revision !== wasRevision)
             this.deliver(watch, { groupId, reason: 'revision', revision: ack.revision })
@@ -1854,6 +1877,7 @@ export class GroupService {
         if (this.watches.get(groupId) !== watch) return
         this.readers.invalidate(groupId)
         this.unwatched(groupId)
+        this.told(watch)
         watch.left?.()
         if (watch.windows.size && !watch.leaving) {
           const own = error instanceof DomainRpcError && (PASS_END_CODES.has(error.code) || LOST.has(error.code))
@@ -1881,6 +1905,7 @@ export class GroupService {
     for (const [groupId, watch] of [...this.watches]) {
       if (watch.session !== session) continue
       this.unwatched(groupId)
+      this.told(watch)
       watch.left?.()
       this.deliver(watch, { groupId, reason: 'ended', error: 'unavailable' })
     }

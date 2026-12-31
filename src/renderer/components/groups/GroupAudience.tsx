@@ -4,7 +4,7 @@ import { Eye, Lock } from '../../lib/icons'
 import { useGroupPermissions, useGroupRead } from '../../stores/groupPermissions'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
-import { RosterAvatar } from './GroupEditors'
+import { PersonFace } from './GroupFace'
 import { because, CANT_CHECK, CHECKING, readerWords } from './readerWords'
 
 const never = () => () => {}
@@ -107,7 +107,7 @@ export function ReaderRows({ audience, me, title = 'Who can read' }: { audience:
       {audience.readers.map((reader) => (
         <SettingsRow
           key={reader.memberId}
-          leading={<RosterAvatar name={reader.name} />}
+          leading={<PersonFace person={reader} />}
           title={reader.name + (reader.memberId === me ? ' (you)' : '')}
           control={<span className="group-reader-why">{because(reader, audience.bots)}</span>}
         />

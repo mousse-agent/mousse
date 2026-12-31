@@ -393,8 +393,8 @@ it('shows who a message that came live mentions', async () => {
   await push(live('design', [{ sequence: '2', memberId: 'jo', text: 'Build, please check this', mentions: ['build'] }]))
   const articles = [...host.querySelectorAll('article.chat-participant-message')]
   expect(articles).toHaveLength(2)
-  expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
-  expect(articles[1].querySelector('.chat-network-mentions')?.textContent).toBe('Build')
+  expect(articles[0].querySelector('.bot-tag')).toBeNull()
+  expect(articles[1].querySelector('.bot-tag')?.textContent).toBe('@Build')
 })
 
 it('asks for the looks of bots with the Group', async () => {

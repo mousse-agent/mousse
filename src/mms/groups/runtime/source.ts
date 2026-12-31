@@ -143,9 +143,19 @@ export function groupPermissionSource(profile: (id: string) => Promise<GroupServ
       throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')
     // The profile offer alone never authorizes a private call. Bind each
     // resolution to this Group's live proof, including reads after a wake.
+    // Any change of the Group ends one that is being opened, though this session holds. Taken for none, private
+    // conversations would be gone from the window until its access changes. One change is told in more than one event.
+    const { still } = session
+    const opened = async <T>(open: () => Promise<T | undefined>) => {
+      for (let left = 4; left && !signal?.aborted && still(); left--) {
+        const answer = await open().catch(() => 'ended' as const)
+        if (answer !== 'ended') return answer
+      }
+      return undefined
+    }
     const [sealed, requests] = await Promise.all([
-      groups.privateSession(groupId, signal).catch(() => undefined),
-      groups.requestSession(groupId, signal).catch(() => undefined)
+      opened(() => groups.privateSession(groupId, signal)),
+      opened(() => groups.requestSession(groupId, signal))
     ])
     if (signal?.aborted || !session.still()) {
       if (!allowRenew) throw new DomainRpcError('cannot_check', 'Group permissions could not be confirmed.')

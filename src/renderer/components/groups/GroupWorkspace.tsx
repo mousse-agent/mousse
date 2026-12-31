@@ -10,7 +10,8 @@ import { because, CANT_CHECK, CHECKING } from './readerWords'
 import { GroupBotSettings } from './GroupBotSettings'
 import { closeBotSettings, GroupBotSheet, useBotSettingsOpen } from './GroupBotSheet'
 import { GroupPhoneBot } from './GroupPhoneBot'
-import { ChannelEditor, RosterAvatar } from './GroupEditors'
+import { ChannelEditor } from './GroupEditors'
+import { PersonFace } from './GroupFace'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
@@ -97,7 +98,7 @@ function InfoPanel({ view }: { view: GroupView }) {
             return (
               <SettingsRow
                 key={reader.memberId}
-                leading={<RosterAvatar name={reader.name} />}
+                leading={<PersonFace person={reader} />}
                 title={reader.name + (reader.memberId === group.myMemberId ? ' (you)' : '')}
                 control={because(reader, audience.bots) || (role === 'member' ? null : role)}
               />
@@ -110,7 +111,7 @@ function InfoPanel({ view }: { view: GroupView }) {
           {members.map((m) => (
             <SettingsRow
               key={m.memberId}
-              leading={<RosterAvatar name={m.name} />}
+              leading={<PersonFace person={m} />}
               title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
               control={m.role === 'member' ? null : m.role}
             />

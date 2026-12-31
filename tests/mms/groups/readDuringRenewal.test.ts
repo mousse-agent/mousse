@@ -261,6 +261,26 @@ it('answers groups.personal.list, groups.roles.list, groups.private.list and gro
   }
 })
 
+it('offers private conversations although the Group changed while their session was opened', async () => {
+  const f = harness()
+  f.permissionSession.mockImplementation(async () => f.s1())
+  f.liveOwner.mockResolvedValue(f.makeOwner(f.fresh.port))
+  const ended = new DomainRpcError('cannot_check', 'the Group changed')
+  const methods = async () => (await f.dispatch('groups.features', { groupId }) as { methods: string[] }).methods
+  f.privateSession.mockRejectedValueOnce(ended).mockRejectedValueOnce(ended).mockResolvedValue(f.makePrivate(f.s1Life.signal, 2))
+  expect(await methods()).toEqual(expect.arrayContaining(['groups.roles.list', 'groups.private.list', 'groups.private.start']))
+  expect(f.privateSession).toHaveBeenCalledTimes(3)
+  // One that never opens is not asked for without end, and one that is not there is not asked for again.
+  for (const [answer, asked] of [[async () => { throw ended }, 4], [async () => undefined, 1]] as const) {
+    f.privateSession.mockReset().mockImplementation(answer)
+    const offered = await methods()
+    expect(offered).toContain('groups.roles.list')
+    expect(offered).not.toContain('groups.private.list')
+    expect(f.privateSession).toHaveBeenCalledTimes(asked)
+  }
+  await f.service.close()
+})
+
 it('refuses a read in the gap after a real revocation (rights lost, watch replaced, or owner changed)', async () => {
   for (const reason of ['rights-revoked', 'watch-replaced', 'other-owner'] as const) {
     const f = harness()

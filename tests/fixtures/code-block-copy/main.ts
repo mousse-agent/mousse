@@ -3,6 +3,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { createServer } from 'node:http'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { THEME_OPTIONS } from '../../../src/shared/settings'
 
 const directory = process.env.MOUSSE_CODE_BLOCK_COPY_DIRECTORY!
 app.setPath('userData', join(directory, 'electron-user-data'))
@@ -35,6 +36,7 @@ async function main() {
     await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
     for (let index = 0; index < 150 && !(await execute<boolean>('Boolean(window.qa)')); index++) await delay(20)
     const cases: Record<string, unknown> = {}
+    const words: Record<string, unknown> = {}
     for (const name of Object.keys(BLOCKS)) {
       await execute(`qa.show(${JSON.stringify(name)})`)
       let ready = false
@@ -45,12 +47,16 @@ async function main() {
       if (!ready) throw new Error(`Code blocks of "${name}" never rendered their copy buttons`)
       await execute('qa.frames(3)')
       cases[name] = await execute('qa.measure()')
+      if (name === 'sequence') {
+        for (const { id } of THEME_OPTIONS) words[id] = await execute(`document.documentElement.dataset.theme = ${JSON.stringify(id)}; qa.lightness()`)
+        await execute("document.documentElement.dataset.theme = 'dark'")
+      }
       if (process.env.MOUSSE_CODE_BLOCK_COPY_CAPTURE === name) {
         writeFileSync(join(directory, `${name}.png`), (await window.webContents.capturePage()).toPNG())
       }
     }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ cases, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ cases, words, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()

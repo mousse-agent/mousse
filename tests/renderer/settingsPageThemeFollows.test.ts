@@ -51,6 +51,8 @@ describe('an open Settings page and a theme an agent changes', () => {
     const next = service.set(partial)
     for (const listener of changed) listener(next)
   })
+  const get = vi.fn(async () => service.get())
+  const getOptions = vi.fn(async () => OPTIONS)
   const cards = () => [...host.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Color theme"] [role="radio"]')]
   const checked = () => cards().filter((card) => card.getAttribute('aria-checked') === 'true').map((card) => card.textContent)
 
@@ -59,9 +61,10 @@ describe('an open Settings page and a theme an agent changes', () => {
     service = new SettingsStore(MousseConfigStore.loadProfile(home))
     service.set({ experimental: { profiler: { enabled: true } } } as MousseSettingsUpdate)
     changed = []
+    getOptions.mockClear()
     const settings = {
-      get: async () => service.get(),
-      getOptions: async () => OPTIONS,
+      get,
+      getOptions,
       set: async (partial: unknown) => {
         const next = service.set(asSettingsPartial(partial) as never)
         for (const listener of changed) listener(next)
@@ -91,6 +94,23 @@ describe('an open Settings page and a theme an agent changes', () => {
     act(() => root.unmount())
     host.remove()
     rmSync(home, { recursive: true, force: true })
+  })
+
+  it('opens General and Appearance without asking providers for models', () => {
+    expect(checked()).toHaveLength(1)
+    expect(getOptions).not.toHaveBeenCalled()
+  })
+
+  it('keeps keyboard focus in search when saved settings arrive', async () => {
+    const { useAppStore } = await import('../../src/renderer/stores/appStore')
+    await act(async () => { useAppStore.getState().setSettingsOpen(false) })
+    let finish!: (settings: MousseSettings) => void
+    get.mockImplementationOnce(() => new Promise<MousseSettings>((resolve) => { finish = resolve }))
+    await act(async () => { useAppStore.getState().setSettingsOpen(true) })
+    const search = host.querySelector<HTMLInputElement>('[aria-label="Search settings"]')!
+    search.focus()
+    await act(async () => { finish(service.get()) })
+    expect(document.activeElement === search).toBe(true)
   })
 
   it('shows the agent\'s theme at once, and a save on the page keeps it', async () => {

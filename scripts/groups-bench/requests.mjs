@@ -170,8 +170,18 @@ async function measured({ folder, copy, client, server: binary, result, picture 
       header: (await seen()).filter((one) => one.at >= press && one.readers).filter((one, i, all) => one.readers !== all[i - 1]?.readers).map(({ at, readers }) => ({ after: at - press, readers }))
     })
   }
-  async function opens(name, channel, from) {
-    await desktop.openChannel(GROUP, channel, PATIENCE)
+  /**
+   * Presses a channel as soon as the started app lists it and has asked for its live updates. The app's client answers
+   * nothing else until it has set them up. `Desktop.click` waits until a control stands still: too long for this.
+   */
+  async function pressDuringSetUp(channel, from) {
+    const press = (label) => desktop.js(`(() => { const it = document.querySelector('.groups-tree section[aria-label="${GROUP}"] [aria-label="${label}"]'); it?.click(); return !!it })()`)
+    await until('the Group opens in the list', PATIENCE, async () => (await press('Expand ' + GROUP)) || undefined, 5)
+    await until('the app asks for its live updates', PATIENCE, () => requests().some(({ op, at }) => op === 'groups.watch' && at >= from) || undefined, 5)
+    await until(`#${channel} is listed`, PATIENCE, async () => (await press('Open #' + channel)) || undefined, 5)
+  }
+  async function opens(name, channel, from, open = () => desktop.openChannel(GROUP, channel, PATIENCE)) {
+    await open()
     const press = await pressed(from, 'Open #' + channel)
     const here = (so) => (one) => one.channel === '#' + channel && so(one)
     const header = await shows(press, here(() => true))
@@ -194,13 +204,17 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     await server.start()
     mina = new NativeDevice({ binary: client, folder: place('mina'), onEvent: (event) => heard.push({ at: Date.now(), ...event }) })
     const { groupId } = await mina.group(GROUP)
-    const { revision, members } = await mina.request('groups.info', { groupId })
-    await mina.request('groups.channels.create', { groupId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map(({ memberId }) => memberId), botIds: [] })
+    const { members } = await mina.request('groups.info', { groupId })
+    for (const name of ['design', 'orders']) {
+      const { revision } = await mina.request('groups.info', { groupId })
+      await mina.request('groups.channels.create', { groupId, opId: id(), expectedRevision: revision, name, memberIds: members.map(({ memberId }) => memberId), botIds: [] })
+    }
     const { channels } = await mina.group(GROUP)
     const { channelId } = channels.find(({ name }) => name === 'design')
     for (const [channel, texts] of Object.entries({
       design: ['The room for the workshop is booked, 10 to 4.', 'I can print the posters on Friday, before noon.', 'A3 is fine for the shop.', 'Which poster do you like?'],
-      general: ['The new oven arrives on Tuesday.', 'Then we open an hour later.']
+      general: ['The new oven arrives on Tuesday.', 'Then we open an hour later.'],
+      orders: ['Twelve loaves for the school, by eight.', 'They pay at the end of the month.']
     })) for (const text of texts) await mina.write(text, { group: GROUP, channel })
     await mina.request('groups.watch', { groupId, channelIds: channels.map((one) => one.channelId) })
 
@@ -229,6 +243,14 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     if (!shown) throw new Failed('the message to the app did not arrive')
     await action('A message to the app', from, { press: from, 'on the screen': shown })
     await desktop.picture(picture)
+
+    await desktop.stop()
+    rmSync(notes)
+    from = Date.now()
+    await desktop.start()
+    await desktop.js(WATCH_SCREEN)
+    await desktop.enterAgain()
+    await opens('A channel never opened, pressed while the app that started again sets up its live updates', 'orders', from, () => pressDuringSetUp('orders', from))
   } catch (error) {
     problem = error.message
     await desktop.picture(picture).catch(() => {})

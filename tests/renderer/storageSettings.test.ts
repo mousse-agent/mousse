@@ -2,7 +2,7 @@ import { createElement, type ComponentProps } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import { STORAGE_POLICY_DEFAULTS, type StorageUsageSnapshot } from '../../src/shared/storage'
-import { sliceArcs } from '../../src/renderer/components/storage/StorageDonut'
+import { tileRects } from '../../src/renderer/components/storage/StorageTreemap'
 import { StoragePolicyRows } from '../../src/renderer/components/storage/StoragePolicyRows'
 import { StorageUsageView } from '../../src/renderer/components/storage/StorageUsageSection'
 import { SELF_MACHINE, offlineUsage, type MachineUsage } from '../../src/renderer/lib/storageUsage'
@@ -50,7 +50,7 @@ describe('disk usage view', () => {
     const kinds = [...html.matchAll(/data-testid="storage-usage-row" data-key="([^"]+)" data-bytes="(\d+)"/g)].map((match) => [match[1], Number(match[2])])
     // Four kinds in the chart and the table: logs are part of Other.
     expect(kinds).toEqual([['threads', 100 * MB], ['browser', 80 * MB], ['other', 720 * MB]])
-    expect([...html.matchAll(/data-testid="storage-donut-arc"/g)]).toHaveLength(3)
+    expect([...html.matchAll(/data-testid="storage-tile"/g)]).toHaveLength(3)
     const rows = [...html.matchAll(/data-testid="storage-usage-part" data-key="([^"]+)" data-bytes="(\d+)"[\s\S]*?<\/tr>/g)].map(([row, key, bytes]) => ({ key, bytes: Number(bytes), label: text(row).split(' ')[0] }))
     expect(rows.map((row) => row.key)).toEqual(['browser:site-data', 'browser:cache', 'other:tools', 'other:bot-files', 'other:run-database', 'other:search-index', 'other:logs', 'other:rest'])
     expect(rows.filter((row) => row.key.startsWith('browser:')).reduce((sum, row) => sum + row.bytes, 0)).toBe(80 * MB)
@@ -73,12 +73,12 @@ describe('disk usage view', () => {
     expect(usageView([ready(files)], { by: 'kind' })).not.toContain('storage-remove-archived-files')
   })
 
-  it('draws one arc and one table row per group, shows the total once, and has no separate legend', () => {
+  it('draws one tile and one table row per group, shows the total once, and has no separate legend', () => {
     const html = usageView([ready(snapshot())])
-    const arcs = [...html.matchAll(/data-testid="storage-donut-arc"[^>]*data-key="([^"]+)"/g)].map((match) => match[1])
+    const tiles = [...html.matchAll(/data-testid="storage-tile"[^>]*data-key="([^"]+)"/g)].map((match) => match[1])
     const bodies = [...html.matchAll(/data-testid="storage-usage-row" data-key="([^"]+)" data-bytes="(\d+)"/g)].map((match) => [match[1], Number(match[2])] as const)
-    expect(arcs).toEqual(['self:p1', 'self:p2', 'self:\u0000other'])
-    expect(bodies.map(([key]) => key).sort()).toEqual([...arcs].sort())
+    expect(tiles).toEqual(['self:p1', 'self:p2', 'self:\u0000other'])
+    expect(bodies.map(([key]) => key).sort()).toEqual([...tiles].sort())
     expect(Object.fromEntries(bodies)).toEqual({ 'self:p1': 700 * 1024 ** 2, 'self:p2': 200 * 1024 ** 2, 'self:\u0000other': 100 * 1024 ** 2 })
     expect(html).not.toMatch(/storage-legend/)
     expect(html.match(/data-testid="storage-usage-total"/g)).toHaveLength(1)
@@ -98,11 +98,11 @@ describe('disk usage view', () => {
     expect(usageView([ready(snapshot())], { by: 'thread' })).toContain('Disk usage by thread')
   })
 
-  it('puts the donut beside the total and the grouping, above the table', () => {
+  it('puts the map below the total and the grouping, above the table', () => {
     const html = usageView([ready(snapshot())])
     const toolbar = html.slice(html.indexOf('class="storage-usage-toolbar"'), html.indexOf('data-testid="storage-usage-table"'))
-    expect(toolbar.indexOf('data-testid="storage-donut"')).toBeGreaterThan(-1)
-    expect(toolbar.indexOf('data-testid="storage-donut"')).toBeLessThan(toolbar.indexOf('data-testid="storage-usage-total"'))
+    expect(toolbar.indexOf('data-testid="storage-map"')).toBeGreaterThan(-1)
+    expect(toolbar.indexOf('data-testid="storage-map"')).toBeGreaterThan(toolbar.indexOf('data-testid="storage-usage-total"'))
     expect(toolbar).toContain('data-testid="storage-groupby-select"')
     expect(tagOf(html, 'storage-groupby-select')).toContain('aria-label="Group by"')
   })
@@ -110,7 +110,7 @@ describe('disk usage view', () => {
   it('gives each row a swatch in its slice colour, whatever the sort', () => {
     for (const sort of [{ key: 'size', direction: 'desc' }, { key: 'name', direction: 'asc' }, { key: 'size', direction: 'asc' }] as const) {
       const html = usageView([ready(snapshot())], { sort })
-      const slices = new Map([...html.matchAll(/<circle[^>]*data-testid="storage-donut-arc"[^>]*>/g)].map(([tag]) => [tag.match(/data-key="([^"]+)"/)![1], tag.match(/ stroke="([^"]+)"/)![1]]))
+      const slices = new Map([...html.matchAll(/<div[^>]*data-testid="storage-tile"[^>]*>/g)].map(([tag]) => [tag.match(/data-key="([^"]+)"/)![1], tag.match(/--tile:([^;]+);/)![1]]))
       const rows = [...html.matchAll(/data-testid="storage-usage-row" data-key="([^"]+)"[\s\S]*?<\/tr>/g)].map(([row, key]) => {
         const swatch = row.match(/<span[^>]*data-testid="storage-usage-swatch"[^>]*>/)?.[0] ?? ''
         return [key, swatch.match(/background:([^;"]+)/)?.[1]] as const
@@ -121,16 +121,16 @@ describe('disk usage view', () => {
     }
   })
 
-  it('sizes the arcs by share and lays them end to end', () => {
-    const arcs = sliceArcs([{ key: 'a', label: 'A', bytes: 3, share: 0.75 }, { key: 'b', label: 'B', bytes: 1, share: 0.25 }])
-    expect(arcs[0]!.offset).toBe(0)
-    expect(arcs[1]!.offset).toBeCloseTo(arcs[0]!.length + 1.5, 5)
-    expect(arcs[0]!.length / (arcs[0]!.length + arcs[1]!.length + 3)).toBeCloseTo(0.75, 1)
-    expect(sliceArcs([{ key: 'a', label: 'A', bytes: 3, share: 1 }])[0]!.length).toBeGreaterThan(0)
+  it('divides the map by bytes, including groups stacked in a narrow column', () => {
+    const tiles = tileRects([75, 15, 10].map((bytes) => ({ key: String(bytes), label: '', bytes, share: bytes / 100 })))
+    expect(tiles.map(({ width, height }) => width * height)).toEqual([7500, 1500, 1000])
+    expect(tiles[1]!.left).toBe(75)
+    expect(tiles[2]!.left).toBe(75)
+    expect(tiles[2]!.top).toBe(60)
   })
 
   it('hides the chart from assistive tech; the table carries the numbers', () => {
-    expect(usageView([ready(snapshot())])).toMatch(/<svg[^>]*aria-hidden="true"[^>]*data-testid="storage-donut"/)
+    expect(usageView([ready(snapshot())])).toMatch(/<div[^>]*aria-hidden="true"[^>]*data-testid="storage-map"/)
     expect(usageView([ready(snapshot())])).toMatch(/<span[^>]*class="storage-swatch"[^>]*aria-hidden="true"/)
   })
 
@@ -151,10 +151,10 @@ describe('disk usage view', () => {
     expect(usageView(undefined)).toContain('data-testid="storage-usage-loading"')
     expect(text(usageView(undefined))).not.toContain('Measuring')
     expect(usageView(undefined)).not.toContain('data-testid="storage-usage-table"')
-    expect(usageView(undefined)).not.toContain('data-testid="storage-donut"')
+    expect(usageView(undefined)).not.toContain('data-testid="storage-map"')
     const none = usageView([offlineUsage({ node: 'nod_a', name: 'Laptop' })])
     expect(none).not.toContain('data-testid="storage-usage-table"')
-    expect(none).not.toContain('data-testid="storage-donut"')
+    expect(none).not.toContain('data-testid="storage-map"')
     expect(none).toContain('data-testid="storage-usage-none"')
   })
 

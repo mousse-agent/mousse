@@ -2,12 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatBytes, type StorageWorktreeAction, type StorageWorktreeList, type StorageWorktreeRow } from '../../../shared/storage'
 import { parseWorktreeList } from '../../../shared/storageReply'
 import { ipcErrorLine } from '../../lib/errorText'
-import { ArchiveRestore, Scissors, Sparkles } from '../../lib/icons'
+import { ArchiveRestore, ChevronRight, Scissors } from '../../lib/icons'
 import { CLEANUP_COPY } from '../../lib/storageCopy'
 import { groupWorktreeRows, lastCheckLine, rowDetail } from '../../lib/storageWorktrees'
 import { RowMenu, type RowMenuItem } from '../integrations/RowMenu'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { DelayedLoader } from '../ui/DelayedLoader'
+import { SettingsSearch } from '../settings/SettingsSearch'
+import { Select } from '../ui/Select'
 import { Modal } from '../ui/Modal'
 
 /** The service's reason, as a sentence after the page's own ("Couldn't trim X. Thread is in use."). */
@@ -57,12 +59,24 @@ function WorktreeRow({ row, now, busy, disabled, onAction, onConfirm }: {
   />
 }
 
-/**
- * Settings → Storage → Cleanup: every worktree by state (in use, trimmed, saved, lost, can't save, and folders Mousse did
- * not make), what each holds and why, with Restore, Trim, Keep ready, Forget and Remove. Only Forget and Remove, which
- * lose files for good, ask first.
- */
-export function StorageCleanupSection({ hasRule, onDone }: { hasRule: boolean; onDone: () => void }) {
+interface CleanupProps {
+  hasRule: boolean
+  onDone: () => void
+}
+
+export function StorageCleanupSection(props: CleanupProps) {
+  const [open, setOpen] = useState(false)
+  return <>
+    <button type="button" className="storage-link" data-testid="storage-manage" aria-haspopup="dialog" onClick={() => setOpen(true)}>
+      Manage folders <ChevronRight size={14} />
+    </button>
+    {open && <CleanupDialog {...props} onClose={() => setOpen(false)} />}
+  </>
+}
+
+function CleanupDialog({ hasRule, onDone, onClose }: CleanupProps & { onClose: () => void }) {
+  const [filter, setFilter] = useState('')
+  const [search, setSearch] = useState({ group: '', query: '' })
   const [list, setList] = useState<StorageWorktreeList>()
   const [loadError, setLoadError] = useState('')
   const [running, setRunning] = useState(false)
@@ -124,28 +138,39 @@ export function StorageCleanupSection({ hasRule, onDone }: { hasRule: boolean; o
 
   const busy = running || busyId !== undefined
   const groups = list ? groupWorktreeRows(list.rows) : []
+  const group = groups.find((entry) => entry.group === filter) ?? groups[0]
+  const query = search.group === group?.group ? search.query : ''
+  const needle = query.trim().toLowerCase()
+  const rows = group?.rows.filter((row) => row.label.toLowerCase().includes(needle)) ?? []
   const cleaning = running || Boolean(list?.running)
   return <>
-    <SettingsGroup
-      anchor="storage-cleanup"
-      title="Cleanup"
-      icon={Sparkles}
-      id="storage-cleanup"
-      description={list && <span data-testid="storage-cleanup-summary">{totalLine(list)} {lastCheckLine(list.lastCheck)}</span>}
-      action={<button type="button" className="settings-btn" data-testid="storage-cleanup-button" title={hasRule ? undefined : CLEANUP_COPY.noRule} disabled={!hasRule || busy || cleaning} aria-busy={cleaning || undefined} onClick={() => void cleanUp()}>
-        {cleaning ? 'Cleaning up…' : 'Clean up now'}
-      </button>}
-    >
-      {!list && !loadError && <DelayedLoader size="small" label="Loading worktrees" data-testid="storage-worktrees-loading" />}
-      {loadError && <p className="storage-error" role="alert" data-testid="storage-worktrees-error">{loadError}</p>}
-      {list && !list.rows.length && <p className="settings-muted storage-empty">{CLEANUP_COPY.empty}</p>}
-      {list?.running && !running && <p className="settings-muted storage-notice" role="status" data-testid="storage-cleanup-notice">{CLEANUP_COPY.stillRunning}</p>}
-      {notice && <p className="settings-muted storage-notice" role="status" data-testid="storage-action-notice">{notice}</p>}
-      {error && <p className="storage-error" role="alert" data-testid="storage-cleanup-error">{error}</p>}
-    </SettingsGroup>
-    {groups.map((group) => <SettingsGroup key={group.group} id={`storage-group-${group.group}`} title={`${group.title} · ${group.rows.length}`} className="storage-state-group">
-      {group.rows.map((row) => <WorktreeRow key={row.id} row={row} now={now} busy={busyId === row.id} disabled={busy} onAction={(target, action, keepReady) => void act(target, action, keepReady)} onConfirm={(target, action) => setConfirm({ row: target, action })} />)}
-    </SettingsGroup>)}
+    <Modal open className="storage-manager" title="Worktree folders" onClose={onClose}>
+      <SettingsGroup
+        description={list && <span data-testid="storage-cleanup-summary">{totalLine(list)} {lastCheckLine(list.lastCheck)}</span>}
+        action={<button type="button" className="settings-btn" data-testid="storage-cleanup-button" title={hasRule ? undefined : CLEANUP_COPY.noRule} disabled={!hasRule || busy || cleaning} aria-busy={cleaning || undefined} onClick={() => void cleanUp()}>
+          {cleaning ? 'Cleaning up…' : 'Clean up now'}
+        </button>}
+      >
+        {!list && !loadError && <DelayedLoader size="small" label="Loading worktrees" data-testid="storage-worktrees-loading" />}
+        {loadError && <p className="storage-error" role="alert" data-testid="storage-worktrees-error">{loadError}</p>}
+        {list && !list.rows.length && <p className="settings-muted storage-empty">{CLEANUP_COPY.empty}</p>}
+        {list?.running && !running && <p className="settings-muted storage-notice" role="status" data-testid="storage-cleanup-notice">{CLEANUP_COPY.stillRunning}</p>}
+        {notice && <p className="settings-muted storage-notice" role="status" data-testid="storage-action-notice">{notice}</p>}
+        {error && <p className="storage-error" role="alert" data-testid="storage-cleanup-error">{error}</p>}
+      </SettingsGroup>
+      {group && <>
+        <div className="storage-filters">
+          <Select variant="quiet" ariaLabel="Folder status" data-testid="storage-status" value={group.group}
+            options={groups.map(({ group, title, rows }) => ({ value: group, label: `${title} · ${rows.length}` }))}
+            onChange={(value) => { setFilter(value); setSearch({ group: value, query: '' }) }} />
+          <SettingsSearch ariaLabel="Search folders" placeholder="Search folders" value={query} onChange={(query) => setSearch({ group: group.group, query })} />
+        </div>
+        <div className="storage-results" key={group.group} tabIndex={0} role="region" aria-label={group.title}>
+          {rows.map((row) => <WorktreeRow key={row.id} row={row} now={now} busy={busyId === row.id} disabled={busy} onAction={(target, action, keepReady) => void act(target, action, keepReady)} onConfirm={(target, action) => setConfirm({ row: target, action })} />)}
+          {!rows.length && <p className="settings-muted">No matching folders</p>}
+        </div>
+      </>}
+    </Modal>
     <Modal
       open={Boolean(confirm)}
       title={confirm?.action === 'forget' ? CLEANUP_COPY.forgetTitle : CLEANUP_COPY.removeTitle}

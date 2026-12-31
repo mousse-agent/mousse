@@ -1696,6 +1696,33 @@ describe('owner device abilities and uncapped watch gates (mousse-spaces#243, #2
     await groups.close()
   })
 
+  it('keeps what was heard when a new watch says uncapped later, and tells the windows only a change', async () => {
+    const { child, groups } = await startedWithAbilities()
+    groups.setPassBroker(async () => {})
+    const events: GroupWatchEvent[] = []
+    const said = (approvals: boolean, watchId: string) =>
+      child.receive({ ev: 'groups.changed', groupId, watchId, reason: 'uncapped', uncapped: { approvals, botText: approvals } })
+    const { reply } = await watchedWithUncapped(child, groups, { watchId: '1' }, events)
+    expect(reply.uncapped).toBeUndefined()
+    expect(groups.uncappedFor(groupId)).toBeUndefined()
+    said(true, '1')
+    expect(groups.uncappedFor(groupId)).toEqual(bothUncapped.uncapped)
+    expect(events).toEqual([{ groupId, reason: 'uncapped', ...bothUncapped }])
+
+    child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'pass_expired' })
+    await tick()
+    await tick()
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], watchId: '2' } })
+    await tick()
+    expect(groups.uncappedFor(groupId)).toEqual(bothUncapped.uncapped)
+    said(true, '2')
+    expect(events).toHaveLength(1)
+    said(false, '2')
+    expect(groups.uncappedFor(groupId)).toBeUndefined()
+    expect(events.slice(1)).toEqual([{ groupId, reason: 'uncapped' }])
+    await groups.close()
+  })
+
   it('treats uncapped as unknown while a watch renews and after a client restart', async () => {
     const children: Child[] = []
     const groups = new GroupService('p', 'home', vi.fn(), () => {

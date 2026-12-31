@@ -428,7 +428,7 @@ function About({ view, message }: { view: GroupView; message?: GroupDisplayMessa
     <blockquote className="group-private-about" dir="auto">
       <strong>{name ?? 'Former member'}</strong>
       <div className="group-message-text">
-        <GroupMessageText text={message.text} by="bot" />
+        <GroupMessageText text={message.text} by="bot" named={message.mentions} group={view.group} />
       </div>
     </blockquote>
   )

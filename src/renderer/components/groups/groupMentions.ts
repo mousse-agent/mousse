@@ -1,4 +1,3 @@
-import { DEFAULT_BOT_LOOK } from '../../../shared/bots/personal/look'
 import type { PrivateWith } from '../../../shared/groupPermissions'
 import { expandComposerAttachmentChips } from '../../lib/composerAttachmentChips'
 import { expandComposerQuotes } from '../../lib/composerQuotes'
@@ -6,7 +5,7 @@ import { withReplyQuote } from '../../lib/composerReply'
 import { expandComposerThreadChips } from '../../lib/composerThreadChips'
 import { isGroupMessageBody } from '../../../shared/groups'
 import type { GroupView } from '../../stores/groupsStore'
-import { parseWireBotLook } from './groupBotLooks'
+import { groupBotLook } from './groupBotLooks'
 
 export const MAX_MENTIONS = 32
 
@@ -41,7 +40,7 @@ export function mentionChoices(view: GroupView) {
   const bots = [...active.values()].map(({ botId: id, name, ownerMemberId, look }) => {
     const owner = owners.get(ownerMemberId)
     const detail = duplicates.has(label(name, owner)) ? id : undefined
-    return { id, name, description: [owner, detail].filter(Boolean).join(' · '), look: parseWireBotLook(look) ?? DEFAULT_BOT_LOOK }
+    return { id, name, description: [owner, detail].filter(Boolean).join(' · '), look: groupBotLook({ botId: id, look }) }
   })
   return { active, bots }
 }

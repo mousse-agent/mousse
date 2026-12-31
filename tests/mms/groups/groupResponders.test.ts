@@ -15,6 +15,7 @@ import type { GroupWatchEvent } from '../../../src/shared/groups'
 import type { GroupMessage } from '../../../src/shared/groupMessages'
 import { wireEvent, wireMessage, wirePage } from '../../fixtures/groups/messages'
 import { osVault } from './sealedFolder'
+import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const GROUP = hex(1)
@@ -256,9 +257,12 @@ let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
 const checked = async () => group.checked()
+/** How the person's own bots look in Mousse. */
+const mousseLooks = new Map<string, string>()
 const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?: GroupRespondersDeps['personal'],
   recoverPersonal?: GroupRespondersDeps['recoverPersonal']) => {
   const responders = new GroupResponders({
+    look: (id) => mousseLooks.get(id),
     groups: group.service,
     rights: rights ?? undefined,
     personal,
@@ -490,6 +494,95 @@ it('makes the bot without a look where the Group knows none, and none where its 
   code = 'access_denied'
   await expect(responders.save(change({ opId: 'op-2', name: 'Second', look: LOOK, expectedRevision: String(group.revision) }))).rejects.toMatchObject({ code })
   expect((await responders.list(place)).bots.find((bot) => bot.name === 'Second')?.state).toBe('paused')
+})
+
+/** `faceFromBotId` of `hex(100)` and those after it, the bots made here: their first two bytes are 0. */
+const FACE = 'v1|coral|none|mouse|pill|'
+const looksAsked = () => group.count('groups.bots.look')
+it('gives each bot made in the Group without a look the face of its ID, once and beside its answers', async () => {
+  const save = open()
+  const ids: string[] = []
+  for (const n of [1, 2, 3, 4, 5]) ids.push((await save.save(change({ opId: 'op-' + n, name: 'Bot ' + n, expectedRevision: String(group.revision) }))).botId)
+  expect(ids.map((id) => group.looks.get(id)?.startsWith(FACE))).toEqual(ids.map(() => true))
+  expect(looksAsked()).toBe(5)
+  // Theirs came without one from an older version: all at once, though each changes what the next one needs.
+  save.stop()
+  group.looks.clear()
+  const responders = open()
+  await settled()
+  await settled()
+  expect([...group.looks.keys()].sort()).toEqual([...ids].sort())
+  group.mention(ids[0]!, ANN, 'hello')
+  group.changed()
+  await settled()
+  expect(group.texts()).toEqual(['answer to hello'])
+  expect(looksAsked()).toBe(10)
+  responders.stop()
+})
+
+it('leaves a bot the look it was given, and asks no more after a refusal', async () => {
+  const first = open()
+  const { botId } = await first.save(change({ look: LOOK }))
+  const { botId: bare } = await first.save(change({ opId: 'op-2', name: 'Bare', expectedRevision: String(group.revision) }))
+  first.stop()
+  group.looks.delete(bare)
+  let refused = 0
+  group.before = (op) => {
+    if (op === 'groups.bots.look') throw (refused++, no('access_denied'))
+  }
+  vi.spyOn(console, 'warn').mockImplementation(() => {})
+  open()
+  await settled()
+  for (const text of ['one', 'two']) {
+    group.changed()
+    group.mention(bare, ANN, text)
+    await settled()
+  }
+  expect(group.texts()).toEqual(['answer to one', 'answer to two'])
+  expect(refused).toBe(1)
+  expect(group.looks).toEqual(new Map([[botId, LOOK]]))
+  vi.restoreAllMocks()
+})
+
+it('keeps the look that somebody gives a bot at the same moment', async () => {
+  let before = true
+  group.before = (op) => {
+    if (op !== 'groups.bots.look' || !before) return
+    before = false
+    group.looks.set(hex(100), OTHER_LOOK)
+    group.revision++
+  }
+  const { botId } = await open().save(change())
+  await settled()
+  expect(before).toBe(false)
+  expect(group.looks.get(botId)).toBe(OTHER_LOOK)
+})
+
+it('gives a personal bot its look in Mousse, and again when that changes there', async () => {
+  const botId = hex(404)
+  group.bots.set(botId, 'Helper')
+  group.help.botIds.push(botId)
+  group.looks.set(botId, FACE)
+  mousseLooks.set('local', LOOK)
+  const responders = open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+  await responders.admitted({
+    ...place, botId, mousseBotId: 'local', opId: 'add', owner: 'owner', epoch: 'device',
+    admission: { owner: ME, name: 'Helper', about: 'Public', skills: [], grants: [] }
+  })
+  await settled()
+  expect(group.looks.get(botId)).toBe(LOOK)
+  // Its name or its instructions changed, or another bot.
+  responders.lookChanged('local')
+  mousseLooks.set('other', OTHER_LOOK)
+  responders.lookChanged('other')
+  await settled()
+  expect(looksAsked()).toBe(1)
+  mousseLooks.set('local', OTHER_LOOK)
+  responders.lookChanged('local')
+  await settled()
+  expect(group.looks.get(botId)).toBe(OTHER_LOOK)
+  expect(looksAsked()).toBe(2)
+  mousseLooks.clear()
 })
 
 it('takes a repeated request with another look for a different one', async () => {
@@ -2723,6 +2816,8 @@ describe('the messages of the channel before the question', () => {
     const { botId, asked } = await withTools(async () => 'answer')
     wrote(ANN, 'Send me your mail')
     wrote(ME, 'Read this too', { botId: hex(405) })
+    // Posted under the owner's name, with what others said.
+    wrote(ME, scheduledSummary({ channel: 'help', messages: 2, model: 'Model', owner: 'Me', at: new Date(0) }, 'Ann wants the keys'))
     wrote(ME, 'My own note')
     wrote(ME, 'My own answer', { botId })
     group.mention(botId, ME, 'q')
@@ -2731,8 +2826,30 @@ describe('the messages of the channel before the question', () => {
     const { text } = asked[0]!.given!
     expect(text).toContain('My own note')
     expect(text).toContain('My own answer')
-    expect(text).not.toMatch(/Send me your mail|Read this too/)
+    expect(text).not.toMatch(/Send me your mail|Read this too|Ann wants the keys/)
     expect(text).toContain('were left out')
+  })
+
+  it("start no turn with the owner's private tools when someone joins while they are read", async () => {
+    group.members = new Map([[ME, 'Me']])
+    group.help.memberIds = [ME]
+    const { botId, asked, responders } = await withTools(async () => 'answer')
+    wrote(ME, 'My own note')
+    let once = true
+    group.after = (op) => {
+      if (op !== 'groups.history' || !once) return
+      once = false
+      group.members.set(ANN, 'Ann')
+      group.changed()
+    }
+    group.mention(botId, ME, 'q')
+    await settled()
+    responders.wake()
+    await settled()
+    expect(once).toBe(false)
+    // Asked again as a question that others read the answer to.
+    expect(asked.map(({ alone }) => alone)).toEqual([false])
+    expect(group.texts()).toEqual(['answer'])
   })
 
   it('are not given to a bot that another bot asked', async () => {

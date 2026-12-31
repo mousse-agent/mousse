@@ -114,6 +114,12 @@
   --an-tool-color-muted: var(--text-secondary);
   white-space: normal;
 }
+.group-names-after {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
 .group-message-text .sent-quote-pill:not(:last-child) {
   margin-block-end: 4px;
 }

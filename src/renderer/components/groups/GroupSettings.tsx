@@ -17,7 +17,8 @@ import { SettingsGroup, SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { GroupBotNotes } from './GroupBotNotes'
 import { GroupDevices } from './GroupDevices'
-import { RosterAvatar, SearchField } from './GroupEditors'
+import { SearchField } from './GroupEditors'
+import { PersonFace } from './GroupFace'
 import { GroupPendingBots } from './GroupPendingBots'
 import { GroupBots, useBotSetup } from './GroupResponders'
 import { GroupRoles } from './GroupRoles'
@@ -90,7 +91,7 @@ function JoinRequests({ view }: { view: GroupView }) {
           return (
             <SettingsRow
               key={r.requestId}
-              leading={<RosterAvatar name={r.displayName} />}
+              leading={<PersonFace person={{ name: r.displayName }} />}
               title={r.displayName}
               description={
                 <span className="group-request-code">
@@ -422,7 +423,7 @@ export function GroupSettings({ view }: { view: GroupView }) {
                 return (
                   <SettingsRow
                     key={m.memberId}
-                    leading={<RosterAvatar name={m.name} />}
+                    leading={<PersonFace person={m} />}
                     title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
                     description={mark ? 'ID ' + mark : undefined}
                     control={

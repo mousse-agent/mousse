@@ -4963,8 +4963,9 @@ export function registerGuiIpc(
   registerHandler('commands:setGuestShortcuts', (event, entries: unknown) => {
     setGuestShortcuts(event.sender.id, entries)
   })
-  registerHandler('settings:getOptions', async () => {
-    const res = await guiMms.request<{ options: unknown }>('settings.getOptions')
+  registerHandler('settings:getOptions', async (_event, view: unknown) => {
+    const params = view === 'cached' || view === 'speech' ? { view } : undefined
+    const res = await guiMms.request<{ options: unknown }>('settings.getOptions', params)
     return res.options
   })
   registerHandler('settings:getTitleOptions', async () => {
@@ -4973,7 +4974,7 @@ export function registerGuiIpc(
   })
 
   registerHandler('lineEdits:getStats', () => guiMms.request('stats.lineEdits'))
-  registerHandler('usageStats:getStats', () => guiMms.request('stats.usage'))
+  registerHandler('usageStats:getStats', () => guiMms.request('stats.usage', { summaryOnly: true }))
 
   registerHandler('providers:getUsage', async () =>
     guiMms.request('providers.getUsage')
@@ -5051,7 +5052,7 @@ export function registerGuiIpc(
   )
   registerHandler('readAloud:nativeCancel', (event, slotId: unknown) => nativeTts.cancel(event.sender, slotId))
   registerHandler('readAloud:nativeClose', (event, slotId: unknown) => nativeTts.close(event.sender, slotId))
-  registerHandler('providers:speechConnections', () => guiMms.request<SpeechConnections>('providers.speechConnections', {}))
+  registerHandler('providers:speechConnections', () => guiMms.request<SpeechConnections>('providers.speechConnections', { view: 'cached' }))
   registerHandler('providers:setSpeechKey', async (_e, providerId: string, apiKey: string | null, replace: boolean) => {
     await guiMms.request('providers.setSpeechKey', { providerId, apiKey, replace })
   })

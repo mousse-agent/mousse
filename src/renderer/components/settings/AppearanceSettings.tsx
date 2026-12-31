@@ -77,7 +77,7 @@ function fontPatch(font: Pick<AppearanceValues, 'interfaceFont'> | Pick<Appearan
 
 export interface AppearanceSettingsProps {
   settings: MousseSettings
-  options: SettingsOptions
+  options: Pick<SettingsOptions, 'themes' | 'accentColors'>
   onUpdate: (partial: MousseSettingsUpdate) => Promise<void>
   /** Windows refused a live acrylic change; offer a restart. */
   restartRequired: boolean

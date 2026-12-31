@@ -30,7 +30,7 @@ import { DelayedLoader } from '../ui/DelayedLoader'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
 import { showToast } from '../ui/Toast'
-import { StorageDonut, sliceColor } from './StorageDonut'
+import { StorageTreemap, sliceColor } from './StorageTreemap'
 
 const GROUP_OPTIONS: ReadonlyArray<{ value: UsageGroupBy; label: string }> = [
   { value: 'project', label: 'By project' },
@@ -120,7 +120,6 @@ export function StorageUsageView(props: StorageUsageViewProps) {
     </span>}
   >
     <div className="storage-usage-toolbar">
-      {answered && <StorageDonut groups={groups} />}
       <div className="storage-usage-head">
         <div className="storage-usage-summary">
           {!results && <DelayedLoader size="small" label="Measuring disk usage" data-testid="storage-usage-loading" />}
@@ -130,12 +129,13 @@ export function StorageUsageView(props: StorageUsageViewProps) {
           </p>}
         </div>
         <div className="storage-usage-filters">
-          {machines.length > 0 && <Select ariaLabel="Computer" size="small" data-testid="storage-machine-select" value={machine} onChange={props.onMachine} options={machineOptions} />}
-          <Select ariaLabel="Group by" size="small" data-testid="storage-groupby-select" value={by} onChange={(value) => props.onBy(value as UsageGroupBy)} options={GROUP_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
+          {machines.length > 0 && <Select variant="quiet" ariaLabel="Computer" size="small" data-testid="storage-machine-select" value={machine} onChange={props.onMachine} options={machineOptions} />}
+          <Select variant="quiet" ariaLabel="Group by" size="small" data-testid="storage-groupby-select" value={by} onChange={(value) => props.onBy(value as UsageGroupBy)} options={GROUP_OPTIONS.map((option) => ({ value: option.value, label: option.label }))} />
         </div>
       </div>
     </div>
-    {answered && <table className="storage-table" data-testid="storage-usage-table">
+    {answered && <StorageTreemap groups={groups} />}
+    {answered && <div className="storage-table-scroll"><table className="storage-table" data-testid="storage-usage-table">
       <caption className="sr-only">Disk usage by {NAME_HEADER[by].toLowerCase()}</caption>
       <thead>
         <tr>
@@ -184,7 +184,7 @@ export function StorageUsageView(props: StorageUsageViewProps) {
         </tr>)}
         </Fragment>)}
       </tbody>
-    </table>}
+    </table></div>}
     {notes.length > 0 && <ul className="storage-notes" data-testid="storage-usage-notes">
       {notes.map((note) => <li key={note.kind} className="settings-muted" data-note={note.kind}>{note.text}</li>)}
     </ul>}
