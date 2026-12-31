@@ -141,7 +141,7 @@ it('tells the state of the channels that bot was given, and later only what chan
   expect(group.posts[0]).not.toContain('Secret form')
   await nextDay()
   expect(group.posts).toHaveLength(1)
-  await move('Draw the logo', 'done', 'Sent to\n@Ann')
+  await move('Draw the logo', 'done', 'Sent to @Ann')
   await nextDay()
   expect(group.posts).toHaveLength(2)
   // No message was new, so no model wrote anything.
