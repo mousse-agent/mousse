@@ -219,11 +219,11 @@ export class ClaudeSubscriptionAdapter implements ProviderAdapter {
       // Queued messages: pushed into the live turn, or the one-shot query's restart.
       delivery: ctl.delivery,
       onToolAwaiting: (callId, waiting) => sink.toolAwaiting?.(callId, waiting),
-      onSteerRead: () => {
+      onSteerRead: (cut) => {
         progress()
         // The reply goes on below the steered message: what it wrote before keeps its row, above it.
         streams.thinking.break()
-        streams.text.break()
+        streams.text.break(cut)
       },
       onText: (text) => {
         progress()

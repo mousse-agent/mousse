@@ -82,13 +82,16 @@ describe('bot method params', () => {
       expect(parseShownFileRef(other)).toBeUndefined()
   })
 
-  it('takes a question\'s answer from another device as one tap, or a card\'s answers together, never both', () => {
+  it('takes a question\'s answer from another device as one tap, the owner\'s words, or a card\'s answers together, never two of them', () => {
     const base = { botId: BOT, questionId: 'q_00000000-0000-0000-0000-000000000000', clientRequestId: 'r-q' }
     expect(validateRemoteBotParams('bots.questions.answer', { ...base, choice: 'Yes' })).toBeTruthy()
+    expect(validateRemoteBotParams('bots.questions.answer', { ...base, text: '  my own\nwords ' })).toBeTruthy()
     expect(validateRemoteBotParams('bots.questions.answer', { ...base, answers: [{ choice: 'Yes' }, { text: '  my own\nwords ' }] })).toBeTruthy()
-    // Neither, both, none, an answer that is both a tap and words, and more answers than a card holds.
+    // None of them, two of them, an empty card, an answer that is both a tap and words, and more answers than a card holds.
     bad('bots.questions.answer', base)
     bad('bots.questions.answer', { ...base, choice: 'Yes', answers: [{ choice: 'Yes' }] })
+    bad('bots.questions.answer', { ...base, choice: 'Yes', text: 'No' })
+    bad('bots.questions.answer', { ...base, text: 5 })
     bad('bots.questions.answer', { ...base, answers: [] })
     bad('bots.questions.answer', { ...base, answers: [{ choice: 'Yes', text: 'No' }] })
     bad('bots.questions.answer', { ...base, answers: [{ choice: 'a' }, { choice: 'b' }, { choice: 'c' }, { choice: 'd' }] })

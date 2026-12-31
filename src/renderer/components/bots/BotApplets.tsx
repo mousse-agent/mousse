@@ -34,7 +34,7 @@ export function botAppletConversation(botId: string, source: BotAppletSource): A
       threadId: 'threadId' in source ? source.threadId : `bot:${botId}`,
       draft: () => useBotsStore.getState().drafts[botId] ?? '',
       setDraft: (text) => useBotsStore.getState().setDraft(botId, text),
-      focusComposer: () => window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus()),
+      focusComposer: () => window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area .composer-input')?.focus()),
       ...('threadId' in source ? {} : { bot: { botId, messageId: source.messageId, computer: source.computer, offline: source.offline } })
     }
     conversations.set(key, conversation)

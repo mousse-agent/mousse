@@ -76,7 +76,6 @@ function isTransientMemoryStateKey(key: string): boolean {
     key.startsWith(GROUP_WORDS_PREFIX) ||
     key.startsWith('pack:') ||
     key.startsWith(JOB_BINDING_KEY) ||
-    key.startsWith('draft:') ||
     key.startsWith(WAITING_FILES_KEY) ||
     key === 'promise_checks' ||
     key.startsWith('reply_copy:') ||

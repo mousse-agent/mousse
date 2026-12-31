@@ -123,19 +123,16 @@ function ItemHead({ children, extra, onShow }: { children: ReactNode; extra?: Re
 }
 
 /**
- * The questions one bot message asked, as one item: each one's words and answers (numbered when there are several), and
- * Skip, which closes them all with no answer. "Other…" (or "Reply…") puts the question above the composer to answer in
- * the owner's own words.
+ * The questions one bot message asked, as one item: each one's words (numbered when there are several) with its answers
+ * under them, and Skip, which closes them all with no answer.
  */
-export function NeedsYouQuestions({ bot, message, answer, onShow, onOther }: {
+export function NeedsYouQuestions({ bot, message, answer, onShow }: {
   bot: Pick<BotSummary, 'id'>
   message: BotChatMessage
   answer?: NeedsYouAnswer
   onShow(): void
-  onOther(questionId: string | undefined): void
 }) {
   const questions = openQuestionsOf(message)
-  const several = (message.questions?.length ?? 1) > 1
   const store = useBotsStore.getState
   const [skipping, setSkipping] = useState(false)
   const skip = async () => {
@@ -154,14 +151,12 @@ export function NeedsYouQuestions({ bot, message, answer, onShow, onOther }: {
       <p className="bot-needs-you-words">{questions.length === 1 ? words(questions[0]!) : `${questions.length} questions`}</p>
     </ItemHead>
     {questions.map((question) => {
-      const number = several ? (message.questions ?? []).findIndex((entry) => entry.questionId === question.questionId) + 1 : undefined
-      return <div key={question.questionId}>
+      const number = (message.questions ?? []).findIndex((entry) => entry.questionId === question.questionId) + 1
+      return <div key={question.questionId} {...(questions.length > 1 ? { role: 'group', 'aria-label': `Question ${number}` } : {})}>
         {questions.length > 1 && <p className="bot-needs-you-subwords">{question.words ? `${number}. ${question.words}` : `Question ${number}`}</p>}
         <BotQuestionReplies question={question}
-          {...(number !== undefined && questions.length > 1 ? { number } : {})}
-          onAnswer={(choice) => store().answerQuestion(bot.id, question.questionId, choice)}
-          onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)}
-          onOther={() => onOther(several ? question.questionId : undefined)} />
+          onAnswer={(given) => store().answerQuestion(bot.id, question.questionId, given)}
+          onSendCard={(answers) => store().answerQuestion(bot.id, question.questionId, answers)} />
       </div>
     })}
   </div> : null
@@ -169,7 +164,7 @@ export function NeedsYouQuestions({ bot, message, answer, onShow, onOther }: {
   const only = questions.length === 1 ? questions[0]! : undefined
   const likeliest = only && !only.thread?.card ? only.choices[0]?.label : undefined
   return <NeedsYouItem itemKey={`question:${message.id}`} line={only ? words(only) : `${questions.length} questions`} onPick={onShow} listed={message.waiting === true}
-    {...(only && likeliest !== undefined ? { quick: <QuickAnswer label={likeliest} onAnswer={() => store().answerQuestion(bot.id, only.questionId, likeliest)} /> } : {})}
+    {...(only && likeliest !== undefined ? { quick: <QuickAnswer label={likeliest} onAnswer={() => store().answerQuestion(bot.id, only.questionId, { choice: likeliest })} /> } : {})}
     {...(at !== undefined ? { at } : {})} {...(answer ? { answer } : {})}>{card}</NeedsYouItem>
 }
 

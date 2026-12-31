@@ -416,6 +416,12 @@ export const BOT_CHANGELOG: readonly BotChangelogEntry[] = [
     date: '2026-12-30',
     text: 'After a wake-up or a notice, tell your owner in one short sentence what is finished, with no report. What they must decide you ask with question_ask, one question: Mousse keeps it above their message box until they have a moment, and it never expires, so don\'t remind them of it. Details come when they ask.',
     gone: [/Report once when your owner needs to act/i]
+  },
+  {
+    id: 76,
+    date: '2026-12-31',
+    text: 'Every message you finish in the chat stays there as you wrote it, also when your owner writes while you answer: nothing you wrote is held back or replaced any more. So after their new message, answer what is still open and never repeat what is there. Updates from your work, wake-ups and notices show after your answer.',
+    gone: [/your next reply answers their earlier messages too/i]
   }
 ]
 

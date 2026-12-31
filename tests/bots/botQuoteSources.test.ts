@@ -227,7 +227,7 @@ it('forgetting a password saved after the quote was sent leaves the quote its pl
 it('upgrades a v32 chat without losing waiting messages and saves new quotes', async () => {
   const id = await answered('How?', 'q1', 'retry the build')
   f.store.run('UPDATE bot_messages SET waiting = 1 WHERE id = ?', id)
-  f.store.db.database.exec('ALTER TABLE bot_messages DROP COLUMN quotes_json; DELETE FROM run_schema_migrations WHERE version > 32; PRAGMA user_version = 32')
+  f.store.db.database.exec('ALTER TABLE bot_messages DROP COLUMN quotes_json; ALTER TABLE bot_messages DROP COLUMN streamed_as; DELETE FROM run_schema_migrations WHERE version > 32; PRAGMA user_version = 32')
   await f.restart()
   bindJournal()
   expect(f.store.get('SELECT waiting, quotes_json FROM bot_messages WHERE id = ?', id)).toMatchObject({ waiting: 1, quotes_json: null })
@@ -241,7 +241,7 @@ it('upgrades the preview v32 database that already saved quotes but had no waiti
   const quotes = [source(0, id, 0, '', '')]
   const { message } = await f.bots.service.chatSend({ botId, text: SAME, clientRequestId: 'preview', quotes })
   await finish(f, (await start(f, running().id)).payload, 'completed', { text: 'Ok' })
-  f.store.db.database.exec('DROP INDEX bot_messages_waiting; ALTER TABLE bot_messages DROP COLUMN waiting; DELETE FROM run_schema_migrations WHERE version > 32; PRAGMA user_version = 32')
+  f.store.db.database.exec('DROP INDEX bot_messages_waiting; ALTER TABLE bot_messages DROP COLUMN waiting; ALTER TABLE bot_messages DROP COLUMN streamed_as; DELETE FROM run_schema_migrations WHERE version > 32; PRAGMA user_version = 32')
   await f.restart()
   expect(f.store.message(message.id)?.quotes).toEqual(quotes)
   expect(f.store.get('SELECT waiting FROM bot_messages WHERE id = ?', message.id)?.waiting).toBe(0)

@@ -182,15 +182,6 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-exchange-chevron { flex: none; transition: transform 150ms ease-out; }
 .bot-exchange-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .bot-exchange-line > button, .bot-exchange-chevron { transition: none; } }
-/* What the bot said of its own accord (`quietLine`): one quiet line of words with no bubble, in line with the bubbles'
-   words; one that says more opens its message under it. */
-.bot-quiet-line { display: flex; margin: 6px 0 0; }
-.bot-quiet-line > button { display: inline-flex; align-items: baseline; gap: 6px; max-width: min(86%, 560px); min-width: 0; padding: 1px 12px; border: 0; border-radius: 8px; font: inherit; font-size: 13px; line-height: 19px; text-align: left; color: var(--text-secondary); background: none; cursor: pointer; transition: color 150ms ease-out; }
-.bot-quiet-line > button:hover, .bot-quiet-line > button[aria-expanded="true"] { color: var(--text-primary); }
-.bot-quiet-line > button:focus-visible { outline: none; color: var(--text-primary); background-image: var(--ui-focus-layer); }
-.bot-quiet-line > button > span { min-width: 0; overflow-wrap: anywhere; }
-.bot-quiet-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .bot-quiet-line > button { transition: none; } }
 
 /* The bot's messages: bubbles on the left, the time in each one's corner. */
 /* A reply keeps a gutter on its right, so it reads as the bot's side; its applets take the whole reply width instead. */
@@ -232,14 +223,6 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 html[data-acrylic='true'] .bot-message-corner > .bot-message-corner-tools { background: none; }
 html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--surface-strong-rgb)); }
 @media (prefers-reduced-motion: reduce) { .bot-message-corner > .bot-message-corner-tools { transition: none; } }
-/* A quiet line that is its whole message (`quietLine`): its time and steps show with the pointer or the focus on it. */
-.bot-message.is-quiet .bot-bubble { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-block: 1px; border-radius: 8px; background: none; color: var(--text-secondary); font-size: 13px; line-height: 19px; }
-.bot-message.is-quiet .bot-bubble :is(.bot-markdown, .bot-markdown > *, .an-md-p) { font-size: inherit; line-height: inherit; color: inherit; }
-.bot-message.is-quiet .bot-bubble > .bot-bubble-foot { position: static; margin: 0; opacity: 0; transition: opacity 120ms ease-out; }
-.bot-message.is-quiet:is(:hover, :focus-within) .bot-bubble-foot { opacity: 1; }
-/* It has no bubble: its arrow follows its words. */
-.bot-message.is-quiet .bot-message-corner { left: 100%; right: auto; width: 22px; }
-.bot-message.is-quiet .bot-message-corner > .bot-message-corner-tools { min-width: 0; padding: 0; background: none; }
 /* A message from another of the owner's bots, as in a group chat: that bot's face at the foot of its bubble, its name on
    the bubble's first line in its colour, and the bubble lightly tinted with it (--from-colour, set on the message). */
 .bot-from-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
@@ -286,7 +269,7 @@ html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--sur
 .bot-you-bubble[data-time-inline] > .bot-bubble-time { position: absolute; right: 13px; bottom: 5px; margin: 0; }
 :is(.bot-bubble, .bot-you-bubble) [data-time-room]::after { content: ''; display: inline-block; width: var(--bot-time-room, 0px); height: 1px; }
 @media (prefers-reduced-motion: reduce) { .bot-bubble-time { transition: none; } }
-/* A reply its turn stopped before finishing: muted, with "Stopped" where a time would be (this window only). */
+/* A reply its turn stopped before finishing: muted, with "Stopped" where a time would be. */
 .bot-cut-reply .bot-bubble .bot-markdown { opacity: .7; }
 .bot-cut-mark { margin-left: auto; font-size: 11px; line-height: 16px; color: var(--text-secondary); }
 .bot-bubble > .bot-reply-quote { margin: 0 0 6px; max-width: 100%; }
@@ -316,8 +299,6 @@ html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--sur
    piece of the rail to the next one. */
 .bot-steps-fold { min-width: 0; }
 .bot-steps-fold.is-moving { overflow: clip; }
-.bot-message.is-quiet .bot-steps-fold { flex: 1 0 100%; }
-.bot-message.is-quiet .bot-bubble-foot:has(> [aria-expanded='true']) { opacity: 1; }
 .bot-rail { list-style: none; margin: 0; padding: 10px 0 2px; font-size: var(--bot-meta); line-height: 21px; color: var(--text-secondary); }
 .bot-rail > li { position: relative; display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; }
 .bot-rail > li:not(:last-child)::before { content: ''; position: absolute; left: 10px; top: 28px; bottom: -3px; width: 1px; background: color-mix(in srgb, var(--text-primary) 20%, transparent); }
@@ -402,34 +383,36 @@ html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--sur
 .bot-file-access-commands p, .bot-file-access-note { margin: 0; font-size: var(--settings-fs-small, 12.5px); line-height: 1.5; color: var(--text-secondary); overflow-wrap: anywhere; }
 .bot-file-access-note { margin-top: var(--space-8, 8px); color: var(--warning); }
 /* A bot's question: its answers as the ask's quick replies; answers with a detail stack, one per line, the detail under
-   the label. The one being sent is lit by its background. Moved past, the buttons stay, quieter. */
+   the label. The one being sent is lit by its background. */
 .bot-question-replies.has-details .bot-ask-buttons { flex-direction: column; align-items: flex-start; }
-.bot-question-replies.has-details .bot-ask-buttons button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; max-width: 100%; padding: 6px 13px; border-radius: 14px; text-align: left; }
+.bot-question-replies.has-details .bot-ask-buttons > button { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; max-width: 100%; padding: 6px 13px; border-radius: 14px; text-align: left; }
 .bot-question-label { overflow-wrap: anywhere; }
 .bot-question-detail { font-size: var(--bot-meta); font-weight: 400; line-height: 16px; color: var(--text-secondary); overflow-wrap: anywhere; }
 .bot-question-replies .bot-ask-buttons button[aria-pressed="true"] { color: var(--surface-strong, #18151c); background: var(--accent); opacity: 1; }
 .bot-question-replies .bot-ask-buttons button[aria-pressed="true"] .bot-question-detail { color: inherit; }
-.bot-question-replies .bot-ask-buttons .bot-question-other { color: var(--text-secondary); font-weight: 400; }
+/* The owner's own words, typed in the question's row: a quiet pill until it has text, which gives it the whole row. */
+.bot-answer { display: flex; align-items: flex-end; min-width: 0; max-width: 100%; border-radius: 14px; background: color-mix(in srgb, var(--text-secondary) 12%, transparent); }
+.bot-answer.has-words { flex: 1 1 100%; align-self: stretch; }
+.bot-answer:hover { background: color-mix(in srgb, var(--text-secondary) 18%, transparent); }
+.bot-answer:focus-within { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
+.bot-answer textarea { box-sizing: border-box; flex: 1 1 auto; min-width: 0; min-height: 28px; max-height: 140px; margin: 0; padding: 5px 13px; border: 0; resize: none; field-sizing: content; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--text-primary); background: none; outline: none; }
+.bot-answer textarea:focus { background: none; }
+.bot-answer textarea::placeholder { color: var(--text-secondary); }
+.bot-question-replies .bot-ask-buttons .bot-answer-send { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin: 3px; padding: 0; border-radius: 999px; color: var(--surface-strong, #18151c); background: var(--accent); }
+.bot-question-replies .bot-ask-buttons .bot-answer-send:hover:not(:disabled) { background: var(--accent-hover, var(--accent)); }
 .bot-question-settled { margin: 0; padding: 0 4px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-secondary); overflow-wrap: anywhere; }
 /* The thread a question shown from it belongs to: its title, which opens it. */
 /* A thread question's options that can't be buttons: listed as written (the item keeps every space and line break). */
 .bot-question-options { margin: 0; padding: 0 4px 0 22px; font-size: var(--bot-meta); line-height: 16px; color: var(--text-primary); overflow-wrap: anywhere; }
 .bot-question-options li + li { margin-top: 2px; }
-.bot-question-replies[data-status="moved_on"] .bot-ask-buttons button,
-.bot-question-replies[data-status="defaulted"] .bot-ask-buttons button { color: var(--text-secondary); font-weight: 400; background: color-mix(in srgb, var(--text-secondary) 7%, transparent); }
-/* A card of a thread's questions: each question's number (as the bubble's words number it), its answers, and the owner's
-   words when they pick Other…; one Send under them all. A picked answer is lit as a tap being sent is. */
+/* A card of a thread's questions: each question's number (as the words above number it) and its row; one Send under them
+   all. A picked answer is lit as a tap being sent is. */
 .bot-card-replies { width: min(520px, 100%); gap: 10px; }
 .bot-card-question { display: grid; grid-template-columns: 14px minmax(0, 1fr); column-gap: 8px; align-items: start; }
 .bot-card-number { font-size: var(--bot-meta); line-height: 28px; color: var(--text-secondary); text-align: right; font-variant-numeric: tabular-nums; }
 .bot-card-answers { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .bot-card-answers > .bot-question-options { padding: 6px 12px 0; list-style: none; }
-.bot-card-input { box-sizing: border-box; width: 100%; min-height: 30px; max-height: 140px; margin: 0; padding: 6px 12px; border: 0; border-radius: 14px; resize: none; field-sizing: content; font: inherit; font-size: 12.5px; line-height: 18px; color: var(--text-primary); background: color-mix(in srgb, var(--text-secondary) 9%, transparent); outline: none; }
-.bot-card-input::placeholder { color: var(--text-secondary); }
-.bot-card-input:focus-visible { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 55%, transparent); }
-.bot-card-replies[data-status="moved_on"] .bot-ask-buttons button[aria-pressed="true"] { color: var(--surface-strong, #18151c); font-weight: 500; background: var(--accent); }
 .bot-card-send { padding-left: 22px; }
-.bot-card-replies[data-status="moved_on"] .bot-card-send button.is-primary { color: var(--surface-strong, #18151c); background: var(--accent); }
 
 /* The owner's are right-aligned bubbles; in a group, the bubbles under the first square their top corner. */
 .chat-participant-message.bot-you { display: flex; flex-direction: column; align-items: flex-end; gap: 3px; padding-left: 14%; }

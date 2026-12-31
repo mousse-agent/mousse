@@ -156,13 +156,8 @@ export interface BotChatMessage {
   /** Only delivered text reminders carry snooze replies; older services omit it. */
   reminder?: { expiresAt?: string; snoozedUntil?: string }
   /**
-   * What a schedule or a reminder the owner set brought (its run, its report, its line): the owner asked for it, so the
-   * chat never shows it as one quiet line (`aside`).
-   */
-  scheduled?: true
-  /**
    * The bot said it of its own accord (a wake-up, a thread's notice, or work one of those started), not to its owner's
-   * message: with words alone, the chat shows it as one quiet line that opens.
+   * message: it reads as any message, and what it asks waits beside the chat (`chatCard`).
    */
   aside?: true
   /**
@@ -170,6 +165,10 @@ export interface BotChatMessage {
    * (`bots.chat.list`'s `open`), until it is brought up (`bots.chat.bringUp`) or its questions close.
    */
   waiting?: true
+  /** The bot was cut off in the middle of these words (a Stop, a failure): the chat says so under them. */
+  cut?: true
+  /** The message of the bot's thread its words showed live as (`botLiveReplies`, `FollowedBot`), which it takes the place of. */
+  streamedAs?: string
   seq: number
   id: string
   at: string
@@ -230,7 +229,7 @@ export interface BotChatMessage {
   browserAsk?: BotBrowserAskCard
   /** The owner's message, said while a question of the bot's was open: the bot reads it once that question is gone. */
   waitsForAnswer?: true
-  /** The owner's message answered a question (by a tap or in their own words): which one. */
+  /** The owner's message answered a question (by a tap or in their own words): which one, the first when one reply answered several. */
   answers?: { questionId: string; tapped: boolean }
   /**
    * Small cards the bot attached (`show_card`, or a question's card), drawn under its words from the app's own
@@ -245,11 +244,16 @@ export interface BotChatMessage {
   plainFrom?: number
 }
 
+/** In the id of a chat message whose words the bot was cut off in the middle of (`BotChatMessage.cut`): `bm_<activation>_c_<row>`. */
+export const CUT_WORDS_MARK = '_c_'
+
 /**
- * How long a bot's updates are held after its owner last typed in its message box (`bots.chat.typing`): they post
- * right after the owner's message, or once this passes with no more typing, so a closed laptop never holds a bot.
+ * How long a bot's updates are held after its owner last typed in its message box (`bots.chat.typing`), so a closed
+ * laptop never holds a bot. Once their message is there, they wait for its answer.
  */
 export const BOT_TYPING_HOLD_MS = 10_000
+/** The longest an update of a bot is held, however long its owner types or its answer to them takes. */
+export const BOT_UPDATE_HOLD_MS = 2 * 60_000
 /** With nothing said in the chat for this long, its owner coming to it is a new visit, and the bot may bring one thing up (`bots.chat.bringUp`). */
 export const BOT_VISIT_GAP_MS = 5 * 60_000
 /** How often a window or phone says, at most, that the owner is still typing to a bot (`bots.chat.typing`). */
@@ -316,11 +320,6 @@ export interface BotChatQuote {
   author: 'owner' | 'bot'
   text: string
   gone?: boolean
-  /**
-   * The composer's reply to one of the questions a message asked together (`BotChatMessage.questions`, its "Other…"): which
-   * one it answers. A window's own; never on a message's `replyTo`.
-   */
-  questionId?: string
 }
 
 /** One bot as the Bots section and Recent list it. */

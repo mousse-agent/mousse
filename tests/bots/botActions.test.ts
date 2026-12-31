@@ -28,7 +28,7 @@ import { refused } from '../../src/mms/run/mcp/appTools/refusal'
 import { toolArgsDigest } from '../../src/mms/run/tools/argsDigest'
 import { appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { toolNeeds } from '../../src/mms/run/mcp/appTools/authority'
-import { botFixture, chatOf, createBot, finish, flush, payloadOf, scriptedInternet, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
+import { botFixture, chatOf, createBot, finish, flush, payloadOf, scriptedInternet, showUpdatesAtOnce, start, startSubagent, subagentRuns, type BotFixture } from './botFixture'
 import { keepToolFiles, keepToolImages } from '../../src/mms/bots/chat/toolImages'
 
 /** A one-pixel PNG, as a browser screenshot hands it over. */
@@ -2617,6 +2617,7 @@ it.each([
 
 it.each(['declined', 'failed', 'quiet'] as const)(
   'E1 r3 the final report preserves uncertainty after a %s retry', async outcome => {
+    showUpdatesAtOnce()
     const t = await aloneAsk()
     vi.mocked(t.manager.callTool).mockImplementationOnce(afterSend(() => { throw new Error('Connection closed after dispatch') }))
     const next = await aloneNext(t)
