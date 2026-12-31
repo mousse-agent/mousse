@@ -204,9 +204,10 @@ function runVitest(root, files, maxFailures, known) {
 }
 
 function runTsc(root, which, maxFailures) {
-  const tsc = nodeTool(root, ['typescript', 'bin', 'tsc']);
+  // As `npm run typecheck`: TypeScript 7. The `typescript` package is version 5, for the code that uses its API.
+  const tsc = nodeTool(root, ['typescript-7', 'bin', 'tsc']);
   const command = `tsc --noEmit -p ${TYPECHECKS[which]}`;
-  if (!tsc) return { name: `typecheck:${which}`, command, ok: false, summary: 'typescript is not installed here', failures: [], ms: 0 };
+  if (!tsc) return { name: `typecheck:${which}`, command, ok: false, summary: 'typescript-7 is not installed here (run npm ci in this checkout)', failures: [], ms: 0 };
   const { result, ms } = runTool(root, tsc, ['--noEmit', '-p', TYPECHECKS[which]], { timeout: 20 * 60_000 });
   const summary = summarizeTsc(`${result.stdout ?? ''}\n${result.stderr ?? ''}`, { maxFailures, ok: result.status === 0 });
   if (!summary.ok && !summary.failures.length) summary.summary = result.error ? `could not run: ${result.error.message}` : `tsc exited ${result.status} without errors listed`;
