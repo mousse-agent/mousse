@@ -31,6 +31,20 @@
       "expiresAt": "2026-12-30T18:53:56.254Z"
     },
     {
+      "task": "fix/phone-voice-waiting-sound",
+      "session": "pc-edd4ed-eaa1c4",
+      "machine": "pc-edd4ed",
+      "branch": "fix/phone-voice-waiting-sound",
+      "paths": [
+        "src/shared/speechRelay.ts",
+        "src/renderer/speechRelay/phoneSpeechJobs.ts",
+        "src/renderer/speechRelay/PhoneSpeechHost.tsx",
+        "tests/phoneSpeechJobs.test.ts"
+      ],
+      "claimedAt": "2026-12-31T04:53:01.456Z",
+      "expiresAt": "2026-12-31T06:53:01.456Z"
+    },
+    {
       "task": "group-bot-channel-context",
       "session": "pc-edd4ed-f5bd9b",
       "machine": "pc-edd4ed",
