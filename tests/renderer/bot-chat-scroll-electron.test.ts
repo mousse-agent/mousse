@@ -5,7 +5,8 @@
  * page and a new reply arriving together leave the row the reader looks at where it was; with motion off Go to latest
  * is at the end at once, and there only the newest rows are drawn again; a folded message full of quotes leaves no empty
  * space under it; a new reply at the end glides the chat to it, never back down on the way; a reply posted while its
- * bubble still grows never fades, and a bubble measured on the way never takes the chat back down.
+ * bubble still grows never fades, and a bubble measured on the way never takes the chat back down; a message sent from
+ * the end takes the chat to it, and one sent while scrolled up leaves the reader where they are, as does the answer.
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
@@ -27,10 +28,12 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
 
 type View = { top: number; fromEnd: number; jump: string | null; rows: number; lit: string[] }
 type Reply = { same: boolean; top: number | null }
+type Sent = { place: number | null; view: View }
+type SentFrom = { before: number; sent: Sent; typing: Sent; answered: Sent }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; sentScrolledUp: SentFrom; sentNearEnd: SentFrom; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -147,6 +150,20 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
         expect(top, all).toBeLessThanOrEqual(tops[index] + 0.5)
         expect(tops[index] - top, all).toBeLessThan(way * 0.2)
       }
+    }
+
+    // Sent while scrolled up: the row the owner was reading stays put as it is sent, as the bot types and as it answers.
+    const up = evidence.sentScrolledUp
+    for (const at of [up.sent, up.typing, up.answered]) {
+      expect(Math.abs(at.place! - up.before), all).toBeLessThanOrEqual(1)
+      expect(at.view.fromEnd, all).toBeGreaterThan(700)
+    }
+    expect(up.sent.view.jump, all).toBe('Go to latest')
+    expect(up.answered.view.jump, all).toBe('New message')
+    // Sent from near the end: the chat goes to it, and follows the answer.
+    for (const at of [evidence.sentNearEnd.sent, evidence.sentNearEnd.typing, evidence.sentNearEnd.answered]) {
+      expect(at.view.fromEnd, all).toBeLessThan(2)
+      expect(at.view.jump, all).toBeNull()
     }
   } finally {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {

@@ -16,6 +16,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
 - A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
+- In a bot's chat, sending a message while you are scrolled up now keeps your place, instead of jumping to the end.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - With the info card closed, rest the pointer at the right edge of the window to see it.
 - Adding your bot to a Group now takes a few seconds less.

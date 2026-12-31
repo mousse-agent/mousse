@@ -27,6 +27,8 @@ const MESSAGES: BotChatMessage[] = Array.from({ length: 160 }, (_, index) => {
 /** Older pages wait here while `holding`, until `release`. */
 let holding = false
 const held: Array<() => void> = []
+/** The seq the next message sent from the box is posted with. */
+let sending = 0
 const client = new Proxy({
   list: async () => [working],
   get: async () => ({ summary: working, permissions: [], runs: [] }),
@@ -35,7 +37,12 @@ const client = new Proxy({
     if (page.beforeSeq !== undefined && holding) await new Promise<void>((done) => held.push(done))
     return { messages: before.slice(-(page.limit ?? 50)) }
   },
-  markRead: async () => undefined
+  markRead: async () => undefined,
+  /** The owner's own message, typed into the box: posted after a moment, as over the wire. */
+  send: async (_botId: string, text: string, clientRequestId: string): Promise<BotChatMessage> => {
+    await new Promise((done) => setTimeout(done, 60))
+    return { seq: sending, id: `m${sending}`, at: AT, author: 'owner', kind: 'text', text, chips: [], clientRequestId }
+  }
 } as Record<string, unknown>, { get: (target, key: string) => target[key] ?? (async () => { throw new Error(`${key} is not in the fixture`) }) }) as unknown as PersonalBotsClient
 
 const root = createRoot(document.getElementById('root')!)
@@ -217,6 +224,9 @@ const qa = {
     }
     return tops
   },
+  sending: (seq: number) => { sending = seq },
+  /** The bot starts on it: its typing bubble grows in at the end. */
+  typing: (activationId: string) => render({ ...working, chat: { activationId } }),
   /** The owner answers 24 quotes one by one in a long message, which folds. */
   ownerQuotes: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'owner', kind: 'text', text: Array.from({ length: 24 }, (_, index) => `> ${prose(index, 120)}\n\n${prose(index + 3, 80)}`).join('\n\n'), chips: [] }),
   /** From the last message's bottom to the end of what the chat scrolls over, in px. */

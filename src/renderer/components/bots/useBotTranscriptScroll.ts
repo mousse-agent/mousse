@@ -508,8 +508,9 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     }
   }, [transcript])
 
-  // After every draw of the chat: a send from here goes to the end; a reply is followed at the end and counted as unseen
-  // away from it; then the chat is put back as its mode says.
+  // After every draw of the chat: a send from here goes to the end when the chat was there, and leaves a reader who had
+  // scrolled up where they are; a reply is followed at the end and counted as unseen away from it; then the chat is put
+  // back as its mode says.
   const { botId, lastSeq, newestReply, sent } = options
   useLayoutEffect(() => {
     const element = transcript.current
@@ -522,12 +523,11 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
       controller.reopen()
       Object.assign(s, { mode: 'follow', anchor: undefined, moving: undefined, followed: null, unseen: false })
       s.seen = { botId, lastSeq: undefined, sent }
-    } else if (sent > s.seen.sent) {
-      controller.endLandingNow(true)
+    } else if (sent > s.seen.sent && s.mode === 'follow') {
       controller.smoothOff()
-      // From where the reader was: near the end the chat glides to what they sent, from far up it is there at once.
+      // The chat glides to what they sent; with Go to latest still far from the end on its way, it is there at once.
       if (element.scrollHeight - element.scrollTop - element.clientHeight < element.clientHeight) controller.glide()
-      Object.assign(s, { mode: 'follow', moving: undefined, followed: null, unseen: false })
+      Object.assign(s, { moving: undefined, followed: null, unseen: false })
     } else if (s.seen.lastSeq !== undefined && lastSeq !== undefined && lastSeq > s.seen.lastSeq) {
       const row = newestReply && element.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(newestReply)}"]`)
       const article = row ? row.closest<HTMLElement>('article') ?? row : null
