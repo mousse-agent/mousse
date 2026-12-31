@@ -194,6 +194,18 @@ test.each([3, 150])('an object an earlier power loss left empty, which Git takes
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
 })
 
+test.each([3, 150])('an object that holds another file’s content, which Git packs as it is, keeps the worktree as it is (%i files)', async (files) => {
+  const f = await fixture()
+  work(f.path, files)
+  const id = git(f.path, ['hash-object', '-w', '--no-filters', 'b.txt']), other = git(f.path, ['hash-object', '-w', '--no-filters', '.env'])
+  const object = (of: string): string => join(f.repo, '.git', 'objects', of.slice(0, 2), of.slice(2))
+  const damaged = readFileSync(object(other))
+  rmSync(object(id), { force: true }); writeFileSync(object(id), damaged)
+  const before = filesOf(f.path)
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toEqual({ cannot: `Cannot be saved: Git's copy of a file in it is damaged (object ${id})` })
+  expect(filesOf(f.path)).toEqual(before)
+})
+
 test('an old commit whose copy of a file is damaged keeps the worktree, which has the only good one', async () => {
   const f = await fixture()
   writeFileSync(join(f.path, 'mine.txt'), 'committed long ago\n'); git(f.path, ['add', 'mine.txt'])
@@ -208,7 +220,8 @@ test('an old commit whose copy of a file is damaged keeps the worktree, which ha
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
 })
 
-test.each<[string, number, (path: string, f: Fixture) => boolean]>([
+// Windows syncs what it writes itself, and a folder never.
+test.skipIf(process.platform === 'win32').each<[string, number, (path: string, f: Fixture) => boolean]>([
   ['an object', 3, (path) => /objects\/[0-9a-f]{2}\/[0-9a-f]+$/.test(path)],
   ['a folder of objects', 3, (path) => /objects\/[0-9a-f]{2}$/.test(path)],
   ['a pack', 150, (path) => path.endsWith('.pack')],
@@ -219,7 +232,7 @@ test.each<[string, number, (path: string, f: Fixture) => boolean]>([
   work(f.path, files)
   const before = filesOf(f.path)
   let failed = 0
-  disk.fails = (path) => { const fail = fails(path.split('\\').join('/'), f); if (fail) failed++; return fail }
+  disk.fails = (path) => { const fail = fails(path, f); if (fail) failed++; return fail }
   const swept = await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })
   expect(failed).toBeGreaterThan(0)
   expect('cannot' in swept ? swept.cannot : 'kept' in swept ? swept.kept : swept).toContain('EIO')
@@ -228,7 +241,7 @@ test.each<[string, number, (path: string, f: Fixture) => boolean]>([
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
 })
 
-test('the save goes only once the files a bring back wrote are on the disk', async () => {
+test('a worktree is back, and its save goes, only once the files a bring back wrote are on the disk', async () => {
   const f = await fixture()
   work(f.path, 3)
   const saves = (): string => git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])
@@ -237,8 +250,8 @@ test('the save goes only once the files a bring back wrote are on the disk', asy
     for (const failing of [true, false]) {
       const record = (await f.list.get(f.record.id))!
       expect(await sweepWorktreeAsync({ list: f.list, record, stillDue: () => undefined })).toHaveProperty('saved')
-      const synced = new Set<string>()
-      disk.synced = (path) => { synced.add(path) }
+      const synced = new Map<string, string>()
+      disk.synced = (path) => { synced.set(path, f.list.peek(f.record.id)!.state.kind) }
       disk.fails = (path) => failing && path === join(f.path, 'notes', '1.md')
       await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: f.add })
       if (failing) {
@@ -246,7 +259,8 @@ test('the save goes only once the files a bring back wrote are on the disk', asy
         expect(saves()).not.toBe('')
       } else {
         await vi.waitFor(() => expect(saves()).toBe(''))
-        for (const file of ['b.txt', '.env', 'notes/2.md', 'notes', 'run.sh']) expect(synced).toContain(join(f.path, file))
+        const admin = git(f.path, ['rev-parse', '--absolute-git-dir'])
+        for (const path of [...['b.txt', '.env', 'notes/2.md', 'notes', 'run.sh'].map((file) => join(f.path, file)), dirname(f.path), join(admin, 'index'), dirname(admin)]) expect([path, synced.get(path)]).toEqual([path, 'saved'])
       }
       expect(existsSync(join(f.path, 'notes', '1.md'))).toBe(true)
     }

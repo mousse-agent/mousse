@@ -194,6 +194,17 @@ describe('the catalogue of folders a build or an install makes again', () => {
     expect(readFileSync(join(repo, 'dist', '.env'), 'utf8')).toBe('SECRET=1')
   })
 
+  it.each([
+    ['Package.swift', '.build', '.build/checkouts/parser'],
+    ['CMakeLists.txt', 'cmake-out', 'cmake-out/_deps/parser-src'],
+    ['pubspec.yaml', 'build', 'build/ios/SourcePackages/checkouts/parser']
+  ])('keeps build output of %s with a checkout a build put deep in it, which a person may have worked in', async (beside, folder, checkout) => {
+    const { repo } = repository()
+    writeFileSync(join(repo, '.gitignore'), `${folder}\n`)
+    write(join(repo, beside)); write(join(repo, folder, 'CMakeCache.txt')); write(join(repo, checkout, '.git', 'HEAD'), 'ref: refs/heads/main')
+    expect(await checkTrimFolders(repo, ['/'])).toEqual({ folders: [], skipped: [{ folder, reason: `${checkout} is a Git checkout` }] })
+  })
+
   it('trims a name the project added at any depth, project file or not, with the checkouts in it', async () => {
     const { repo } = repository()
     write(join(repo, 'docs', 'dist', 'site.html')); write(join(repo, 'a', 'cache', 'lib', '.git', 'HEAD'), 'ref: refs/heads/main')

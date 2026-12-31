@@ -91,6 +91,9 @@ export function trimmable(entry: PlanEntry, now: number): boolean {
     record.owner.kind !== 'dispatch' && record.owner.kind !== 'folder' && now - lastUse(entry) >= TRIM_MIN_UNUSED_MS
 }
 
+/** Whether the last try did not go, less than {@link TRY_AGAIN_MS} ago: the worktree is let be. */
+export const letBe = (facts: WorktreeFacts | undefined, now: number): boolean => Boolean(facts?.refused) && now - facts!.refused!.at < TRY_AGAIN_MS
+
 export const plural = (count: number, noun: string): string => `${count} ${noun}${count === 1 ? '' : 's'}`
 
 function removal(entry: PlanEntry, policy: StoragePolicy, now: number): WorktreeDecision {
@@ -108,7 +111,7 @@ function removal(entry: PlanEntry, policy: StoragePolicy, now: number): Worktree
   if (busy) return { act: 'keep', held: 'in-use', reason: busy }
   if (facts.kept) return { act: 'keep', held: 'in-use', reason: facts.kept }
   // What a save cannot hold stays, without the folders a removal would have deleted first.
-  if (facts.cannotSave) return { act: trimmable(entry, now) ? 'trim' : 'keep', held: 'cannot-save', reason: facts.cannotSave }
+  if (facts.cannotSave) return { act: trimmable(entry, now) && !letBe(facts, now) ? 'trim' : 'keep', held: 'cannot-save', reason: facts.cannotSave }
   if (facts.refused) return { act: 'remove', reason: `Not removed yet: ${facts.refused.reason}` }
   return { act: 'remove', reason: `${ended ?? `Unused for ${plural(Math.floor(unused / DAY_MS), 'day')}`}; saved and removed soon` }
 }
@@ -129,7 +132,7 @@ export function planCleanup(entries: readonly PlanEntry[], policy: StoragePolicy
     if (held <= (now - lastUse(entry) >= ROOM_FROM_UNUSED_MS ? limit * ROOM : limit)) break
     if (entry.decision.act !== 'keep' || !trimmable(entry, now)) continue
     const { cache, refused } = entry.facts!
-    if (refused && now - refused.at < TRY_AGAIN_MS) { entry.decision = { ...entry.decision, reason: `Not trimmed yet: ${refused.reason}` }; continue }
+    if (letBe(entry.facts, now)) { entry.decision = { ...entry.decision, reason: `Not trimmed yet: ${refused!.reason}` }; continue }
     held -= cache!.bytes
     entry.decision = { act: 'trim', reason: `Trimmed next: rebuildable folders are over the ${cacheGb} GB limit` }
   }

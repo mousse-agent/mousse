@@ -12,7 +12,7 @@ import { acquireRepositoryLease } from '../git/RepositoryLease'
 import { resolveRepositoryIdentityAsync } from '../git/RepositoryIdentity'
 import { releaseExecutionLeaseHandle, STORAGE_CLEANUP_LEASE_SOURCE, tryAcquireExecutionLease } from '../queue/ThreadExecutionLease'
 import { expireSnapshotTrash } from '../workspace/SnapshotWorkspace'
-import { checkTrimFolders, deleteAside, deleteTrimLeftovers, moveTrimFoldersAside, readMountPoints, TrimJournal, trimJournalPath, writeTrimNote, type TrimFolder, type TrimNote } from '../worktree/dependencyTrim'
+import { checkTrimFolders, deleteAside, deleteTrimLeftovers, moveTrimFoldersAside, readMountPoints, TrimJournal, trimJournalPath, writeTrimNote, type TrimCheck, type TrimFolder, type TrimNote } from '../worktree/dependencyTrim'
 import { readOutsideUse, type OutsideUse } from '../worktree/outsideUse'
 import { deleteFolder, dropThreadRefs, folderFacts, forgetTarget, overLimitFolders, removeTarget, unclaimedFolders, type UnclaimedFolder } from '../worktree/storagePage'
 import { lookAtWorktree } from '../worktree/worktreeActivity'
@@ -24,7 +24,7 @@ import { measureTree, skipKey } from './diskMeasure'
 import type { ResourceLifecycleStore } from './ResourceLifecycleStore'
 import { StorageFacts, type FolderFacts } from './StorageFacts'
 import type { PolicySnapshot, StoragePolicyStore } from './StoragePolicyStore'
-import { dueForRemoval, lastUse, planCleanup, plural, SETTLE_MS, trimmable, TRY_AGAIN_MS, type PlanEntry, type WorktreeDecision, type WorktreeFacts } from './storagePlan'
+import { dueForRemoval, lastUse, letBe, planCleanup, plural, SETTLE_MS, trimmable, type PlanEntry, type WorktreeDecision, type WorktreeFacts } from './storagePlan'
 import { mayDeleteInAsync } from './verifiedDelete'
 
 const HOUR_MS = 60 * 60_000
@@ -100,6 +100,11 @@ type TrimWhy = Pick<TrimNote, 'days' | 'lowDiskGb' | 'cacheGb'>
 
 /** With the settings unreadable no rule is on; what deleted threads left still goes. */
 const NO_RULES: StoragePolicy = { ...STORAGE_POLICY_DEFAULTS, worktrees: { removeDays: null, subagentDays: null, cacheGb: null, lowDiskFreeGb: null } }
+
+/** When an install or a build last changed one of these `folders` of a worktree, which nothing Git lists tells. */
+async function builtAt(root: string, folders: readonly string[]): Promise<number> {
+  return Math.max(0, ...await Promise.all(folders.map((folder) => lstat(join(root, folder)).then(({ mtimeMs }) => mtimeMs, () => 0))))
+}
 
 function readWorkspaceFile(location: string): ThreadWorkspaceMetadata | undefined {
   const path = join(location, 'workspace.json')
@@ -305,6 +310,7 @@ export class StorageCleanupService {
     }
     await this.deps.tidySpares?.()
     await this.facts.ready()
+    if (trigger === 'manual') this.facts.tryAll()
     // One snapshot for the whole run: the rules, and the digest compared under the leases, come from the same read.
     let snapshot: PolicySnapshot | undefined
     try { snapshot = this.deps.policy.snapshot() }
@@ -351,8 +357,7 @@ export class StorageCleanupService {
         continue
       }
       if (!entry.ended) {
-        const { contentAt, refused } = entry.facts!
-        if (left <= 0 || trigger === 'schedule' && (now - contentAt < SETTLE_MS || refused && now - refused.at < TRY_AGAIN_MS)) continue
+        if (left <= 0 || trigger === 'schedule' && (now - entry.facts!.contentAt < SETTLE_MS || letBe(entry.facts, now))) continue
         left -= 1
       }
       items.push(this.keepOutcome(entry.record, await this.onDisk(() => this.sweep(entry, digest))))
@@ -541,8 +546,7 @@ export class StorageCleanupService {
         // Changed since the last look, in a way no file or commit time tells: used by now at the latest.
         if (before.content && seen.changedAt <= before.lookedAt) used.push(now)
       }
-      // An install or a build changes these folders and nothing Git lists.
-      for (const folder of folders) used.push(Math.min(now, await lstat(join(record.path, folder)).then(({ mtimeMs }) => mtimeMs, () => 0)))
+      used.push(Math.min(now, await builtAt(record.path, folders)))
       facts.usedAt = Math.max(...used)
     }
     if (dueForRemoval({ record, facts, ...(ended ? { ended } : {}) }, policy, now)) {
@@ -642,6 +646,11 @@ export class StorageCleanupService {
     return await this.usedOutside(current.path) ?? this.deps.worktreeList!.inUse(current)
   }
 
+  /** Whether an install or a build ran since the look, which {@link changedSince} cannot tell. */
+  private async builtSince({ record, facts, ended }: PlanEntry, { folders }: TrimCheck, asked: boolean): Promise<boolean> {
+    return !asked && !ended && await builtAt(record.path, folders.map(({ folder }) => folder)) > (facts?.lookedAt ?? 0)
+  }
+
   /** Why a program outside Mousse uses the folder at `path`, or undefined. */
   private async usedOutside(path: string): Promise<string | undefined> {
     return (await (this.deps.outsideUse ?? readOutsideUse)()).in(path)
@@ -664,6 +673,7 @@ export class StorageCleanupService {
       const mounts = await readMountPoints()
       const check = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
       if (!check.folders.length) return kept(nothingToTrim(check.skipped).slice(0, -1))
+      if (await this.builtSince(entry, check, asked)) return kept(USED_SINCE)
       moved = await this.moveAside(record, check.folders, why, mounts, this.stillDue(record, digest))
     } catch (error) {
       return kept(messageOf(error))
@@ -744,6 +754,7 @@ export class StorageCleanupService {
       const stillDue = this.stillDue(record, ended ? undefined : digest)
       const mounts = await readMountPoints()
       const check = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
+      if (await this.builtSince(entry, check, asked)) return kept(USED_SINCE)
       // Rebuildable folders go first, so the delete frees space before the save writes anything.
       let trimmed: TrimmedFolders | undefined
       if (check.folders.length) {
@@ -854,8 +865,7 @@ export class StorageCleanupService {
     const now = this.now()
     const drives = new Map<number, PlanEntry[]>()
     for (const entry of (await this.entries()).sort((a, b) => lastUse(a) - lastUse(b))) {
-      const { refused } = entry.facts ?? {}
-      if (!trimmable(entry, now) || refused && now - refused.at < TRY_AGAIN_MS) continue
+      if (!trimmable(entry, now) || letBe(entry.facts, now)) continue
       const device = await stat(entry.record.path).then(({ dev }) => dev, () => undefined)
       if (device !== undefined) drives.set(device, [...drives.get(device) ?? [], entry])
     }

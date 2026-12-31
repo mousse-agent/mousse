@@ -600,23 +600,24 @@ async function bringBack(input: Parameters<typeof bringBackSavedAsync>[0]): Prom
   if ((await runReadOnlyGitAsync(path, ['config', '--bool', 'core.sparseCheckout'])).stdout.trim() === 'true') {
     await lifecycleGitAsync(path, ['sparse-checkout', 'reapply']).catch(() => undefined)
   }
+  // Until they are on the disk, the save is the only whole copy a power loss leaves: the worktree is then brought back again.
+  const onDisk = await syncBroughtBack(path, written).then(() => true, (error: Error) => {
+    console.warn('[worktrees] a worktree came back but its files could not be synced to the disk; its save stays', { path, save, error: error.message })
+    return false
+  })
   // What the caller records of the worktree being back (its workspace record) is written before the record goes live and
   // the save is dropped, so a stop in between brings it back again rather than leaving it half recorded.
   await input.beforeLive?.()
   const live = await list.changeState(record.id, ['saved'], { kind: 'live' })
-  // Until the files written are on the disk, the save is the only copy a power loss leaves, so it goes after them. A turn
-  // waits for neither: many files take a slow disk seconds.
-  void syncBroughtBack(path, written).then(() => dropSave(commonDir, save)).catch((error: Error) => {
-    console.warn('[worktrees] a worktree came back but its files could not be synced to the disk; its save stays', { path, save, error: error.message })
-  })
+  if (onDisk) await dropSave(commonDir, save)
   return live ?? record
 }
 
-/** Syncs the files a bring back wrote into the worktree at `path`, and its index, which holds the staged state. */
+/** Syncs the files a bring back wrote into the worktree at `path`, its index, which holds the staged state, and the folders that name both. */
 async function syncBroughtBack(path: string, written: readonly string[]): Promise<void> {
-  await syncFilesAsync(path, written.map((file) => join(path, file)))
+  await syncFilesAsync(dirname(path), written.map((file) => join(path, file)))
   const registration = await worktreeRegistrationOf(path)
-  if (!('problem' in registration)) await syncFilesAsync(registration.adminDir, [join(registration.adminDir, 'index')])
+  if (!('problem' in registration)) await syncFilesAsync(dirname(registration.adminDir), [join(registration.adminDir, 'index')])
 }
 
 /**

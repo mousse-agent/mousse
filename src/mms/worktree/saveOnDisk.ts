@@ -80,12 +80,13 @@ export async function syncObjectsAsync(git: Git, commonDir: string, objectFormat
   // An older object is on the disk, but a power loss back then may have left it empty, and Git took it as it is: the file in
   // the worktree is then the only good copy.
   if (settled) await each(await looseOf([`${commit}^{tree}`], new Set(loose)), (id) => readObject(loosePath(id), id, objectFormat))
-  if (loose.length < PACK_FROM) {
-    await each(loose, (id) => readObject(loosePath(id), id, objectFormat, true))
+  // Git takes one that holds another's content as it is, also into a pack.
+  const pack = loose.length >= PACK_FROM
+  await each(loose, (id) => readObject(loosePath(id), id, objectFormat, !pack))
+  if (!pack) {
     await each(new Set([...loose.map((id) => dirname(loosePath(id))), objects]), syncFolderAsync)
     return
   }
-  // Git reads each object whole to pack it, and stops at one that is damaged.
   const packs = (await git(['pack-objects', '-q', '--window=0', '--compression=1', join(objects, 'pack', 'pack')], { input: `${loose.join('\n')}\n` })).split(/\r?\n/)
   // Git synced them, unless the person's settings say not to, and on macOS only as far as the drive's own memory.
   if (!windows) await syncFilesAsync(objects, packs.flatMap((name) => ['pack', 'idx', 'rev'].map((kind) => join(objects, 'pack', `pack-${name}.${kind}`))))

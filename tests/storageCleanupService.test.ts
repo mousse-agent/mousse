@@ -601,6 +601,17 @@ describe('the limit for rebuildable folders', () => {
     expect([trimmed(f.worktree), trimmed(newer)]).toEqual([false, true])
   }, 60_000)
 
+  it('tries one that could not go again at once when a person asks, and not on the schedule', async () => {
+    let outside: string | undefined = 'node is running in it'
+    const { f } = await two({ outsideUse: async () => ({ in: () => outside }) })
+    // One is refused in the first run, the other in the second.
+    await f.service.run('schedule'); await f.service.run('schedule'); outside = undefined
+    expect(rows(await f.service.run('schedule'))).toEqual([])
+    expect(trimmed(f.worktree)).toBe(false)
+    await f.service.run('manual')
+    expect(trimmed(f.worktree)).toBe(true)
+  }, 60_000)
+
   it('stops before the renames when the rule is turned off during the run', async () => {
     let f: Fixture | undefined
     // The thread's idle check under cleanup's own lease is the last step before the renames: the person saves Off then.
@@ -670,6 +681,13 @@ describe('low disk', () => {
     expect(worktrees.every((worktree) => existsSync(join(worktree, 'a.txt')))).toBe(true)
     expect((await f.list.atPath(f.worktree))!.state.kind).toBe('trimmed')
     expect((await f.service.worktreeRows()).lastCheck).toEqual({ at: checked, trimmed: { count: 2, bytes: 6 * GB }, removed: { count: 0, bytes: 0 } })
+  }, 60_000)
+
+  it('leaves packages installed since the last check', async () => {
+    const { f } = await lowDisk(5)
+    modules(f.worktree, new Date())
+    expect((await f.service.checkLowDisk())!.items.map(({ outcome, reason }) => [outcome, reason])).toEqual([['kept', 'It was used since it was checked']])
+    expect(trimmed(f.worktree)).toBe(false)
   }, 60_000)
 
   it('stops after two trims that give almost nothing back, and lets the drive be for an hour', async () => {

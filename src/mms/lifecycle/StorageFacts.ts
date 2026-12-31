@@ -48,6 +48,8 @@ export class StorageFacts {
   get folders(): readonly FolderFacts[] { return this.state.folders }
   get(id: string): WorktreeFacts | undefined { return this.state.worktrees[id] }
   set(id: string, facts: WorktreeFacts): void { this.state.worktrees[id] = facts }
+  /** A person asks for a run: one that could not go a while ago is tried again now. */
+  tryAll(): void { for (const facts of Object.values(this.state.worktrees)) facts.refused = undefined }
   setFolders(folders: FolderFacts[]): void { this.state.folders = folders }
 
   /** Every worktree was looked at: what is known of those no longer on the list goes. */

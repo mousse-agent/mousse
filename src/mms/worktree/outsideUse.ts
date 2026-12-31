@@ -40,7 +40,10 @@ export async function readOutsideUse(platform: NodeJS.Platform = process.platfor
   }
 }
 
-/** Linux. Passed over: a program that ends meanwhile, and one whose folder may not be read, as another user's. */
+/** What a program that ends meanwhile, and one whose folder may not be read, as another user's, answer. */
+const NOT_READ = ['ENOENT', 'ESRCH', 'EACCES', 'EPERM']
+
+/** Linux. */
 async function readProc(): Promise<RunningProgram[]> {
   const pids = (await readdir('/proc')).filter((name) => /^\d+$/.test(name))
   const programs = await Promise.all(pids.map(async (pid) => {
@@ -50,7 +53,7 @@ async function readProc(): Promise<RunningProgram[]> {
       // Node calls its first thread `MainThread` or `node-MainThread`, and that is what the system then calls the program.
       const name = (await readFile(`/proc/${pid}/comm`, 'utf8')).trim().replace(/-?MainThread$/, '') || 'node'
       return [{ pid: Number(pid), name, folder }]
-    } catch { return [] }
+    } catch (error) { if (NOT_READ.includes((error as NodeJS.ErrnoException).code ?? '')) return []; throw error }
   }))
   return programs.flat()
 }

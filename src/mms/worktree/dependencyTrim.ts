@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto'
-import { basename, dirname, join, resolve, sep } from 'node:path'
+import { basename, dirname, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
 import { plainFs, plainFsPromises } from '../data/plainFs'
 import { readOnlyGitAsync } from '../git/readOnlyGit'
@@ -133,12 +133,25 @@ async function holdsMount(root: string, mounts: readonly string[] | undefined): 
   return mounts.some((mount) => mount.startsWith(real + sep)) ? 'The worktree holds a mount' : undefined
 }
 
+/** The first folder at or below `path` that is a Git checkout of its own. What an install put in a `node_modules` there is not looked at. */
+async function checkoutIn(path: string): Promise<string | undefined> {
+  const pending = [path]
+  for (const folder of pending) {
+    // One that went meanwhile holds nothing; one that cannot be read may hold a checkout.
+    const entries = await readdir(folder, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return []; throw error })
+    if (entries.some(({ name }) => name === '.git')) return folder
+    for (const entry of entries) if (entry.isDirectory() && entry.name !== 'node_modules') pending.push(join(folder, entry.name))
+  }
+  return undefined
+}
+
 /**
  * Why `folder` (relative to `root`) may not be trimmed now, or what it is. It must be a linked `node_modules`, or a real folder Git
  * listed whole (`whole`) on the worktree's device, with no link between it and the worktree. A folder other than
  * `node_modules` (build output, or a project's own name) with a `.git` directly in it is a checkout of its own (a
- * gh-pages worktree, say), and one with a `.git` in a folder of it holds one, whose files no build makes: it goes only
- * when a person `named` it. One that also holds what no build writes stays, but for its `parts`.
+ * gh-pages worktree, say), and one with a `.git` further down holds one, as Swift and CMake keep what they fetched: a
+ * person may have worked in it, so it goes only when a person `named` the folder. One that also holds what no build writes
+ * stays, but for its `parts`.
  */
 async function problem(root: string, folder: string, whole: boolean, rootDevice: number, named = false): Promise<{ reason: string; parts?: string[] } | { link: boolean }> {
   const path = resolve(root, folder)
@@ -151,11 +164,13 @@ async function problem(root: string, folder: string, whole: boolean, rootDevice:
   if (stat.dev !== rootDevice) return { reason: `${folder} is on another drive or mount` }
   if (!await mayDeleteInAsync(path)) return { reason: `Mousse may not delete files in ${folder}` }
   if (nameOf(folder) === 'node_modules') return { link: false }
-  let inside
-  try { inside = await readdir(path, { withFileTypes: true }) } catch { return { reason: `${folder} could not be read` } }
-  if (await present(join(path, '.git'))) return { reason: `${folder} is a Git checkout` }
-  if (!named) for (const entry of inside) if (entry.isDirectory() && await present(join(path, entry.name, '.git'))) return { reason: `${folder}/${entry.name} is a Git checkout` }
-  const entries = inside.map(({ name }) => name)
+  let entries: string[]
+  let checkout
+  try {
+    entries = await readdir(path)
+    checkout = named ? entries.includes('.git') ? path : undefined : await checkoutIn(path)
+  } catch { return { reason: `${folder} could not be read` } }
+  if (checkout) return { reason: `${relative(root, checkout).split(sep).join('/')} is a Git checkout` }
   const kind = await rebuildable(root, folder)
   const theirs = kind?.unless && entries.find(kind.unless)
   if (theirs) return { reason: `${folder} also holds ${theirs}`, parts: entries.filter((entry) => kind.parts?.test(entry)).map((entry) => `${folder}/${entry}`) }

@@ -82,6 +82,9 @@ describe('the limit for rebuildable folders', () => {
     const plan = planCleanup([refused(HOUR), worktree('b', 3 * DAY, 6)], policy(), NOW)
     expect(plan.map(({ decision }) => decision)).toEqual([{ act: 'keep', reason: 'Not trimmed yet: Files in node_modules are in use' }, expect.objectContaining({ act: 'trim' })])
     expect(acts([refused(TRY_AGAIN_MS), worktree('b', 3 * DAY, 6)])).toEqual({ a: 'trim', b: 'keep' })
+    // One that is due and cannot be saved waits the same.
+    const cannotSave = (ago: number) => worktree('a', 20 * DAY, 6, { facts: { cannotSave: 'A merge is in progress', refused: { at: NOW - ago, reason: 'x' } } })
+    expect([acts([cannotSave(HOUR)]), acts([cannotSave(TRY_AGAIN_MS)])]).toEqual([{ a: 'keep' }, { a: 'trim' }])
   })
 
   it('does nothing when it is off, whatever they hold', () => {

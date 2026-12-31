@@ -11,8 +11,18 @@ import { once } from 'node:events'
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { parseLsofPrograms, readOutsideUse } from '../src/mms/worktree/outsideUse'
+
+const proc = vi.hoisted(() => ({ fails: (_path: string): boolean => false }))
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  const readFile = async (path: string, ...rest: []): Promise<unknown> => {
+    if (proc.fails(String(path))) throw Object.assign(new Error('EMFILE: too many open files'), { code: 'EMFILE' })
+    return actual.readFile(path, ...rest)
+  }
+  return { ...actual, readFile, default: { ...actual, readFile } }
+})
 
 const undo: Array<() => unknown> = []
 afterEach(async () => { for (const step of undo.splice(0).reverse()) await step() })
@@ -68,6 +78,14 @@ test.skipIf(process.platform === 'win32')('our own process does not count', asyn
   expect(use.in(join(root, 'wt é'))).toBeUndefined()
   // The look did see programs: others are somewhere.
   expect(use.in('/')).toEqual(expect.any(String))
+})
+
+test.runIf(process.platform === 'linux')('a program that could not be read is an error, never "nobody"', async () => {
+  const root = folder()
+  await program(join(root, 'wt'))
+  undo.push(() => { proc.fails = () => false })
+  proc.fails = (path) => path.endsWith('/comm') && !path.includes(`/${process.pid}/`)
+  await expect(readOutsideUse()).rejects.toThrow('EMFILE')
 })
 
 test.runIf(process.platform === 'linux')('a program whose own folder was deleted under it still works in the worktree', async () => {
