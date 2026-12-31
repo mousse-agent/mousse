@@ -50,7 +50,7 @@ const applets = {
     if (started.length > 100) return new Promise<never>(() => {})
     started.push(appletId)
     const runtimeId = `${appletId}-${started.length}`
-    running.push({ card: appletId, runtimeId, presses: 0 })
+    running.push({ card: appletId, runtimeId })
     return { runtimeId, src: `applet:${runtimeId}` }
   },
   sight: async ({ runtimeId, sight }: { runtimeId: string; sight: AppletSight }) => {
@@ -130,7 +130,7 @@ it('scrolling on ends the pages left behind, but for the last few and one that w
   const cards = 'abcdefghij'
   await show(Object.fromEntries([...cards].map((id) => [id, 'far' as Where])))
   await scrollTo(cards, 0)
-  running.find((item) => item.card === 'a')!.presses = 1
+  running.find((item) => item.card === 'a')!.pressedAt = 1
   for (let at = 1; at < cards.length; at++) await scrollTo(cards, at)
   // i and j are at the screen, f, g and h left it last, and a was used.
   expect(runningCards()).toBe('afghij')
@@ -141,10 +141,15 @@ it('scrolling on ends the pages left behind, but for the last few and one that w
 })
 
 it.each([
-  ['left just now', { parkedAt: 100_000, presses: 0 }, true],
-  ['left over a minute ago', { parkedAt: 30_000, presses: 0 }, false],
-  ['left over a minute ago, but was used', { parkedAt: 30_000, presses: 2 }, true],
-  ['is at the screen', { presses: 0 }, true]
+  ['left just now', { parkedAt: 100_000 }, true],
+  ['left over a minute ago', { parkedAt: 30_000 }, false],
+  ['left over a minute ago, but was used', { parkedAt: 30_000, pressedAt: 20_000 }, true],
+  ['is at the screen', {}, true]
 ])('an applet that %s: kept %s', (_when, item, kept) => {
   expect(appletsToRelease([item], 100_000)).toEqual(kept ? [] : [item])
+})
+
+it('of the applets that were used, the last three used stay, whichever left the screen last', () => {
+  const used = [['a', 1, 40], ['b', 2, 10], ['c', 3, 20], ['d', 4, 30]].map(([card, parkedAt, pressedAt]) => ({ card, parkedAt: Number(parkedAt), pressedAt: Number(pressedAt) }))
+  expect(appletsToRelease(used, 100_000).map((item) => item.card)).toEqual(['b'])
 })

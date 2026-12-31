@@ -2,8 +2,8 @@
 export interface AppletSlotHolder {
   /** When its card went away from the screen; unset while it is on or near it. */
   parkedAt?: number
-  /** How often the person pressed something in it; past none, it may hold what they did there. */
-  presses: number
+  /** When the person last pressed something in it; since then it may hold what they did there. */
+  pressedAt?: number
 }
 
 /** Applets away from the screen that stay ready: the last to leave it, for a while, and the last that were used. */
@@ -21,6 +21,9 @@ export function appletsToRelease<T extends AppletSlotHolder>(running: T[], now: 
     .filter((item) => item.parkedAt !== undefined)
     .sort((a, b) => b.parkedAt! - a.parkedAt!)
     .filter((item, index) => index >= KEPT_LAST || now - item.parkedAt! > KEPT_LAST_MS)
-  const used = spare.filter((item) => item.presses > 0).slice(0, KEPT_USED)
+  const used = spare
+    .filter((item) => item.pressedAt !== undefined)
+    .sort((a, b) => b.pressedAt! - a.pressedAt!)
+    .slice(0, KEPT_USED)
   return spare.filter((item) => !used.includes(item))
 }

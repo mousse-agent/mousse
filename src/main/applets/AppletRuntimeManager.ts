@@ -89,6 +89,8 @@ interface Runtime {
   wheelEpoch: number
   /** How many presses this process saw go to the page. */
   presses: number
+  /** When the last of them did. */
+  pressedAt?: number
   /** The press the page last handed back text for, and when. */
   added: { press: number; at: number }
   /** The applet's card is on screen in a window that is seen; any other applet is not watched. */
@@ -272,7 +274,9 @@ export class AppletRuntimeManager {
       }
     })
     guest.on('input-event', (_event, input) => {
-      if (PRESSES.has(input.type) && !input.modifiers?.includes('isautorepeat')) runtime.presses++
+      if (!PRESSES.has(input.type) || input.modifiers?.includes('isautorepeat')) return
+      runtime.presses++
+      runtime.pressedAt = Date.now()
     })
     guest.on('console-message', (event) => this.receive(runtime, event.message))
     guest.on('render-process-gone', () => {
