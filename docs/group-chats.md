@@ -507,6 +507,10 @@ too, by approving a Group setup's card that names each of them (`src/mms/groups/
   while it is still there, so nobody who joins as it is posted gets it. Otherwise it is dropped, also after a restart. While the
   Groups client can't do that (`groups.bots.reply.guarded`), the bot is given nothing of other channels. When only the server
   can't, the answer is not posted.
+- The bot that made the Group for its owner needs no card for each channel. When its owner asks it something in their own
+  words (also by a schedule of theirs), it gets the newest messages of every channel the owner can read then, within the same limits,
+  and decides itself what to tell in its channel. A question of anyone else, of another bot, or whose origin is not known gives it
+  only what was approved, as for any bot. Ending its say in Group settings drops what it was writing, also after a restart.
 - An answer that was given other people's or bots' messages runs without the owner's connected tools and skills, also when the
   owner is alone in the Group.
 - Private conversations and private replies are in no channel's history, so they are never part of it.

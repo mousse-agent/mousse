@@ -56,7 +56,7 @@ function world() {
   const reply = (method: string, input: any) => {
     const revision = String(state.revision)
     if (method === 'groups.info') return {
-      groupId: GROUP, revision, myMemberId: state.me,
+      groupId: GROUP, revision, myMemberId: state.me, channels: [...state.channels].map(([channelId, { name }]) => ({ channelId, name })),
       members: [...state.members].map(([memberId, name]) => ({ memberId, name, role: 'member' })),
       bots: [...state.bots].map(([botId, { owner, inactive }]) => ({ botId, name: 'Bot ' + botId[0], ownerMemberId: owner, online: true, ...(inactive ? { inactive: true } : {}) }))
     }
@@ -293,6 +293,39 @@ describe('What a bot is given of other channels', () => {
     await expect(reads.words(GROUP, CEO, asked, yes)).rejects.toMatchObject({ code: 'withdrawn' })
     at.after = (method) => { if (method === 'groups.history') reads.revoke({ groupId: GROUP, account: 'local', botId: CEO, channelId: GROWTH }) }
     await expect(words(reads)).rejects.toMatchObject({ code: 'withdrawn' })
+  })
+})
+
+describe('The bot that made the Group, asked by its owner', () => {
+  const as = (still = yes) => ({ memberId: ME, channelId: HQ, still })
+  const given = async (reads: ChannelReads, still?: () => boolean) =>
+    (await reads.words(GROUP, CEO, String(at.revision), yes, as(still)))!.text.split('\n').slice(1).map((line) => JSON.parse(line).channel).filter(Boolean)
+
+  it('reads each channel its owner can at that moment, also one made later, whoever reads its own', async () => {
+    const reads = open()
+    // Bo reads #hq and not #design.
+    at.channels.get(HQ)!.memberIds.push(BO)
+    expect(await given(reads)).toEqual(['design', 'growth'])
+    at.channels.set(OTHER, { name: 'legal', memberIds: [ME], botIds: [] })
+    at.channels.get(GROWTH)!.memberIds = [BO]
+    at.revision++
+    const words = await reads.words(GROUP, CEO, String(at.revision), yes, as())
+    expect(words!.text).toContain('"legal"')
+    expect(words!.text).not.toContain('growth')
+    expect(words).toMatchObject({ carries: true, others: true })
+    // It is not kept, so the next question of anyone else has nothing of it.
+    expect(await reads.words(GROUP, CEO, String(at.revision), yes)).toBeUndefined()
+    expect(await reads.mayRead(GROUP, CEO, DESIGN)).toBe(false)
+  })
+
+  it('gets nothing once that ended, before a read or during one, or when the Group moved on', async () => {
+    const reads = open()
+    await expect(given(reads, () => false)).rejects.toMatchObject({ code: 'withdrawn' })
+    let still = true
+    at.after = (method) => { if (method === 'groups.history') still = false }
+    await expect(given(reads, () => still)).rejects.toMatchObject({ code: 'withdrawn' })
+    at.after = (method) => { if (method === 'groups.history') at.revision++ }
+    await expect(given(reads)).rejects.toMatchObject({ code: 'withdrawn' })
   })
 })
 
