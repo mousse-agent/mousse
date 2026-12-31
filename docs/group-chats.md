@@ -274,11 +274,12 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
 - **Checked again** before each post: the route, the reporting lines, both bots' places and channels, and in the Group
   itself that nobody joined since (`groups.send.guarded`). A Group or client that can't promise that gets nothing.
 - **Where the lines want a yes,** the manager they name is asked in private, without tools or a message in a channel. If it
-  gives no plain answer, or the lines name the owner, it waits in **Group settings > Bots > Work between channels** for a day.
+  gives no plain answer, or the lines name the owner, it waits in **Group settings > Bots > Work between channels** for a day,
+  and a notification says only that a bot needs an OK.
   One yes sends that work once, under those lines only.
-- **One shared task** stands for each piece of work, where the owner approved tasks. It is there before the message, is done
-  when the answer went back and blocked when none came. A bot that may not give the task gives no work either. The task
-  never holds the answer.
+- **One shared task** stands for each piece of work, where the owner approved tasks. It is made only once the Group has the
+  message, so work that is dropped leaves no title behind. It is done when the answer went back and blocked when none came.
+  Its title is from the work, and it never holds the answer.
 - **Routes** are removed one at a time in the same settings, also offline. Work under way on it ends and no result is shown.
 - **Not answered:** a bot that says nothing for an hour, or was asked before Mousse restarted. The first channel is told.
 - **Both bots must run on this computer.** Another computer has no record of where the message comes from, and an older
