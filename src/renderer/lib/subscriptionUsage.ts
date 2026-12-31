@@ -205,6 +205,7 @@ export function usageReadAtLabel(readAt: string | undefined, now: number): strin
 
 /** Known provider notes, said in a few words; the detail goes in the tooltip. */
 const SHORT_NOTES: Array<[RegExp, (match: RegExpExecArray) => { text: string; detail: string }]> = [
+  [/^Usage information is not available/, () => ({ text: 'No usage data', detail: 'Mousse cannot read this provider’s usage' })],
   [/^Limits show after the next turn/, () => ({ text: 'No limits yet', detail: 'Shows after the next turn' })],
   [/^Limits unavailable \(proxy\)\. Set (\w+)/, (match) => ({ text: 'Proxy key missing', detail: `Set ${match[1]}` })],
   [/^Sign in with ChatGPT to see limits/, () => ({ text: 'Signed out', detail: 'Sign in with ChatGPT to see limits' })],

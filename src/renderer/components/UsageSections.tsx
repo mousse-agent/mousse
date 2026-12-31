@@ -1,10 +1,8 @@
 import { createContext, memo, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, RefreshCw } from '../lib/icons'
-import { attentionReason, otherUsageFigure, usageInstanceId } from '../lib/usageSections'
-import { usageLevel } from '../lib/subscriptionUsage'
+import { attentionReason, usageInstanceId } from '../lib/usageSections'
 import type { ProviderUsage } from '../../shared/providerAuth'
 import { Collapse, COLLAPSE_OPEN_MS, COLLAPSE_STAGGER_ITEMS, COLLAPSE_STAGGER_MS } from './ui/Collapse'
-import { UsageBar } from './UsageBar'
 import { UsageRowMenu, type UsageRowActions } from './UsageRowMenu'
 import { UsageProviderName } from '../lib/usageProviderName'
 
@@ -39,7 +37,7 @@ export function UsageRowSkeleton({ provider }: { provider: ProviderUsage }) {
   </div>
 }
 
-/** A subscription card's body while its usage is on the way: two slim single-line rows, matching the loaded layout. */
+/** A card's body while its usage is on the way: two slim single-line rows, matching the loaded layout. */
 export function UsageCardSkeleton() {
   return <div className="usage-windows usage-card-skeleton" data-testid="usage-card-loading" aria-busy="true" aria-label="Loading usage">
     {[0, 1].map((index) => <div key={index} className="usage-window" aria-hidden="true">
@@ -62,19 +60,6 @@ export function UsageRefreshButton({ provider, refreshing, onRefresh }: {
   </button>
 }
 
-/** One provider in Other usage: its name, and its key figure on the right; a mini bar only against a limit. */
-export function OtherUsageRow({ provider, computerName, menu }: { provider: ProviderUsage; computerName?: string; menu?: ReactNode }) {
-  const figure = otherUsageFigure(provider)
-  return <div className="usage-slim-row" data-testid="usage-other-row">
-    <span className="usage-slim-name"><UsageProviderName provider={provider} />{computerName && <span className="settings-muted"> · {computerName}</span>}</span>
-    <span className="usage-slim-figure">
-      {figure.remaining !== undefined && <span className="usage-slim-bar"><UsageBar remaining={figure.remaining} label={provider.label} size="cell" /></span>}
-      <span className={figure.muted ? 'settings-muted' : figure.remaining !== undefined ? 'usage-level-text' : undefined} data-usage-level={figure.remaining !== undefined ? usageLevel(figure.remaining) : undefined} title={figure.muted ? provider.message : undefined}>{figure.text}</span>
-      {menu}
-    </span>
-  </div>
-}
-
 /** One provider in Needs attention: its name, why in a few words, and Reconnect where signing in again fixes it. */
 export function AttentionRow({ provider, computerName, onReconnect, menu }: { provider: ProviderUsage; computerName?: string; onReconnect?: (instanceId: string) => void; menu?: ReactNode }) {
   const reason = attentionReason(provider)
@@ -89,12 +74,11 @@ export function AttentionRow({ provider, computerName, onReconnect, menu }: { pr
 }
 
 /**
- * One provider's place in Other usage or Needs attention: its skeleton or its row, and its "…" menu
+ * One provider's place in Needs attention: its skeleton or its row, and its "…" menu
  * (`actions`, not for another computer's rows). Memoized on plain props, so one provider's answer
  * during a refresh re-renders that row only.
  */
-export const UsageListRow = memo(function UsageListRow({ kind, provider, computerName, loading, hidden, actions, onReconnect, onRefresh, refreshing = false }: {
-  kind: 'other' | 'attention'
+export const UsageListRow = memo(function UsageListRow({ provider, computerName, loading, hidden, actions, onReconnect, onRefresh, refreshing = false }: {
   provider: ProviderUsage
   computerName?: string
   loading: boolean
@@ -108,18 +92,15 @@ export const UsageListRow = memo(function UsageListRow({ kind, provider, compute
     {onRefresh && <UsageRefreshButton provider={provider} refreshing={refreshing} onRefresh={onRefresh} />}
     {actions && !computerName && <UsageRowMenu provider={provider} hidden={hidden} actions={actions} />}
   </>
-  const place = computerName ? { computerName } : {}
   return <UsageRowSlot hidden={hidden} loading={loading}>
     {loading
       ? <UsageRowSkeleton provider={provider} />
-      : kind === 'other'
-        ? <OtherUsageRow provider={provider} {...place} menu={menu} />
-        : <AttentionRow provider={provider} {...place} {...(onReconnect ? { onReconnect } : {})} menu={menu} />}
+      : <AttentionRow provider={provider} {...(computerName ? { computerName } : {})} {...(onReconnect ? { onReconnect } : {})} menu={menu} />}
   </UsageRowSlot>
 })
 
 /**
- * A compact list under its own header, "Other usage · 1 ⌄": a background, no border; it opens and
+ * A compact list under its own header, "Needs attention · 1 ⌄": a background, no border; it opens and
  * closes with the app's collapse motion. Needs attention is \`dimmed\`.
  */
 export function UsageCollapsibleSection({ id, title, count, open, onToggle, dimmed, className, children }: {
