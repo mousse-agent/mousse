@@ -337,6 +337,22 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
 - A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
 - Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
 
+### Reporting lines
+
+The owner of several bots in a Group can say who reports to whom: one CEO, departments that report to it, and projects
+that report to a department (`src/mms/groups/reporting/ReportingLines.ts`). They are set by an approved Group setup.
+No bot, tool, window method or other device can change them.
+
+- **Powers:** give tasks, set targets, hand work on, plan check-ins and start tools. The CEO's list is the most the owner
+  allows. Every other bot has what its own list and the list of each bot above it both hold, or all of its manager's.
+- **Down:** a bot gives work only to those that report to it directly. Work for a project goes through its department.
+- **Beside:** it hands work on only to bots with the same manager.
+- **Up:** what a bot may not do goes to the nearest working bot above it that may, else to the owner. A bot that is
+  stuck can always go to the one above it.
+- In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
+- They give no right in the Group. Who can use a bot, its place in a channel and the owner's approvals are checked as before.
+- They are kept on this computer, for this account, closed by the OS vault. A file that does not open allows nothing.
+
 ### Earlier personal bots
 
 No permission, pending reply or session from when personal bots first answered in Groups carries over.
