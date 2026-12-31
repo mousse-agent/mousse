@@ -3,7 +3,7 @@
  *
  * Inputs that change the outcome:
  * - file kinds: a changed tracked file, an untracked file in a new folder, a staged change, a small ignored file, an
- *   executable bit, a link, `node_modules` (trimmed, never saved)
+ *   executable bit, a link, mixed line endings, paths starting with whitespace or a quote, `node_modules` (trimmed, never saved)
  * - stops: at every step from the save to `saved` (`stops` below); a file written after the save. What a power loss
  *   leaves of the save itself is in saveOnDisk.test.ts.
  * - the path meanwhile: free, or taken by a folder, an empty folder, a file, a link or a worktree of the repository
@@ -156,6 +156,17 @@ async function lineEndings() {
 
 test.each<[string, (f: Awaited<ReturnType<typeof lineEndings>>) => void]>([
   ['edited', (f) => f.edit('mixed.txt')],
+  ['edited and deleted under names starting with whitespace or a quote', (f) => {
+    const folder = process.platform === 'win32' ? ' dir' : '\tdir'
+    mkdirSync(join(f.path, folder))
+    git(f.path, ['mv', 'mixed.txt', ' run.txt'])
+    git(f.path, ['mv', 'other.txt', `${folder}/gone.txt`])
+    if (process.platform !== 'win32') git(f.path, ['mv', 'plain.txt', '"quoted.txt'])
+    git(f.path, ['commit', '-qm', 'rename'])
+    f.edit(' run.txt')
+    if (process.platform !== 'win32') f.edit('"quoted.txt')
+    rmSync(join(f.path, folder, 'gone.txt'))
+  }],
   ['edited and staged, then edited again', (f) => { f.edit('mixed.txt'); git(f.path, ['add', 'mixed.txt']); f.edit('mixed.txt', 'a\r\nagain\n') }],
   ['deleted, and one edited', (f) => { rmSync(join(f.path, 'mixed.txt')); f.edit('other.txt') }],
   ['executable', (f) => chmodSync(join(f.path, 'mixed.txt'), 0o755)],

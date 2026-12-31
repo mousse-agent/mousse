@@ -628,6 +628,11 @@ interface SavedChange { path: string; from: string; head: string; to: string; bl
 const ABSENT = '000000'
 const LINK = '120000'
 
+/** A leading double quote starts a quoted name for Git's hash-object --stdin-paths. */
+function hashPaths(files: readonly { path: string }[]): string {
+  return files.map(({ path }) => path.startsWith('"') ? `./${path}` : path).join('\n') + '\n'
+}
+
 /**
  * What is at each changed path of the worktree at `root` now: `nothing` (or a folder), `head` for HEAD's version as Git
  * checked it out, `saved` for the saved one, or `other`, which someone put there since. Bytes, permissions and being a
@@ -656,12 +661,13 @@ async function standingOf(root: string, changes: readonly SavedChange[]): Promis
   // A file's id as Git reads it (line endings and filters undone), and that of its very bytes.
   const files = found.flatMap((entry, index) => typeof entry === 'object' && entry.mode !== LINK ? [{ entry, path: changes[index]!.path }] : [])
   for (const args of files.length ? [['--no-filters'], []] : []) {
-    const ids = (await lifecycleGitAsync(root, ['hash-object', ...args, '--stdin-paths'], files.map(({ path }) => path).join('\n') + '\n')).split(/\r?\n/)
+    const ids = (await lifecycleGitAsync(root, ['hash-object', ...args, '--stdin-paths'], hashPaths(files))).split(/\r?\n/)
     files.forEach(({ entry }, index) => entry.ids.push(ids[index]!))
   }
   // Where links cannot be made, Git checks one out as a file with its bytes.
   const linksAsFiles = files.length > 0 && changes.some(({ from }) => from === LINK) && (await runReadOnlyGitAsync(root, ['config', '--bool', 'core.symlinks'])).stdout.trim() === 'false'
-  const unread: SavedChange[] = []
+  const unread = new Map<string, string>()
+  const literal: Array<{ index: number; raw: string }> = []
   const standings = found.map((entry, index) => {
     if (typeof entry === 'string') return entry
     const change = changes[index]!, { from, head, to, blob } = change, { mode, ids } = entry
@@ -669,13 +675,22 @@ async function standingOf(root: string, changes: readonly SavedChange[]): Promis
     if (is(to) && ids[0] === blob) return 'saved'
     const file = mode !== LINK && from !== LINK && from !== ABSENT && (is(from) || is(to))
     if (ids.includes(head) && (file || is(from) || from === LINK && linksAsFiles)) return 'head'
-    if (file) unread.push(change)
+    if (file) {
+      if (/^[ \t]/.test(change.path)) literal.push({ index, raw: ids[0]! })
+      else unread.set(change.path, head)
+    }
     return 'other'
   })
-  if (!unread.length) return standings
+  // Git's cat-file --batch strips spaces and tabs before a path. Give those names as a separate argument.
+  for (const { index, raw } of literal) {
+    const { path, head } = changes[index]!
+    const bytes = await gitBytes(root, ['cat-file', '--filters', `--path=${path}`, head], '')
+    if (blobIdOf(bytes, head.length === 64 ? 'sha256' : 'sha1') === raw) standings[index] = 'head'
+  }
+  if (!unread.size) return standings
   // What Git writes for a file need not read as HEAD's again: one committed with mixed line endings, which its attributes
   // now convert. Such a file is HEAD's when it has the very bytes Git writes.
-  const { read } = await readConvertedAsync(root, new Map(unread.map(({ path, head }) => [path, head])), unread.map(({ path }) => path))
+  const { read } = await readConvertedAsync(root, unread, [...unread.keys()])
   const written = new Set(read.filter(({ held }) => held).map(({ path }) => path))
   return standings.map((standing, index) => written.has(changes[index]!.path) ? 'head' : standing)
 }
@@ -787,7 +802,7 @@ async function saveHoldsOnlyItsCommit(path: string, commonDir: string, save: Wor
     if (!change || change[5] !== 'M' || change[1] !== change[2] || change[1] === '120000' || change[1] === '160000') return false
     changed.push({ path: fields[index + 1]!, blob: change[3]! })
   }
-  const ids = (await withDrivers(filters, path, () => lifecycleGitAsync(path, ['hash-object', '--stdin-paths'], changed.map((entry) => entry.path).join('\n') + '\n', LISTING_MAX_BUFFER))).split(/\r?\n/)
+  const ids = (await withDrivers(filters, path, () => lifecycleGitAsync(path, ['hash-object', '--stdin-paths'], hashPaths(changed), LISTING_MAX_BUFFER))).split(/\r?\n/)
   return changed.every((entry, index) => ids[index] === entry.blob)
 }
 
