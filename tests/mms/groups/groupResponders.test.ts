@@ -1793,6 +1793,17 @@ it('posts no words of another channel to someone who joins as they are posted, a
   expect(group.texts()).toEqual(['hello'])
 })
 
+it('does not tell the name of a channel without messages either to someone who joins as it is posted', async () => {
+  const { botId, asked, responders } = await withTools(async ({ given }) => (given?.text.includes('"channel":"general"') ? 'I also read #general' : 'hello'))
+  await readsGeneral(botId, responders)
+  joinAtPost()
+  group.mention(botId, ME, 'q')
+  await settled()
+  expect(asked[0]!.given!.text).toContain('"messages":0')
+  expect(group.count('groups.bots.reply')).toBe(1)
+  expect(group.texts()).toEqual([])
+})
+
 /** An answer with words of #general that waits, as the Group could not be reached. */
 async function waitingPost() {
   const made = await withTools(async () => 'it is secret')
