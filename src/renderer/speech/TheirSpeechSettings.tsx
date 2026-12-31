@@ -134,7 +134,7 @@ function TheirModel({ kind, title, anchor, icon, computer, offer, saving, error 
             const picked = options.find((option) => option.value === next)
             if (!picked || next === value) return
             // Its voices belong to the model before; the read after the change brings the new ones.
-            void change(kind, computer, async () => ({ selection: await chooseRemoteSpeechModel(node, kind, picked.choice), runsElsewhere: undefined, voice: undefined, modelVoices: undefined }))
+            void change(kind, computer, async () => ({ selection: await chooseRemoteSpeechModel(node, kind, picked.choice), runsElsewhere: undefined, voice: undefined, modelVoices: undefined, modelVoiceLabels: undefined }))
           }}
         />
       }
@@ -145,7 +145,7 @@ function TheirModel({ kind, title, anchor, icon, computer, offer, saving, error 
 function TheirVoice({ computer, offer, selection, voicesRead, saving }: { computer: SpeechComputer; offer: PhoneSpeechOptions; selection: PhoneSpeechSelection; voicesRead: boolean; saving: boolean }) {
   const { node } = computer
   const choice = choiceOf(selection)
-  const voices = voicesRead ? voicesThere(choice, offer.modelVoices) : []
+  const voices = voicesRead ? voicesThere(choice, offer.modelVoices, offer.modelVoiceLabels, offer.voice) : []
   const saved = offer.voice ?? offer.voices?.[readAloudVoiceKey({ ...choice, label: selection.label } as ReadAloudSelection)]
   const speed = offer.speed ?? DEFAULT_SPEECH_PREFERENCES.speed
   return (

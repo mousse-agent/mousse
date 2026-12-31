@@ -135,7 +135,7 @@ export async function fetchRemoteSpeechOptions(
     const plain = signal?.aborted ? null : await forOlderComputer({ kind, model }, error, async () => ({}))
     if (!plain) throw error
     // The voices in this answer are those of that computer's own choice, not of `model`.
-    const { voice: _voice, modelVoices: _voices, ...offer } = await read(plain)
+    const { voice: _voice, modelVoices: _voices, modelVoiceLabels: _labels, ...offer } = await read(plain)
     return offer
   }
 }

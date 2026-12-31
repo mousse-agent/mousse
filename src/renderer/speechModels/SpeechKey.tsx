@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { SPEECH_PROVIDERS, speechUse, type SpeechProviderId } from '../../shared/speechProviders'
 import { errorText } from '../lib/errorText'
 import { Loader2, X } from '../lib/icons'
+import { ProviderIcon } from '../lib/providerIcons'
 
 interface Props {
   id: SpeechProviderId
@@ -34,6 +35,7 @@ export function SpeechKey({ id, connected, onCancel, onSaved }: Props) {
       if (!busy && !removing && key.trim()) void save(key.trim())
     }}>
       <div className="sp-key-line">
+        <ProviderIcon providerId={id} size={14} />
         <strong>{name}</strong>
         <button type="button" className="settings-icon-btn" aria-label="Cancel" title="Cancel" onClick={onCancel} disabled={busy}><X size={14} /></button>
       </div>

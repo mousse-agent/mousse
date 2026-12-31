@@ -1,13 +1,15 @@
 import { SPEECH_PROVIDERS, type SpeechProviderId } from '../../../shared/speechProviders'
-import { LISTENS, onlineVoiceAbility, speaks, type VoiceAbility } from '../../../shared/voiceModels'
+import { isElevenVoiceId, LISTENS, onlineVoiceAbility, speaks, UNSAID_VOICE_ABILITY, type SpeakAbility, type Voice, type VoiceAbility } from '../../../shared/voiceModels'
 import { openAiVoicePlug, post, recordingName } from './openAiVoicePlug'
 import type { OpenRouterVoices } from './openRouterVoices'
 import { transcribeSoniox } from './soniox'
+import type { ListedModel } from './speechModelLists'
 import type { VoiceConnection, VoicePlug } from './voicePlug'
 
 interface SpeechService {
   baseUrl: string
-  models: { id: string; label: string; can: VoiceAbility }[]
+  /** Offered whatever the provider lists (`speechModelLists`), under these names. */
+  models: ListedModel[]
 }
 
 const listen = (id: string, label: string) => ({ id, label, can: LISTENS })
@@ -33,8 +35,10 @@ const services: Record<SpeechProviderId, SpeechService> = {
     baseUrl: 'https://api.elevenlabs.io/v1',
     models: [
       listen('scribe_v2', 'Scribe v2'),
+      listen('scribe_v3', 'Scribe v3'),
       speak('eleven_multilingual_v2', 'Multilingual v2', elevenVoices),
       speak('eleven_flash_v2_5', 'Flash v2.5', elevenVoices),
+      speak('eleven_v3', 'Eleven v3', elevenVoices),
       speak('eleven_v4_turbo', 'v4 Turbo', elevenVoices)
     ]
   },
@@ -103,6 +107,8 @@ const services: Record<SpeechProviderId, SpeechService> = {
 
 export const routerBaseUrl = services['speech-openrouter'].baseUrl
 
+export const builtInIds = (id: SpeechProviderId): ReadonlySet<string> => new Set(services[id].models.map((model) => model.id))
+
 export function speechConnection(id: SpeechProviderId, key: string, fetch: typeof globalThis.fetch): VoiceConnection {
   const headers: Record<string, string> = {}
   if (id === 'speech-elevenlabs') headers['xi-api-key'] = key
@@ -118,13 +124,43 @@ function vercelHeaders(kind: 'speech' | 'transcription', model: string): Record<
 
 const json = { 'Content-Type': 'application/json' }
 
-export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): VoicePlug {
-  const { models } = services[id]
+/** `known` with other voices. The default stays the one spoken before they came, as long as it is among them. */
+function withVoices(known: SpeakAbility, voices: readonly Voice[]): SpeakAbility {
+  return { ...known, voices, defaultVoice: (voices.find((voice) => voice.id === known.defaultVoice) ?? voices[0])?.id }
+}
+
+/**
+ * `built` and then the models only the list has. Where a list leaves out a speaking model's voices, limit or sound file,
+ * the built-in one's stand in: they are the same for all of a provider's models.
+ */
+function withListed(built: readonly ListedModel[], listed: readonly ListedModel[]): ListedModel[] {
+  const speaker = built.find(({ can }) => can.speak)?.can.speak
+  const join = (own: VoiceAbility, said: VoiceAbility): VoiceAbility => {
+    const known = own.speak ?? speaker
+    if (!said.speak || !known) return { ...own, ...said }
+    return { ...own, ...said, speak: { ...withVoices(known, said.speak.voices.length ? said.speak.voices : known.voices), ...(said.speak.maxChars ? { maxChars: said.speak.maxChars } : {}) } }
+  }
+  const said = new Map(listed.map((model) => [model.id, model.can]))
+  return [
+    ...built.map((model) => ({ ...model, can: join(model.can, said.get(model.id) ?? {}) })),
+    ...listed.filter(({ id }) => !built.some((model) => model.id === id)).map((model) => ({ ...model, can: join({}, model.can) }))
+  ]
+}
+
+/** `listed` are the models of the provider's own list, absent when it has none; `account` the voices of an ElevenLabs account. */
+export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices, listed?: readonly ListedModel[], account?: VoiceAbility): VoicePlug {
+  const models = withListed(services[id].models, listed ?? []).map((model) =>
+    account?.speak && model.can.speak ? { ...model, can: { ...model.can, speak: withVoices(model.can.speak, account.speak.voices) } } : model
+  )
   const live = id === 'speech-openrouter' ? router.models() : []
-  const listed = [...live, ...models.filter(({ can }) => !live.some((row) => can.listen ? row.can.listen : row.can.speak))]
-  const abilities = new Map(listed.map((model) => [model.id, model.can]))
-  const can = (model: string) => abilities.get(model) ?? (id === 'speech-openrouter' ? router.can(model) : {})
-  const standard = openAiVoicePlug(can, () => listed)
+  const offered = [...live, ...models.filter(({ can }) => !live.some((row) => can.listen ? row.can.listen : row.can.speak))]
+  const abilities = new Map(offered.map((model) => [model.id, model.can]))
+  // Keep trying saved speaking choices. Send recordings only to models known to transcribe.
+  // ElevenLabs requires a voice ID and shares account voices across its speaking models.
+  const speaker = listed && models.find((model) => model.can.speak)?.can.speak
+  const unlisted: VoiceAbility = speaker ? { speak: id === 'speech-elevenlabs' ? speaker : UNSAID_VOICE_ABILITY.speak } : {}
+  const can = (model: string) => abilities.get(model) ?? (id === 'speech-openrouter' ? router.can(model) : unlisted)
+  const standard = openAiVoicePlug(can, () => offered)
   return {
     ...standard,
     async listen(connection, request) {
@@ -136,7 +172,7 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): Voic
         response = await post(connection, '/transcription-model', 'transcription',
           JSON.stringify({ audio: Buffer.from(audio).toString('base64'), mediaType: type }), { ...json, ...vercelHeaders('transcription', modelId) })
       } else if (id === 'speech-deepgram') {
-        response = await post(connection, `/listen?model=${modelId}&language=multi`, 'transcription', new Blob([audio as BlobPart]), { 'Content-Type': type })
+        response = await post(connection, `/listen?model=${encodeURIComponent(modelId)}&language=multi`, 'transcription', new Blob([audio as BlobPart]), { 'Content-Type': type })
         const result = await response.json() as { results?: { channels?: { alternatives?: { transcript?: string }[] }[] } }
         const text = result.results?.channels?.[0]?.alternatives?.[0]?.transcript
         if (typeof text !== 'string') throw new Error('Deepgram returned no transcript')
@@ -163,13 +199,14 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices): Voic
       let response: Response
       switch (id) {
         case 'speech-elevenlabs':
+          if (!isElevenVoiceId(voice)) throw new Error('Choose a valid ElevenLabs voice ID.')
           response = await send(`/text-to-speech/${voice}`, { model_id: modelId, text })
           break
         case 'speech-vercel':
           response = await send('/speech-model', { text, voice, outputFormat: 'mp3' }, vercelHeaders('speech', modelId))
           break
         case 'speech-deepgram':
-          response = await send(`/speak?model=${modelId}-${voice}-en&encoding=mp3`, { text })
+          response = await send(`/speak?model=${encodeURIComponent(`${modelId}-${voice}-en`)}&encoding=mp3`, { text })
           break
         case 'speech-cartesia':
           response = await send('/tts/bytes', { model_id: modelId, transcript: text, voice, output_format: { container: 'wav', encoding: 'pcm_s16le', sample_rate: 44100 } })
