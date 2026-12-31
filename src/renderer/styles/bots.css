@@ -206,28 +206,29 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-message:not(.is-group-start) .bot-bubble { border-top-left-radius: 6px; }
 /* The arrow of a message's menu (BotMessageMenu), in its bubble's top right corner: with the pointer on the bubble, on
    keyboard focus, while the menu is open and while the message is read aloud. It sits on the bubble's own fill, faded to
-   the left, so no words show through it, and stays at the top of what is in view of a tall reply. */
+   the left, so no words show through it, and stays at the top of what is in view of a tall reply. A rule that starts
+   with :has() ends in a name, never in `span` or `button`: each new message would restyle every one of them. */
 .bot-message-corner { position: absolute; z-index: 1; inset: 0; container-type: size; border-radius: inherit; pointer-events: none; }
-.bot-message-corner > span { --fade: 18px; position: sticky; top: 0; display: flex; align-items: center; justify-content: flex-end; gap: 2px; box-sizing: border-box; width: fit-content; height: 31px; margin-left: auto; padding: 4px 6px 0 var(--fade); border-radius: inherit; border-bottom-right-radius: 0; background: linear-gradient(to left, var(--bot-bubble-fill) calc(100% - var(--fade)), transparent); opacity: 0; transition: opacity .12s; }
-:is(.bot-bubble:hover > .bot-message-corner, .bot-message-corner:has(:focus-visible, [aria-expanded='true'], [data-read-aloud])) > span { opacity: 1; }
+.bot-message-corner > .bot-message-corner-tools { --fade: 18px; position: sticky; top: 0; display: flex; align-items: center; justify-content: flex-end; gap: 2px; box-sizing: border-box; width: fit-content; height: 31px; margin-left: auto; padding: 4px 6px 0 var(--fade); border-radius: inherit; border-bottom-right-radius: 0; background: linear-gradient(to left, var(--bot-bubble-fill) calc(100% - var(--fade)), transparent); opacity: 0; transition: opacity .12s; }
+:is(.bot-bubble:hover > .bot-message-corner, .bot-message-corner:has(:focus-visible, [aria-expanded='true'], [data-read-aloud])) > .bot-message-corner-tools { opacity: 1; }
 .bot-message-corner button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); pointer-events: auto; }
 .bot-message-corner button:is(:hover, [aria-expanded='true']) { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
 /* A bubble of one line: the arrow stands in the time's place, which is the room its words leave (bubbleTime.ts). */
-@container (max-height: 48px) { .bot-message-corner > span { --fade: 6px; min-width: calc(var(--bot-time-room, 0px) + 12px); height: 100%; padding-top: 0; border-radius: inherit; } }
+@container (max-height: 48px) { .bot-message-corner > .bot-message-corner-tools { --fade: 6px; min-width: calc(var(--bot-time-room, 0px) + 12px); height: 100%; padding-top: 0; border-radius: inherit; } }
 /* A word or two leaves it room. */
 .bot-bubble:has(> .bot-message-corner) { min-width: 64px; }
 /* A reply that starts with code: beside the code's own buttons, which leave it room. */
 .bot-message .bot-markdown > :first-child > [data-streamdown='code-block']:first-child div:has(> [data-streamdown='code-block-actions']) { right: 14px; }
-.bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner > span { height: 44px; padding-top: 0; background: none; }
-.bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner button:not(:hover, [aria-expanded='true']) { background: var(--bot-bubble-fill); }
+.bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner > .bot-message-corner-tools { height: 44px; padding-top: 0; background: none; }
+.bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner :is(.bot-message-arrow, [data-read-aloud]):not(:hover, [aria-expanded='true']) { background: var(--bot-bubble-fill); }
 /* On a picture, as the carousel's arrows. */
-.bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner > span { height: 38px; padding: 8px 8px 0 0; background: none; }
-.bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner button { border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .5); }
-.bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner button:hover { background: rgba(0, 0, 0, .7); }
+.bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner > .bot-message-corner-tools { height: 38px; padding: 8px 8px 0 0; background: none; }
+.bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner :is(.bot-message-arrow, [data-read-aloud]) { border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .5); }
+.bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner :is(.bot-message-arrow, [data-read-aloud]):hover { background: rgba(0, 0, 0, .7); }
 /* A see-through window's bubbles cover nothing: there the button itself is solid. */
-html[data-acrylic='true'] .bot-message-corner > span { background: none; }
+html[data-acrylic='true'] .bot-message-corner > .bot-message-corner-tools { background: none; }
 html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--surface-strong-rgb)); }
-@media (prefers-reduced-motion: reduce) { .bot-message-corner > span { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .bot-message-corner > .bot-message-corner-tools { transition: none; } }
 /* A quiet line that is its whole message (`quietLine`): its time and steps show with the pointer or the focus on it. */
 .bot-message.is-quiet .bot-bubble { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding-block: 1px; border-radius: 8px; background: none; color: var(--text-secondary); font-size: 13px; line-height: 19px; }
 .bot-message.is-quiet .bot-bubble :is(.bot-markdown, .bot-markdown > *, .an-md-p) { font-size: inherit; line-height: inherit; color: inherit; }
@@ -235,7 +236,7 @@ html[data-acrylic='true'] .bot-message-corner button { background: rgb(var(--sur
 .bot-message.is-quiet:is(:hover, :focus-within) .bot-bubble-foot { opacity: 1; }
 /* It has no bubble: its arrow follows its words. */
 .bot-message.is-quiet .bot-message-corner { left: 100%; right: auto; width: 22px; }
-.bot-message.is-quiet .bot-message-corner > span { min-width: 0; padding: 0; background: none; }
+.bot-message.is-quiet .bot-message-corner > .bot-message-corner-tools { min-width: 0; padding: 0; background: none; }
 /* A message from another of the owner's bots, as in a group chat: that bot's face at the foot of its bubble, its name on
    the bubble's first line in its colour, and the bubble lightly tinted with it (--from-colour, set on the message). */
 .bot-from-row { display: flex; align-items: flex-end; gap: 8px; min-width: 0; }
