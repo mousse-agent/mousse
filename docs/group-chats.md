@@ -387,6 +387,10 @@ projects can report to their department, and departments to the CEO's channel:
   only what a setup's card let them tell there. Without such a bot or view the summary has messages alone. It is read
   right before each try to send. Words of an earlier try that tell of something the bot may not read any more are never
   sent again. When the tasks can't be read, the summary says so (`rollupTasks.ts`).
+- Work that was handed over and has no up-to-date task yet would be missing without a word. So Mousse adds one line, such
+  as "Some work handed to #growth may be missing here." It names only channels the summary covers, which all its readers
+  can read, and nothing about the work. When this can't be read, the line names no channel. It is said once, and again when
+  the channels change. It never makes a summary post by itself.
 - Each channel has the same share of the limit, and its own place where the next summary goes on.
 - A channel's summary of itself is left out, as its messages are read anyway. One that came up from another channel is
   read, so what a project reports reaches those above its department. Schedules of yours that would sum each other up in
