@@ -1,7 +1,7 @@
 /**
- * A bot's work on another computer, over two real daemons (`MOUSSE_NET_HELPER` runs it over the real network helper): the bot's turn starts a thread there with its
- * own tools, and what that thread replies reaches the bot here, and through it the owner. Each side's model is scripted;
- * everything past it is the shipped code.
+ * A bot's work on another computer, over two real daemons (`MOUSSE_NET_HELPER=<mousse-helper>` runs it over the real
+ * network helper): the bot's turn starts a thread there with its own tools, and what that thread replies reaches the bot
+ * here, and through it the owner. Each side's model is scripted; everything past it is the shipped code.
  */
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
