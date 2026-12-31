@@ -101,6 +101,7 @@ import { findQuotedMessage, quoteRanges, quoteSpan, showQuoted, type QuotedMessa
 import { quoteSourceRange } from '../../chat/components/agent-elements/quote-source'
 import { openAround } from '../../chat/components/agent-elements/find/reveal'
 import { markdownToSearchBlocks } from '../../chat/components/agent-elements/find/search-text'
+import { completeInlineCode } from '../../chat/components/agent-elements/markdown'
 import { replyOnDoubleClick } from './replyGesture'
 import { ImageGalleryProvider } from '../../chat/components/agent-elements/image-gallery'
 import type { LightboxImage } from '../../chat/components/agent-elements/image-lightbox'
@@ -379,15 +380,15 @@ const readWords = new WeakMap<BotChatQuote, string>()
 
 /**
  * A quote's `words` as the message shows them, not as their Markdown: a link is its label, and a list item keeps its
- * number. What the quote's cut ("…") left open, such as a link's address, is closed first, as in a reply being written.
- * Empty for words that show as none (a picture, a code fence).
+ * number. What the cut at 160 characters left open, such as a link's address, is closed first, as in a reply being
+ * written. Empty for words that show as none (a picture, a code fence).
  */
 function shownWords(quote: BotChatQuote, words: string): string {
   const held = readWords.get(quote)
   if (held !== undefined) return held
-  const cut = words.endsWith('…')
+  const cut = quote.text.length >= 160 && words.endsWith('…')
   const written = words.replace(/^(\d{1,9})([.)])(?= )/, '$1\\$2')
-  let shown = markdownToSearchBlocks(cut ? remend(written) : written, { person: quote.author === 'owner' }).join(' ').replace(/\s+/g, ' ').trim()
+  let shown = markdownToSearchBlocks(cut ? remend(completeInlineCode(written), { linkMode: 'text-only' }) : written, { person: quote.author === 'owner' }).join(' ').replace(/\s+/g, ' ').trim()
   if (cut && shown && !shown.endsWith('…')) shown += '…'
   readWords.set(quote, shown)
   return shown
@@ -415,6 +416,8 @@ function quoteParts(quote: BotChatQuote, source?: BotChatMessage): { words: stri
   } else {
     const names = words.split(', ')
     if (words && names.every((name) => !/\s/.test(name) && isImageFile(name))) return { words: '', photos: names.length }
+    // Names of other files, whose message is not loaded to tell: `__init__.py` is not bold.
+    if (names.every((name) => /^[\p{L}\p{N}_.-]+\.\w+$/u.test(name))) return { words, photos: 0 }
   }
   const shown = shownWords(quote, words)
   const pictures = shown ? 0 : words.split('![').length - 1
