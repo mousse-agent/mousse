@@ -166,6 +166,8 @@ describe("the phone's calls for a bot of its owner", () => {
     }
     expect(await say(new DomainRpcError('id_conflict', 'Kim’s request'))).toBe('id_conflict')
     expect(await say(new DomainRpcError('limit', ''))).toBe('limit')
+    // It then offers no adding through this computer.
+    expect(await say(new DomainRpcError('not_in_group', ''))).toBe('not_in_group')
     expect(await say(new DomainRpcError('earlier_access', ''))).toBe('not_available')
     t.groups.phoneRequest.mockRejectedValueOnce(new DomainRpcError('earlier_access', 'private details'))
     expect(await t.call(STATUS)).toEqual({ ok: false, error: {

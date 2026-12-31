@@ -14,8 +14,9 @@ A second authorized phone sees ordinary catalogue changes after admission. It ca
 
 By `memberId` alone: the owner's member ID, which the Group's server gives them once for each Group and which is the same on all of their devices. A `groupId` belongs to one device, so the phone's own says nothing to the computer. A `spaceId` would not do either: a private Group has none, and the phone has none for a hosted Group it joined.
 
-- The computer finds its own Group in what it was told when it last listed its Groups. It never lists, opens or joins one for this.
-- A Group it only heard of, or can't read now, is none. A server makes these IDs and could copy one from elsewhere, so two Groups with the same one are none as well. Each of these is `not_available`, as for a Group the computer is not in.
+- The computer finds its own Group in the last whole list it read of them. If it read none since it started, such as without a window, it reads that list once, as a window does. It opens and joins none for this.
+- A Group it is not in, only heard of or was removed from is `not_in_group`. The phone then offers no adding through that computer.
+- A server makes these IDs and could copy one from elsewhere, so with two such Groups it is neither: `not_available`. So it is while a Group that can't be read now may be the one.
 - It only names the Group. Every check above follows, with the member ID compared to the authenticated one.
 - Answers name the Group by `memberId`. The computer's `groupId` stays there, and the journal goes on by it.
 
