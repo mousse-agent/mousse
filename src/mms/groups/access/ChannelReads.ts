@@ -33,8 +33,8 @@ export type ReadApproval = {
   also: AccessPerson[]
   opId: string
 }
-/** Messages of other channels for one question. `others`: some are not the owner's or the bot's own words. */
-export type ReadWords = { text: string; others: boolean }
+/** For one question. `carries`: it has messages of other channels. `others`: some are not the owner's or the bot's own words. */
+export type ReadWords = { text: string; carries: boolean; others: boolean }
 
 type Seen = { info: GroupInfo; channels: Map<string, ChannelInfo> }
 
@@ -53,6 +53,11 @@ const denied = (why: string) => new DomainRpcError('access_denied', why)
 
 const isIn = (info: GroupInfo, channel: ChannelInfo, botId: string) =>
   info.bots.some((bot) => bot.botId === botId && !bot.inactive) && (channel.isGeneral || channel.botIds.includes(botId))
+
+/** Someone who reads `channel` and may not learn what is in `source`. A bot's owner reads what is said where their bot is. */
+const outsider = (info: GroupInfo, channel: ChannelInfo, source: ChannelInfo, also: string[]) =>
+  [...channel.memberIds, ...info.bots.filter((one) => isIn(info, channel, one.botId)).map((one) => one.ownerMemberId)]
+    .find((reader) => !source.memberIds.includes(reader) && !also.includes(reader))
 
 /**
  * Which channels a bot may read besides its own, as its owner approved on a setup's card.
@@ -95,6 +100,23 @@ export class ChannelReads {
     return seen ? approved.reads.map((one) => one.channelId).filter((channelId) => !this.barrier(seen, approved, channelId)) : []
   }
 
+  /**
+   * Whether the bot's words may go into that channel, as by a handoff: everyone who reads it may read each channel the bot
+   * was let read. What a bot read is in no answer for certain, so all of them count. Throws when that can't be told.
+   */
+  async mayCarry(groupId: string, botId: string, channelId: string): Promise<boolean> {
+    const { account, guard } = this.mine()
+    const approved = this.find(account, groupId, botId)
+    if (!approved) return true
+    const seen = await this.look(groupId, [channelId, ...approved.reads.map((one) => one.channelId)], guard)
+    if (this.find(account, groupId, botId) !== approved) throw refusal('cannot_check')
+    const into = seen?.channels.get(channelId)
+    return !!into && approved.reads.every((one) => {
+      const source = seen!.channels.get(one.channelId)
+      return !!source && outsider(seen!.info, into, source, one.also) === undefined
+    })
+  }
+
   /** Another one with every approval, and undefined without any. Words made from a read go out only while it is the same. */
   pin(groupId: string, botId: string): string | undefined {
     const approved = this.find(this.mine().account, groupId, botId)
@@ -112,10 +134,12 @@ export class ChannelReads {
     const seen = await this.look(groupId, [approved.channelId, ...approved.reads.map((one) => one.channelId)], guard)
     if (!seen || seen.info.revision !== revision) throw refusal('withdrawn')
     const open = approved.reads.filter((one) => !this.barrier(seen, approved, one.channelId))
+    let carries = false
     let others = false
     const parts: string[] = []
     for (const { channelId } of open) {
       const { messages, older } = await this.newest(groupId, channelId, seen.info, botId, Math.floor(MAX_BYTES / open.length), guard)
+      carries ||= messages.length > 0
       others ||= messages.some(({ message }) => message.botId ? message.botId !== botId
         : message.memberId !== approved.memberId || isScheduledSummary(message.text))
       parts.push(JSON.stringify({ channel: seen.channels.get(channelId)!.name, messages: messages.length, ...(older ? { older: true } : {}) }), ...messages.map(({ line }) => line))
@@ -123,6 +147,7 @@ export class ChannelReads {
     const now = await this.deps.groups.call('groups.info', { groupId }, undefined, false, guard)
     if (now.revision !== revision || this.find(account, groupId, botId) !== approved || !guard.still()) throw refusal('withdrawn')
     return {
+      carries,
       others,
       text: [
         ...(parts.length
@@ -251,12 +276,8 @@ export class ChannelReads {
       return 'You can no longer open one of these channels.'
     if (bot?.ownerMemberId !== memberId || !isIn(info, home, botId)) return 'This bot is no longer in its channel.'
     const also = reads.find((one) => one.channelId === channelId)?.also ?? []
-    // A bot's owner reads what is said where their bot is.
-    const readers = new Set([...home.memberIds, ...info.bots.filter((one) => isIn(info, home, one.botId)).map((one) => one.ownerMemberId)])
-    for (const reader of readers)
-      if (!channel.memberIds.includes(reader) && !also.includes(reader))
-        return `${info.members.find((one) => one.memberId === reader)?.name ?? 'Someone'} is in #${home.name} and can’t read #${channel.name}.`
-    return undefined
+    const reader = outsider(info, home, channel, also)
+    return reader && `${info.members.find((one) => one.memberId === reader)?.name ?? 'Someone'} is in #${home.name} and can’t read #${channel.name}.`
   }
 
   /** The newest messages of a channel, oldest first, as many as fit. `older`: some did not. */

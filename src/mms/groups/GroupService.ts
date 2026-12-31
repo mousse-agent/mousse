@@ -100,7 +100,8 @@ const forwarded: readonly GroupCapability[] = [
   GROUP_WATCH,
   'groups.messages.meta',
   'groups.messages.sent',
-  'groups.send.recoverable'
+  'groups.send.recoverable',
+  'groups.send.guarded'
 ]
 
 function failure(code = 'unavailable') {

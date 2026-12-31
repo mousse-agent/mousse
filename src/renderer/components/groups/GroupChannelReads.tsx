@@ -16,13 +16,17 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   const shown = useRef<string | null>(groupId)
+  const asks = useRef(0)
   const load = useCallback(async () => {
+    const ask = ++asks.current
+    // An answer for another Group, or one that a later read has overtaken, is not shown.
+    const latest = () => shown.current === groupId && ask === asks.current
     try {
       const listed = await request('groups.access.list', { groupId })
-      if (shown.current === groupId) setRead({ groupId, ...listed })
+      if (latest()) setRead({ groupId, ...listed })
     } catch {
       // Not known: nothing is said rather than that there are none.
-      if (shown.current === groupId) setRead(undefined)
+      if (latest()) setRead(undefined)
     }
   }, [groupId])
   useEffect(() => {
