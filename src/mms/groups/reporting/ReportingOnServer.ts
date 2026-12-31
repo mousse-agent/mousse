@@ -166,7 +166,9 @@ export class ReportingOnServer {
     const info = await this.deps.groups.call('groups.info', { groupId })
     if (!still()) throw refusal('withdrawn')
     const there = new Set(info.bots.map(({ botId }) => botId))
-    // One that was removed or is off would have the whole request refused. When it is on again, its limit is missing.
+    // One that is off would have the whole request refused. It needs no limit any more, whatever the server still keeps for
+    // it: `inactive` says that its device was revoked, which is for good. The server turns on only a bot that was never on,
+    // so none comes back under its ID, and one that is off is started by nobody and starts nobody.
     const own = new Set(info.bots.filter(({ ownerMemberId, inactive }) => ownerMemberId === info.myMemberId && !inactive).map(({ botId }) => botId))
     return open.flatMap(([botId, all]) => {
       if (!own.has(botId) || botId === creator) return []
