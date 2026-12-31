@@ -35,6 +35,8 @@ let vault: ReturnType<typeof osVault>
 let service: ChannelReads
 let online: boolean
 let profile = 0
+/** The bot that made the Group, as the service tells it. */
+let creator: { account: string; creator?: { botId: string; since: number } } | undefined
 /** Holds the answer to the next list back. */
 let hold: Promise<void> | undefined
 
@@ -59,6 +61,7 @@ const stop = async () => {
   await act(async () => button()!.click())
   await settle()
 }
+const stopAll = async () => void service.revoke({ groupId: idOf('atlas'), account: 'local', botId: idOf('notes'), channelId: idOf('design') })
 async function open(channel = 'general') {
   await act(async () => {
     const id = 'reads-' + ++profile
@@ -83,6 +86,7 @@ beforeEach(async () => {
   vault = osVault()
   online = true
   hold = undefined
+  creator = undefined
   start()
   await approve('one')
   ;(window as { mousse?: unknown }).mousse = {
@@ -95,6 +99,7 @@ beforeEach(async () => {
           await wait
           return answer
         }
+        if (method === 'groups.creator.read' && creator) return creator
         if (method === 'groups.access.revoke') return service.revoke(toIds(input as GroupAccessCalls['groups.access.revoke'][0]))
         throw Object.assign(new Error(), { code: 'method_not_available' })
       }
@@ -139,7 +144,15 @@ it('says when a Stop could not be saved, though it holds already', async () => {
   await open()
   vault.osProtected = () => false
   await stop()
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t save that')
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('couldn’t save it')
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+  vault = osVault()
+  const retry = [...host.querySelectorAll('button')].find((one) => one.textContent === 'Try again')!
+  await act(async () => retry.click())
+  await settle()
+  expect(row()).toBe(false)
+  // Now it holds after a restart too.
+  start()
   expect(service.list(idOf('atlas')).bots).toEqual([])
 })
 
@@ -159,13 +172,27 @@ it('never lets an earlier answer show what was stopped since', async () => {
   hold = new Promise((resolve) => (go = resolve))
   // The Group changed, so the list is read again, and that answer is late.
   api.group.revision = '9007199254740994'
-  await act(async () => useGroupsStore.getState().refresh())
+  await act(async () => useGroupsStore.getState().reread())
   await settle()
-  if (button()) await stop()
-  else service.revoke({ groupId: idOf('atlas'), account: 'local', botId: idOf('notes'), channelId: idOf('design') })
+  expect(hold).toBeUndefined()
+  await stop()
   go()
   await settle()
   expect(service.list(idOf('atlas')).bots).toEqual([])
+  expect(row()).toBe(false)
+})
+
+it('names the bot that made the Group in each channel, for the account it is for, and leads to where that ends', async () => {
+  creator = { account: 'local', creator: { botId: 'notes', since: 0 } }
+  await stopAll()
+  await open('design')
+  expect(host.textContent).toContain('Reads every channel you can')
+  const { useGroupSection } = await import('../../src/renderer/components/groups/groupSection')
+  await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Manage what Notes can do in this Group"]')!.click())
+  await settle()
+  expect(useGroupSection.getState().section).toBe('bots')
+  creator = { ...creator, account: 'someone' }
+  await reopen('design')
   expect(row()).toBe(false)
 })
 
