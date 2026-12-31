@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { afterEach, expect, it, vi } from 'vitest'
-import { GROUP_CHAT_METHODS } from '../../../src/shared/groups'
+import { GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES } from '../../../src/shared/groups'
 import { GroupService } from '../../../src/mms/groups/GroupService'
 import { draftOps } from '../../../src/mms/groups/runtime/nativeDraft'
 import { profileDrafts } from '../../../src/mms/groups/runtime/approvalDraftWorker'
@@ -16,6 +16,7 @@ const methods = ['groups.features', 'groups.rights.read', 'groups.personal.list'
   'groups.private.open', 'groups.private.history', 'groups.private.send', 'groups.private.people',
   'groups.private.preview', 'groups.private.status', 'groups.approvals.list', 'groups.approvals.decide',
   'groups.approvals.revise', 'groups.approvals.end']
+const LONG = 'Lunch is at noon. '.repeat(300).trim()
 const services: GroupService[] = []
 afterEach(async () => {
   await Promise.all(services.splice(0).map(service => service.close()))
@@ -23,7 +24,7 @@ afterEach(async () => {
 })
 
 type Mode = 'ok' | 'missing' | 'unavailable' | 'changed' | 'empty' | 'revoked' | 'owner' | 'expired' |
-  'watch' | 'refusedWatch' |
+  'watch' | 'refusedWatch' | 'untold' | 'untoldNo' | 'untoldEnds' |
   'runner' | 'source' | 'rights' | 'key' | 'unsupported' | 'device' | 'legacy' | 'member' | 'resume'
 
 async function setup(mode: Mode) {
@@ -38,6 +39,10 @@ async function setup(mode: Mode) {
       readers: [{ memberId, name: 'Sam', why: 'you' }, { memberId: askerId, name: 'Jo', why: 'started' }],
       bots: [{ botId, name: 'Pip' }] }
   }
+  // The client says what the owner's devices take after its watch answered. Every draft here is over the old 4,000.
+  const long = ['untold', 'untoldNo', 'untoldEnds'].includes(mode)
+  const sayUncapped = (approvals: boolean) =>
+    receive({ ev: 'groups.changed', groupId, reason: 'uncapped', uncapped: { approvals, botText: approvals }, watchId: '1' })
   const frames: { op: string; input: unknown }[] = []
   let unavailable = mode === 'unavailable' || mode === 'resume'
   const receive = (value: unknown) => child.stdout.emit('data', Buffer.from(jsonFrame(value)))
@@ -53,8 +58,9 @@ async function setup(mode: Mode) {
           case 'hello': {
             const hello = { version: 2, capabilities: [...GROUP_CHAT_METHODS, 'groups.owner.session',
               'groups.rights.answer', 'groups.bots.reply.checked', ...methods,
-              ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)] }
-            if (mode === 'watch' || mode === 'refusedWatch') {
+              ...(mode === 'unsupported' ? draftOps.slice(1) : draftOps)],
+              ...(long ? { abilities: [...GROUP_DEVICE_ABILITIES] } : {}) }
+            if (long || mode === 'watch' || mode === 'refusedWatch') {
               hello.capabilities.push('groups.watch')
               return reply(hello)
             }
@@ -105,7 +111,7 @@ async function setup(mode: Mode) {
     } }),
     kill() { return child.emit('close') }
   })
-  const service = new GroupService('desktop', 'home', vi.fn(), () => child)
+  const service = new GroupService('desktop', 'home', vi.fn(), () => child, undefined, undefined, true, long)
   services.push(service)
   const { store, clock } = memoryFixture()
   clock.now = Date.now()
@@ -117,7 +123,7 @@ async function setup(mode: Mode) {
     if (mode === 'source') context.sourceVersion = '3:abc'
     if (mode === 'rights') context.rightsVersion = 'server:4:def'
     if (mode === 'revoked') receive({ ev: 'groups.changed', groupId, reason: 'permissions', what: 'rights' })
-    return { text: 'At noon.', files: [] as [] }
+    return { text: long ? LONG : 'At noon.', files: [] as [] }
   })
   service.setPersonalProfile({
     chat: { list: () => ({ bots: [{ id: 'local', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
@@ -126,15 +132,17 @@ async function setup(mode: Mode) {
   })
   const visible = await service.capabilities()
   for (const op of draftOps) expect(visible).not.toContain(op)
+  const jobs = (): number => Reflect.get(service, 'draftJobs').size
   const settled = () => vi.waitFor(() => expect(Reflect.get(service, 'draftJobs').size).toBe(0))
-  if (mode === 'watch' || mode === 'refusedWatch') {
+  if (long || mode === 'watch' || mode === 'refusedWatch') {
     const ready = service.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
     if (mode === 'refusedWatch') await expect(ready).rejects.toMatchObject({ code: 'access_denied' })
     else await ready
   }
-  await settled()
+  if (!long) await settled()
   return {
-    frames, model,
+    frames, model, sayUncapped, settled, jobs,
+    end: () => receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'unavailable', watchId: '1' }),
     get writes() { return frames.filter(f => f.op === draftOps[1] || f.op === draftOps[2]) },
     async announceAgain() {
       unavailable = false
@@ -190,4 +198,31 @@ it.each(['missing', 'unsupported', 'unavailable', 'changed', 'revoked', 'owner',
   expect(frames.some(f => f.op === draftOps[0])).toBe(!['missing', 'unsupported', 'member'].includes(mode))
   expect(model).toHaveBeenCalledTimes(['changed', 'revoked', 'source', 'rights', 'key', 'device'].includes(mode) ? 1 : 0)
   expect(writes).toEqual([])
+})
+
+it('offers a draft over 4,000 characters whole after a restart: it waits until the client said what is taken', async () => {
+  const job = await setup('untold')
+  await new Promise(resolve => setTimeout(resolve, 50))
+  expect(job.model).not.toHaveBeenCalled()
+  expect(job.writes).toEqual([])
+  job.sayUncapped(true)
+  await job.settled()
+  expect(job.writes).toEqual([{ op: draftOps[1], input: { jobId, text: LONG, files: [] } }])
+})
+
+it('closes a draft over 4,000 characters once the client said that a device takes no more', async () => {
+  const job = await setup('untoldNo')
+  expect(job.writes).toEqual([])
+  job.sayUncapped(false)
+  await job.settled()
+  expect(job.writes).toEqual([{ op: draftOps[2], input: { jobId, reason: 'failed' } }])
+})
+
+it('leaves a waiting draft pending when its watch ends before the client said it', async () => {
+  const job = await setup('untoldEnds')
+  expect(job.jobs()).toBe(1)
+  job.end()
+  await job.settled()
+  expect(job.model).not.toHaveBeenCalled()
+  expect(job.writes).toEqual([])
 })
