@@ -193,6 +193,7 @@ import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
+import { ChannelHandoffs } from './groups/handoffs/ChannelHandoffs'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
@@ -498,6 +499,8 @@ export class MmsProfileServices {
   readonly groupResponders: GroupResponders
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
+  /** Work that bots give to bots in other channels of a Group. */
+  readonly channelHandoffs: ChannelHandoffs
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -2177,6 +2180,17 @@ export class MmsProfileServices {
       })
     })
     this.scheduled.setChannelRunner(this.channelSchedules)
+    this.channelHandoffs = new ChannelHandoffs({
+      groups: this.groups,
+      root: join(this.homeDir, 'groups', 'handoffs'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      // Nothing crosses a channel until the reporting lines and channel access say so.
+      permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, still: () => false }),
+      mayRead: async () => false,
+      runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
+      codec: createSecretCodec
+    })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
@@ -2194,6 +2208,7 @@ export class MmsProfileServices {
         return listed.includes('groups.bots.asks')
       },
       mostAsked: (groupId) => groupMentionLimit(this.groups.limitsFor(groupId)),
+      handoffs: this.channelHandoffs,
       suggested: () => botModels.suggested(),
       changed: (groupId) => {
         this.events.emit({
@@ -2254,10 +2269,12 @@ export class MmsProfileServices {
     })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       this.groupResponders.stop()
+      this.channelHandoffs.stop()
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account).then(() => {
         if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen) {
           this.groupResponders.start()
+          this.channelHandoffs.start()
           this.scheduled.channels.ready()
         }
       }).catch(() => console.warn('[groups] bot replies paused after an account change'))
@@ -3611,6 +3628,7 @@ export class MmsProfileServices {
     // the relay.
     this.speechRelay.shutdown()
     this.groupResponders?.stop()
+    this.channelHandoffs?.stop()
     this.channelSchedules?.stop()
     this.voiceLearning.stop()
     this.browserHostInstance?.shutdown()
@@ -4322,6 +4340,7 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     this.started = true
     this.groupResponders.start()
+    this.channelHandoffs.start()
     this.accountDevices.start()
     this.scheduled.channels.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
@@ -4580,6 +4599,7 @@ export class MmsProfileServices {
   /** This profile deleted or left that Group. */
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
+    this.channelHandoffs.left(groupId)
     this.channelSchedules.left(groupId)
     this.managedHosted?.left(groupId)
   }
