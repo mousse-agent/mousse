@@ -52,7 +52,7 @@ export interface GroupRespondersDeps {
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
   mostAsked?: (groupId: string) => number | undefined
   /** Work that its bots give to bots of other channels, and what comes back. */
-  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done'>
+  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done' | 'originOf'>
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
@@ -1130,10 +1130,12 @@ export class GroupResponders {
         if (row.allowed === undefined) return this.unsure(run, question, !!old)
         if (row.allowed !== true) return this.passed('not allowed')
         const { personal } = run.kept
-        const asks = await this.asks()
+        // Words of a bot from another channel, or that only may be, ask nobody here: they have none of the owner's say.
+        const passedOn = !from && !!this.deps.handoffs && this.deps.handoffs.originOf({ groupId, messageId, text: row.text }).kind !== 'none'
+        const asks = !passedOn && (await this.asks())
         if (!still()) continue
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
-          const { text, mentions, left } = written(reply, access, botId, asks, asked)
+          const { text, mentions, left } = written(reply, access, botId, asks, passedOn ? 'none' : asked)
           if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
           return this.deps.groups.managed('groups.bots.reply', {
             groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {})
@@ -1486,10 +1488,33 @@ export class GroupResponders {
     throw refusal('unavailable')
   }
 
-  /** Whether that bot of this account listens in that channel here now. */
-  listensAt(groupId: string, { botId, channelId }: { botId: string; channelId: string }): boolean {
+  /** Whether that bot of this account listens in that channel here. `later`: it may, once it was read or can be reached. */
+  listensAt(groupId: string, { botId, channelId }: { botId: string; channelId: string }): 'yes' | 'no' | 'later' {
+    if (!this.started || !this.account || this.account !== this.owner()) return 'later'
     const run = this.runs.get(botId)
-    return !!run && this.alive(run) && run.listening && run.kept.enabled && run.kept.groupId === groupId && run.kept.channelId === channelId
+    if (!run) return this.discovering ? 'later' : 'no'
+    if (!run.kept.enabled || run.kept.groupId !== groupId || run.kept.channelId !== channelId) return 'no'
+    return this.alive(run) && run.listening ? 'yes' : 'later'
+  }
+
+  /**
+   * A bot's own yes or no to something Mousse asks it for its owner: no tools, nothing of any channel, and nothing posted
+   * or kept. Undefined when it says anything else or can't be asked.
+   */
+  async decide(groupId: string, botId: string, question: string, signal: AbortSignal): Promise<'yes' | 'no' | undefined> {
+    const run = this.runs.get(botId)
+    if (!run?.kept.personal || run.kept.groupId !== groupId || !this.alive(run) || !run.listening) return undefined
+    const { personal, memberId, name } = run.kept
+    const { seen } = run
+    const over = AbortSignal.any([run.over.signal, signal])
+    const proof = await this.deps.personal?.(personal, memberId, over)
+    const route = this.deps.route?.(personal.mousseBotId)
+    if (!proof || !route || !this.offered(route) || !this.alive(run) || run.seen !== seen) return undefined
+    const settings: ResponderSettings = { name, instructions: proof.instructions, instanceId: route.instanceId, model: route.model, allowed: [memberId] }
+    const said = await untilStopped(this.deps.models.reply(settings, question, over), over)
+    if (!this.alive(run) || run.seen !== seen) return undefined
+    const word = /^\s*(yes|no)[.!]?\s*$/i.exec(said)?.[1]?.toLowerCase()
+    return word === 'yes' || word === 'no' ? word : undefined
   }
 
   // ---------- following up ----------
