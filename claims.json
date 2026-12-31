@@ -69,6 +69,32 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
+    },
+    {
+      "task": "issue-4588-private-search-capability",
+      "session": "pc-0db3bc-b079f0",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4588-private-search-capability",
+      "paths": [
+        "src/shared/extensions/types.ts",
+        "src/shared/extensions/manifest.ts",
+        "src/shared/extensions/search.ts",
+        "src/shared/bots/personal/authority.ts",
+        "src/mms/extensions/ExtensionIntegrationBridge.ts",
+        "src/mms/extensions/ExtensionSearchService.ts",
+        "src/mms/integrations/mcp/McpManager.ts",
+        "src/mms/run/mcp/appTools/web.ts",
+        "src/mms/run/mcp/appTools/types.ts",
+        "src/mms/run/mcp/appTools/host.ts",
+        "src/mms/run/mcp/appTools/registry.ts",
+        "src/mms/bots/activation/chatQuickCalls.ts",
+        "src/mms/bots/activation/BotEngine.ts",
+        "src/mms/orchestrator/WebTools.ts",
+        "src/mms/orchestrator/OrchestratorService.ts",
+        "src/mms/MmsProfileServices.ts"
+      ],
+      "claimedAt": "2026-12-31T14:36:19.432Z",
+      "expiresAt": "2026-12-31T16:36:19.432Z"
     }
   ]
 }
