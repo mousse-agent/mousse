@@ -158,20 +158,6 @@
       "expiresAt": "2026-12-31T06:18:10.922Z"
     },
     {
-      "task": "storage-cleanup-decides-once",
-      "session": "pc-0db3bc-b51f7c",
-      "machine": "pc-0db3bc",
-      "branch": "storage-cleanup-decides-once",
-      "paths": [
-        "src/mms/lifecycle/sharedCaches.ts",
-        "tests/sharedCaches.test.ts",
-        "tests/storageCleanupService.test.ts",
-        "docs/plans/storage-cleanup.md"
-      ],
-      "claimedAt": "2026-12-31T07:51:26.622Z",
-      "expiresAt": "2026-12-31T09:51:26.622Z"
-    },
-    {
       "task": "thread-pull-requests",
       "session": "pc-0db3bc-95de6a",
       "machine": "pc-0db3bc",
