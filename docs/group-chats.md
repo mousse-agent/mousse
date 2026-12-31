@@ -237,6 +237,12 @@ Group's server checks it before an answer is posted. A bot can appear in #genera
 different channel. It answers only in its own channel and only for the people it was given to. **Everyone** never
 reaches into another channel.
 
+A bot's owner never changes under the same bot ID. The Group's server writes the owner once, when the bot is added, under a
+new random ID. Approving, pausing or removing a bot, or handing the Group to somebody else, leaves it. A person who leaves
+and joins again is a new member, and their earlier bots stay off. Moving a personal bot to another computer moves nothing of
+a Group. So whoever checks whose a bot is needs no second check when a message is posted. Whether a bot is active and in
+the channel can change, and the server checks that in the same step that takes the message.
+
 A bot can ask another bot in its channel. It is told which bots are there, each with a tag (`<@bot ID>`), and writing
 that tag in its answer asks that bot (`botAsks.ts`); people see `@` and the name. A name alone asks nobody. The other
 bot gets only that answer, no earlier messages, and answers only if both the person whose message began it and the owner of the bot that
