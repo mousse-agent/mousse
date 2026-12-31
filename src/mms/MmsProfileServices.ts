@@ -215,6 +215,7 @@ import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/co
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { groupPermissionSource } from './groups/runtime/source'
 import { GroupSetups } from './groups/setup/GroupSetups'
+import { GroupCreators } from './groups/creator/GroupCreators'
 import { setupSections } from './groups/setup/sections'
 import { createChannelAccessSection } from './groups/access/accessSection'
 import { createCheckinsSection } from './groups/checkins/section'
@@ -534,6 +535,8 @@ export class MmsProfileServices {
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  /** Which bot made each Group for its owner, and has their say there. */
+  readonly groupCreators: GroupCreators
   /** Group setups that this profile's bots propose. Absent without personal bots. */
   groupSetups?: GroupSetups
   /** Self-hosted account-devices join coordinator (stays inert while disabled). */
@@ -2267,6 +2270,15 @@ export class MmsProfileServices {
       }),
       codec: createSecretCodec
     })
+    this.groupCreators = new GroupCreators({
+      profileId: this.profileId,
+      root: join(this.homeDir, 'groups', 'creators'),
+      codec: createSecretCodec,
+      owner: groupsOwnerNow,
+      groups: this.groups,
+      personal: (groupId, botId) => this.groupResponders.personalOf(groupId, botId),
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+    })
     this.reportingLines = new ReportingLines({
       groups: this.groups,
       root: reportingRoot,
@@ -2433,6 +2445,7 @@ export class MmsProfileServices {
         groups: this.groups,
         permissions: (groupId, signal) => permissions.resolve(this.profileId, groupId, signal),
         joined: (groupId, mousseBotId) => this.groupResponders.personalIn(groupId, mousseBotId),
+        creators: this.groupCreators,
         reporting: (groupId) => {
           const named = (botId: string) => this.groupResponders.personalOf(groupId, botId)
           return this.reportingLines.of(groupId)?.seats.map(({ botId, channelId, kind, reportsTo, powers }) => {
@@ -4775,6 +4788,7 @@ export class MmsProfileServices {
     this.channelHandoffs.left(groupId)
     this.channelSchedules.left(groupId)
     this.groupSetups?.left(groupId)
+    this.groupCreators.left(groupId)
     this.reportingLines.left(groupId)
     this.reportingOnServer.left(groupId)
     this.channelReads.left(groupId)

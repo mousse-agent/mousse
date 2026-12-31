@@ -46,17 +46,8 @@ const nextDay = async () => {
   await scheduler.tickNow()
 }
 
-beforeEach(() => {
-  home = mkdtempSync(join(tmpdir(), 'upward-rollups-'))
-  group = new FakeGroup()
-  group.say(DESIGN, 'The logo is done')
-  group.say(SITE, 'The page is live', BO)
-  now = Date.now()
-  mayRead = undefined
-  read = []
-  // No two answers are the same, as with a real model.
-  write = () => 'Summary ' + read.length
-  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+/** Mousse as it starts over what is on this disk. */
+function start() {
   scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('a channel schedule never starts an agent') } }, new ScheduledJobStore(MousseConfigStore.loadProfile(home)))
   scheduler.setClock(() => new Date(now))
   const rollups = new ChannelRollups({
@@ -80,6 +71,20 @@ beforeEach(() => {
     codec: () => vault
   })
   scheduler.setChannelRunner(schedules)
+}
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'upward-rollups-'))
+  group = new FakeGroup()
+  group.say(DESIGN, 'The logo is done')
+  group.say(SITE, 'The page is live', BO)
+  now = Date.now()
+  mayRead = undefined
+  read = []
+  // No two answers are the same, as with a real model.
+  write = () => 'Summary ' + read.length
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  start()
 })
 afterEach(() => {
   schedules.stop()
@@ -209,7 +214,7 @@ describe('posted once', () => {
     expect(read.slice(1)).toEqual([[['site', 'Said meanwhile']]])
   })
 
-  it('sends no words of a channel that was taken out of it before the retry', async () => {
+  it.each([false, true])('sends no words of a channel that was taken out of it before the retry, with a restart in between: %s', async (restarts) => {
     await due()
     group.before = (method) => { if (method === 'groups.send') throw no('unavailable') }
     await scheduler.tickNow()
@@ -218,10 +223,16 @@ describe('posted once', () => {
     group.channels[DESIGN]!.memberIds = [ME]
     const { id, revision } = await only()
     await schedules.saveRollup(change({ change: { id, revision }, from: [SITE] }))
+    if (restarts) {
+      schedules.stop()
+      scheduler.beginShutdown()
+      start()
+    }
     scheduler.channels.ready()
     await scheduler.tickNow()
     expect(read).toEqual([[['design', 'The logo is done'], ['site', 'The page is live']], [['site', 'The page is live']]])
     expect(group.posts).toEqual([expect.stringMatching(/^Scheduled summary of #site for [^]*Summary 2/)])
+    expect(group.posts.join()).not.toMatch(/design|logo|Summary 1/)
   })
 
   it('waits when one channel can’t be reached, and sums up all of them later', async () => {

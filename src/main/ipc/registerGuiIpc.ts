@@ -28,6 +28,7 @@ import { RESPONDER_METHODS } from '../../shared/groupResponders'
 import { GROUP_ACCESS_METHODS as CHANNEL_READ_METHODS } from '../../shared/groupAccess'
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
+import { GROUP_CREATOR_METHODS } from '../../shared/groupCreator'
 import { GROUP_HANDOFF_METHODS } from '../../shared/groupHandoffs'
 import { GROUP_REPORTING_METHODS } from '../../shared/groupReporting'
 import { CHANNEL_TOOLS_METHODS } from '../../shared/groupTools'
@@ -271,7 +272,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS, ...CHANNEL_TOOLS_METHODS, ...GROUP_HANDOFF_METHODS])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS, ...CHANNEL_TOOLS_METHODS, ...GROUP_CREATOR_METHODS, ...GROUP_HANDOFF_METHODS])
 
 
 export interface GuiIpcServices {
@@ -354,6 +355,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...ROLLUP_METHODS,
   ...CHANNEL_SCHEDULE_METHODS,
   ...GROUP_REPORTING_METHODS,
+  ...GROUP_CREATOR_METHODS,
   ...CHANNEL_TOOLS_METHODS,
   ...GROUP_HANDOFF_METHODS,
   'groups.capabilities',

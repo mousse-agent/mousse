@@ -182,6 +182,7 @@ Object.assign(window, {
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
         if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
+        if (method === 'groups.creator.read') return { account: 'sample', ...(params.has('creator') ? { creator: { botId: api.group.bots.find((bot) => bot.ownerMemberId === 'mina')?.botId, since: 0 } } : {}) }
         if (method === 'groups.setup.list') return { setups: mode === 'setup' ? [sampleSetup(params.get('state') === 'stopped' ? 'stopped' : 'ask')] : [] }
         if (method === 'groups.reporting.read') return params.has('reporting') ? sampleReporting(params.get('reporting')) : {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)

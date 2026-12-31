@@ -132,7 +132,7 @@ const plan = (more: Record<string, unknown> = {}) => ({
   ...more
 })
 
-let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSection[], names: Record<string, string>
+let root: string, world: FakeWorld, setups: GroupSetups, sections: GroupSetupSection[], names: Record<string, string>, creators: GroupSetupsDeps['creators']
 const open: GroupSetups[] = []
 const vault = osVault()
 
@@ -142,7 +142,7 @@ function start(): GroupSetups {
     profileId: 'p1', root, codec: () => vault, owner: () => world.account,
     bots: () => Object.entries(names).map(([id, name]) => ({ id, name })),
     hosted: world.hosted, groups: world.groups as never, permissions: world.permissions,
-    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, changed: () => undefined
+    joined: (_groupId, id) => world.bots.find((b) => b.mousseBotId === id), sections, creators, changed: () => undefined
   } satisfies GroupSetupsDeps)
   open.push(setups)
   return setups
@@ -167,6 +167,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'mousse-setups-'))
   world = new FakeWorld()
   sections = []
+  creators = undefined
   names = { ceo: 'Atlas', design: 'Iris' }
   start()
 })
@@ -351,6 +352,31 @@ describe('what goes wrong on the way', () => {
     })
     await expect(bare.propose('ceo', plan())).rejects.toMatchObject({ code: 'unprotected' })
     expect(readdirSync(root)).toEqual([])
+  })
+})
+
+describe('the bot that makes a Group', () => {
+  const given: unknown[] = []
+  beforeEach(() => {
+    given.length = 0
+    creators = { give: (input) => void given.push(input) }
+    start()
+  })
+  const say = (shown: { lines: { title: string }[] }) => shown.lines.some(({ title }) => title === 'Your say in this Group')
+
+  it('gets its owner’s say there once the card said so, under the ID it has in that Group', async () => {
+    expect(say(await setups.propose('ceo', plan()))).toBe(true)
+    expect((await agree()).state).toBe('done')
+    expect(given).toMatchObject([{ groupId: GROUP, memberId: ME, mousseBotId: 'ceo', botId: world.bots.find((b) => b.mousseBotId === 'ceo')!.botId }])
+  })
+
+  it('gets none in a Group that was there before, or that it isn’t in, and can’t name another bot for it', async () => {
+    expect(say(await setups.propose('ceo', plan({ bots: [{ key: 'design', mousseBotId: 'design', channel: 'design', about: '' }] })))).toBe(false)
+    expect((await agree()).state).toBe('done')
+    await expect(setups.propose('ceo', plan({ creator: 'design' }))).rejects.toThrow()
+    world.exists = true
+    expect(say(await setups.propose('ceo', plan({ group: { groupId: GROUP }, channels: [{ key: 'exec', name: 'board' }], bots: [] })))).toBe(false)
+    expect(given).toEqual([])
   })
 })
 
