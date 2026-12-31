@@ -40,9 +40,19 @@ class FakeGroup {
 
 let root: string, group: FakeGroup, creators: GroupCreators, account: string | undefined, targets: GroupTargets, manages: ReturnType<typeof vi.fn<ManagesPort>>, lineHolds: boolean
 let changes: GroupItemChange[]
+/** What the turn says when it is asked to hold its answer to the readers who were checked. */
+let carries: ReturnType<typeof vi.fn<() => boolean>>
 const vault = osVault()
 const homes: Record<string, string> = { [CEO]: CEO_ROOM, [DESIGN]: DESIGN_ROOM, [SITE]: SITE_ROOM }
 const REPORTS: Record<string, string> = { [DESIGN]: CEO, [SITE]: DESIGN }
+
+/** Each call comes from a turn that answers `carries`, unless a test gives it one that says otherwise. */
+class InTurn extends GroupTargets {
+  override read(...[by, at, turn]: Parameters<GroupTargets['read']>) { return super.read(by, at, { carries, ...turn }) }
+  override list(...[by, query, turn]: Parameters<GroupTargets['list']>) { return super.list(by, query, { carries, ...turn }) }
+  override create(...[by, item, turn]: Parameters<GroupTargets['create']>) { return super.create(by, item, { carries, ...turn }) }
+  override change(...[by, edit, turn]: Parameters<GroupTargets['change']>) { return super.change(by, edit, { carries, ...turn }) }
+}
 
 /** Mousse as it starts over what is on this disk. */
 function start() {
@@ -50,7 +60,7 @@ function start() {
     profileId: 'default', root: join(root, 'creators'), codec: () => vault, owner: () => account, groups: { call: () => group.call('groups.info', {}) },
     personal: (_, botId) => (homes[botId] ? `mousse-${botId}` : undefined), changed: () => undefined
   })
-  targets = new GroupTargets({ groups: group as never, root: join(root, 'targets'), profileId: 'default', owner: () => account, codec: () => vault, home: (_, botId) => homes[botId], manages: (ask) => manages(ask), creator: (groupId, botId) => creators.check(groupId, botId) })
+  targets = new InTurn({ groups: group as never, root: join(root, 'targets'), profileId: 'default', owner: () => account, codec: () => vault, home: (_, botId) => homes[botId], manages: (ask) => manages(ask), creator: (groupId, botId) => creators.check(groupId, botId) })
   changes = []
   targets.onChange((change) => changes.push(change))
 }
@@ -73,6 +83,7 @@ beforeEach(async () => {
   group = new FakeGroup()
   account = 'local'
   lineHolds = true
+  carries = vi.fn(() => true)
   manages = vi.fn<ManagesPort>(async ({ by, to }) => ({ decision: REPORTS[to] === by ? { do: 'go' } : { do: 'refuse', code: 'not_in_line' }, still: () => lineHolds }))
   start()
   await targets.setUp(setup(), () => true)
@@ -117,6 +128,86 @@ describe('what a bot reads', () => {
     await expect(seen(CEO)).rejects.toEqual(refused('cannot_check'))
     group.before = () => { throw no('offline') }
     await expect(seen(CEO)).rejects.toEqual(refused('offline'))
+  })
+})
+
+describe('what is of another channel', () => {
+  const owners: GroupItemTurn = { begun: { by: 'owner', still: () => true } }
+  const titles = async (by: string, turn?: GroupItemTurn) => (await targets.list(by, { groupId: GROUP }, turn)).items.map(({ title }) => title)
+  const made = () => creators.give({ account: 'local', groupId: GROUP, memberId: ME, botId: CEO, mousseBotId: `mousse-${CEO}`, opId: 'made' }, () => true)
+
+  it.each<[string, GroupItemTurn]>([
+    ['the turn says no', { carries: () => false }],
+    ['the turn says nothing of it', { carries: undefined }]
+  ])('is not there for a bot with a view when %s, also not as an error or a parent', async (_, closed) => {
+    const company = await named(CEO, '100 customers')
+    const site = await named(CEO, 'New site')
+    // Under one of another channel, as the bot itself may put it.
+    const { itemId } = await targets.create(CEO, { opId: 'own', groupId: GROUP, kind: 'task', botId: CEO, title: 'Review', parentId: site.itemId }) as { itemId: string }
+    expect(await targets.read(CEO, { groupId: GROUP, itemId })).toMatchObject({ parentId: site.itemId })
+    const page = await targets.list(CEO, { groupId: GROUP }, closed)
+    expect(page).toMatchObject({ unread: true, items: [{ itemId: company.itemId }, { itemId }] })
+    expect(JSON.stringify(page)).not.toContain(site.itemId)
+    expect((await targets.read(CEO, { groupId: GROUP, itemId }, closed))).not.toHaveProperty('parentId')
+    const edited = await targets.change(CEO, { opId: 'edit', groupId: GROUP, itemId, expectedRevision: 1, state: 'done' }, closed)
+    expect(edited).toMatchObject({ item: { state: 'done' } })
+    expect(JSON.stringify(edited)).not.toContain(site.itemId)
+    const [there, nowhere] = await Promise.all([site.itemId, hex(999)].map((one) => targets.read(CEO, { groupId: GROUP, itemId: one }, closed).catch((error: unknown) => error)))
+    expect(there).toEqual(nowhere)
+    await expect(targets.change(CEO, { opId: 'x', groupId: GROUP, itemId: site.itemId, expectedRevision: 7, state: 'done' }, closed)).rejects.toEqual(refused('not_found'))
+    await expect(targets.create(CEO, { opId: 'y', groupId: GROUP, kind: 'task', botId: CEO, title: 'Under', parentId: site.itemId }, closed)).rejects.toEqual(refused('not_found'))
+  })
+
+  it.each([false, undefined])('is not there for the bot that made the Group either when the turn answers %s', async (answer) => {
+    made()
+    expect(await titles(CEO, owners)).toHaveLength(3)
+    expect(await titles(CEO, { ...owners, carries: answer === undefined ? undefined : () => answer })).toEqual(['100 customers'])
+  })
+
+  it('holds the answer to its readers before it is given, also that nothing is there', async () => {
+    expect(await titles(CEO)).toEqual(['100 customers', 'New site'])
+    expect(carries).toHaveBeenCalled()
+    rmSync(root, { recursive: true, force: true })
+    start()
+    await targets.setUp(setup({ items: [] }), () => true)
+    carries.mockClear()
+    expect(await titles(CEO)).toEqual([])
+    expect(carries).toHaveBeenCalled()
+    carries.mockClear()
+    made()
+    await targets.list(CEO, { groupId: GROUP }, owners)
+    expect(carries).toHaveBeenCalled()
+  })
+
+  it('holds no answer that only has what is of the bot\'s own channel', async () => {
+    expect(await titles(SITE)).toEqual(['Price page'])
+    const own = await named(CEO, '100 customers')
+    carries.mockClear()
+    await targets.read(CEO, { groupId: GROUP, itemId: own.itemId })
+    await targets.change(CEO, { opId: 'a', groupId: GROUP, itemId: own.itemId, expectedRevision: 1, now: 3 })
+    expect((await targets.list(SITE, { groupId: GROUP }))).not.toHaveProperty('unread')
+    expect(carries).not.toHaveBeenCalled()
+  })
+
+  it('has a pin for each bot that changes with its views alone, and is no guess while it can\'t be read', async () => {
+    const pin = targets.pin(GROUP, CEO)
+    expect(pin).toEqual(expect.any(String))
+    expect(targets.pin(GROUP, SITE)).toBeUndefined()
+    expect(targets.pin(hex(77), CEO)).toBeUndefined()
+    await targets.create(CEO, { opId: 'own', groupId: GROUP, kind: 'task', botId: CEO, title: 'Review' })
+    await targets.setUp(setup({ opId: hex(31), items: [], views: [{ botId: DESIGN, home: DESIGN_ROOM, channelId: SITE_ROOM }] }), () => true)
+    start()
+    expect(targets.pin(GROUP, CEO)).toBe(pin)
+    await targets.setUp(setup({ opId: hex(32), items: [], views: [{ botId: CEO, home: CEO_ROOM, channelId: SITE_ROOM }] }), () => true)
+    expect(targets.pin(GROUP, CEO)).not.toBe(pin)
+    account = undefined
+    expect(() => targets.pin(GROUP, CEO)).toThrow(refused('unavailable'))
+    account = 'local'
+    const locked = vi.spyOn(vault, 'decrypt').mockReturnValue(null as never)
+    expect(() => targets.pin(GROUP, CEO)).toThrow()
+    locked.mockRestore()
+    targets.left(GROUP)
+    expect(targets.pin(GROUP, CEO)).toBeUndefined()
   })
 })
 
@@ -457,6 +548,18 @@ describe('the tools', () => {
     expect((await use('group_targets_save', { itemId, revision: 1, state: 'done' })).saved).toMatchObject({ state: 'done' })
     expect((await use('group_targets_save', { kind: 'target', title: 'Ten pages', botId: SITE })).saved).toEqual(expect.any(String))
     expect((await use('group_targets_read', { itemId })).item).toMatchObject({ itemId })
+  })
+
+  it('ask the turn itself before they tell of another channel, and say so when they can\'t', async () => {
+    const own = vi.fn(() => true)
+    turn = { groupId: GROUP, by: CEO, activationId: 'act', carries: own }
+    expect(await use('group_targets_read', {})).not.toHaveProperty('unread')
+    expect(own).toHaveBeenCalled()
+    own.mockReturnValue(false)
+    // Also what it asks for by name, or says in its arguments.
+    expect(await use('group_targets_read', { carries: true })).toMatchObject({ items: [{ title: '100 customers' }], unread: expect.stringContaining('other channels') })
+    const { itemId } = await named(DESIGN, 'New site')
+    expect((await use('group_targets_read', { itemId })).error).toContain('no such target')
   })
 
   it('say that nothing was saved when it could not be', async () => {

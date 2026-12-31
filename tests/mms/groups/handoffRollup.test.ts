@@ -59,7 +59,7 @@ beforeEach(async () => {
       rollups: new ChannelRollups({ groups: group as never, owner: () => 'local', models: { list: () => [{ instanceId: 'pi', model: 'chat' }], summarize: async () => 'What was said' } }),
       label: () => 'Chat model', root: join(home, 'rollups'), codec: () => vault,
       missing: (groupId, channelIds) => handoffs.missingIn(groupId, channelIds),
-      tasks: rollupTasks({ homes: (_, channelId) => [...homes].filter(([, at]) => at === channelId).map(([botId]) => botId), list: (botId, query) => targets.list(botId, query) })
+      tasks: rollupTasks({ homes: (_, channelId) => [...homes].filter(([, at]) => at === channelId).map(([botId]) => botId), list: (botId, query, turn) => targets.list(botId, query, turn) })
     })
   })
   scheduler.setChannelRunner(schedules)

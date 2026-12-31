@@ -562,6 +562,9 @@ computers don't have them. People in a channel read only what a bot says there. 
 | Those of a bot with the same manager | Add a task, when it may pass work on. It can't change it afterwards |
 | Those of a bot that reports to it | Add tasks and targets, as far as the reporting lines you approved let it. To change one it must be able to read it |
 
+- What a bot reads of another channel, also that nothing is there, holds its answer to the readers who were checked, and to the
+  views it had then: once someone joins or its view is gone, the answer is dropped, also after a restart. Where the Groups client
+  or the server can't do that, every bot gets the targets of its own channel only, also the bot that made the Group.
 - No bot can let itself or another one read more: only your approved card does.
 - **The bot that made the Group for you** reads, adds and changes the targets and tasks of all your bots there, without a line
   on the card, when you ask it something yourself, and when the result of work it gave for you comes back, within the limits

@@ -1,4 +1,4 @@
-import type { GroupItem, GroupTargetsPort } from '../../../shared/groupTargets'
+import type { GroupItem, GroupItemTurn, GroupTargetsPort } from '../../../shared/groupTargets'
 import { channelsText } from './summaryFormat'
 
 /** The targets and tasks a summary may tell of, and the version they were read at. */
@@ -16,6 +16,9 @@ const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 /** Nothing was approved for this Group, or for this bot any more. Any other error says that it can't be told now. */
 const NONE = new Set<unknown>(['not_available', 'access_denied'])
 
+/** The summary goes out only at the revision its readers were checked at (`ChannelSchedules`). */
+const GUARDED: GroupItemTurn = { carries: () => true }
+
 /**
  * The state of `from` for the readers of `channelId`, read with the rights of the bots that answer there: only what their
  * owner let them tell in that channel. Undefined when there is no such bot, or none was given a view.
@@ -26,7 +29,7 @@ export const rollupTasks = ({ homes, list }: RollupTasksDeps) =>
     let version: number | undefined
     for (const botId of homes(groupId, channelId)) {
       try {
-        const page = await list(botId, { groupId })
+        const page = await list(botId, { groupId }, GUARDED)
         // The earlier one of two: what changed between the reads is told again rather than never.
         version = Math.min(version ?? page.version, page.version)
         for (const item of page.items) if (from.includes(item.channelId)) found.set(item.itemId, item)

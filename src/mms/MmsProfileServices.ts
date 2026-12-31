@@ -2238,7 +2238,7 @@ export class MmsProfileServices {
         label: ({ instanceId, model }) => rollupModels.list().find((m) => m.instanceId === instanceId && m.model === model)?.label,
         tasks: rollupTasks({
           homes: (groupId, channelId) => this.groupResponders.homes(groupId, channelId),
-          list: (botId, query) => this.groupTargets.list(botId, query)
+          list: (botId, query, turn) => this.groupTargets.list(botId, query, turn)
         }),
         missing: (groupId, channelIds) => this.channelHandoffs.missingIn(groupId, channelIds),
         root: join(this.homeDir, 'groups', 'rollups'),
@@ -2329,6 +2329,7 @@ export class MmsProfileServices {
     this.groupResponders = new GroupResponders({
       creators: { check: (groupId, botId) => this.groupCreators.check(groupId, botId) },
       reads: this.channelReads,
+      targets: this.groupTargets,
       tools: this.channelTools,
       // Its owner's targets there. They decide each call themselves, and need no grant.
       ownTools: (groupId, botId) => [

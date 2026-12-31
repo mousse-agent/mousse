@@ -116,9 +116,9 @@ function begin() {
       },
       tasks: rollupTasks({
         homes: (_, channelId) => Object.keys(homes).filter((botId) => homes[botId] === channelId),
-        list: async (botId, query) => {
+        list: async (botId, query, turn) => {
           if (broken) throw no(broken)
-          return targets.list(botId, query)
+          return targets.list(botId, query, turn)
         }
       })
     }),

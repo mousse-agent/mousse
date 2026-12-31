@@ -16,6 +16,9 @@ import { reportingBounds, type ReportingLines, type ReportingPower } from '../..
 import { osVault } from './sealedFolder'
 import { ChannelReads } from '../../../src/mms/groups/access/ChannelReads'
 import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
+import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
+import { groupTargetTools } from '../../../src/mms/run/mcp/appTools/groupTargets'
+import { GROUP_TARGET_TOOLS } from '../../../src/shared/groupTargets'
 import { ChannelHandoffs } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
 import { ChannelTools, readersDigest } from '../../../src/mms/groups/tools/ChannelTools'
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
@@ -1970,6 +1973,129 @@ describe('an answer whose tool gave it something of another channel', () => {
     await settled()
     expect(ask!()).toBe(false)
     expect(group.texts()).toEqual([])
+  })
+})
+
+describe("another channel's targets, from the real tool to the post", () => {
+  let targets: GroupTargets
+  let read: Record<string, any>[]
+  const DESIGN = hex(406)
+  /** What the bot reads in its turn, and what it says of it. */
+  const reading = async ({ groupId, groupBotId, begun, carries }: GroupQuestion) => {
+    const tool = groupTargetTools(() => ({ turn: () => ({ groupId, by: groupBotId, activationId: 'act', ...(begun ? { begun } : {}), ...(carries ? { carries } : {}) }), targets: () => targets }))
+      .find(({ name }) => name === 'group_targets_read')!
+    const { text } = await tool.handler({}, { caller: { threadId: 't' } } as never)
+    read.push(JSON.parse(text))
+    return text.includes('Secret launch') ? 'Secret launch is late' : 'hello'
+  }
+  /** A bot in #help that may see the targets of #general, but none of its messages. */
+  async function withTargets({ answer = reading, view = true } = {}) {
+    const made = await withTools(answer)
+    group.bots.set(DESIGN, 'Design')
+    targets = new GroupTargets({
+      groups: group.service, root: join(root, '..', 'targets'), profileId: 'p1', owner: () => account, codec: () => vault,
+      home: (_, id) => (id === DESIGN ? GENERAL : HELP), manages: async () => ({ decision: { do: 'refuse', code: 'not_in_line' }, still: () => true })
+    })
+    await targets.setUp({
+      account: 'acc1', groupId: GROUP, memberId: ME, opId: 'targets',
+      items: [
+        { key: 'own', kind: 'task', botId: made.botId, channelId: HELP, title: 'Own task' },
+        { key: 'launch', kind: 'target', botId: DESIGN, channelId: GENERAL, title: 'Secret launch' }
+      ],
+      views: view ? [{ botId: made.botId, home: HELP, channelId: GENERAL }] : []
+    }, () => true)
+    targetsPin = () => targets.pin(GROUP, made.botId)
+    const ask = async () => {
+      group.mention(made.botId, ME, 'q')
+      await settled()
+    }
+    return { ...made, ask }
+  }
+  const revisions = () => group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)
+  const someoneJoins = () => {
+    group.members.set(hex(13), 'Kim')
+    group.help.memberIds.push(hex(13))
+    group.changed()
+  }
+  beforeEach(() => {
+    read = []
+    ownTools = [...GROUP_TARGET_TOOLS]
+  })
+
+  it('go out only at the revision the readers were checked at', async () => {
+    const { ask } = await withTargets()
+    await ask()
+    expect(group.texts()).toEqual(['Secret launch is late'])
+    expect(revisions()).toEqual([String(group.revision)])
+    joinAtPost()
+    await ask()
+    expect(group.count('groups.bots.reply')).toBe(2)
+    expect(group.texts()).toEqual(['Secret launch is late'])
+  })
+
+  it.each<[string, () => void]>([
+    ['someone joins', someoneJoins],
+    ['its view is taken away', () => targets.left(GROUP)]
+  ])('are not posted when %s between the read and the post', async (_, happens) => {
+    let after = () => {}
+    const { ask } = await withTargets({
+      answer: async (question) => {
+        const said = await reading(question)
+        after()
+        return said
+      }
+    })
+    await ask()
+    expect(group.texts()).toEqual(['Secret launch is late'])
+    after = happens
+    await ask()
+    expect(read).toHaveLength(2)
+    expect(group.texts()).toEqual(['Secret launch is late'])
+  })
+
+  it.each([[true, false], [true, true], [false, false], [false, true]])('wait with the answer, and go out only with the same view (taken away: %s, restarted: %s)', async (gone, restarted) => {
+    const { ask, responders } = await withTargets()
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    await ask()
+    if (gone) targets.left(GROUP)
+    if (restarted) {
+      responders.stop()
+      open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+      await settled()
+    }
+    group.before = () => undefined
+    for (const one of running) one.wake()
+    await settled()
+    expect(read).toHaveLength(1)
+    expect(group.texts()).toEqual(gone ? [] : ['Secret launch is late'])
+  })
+
+  it('are not there where the client or the server can’t guard a post, and the bot answers with its own', async () => {
+    const { ask } = await withTargets()
+    await ask()
+    guarded = false
+    await ask()
+    guarded = true
+    group.guards = false
+    await ask()
+    await settled()
+    // Asked again after the refusal, and from then on known.
+    await ask()
+    expect(read.map(({ items, unread }) => [items.map(({ title }: { title: string }) => title), !!unread])).toEqual([
+      [['Own task', 'Secret launch'], false], [['Own task'], true], [['Own task', 'Secret launch'], false], [['Own task'], true], [['Own task'], true]
+    ])
+    expect(group.texts()).toEqual(['Secret launch is late', 'hello', 'hello', 'hello'])
+  })
+
+  it('hold back nothing for a bot that has only its own, also without the guard', async () => {
+    const { ask } = await withTargets({ view: false })
+    group.guards = false
+    joinAtPost()
+    await ask()
+    expect(read[0]!.items).toMatchObject([{ title: 'Own task' }])
+    expect(read[0]).not.toHaveProperty('unread')
+    expect(group.texts()).toEqual(['hello'])
+    expect(revisions()).toEqual([undefined])
   })
 })
 
