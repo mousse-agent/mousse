@@ -2786,15 +2786,15 @@ export class BotStore {
     return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
   }
 
-  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`work`: when that work was sent and the run it began with, for a later run of it, and that it was seen to go on after `runId` ended, or after the run `goesOnAs` of the thread, which may be one that carried `runId` on): its end is news for the bot. */
-  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, work: { at?: string; first?: string; goesOn?: true; goesOnAs?: string } = {}): void {
-    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: work.at ?? this.now(), by, ...(work.first ? { first: work.first } : {}), ...(work.goesOn ? { goesOn: true } : {}), ...(work.goesOnAs ? { goesOnAs: work.goesOnAs } : {}) }))
+  /** Job `job`, on another computer, follows run `runId` there from now on, which turn `by` started (`work`: when that work was sent and the run it began with, for a later run of it, and that it was seen to go on after `runId` ended, or after a run in `goesOnAs` of the thread, which may be one that carried `runId` on): its end is news for the bot. */
+  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string, by: string, work: { at?: string; first?: string; goesOn?: true; goesOnAs?: string[] } = {}): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: work.at ?? this.now(), by, ...(work.first ? { first: work.first } : {}), ...(work.goesOn ? { goesOn: true } : {}), ...(work.goesOnAs?.length ? { goesOnAs: work.goesOnAs } : {}) }))
   }
 
   /** The run `followRemoteRun` kept for the job, since when, and the turn that started it; undefined for work from before Mousse followed it. */
-  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string; first?: string; goesOn?: true; goesOnAs?: string } | undefined {
+  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string; by: string; first?: string; goesOn?: true; goesOnAs?: string[] } | undefined {
     const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', job.botId, `${REMOTE_WORK_KEY}${job.id}`)?.value
-    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string; first?: string; goesOn?: true; goesOnAs?: string }
+    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string; by: string; first?: string; goesOn?: true; goesOnAs?: string[] }
   }
 
   /**

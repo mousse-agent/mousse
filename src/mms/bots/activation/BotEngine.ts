@@ -293,6 +293,9 @@ function turnOwnerToSave(owner: BotOwnerTurn | undefined): BotOwnerTurn | undefi
 function heldMessageId(messageId: string): string {
   return `bhold_${messageId}`
 }
+/** Most runs of one thread a job's work elsewhere keeps as read while they went on (`BotStore.remoteRunOf`, `goesOnAs`). */
+const MAX_GOES_ON_READ = 50
+
 /** How `resultsRead` keeps a run whose reply was read while its work went on. */
 const replyOnly = (runId: string): string => `reply:${runId}`
 
@@ -3362,7 +3365,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         if (!sent || sent.goesOn) continue
         if (sent.run === result.runId) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOn: true })
         // Read by another run's id, which may have carried the work's own on: known once that one's end is told (`endedRunId`).
-        else if (job.threadId === result.threadId) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOnAs: result.runId })
+        else if (job.threadId === result.threadId && !sent.goesOnAs?.includes(result.runId)) this.store.followRemoteRun(job, sent.run, sent.by, { ...sent, goesOnAs: [...(sent.goesOnAs ?? []), result.runId].slice(-MAX_GOES_ON_READ) })
       }
     }
     for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) this.takeReadNotice(row)
@@ -14359,7 +14362,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     // A wake on that run told of its reply; the end of work that went on after it is still news.
-    const wentOn = sent?.goesOn || (endedRunId !== undefined && sent?.goesOnAs === endedRunId)
+    const wentOn = sent?.goesOn || (endedRunId !== undefined && sent?.goesOnAs?.includes(endedRunId))
     if (sent && (!wake || (wentOn && !wake.settled))) return this.stepJob(this.asSent(job), seen)
     this.endQuietly(job, end.status, endedLine(seen))
   }

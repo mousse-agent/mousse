@@ -867,14 +867,15 @@ describe('continuing an owner ask (issue #2541)', () => {
   })
 
   it.each([
-    ['the run that carried the work\'s own on', 'carried-on', 1],
-    ['another run of the thread', 'someone-elses', 0]
-  ] as const)('a wake told of the reply of a run a restart carried on, and the bot read that the work of %s goes on', async (_name, readRun, count) => {
+    ['the run that carried the work\'s own on', ['carried-on'], 1],
+    ['that run, and then another of the thread', ['carried-on', 'someone-elses'], 1],
+    ['only another run of the thread', ['someone-elses'], 0]
+  ] as const)('a wake told of the reply of a run a restart carried on, and the bot read that the work of %s goes on', async (_name, reads, count) => {
     const { w, threadId, owner, notices, followed, jobId } = await onTheMac()
     const [work] = followed()
     w.f.store.insertReminder({ id: 'rem_t', botId: w.botId, dueAt: new Date(w.f.clock.now).toISOString(), text: 'Look.', work: null, replyTo: null, createdAt: new Date(w.f.clock.now).toISOString(), wake: true, event: { kind: 'thread', threadId, runId: 'carried-on' }, starter: 'local' })
     w.f.store.run("UPDATE bot_reminders SET fired_json = ?, status = 'delivered' WHERE id = 'rem_t'", JSON.stringify({ kind: 'thread', threadId, status: 'completed', runId: 'carried-on' }))
-    w.f.bots.resultRead(w.botId, owner.id, { runId: readRun, goesOn: true, threadId })
+    for (const runId of reads) w.f.bots.resultRead(w.botId, owner.id, { runId, goesOn: true, threadId })
     expect(followed()).toEqual([work])
     await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
     w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false, endedRunId: 'carried-on' })
