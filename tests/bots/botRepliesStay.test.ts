@@ -119,6 +119,8 @@ describe('every answer stays where it was read', () => {
     ])
     await f.restart()
     expect(chat()).toHaveLength(5)
+    // Every copy says it, so a window or a phone that was away matches them too.
+    expect(chatOf(f, botId).flatMap((row) => row.streamedAs ?? [])).toEqual(['t-1-1', 't-1-2', 't-1-3'])
   })
 
   it('three messages in a row: each answer stays under the one it answered', async () => {

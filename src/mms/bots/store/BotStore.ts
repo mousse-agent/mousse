@@ -634,9 +634,11 @@ CREATE INDEX bot_messages_waiting ON bot_messages(bot_id, seq) WHERE waiting = 1
 `
   },
   {
-    // A chat turn's words post as they are written: no reply is kept back as a draft any more.
+    // A chat turn's words post as they are written, each knowing the thread's row it streamed as (`BotMessageRow.streamedAs`):
+    // no reply is kept back as a draft any more.
     version: 33,
     sql: `
+ALTER TABLE bot_messages ADD COLUMN streamed_as TEXT;
 DELETE FROM bot_memory_state WHERE key GLOB 'draft:*';
 `
   }
@@ -818,6 +820,8 @@ export interface BotMessageRow {
   waiting?: true
   /** It was said in voice chat (v30). Dictated text never carries it. */
   spoken?: true
+  /** The bot's: the row of its thread these words are (`BotChatMessage.streamedAs`). */
+  streamedAs?: string
   /** How long the bot worked for it (`WORKED_MS`). Only on a row `message` or `messages` read; absent when unknown. */
   workedMs?: number
 }
@@ -987,6 +991,7 @@ function messageOf(row: Row): BotMessageRow {
     ...(str(row.question_id) ? { questionId: row.question_id as string } : {}),
     ...(cardsOf(row.cards_json) ? { cards: cardsOf(row.cards_json)! } : {}),
     ...(row.spoken === 1 ? { spoken: true as const } : {}),
+    ...(typeof row.streamed_as === 'string' ? { streamedAs: row.streamed_as } : {}),
     ...(typeof row.worked_ms === 'number' ? { workedMs: row.worked_ms } : {})
   }
 }
@@ -3128,10 +3133,10 @@ export class BotStore {
     const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId) !== undefined
     if (row.author === 'owner' && !group) seq = this.nextSeq() + PLACES_ABOVE_OWNER
     const inserted = this.run(
-      'INSERT INTO bot_messages(seq, id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      'INSERT INTO bot_messages(seq, id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken, streamed_as) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
       seq, row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
-      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0
+      row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0, row.streamedAs ?? null
     ) > 0
     if (inserted && group && row.text) this.keepWords(row.botId, messagePlace(row.id), row.text)
     return inserted

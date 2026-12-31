@@ -469,6 +469,7 @@ export class BotChatProjection {
         clientRequestId: input.clientRequestId ?? null,
         replyTo: input.replyTo ?? null,
         ...(input.spoken ? { spoken: true as const } : {}),
+        ...(input.transcriptMessageId ? { streamedAs: input.transcriptMessageId } : {}),
         ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
       }, place?.seq)
@@ -510,7 +511,7 @@ export class BotChatProjection {
       // A held row is emitted as it posts.
       if (!holds && !outOfSightRow(input.kind, id)) this.store.db.afterCommit(() => {
         const row = this.store.message(id)
-        if (row) this.emitMessage({ ...this.toMessage(row), ...(input.transcriptMessageId ? { streamedAs: input.transcriptMessageId } : {}) }, row.botId)
+        if (row) this.emitMessage(this.toMessage(row), row.botId)
       })
       if (!input.external) this.store.db.afterCommit(() => this.keepPictures(id))
       if (holds || input.author === 'owner') this.store.db.afterCommit(() => this.options.held?.(input.botId, ...(holds ? [] : [true as const])))
@@ -763,6 +764,7 @@ export class BotChatProjection {
       ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
       ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
       ...(row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
+      ...(row.streamedAs ? { streamedAs: row.streamedAs } : {}),
       seq: row.seq,
       id: row.id,
       at: row.at,

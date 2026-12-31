@@ -171,7 +171,7 @@ export interface BotChatMessage {
   waiting?: true
   /** The bot was cut off in the middle of these words (a Stop, a failure): the chat says so under them. */
   cut?: true
-  /** As it posts: the message of the bot's thread its words showed live as (`botLiveReplies`, `FollowedBot`), which it takes the place of. */
+  /** The message of the bot's thread its words showed live as (`botLiveReplies`, `FollowedBot`), which it takes the place of. */
   streamedAs?: string
   seq: number
   id: string
