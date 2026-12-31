@@ -31,6 +31,8 @@ class FakeGroup {
   bots = [CEO, DESIGN, SITE].map(({ botId }) => ({ botId, name: names.get(botId)!, ownerMemberId: ME, online: true }))
   places = new Map([CEO, DESIGN, SITE].map(({ botId, channelId }) => [channelId, { memberIds: [ME, ANN], botIds: [botId], adminsOnly: false }]))
   sent = new Map<string, { channelId: string; text: string; mentions: string[]; messageId: string }>()
+  /** The ID of each send that reached the Group, also of one that it has already. */
+  ids: string[] = []
   before: (method: string) => unknown = () => undefined
   after: (method: string) => unknown = () => undefined
   info = () => ({ channels: [...this.places.keys()].map((channelId) => ({ channelId })), groupId: GROUP, revision: this.revision, myMemberId: ME, members: [{ memberId: ME, name: 'Me', role: 'owner' as const }], bots: this.bots })
@@ -55,6 +57,7 @@ class FakeGroup {
     }
     if (method === 'groups.history') return { groupId: GROUP, channelId: input.channelId, head: '9', messages: (this.history.get(input.channelId) ?? []).map((text, n) => ({ messageId: hex(700 + n), sequence: String(n + 1), memberId: ME, text })) }
     if (input.expectedRevision !== this.revision) throw no('stale_revision')
+    this.ids.push(input.clientMessageId)
     const old = this.sent.get(input.clientMessageId)
     if (old && old.text !== input.text) throw no('id_conflict')
     const { channelId, text, mentions } = input
@@ -288,6 +291,19 @@ it('counts the answer to work whose send seemed lost, and does not send it again
   expect(sends).toBe(2)
   expect(group.list()).toHaveLength(2)
   expect(group.list()[1]!.text).toContain('Done')
+})
+
+it('repeats lost work under its own ID alone, however many passes run, and its result has another', async () => {
+  let lost = 3
+  group.after = (method) => { if (method === 'groups.send' && lost-- > 0) throw no('timeout') }
+  await answer(question(CEO), block(DESIGN, 'Draw'))
+  // Two passes at once, and one after a restart.
+  await Promise.all([handoffs.kick(GROUP), handoffs.kick(GROUP)])
+  await restart()
+  const [work] = group.ids
+  expect(group.ids.length).toBeGreaterThan(2)
+  expect(new Set(group.ids.filter((id) => id === work || group.sent.get(id)!.channelId === DESIGN.channelId))).toEqual(new Set([work]))
+  expect(group.list().filter((one) => one.channelId === DESIGN.channelId)).toHaveLength(1)
 })
 
 it('goes on after a restart: what waits is posted, and what was asked before comes back as not answered', async () => {
