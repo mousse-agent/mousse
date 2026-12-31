@@ -7,6 +7,7 @@ import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec
 import type { GroupQuestion } from '../../bots/activation/BotEngine'
 import type { GroupSendGuard, GroupService } from '../GroupService'
 import { filesDigest, questionWithFiles } from '../files/questionFiles'
+import type { ChannelHandoffs, HandoffQuestion } from '../handoffs/ChannelHandoffs'
 import type { GroupRights } from '../permissions/rights'
 import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
 import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
@@ -50,6 +51,8 @@ export interface GroupRespondersDeps {
   asks?: () => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
   mostAsked?: (groupId: string) => number | undefined
+  /** Work that its bots give to bots of other channels, and what comes back. */
+  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done'>
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
   changed?: (groupId: string) => void
   /** A missing proof holds work. Runner preferences never establish authority. */
@@ -162,6 +165,11 @@ const onlyReader = ({ info, channel }: Access, memberId: string) =>
 
 /** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
 
+const questionOf = ({ kept }: Run, { messageId, memberId, text, botId }: Mention): HandoffQuestion => ({
+  groupId: kept.groupId, channelId: kept.channelId, botId: kept.botId, ownerId: kept.memberId, memberId, messageId, text,
+  ...(botId ? { fromBot: botId } : {})
+})
+
 /** What the model is told of one bot. */
 const settingsOf = ({ name, instructions, instanceId, model, allowed, everyone }: Kept): ResponderSettings =>
   ({ name, instructions, instanceId, model, allowed: [...allowed], ...(everyone ? { everyone } : {}) })
@@ -190,6 +198,7 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
  *   message, so bots never go round in circles. The other bot answers only while both the person it all began with and
  *   the owner of the bot that asks may ask it.
  * - A saved follow-up preference never authorizes disclosure to another bot.
+ * - Work from another channel (`ChannelHandoffs`) comes as its owner's message, in a bot's words.
  */
 export class GroupResponders {
   /** By bot ID, for `account`. */
@@ -951,7 +960,10 @@ export class GroupResponders {
       let passed = false
       for (const mention of page.mentions) {
         const answered = await this.answer(run, mention)
-        if (!answered) run.kept = { ...run.kept, cursor: mention.cursor, pending: undefined }
+        if (!answered) {
+          run.kept = { ...run.kept, cursor: mention.cursor, pending: undefined }
+          this.deps.handoffs?.done(questionOf(run, mention), [])
+        }
         passed = !answered
       }
       if (passed) this.commit(run, {})
@@ -1322,9 +1334,11 @@ export class GroupResponders {
     const stop = new AbortController()
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(turn ? TURN_MS : ANSWER_MS)])
     run.asking = { pending: current, stop }
+    const question = questionOf(run, mention)
     let reply = ''
     try {
-      const settings = { ...settingsOf(run.kept), instructions: [allowed.instructions ?? run.kept.instructions, allowed.note].filter(Boolean).join('\n') }
+      const work = this.deps.handoffs?.note(question, allowed.info)
+      const settings = { ...settingsOf(run.kept), instructions: [allowed.instructions ?? run.kept.instructions, allowed.note, work].filter(Boolean).join('\n') }
       reply = await untilStopped((async () => {
         const attached = files && await this.withFiles(run, mention, files, allowed.still, signal, (images) => (turn ? this.deps.turnPictures : this.deps.models.pictures)?.(settings, images) === true)
         const given = earlier === undefined ? attached : { text: withEarlier(earlier, attached?.text ?? text), images: attached?.images ?? [] }
@@ -1344,9 +1358,11 @@ export class GroupResponders {
     if (!messagesOf(reply).length) {
       run.failed = !stop.signal.aborted
       this.tell()
+      this.deps.handoffs?.done(question, [])
       this.commit(run, { cursor, pending: undefined })
       return true
     }
+    reply = this.deps.handoffs?.take(question, reply, allowed.info) ?? reply
     // `asked` tells it from an answer that an earlier version kept.
     this.commit(run, { pending: { ...current, reply, ...(messagesOf(reply).some(tagsMany) ? { asked: {} } : {}) } })
     await this.post(run)
@@ -1399,11 +1415,16 @@ export class GroupResponders {
   private async post(run: Run, recovering = false): Promise<void> {
     const { botId, pending } = run.kept
     const { cursor, messageId, reply } = pending!
-    for (const [n, text] of messagesOf(reply!).entries()) {
+    const messages = messagesOf(reply!)
+    let there = 0
+    for (const [n, text] of messages.entries()) {
       // The first keeps the operation of an answer that was one message, also of an earlier version.
       const opId = n ? operation(botId, messageId, String(n)) : operation(botId, messageId)
       if (!(await this.postMessage(run, pending!, opId, text, recovering, n))) break
+      there++
     }
+    // Before the answer is forgotten: after a stop in between it is told again.
+    this.deps.handoffs?.done({ groupId: run.kept.groupId, botId, messageId }, messages.slice(0, there), there === messages.length)
     this.commit(run, { cursor, pending: undefined })
   }
 
@@ -1463,6 +1484,12 @@ export class GroupResponders {
       }
     }
     throw refusal('unavailable')
+  }
+
+  /** Whether that bot of this account listens in that channel here now. */
+  listensAt(groupId: string, { botId, channelId }: { botId: string; channelId: string }): boolean {
+    const run = this.runs.get(botId)
+    return !!run && this.alive(run) && run.listening && run.kept.enabled && run.kept.groupId === groupId && run.kept.channelId === channelId
   }
 
   // ---------- following up ----------

@@ -246,6 +246,7 @@ let requests: { settings: ResponderSettings; text: string; signal: AbortSignal; 
 let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
 let mostAsked: number | undefined
+let handoffs: GroupRespondersDeps['handoffs']
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -276,7 +277,8 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
       if (!group.asksKnown) throw no('unavailable')
       return group.asks
     },
-    mostAsked: () => mostAsked
+    mostAsked: () => mostAsked,
+    handoffs
   })
   running.push(responders)
   responders.start()
@@ -306,6 +308,7 @@ beforeEach(() => {
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
   turn = undefined
   mostAsked = 32
+  handoffs = undefined
   running = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
@@ -313,6 +316,27 @@ afterEach(() => {
   for (const responders of running) responders.stop()
   rmSync(join(root, '..'), { recursive: true, force: true })
   vi.restoreAllMocks()
+})
+
+it('takes work for another channel out of the answer, and tells what became of each question', async () => {
+  const done = vi.fn()
+  handoffs = { note: () => 'You can give work', take: (_question, reply) => reply.replace('WORK', '(Work for Design.)'), done }
+  const responders = open()
+  const { botId } = await responders.save(change())
+  think = async () => 'On it. WORK'
+  group.mention(botId, ME, 'Go')
+  await settled()
+  expect(requests[0]!.settings.instructions).toContain('You can give work')
+  expect(group.texts()).toEqual(['On it. (Work for Design.)'])
+  expect(done).toHaveBeenLastCalledWith({ groupId: GROUP, botId, messageId: hex(1001) }, ['On it. (Work for Design.)'], true)
+  expect(responders.listensAt(GROUP, { botId, channelId: HELP })).toBe(true)
+  expect(responders.listensAt(GROUP, { botId, channelId: GENERAL })).toBe(false)
+  // Who may not ask gets no answer, and the work this question may be is not awaited for ever.
+  group.granted.delete(ANN)
+  group.mention(botId, ANN, 'Go')
+  await settled()
+  expect(group.texts()).toHaveLength(1)
+  expect(done).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: hex(1002), memberId: ANN, text: 'Go' }), [])
 })
 
 it('makes a bot in the chosen channel that answers each later mention once, with nothing but its settings and the words', async () => {
