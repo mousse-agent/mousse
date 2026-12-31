@@ -212,15 +212,16 @@ async function as(groupName, who, act) {
  * Before the app starts: the stand-in as a model of an API provider. A local model names only its own threads, so Mousse
  * never answers in a Group with one.
  */
-function offerModel() {
-  writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: { moonshotai: [{
-    id: model.model, name: 'Bench model', api: 'openai-completions', provider: 'moonshotai', baseUrl: model.url + '/v1', reasoning: false, input: ['text', 'image'],
+function offerModel(providers = ['moonshotai']) {
+  writeFileSync(join(desktop.data, 'pi-catalog-cache.json'), JSON.stringify({ version: 1, piVersion: '9.9.9', checkedAt: Date.now(), providers: Object.fromEntries(providers.map((provider) => [provider, [{
+    id: model.model, name: 'Bench model', api: 'openai-completions', provider, baseUrl: model.url + '/v1', reasoning: false, input: ['text', 'image'],
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 32_000, maxTokens: 1024
-  }] } }))
+  }]])) }))
 }
 
-async function connectModel() {
-  const instanceId = await desktop.js(`window.mousse.providers.instances.add({ driver: 'pi', config: { provider: 'moonshotai' } }).then((added) => window.mousse.providers.instances.setSecret(added.instanceId, 'made-up-key').then(() => added.instanceId))`)
+/** One entry for each provider: adding the same one again gives the entry that is there. */
+async function connectModel(provider = 'moonshotai') {
+  const instanceId = await desktop.js(`window.mousse.providers.instances.add({ driver: 'pi', config: { provider: ${JSON.stringify(provider)} } }).then((added) => window.mousse.providers.instances.setSecret(added.instanceId, 'made-up-key').then(() => added.instanceId))`)
   must(instanceId, 'the app added no provider for the model stand-in')
   const choices = await until('the loopback model is pickable for bots', 15_000, async () => {
     const res = await desktop.request('bots.model.choices', {})
@@ -854,7 +855,7 @@ async function runGroupSetupScenario() {
     await server.prepare()
     desktop = new Desktop({ home: place('mina'), log: log('app'), keyring })
     minaGroups = await desktop.makeProfile()
-    offerModel()
+    offerModel(['moonshotai', 'moonshotai-cn'])
     const keys = { mina: await server.keygen('mina.key'), jo: await server.keygen('jo.key') }
     const { group } = await server.makeGroup({ name: GROUP, owner: 'Mina', ownerKey: 'mina.key', member: 'Jo', memberPublicKey: keys.jo })
     for (const [who, to] of [['mina', minaGroups], ['mina', place('mina-2')], ['jo', place('jo')]])
@@ -874,7 +875,7 @@ async function runGroupSetupScenario() {
     await until('the app accepts the keyring and writes message-cache/key', 15_000, () => existsSync(join(minaGroups, 'message-cache', 'key')) || undefined)
     assertKeyringAccepted()
     const pick = await connectModel()
-    const own = await connectModel()
+    const own = await connectModel('moonshotai-cn')
     must(own.instanceId !== pick.instanceId, 'both model entries are the same one')
     siteEntry = own.instanceId
     for (const [name, description, talk] of [[CEO, 'Leads the bakery.', pick], [DESIGN, 'Does the design.', pick], [SITE, 'Builds the website.', own]]) {
@@ -912,6 +913,8 @@ async function runGroupSetupScenario() {
     must(lines.length === 3 && lines.every(({ grants }) => grants), `the card has the reporting lines ${JSON.stringify(lines)}`)
     must(!lines[2].text.includes('tools'), `the card gives a bot more than its manager has: ${lines[2].text}`)
     must(JSON.stringify(await onServer()) === JSON.stringify(before), 'a proposal changed the Group')
+    // It comes in with a fade.
+    await sleep(600)
     await picture('setup-1-card')
     await desktop.js(`[...document.querySelectorAll('.group-setup-lines h4')].find((x) => x.textContent === 'Who reports to whom').scrollIntoView({ block: 'start' })`)
     await sleep(300)
@@ -920,7 +923,7 @@ async function runGroupSetupScenario() {
 
   await check("without the system's confirmation nothing is made", async () => {
     await desktop.disarmConsent()
-    await desktop.click('Allow and set up')
+    await desktop.click('Allow once')
     await until('the card says that it was not confirmed', 20_000, async () => /Not confirmed/.test(await card()) || undefined)
     must((await setup()).state === 'proposed', `the setup is ${told(await setup())}`)
     must(JSON.stringify(await onServer()) === JSON.stringify(before), 'an answer that was not confirmed changed the Group')
@@ -931,7 +934,7 @@ async function runGroupSetupScenario() {
     await enable(siteEntry, false)
     await canAnswer(SITE, false)
     await desktop.armConsent()
-    await desktop.click('Allow and set up')
+    await desktop.click('Allow once')
     const one = await until('the setup stops', 90_000, async () => { const now = await setup(); return now.state === 'stopped' ? now : undefined }).catch(async (error) => {
       throw new Failed(`${error.message}; it is ${told(await setup())}`)
     })

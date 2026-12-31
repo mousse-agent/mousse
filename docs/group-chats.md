@@ -469,6 +469,11 @@ remove them there, also offline.
 - **Up:** what a bot may not do goes to the nearest working bot above it that may, else to the owner. A bot that is
   stuck can always go to the one above it.
 - In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
+- **The bot that made the Group** for its owner has their say while it lasts: in a turn that the owner's own words began it
+  may give tasks, set targets, hand work on and plan check-ins for any of their bots there, whatever its place. In any other
+  turn, for tools and for every other bot, only the lines count. When its owner ends it, its place counts again, or nothing
+  if it has none. The Group's server is told nothing of it: it has no limit for that bot meanwhile, and gets the one of its
+  place once the say ended.
 - **Taken away:** a bot that loses its place asks no other bot by itself, also not those it could ask before it had one.
   Only a place that its owner approves again changes that. It still answers people.
 - **Changed:** a setup card can change lines that are there. It lists what stays, changes and ends, and does nothing when

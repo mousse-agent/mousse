@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
-import { decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingCopy, type ReportingLimits, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
+import { CREATOR_POWERS, CREATOR_TURNS, decideReporting, managersOf, reportingBounds, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingBounds, type ReportingCopy, type ReportingLimits, type ReportingLines as Lines, type ReportingPermit, type ReportingQuestion, type ReportingSeat } from '../../../shared/groupReporting'
 import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
+import type { CreatorProof } from '../creator/GroupCreators'
 import type { GroupService } from '../GroupService'
 import type { ReportingOnServer } from './ReportingOnServer'
 import { cleanCopy, cleanSeats, ID, ReportingStore, type KeptCopies, type KeptLines } from './reportingStore'
@@ -16,6 +17,8 @@ export interface ReportingLinesDeps {
   /** Whose Groups the client holds now (`ManagedHosted.groupsOwner`). Undefined while that can't be told. */
   owner: () => string | undefined
   codec: () => SecretCodec
+  /** Whether that bot made the Group and has its owner's say there (`GroupCreators.check`). A throw is no yes. */
+  creator?: (groupId: string, botId: string) => Promise<CreatorProof | undefined>
   /** The bots this computer runs in that Group, also offline. */
   here: (groupId: string) => string[]
   /** What the Group's server holds the bots to (`ReportingOnServer`). Throws while that can't be read. */
@@ -49,6 +52,8 @@ const READS = 3
  * - A Group without lines, or a bot without a seat, has no authority here.
  * - What another of the owner's computers keeps comes in as a copy (`learned`). It only holds bots back: `permit` never
  *   looks at it, so a bot has powers only where its owner approved them on the computer that runs it.
+ * - The bot that made the Group for its owner has their say (`creator`) in a turn that their own words began, whatever its
+ *   seat. It is asked for each decision, kept nowhere here and passes to no other bot. When it ends, the seat counts.
  * - A bot that loses its seat stays held (`ReportingLines.held`): no change here, and no removal, lets one do more.
  */
 export class ReportingLines implements ReportingAuthority {
@@ -218,9 +223,14 @@ export class ReportingLines implements ReportingAuthority {
   }
 
   /** Whether a bot may do this by itself now. Rejects when that can't be checked: nothing is done then. */
-  async permit({ groupId, ...ask }: ReportingAsk & { groupId: string }): Promise<ReportingPermit> {
+  async permit({ groupId, begun, ...ask }: ReportingQuestion): Promise<ReportingPermit> {
     const account = this.mine()
     const kept = this.kept(account, groupId)
+    if (begun && CREATOR_TURNS.has(begun.by) && CREATOR_POWERS.has(ask.power)) {
+      const say = await this.creatorSay(account, groupId, ask, begun.still)
+      if (say) return { decision: { do: 'go' }, version: kept?.version ?? 0, still: say }
+      if (this.mine() !== account || this.known.get(keyOf(account, groupId)) !== kept) throw refusal('stale_revision')
+    }
     const still = () => this.deps.owner() === account && this.known.get(keyOf(account, groupId)) === kept
     const version = kept?.version ?? 0
     if (!kept || !seatOf(kept, ask.by)) return { decision: { do: 'refuse', code: 'no_seat' }, version, still }
@@ -228,6 +238,18 @@ export class ReportingLines implements ReportingAuthority {
     const working = await this.working(kept, [...new Set([...seats, ...managersOf(kept, ask.by)])])
     if (!still()) throw refusal('stale_revision')
     return { decision: decideReporting(kept, ask, (botId) => working.has(botId)), version, still }
+  }
+
+  /** `still` while the bot has its owner's say for this. Undefined: it has not, or that can't be told, and its seat decides. */
+  private async creatorSay(account: string, groupId: string, { by, power, to }: ReportingAsk, turn: () => boolean): Promise<(() => boolean) | undefined> {
+    const proof = await this.deps.creator?.(groupId, by).catch(() => undefined)
+    if (!proof) return undefined
+    const still = () => this.deps.owner() === account && turn() && proof.still()
+    if (power === 'schedule') return to === undefined && still() ? still : undefined
+    if (to === undefined || to === by) return undefined
+    const info: GroupInfo = await this.deps.groups.call('groups.info', { groupId })
+    const theirs = info.bots.some((bot) => bot.botId === to && bot.ownerMemberId === info.myMemberId && !bot.inactive)
+    return theirs && still() ? still : undefined
   }
 
   /** This profile left or deleted that Group: its lines go, whichever account's they are. */

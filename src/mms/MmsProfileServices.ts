@@ -2223,7 +2223,8 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       codec: createSecretCodec,
       home: (groupId, botId) => this.groupResponders.home(groupId, botId),
-      manages: (ask) => this.reportingLines.permit(ask),
+      // The say of the bot that made the Group is asked for apart, below: here only the lines decide.
+      manages: (ask) => this.reportingLines.permit({ ...ask, begun: undefined }),
       creator: (groupId, botId) => this.groupCreators.check(groupId, botId)
     })
     this.channelSchedules = new ChannelSchedules({
@@ -2251,6 +2252,10 @@ export class MmsProfileServices {
       profileId: this.profileId,
       owner: groupsOwnerNow,
       wanted: (groupId) => this.reportingLines.wanted(groupId),
+      creator: async (groupId) => {
+        const botId = this.groupCreators.shown(groupId).creator?.botId
+        return botId !== undefined && (await this.groupCreators.check(groupId, botId)) ? botId : undefined
+      },
       changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
     })
     this.channelHandoffs = new ChannelHandoffs({
@@ -2281,12 +2286,16 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       groups: this.groups,
       personal: (groupId, botId) => this.groupResponders.personalOf(groupId, botId),
-      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+      changed: (groupId) => {
+        this.groupResponders.permissionsChanged(groupId)
+        this.reportingOnServer.ended(groupId)
+      }
     })
     this.reportingLines = new ReportingLines({
       groups: this.groups,
       root: reportingRoot,
       server: this.reportingOnServer,
+      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
       profileId: this.profileId,
       owner: groupsOwnerNow,
       codec: createSecretCodec,

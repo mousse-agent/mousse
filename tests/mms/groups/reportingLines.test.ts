@@ -9,7 +9,7 @@ import type { SetupStepRun } from '../../../src/mms/groups/setup/section'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
-import { validSeats, type ReportingAsk, type ReportingSeat } from '../../../src/shared/groupReporting'
+import { validSeats, type ReportingAsk, type ReportingQuestion, type ReportingSeat } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
 
 /**
@@ -65,7 +65,7 @@ const change = (more: Partial<ReportingChange> = {}): ReportingChange =>
   ({ groupId: GROUP, memberId: ME, account: 'acc1', opId: 'op-1', expectedVersion: 0, seats: seats(), ...more })
 const yes = () => true
 const mayDirect = async (lines: ReportingLines, groupId: string, by: string, to: string) =>
-  (await lines.permit({ groupId, by, power: 'delegate', to })).decision.do === 'go'
+  (await lines.permit({ begun: undefined, groupId, by, power: 'delegate', to })).decision.do === 'go'
 
 beforeEach(() => {
   root = join(mkdtempSync(join(tmpdir(), 'reporting-')), 'lines')
@@ -107,7 +107,7 @@ describe('a decision', () => {
   ])('%s', async (_, ask, decision) => {
     const lines = start()
     await lines.save(change(), yes)
-    expect((await lines.permit({ groupId: GROUP, ...ask })).decision).toEqual(decision)
+    expect((await lines.permit({ begun: undefined, groupId: GROUP, ...ask })).decision).toEqual(decision)
   })
 
   it('goes past a manager that is paused, and gives no work to a bot that lost its channel', async () => {
@@ -115,8 +115,8 @@ describe('a decision', () => {
     await lines.save(change(), yes)
     group.inactive.add(CEO)
     group.out.add(SHOP)
-    expect((await lines.permit({ groupId: GROUP, by: SITE, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
-    expect((await lines.permit({ groupId: GROUP, by: DESIGN, power: 'delegate', to: SHOP })).decision).toEqual({ do: 'refuse', code: 'away' })
+    expect((await lines.permit({ begun: undefined, groupId: GROUP, by: SITE, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
+    expect((await lines.permit({ begun: undefined, groupId: GROUP, by: DESIGN, power: 'delegate', to: SHOP })).decision).toEqual({ do: 'refuse', code: 'away' })
     expect(await mayDirect(lines, GROUP, DESIGN, SITE)).toBe(true)
   })
 
@@ -132,12 +132,12 @@ describe('a decision', () => {
   it('ends when the owner changes the lines, during the check and after it', async () => {
     const lines = start()
     await lines.save(change(), yes)
-    const permit = await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    const permit = await lines.permit({ begun: undefined, groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
     expect(permit.still()).toBe(true)
     let open!: () => void
     const wait = new Promise<void>((resolve) => (open = resolve))
     group.before = () => wait
-    const late = lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    const late = lines.permit({ begun: undefined, groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
     // Taking the lines away needs nothing from the Group, so it works offline too.
     await lines.save(change({ opId: 'op-2', expectedVersion: 1, seats: [] }), yes)
     open()
@@ -204,7 +204,7 @@ describe('the owner’s window', () => {
   it('takes the lines away offline, for good, and only those it showed', async () => {
     const lines = start()
     await lines.save(change(), yes)
-    const permit = await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
+    const permit = await lines.permit({ begun: undefined, groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })
     group.before = () => { throw no('offline') }
     expect(lines.shown(GROUP)).toMatchObject({ account: 'acc1', lines: { version: 1, seats: seats() } })
     expect(() => lines.remove({ groupId: GROUP, account: 'acc2', version: 1 })).toThrow(expect.objectContaining({ code: 'stale_revision' }))
@@ -276,7 +276,7 @@ it('is narrowed by what the server holds a bot to, and never widened by it', asy
   limits = { ...limits, [CEO]: [] }
   expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([])
   expect(lines.bounds(GROUP)!.version).not.toBe(version)
-  expect((await lines.permit({ groupId: GROUP, by: SALES, power: 'delegate', to: SHOP })).decision).toMatchObject({ do: 'refuse' })
+  expect((await lines.permit({ begun: undefined, groupId: GROUP, by: SALES, power: 'delegate', to: SHOP })).decision).toMatchObject({ do: 'refuse' })
 })
 
 it('gives a bot its place back, and holds one that a change leaves out', async () => {
@@ -301,7 +301,7 @@ describe('lines set on another of the owner’s computers', () => {
     expect([...bounds.mayAsk(CEO)!]).toEqual([])
     expect([...bounds.mayAsk(DESIGN)!]).toEqual([CEO])
     expect(bounds.mayAsk(hex(99))).toBeUndefined()
-    expect((await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'no_seat' })
+    expect((await lines.permit({ begun: undefined, groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'no_seat' })
     expect(lines.shown(GROUP)).toEqual({ account: 'acc1', elsewhere: true })
   })
 
@@ -333,6 +333,90 @@ describe('lines set on another of the owner’s computers', () => {
   })
 })
 
+describe('the bot that made the Group for its owner', () => {
+  /** Who has the owner's say, as `GroupCreators` tells it. A version of another number is another say. */
+  let say: { botId: string; version: number } | undefined
+  let asked: () => unknown
+  /** The turn of the owner's words still runs. */
+  let begins: boolean
+  const withCreator = () => new ReportingLines({
+    groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, here: () => [],
+    creator: async (_groupId, botId) => {
+      await asked()
+      const now = say
+      return now?.botId === botId ? { version: now.version, still: () => say === now } : undefined
+    }
+  })
+  const ask = (lines: ReportingLines, more: Partial<ReportingQuestion> = {}) =>
+    lines.permit({ groupId: GROUP, by: SITE, power: 'delegate', to: SALES, begun: { by: 'owner', still: () => begins }, ...more })
+  beforeEach(() => {
+    say = { botId: SITE, version: 1 }
+    asked = () => undefined
+    begins = true
+  })
+
+  it.each<[string, Partial<ReportingQuestion>, boolean]>([
+    ['gives work to any of its owner’s bots', {}, true],
+    ['gives work to its own manager', { to: CEO }, true],
+    ['sets targets', { power: 'targets' }, true],
+    ['passes work on', { power: 'handoff' }, true],
+    ['plans its check-ins', { power: 'schedule', to: undefined }, true],
+    ['starts no tools by it, which reach outside the Group', { power: 'tools', to: undefined }, false],
+    ['gives no work to a bot of somebody else', { to: hex(30) }, false],
+    ['gives no work to one that left', { to: hex(31) }, false],
+    ['has none of it when nobody proved who began the turn', { begun: undefined }, false],
+    ['has none of it when it goes on with the result of another bot', { begun: { by: 'continued', still: () => true } }, false],
+    ['has none of it for a word nobody knows', { begun: { by: 'yes' as never, still: () => true } }, false],
+    ['has none of it once that turn is over', { begun: { by: 'owner', still: () => false } }, false]
+  ])('%s', async (_, more, go) => {
+    group.owners.set(hex(30), ANN)
+    // Without lines, and with a seat at their bottom.
+    const lines = withCreator()
+    expect((await ask(lines, more)).decision.do === 'go').toBe(go)
+    await lines.save(change({ seats: seats().map((one) => (one.botId === SITE ? { ...one, powers: [] } : one)) }), yes)
+    expect((await ask(lines, more)).decision.do === 'go').toBe(go)
+  })
+
+  it('brings nobody else more, also not the bots it gives work to', async () => {
+    const lines = withCreator()
+    await lines.save(change(), yes)
+    for (const by of [CEO, DESIGN, SALES, SHOP]) {
+      for (const [power, to] of [['delegate', SITE], ['handoff', SALES], ['targets', CEO], ['tools', undefined]] as const) {
+        const strict = await ask(lines, { by, power, to, begun: undefined })
+        expect((await ask(lines, { by, power, to })).decision).toEqual(strict.decision)
+      }
+    }
+    expect([...lines.bounds(GROUP)!.mayAsk(SITE)!]).toEqual([DESIGN])
+  })
+
+  it('has the place of its seat again once its owner ends the say, between the yes and the effect and during the check', async () => {
+    const lines = withCreator()
+    await lines.save(change(), yes)
+    const permit = await ask(lines)
+    expect(permit.still()).toBe(true)
+    say = undefined
+    expect(permit.still()).toBe(false)
+    expect((await ask(lines)).decision).toEqual({ do: 'refuse', code: 'not_in_line' })
+    say = { botId: SITE, version: 2 }
+    const later = await ask(lines)
+    begins = false
+    expect(later.still()).toBe(false)
+    begins = true
+    group.before = () => void (say = undefined)
+    expect((await ask(lines)).decision).toEqual({ do: 'refuse', code: 'not_in_line' })
+  })
+
+  it('has no say while that can not be told, nor without a seat after it ended', async () => {
+    const lines = withCreator()
+    asked = () => { throw no('storage_unavailable') }
+    expect((await ask(lines)).decision).toEqual({ do: 'refuse', code: 'no_seat' })
+    asked = () => undefined
+    // Another account signed in while it was asked.
+    asked = () => void (account = 'acc2')
+    await expect(ask(lines)).rejects.toMatchObject({ code: 'stale_revision' })
+  })
+})
+
 describe('the part of a setup', () => {
   const plan = {
     group: { groupId: GROUP },
@@ -357,7 +441,7 @@ describe('the part of a setup', () => {
     expect(granted.join()).not.toContain('tools')
     await section.steps(read, names)[0]!.run(at())
     expect(await mayDirect(lines, GROUP, CEO, DESIGN)).toBe(true)
-    expect((await lines.permit({ groupId: GROUP, by: DESIGN, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
+    expect((await lines.permit({ begun: undefined, groupId: GROUP, by: DESIGN, power: 'tools' })).decision).toEqual({ do: 'escalate', to: 'owner' })
   })
 
   it('runs again after a restart without a second change, and never replaces the lines of another plan', async () => {
@@ -389,7 +473,7 @@ describe('the part of a setup', () => {
     expect(ends.map(({ grants }) => !!grants)).toEqual([false, false])
     expect(ends[1]!.text).toMatch(/^Ends: .*dept/)
     await run(more, hex(51))
-    expect((await lines.permit({ groupId: GROUP, by: DESIGN, power: 'tools' })).decision).toEqual({ do: 'go' })
+    expect((await lines.permit({ begun: undefined, groupId: GROUP, by: DESIGN, power: 'tools' })).decision).toEqual({ do: 'go' })
     // Its answer was lost. Meanwhile another card, drawn from the lines before it, was agreed to.
     await run(more, hex(51))
     await expect(run(less, hex(52))).rejects.toMatchObject({ code: 'stale_revision' })
