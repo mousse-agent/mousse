@@ -697,6 +697,7 @@ export class VoiceSession {
       this.notice = null
       this.noticeAudible = false
       if (this.closed) return
+      this.promoteInterruptCandidate()
       this.syncInput()
       this.publish()
     })
@@ -756,7 +757,8 @@ export class VoiceSession {
       case 'ended':
       case 'short':
         // A short sound is transcribed without showing as hearing; one made during playback is dropped.
-        if (this.turn.hearing || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
+        // Confirmed speech (`interruptCandidate`) is sent if playback already stopped before it ended.
+        if (this.turn.hearing || (event === 'ended' && this.interruptCandidate && !this.playing) || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
         else {
           if (!this.cutting) this.input.drop()
           this.unhear()
@@ -988,12 +990,20 @@ export class VoiceSession {
     this.publish()
   }
 
+  /** Promotes confirmed speech that began over playback once playback has stopped, so it shows as hearing and sends. */
+  private promoteInterruptCandidate(): void {
+    if (this.closed || !this.input || this.muted || this.endAfterReply || this.playing || !this.interruptCandidate) return
+    this.interruptCandidate = false
+    this.hear()
+  }
+
   /** `speaker` makes no sound now: it is over, or its next words are still to come. */
   private hush(speaker: StreamingSpeaker): void {
     if (this.audible !== speaker) return
     clearTimeout(this.silentTimer)
     this.audible = undefined
     this.turn.apply({ type: 'quiet', awaiting: this.owed })
+    this.promoteInterruptCandidate()
   }
 
   private openReplySpeaker(
