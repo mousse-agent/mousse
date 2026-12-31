@@ -11,7 +11,7 @@ type Place = { groupId: string; channelId: string; before: string }
 type Read = (input: GroupCalls['groups.history'][0]) => Promise<GroupPage>
 
 /** A message as the model gets it: as JSON, so its words can't pass for another person's or for the question. */
-function lineOf({ botId, memberId, text, files, fallback }: Message, info: Pick<GroupInfo, 'members' | 'bots'>, self: string): string {
+export function lineOf({ botId, memberId, text, files, fallback }: Message, info: Pick<GroupInfo, 'members' | 'bots'>, self: string): string {
   const from = botId
     ? info.bots.find((bot) => bot.botId === botId)?.name ?? 'Former bot'
     : info.members.find((member) => member.memberId === memberId)?.name ?? 'Former member'
