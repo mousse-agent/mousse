@@ -1,5 +1,5 @@
 import { ROUTED_RUN_WAIT_MAX_MS } from '../../shared/bridge/routed'
-import { readRunResultText } from './delegation/hold'
+import { nextTurnComes, readRunResultText } from './delegation/hold'
 import { carriesOn, handOffOf } from './restartContinuation'
 import type { RunEngine } from './RunEngine'
 import { TERMINAL_RUN_STATUSES, type RunRecord, type RunStatus } from './types'
@@ -45,6 +45,13 @@ export interface RunWaitReply {
   /** A finished run's final text, cut to `resultMaxChars`; `resultChars` is its full length when it was cut. */
   resultText?: string
   resultChars?: number
+  /**
+   * With `finished`: whether the thread goes on by itself after that run, as subagents of it still work or what one told it
+   * starts its next turn. A computer before this field leaves it out: then it is not known.
+   */
+  more?: boolean
+  /** With `finished`: the thread's next run after that one that answers its own subagents or background work, once there is one. */
+  nextRunId?: string
 }
 
 export interface RunWaitDeps {
@@ -58,6 +65,8 @@ export interface RunWaitDeps {
 }
 
 const ERROR_MAX_CHARS = 1_000
+/** The sources of the runs a thread goes on with by itself. */
+const GOES_ON_SOURCES: ReadonlySet<string> = new Set(['wake', 'provider-continuation'])
 
 function runView(run: RunRecord): RunWaitRun {
   const outcome = run.outcome
@@ -133,8 +142,16 @@ export async function waitOnRun(
       run: runView(run),
       ...(continuedFrom ? { continuedFrom } : {}),
       ...(text !== undefined ? { resultText: cut ? `${text.slice(0, request.resultMaxChars)}…` : text } : {}),
-      ...(cut ? { resultChars: text!.length } : {})
+      ...(cut ? { resultChars: text!.length } : {}),
+      ...after(run)
     }
+  }
+
+  /** What comes after `run` ended: a turn its subagents or background work start, never a person's or an agent's message. */
+  const after = (run: RunRecord): Pick<RunWaitReply, 'more' | 'nextRunId'> => {
+    const next = engine.listRuns(threadId).filter((entry) => entry.ordinal > run.ordinal && GOES_ON_SOURCES.has(entry.source) && !entry.outcome?.joinedRunId)
+      .reduce<RunRecord | undefined>((first, entry) => (first && first.ordinal < entry.ordinal ? first : entry), undefined)
+    return { more: next !== undefined || nextTurnComes(engine.store, threadId), ...(next ? { nextRunId: next.runId } : {}) }
   }
 
   /** Where the thread stands now; undefined while the wait goes on. */

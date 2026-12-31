@@ -18,6 +18,10 @@ export interface RemoteWorkEnd {
   status: 'done' | 'failed' | 'stopped' | 'gone'
   result?: string
   stoppedBy?: BotJobStopCause
+  /** Whether the thread there goes on by itself after this run (`RunWaitReply.more`); undefined when that computer can't say. */
+  more?: boolean
+  /** The run it went on with, once there is one. */
+  nextRunId?: string
 }
 
 export interface RemoteWorkRunsDeps {
@@ -34,7 +38,7 @@ export interface RemoteWorkRunsDeps {
 
 /**
  * Follows the runs of bots' work on other computers to their end, one long read per run, so the end reaches the bot as a
- * thread's end here does. Apart from `RemoteWakeThreads`, which follows a thread for the wakes that wait on it: work waits
+ * thread's end here does, and goes on with the runs its subagents there start (`RemoteWorkEnd.nextRunId`). Apart from `RemoteWakeThreads`, which follows a thread for the wakes that wait on it: work waits
  * for one run, which may stand behind another. A computer that does not answer is asked again, backing off; one that
  * refuses this computer is not asked again until Mousse restarts or the work gets a new run.
  */
@@ -101,9 +105,12 @@ export class RemoteWorkRuns {
         const { status } = reply.run
         const text = (value: unknown) => typeof value === 'string' ? value : undefined
         const stoppedBy = jobStopCauseOf({ status, outcome: { interruptedBy: text(reply.run.interruptedBy), restartCause: text(reply.run.restartCause) } })
-        return this.deps.ended(work, { status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}) })
+        this.deps.ended(work, { status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}),
+          ...(reply.more !== undefined ? { more: reply.more } : {}), ...(reply.nextRunId ? { nextRunId: reply.nextRunId } : {}) })
+        // Its next run is followed as the work's own (`follow`). Until there is one, this run is looked at again.
+        if (!reply.more || reply.nextRunId) return
       }
-      // It waits on a person there, or the answer was about something else: read again after a while, never in a tight loop.
+      // More comes there, it waits on a person there, or the answer was about something else: read again after a while, never in a tight loop.
       await pause(this.deps.idleMs ?? DEFAULT_IDLE_MS, signal)
     }
   }

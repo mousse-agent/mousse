@@ -14,7 +14,7 @@ import { adapterDriver, testHarness } from '../../../../src/mms/run/testkit/harn
 import type { BotDefinition } from '../../../../src/shared/bots/personal/definition'
 import { BOT_THREADS_PERMISSION } from '../../../../src/shared/bots/personal/manifest'
 import { callTool, type Mcp } from '../../../run/appToolVendorFixture'
-import { cleanupAll, linked } from './routerFixture'
+import { cleanupAll, cleanups, linked } from './routerFixture'
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 })
 afterEach(cleanupAll)
@@ -89,8 +89,32 @@ async function twoComputers(worker: Script) {
 it('the reply of the thread there reaches the bot here once, with no wake set', async () => {
   const { heard, told, chat, bots } = await twoComputers(async () => 'Page A is built.')
   await vi.waitFor(() => expect(heard(), chat().join(' | ')).toEqual(['Heard: Page A is built.']), { timeout: 40_000 })
-  expect(told[0]).toContain('It is on another computer')
+  // That computer says nothing more comes, so nothing is left in doubt.
+  expect(told[0]).not.toContain('another computer')
   await bots.maintain()
   expect(heard()).toHaveLength(1)
+  expect(bots.remoteWork()).toEqual([])
+})
+
+it('a thread there that replies beside its working subagent is not finished, and its next reply comes too', async () => {
+  let release = () => {}
+  const reviewed = new Promise<void>((resolve) => { release = resolve })
+  cleanups.push(() => release())
+  const { heard, told, chat, bots } = await twoComputers(async ({ prompt }, mcp) => {
+    if (prompt.includes('REVIEW-BRIEF')) {
+      await reviewed
+      return 'Review: looks good.'
+    }
+    if (prompt.includes('Review: looks good.')) return 'Reply two: page A is built.'
+    const sub = await callTool(mcp, 'thread_create', { kind: 'subagent', title: 'Reviewer', message: 'REVIEW-BRIEF', workspace: 'shared' })
+    return sub.isError ? `No subagent: ${sub.text}` : 'Reply one: a reviewer looks at it.'
+  })
+  await vi.waitFor(() => expect(heard(), chat().join(' | ')).toEqual(['Heard: Reply one: a reviewer looks at it.']), { timeout: 40_000 })
+  expect(told[0]).toContain('it is not finished')
+  expect(bots.remoteWork()).toHaveLength(1)
+  release()
+  await vi.waitFor(() => expect(heard(), chat().join(' | ')).toEqual(['Heard: Reply one: a reviewer looks at it.', 'Heard: Reply two: page A is built.']), { timeout: 40_000 })
+  expect(told[1]).toContain('finished its turn (done)')
+  expect(told[1]).not.toContain('another computer')
   expect(bots.remoteWork()).toEqual([])
 })

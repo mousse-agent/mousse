@@ -14275,14 +14275,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /**
    * The run that did a bot's work on another computer ended there: the bot is told as of a thread here, with what it
    * replied. Nothing is told, and the job just ends, when a wake of the bot tells it of the same end, or for work handed
-   * on before Mousse followed such runs: its end may be weeks old.
+   * on before Mousse followed such runs: its end may be weeks old. While that computer says more comes (`more`), the job goes
+   * on with the thread's next run.
    */
   remoteWorkEnded(work: RemoteWork, end: RemoteWorkEnd): void {
     const job = this.store.job(work.jobId)
     if (!job || !this.openRemoteWork(work.jobId, work.runId)) return
     const since = this.store.remoteRunOf(job)?.at
-    const seen: JobThreadView = { ...end, title: job.title, runId: work.runId, elsewhere: true }
-    if (since !== undefined && !this.store.wakeTellsOf(job.botId, job.threadId, work.runId, since)) return this.stepJob(job, seen)
+    const news = since !== undefined && !this.store.wakeTellsOf(job.botId, job.threadId, work.runId, since)
+    const { more, nextRunId, ...ended } = end
+    const seen: JobThreadView = { ...ended, title: job.title, runId: work.runId, ...(more === undefined ? { elsewhere: true as const } : {}) }
+    // It goes on there: the bot is given this reply, as of a thread here, and the work waits for the next one.
+    if (more && since !== undefined) {
+      if (news && end.status === 'done') this.stepJob(job, { ...seen, status: 'subagents' })
+      if (!nextRunId) return
+      this.store.followRemoteRun(job, nextRunId)
+      this.host.followRemoteWork?.(this.remoteWork())
+      return
+    }
+    if (news) return this.stepJob(job, seen)
     const line = endedLine(seen)
     if (this.store.moveJob(job.id, job.state, end.status, line ? { line } : {})) this.changed({ botId: job.botId })
   }
