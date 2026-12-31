@@ -12,7 +12,7 @@ import { git, gitFoundationFixture } from './fixtures/gitFoundation'
 import { archived } from './support/archived'
 
 const DAY = 86_400_000
-const inactivePolicy: StoragePolicy = { schemaVersion: 1, worktrees: { removeDays: 30, trimDays: null, subagentDays: null, lowDiskFreeGb: null } }
+const inactivePolicy: StoragePolicy = { schemaVersion: 1, worktrees: { removeDays: 30, subagentDays: null, cacheGb: null, lowDiskFreeGb: null } }
 
 describe('a worktree retired by a storage rule comes back on demand', () => {
   let f: ReturnType<typeof gitFoundationFixture>
@@ -20,6 +20,8 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
   let server: MmsProtocolServer
   let gui: LocalMmsClient
   let cli: LocalMmsClient
+  /** What the last cleanup run a test asked for did. */
+  let lastRun: StorageCleanupReport
   beforeAll(async () => {
     f = gitFoundationFixture()
     mms = await MousseMainService.create({ homeDir: f.home, headless: true, ownerKind: 'test' })
@@ -34,7 +36,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     // Saving the policy arms a scheduled run a minute later, which would retire whatever a test has just
     // restored. Only the manual runs the tests ask for may act.
     const manualRun = mms.storageCleanup.run.bind(mms.storageCleanup)
-    vi.spyOn(mms.storageCleanup, 'run').mockImplementation((trigger) => trigger === 'manual' ? manualRun(trigger) : Promise.resolve({} as StorageCleanupReport))
+    vi.spyOn(mms.storageCleanup, 'run').mockImplementation((trigger) => trigger === 'manual' ? manualRun(trigger).then((report) => (lastRun = report)) : Promise.resolve({} as StorageCleanupReport))
     await gui.request('storage.configure', { policy: inactivePolicy })
   }, 60_000)
   afterAll(async () => {
@@ -73,8 +75,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     const { metadata } = await gui.request<{ metadata: { worktreePath: string; generation: number } }>('workspace.restore', { threadId })
     expect(existsSync(metadata.worktreePath)).toBe(true)
     await gui.request('storage.cleanup.run', {})
-    const report = mms.storageCleanup.lastReport()!
-    expect(report.items.find((entry) => entry.threadId === threadId)).toMatchObject({ rule: 'worktree-unused', outcome: 'removed' })
+    expect(lastRun.items.find((entry) => entry.threadId === threadId)).toMatchObject({ rule: 'worktree-unused', outcome: 'removed' })
     expect(existsSync(metadata.worktreePath)).toBe(false)
     if (!options.reuse) restored.push(metadata.worktreePath)
     return { threadId, worktreePath: metadata.worktreePath, generation: metadata.generation }
@@ -134,7 +135,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     const { threadId, worktreePath } = await liveThread('A terminal is open')
     const outcome = async () => {
       await gui.request('storage.cleanup.run', {})
-      return mms.storageCleanup.lastReport()!.items.find((entry) => entry.threadId === threadId)
+      return lastRun.items.find((entry) => entry.threadId === threadId)
     }
     const kept = { outcome: 'kept', reason: expect.stringContaining('terminal is open') }
     const { ptyId } = await gui.request<{ ptyId: string }>('pty.create', { threadId, agentId: 'keeps-the-folder' })
@@ -155,7 +156,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     const record = await mms.worktreeList.atPath(worktreePath)
     const open = (cwd = worktreePath) => gui.request<{ ptyId: string }>('pty.create', { threadId: '__unbound__', agentId: 'project-terminal', cwd })
     const aside = `${worktreePath}.aside`
-    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside, commonDir: join(f.repo, '.git') })
+    await mms.worktreeList.changeState(record!.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: { ref: 'refs/mousse/saved/none', commit: git(f.repo, 'rev-parse', 'HEAD'), branch: record!.branch }, aside, folder: '', commonDir: join(f.repo, '.git') })
     await expect(open()).rejects.toThrow('being put away')
     // Nor in the folder it is moved to before its files go.
     mkdirSync(aside)
@@ -168,7 +169,7 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
   it('storage.cleanup.run is open to a cli client while storage.configure and the page\'s actions are not', async () => {
     const { list } = await cli.request<{ list: StorageWorktreeList }>('storage.cleanup.run', {})
     expect(list.lastCheck?.at).toBeTruthy()
-    expect(mms.storageCleanup.lastReport()?.trigger).toBe('manual')
+    expect(lastRun.trigger).toBe('manual')
     await expect(cli.request('storage.configure', { policy: inactivePolicy })).rejects.toMatchObject({ code: 'handler_error' })
     await expect(cli.request('storage.worktrees.keepReady', { id: list.rows[0]?.id ?? 'x', keepReady: true })).rejects.toThrow()
   }, 60_000)
@@ -237,6 +238,9 @@ describe('a worktree retired by a storage rule comes back on demand', () => {
     git(f.repo, 'worktree', 'add', '-q', '-b', 'manual-branch', manual, 'HEAD')
     writeFileSync(join(manual, 'notes.txt'), 'kept through the save\n')
     try {
+      // The page shows what the last check found, and looks at nothing itself.
+      expect(rowOf(await listed(), (row) => row.id === `folder:${plain}`)).toBeUndefined()
+      await gui.request('storage.cleanup.run', {})
       const before = await listed()
       const plainRow = rowOf(before, (row) => row.id === `folder:${plain}`)!
       expect(plainRow).toMatchObject({ group: 'unclaimed', actions: ['remove'], removeLoses: 'The folder and everything in it are deleted for good.' })

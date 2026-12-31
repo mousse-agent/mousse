@@ -3,7 +3,6 @@ import { lstat, readdir, readFile, rm, stat } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { atomicWriteJsonAsync } from '../data/AtomicFs'
 import { getMousseHomeDir } from '../data/paths'
-import { runReadOnlyGitAsync } from '../git/readOnlyGit'
 import { canonicalPathSync, pathWithin } from '../lifecycle/canonicalPath'
 import { chosenFolderHolding, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
 
@@ -64,15 +63,15 @@ export interface WorktreeSave { ref: string; commit: string; branch: string }
 /**
  * A worktree's one state. `live`: its folder is there. `trimmed`: there, with its dependency and build folders deleted,
  * and not used since.
- * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to. `saved`:
- * its folder is gone and Git no longer registers it; the save holds its files and brings it back when it is used. Both
- * name the repository's common folder, where the save is.
+ * `sweeping`: saved, and its folder is being deleted against the save from `aside`, where it was renamed to; `folder`
+ * says which one it was (`folderIdAsync`). `saved`: its folder is gone and Git no longer registers it; the save holds its
+ * files and brings it back when it is used. Both name the repository's common folder, where the save is.
  * `lost`: its folder was deleted outside Mousse.
  */
 export type WorktreeState =
   | { kind: 'live' }
   | { kind: 'trimmed'; at: string }
-  | { kind: 'sweeping'; at: string; save: WorktreeSave; aside: string; commonDir: string }
+  | { kind: 'sweeping'; at: string; save: WorktreeSave; aside: string; folder: string; commonDir: string }
   | { kind: 'saved'; at: string; save: WorktreeSave; commonDir: string }
   | { kind: 'lost'; at: string }
 
@@ -86,7 +85,7 @@ export interface WorktreeRecord {
   /** The branch Mousse made it on; empty for a detached worktree. */
   branch: string
   owner: WorktreeOwner
-  /** When Mousse last handed the worktree out or got it back. {@link worktreeLastUsed} adds what Git and the files say. */
+  /** When Mousse last handed the worktree out or got it back. `lookAtWorktree` adds what its content says. */
   lastUsedAt: string
   /** The person keeps it ready: it is never trimmed or removed. */
   keepReady: boolean
@@ -128,8 +127,6 @@ export interface WorktreeCheckReport {
 const TOUCH_EVERY_MS = 60_000
 /** How long the check runs before it lets other work in. */
 const SLICE_MS = 8
-/** At most this many changed files are looked at for a worktree's last change. */
-const STATUS_FILE_LIMIT = 20_000
 
 const fold = (path: string): string => {
   const resolved = resolve(path)
@@ -757,39 +754,6 @@ async function* madeWorktrees(home: string, pace: () => Promise<void>, stopping:
       } catch { /* An unreadable record is not adopted. */ }
     }
   }
-}
-
-/**
- * When the worktree was last used, as milliseconds since the epoch: the newest of the record's stamp (Mousse handed it
- * out or got it back), Git activity in it (its index or HEAD log changed, read from its own Git folder), and the newest
- * change among the files Git lists as changed or untracked. The check reads Git without taking its index lock, so it
- * never counts as activity itself. What cannot be read counts for nothing.
- */
-export async function worktreeLastUsed(record: Pick<WorktreeRecord, 'path' | 'lastUsedAt'>): Promise<number> {
-  let newest = Date.parse(record.lastUsedAt) || 0
-  const changed = (time: number): void => { if (time > newest) newest = time }
-  const registration = await worktreeRegistrationOf(record.path)
-  if (!('problem' in registration)) {
-    for (const file of [join(registration.adminDir, 'index'), join(registration.adminDir, 'logs', 'HEAD')]) {
-      const entry = await stat(file).catch(() => undefined)
-      if (entry) changed(entry.mtimeMs)
-    }
-  }
-  let listing = ''
-  try {
-    const run = await runReadOnlyGitAsync(record.path, ['status', '--porcelain=v1', '-z', '--untracked-files=all', '--no-renames'])
-    if (run.status === 0) listing = run.stdout
-  } catch { /* Git could not run there: no file counts. */ }
-  const pace = pacer()
-  let looked = 0
-  for (const entry of listing.split('\0')) {
-    // "XY path": the status letters, a space, then the path from the worktree's top.
-    if (entry.length < 4 || looked++ >= STATUS_FILE_LIMIT) continue
-    const file = await lstat(join(record.path, entry.slice(3))).catch(() => undefined)
-    if (file) changed(file.mtimeMs)
-    await pace()
-  }
-  return newest
 }
 
 const lists = new Map<string, WorktreeList>()

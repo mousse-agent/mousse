@@ -29,6 +29,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.
 - Settings opens without waiting for model providers. In Skills & MCP, you can check each server when you need it.
 - Storage shows disk usage as a treemap. Open Manage folders to search worktrees by status.
+- Storage cleanup now frees space by itself. Unused worktrees are saved and removed, and dependencies and builds are trimmed over 10 GB, a limit you can change.
 - Mousse's background service now frees the memory of threads you haven't used for a while. Before, some of it stayed in use until a restart.
 - New speech models appear automatically from Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel, and for speaking from ElevenLabs. Press Refresh to check now.
 - ElevenLabs now offers Scribe v3 alongside Scribe v2. We add listening models by hand because ElevenLabs doesn’t say which models transcribe in its list.

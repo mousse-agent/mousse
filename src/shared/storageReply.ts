@@ -1,8 +1,9 @@
 import {
+  STORAGE_CACHE_GB_DEFAULT,
   STORAGE_POLICY_MAX_DAYS,
   STORAGE_LOW_DISK_GB_DEFAULT,
   STORAGE_REMOVE_DAYS_DEFAULT,
-  STORAGE_TRIM_DEFAULTS,
+  STORAGE_SUBAGENT_DAYS_DEFAULT,
   STORAGE_USAGE_KINDS,
   STORAGE_USAGE_PARTS,
   STORAGE_WORKTREE_ACTIONS,
@@ -107,8 +108,10 @@ export function parseUsageSnapshot(value: unknown): StorageUsageSnapshot {
   if (typeof raw.partial !== 'boolean') throw new StorageReplyError('usage partial is not a flag')
   const condensed = flag(raw.condensed, 'condensed')
   const usageNames = record(raw.names, 'usage names')
+  // Only a reply with no figures may leave out when they were measured.
+  const unmeasured = raw.measuredAt === undefined && !entries.length
   return {
-    measuredAt: time(raw.measuredAt, 'measuredAt'),
+    ...(unmeasured ? {} : { measuredAt: time(raw.measuredAt, 'measuredAt') }),
     durationMs: count(raw.durationMs, 'durationMs'),
     partial: raw.partial,
     ...(condensed ? { condensed } : {}),
@@ -157,6 +160,7 @@ export function parseWorktreeList(value: unknown): StorageWorktreeList {
   return {
     rows: list(raw.rows, 'worktree rows').map(worktreeRow),
     totalBytes: count(raw.totalBytes, 'totalBytes'),
+    cacheBytes: count(raw.cacheBytes, 'cacheBytes'),
     ...(raw.lastCheck !== undefined ? { lastCheck: lastCheck(raw.lastCheck) } : {}),
     running: raw.running
   }
@@ -194,10 +198,10 @@ export function parseStoragePolicy(value: unknown): StoragePolicy {
     schemaVersion: 1,
     worktrees: {
       removeDays: removeDaysOf(worktrees),
-      // A policy saved before the trim rules existed has the defaults.
-      trimDays: worktrees.trimDays === undefined ? STORAGE_TRIM_DEFAULTS.trimDays : days(worktrees.trimDays, 'trimDays'),
-      subagentDays: worktrees.subagentDays === undefined ? STORAGE_TRIM_DEFAULTS.subagentDays : days(worktrees.subagentDays, 'subagentDays'),
-      // A policy saved before the low disk rule existed has it on at its default.
+      // A policy saved before a rule existed has it on at its default.
+      subagentDays: worktrees.subagentDays === undefined ? STORAGE_SUBAGENT_DAYS_DEFAULT : days(worktrees.subagentDays, 'subagentDays'),
+      // Trimming went by days unused (`trimDays`) before it had a limit: who turned it off still has it off.
+      cacheGb: worktrees.cacheGb !== undefined ? days(worktrees.cacheGb, 'cacheGb') : worktrees.trimDays === null ? null : STORAGE_CACHE_GB_DEFAULT,
       lowDiskFreeGb: worktrees.lowDiskFreeGb === undefined ? STORAGE_LOW_DISK_GB_DEFAULT : days(worktrees.lowDiskFreeGb, 'lowDiskFreeGb')
     }
   }

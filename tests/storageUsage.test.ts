@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { usageParts, type StorageUsageEntry, type StorageUsagePart, type StorageUsageSnapshot } from '../src/shared/storage'
+import { parseUsageSnapshot } from '../src/shared/storageReply'
 import type { WorktreeOwner, WorktreeRecord } from '../src/mms/worktree/WorktreeList'
 import { measureTree } from '../src/mms/lifecycle/diskMeasure'
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
@@ -133,10 +135,38 @@ const about = (entry: StorageUsageEntry | undefined, kib: number, slackKib = 48)
   expect(entry!.bytes).toBeLessThan((kib + slackKib) * KB)
 }
 
+// `du` is the outside opinion: what it says of the folder around the tree, before and after the tree is deleted.
+describe.skipIf(process.platform === 'win32')('what measureTree says deleting a tree frees', () => {
+  const usedKib = (path: string): number => Number(execFileSync('du', ['-sk', path], { encoding: 'utf8' }).split('\t')[0])
+  it.each<[string, (tree: string, outside: string) => void]>([
+    ['files of its own', (tree) => { file(join(tree, 'a.bin'), 40); file(join(tree, 'deep', 'er', 'b.bin'), 100); file(join(tree, 'empty'), 0) }],
+    ['files linked from outside, which stay', (tree, outside) => { file(join(outside, 'store.bin'), 200); file(join(tree, 'own.bin'), 8); linkSync(join(outside, 'store.bin'), join(tree, 'store.bin')) }],
+    ['a file whose three names are all in it', (tree) => { file(join(tree, 'x', 'one'), 60); mkdirSync(join(tree, 'y')); linkSync(join(tree, 'x', 'one'), join(tree, 'y', 'two')); linkSync(join(tree, 'x', 'one'), join(tree, 'three')) }],
+    ['a file with two names in it and one outside', (tree, outside) => { file(join(tree, 'one'), 60); linkSync(join(tree, 'one'), join(tree, 'two')); linkSync(join(tree, 'one'), join(outside, 'three')) }],
+    ['folders larger than one block, and links with long targets', (tree) => {
+      for (let index = 0; index < 300; index++) mkdirSync(join(tree, `a-folder-with-a-name-that-fills-the-listing-${index}`), { recursive: true })
+      symlinkSync(join(tree, 'nowhere', 'x'.repeat(120)), join(tree, 'long-link'))
+    }],
+    ['a sparse file', (tree) => { mkdirSync(tree, { recursive: true }); writeFileSync(join(tree, 'sparse'), ''); truncateSync(join(tree, 'sparse'), 1024 * KB) }]
+  ])('%s', async (_what, fill) => {
+    const around = temp()
+    const tree = join(around, 'tree')
+    mkdirSync(join(around, 'outside'))
+    fill(tree, join(around, 'outside'))
+    const said = await measureTree(tree, { mode: 'reclaim', budgetMs: 10_000 })
+    const usage = await measureTree(tree, { mode: 'usage', budgetMs: 10_000 })
+    expect(usage.bytes).toBe(usedKib(tree) * KB)
+    const before = usedKib(around)
+    rmSync(tree, { recursive: true })
+    expect(said.bytes).toBe((before - usedKib(around)) * KB)
+    expect(said.partial).toBe(false)
+  })
+})
+
 describe('StorageUsageService', () => {
   it('attributes bytes to the right kind, project and thread, rolling subagents up to their root thread', async () => {
     const w = world()
-    const snapshot = await w.service().measure()
+    const snapshot = await w.service().measure({ refresh: true })
     about(only(snapshot, 'threads', 't1'), 64 + 192) // t3 is a subagent of t1
     about(only(snapshot, 'threads', 't2'), 128)
     about(only(snapshot, 'threads', undefined), 96) // t4 is not a listed thread
@@ -162,7 +192,8 @@ describe('StorageUsageService', () => {
     file(join(w.location('t1'), 'sent-files', 'mousse-attachments', 't1', '0a1b2c3d-plan.pdf'), 300)
     file(join(w.location('t3'), 'shown-files', '0a1b2c3d', 'report.pdf'), 200)
     const after = await w.service().measure({ refresh: true })
-    expect(after.entries.filter((entry) => entry.part)).toEqual([expect.objectContaining({ kind: 'threads', part: 'thread-files', threadId: 't1', projectId: 'p1', files: 2, bytes: 500 * KB })])
+    expect(after.entries.filter((entry) => entry.part)).toEqual([expect.objectContaining({ kind: 'threads', part: 'thread-files', threadId: 't1', projectId: 'p1', files: 2 })])
+    about(only(after, 'threads', 't1', 'thread-files'), 500)
     const total = (snapshot: StorageUsageSnapshot) => snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)
     expect(total(after) - total(before)).toBeGreaterThanOrEqual(500 * KB)
     expect(total(after) - total(before)).toBeLessThan(501 * KB + 64 * KB)
@@ -174,14 +205,15 @@ describe('StorageUsageService', () => {
     file(join(folder, 'work.bin'), 200)
     // Named only by the thread's workspace record, as an older version found worktrees: no longer attributed.
     writeFileSync(join(w.location('t2'), 'workspace.json'), JSON.stringify({ worktreePath: folder }))
-    const before = await w.service().measure()
+    const before = await w.service().measure({ refresh: true })
     expect(only(before, 'worktrees', 't2')).toBeUndefined()
     about(only(before, 'worktrees', undefined), 200)
     // On the list, it is the thread's.
     w.worktrees.push({ schemaVersion: 1, id: 'named', path: folder, repositoryId: 'r1', branch: 'b', owner: { kind: 'thread', profileId: 'test', threadId: 't2' }, lastUsedAt: at, keepReady: false, state: { kind: 'trimmed', at } })
     const after = await w.service().measure({ refresh: true })
     about(only(after, 'worktrees', 't2'), 200)
-    expect(only(after, 'worktrees', undefined)).toBeUndefined()
+    // What is left is the folders it was in.
+    expect(only(after, 'worktrees', undefined)?.files ?? 0).toBe(0)
   })
 
   it('counts spare worktrees once, apart from the threads\' own', async () => {
@@ -193,14 +225,15 @@ describe('StorageUsageService', () => {
     file(join(base, 'threads', 'orphan', 'x.bin'), 100)
     file(join(base, 'spare', 'ready', 'files', 'a.bin'), 512)
     file(join(w.root, 'repositories', 'cd'.repeat(16), 'worktrees', 'spare', 'ready', 'files', 'b.bin'), 300)
-    const snapshot = await w.service().measure()
+    const snapshot = await w.service().measure({ refresh: true })
     about(only(snapshot, 'worktrees', undefined, 'spare'), 512 + 300)
     about(only(snapshot, 'worktrees', 't1'), 256)
     about(only(snapshot, 'worktrees'), 100)
     const parts = usageParts(snapshot.entries.map((entry) => ({ ...entry, machineId: 'local' })) as never, 'worktrees')
     expect(parts.map(({ label }) => label)).toEqual(['Spare worktrees', 'Other worktrees'])
-    const disk = await measureTree(join(w.root, 'repositories'), { mode: 'usage', budgetMs: 10_000 })
-    expect(parts.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(disk.bytes)
+    const folders = [base, join(w.root, 'repositories', 'cd'.repeat(16), 'worktrees')]
+    const disk = await Promise.all(folders.map((folder) => measureTree(folder, { mode: 'usage', budgetMs: 10_000 })))
+    expect(parts.reduce((sum, { bytes }) => sum + bytes, 0)).toBe(disk.reduce((sum, { bytes }) => sum + bytes, 0))
   })
 
   it('splits Other into its parts, which with the rest add up to what the profile holds', async () => {
@@ -216,7 +249,7 @@ describe('StorageUsageService', () => {
     file(join(profile, 'thread-index.db-wal'), 20)
     file(join(profile, 'misc', 'other.bin'), 40)
     const disk = await measureTree(w.root, { mode: 'usage', budgetMs: 10_000 })
-    const snapshot = await w.service().measure()
+    const snapshot = await w.service().measure({ refresh: true })
     about(only(snapshot, 'other', undefined, 'tools'), 100 + 50 + 70)
     about(only(snapshot, 'other', undefined, 'bot-files'), 130)
     about(only(snapshot, 'other', undefined, 'run-database'), 150)
@@ -233,7 +266,7 @@ describe('StorageUsageService', () => {
     // A cache an older version wrote is not read: a new pass measures again.
     writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 1, generation: 4, complete: true, durationMs: 5, results: [{ id: '0'.repeat(16), kind: 'other', bytes: 1, files: 1, measuredAt: 1, generation: 4 }] }))
     const calls: string[] = []
-    await w.service({ measure: (path, options) => { calls.push(path); return measureTree(path, options) } }).measure()
+    await w.service({ measure: (path, options) => { calls.push(path); return measureTree(path, options) } }).measure({ refresh: true })
     expect(calls.length).toBeGreaterThan(0)
     const text = readFileSync(join(w.store.root, 'storage-usage.json'), 'utf8')
     expect(text).not.toContain('\n')
@@ -247,7 +280,7 @@ describe('StorageUsageService', () => {
     const calls: string[] = []
     const measure: typeof measureTree = (path, options) => { calls.push(path); return measureTree(path, options) }
     const service = w.service({ measure })
-    const first = await service.measure()
+    const first = await service.measure({ refresh: true })
     const scanned = calls.length
     expect(scanned).toBeGreaterThan(0)
     const again = await service.measure()
@@ -268,10 +301,41 @@ describe('StorageUsageService', () => {
     expect(loaded.measuredAt).toBe(refreshed.measuredAt)
   })
 
+  it('starts nothing when Settings asks and nothing was measured yet, and says so', async () => {
+    const w = world({ minimal: true })
+    const service = w.service({ autoContinue: true })
+    const empty = await service.measure()
+    // A scan under way ends here, and any scan that ends writes the cache.
+    await service.stop()
+    expect(existsSync(join(w.store.root, 'storage-usage.json'))).toBe(false)
+    expect(empty.entries).toEqual([])
+    expect(empty).not.toHaveProperty('measuredAt')
+    expect(parseUsageSnapshot(JSON.parse(JSON.stringify(empty)))).toEqual(empty)
+    expect((await w.service().measure({ refresh: true })).measuredAt).toBeDefined()
+  })
+
+  it('forgets the hard links it counted once a pass is done, and counts them again in the next', async () => {
+    const w = world({ minimal: true, link: true })
+    let seen: { has(key: string): boolean } | undefined
+    const added: string[] = []
+    const service = w.service({ measure: (path, options) => {
+      const counted = options.seen!
+      seen = counted
+      return measureTree(path, { ...options, seen: { has: (key) => counted.has(key), add: (key) => { added.push(key); return counted.add(key) } } })
+    } })
+    const first = await service.measure({ refresh: true })
+    expect(service.isComplete()).toBe(true)
+    expect(added).toHaveLength(1)
+    expect(seen!.has(added[0]!)).toBe(false)
+    const second = await service.measure({ refresh: true })
+    const threads = (snapshot: StorageUsageSnapshot) => snapshot.entries.filter(({ kind }) => kind === 'threads')
+    expect(threads(second)).toEqual(threads(first))
+  })
+
   it('names only listed threads and projects, and gives a trashed or unlisted thread no id', async () => {
     const w = world()
     w.store.update('t2', (record) => { record.state = 'trashed' })
-    const snapshot = await w.service().measure()
+    const snapshot = await w.service().measure({ refresh: true })
     expect(snapshot.entries.some((entry) => entry.threadId === 't2')).toBe(false)
     about(only(snapshot, 'threads', undefined), 96 + 128, 100) // t4, and t2 now that it is trashed
     expect(Object.keys(snapshot.names.threads)).not.toContain('t2')
@@ -329,7 +393,7 @@ describe('StorageUsageService', () => {
         w.threads.push(thread(`thread-${index}`, longChinese(index), { projectId: 'p1' }))
         return { id: index.toString(16).padStart(16, '0'), kind: 'threads', threadId: `thread-${index}`, bytes: 10_000 + index, files: 2, measuredAt: 1_700_000_000_000, generation: 1 }
       })
-      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 3, generation: 1, complete: true, durationMs: 5, results }))
+      writeFileSync(join(w.store.root, 'storage-usage.json'), JSON.stringify({ schemaVersion: 4, generation: 1, complete: true, durationMs: 5, results }))
       const snapshot = await w.service().measure()
       expect(sizes(snapshot).bytes).toBeLessThanOrEqual(USAGE_SNAPSHOT_MAX_BYTES)
       expect(sizes(snapshot).canonical).toBeLessThanOrEqual(64 * 1024)
@@ -342,7 +406,7 @@ describe('StorageUsageService', () => {
       const w = world({ minimal: true })
       file(join(w.outside, 'elsewhere', 'repo', 'worktrees', 'external.bin'), 1024)
       symlinkSync(join(w.outside, 'elsewhere'), join(w.root, 'repositories'), process.platform === 'win32' ? 'junction' : 'dir')
-      const snapshot = await w.service().measure()
+      const snapshot = await w.service().measure({ refresh: true })
       expect(snapshot.entries.some((entry) => entry.kind === 'worktrees')).toBe(false)
       expect(snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)).toBeLessThan(900 * KB)
     })
@@ -362,7 +426,7 @@ describe('StorageUsageService', () => {
         }
         return measureTree(path, options)
       }
-      const snapshot = await w.service({ measure, discoveryEntryCost: 0 }).measure()
+      const snapshot = await w.service({ measure, discoveryEntryCost: 0 }).measure({ refresh: true })
       expect(snapshot.entries.reduce((sum, entry) => sum + entry.bytes, 0)).toBeLessThan(900 * KB)
       expect(snapshot.entries.some((entry) => entry.threadId === 't2')).toBe(false)
     })
