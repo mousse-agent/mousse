@@ -89,6 +89,16 @@ async function doubleClick(spot) {
     await mouse('mouseReleased', spot, count)
   }
 }
+/** A double-click on a word selects it and starts no reply. The word is let go again. */
+async function selectsWord(spot, text, reply) {
+  await doubleClick(spot)
+  const word = await until('a word is selected', 5000, async () => (await desktop.js('getSelection().toString().trim()')) || undefined)
+  must(text.split(/\s+/).some((one) => one.replace(/\W/g, '') === word), 'selected is ' + JSON.stringify(word))
+  await sleep(400)
+  must(!(await reply()), 'a reply began too')
+  await desktop.js('getSelection().removeAllRanges()')
+  await until('the bar for selected text is gone', 5000, async () => !(await desktop.has('Reply to the selected text')) || undefined)
+}
 const replyingTo = () => desktop.js(`document.querySelector('.group-input-area .composer-reply-text')?.textContent ?? ''`)
 
 try {
@@ -238,10 +248,11 @@ try {
       must((await ask('groups.open', { channelId })).messages.filter((m) => m.text === 'The oven plan').length === 1, 'it is there more than once')
     })
 
-    await check('a double-click on a message, and beside it, replies to it', async () => {
+    await check('a double-click on a word selects it, and one beside the message replies to it', async () => {
       const words = row(question) + ' .group-message-text'
       await desktop.js(`document.querySelector(${JSON.stringify(words)}).scrollIntoView({ block: 'center' })`)
-      await doubleClick(await spotOf(words, 0.3))
+      await selectsWord(await spotOf(words, 0.03), await desktop.js(`document.querySelector(${JSON.stringify(words)}).innerText`), replyingTo)
+      await doubleClick(await spotOf(row(question), 0.97))
       await until('the reply shows', 5000, async () => (await replyingTo()).startsWith('Mina: Which poster') || undefined)
       must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
       const lines = await desktop.js(`(() => {
@@ -250,9 +261,6 @@ try {
       })()`)
       must(lines.reply <= lines.field + 1, `the reply is beside the text box, not over it: ${JSON.stringify(lines)}`)
       await picture('content-6-double-click-reply')
-      await desktop.click('Cancel reply')
-      await doubleClick(await spotOf(row(question), 0.97))
-      await until('the reply shows', 5000, async () => (await replyingTo()).startsWith('Mina: Which poster') || undefined)
       await desktop.click('Cancel reply')
     })
     await check('selected words can be read aloud or replied to, and only they are quoted', async () => {
@@ -287,7 +295,7 @@ try {
       await desktop.press('Backspace', 8)
     })
 
-    await check('in a bot chat too, a double-click on a message, and beside it, replies to it', async () => {
+    await check('in a bot chat too, a double-click on a word selects it, and one beside the message replies to it', async () => {
       // No AI is connected, so the bot answers nothing and nobody outside is asked. Jo's own message is enough.
       const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: 'Oven helper', description: 'Knows the oven', clientRequestId: id() })
       const open = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes('Oven helper') && x.checkVisibility())`
@@ -300,15 +308,13 @@ try {
       const mine = `.bot-conversation article.bot-you:not(.is-pending)`
       await until('the message is there and can be replied to', 20_000, async () => (await desktop.js(`!!document.querySelector('${mine} [data-reply-action]')`)) || undefined)
       const pill = () => desktop.js(`document.querySelector('.bot-input-area .bot-replying')?.innerText ?? ''`)
-      for (const [where, selector, x] of [['on it', mine + ' .bot-markdown', 0.5], ['beside it', mine, 0.05]]) {
-        await sleep(400)
-        await doubleClick(await spotOf(selector, x))
-        await until(`the reply shows after a double-click ${where}`, 5000, async () => (await pill()).includes('When does the new oven') || undefined)
-        must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
-        await picture(where === 'on it' ? 'content-12-bot-double-click' : 'content-13-bot-double-click-beside')
-        await desktop.click('Don\'t reply to this message')
-        await until('the reply is taken back', 5000, async () => !(await pill()) || undefined)
-      }
+      await selectsWord(await spotOf(mine + ' .bot-markdown', 0.05), 'When does the new oven arrive?', pill)
+      await doubleClick(await spotOf(mine, 0.05))
+      await until('the reply shows after a double-click beside it', 5000, async () => (await pill()).includes('When does the new oven') || undefined)
+      must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
+      await picture('content-12-bot-double-click-beside')
+      await desktop.click('Don\'t reply to this message')
+      await until('the reply is taken back', 5000, async () => !(await pill()) || undefined)
       must(bot?.id, 'the bot was not made')
       await desktop.openChannel(GROUP, 'design')
     })
