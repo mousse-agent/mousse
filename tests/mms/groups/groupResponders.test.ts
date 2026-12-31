@@ -284,6 +284,8 @@ let reporting: ReportingLines | undefined
 let reads: ChannelReads | undefined
 let guarded: boolean
 let creators: GroupRespondersDeps['creators']
+/** What the bot may see of other channels' targets. */
+let targetsPin: () => string | undefined
 let listens: GroupRespondersDeps['listens']
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
@@ -304,6 +306,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     tools: channelTools,
     ownTools: () => ownTools,
     guarded: async () => guarded,
+    targets: { pin: () => targetsPin() },
     creators: { check: async (groupId, botId) => creators?.check(groupId, botId) },
     turnPictures: (_settings, images) => images.every((image) => image.mimeType === 'image/png'),
     route: id => id === 'local' ? offers[0] : undefined,
@@ -357,6 +360,7 @@ beforeEach(() => {
   ownTools = []
   guarded = true
   creators = undefined
+  targetsPin = () => undefined
   listens = undefined
   mostAsked = 32
   handoffs = ledger()
@@ -1868,6 +1872,85 @@ describe('an answer whose tool gave it something of another channel', () => {
     await settled()
     expect(told).toEqual([undefined, true, undefined])
     expect(group.texts()).toEqual(['I can not look there', 'I can not look there'])
+  })
+
+  /** One such answer that waits, as the Group could not be reached. */
+  async function waits() {
+    targetsPin = () => 'view-1'
+    const it = await withTools(reading)
+    group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+    group.mention(it.botId, ME, 'q')
+    await settled()
+    expect(told).toEqual([true])
+    const online = async (restarted = false) => {
+      if (restarted) {
+        it.responders.stop()
+        open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+        await settled()
+      }
+      group.before = () => undefined
+      for (const one of running) one.wake()
+      await settled()
+    }
+    return { ...it, online }
+  }
+
+  it.each([false, true])('is dropped once the bot may see other targets than then (restarted: %s)', async (restarted) => {
+    const { online } = await waits()
+    targetsPin = () => 'view-2'
+    await online(restarted)
+    targetsPin = () => 'view-1'
+    await online()
+    expect(group.texts()).toEqual([])
+  })
+
+  it.each([false, true])('waits while what it may see can’t be read, and goes out after (restarted: %s)', async (restarted) => {
+    const { online } = await waits()
+    targetsPin = () => { throw no('storage_unavailable') }
+    await online(restarted)
+    expect(group.texts()).toEqual([])
+    targetsPin = () => 'view-1'
+    await online()
+    expect(group.texts()).toEqual(['Design is late'])
+  })
+
+  it('holds back no other answer when those targets change or can’t be read', async () => {
+    const { botId } = await withTools(async () => {
+      targetsPin = () => { throw no('storage_unavailable') }
+      return 'hello'
+    })
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(group.texts()).toEqual(['hello'])
+  })
+
+  it('gives nothing while what the bot may see can’t be read, nor after it changed in the same turn', async () => {
+    const said: (boolean | undefined)[] = []
+    const { botId } = await withTools(async ({ carries }) => {
+      targetsPin = () => { throw no('storage_unavailable') }
+      said.push(carries?.())
+      targetsPin = () => 'view-1'
+      said.push(carries?.(), carries?.())
+      targetsPin = () => 'view-2'
+      said.push(carries?.())
+      return 'Design is late'
+    })
+    group.mention(botId, ME, 'q')
+    await settled()
+    expect(said).toEqual([false, true, true, false])
+    expect(group.texts()).toEqual([])
+  })
+
+  it('gives nothing for work from another channel, whose result is shown to others', async () => {
+    ownTools = ['group_targets_read']
+    group.bots.set(hex(405), 'Beta')
+    handoffs = ledger({ originOf: () => ({ kind: 'delegated', origin: { botId: hex(405), channelId: GENERAL }, to: { botId: hex(404), channelId: HELP }, record: {} as never }) })
+    const { botId, asked } = await withTools(reading)
+    group.mention(botId, ME, 'work')
+    await settled()
+    expect(asked).toHaveLength(1)
+    expect(told).toEqual([undefined])
+    expect(group.texts()).toEqual(['I can not look there'])
   })
 
   it('gives nothing once the Group changed, that can’t be kept, or the turn is over', async () => {
