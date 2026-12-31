@@ -11,8 +11,8 @@ import { sameNames } from './sameNames'
 const MOST_ROWS = 50
 const plain = (words: string) => words.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
-/** The messages a box is under, newest last: who wrote there last is likely meant. */
-type Said = readonly { memberId: string; botId?: string }[]
+/** The messages a box is under, the nearest last: who wrote there last is likely meant. Asked for as the list opens. */
+type Said = () => readonly { memberId: string; botId?: string }[]
 
 /**
  * `names` for `query`, the likeliest first: whose name begins with it, then who has a later word that does, then who only
@@ -25,7 +25,7 @@ function likeliest(names: readonly GroupName[], query: string, said: Said): Grou
     return at < 0 ? -1 : at === 0 ? 0 : plain(name).split(/[\s_-]+/).some((word) => word.startsWith(wanted)) ? 1 : 2
   }
   const last = new Map<string, number>()
-  said.forEach(({ memberId, botId }, index) => last.set(botId ?? memberId, index))
+  said().forEach(({ memberId, botId }, index) => last.set(botId ?? memberId, index))
   return names
     .map((one) => ({ one, fit: fit(one), last: last.get(namedId(one)) ?? -1 }))
     .filter((row) => row.fit >= 0)
@@ -82,7 +82,7 @@ function BoxName({ id, group, words }: { id: string; group: Pick<GroupInfo, 'mem
   const look = namedLook(id, group)
   return (
     <span className={`composer-name ${look?.className ?? ''}`} style={look?.style}>
-      {look?.face ? <span className="composer-name-face">{words[0]}<span>{look.face(13)}</span></span> : words[0]}
+      {look?.face ? <span className="composer-name-face">{words[0]}<span>{look.face(12)}</span></span> : words[0]}
       {words.slice(1)}
     </span>
   )

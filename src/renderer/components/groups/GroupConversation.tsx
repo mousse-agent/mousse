@@ -471,8 +471,8 @@ export function GroupChatComposer({
   changing?: MessageNames & Pick<GroupDisplayMessage, 'files'>
   /** Whether `@channel` is offered: not where most of the channel would not see it. */
   everyone?: boolean
-  /** The messages this box is under. */
-  said?: readonly GroupDisplayMessage[]
+  /** The messages this box is under, the nearest last. */
+  said?: () => readonly GroupDisplayMessage[]
   notices?: ReactNode
   /** Before the buttons of the box. */
   actions?: ReactNode
@@ -700,7 +700,7 @@ const sayNoPrivateFiles = () => void showToast({ key: 'groups.files', tone: 'att
 const sayRefused = (message: string) => void showToast({ key: 'groups.reference', tone: 'attention', message })
 
 const never = () => false
-const NOTHING_SAID: readonly GroupDisplayMessage[] = []
+const NOTHING_SAID = () => []
 const NONE: readonly Outgoing[] = []
 /** What a transcript needs of the messages on their way: a channel's outbox, or a private conversation's. */
 export type TranscriptOutbox = {
@@ -1333,7 +1333,7 @@ export function GroupConversation({
           disabled={closed}
           privacy={privacy}
           everyone
-          said={history?.messages}
+          said={() => history?.messages ?? []}
           lastPrompt={lastPrompt}
           notices={changes.notices}
           files={boxFiles}
