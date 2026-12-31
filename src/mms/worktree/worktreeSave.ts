@@ -34,7 +34,8 @@ import type { WorktreeList, WorktreeRecord, WorktreeSave } from './WorktreeList'
  *   `sweeping`, finished from the save the next time.
  * - **Bring back** ({@link bringBackSavedAsync}): the worktree is added again at its path, on its branch when the branch
  *   still points at the saved commit and detached there otherwise, through its maker's normal setup; the saved files are
- *   written back, the staged state restored, the record made live and the save's ref dropped.
+ *   written back, the staged state restored, the record made live and the save's ref dropped. Something else at the path
+ *   is renamed beside it first, never deleted.
  *
  * The owner's thread lease is held for all of it. The repository's is taken only for the rename aside and for Git's
  * registration, so nothing else in the repository waits for a worktree's files to be read or deleted. A caller that
@@ -485,7 +486,7 @@ async function finish(input: Parameters<typeof finishSweepAsync>[0] & { proof?: 
     }
     if (!finished) return { kept: `Files in this worktree kept changing while it was being deleted, ${SWEEP_ROUNDS} times; the rest is deleted later` }
   }
-  const unregistered = await withRepository(commonDir, input.repositoryHeld, () => unregisterDeletedAsync({ commonDir, path: record.path, place: 'cleanup', held: async () => () => undefined, unregistered: async () => undefined }))
+  const unregistered = await withRepository(commonDir, input.repositoryHeld, () => unregisterDeletedAsync({ commonDir, path: record.path, place: 'cleanup' }))
   if ('kept' in unregistered) return { kept: unregistered.kept }
   const saved = await list.changeState(record.id, ['sweeping'], { kind: 'saved', at: iso(now()), save, commonDir })
   return saved ? { saved } : { kept: 'The worktree record changed while it was being deleted' }
@@ -520,14 +521,27 @@ async function worktreeOfRepositoryAt(commonDir: string, path: string): Promise<
 }
 
 /**
+ * Clears a worktree's path of something else (a folder an editor or a build made again, a file, a link): an empty folder
+ * goes, and anything else is renamed beside it, as it is. Returns where it is now.
+ */
+async function moveAsideAsync(path: string): Promise<string | undefined> {
+  if ((await lstat(path)).isDirectory() && await rmdir(path).then(() => true, () => false)) return undefined
+  const kept = `${path}.kept-${randomBytes(4).toString('hex')}`
+  try { await renameFolderAsync(path, kept) }
+  catch (error) { throw new Error(`Something else is at the worktree's path ${path} and could not be moved aside (${(error as NodeJS.ErrnoException).code ?? (error as Error).message})`) }
+  console.warn('[worktrees] something else was at the path of a worktree that is brought back; it was moved aside', { path, kept })
+  return kept
+}
+
+/**
  * Brings a `sweeping` or `saved` worktree back at its path: a delete under way is finished first, `add` makes the
  * worktree (`git worktree add <target…>` through its maker's normal setup) on the save's branch when that branch still
  * points at the commit HEAD was on, or detached there, then the saved files are written back byte for byte, the staged
  * state is restored, the record made live and, soon after, the save's ref dropped. A worktree already at the path that
- * Git registers for the same repository is a bring back cut short, and is finished. The caller holds the owner's thread
- * lease and the repository's.
+ * Git registers for the same repository is a bring back cut short, and is finished; anything else there is renamed
+ * beside it, and `movedAside` is told where to. The caller holds the owner's thread lease and the repository's.
  */
-export async function bringBackSavedAsync(input: { list: WorktreeList; record: WorktreeRecord; add: (target: string[]) => Promise<void>; beforeLive?: () => Promise<void> }): Promise<WorktreeRecord> {
+export async function bringBackSavedAsync(input: { list: WorktreeList; record: WorktreeRecord; add: (target: string[]) => Promise<void>; beforeLive?: () => Promise<void>; movedAside?: (to: string) => void }): Promise<WorktreeRecord> {
   const back = await alone(input.record.id, () => bringBack(input))
   if ('kept' in back) throw new Error(`The worktree could not be brought back yet: ${back.kept}`)
   return back
@@ -547,9 +561,9 @@ async function bringBack(input: Parameters<typeof bringBackSavedAsync>[0]): Prom
   const git = repositoryGit(commonDir)
   const [base, staged] = (await git(['rev-list', '--parents', '-n', '1', save.commit])).split(' ').slice(1) as [string, string]
   const path = record.path
-  if (await present(path)) {
-    if (!await worktreeOfRepositoryAt(commonDir, path)) throw new Error(`Something else is at the worktree's path ${path}; it is left as it is`)
-  } else {
+  if (!await worktreeOfRepositoryAt(commonDir, path)) {
+    const kept = await present(path) ? await moveAsideAsync(path) : undefined
+    if (kept) input.movedAside?.(kept)
     await mkdir(dirname(path), { recursive: true })
     const tip = save.branch ? await git(['rev-parse', '--verify', '-q', `refs/heads/${save.branch}^{commit}`]).catch(() => '') : ''
     if (tip === base) { try { await input.add([path, save.branch]) } catch { await input.add(['--detach', path, base]) } }
@@ -713,7 +727,7 @@ export async function releaseUnusedWorktreeAsync(input: { list: WorktreeList; pa
   if (!record || record.state.kind === 'lost' || (record.state.kind === 'live' || record.state.kind === 'trimmed') && !await present(input.path)) {
     // Its folder is gone (deleted outside Mousse, or a release a stop cut short after the delete): nothing to save.
     if (await present(input.path)) return { kept: 'The worktree has no record on the worktree list' }
-    const unregistered = await unregisterDeletedAsync({ commonDir: input.commonDir, path: input.path, place: 'cleanup', held: async () => () => undefined, unregistered: async () => undefined })
+    const unregistered = await unregisterDeletedAsync({ commonDir: input.commonDir, path: input.path, place: 'cleanup' })
     if ('kept' in unregistered) return unregistered
     if (record) await list.forget(record.id)
     return { released: true }

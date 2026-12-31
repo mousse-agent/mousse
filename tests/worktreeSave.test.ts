@@ -6,6 +6,7 @@
  *   executable bit, a link, `node_modules` (trimmed, never saved)
  * - stops: at every step from the save to `saved` (`stops` below); a file written after the save. What a power loss
  *   leaves of the save itself is in saveOnDisk.test.ts.
+ * - the path meanwhile: free, or taken by a folder, an empty folder, a file, a link or a worktree of the repository
  * - others at the same time: a commit or a staged change during the save, the repository's lease, a second finish
  * - the branch: still at the saved commit (comes back on it), moved on (comes back detached); never deleted
  * - can't save: a merge in progress
@@ -163,6 +164,49 @@ test.each(stops)('a stop right after %s is finished at the next start, and every
   expect(git(f.path, ['branch', '--show-current'])).toBe('feature')
 }, 60_000)
 
+test.each<[string, (path: string, elsewhere: string) => void]>([
+  ['a folder', (path) => { mkdirSync(join(path, 'build'), { recursive: true }); writeFileSync(join(path, 'build', 'a.txt'), 'made by a build\n') }],
+  ['an empty folder', (path) => mkdirSync(path)],
+  ['a file', (path) => writeFileSync(path, 'a file\n')],
+  ['a link', (path, elsewhere) => symlinkSync(elsewhere, path, 'junction')]
+])('%s made at the path during the delete does not stop it, and is renamed beside the worktree that comes back', async (name, make) => {
+  const f = await fixture()
+  dirty(f.path)
+  const before = filesOf(f.path)
+  const elsewhere = join(f.root, 'elsewhere'); mkdirSync(elsewhere); writeFileSync(join(elsewhere, 'theirs.txt'), 'theirs\n')
+  // Another worktree whose folder is out of reach for now: unregistering this one must not forget it.
+  const away = join(f.root, 'away'); git(f.repo, ['worktree', 'add', '-q', '-b', 'away', away]); renameSync(away, `${away}-unplugged`)
+  let made = false
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined, beforeRemove: () => { if (!made) { made = true; make(f.path, elsewhere) } } })).toHaveProperty('saved')
+  const listed = git(f.repo, ['worktree', 'list', '--porcelain'])
+  expect(listed).not.toContain(f.path)
+  expect(listed).toContain(away)
+  const beside = (path: string) => lstatSync(path).isDirectory() ? filesOf(path) : lstatSync(path).isSymbolicLink() ? readlinkSync(path) : readFileSync(path, 'utf8')
+  const theirs = beside(f.path)
+
+  const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  const moved: string[] = []
+  try {
+    await bringBackSavedAsync({ list: f.list, record: (await f.list.get(f.record.id))!, add: f.add, movedAside: (to) => { moved.push(to) } })
+    if (name !== 'an empty folder') expect(warned).toHaveBeenCalledWith(expect.any(String), { path: f.path, kept: moved[0] })
+  } finally { warned.mockRestore() }
+  expect(filesOf(f.path)).toEqual(before)
+  expect(readdirSync(dirname(f.path)).map((entry) => join(dirname(f.path), entry)).sort()).toEqual([f.path, ...moved].sort())
+  expect(moved).toHaveLength(name === 'an empty folder' ? 0 : 1)
+  if (moved[0]) expect(beside(moved[0])).toEqual(theirs)
+  expect(readFileSync(join(elsewhere, 'theirs.txt'), 'utf8')).toBe('theirs\n')
+}, 60_000)
+
+test('a worktree the person added at the path during the delete keeps its registration and its files', async () => {
+  const f = await fixture()
+  dirty(f.path)
+  let made = false
+  const swept = await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined, beforeRemove: () => { if (!made) { made = true; git(f.repo, ['worktree', 'add', '-q', '--force', '-b', 'theirs', f.path]) } } })
+  expect(swept).toMatchObject({ kept: expect.stringContaining(f.path) })
+  expect(git(f.path, ['branch', '--show-current'])).toBe('theirs')
+  expect(readFileSync(join(f.path, 'a.txt'), 'utf8')).toBe('first\n')
+})
+
 test.each<[string, (path: string) => void]>([
   ['a commit', (path) => { git(path, ['add', 'notes']); git(path, ['commit', '-qm', 'made meanwhile']) }],
   ['a staged change', (path) => { git(path, ['add', 'a.txt']) }],
@@ -278,6 +322,23 @@ describe('with the fixture as the Mousse home', () => {
     expect(context.workspacePath).toBe(made.worktreePath)
     expect(readFileSync(join(made.worktreePath, 'turn.txt'), 'utf8')).toBe('written in a turn\n')
     expect((await list.atPath(made.worktreePath))!.state.kind).toBe('live')
+  })
+
+  test('a thread whose worktree path was taken meanwhile gets its worktree back, and is told where the other folder is', async () => {
+    const f = await fixture()
+    process.env.MOUSSE_HOME = f.home
+    const { thread, made } = await threadWorktree(f, 'taken-thread')
+    writeFileSync(join(made.worktreePath, 'notes.md'), 'kept\n')
+    const list = worktreeListFor(f.home)
+    expect(await sweepWorktreeAsync({ list, record: (await list.atPath(made.worktreePath))!, stillDue: () => undefined })).toHaveProperty('saved')
+    mkdirSync(made.worktreePath); writeFileSync(join(made.worktreePath, 'editor.json'), '{}')
+    const notices: string[] = []
+    const warned = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    try { await new ThreadWorkspaceManager(thread).restore(f.repo, undefined, undefined, ({ text }) => { notices.push(text) }) } finally { warned.mockRestore() }
+    expect(readFileSync(join(made.worktreePath, 'notes.md'), 'utf8')).toBe('kept\n')
+    expect(existsSync(join(made.worktreePath, 'editor.json'))).toBe(false)
+    const beside = readdirSync(dirname(made.worktreePath)).map((name) => join(dirname(made.worktreePath), name)).find((path) => existsSync(join(path, 'editor.json')))!
+    expect(notices).toEqual([expect.stringContaining(beside)])
   })
 
   test('a workflow on a thread whose worktree was saved brings it back before using it', async () => {
