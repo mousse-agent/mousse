@@ -33,6 +33,7 @@ import { AppletCard, isAppletPart } from "../../../components/applets/AppletCard
 import { HandedFileChips, handedPictureUrl, isHandedFilesPart } from "../../../components/handedFiles/HandedFileChips";
 import { holdReplyPacing } from "../../../lib/replyPacingSetting";
 import { LiveMarkdown } from "./live-markdown";
+import { FirstWordsContext } from "./paced-markdown";
 import { ReplyImageMessage, ReplyPictures, TranscriptThread, THREAD_IMAGES, threadImageUrl } from "./thread-images";
 import { isQualifiedId } from "../../../../shared/threadRef";
 import { ErrorMessage } from "./error-message";
@@ -3442,6 +3443,10 @@ const TurnRow = memo(function TurnRow({
   countRender("TurnRow");
   const turnActionsForEdit = useTurnActions();
   const foldingIn = useFoldingIn(replyActive && isLastTurn);
+  // The latest reply text with words on screen. Paced, the text being written may have none yet (`PacedText`).
+  const [wordsShown, setWordsShown] = useState<string>();
+  const tailTextRef = useRef<string | undefined>(undefined);
+  const onFirstWords = useCallback(() => setWordsShown(tailTextRef.current), []);
   // A steered message's actions: a prompt's, less Edit and Undo (a steer has no checkpoint of its own). Kept while
   // its inputs are, so the memoised Steer block re-renders only when they change.
   const renderSteerActions = useCallback((steered: UIMessage) => {
@@ -3763,9 +3768,15 @@ const TurnRow = memo(function TurnRow({
             const unread = before((group) => group.every(isPendingSteer));
             liveTailEnd = itemsOf(runEndingAt(unread)).length > 0 ? unread : before((group) => isHeldSteer(group[0]!));
           }
-          const liveRunMsgs = runEndingAt(liveTailEnd);
+          // Text being written with no words on screen yet: the run before it stays the live row's until it has some.
+          const tail = segments[liveTailEnd - 1];
+          const tailText = liveTurn && tail?.kind === "message" && foldRowOf(answerMsgs[tail.msgIndex]!, false, suppressQuestionTool).text ? answerMsgs[tail.msgIndex]!.id : undefined;
+          const textPending = tailText !== undefined && tailText !== wordsShown;
+          tailTextRef.current = tailText;
+          const liveRunEnd = textPending ? liveTailEnd - 1 : liveTailEnd;
+          const liveRunMsgs = runEndingAt(liveRunEnd);
           const liveRunItems = itemsOf(liveRunMsgs);
-          const liveRunIndex = liveRunItems.length > 0 ? liveTailEnd - 1 : -1;
+          const liveRunIndex = liveRunItems.length > 0 ? liveRunEnd - 1 : -1;
           // The latest thought of the current run, for the live row's first line.
           const runThought = liveRunItems.filter((item) => item.part.type === "tool-Thinking").at(-1)?.part;
           const runKeyOf = (firstId: string) => (item: AssistantToolItem, k: number) => item.part.toolCallId ?? `${firstId}-tool-${k}`;
@@ -3905,18 +3916,19 @@ const TurnRow = memo(function TurnRow({
               return {
                 fold,
                 node: (
-                  <AssistantParts
-                    key={msg.id}
-                    msg={msg}
-                    isLast={isLastMsg}
-                    isStreaming={isLastMsg && isStreaming}
-                    retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
-                    readAloudKey={answer?.id === msg.id ? copyKey : undefined}
-                    textOnly={repliesOnly || undefined}
-                    suppressQuestionTool={suppressQuestionTool}
-                    ToolRendererComponent={CustomToolRenderer}
-                    toolRenderers={toolRenderers}
-                  />
+                  <FirstWordsContext.Provider key={msg.id} value={msg.id === tailText ? onFirstWords : undefined}>
+                    <AssistantParts
+                      msg={msg}
+                      isLast={isLastMsg}
+                      isStreaming={isLastMsg && isStreaming}
+                      retryPromptId={isLastTurn && !isStreaming ? turn.userMsg?.id : undefined}
+                      readAloudKey={answer?.id === msg.id ? copyKey : undefined}
+                      textOnly={repliesOnly || undefined}
+                      suppressQuestionTool={suppressQuestionTool}
+                      ToolRendererComponent={CustomToolRenderer}
+                      toolRenderers={toolRenderers}
+                    />
+                  </FirstWordsContext.Provider>
                 ),
               };
             }
@@ -4183,6 +4195,7 @@ const TurnRow = memo(function TurnRow({
                     quiet={!isTurnStreaming && !liveBeforeOutput}
                     messages={turn.assistantMsgs}
                     awaitingSubagents={isTurnStreaming && !isStreaming}
+                    textPending={textPending}
                     standalone={liveBeforeOutput || !isTurnStreaming}
                     thought={isTurnStreaming || liveBeforeOutput ? runThought : undefined}
                     run={isTurnStreaming || liveBeforeOutput ? liveRun : undefined}

@@ -3,7 +3,6 @@ import type { UIMessage } from "ai";
 import { Collapse } from "../../../components/ui/Collapse";
 import { LiveRunBodyContext, dropLiveRunFocus, liveRunToggleFocus, useToolOpen } from "./tools/tool-open-state";
 import { IconChevronRight } from "../../../lib/icons";
-import { useReplyPacing } from "../../../lib/replyPacingSetting";
 import type { TurnPhase, TurnSetupStep, TurnStep } from "../../../../shared/types";
 import { isWaitingPermissionRequest } from "./tools/permission-request";
 import { useSubagentCards } from "./tools/subagent-cards-context";
@@ -17,6 +16,8 @@ import { useLiveThought } from "../../../stores/liveTextStore";
 import { ThinkingIcon } from "../../../lib/icons";
 import { ToolIcon } from "./tools/tool-icon";
 import { TextShimmer } from "./text-shimmer";
+import { HEADLINE_MS, useHeldStep } from "./held-step";
+import { StepText, Swap } from "./step-line";
 import { useOffscreenPause } from "../../../lib/offscreenMotion";
 import { countRender } from "./render-counts";
 import { formatTokenCount } from "../../../components/ContextUsagePopover";
@@ -62,7 +63,6 @@ export type TurnProgressKind =
   | "waiting"
   | "command"
   | "thinking"
-  | "writing"
   | "preparing-tool"
   | "running-tool"
   | "ran-tool"
@@ -100,6 +100,8 @@ export type TurnProgressInput = {
   awaitingSubagents?: boolean;
   /** How many subagents the turn is still starting (no name or no task yet): their cards are not drawn. */
   spawningSubagents?: number;
+  /** Its last text has no words on screen yet (reply pacing holds them back). */
+  textPending?: boolean;
   /** Nothing else of the turn is shown (it has no output yet): the line says everything, a compaction too. */
   standalone?: boolean;
   now: number;
@@ -254,8 +256,8 @@ export function stepSeenAt(state: TurnProgressState | null | undefined, now = Da
   return now;
 }
 
-/** The steps that show the thinking icon. The wait for the first output uses the three dots. */
-const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "preparing", "finishing"]);
+/** The steps that show the thinking icon, and whose words shimmer: one steady look from Starting to the first output. */
+const THINKING_KINDS: ReadonlySet<TurnProgressKind> = new Set(["thinking", "starting", "waiting", "preparing", "finishing"]);
 
 /** A turn not started yet reads "Starting…"; the wait for the model's first output reads "Waiting…": nothing says yet that it thinks. */
 const STARTING: TurnProgress = { kind: "starting", label: "Starting…", title: "Starting the agent and its tools" };
@@ -268,7 +270,6 @@ const PREPARING: Record<TurnSetupStep, TurnProgress> = {
   restore: { kind: "preparing", label: "Restoring worktree…", title: "Making this thread's worktree again from its last snapshot" },
   snapshot: { kind: "preparing", label: "Taking snapshot…", title: "Recording the worktree's files before the turn, so Undo can bring them back. Waits for other work on the same repository." },
 };
-const WRITING: TurnProgress = { kind: "writing", label: "Writing…" };
 
 function hasContent(messages: readonly UIMessage[]): boolean {
   return messages.some((message) =>
@@ -286,8 +287,8 @@ function endsOnReadSteer(messages: readonly UIMessage[]): boolean {
   return Boolean(group?.some((message) => !message.id.startsWith("optimistic:") && !(message.metadata as { steerState?: string } | undefined)?.steerState));
 }
 
-/** Whether the turn's latest reply ends on text with words in it: the text being written is what shows. */
-function textOnScreen(messages: readonly UIMessage[]): boolean {
+/** Whether the turn's latest reply ends on text with words in it. */
+function endsOnText(messages: readonly UIMessage[]): boolean {
   if (endsOnReadSteer(messages)) return false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
@@ -326,7 +327,7 @@ export function countSpawningSubagents(messages: readonly UIMessage[], cards: Re
   return count;
 }
 
-function describeProgress({ state, messages, stepSince, awaitingSubagents, spawningSubagents, standalone, now }: TurnProgressInput): TurnProgress | null {
+function describeProgress({ state, messages, stepSince, awaitingSubagents, spawningSubagents, textPending, standalone, now }: TurnProgressInput): TurnProgress | null {
   const phase = state?.phase;
   const step = state?.step;
   if (state?.stopping) return { kind: "stopping", label: "Stopping…" };
@@ -386,16 +387,18 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
   if (step?.kind === "waiting") return WAITING;
 
   const content = hasContent(messages);
+  // Text being written is on screen already (an unread steer may sit under it): nothing to add, also while the turn
+  // wraps up under it. Until its first words show, the turn still thinks.
+  const textShows = endsOnText(messages) && !textPending;
   switch (phase) {
     case "streaming":
-      // Text being written is on screen already (an unread steer may sit under it): nothing to add. Before its first
-      // words show, say so. Under a steer it has read, it is the answer to that which is waited for.
+      // Under a steer it has read, it is the answer to that which is waited for.
       if (endsOnReadSteer(messages)) return WAITING;
-      return textOnScreen(messages) ? null : { kind: "writing", label: "Writing…" };
+      return textShows ? null : { kind: "thinking", label: "Thinking…" };
     case "tool_running":
       return { kind: "running-tool", label: "Running tools…" };
     case "finalizing":
-      return { kind: "finishing", label: "Thinking…", title: "Finishing the turn" };
+      return textShows ? null : { kind: "finishing", label: "Thinking…", title: "Finishing the turn" };
     case "thinking":
       return content ? { kind: "thinking", label: "Thinking…" } : WAITING;
     case "queued":
@@ -426,8 +429,6 @@ export function announcementOf(progress: TurnProgress | null): string {
       return "Thinking";
     case "retrying":
       return "Retrying";
-    case "writing":
-      return "Writing";
     case "stopping":
       return "Stopping";
     case "compacting":
@@ -489,8 +490,8 @@ export type LiveRun = {
  * - Line 2: what the turn does now (`describeTurnProgress`), details in its tooltip, and "· 1 failed" while a call of
  *   the run failed and nothing has got past it. The thinking icon pulses while the turn thinks; a running call's icon
  *   pulses; a call that just finished shows its icon still; anything else (a retry, a stop) shows three small dots.
- *   All move by opacity or transform only, so the row costs no layout or paint while it animates, and each holds
- *   still while no one can see it (scrolled away, or the window hidden: lib/offscreenMotion.ts).
+ *   Each holds still while no one can see it (scrolled away, or the window hidden: lib/offscreenMotion.ts).
+ * - Both lines change no faster than they can be read (`useHeldStep`), and swap only what changed (step-line.tsx).
  * - A chevron opens the run's rows under it, in the box a group uses, under the group's open-state key. Open, the box
  *   keeps its newest row in view as rows arrive and as the thought being written grows; that thought shows open.
  *
@@ -506,6 +507,7 @@ export type LiveRun = {
 export function TurnProgressRow({
   messages,
   awaitingSubagents,
+  textPending,
   standalone,
   thought,
   run,
@@ -521,6 +523,7 @@ export function TurnProgressRow({
   /** The turn is not under way (the line is mounted only for `syncing`): it describes no step of its own. */
   quiet?: boolean;
   awaitingSubagents?: boolean;
+  textPending?: boolean;
   standalone?: boolean;
   /** The latest thought of the turn's current run of work, if it has one. */
   thought?: ToolPartBase;
@@ -568,19 +571,24 @@ export function TurnProgressRow({
   // only renders the line again each second while one runs.
   const [, setTick] = useState(0);
   const now = Date.now();
-  const described = describeTurnProgress({ state, messages, stepSince: stepSeenAt(state, now), awaitingSubagents, spawningSubagents, standalone, now });
-  // Paced, reply text reaches the screen a finished block at a time, so text in the reply may not show yet: the row
-  // still says "Writing…", and turn-progress.css hides it once the reply above it shows text.
-  const paced = useReplyPacing();
-  const untilText = !described && paced && state?.phase === "streaming" && textOnScreen(messages);
-  const progress = quiet || offline ? null : untilText ? WRITING : described;
+  const described = describeTurnProgress({ state, messages, stepSince: stepSeenAt(state, now), awaitingSubagents, spawningSubagents, textPending, standalone, now });
+  const progress = quiet || offline ? null : described;
   const until = progress?.until;
   useEffect(() => {
     if (until == null) return;
     const timer = window.setInterval(() => setTick((tick) => tick + 1), 1000);
     return () => window.clearInterval(timer);
   }, [until]);
-  const failed = run && progress?.kind !== "failed-tool" ? run.failed : 0;
+  // What the lines show of it, a moment behind when it changes faster than it can be read. What is announced is not.
+  const step = useHeldStep(progress);
+  const thinks = Boolean(step && THINKING_KINDS.has(step.kind));
+  const line = useHeldStep(headline ? { kind: "headline", label: "", detail: headline } : null, HEADLINE_MS)?.detail;
+  // A headline that comes above a step already on screen makes room for itself instead of pushing the step down.
+  const alone = useRef(false);
+  useEffect(() => {
+    alone.current = Boolean(step) && !line;
+  });
+  const failed = run && step?.kind !== "failed-tool" ? run.failed : 0;
   const statusRef = useRef<HTMLSpanElement>(null);
   // "Syncing…" shows only while the line has nothing else to say; its step replaces it in place, with a fade.
   const syncShown = !!syncing && !progress && !headline;
@@ -591,8 +599,6 @@ export function TurnProgressRow({
   const syncComputer = syncing?.name;
   useCalmAnnouncement(statusRef, syncShown && syncing.phase === "shown"
     ? (syncComputer ? `Syncing with ${syncComputer}` : "Syncing thread") : announcementOf(progress));
-  const dots = !!progress && !THINKING_KINDS.has(progress.kind) && !progress.tool;
-  const pauseDots = useOffscreenPause<HTMLSpanElement>(dots);
   // Whatever took the chevron's focus took it as it mounted; no line that mounts later may take it.
   const chevronKey = run && run.count > 0 ? run.openKey : undefined;
   useEffect(() => () => dropLiveRunFocus(chevronKey), [chevronKey]);
@@ -616,51 +622,41 @@ export function TurnProgressRow({
   return (
     <>
     <div className="turn-live flex flex-col min-w-0 max-w-full" data-find-ignore data-turn-live
-      data-until-text={untilText || undefined} hidden={!headline && !progress && !open && !syncShown}>
+      hidden={!line && !step && !open && !syncShown}>
       <div className="turn-live-lines flex items-start gap-1 min-w-0 max-w-full select-none"
         data-toggles={chevron ? "" : undefined} onClick={chevron ? toggle : undefined}>
       <div className="turn-live-text an-row-stack min-w-0 max-w-full">
-      {headline && (
-        <div className="turn-live-thought flex items-center gap-2 min-w-0" title={liveThoughtText(thoughtText) || headline}>
-          <span className="turn-progress-icon" aria-hidden="true">
-            <ThinkingIcon size={18} />
-          </span>
-          <TextShimmer as="span" className="turn-live-headline">{headline}</TextShimmer>
-        </div>
+      {line && (
+        <Headline title={liveThoughtText(thoughtText) || line} makesRoom={alone.current}>
+          <Swap id={line} className="turn-live-headline-swap">
+            <TextShimmer as="span" className="turn-live-headline">{line}</TextShimmer>
+          </Swap>
+        </Headline>
       )}
       {syncShown && (
         <div key="syncing" className="turn-progress turn-syncing flex items-center gap-2 min-w-0 max-w-full" data-turn-progress="syncing"
           data-thread-syncing={syncing.phase} title={syncComputer ? `Checking ${syncComputer} for new messages` : "Refreshing this conversation"}>
-          <span className="turn-progress-dots" aria-hidden="true">
-            <span />
-            <span />
-            <span />
-          </span>
+          <Dots />
           <TextShimmer as="span" className="turn-progress-label">Syncing…</TextShimmer>
           {syncing.named && syncing.name && <span className="turn-progress-detail">{syncing.name}</span>}
         </div>
       )}
-      {progress && (
-        <div key="step" data-swap-in={swapIn || undefined} className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress={progress.kind} title={progress.title}>
-          {THINKING_KINDS.has(progress.kind) ? (
-            <span className="turn-progress-icon" aria-hidden="true">
+      {step && (
+        <div key="step" data-swap-in={swapIn || undefined} className="turn-progress flex items-center gap-2 min-w-0 max-w-full" data-turn-progress={step.kind} title={step.title}>
+          <Swap id={thinks ? "thinking" : step.tool ?? "dots"} className="turn-progress-icon">
+            {thinks ? (
               <ThinkingIcon size={18} active />
-            </span>
-          ) : progress.tool ? (
-            // A call: its own icon, pulsing gently while it runs, still once it finished.
-            <ToolIcon type={progress.tool} state={progress.kind === "failed-tool" ? "failed" : progress.kind === "ran-tool" ? "done" : "running"} />
-          ) : (
-            // Retrying, stopping, writing, subagents: no thought, so no thinking icon.
-            <span ref={pauseDots} className="turn-progress-dots" aria-hidden="true">
-              <span />
-              <span />
-              <span />
-            </span>
-          )}
-          <span className={progress.kind === "failed-tool" ? "turn-progress-label turn-progress-failed" : "turn-progress-label"}>{progress.label}</span>
-          {progress.detail && <span className="turn-progress-detail">{progress.detail}</span>}
-          {progress.writtenTokens ? <span className="turn-progress-detail tabular-nums">~{formatTokenCount(progress.writtenTokens)} tokens</span> : null}
-          {progress.more ? <span className="turn-progress-more">+{progress.more} running</span> : null}
+            ) : step.tool ? (
+              // A call: its own icon, pulsing gently while it runs, still once it finished.
+              <ToolIcon type={step.tool} state={step.kind === "failed-tool" ? "failed" : step.kind === "ran-tool" ? "done" : "running"} />
+            ) : (
+              // Retrying, stopping, subagents: no thought, so no thinking icon.
+              <Dots />
+            )}
+          </Swap>
+          <StepText label={step.label} detail={step.detail} failed={step.kind === "failed-tool"} thinking={thinks} />
+          {step.writtenTokens ? <span className="turn-progress-detail tabular-nums">~{formatTokenCount(step.writtenTokens)} tokens</span> : null}
+          {step.more ? <span className="turn-progress-more">+{step.more} running</span> : null}
           {failed > 0 ? <span className="turn-progress-failed turn-progress-badge">· {failed} failed</span> : null}
         </div>
       )}
@@ -688,6 +684,31 @@ export function TurnProgressRow({
     {/* What screen readers hear (useCalmAnnouncement writes it); Find skips it. */}
     <span ref={statusRef} className="sr-only" role="status" data-live-announce data-find-ignore />
     </>
+  );
+}
+
+/** Three dots for a step with no icon of its own. */
+function Dots() {
+  const pause = useOffscreenPause<HTMLSpanElement>(true);
+  return (
+    <span ref={pause} className="turn-progress-dots" aria-hidden="true">
+      <span />
+      <span />
+      <span />
+    </span>
+  );
+}
+
+/** The live row's first line. `makesRoom`, as it is mounted: the step is on screen, and glides down for it. */
+function Headline({ title, makesRoom, children }: { title: string; makesRoom: boolean; children: ReactNode }) {
+  const [glides] = useState(makesRoom);
+  return (
+    <div className="turn-live-thought flex items-center gap-2 min-w-0" data-makes-room={glides || undefined} title={title}>
+      <span className="turn-progress-icon" aria-hidden="true">
+        <ThinkingIcon size={18} />
+      </span>
+      {children}
+    </div>
   );
 }
 
