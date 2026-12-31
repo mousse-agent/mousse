@@ -236,7 +236,8 @@ export type GroupCalls = {
   // Plus keys can arrive after the window asked which methods the client offers.
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true; hostedInvites?: true }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
-  'groups.channels.info': [Channel, ChannelInfo]
+  /** `shown`: the window opens this channel, so what is asked for it goes first (`GroupService`). The client is not told. */
+  'groups.channels.info': [Channel & { shown?: true }, ChannelInfo]
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSendRequest, GroupReceipt]
 } & GroupEditCalls &
@@ -613,7 +614,7 @@ export interface GroupsAdapter {
     { groups: GroupSummary[]; next?: string; chatUnavailable?: true }
   >
   'groups.info': Method<Group & { includeLook?: true }, GroupInfo>
-  'groups.channels.info': Method<Channel, ChannelInfo>
+  'groups.channels.info': Method<Channel & { shown?: true }, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>
   'groups.channels.update': Method<ChannelEdit & Channel, SavedChannel>
   'groups.moderate': Method<Edit & { action: 'member.remove'; memberId: string }, Revision>

@@ -16,6 +16,7 @@ import type {
   RemoveInstallResult,
   SignInResponse
 } from '../../shared/harness/types'
+import type { SpeechConnections } from '../../shared/speechProviders'
 import type { LocalCheckToolsInput, LocalCheckToolsResult, LocalConnectInput, LocalConnectResult, LocalServerRow, LocalSetModelInput } from '../../shared/localServers'
 
 /**
@@ -60,6 +61,13 @@ export interface ProvidersApi {
     setModel(input: LocalSetModelInput): Promise<boolean>
     checkTools(input: LocalCheckToolsInput): Promise<LocalCheckToolsResult>
   }
+  /** The speech providers of that computer (Settings → Speech). */
+  speech: {
+    connections(): Promise<SpeechConnections>
+    /** Connects a provider, or with `replace` changes its key; `null` disconnects it. */
+    setKey(providerId: string, apiKey: string | null, replace: boolean): Promise<void>
+    refresh(providerId: string): Promise<void>
+  }
 }
 
 /** This computer's calls, looked up when made (a page renders before, and without, a window bridge). */
@@ -76,12 +84,17 @@ const LOCAL: ProvidersApi = {
     connect: (input) => window.mousse.providers.local.connect(input),
     setModel: (input) => window.mousse.providers.local.setModel(input),
     checkTools: (input) => window.mousse.providers.local.checkTools(input)
+  },
+  speech: {
+    connections: () => window.mousse.providers.speechConnections(),
+    setKey: (providerId, apiKey, replace) => window.mousse.providers.setSpeechKey(providerId, apiKey, replace),
+    refresh: (providerId) => window.mousse.providers.refreshSpeechModels(providerId)
   }
 }
 
 /**
  * The calls for `node`, or for this computer without one. A remote call names the computer, and the service
- * of this computer sends it there; a key passed to `setSecret` goes there in that call and nowhere else.
+ * of this computer sends it there; a key passed to `setSecret` or `speech.setKey` goes there in that call and nowhere else.
  */
 export function providersApi(node?: string): ProvidersApi {
   if (!node) return LOCAL
@@ -128,6 +141,15 @@ export function providersApi(node?: string): ProvidersApi {
       connect: (input) => call('local.connect', { ...input }),
       setModel: (input) => call('local.setModel', { ...input }),
       checkTools: (input) => call('local.checkTools', { ...input })
+    },
+    speech: {
+      connections: () => call('speechConnections'),
+      setKey: async (providerId, apiKey, replace) => {
+        await call('setSpeechKey', { providerId, apiKey, replace })
+      },
+      refresh: async (providerId) => {
+        await call('refreshSpeechModels', { providerId })
+      }
     }
   }
 }

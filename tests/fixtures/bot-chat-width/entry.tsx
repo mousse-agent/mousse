@@ -25,7 +25,7 @@ const MESSAGES: BotChatMessage[] = [
   { ...row(5, 'bot', 'Short one.'), at: '2026-11-07T09:01:00.000Z' },
   // Two wide replies with steps (a Steps button in their corner), in one minute: the first without its time, the last with it.
   { ...row(8, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'read', text: 'Read the drive list' }] },
-  { ...row(9, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'search', text: 'Searched the folders' }] }
+  { ...row(9, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'search', text: 'Searched the folders' }, { icon: 'edit', text: 'started thread', highlight: 'Clean up the backup folder', thread: 't1' }] }
 ]
 /** Added for the last step only: a reply with an applet, which takes the whole reply width where bubbles keep a gutter. */
 const WITH_APPLET: BotChatMessage = { ...row(6, 'bot', 'Here it is.'), applets: [{ threadId: 'thread', reference: { appletId: 'applet', revisionId: 'revision', sourceHash: 'hash', title: 'Sudoku hint', description: '' } }] }
@@ -71,6 +71,22 @@ function render(px: number) {
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   /** The middle of a reply's bubble, in page pixels, for a real pointer move. */
   point: (id: string) => { article(id).scrollIntoView({ block: 'center' }); const box = article(id).querySelector('.bot-bubble')!.getBoundingClientRect(); return { x: Math.round(box.left + 40), y: Math.round(box.top + box.height / 2) } },
+  /** Opens a reply's steps, under its time, until they rest. */
+  openSteps: async (id: string) => {
+    article(id).querySelector<HTMLButtonElement>('.bot-worked')!.click()
+    for (let index = 0; index < 2; index++) await frame()
+    await Promise.all(article(id).getAnimations({ subtree: true }).map((move) => move.finished))
+  },
+  /** With them open: whether they are under the time, and whether the pointer finds a step's Open and each tool from corner to corner. */
+  openedSteps: (id: string) => {
+    const found = (button: HTMLElement) => { const box = button.getBoundingClientRect(); return [0.15, 0.5, 0.85].every((part) => button.contains(document.elementFromPoint(box.left + box.width * part, box.top + box.height * part))) }
+    const steps = article(id).querySelector<HTMLElement>('.bot-steps-fold')!
+    return {
+      under: steps.getBoundingClientRect().top >= article(id).querySelector('.bot-worked')!.getBoundingClientRect().bottom,
+      open: Array.from(steps.querySelectorAll<HTMLElement>('.bot-step-open'), found),
+      tools: Array.from(article(id).querySelectorAll<HTMLElement>('.bot-message-actions button'), found)
+    }
+  },
   /** Keyboard focus on a reply's Copy. */
   focusCopy: (id: string) => { article(id).querySelector<HTMLButtonElement>('.bot-message-tools button[aria-label="Copy"]')!.focus(); return document.activeElement?.getAttribute('aria-label') },
   /** Focus on the last control before a reply, so that the next Tab enters it. */
@@ -118,6 +134,8 @@ function render(px: number) {
         }).map((button) => button.getAttribute('aria-label')),
         stepsReachable: (() => { const worked = article(id!).querySelector<HTMLElement>('.bot-worked'); if (!worked) return null; const box = worked.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !!hit && worked.contains(hit) })(),
         hasTime: !!article(id!).querySelector('.bot-bubble-time'),
+        /** How far the time it worked is from the bubble's left. */
+        stepsFrom: (() => { const worked = article(id!).querySelector('.bot-worked'); return worked ? Math.round(worked.getBoundingClientRect().left - article(id!).querySelector('.bot-bubble')!.getBoundingClientRect().left) : null })(),
         unreachable: shown.filter((button) => { const box = button.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !hit || !button.contains(hit) }).map((button) => button.getAttribute('aria-label'))
       } : {})
     }
