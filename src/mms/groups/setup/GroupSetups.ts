@@ -10,6 +10,7 @@ import type { ResolvedPermissions } from '../registerPermissions'
 import { planLines, readPlan, sectionSteps, setupDigest, setupOperation, SetupPlanError } from './plan'
 import type { GroupSetupSection, SetupNames, SetupStepRun } from './section'
 import { SetupStore, type KeptSetup } from './SetupStore'
+import type { GroupCreators } from '../creator/GroupCreators'
 
 export interface GroupSetupsDeps {
   profileId: string
@@ -27,6 +28,8 @@ export interface GroupSetupsDeps {
   /** A personal bot of this owner that this computer runs in that Group already. */
   joined: (groupId: string, mousseBotId: string) => { botId: string; channelId: string } | undefined
   sections: readonly GroupSetupSection[]
+  /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
+  creators?: Pick<GroupCreators, 'give'>
   /** Who reports to whom there now, for a plan that changes it. Undefined: nobody. */
   reporting?: (groupId: string) => { mousseBotId: string; channelId: string; kind: string; reportsTo?: string; powers?: readonly string[] }[] | undefined
   /** A card or its progress changed. */
@@ -321,7 +324,9 @@ export class GroupSetups {
       }
     }
     const shown = { ...plan, channels: plan.channels.map((c) => ({ ...c, name: names.channel(c.key) })) }
-    const lines = planLines(shown, kept.groupName, names, this.deps.sections, kept.there)
+    // Only the bot that proposed it, when it is in the Group it makes: never one that the plan names for it.
+    const creator = this.deps.creators && 'name' in plan.group ? plan.bots.find((bot) => bot.mousseBotId === kept.mousseBotId)?.key : undefined
+    const lines = planLines(shown, kept.groupName, names, this.deps.sections, kept.there, creator)
     const steps: Step[] = [
       ...('name' in plan.group ? [{ id: 'group', text: `Make the Group ${kept.groupName}`, run: (run: Run) => this.makeGroup(run) }] : []),
       ...plan.channels.map((channel): Step => ({
@@ -334,6 +339,13 @@ export class GroupSetups {
         text: `Add ${names.bot(bot.key)} to #${names.channel(bot.channel)}`,
         run: (run) => this.addBot(run, bot)
       })),
+      ...(creator ? [{
+        id: 'creator', text: `Give ${names.bot(creator)} your say in this Group`,
+        run: async (run: Run) => {
+          const { account, groupId, memberId, botId, opId, still } = this.place(run, 'creator')
+          this.deps.creators!.give({ account, groupId, memberId, botId: botId(creator), mousseBotId: kept.mousseBotId, opId }, still)
+        }
+      }] : []),
       ...sectionSteps(plan, names, this.deps.sections).map((step): Step => ({ ...step, run: (run) => step.run(this.place(run, step.id)) }))
     ]
     return { plan, names, lines, steps, digest: setupDigest(kept.setupId, kept.account, plan, lines) }

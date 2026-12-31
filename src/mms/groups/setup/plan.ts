@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { isSetupKey, type GroupSetupPlan, type SetupBot, type SetupChannel, type SetupLines } from '../../../shared/groupSetup'
+import { isSetupKey, type SetupKey, type GroupSetupPlan, type SetupBot, type SetupChannel, type SetupLines } from '../../../shared/groupSetup'
 import { canonicalJson } from '../../integrations/revision'
 import type { GroupSetupSection, SectionStep, SetupNames } from './section'
 
@@ -102,7 +102,7 @@ export function readPlan(value: unknown, sections: readonly GroupSetupSection[])
 }
 
 /** Everything the owner agrees to, in the order it happens. */
-export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = []): SetupLines[] {
+export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupNames, sections: readonly GroupSetupSection[], there: readonly string[] = [], creator?: SetupKey): SetupLines[] {
   const fresh = 'name' in plan.group
   const lines: SetupLines[] = [
     { title: 'Group', lines: [{ text: fresh ? `Make the Group “${groupName}” on Mousse Plus. You own it.` : `Change the Group “${groupName}”.` }] },
@@ -129,6 +129,17 @@ export function planLines(plan: GroupSetupPlan, groupName: string, names: SetupN
         ...(b.about ? [{ text: `What it is told it is for there: ${b.about}` }] : [])
       ])
     })
+  if (creator) {
+    const name = names.bot(creator)
+    lines.push({
+      title: 'Your say in this Group',
+      lines: [
+        { text: `${name} makes this Group for you and has your say inside it, when you ask it something. It reads every channel you can read, also later ones.`, grants: true },
+        { text: `It decides which of your bots gets work, and what it tells in which channel. That can be something from a channel that people there can’t read. It doesn’t ask you each time.`, grants: true },
+        { text: `It gets nothing outside this Group, and your other bots get none of this. You stay in charge and can end it in Group settings.` }
+      ]
+    })
+  }
   for (const section of sections) {
     if (plan.sections[section.id] === undefined) continue
     const own = section.lines(plan.sections[section.id], names)
