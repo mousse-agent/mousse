@@ -45,7 +45,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In a bot's chat, sending a message while you are scrolled up now keeps your place, instead of jumping to the end.
 - A message sent into a running reply lands in its place at once, instead of flickering and jumping.
 - With the info card closed, rest the pointer at the right edge of the window to see it.
-- Groups are two to three times as fast: opening a channel, sending a message and getting a new one. Mousse now keeps its connection to each Group open.
+- Groups are much faster. Opening a channel, sending a message and getting a new one take less than half the time, and the first channel after a start far less. Mousse now keeps its connection to each Group open.
 - Messages in Groups now show when they were sent, with a line for each day.
 - Adding your bot to a Group now takes a few seconds less.
 - When you ask a bot in a Group, it now also sees the channel's latest messages, so you can ask about what was said before.
