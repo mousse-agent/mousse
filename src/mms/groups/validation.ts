@@ -664,7 +664,7 @@ const inputs: Record<GroupMethod, Rule> = {
   ...transferInputs,
   'groups.list': exact({}, { cursor }),
   'groups.info': exact(group, { includeLook: (v) => v === true }),
-  'groups.channels.info': exact(channel),
+  'groups.channels.info': exact(channel, { shown: (v) => v === true }),
   'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
   'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written })
 }

@@ -26,6 +26,8 @@ let profile = 0
 const settle = () => act(async () => new Promise((resolve) => setTimeout(resolve, 0)))
 const line = () => host.querySelector('.chat-conversation-header')!.textContent!
 const UNKNOWN = 'Can’t check who can read this'
+/** Being asked is no failure: it says so, and names nobody. */
+const CHECKING = 'Checking…'
 
 async function open(channelId = 'design') {
   await act(async () => {
@@ -98,8 +100,8 @@ it.each(['reconnecting', 'full'])('hides readers while the watch is %s and waits
   await waiting[0].answer(readers(1, YOU, SAM))
   const live = createStore<{ live: string; read?: unknown }>(() => ({ live: 'on', read: useGroupsStore.getState().view }))
   const Line = () => {
-    const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
-    return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
+    const { audience, checking } = useChannelAudience(useGroupsStore((s) => s.view)!)
+    return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : checking ? CHECKING : UNKNOWN)
   }
   await act(async () => {
     useGroupsStore.setState({ chat: { store: live } as never })
@@ -113,7 +115,7 @@ it.each(['reconnecting', 'full'])('hides readers while the watch is %s and waits
     live.setState({ live: 'on' })
     permissions.permissionsMissed('atlas', true)
   })
-  expect(line()).toBe(UNKNOWN)
+  expect(line()).toBe(CHECKING)
   await waiting.at(-1)!.answer(readers(2, YOU, SAM, JO))
   expect(line()).toBe('Mina,Sam,Jo')
 })
@@ -126,8 +128,8 @@ it('asks for the readers only once the messages of the channel are there', async
   await act(async () => permissions.forgetPermissions('atlas'))
   const chat = createStore<{ live: string; read?: unknown; told?: object }>(() => ({ live: 'on' }))
   const Line = () => {
-    const audience = useChannelAudience(useGroupsStore((s) => s.view)!)
-    return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : UNKNOWN)
+    const { audience, checking } = useChannelAudience(useGroupsStore((s) => s.view)!)
+    return createElement('p', { className: 'chat-conversation-header' }, audience ? audience.readers.map((r) => r.name).join() : checking ? CHECKING : UNKNOWN)
   }
   const asks = waiting.length
   await act(async () => {
@@ -138,6 +140,10 @@ it('asks for the readers only once the messages of the channel are there', async
   const { view } = useGroupsStore.getState()
   await act(async () => chat.setState({ read: { ...view } }))
   expect(waiting).toHaveLength(asks)
+  expect(line()).toBe(CHECKING)
+  // They can't be read, so nobody is asked: that is no check on its way.
+  await act(async () => permissions.goesFirst(Promise.reject(new Error())).catch(() => {}))
+  expect(line()).toBe(UNKNOWN)
   // Nor are its own, while the Group is known to be another one by now.
   await act(async () => chat.setState({ read: view, told: { groupId: 'atlas', revision: String(BigInt(view!.group.revision) + 1n) } }))
   expect(waiting).toHaveLength(asks)
@@ -153,7 +159,7 @@ it('takes the names away as soon as the people changed, before the new answer is
   await open()
   await waiting[0].answer(readers(1, YOU, SAM))
   await act(async () => permissions.permissionsMissed('atlas'))
-  expect(line()).toContain(UNKNOWN)
+  expect(line()).toContain(CHECKING)
   await waiting[1].answer(readers(2, YOU))
   expect(line()).not.toContain('Sam')
 })
@@ -186,7 +192,7 @@ it('names a reader who comes with a bot, and why, as the service says', async ()
   const { waiting, link } = service()
   link()
   await open()
-  expect(line()).toContain(UNKNOWN)
+  expect(line()).toContain(CHECKING)
   await waiting[0].answer(readers(1, YOU, SAM, JO))
   expect(line()).toContain('You, Build, Sam and Jo (Build’s owner) can read this')
 })
@@ -224,20 +230,25 @@ it.each([
   await open()
   await act(async () => lose())
   await waiting[0].answer(readers(1, YOU, SAM))
-  expect(line()).toContain(UNKNOWN)
+  expect(line()).toContain(CHECKING)
   await waiting[1].answer(readers(2, YOU, JO))
   expect(line()).toContain('Jo (Build’s owner)')
 })
 
-it('does not fall back to the Group’s details before the service said whether it can tell', async () => {
-  let features!: (value: { methods: string[] }) => void
-  permissions.linkPermissions(((method: string) =>
-    method === 'groups.features' ? new Promise((resolve) => (features = resolve as never)) : new Promise(() => {})) as never, ['groups.features', 'groups.audience'])
+it('names the readers before it is known what else works in the Group', async () => {
+  const asked: string[] = []
+  let answer!: (value: GroupAudience) => void
+  permissions.linkPermissions(((method: string) => {
+    asked.push(method)
+    return new Promise((resolve) => method === 'groups.audience' && (answer = resolve as never))
+  }) as never, ['groups.features', 'groups.audience', 'groups.approvals.list'])
   await open()
-  expect(line()).toContain(UNKNOWN)
-  // This Group’s own server can't tell: then its confirmed members are named.
-  await act(async () => features({ methods: [] }))
-  expect(line()).toContain('Jo can read this')
+  // Not the members of the Group's details either: the service is the one that says it.
+  expect(line()).toContain(CHECKING)
+  expect(asked).toEqual(['groups.audience'])
+  await act(async () => answer(readers(1, YOU, SAM)))
+  expect(line()).toContain('You, Build and Sam can read this')
+  expect(asked).toContain('groups.features')
 })
 
 it('offers nothing private on a service that does not say what works in each Group', () => {

@@ -1,6 +1,7 @@
 import type { GroupAudience, GroupReader } from '../../../shared/groupPermissions'
 
 export const CANT_CHECK = 'Can’t check who can read this right now.'
+export const CHECKING = 'Checking…'
 
 /** Who can read, in words. `why` in brackets is for those the person did not choose. */
 export function because({ why, botId }: GroupReader, bots: GroupAudience['bots']): string {
