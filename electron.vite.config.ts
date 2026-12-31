@@ -101,8 +101,6 @@ const config = defineConfig({
             }
           }
         ],
-        // By default the bundler removes dead code last, which prints the code again and undoes compactMainPlugin.
-        output: { minify: false },
         input: {
           index: resolve(__dirname, 'src/main/index.ts'),
           cli: resolve(__dirname, 'src/main/cli.ts'),
