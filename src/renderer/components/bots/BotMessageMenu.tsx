@@ -37,7 +37,7 @@ export function BotMessageMenu({ speechKey, botId, words, attachments, copied, r
   if (!items.length) return null
   return <div className="bot-message-corner"><span className="bot-message-corner-tools">
     {(reading || failed) && <ReadAloudButton speechKey={speechKey} markdown={words} botId={botId} attachments={attachments} />}
-    <RowMenu label="Message actions" icon={ChevronDown} iconSize={16} buttonClassName="bot-message-arrow" placement="beside" within=".chat-transcript" items={items}
+    <RowMenu label="Message actions" icon={ChevronDown} iconSize={16} buttonClassName="bot-message-arrow" menuClassName="bot-message-menu" placement="beside" within=".chat-transcript" items={items}
       {...(onReact ? { head: (close) => <MenuReactions current={reaction} onPick={(emoji) => { close(); onReact(toggled(reaction, emoji)) }} /> } : {})} />
   </span></div>
 }

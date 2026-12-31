@@ -212,7 +212,10 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-message-corner > .bot-message-corner-tools { --fade: 18px; position: sticky; top: 0; display: flex; align-items: center; justify-content: flex-end; gap: 2px; box-sizing: border-box; width: fit-content; height: 31px; margin-left: auto; padding: 4px 6px 0 var(--fade); border-radius: inherit; border-bottom-right-radius: 0; background: linear-gradient(to left, var(--bot-bubble-fill) calc(100% - var(--fade)), transparent); opacity: 0; transition: opacity .12s; }
 :is(.bot-bubble:hover > .bot-message-corner, .bot-message-corner:has(:focus-visible, [aria-expanded='true'], [data-read-aloud])) > .bot-message-corner-tools { opacity: 1; }
 .bot-message-corner button { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 6px; color: var(--text-secondary); pointer-events: auto; }
-.bot-message-corner button:is(:hover, [aria-expanded='true']) { background: color-mix(in srgb, var(--text-secondary) 12%, transparent); color: var(--text-primary); }
+.bot-message-corner button:is(:hover, [aria-expanded='true']) { color: var(--text-primary); }
+/* Its menu is as round and as roomy as the chat's other pop-ups. */
+.row-menu.bot-message-menu { padding: 5px; border-radius: 12px; }
+.bot-message-menu .row-menu-item { height: 32px; gap: 9px; border-radius: 8px; font-size: 13px; }
 /* A bubble of one line: the arrow stands in the time's place, which is the room its words leave (bubbleTime.ts). */
 @container (max-height: 48px) { .bot-message-corner > .bot-message-corner-tools { --fade: 6px; min-width: calc(var(--bot-time-room, 0px) + 12px); height: 100%; padding-top: 0; border-radius: inherit; } }
 /* A word or two leaves it room. */
@@ -220,7 +223,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 /* A reply that starts with code: beside the code's own buttons, which leave it room. */
 .bot-message .bot-markdown > :first-child > [data-streamdown='code-block']:first-child div:has(> [data-streamdown='code-block-actions']) { right: 14px; }
 .bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner > .bot-message-corner-tools { height: 44px; padding-top: 0; background: none; }
-.bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner :is(.bot-message-arrow, [data-read-aloud]):not(:hover, [aria-expanded='true']) { background: var(--bot-bubble-fill); }
+.bot-bubble:has(.bot-markdown > :first-child > [data-streamdown='code-block']:first-child) > .bot-message-corner :is(.bot-message-arrow, [data-read-aloud]) { background: var(--bot-bubble-fill); }
 /* On a picture, as the carousel's arrows. */
 .bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner > .bot-message-corner-tools { height: 38px; padding: 8px 8px 0 0; background: none; }
 .bot-bubble:has(> .bot-reply-media:first-child) > .bot-message-corner :is(.bot-message-arrow, [data-read-aloud]) { border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .5); }

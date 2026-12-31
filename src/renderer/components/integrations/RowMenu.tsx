@@ -27,13 +27,13 @@ export interface RowMenuItem {
 
 /**
  * Overflow menu for a row's secondary actions. Choosing an item puts focus back on the button first, so a dialog the
- * item opens returns focus there when it closes. `icon` replaces the "more" icon, and the label is then its tooltip. `buttonClassName` replaces the settings icon button's look, and
+ * item opens returns focus there when it closes. `icon` replaces the "more" icon, and the label is then its tooltip. `buttonClassName` replaces the settings icon button's look, `menuClassName` adds to the menu's, and
  * `trigger` replaces the "more" icon with visible content (a text button such as "Add device"). `placement` is where the
  * menu opens: under the button's end by default, under its start for a trigger at a list's left edge; `within`, the
  * element around the button it stays inside (it closes once the button is scrolled out of it). `head` stands above the
  * items (a message's quick reactions) and moves the focus between its own buttons; Up and Down past them reach the items.
  */
-export function RowMenu({ label, items, disabled, buttonClassName = 'settings-icon-btn', iconSize = 14, icon: Icon, trigger, placement = 'below-end', within, head }: {
+export function RowMenu({ label, items, disabled, buttonClassName = 'settings-icon-btn', iconSize = 14, icon: Icon, trigger, placement = 'below-end', within, head, menuClassName }: {
   label: string
   items: RowMenuItem[]
   disabled?: boolean
@@ -44,6 +44,7 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
   placement?: FloatingPlacement
   within?: string
   head?: (close: () => void) => ReactNode
+  menuClassName?: string
 }) {
   const [open, setOpen] = useState(false)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -110,7 +111,7 @@ export function RowMenu({ label, items, disabled, buttonClassName = 'settings-ic
       {trigger ?? (Icon ? <Icon size={iconSize} aria-hidden="true" /> : <MoreHorizontal size={iconSize} aria-hidden="true" />)}
     </button>
     {open && <FloatingPortal>
-      <div ref={panelRef} className="row-menu" role="menu" aria-label={label} style={style}>
+      <div ref={panelRef} className={`row-menu${menuClassName ? ` ${menuClassName}` : ''}`} role="menu" aria-label={label} style={style}>
         {head && <div ref={headRef} className="row-menu-head" onKeyDown={(event) => { if (!event.defaultPrevented) move(event) }}>{head(close)}</div>}
         {items.map((item) => <Fragment key={item.label}>{item.separated && <div className="row-menu-line" role="separator" />}<button
           type="button"
