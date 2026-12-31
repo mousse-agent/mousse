@@ -385,13 +385,14 @@ export function withNewerTimes(incoming: Thread[], held: readonly Thread[]): Thr
   return out ?? incoming
 }
 
-/** Whether two rows count the same pull requests, each in the same state. */
+/** Whether two rows count the same pull requests, each in the same state with its checks as far. */
 function samePullRequestRows(left: Thread, right: Thread): boolean {
   if (left.pullRequest?.url !== right.pullRequest?.url) return false
   const a = left.pullRequests ?? []
   const b = right.pullRequests ?? []
   return a.length === b.length && a.every((entry, index) =>
-    entry.url === b[index].url && entry.state === b[index].state && entry.isDraft === b[index].isDraft && entry.title === b[index].title)
+    entry.url === b[index].url && entry.state === b[index].state && entry.isDraft === b[index].isDraft && entry.title === b[index].title &&
+    JSON.stringify(entry.checkCounts) === JSON.stringify(b[index].checkCounts))
 }
 
 /** Skip sidebar updates when a protocol event/reconciliation returns the same list. */

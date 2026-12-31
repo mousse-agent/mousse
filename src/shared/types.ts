@@ -2046,11 +2046,13 @@ export interface Thread {
   /** The pull request this thread created, started from, or watches; set by the daemon, never inferred from a branch name. */
   pullRequest?: ThreadPullRequestLink
   /**
-   * Every pull request the thread has been linked to, oldest first, with its state as last read, for the sidebar's count.
-   * Written when a link is made and when the app reads, merges or closes one of them. Read through `threadPullRequestsOf`,
-   * which counts the `pullRequest` of a thread linked before this list was kept.
+   * Every pull request of the thread, oldest first, with its state and checks as last read: those it was linked to, and
+   * those that came from what was pushed in it (`ThreadPullRequestService`). Read through `threadPullRequestsOf`, which
+   * counts the `pullRequest` of a thread linked before this list was kept.
    */
   pullRequests?: import('./pullRequests').ThreadPullRequestSummary[]
+  /** The addresses of pull requests the person unlinked: what the thread pushed does not list them again. */
+  unlinkedPullRequests?: string[]
   /**
    * The latest reply of the thread's agent as one clipped line of plain text (`replyPreviewText`), for its sidebar row.
    * Written when a turn ends; absent until the first turn that ends with this field known.

@@ -478,10 +478,18 @@ export function sameLinkedPullRequest(link: Pick<ThreadPullRequestLink, 'host' |
   return link.number === other.number && link.host.toLowerCase() === other.host.toLowerCase() && link.nameWithOwner.toLowerCase() === other.nameWithOwner.toLowerCase()
 }
 
+/** What the counts of a pull request's checks say together: one that failed counts before those still running. */
+export function checkStateOf({ failed, pending, total }: GitPullRequestInfo['checkCounts']): PullRequestCheckState {
+  return failed > 0 ? 'failing' : pending > 0 ? 'pending' : total > 0 ? 'passing' : 'none'
+}
+
+/** Where a pull request stands, as every read of the host says it. */
+export type PullRequestStanding = Pick<GitPullRequestInfo, 'url' | 'title' | 'state' | 'isDraft' | 'checkCounts'>
+
 /**
- * A pull request a thread has been linked to, as its sidebar row shows it (`Thread.pullRequests`). Kept in the thread's
- * own metadata, so the list never asks the host. `state` and `title` are as last read: at the link, or when the app read,
- * merged or closed it since.
+ * A pull request of a thread, as its sidebar row and side card show it (`Thread.pullRequests`): one it was linked to, or
+ * one that came from what it pushed. Kept in the thread's own metadata, so the list never asks the host. `title`,
+ * `state` and `checkCounts` are as the host last said; no `checkCounts` means it has no checks.
  */
 export interface ThreadPullRequestSummary {
   number: number
@@ -490,6 +498,7 @@ export interface ThreadPullRequestSummary {
   title?: string
   state?: GitPullRequestInfo['state']
   isDraft?: true
+  checkCounts?: GitPullRequestInfo['checkCounts']
 }
 
 /** The most pull requests a thread keeps in its list; past it the oldest leaves. */
@@ -499,12 +508,13 @@ const SUMMARY_TITLE_CHARS = 120
 const sameUrl = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
 
 /** What the host said about a pull request, as a summary's fields. */
-export function pullRequestSummaryFields(info: { title?: string; state?: GitPullRequestInfo['state']; isDraft?: boolean }): Pick<ThreadPullRequestSummary, 'title' | 'state' | 'isDraft'> {
+export function pullRequestSummaryFields(info: Partial<PullRequestStanding>): Pick<ThreadPullRequestSummary, 'title' | 'state' | 'isDraft' | 'checkCounts'> {
   const title = info.title?.replace(/\s+/g, ' ').trim()
   return {
     ...(title ? { title: [...title].length > SUMMARY_TITLE_CHARS ? `${[...title].slice(0, SUMMARY_TITLE_CHARS - 1).join('')}…` : title } : {}),
     ...(info.state ? { state: info.state } : {}),
-    ...(info.isDraft ? { isDraft: true as const } : {})
+    ...(info.isDraft ? { isDraft: true as const } : {}),
+    ...(info.checkCounts?.total ? { checkCounts: info.checkCounts } : {})
   }
 }
 
@@ -522,13 +532,14 @@ export function withThreadPullRequest(list: readonly ThreadPullRequestSummary[],
   if (at < 0) return [...list, entry].slice(-MAX_THREAD_PULL_REQUESTS)
   const merged = { ...list[at], ...entry }
   if (entry.state && !entry.isDraft) delete merged.isDraft
+  if (entry.state && !entry.checkCounts) delete merged.checkCounts
   const next = list.slice()
   next[at] = merged
   return next
 }
 
 /**
- * Every pull request the thread has been linked to, oldest first. A thread linked before the list was kept has only its
+ * Every pull request of the thread, oldest first. A thread linked before the list was kept has only its
  * `pullRequest`; that link counts as its one entry.
  */
 export function threadPullRequestsOf(thread: { pullRequest?: ThreadPullRequestLink; pullRequests?: ThreadPullRequestSummary[] }): ThreadPullRequestSummary[] {
@@ -536,6 +547,17 @@ export function threadPullRequestsOf(thread: { pullRequest?: ThreadPullRequestLi
   const link = thread.pullRequest
   if (!link || list.some((entry) => sameUrl(entry.url, link.url))) return list
   return [...list, summaryOfLink(link)]
+}
+
+/**
+ * A pull request as read here before, with the state and checks the thread's list has now: the service keeps those right,
+ * and hears of every read. One the thread does not list stays as read.
+ */
+export function asListed<T extends GitPullRequestInfo>(pullRequest: T, listed: readonly ThreadPullRequestSummary[]): T {
+  const entry = listed.find((known) => sameUrl(known.url, pullRequest.url))
+  if (!entry?.state) return pullRequest
+  const checkCounts = entry.checkCounts ?? { passed: 0, failed: 0, pending: 0, waiting: 0, total: 0 }
+  return { ...pullRequest, state: entry.state, isDraft: entry.isDraft === true, checkCounts, checks: checkStateOf(checkCounts) }
 }
 
 /**

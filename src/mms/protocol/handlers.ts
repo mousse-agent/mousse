@@ -59,13 +59,14 @@ import type { ExternalEffect, ThreadAction } from '../../shared/threadActions'
 import type { ThreadWorkspaceMetadata } from '../../shared/workspace'
 import type { SpareWorktrees, StorageWorktreeList } from '../../shared/storage'
 import { COMMIT_SHA } from '../../shared/pullRequestFiles'
-import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { parseRepositoryPage, pullRequestIdentityKey, sameLinkedPullRequest, type GitPullRequestInfo, type PullRequestDetail, type PullRequestIdentity, type PullRequestMergeMethod, type PullRequestPushTarget, type PullRequestStanding, type RepositoryIdentity, type ThreadPullRequestLink } from '../../shared/pullRequests'
 import type { IssueDetail } from '../../shared/issues'
 import { parsePullRequestChange, type PullRequestChange } from '../../shared/pullRequestChanges'
 import { PULL_REQUEST_EXISTS, PullRequestReadError } from '../git/GitHubCodeHost'
 import { GUIDE_LIMITS } from '../git/pullRequestGuide'
 import { PullRequestChangeError } from '../git/githubChanges'
 import { PullRequestThreadError, PullRequestThreadService } from '../git/PullRequestThreadService'
+import { threadPushes } from '../git/threadPushes'
 import { PullRequestWatchError } from '../git/PullRequestWatchService'
 import type { ChatMessage, FileGrepResponse, FileSearchResponse, FollowedFolder, GitChangesResult, GitCommitSelection, GitHeadsResult, GitIncludeRequest, GitRestoreRevertedResult, GitOperationKind, GitOperationOptions, GitPullStrategy, GitStatusSnapshot, NewThreadChoice, OrchestratorSendInput, OrchestratorSendRequest, ScheduledJob, ScheduledSettings, ScheduledThreadEventTrigger, Thread, ThreadEventKind, ThreadSearchResult } from '../../shared/types'
 import { WORKSPACE_CHANGED_MESSAGE, isProjectShellAgentId } from '../../shared/types'
@@ -1428,7 +1429,7 @@ async function readPullRequestDetailByIdentity(
  * Writes a thread's link. The same pull request keeps its watch; a different one ends the old watch (with its line), since
  * a watch belongs to the pull request it began on and must not resume later with an old cutoff and a backlog.
  */
-function writeThreadLink(ctx: HandlerContext, threadId: string, next: ThreadPullRequestLink, info: Pick<GitPullRequestInfo, 'title' | 'state' | 'isDraft'>): Thread {
+function writeThreadLink(ctx: HandlerContext, threadId: string, next: ThreadPullRequestLink, info: PullRequestStanding): Thread {
   const previous = ctx.mms.threads.getThread(threadId)?.pullRequest
   if (!sameLinkedPullRequest(previous, next)) ctx.mms.pullRequestWatch.onEnded(threadId, 'unlinked')
   return ctx.mms.threads.updateThreadMeta(threadId, { pullRequest: next }, { pullRequestInfo: info })
@@ -1447,18 +1448,6 @@ async function linkOriginThread(ctx: HandlerContext, threadId: string | null, ro
     ctx.emitEvent?.('threads.updated', { threads: ctx.mms.threads.listAllThreads() })
   } catch {
     // Left unlinked; see above.
-  }
-}
-
-/**
- * Keeps what the host just said about pull requests on the threads linked to them, for the sidebar's count and its
- * tooltip. A thread list push follows only when a thread changed (the store announces it). Never fails the read.
- */
-function notePullRequestStates(ctx: HandlerContext, infos: ReadonlyArray<Pick<GitPullRequestInfo, 'url' | 'title' | 'state' | 'isDraft'>>): void {
-  try {
-    ctx.mms.threads.notePullRequestStates(infos)
-  } catch {
-    // The state shown stays as it was until the next read.
   }
 }
 
@@ -6618,7 +6607,9 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const threadId = asOptionalString(p.threadId, 256)
       const prTarget = workspace && threadId ? await pullRequestPushTarget(ctx, threadId, root) : null
       const toPullRequest = prTarget?.remote && prTarget.branch ? { toRemote: prTarget.remote, toBranch: prTarget.branch } : {}
+      const startedAt = Date.now()
       await followedGitAction(ctx, p, root, 'push', (request) => ctx.mms.gitService.push(root, gitUserAction(ctx, 'Push'), { expectedBranch, ...toPullRequest, ...request }))
+      if (threadId) void threadPushes.made(threadId, root, startedAt)
       // A push sends commits. A thread's files that are not committed are not in them, and it says so.
       const uncommitted = workspace ? (await workspaceGitAsync(root, ['status', '--porcelain', '--untracked-files=all']).catch(() => '')).split(/\r?\n/).filter(Boolean).length : 0
       const notice = uncommitted ? uncommittedNotPushedNotice(uncommitted) : undefined
@@ -6878,7 +6869,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
         asOptionalString(p.branch, 512),
         { force: asOptionalBoolean(p.force, 'force') === true }
       )
-      if (lookup.state === 'found') notePullRequestStates(ctx, [lookup.pullRequest, ...(lookup.others ?? [])])
       return { lookup }
     }
     case 'pullRequests.detail': {
@@ -6887,13 +6877,11 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const number = asBoundedInt(p.number, 'number', { min: 1, max: Number.MAX_SAFE_INTEGER })
       await materializeRequestedWorkspace(ctx, p)
       const detail = await readPullRequestDetail(ctx, pullRequestFolder(ctx, p), number, asOptionalBoolean(p.force, 'force') === true)
-      notePullRequestStates(ctx, [detail])
       return { detail }
     }
     case 'pullRequests.view': {
       const { identity, force } = await viewedIdentity(ctx, params, 'pull request')
       const detail = await readPullRequestDetailByIdentity(ctx, identity, force)
-      notePullRequestStates(ctx, [detail])
       return { detail }
     }
     case 'issues.view': {
@@ -6906,7 +6894,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       }
       if (issue) return { issue }
       const pullRequest = await readPullRequestDetailByIdentity(ctx, identity, force)
-      notePullRequestStates(ctx, [pullRequest])
       return { pullRequest }
     }
     case 'pullRequests.choices': {
@@ -7094,7 +7081,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const method = isMergeMethod(p.method) ? p.method : await codeHost.defaultMergeMethod(root) ?? 'squash'
       try {
         const pullRequest = await codeHost.mergePullRequest(root, number, { method, ...(headSha ? { headSha } : {}) }, gitUserAction(ctx, 'Merge pull request'))
-        notePullRequestStates(ctx, [pullRequest])
         return { pullRequest, method }
       } catch (error) {
         throw new DomainRpcError('pull_request_merge_failed', error instanceof Error ? error.message : String(error), { number })
@@ -7107,7 +7093,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       await materializeRequestedWorkspace(ctx, p)
       try {
         const pullRequest = await ctx.mms.gitService.codeHost.closePullRequest(pullRequestFolder(ctx, p), number, gitUserAction(ctx, 'Close pull request'))
-        notePullRequestStates(ctx, [pullRequest])
         return { pullRequest }
       } catch (error) {
         throw new DomainRpcError('pull_request_close_failed', error instanceof Error ? error.message : String(error), { number })
@@ -7163,7 +7148,6 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const request = repositoryListRequest(p)
       const root = pullRequestFolder(ctx, p)
       const list = await asDomainError(() => ctx.mms.gitService.codeHost.readRepositoryList(root, request, { force: asOptionalBoolean(p.force, 'force') === true }))
-      notePullRequestStates(ctx, Object.values(list.parts).flatMap(({ rows }) => rows.filter((row) => row.kind === 'pull')))
       return { list }
     }
     case 'pullRequests.resolve': {

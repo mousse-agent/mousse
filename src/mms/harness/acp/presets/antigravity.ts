@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, relative } from 'node:path'
 import { harnessAppError } from '../../../../shared/harness/types'
 import type { ProviderCapabilities } from '../../adapter'
+import { threadGitEnv } from '../../../git/threadPushes'
 import { ACP_BASE_CAPABILITIES } from '../capabilities'
 import { connectAcpProcess, treeKilledChild, type AcpConnectionFactory, type AcpLaunchRequest } from '../connection'
 import type { AcpQuirks } from '../quirks'
@@ -170,7 +171,7 @@ export function antigravityConnectionFactory(options: AntigravityLaunchOptions):
     // A process group on POSIX, so Stop ends the agent's helpers with it (`treeKilledChild`). A single request's tree
     // is its place's (a job, or a group with its watcher).
     const child = place ? options.spawnOneShot!(request.cwd!, { command: binary, args, env: launchEnv }) : spawn(binary, args, {
-      env: launchEnv,
+      env: { ...launchEnv, ...(request.purpose === 'turn' && !request.bot ? threadGitEnv(request.threadId ?? null, launchEnv) : {}) },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       detached: process.platform !== 'win32'

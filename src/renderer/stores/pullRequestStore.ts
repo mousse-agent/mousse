@@ -2,6 +2,8 @@ import { useEffect, useMemo } from 'react'
 import { create } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
 import {
+  asListed,
+  checkStateOf,
   parseRepositoryPage,
   pullRequestIdentityKey,
   sameLinkedPullRequest,
@@ -17,6 +19,7 @@ import {
   type PullRequestRef,
   type PullRequestScope,
   type ThreadPullRequestLink,
+  type ThreadPullRequestSummary,
   type ViewedPullRequest
 } from '../../shared/pullRequests'
 import type { IssueDetail, IssueLabel } from '../../shared/issues'
@@ -676,11 +679,15 @@ export interface LinkedElsewhere {
   detail: PullRequestDetail
 }
 
+/** What the thread's list last said, by thread, folder and branch: the first of the surfaces open there reads for all. */
+const heardNews = new Map<string, string>()
+
 /**
  * The pull request of a thread's folder. A pull request the thread is linked to is read by its number there, and counts
  * only when the answer is of the repository the link names; otherwise the link is read by that repository (`elsewhere`).
  * A thread with no link of the folder's repository finds its pull request by its branch, and an open one found that way
- * is read in full too. Everything shares the store's flights and its 60 s age.
+ * is read in full too. Everything shares the store's flights and its 60 s age. The state and checks of a pull request
+ * the thread lists are the list's, and it is read again when the list says something new.
  */
 export function useThreadPullRequest(input: {
   path: string | null
@@ -693,7 +700,37 @@ export function useThreadPullRequest(input: {
   link?: ThreadPullRequestLink | null
   /** The linked thread when it is on another computer: a link to another repository is read there first. */
   remoteThreadId?: string | null
+  /** The pull requests of the thread, as its row in the list has them. */
+  listed: readonly ThreadPullRequestSummary[]
 }): ThreadPullRequestView {
+  const view = useReadPullRequest(input)
+  const { path, branch, projectId, threadId, listed } = input
+  const news = listed.map(({ url, state, isDraft, checkCounts }) => [url, state, isDraft, checkCounts && checkStateOf(checkCounts)].join(' ')).join('\n')
+  const shownNumber = view.detail?.number ?? null
+  useEffect(() => {
+    if (!path || !branch) return
+    const place = `${threadId ?? ''} ${pullRequestKey(path, branch)}`
+    const before = heardNews.get(place)
+    heardNews.set(place, news)
+    if (before === undefined || before === news) return
+    const scope = { force: true, projectId: projectId ?? undefined, threadId: threadId ?? undefined }
+    void refreshPullRequest(path, branch, scope)
+    if (shownNumber !== null) void refreshPullRequestDetail(path, shownNumber, scope)
+  }, [path, branch, projectId, threadId, news, shownNumber])
+  return useMemo(() => {
+    const { lookup, detail, elsewhere } = view
+    return {
+      ...view,
+      lookup: lookup?.state === 'found'
+        ? { ...lookup, pullRequest: asListed(lookup.pullRequest, listed), ...(lookup.others ? { others: lookup.others.map((other) => asListed(other, listed)) } : {}) }
+        : lookup,
+      detail: detail && asListed(detail, listed),
+      elsewhere: elsewhere && { ...elsewhere, detail: asListed(elsewhere.detail, listed) }
+    }
+  }, [view, listed])
+}
+
+function useReadPullRequest(input: Omit<Parameters<typeof useThreadPullRequest>[0], 'listed'>): ThreadPullRequestView {
   const { path, branch, projectId = null, threadId = null, tracked = true } = input
   const link = input.link ?? null
   const ownKey = path && link ? pullRequestDetailKey(path, link.number) : null

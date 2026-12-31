@@ -5,6 +5,7 @@ import type { Project, Thread, ThreadActivityState } from '../../../shared/types
 import type { ListsStatus } from '../../../shared/bridge/liveLists'
 import type { ThreadGoal, ThreadGoalState } from '../../../shared/threadGoal'
 import { projectOriginOf } from '../../../shared/projectGroups'
+import { MAX_THREAD_PULL_REQUESTS, type ThreadPullRequestSummary } from '../../../shared/pullRequests'
 import { parseThreadHide } from '../../../shared/threadHide'
 
 /**
@@ -157,6 +158,12 @@ function goalRow(raw: unknown): ThreadGoal | undefined {
 
 export { isListedComputer } from '../../../shared/net/listedComputer'
 
+/** The thread's pull requests as the other computer lists them; one without an address or number is left out. */
+function pullRequestRows(raw: unknown): ThreadPullRequestSummary[] {
+  return (Array.isArray(raw) ? raw.slice(0, MAX_THREAD_PULL_REQUESTS) : [])
+    .filter((entry) => isRecord(entry) && typeof entry.url === 'string' && typeof entry.number === 'number' && typeof entry.nameWithOwner === 'string') as ThreadPullRequestSummary[]
+}
+
 /** One thread row of a (qualified) lists snapshot as a row of the merged lists, with its place. */
 export function threadRow(
   raw: Record<string, unknown>,
@@ -216,6 +223,8 @@ export function threadRow(
   // Its last message did not start there: said here with the same Retry.
   if (isRecord(raw.setupFailure) && typeof raw.setupFailure.reason === 'string' && typeof raw.setupFailure.at === 'string')
     row.setupFailure = raw.setupFailure as unknown as Thread['setupFailure']
+  const pullRequests = pullRequestRows(raw.pullRequests)
+  if (pullRequests.length) row.pullRequests = pullRequests
   if (context.notShared) row.notShared = true
   else if (context.offline) row.offline = true
   return row

@@ -12,6 +12,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
 - Adding your bot to a Group no longer stops halfway now and then with "Can’t confirm yet. Try again to finish." while the bot stays off.
 - Messages in Groups are shown with their formatting: bold, lists, links, code, quotes and tables, from bots and from people. File names and line breaks stay as typed.
+- A thread now lists every pull request that came from it by itself, also one you or a helper opened in the terminal. Its icon shows whether it is open, merged or closed, and the side card shows how many checks have finished while they run.
 - A bot's reply has one arrow in its corner for reactions, Reply, Copy and Read aloud. In a bot's chat and in Groups, double-click a word to select it, or the space beside a message to reply.
 - The line that shows what an agent is doing is calmer: each step stays long enough to read, and only the words that change move. "Thinking…" now shimmers, and stays in place until the reply starts.
 - Replies in threads are now written smoothly, word by word, and the page rises with them instead of jumping a paragraph at a time. A very long reply that arrives all at once still shows by paragraph. The setting is now called Smooth replies.

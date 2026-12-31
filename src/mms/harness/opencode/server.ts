@@ -58,6 +58,7 @@ export function spawnOpencodeServer(env: InstanceEnv, launch: OpencodeLaunch, si
   const child: ChildProcess = spawnHarness(env, 'opencode-serve', launch.command, [...launch.args, 'serve', '--stdio', '--hostname', '127.0.0.1', '--port', '0'], {
     stdio: ['pipe', 'pipe', 'pipe'],
     cwd: launch.cwd,
+    gitThread: null,
     extraEnv: { ...launch.env, OPENCODE_PASSWORD: password }
   })
   const untrack = launch.track?.()

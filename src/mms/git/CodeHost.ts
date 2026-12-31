@@ -14,7 +14,9 @@ import type {
   PullRequestIdentity,
   PullRequestListItem,
   PullRequestMergeMethod,
-  RepositoryIdentity
+  PullRequestStanding,
+  RepositoryIdentity,
+  ThreadPullRequestSummary
 } from '../../shared/pullRequests'
 import type { RepositoryListRead, RepositoryListRequest } from '../../shared/repositoryLists'
 
@@ -26,6 +28,16 @@ export interface LinkSubject {
   readonly title: string
   readonly body: string
 }
+
+/** A branch as it was pushed: the repository it went to, its name there, the commit it was left at, and when, in ms. */
+export interface PushedBranch {
+  nameWithOwner: string
+  branch: string
+  commit: string
+  at: number
+}
+
+export type FoundPullRequest = PullRequestStanding & Pick<ThreadPullRequestSummary, 'number' | 'nameWithOwner'>
 
 export interface LinkSubjectQuery {
   readonly host: string
@@ -40,6 +52,18 @@ export interface LinkSubjectQuery {
  * command's working folder: shared reads are keyed by the repository, not by folder.
  */
 export interface CodeHost {
+  /**
+   * Tells `listener` what every read here says about pull requests, once per answer of the host (a value served again
+   * from a cache is not told again), with when it was asked: of two answers, the one asked for later is newer. Returns
+   * how to stop.
+   */
+  onPullRequests(listener: (standings: readonly PullRequestStanding[], askedAt: number) => void): () => void
+  /**
+   * In one request to `host`: for each of `pushes`, the pull requests from that branch that hold the pushed commit and
+   * were not over before it, in the order given; and where the pull requests at `urls` stand, which only `onPullRequests` tells. Not cached; a repository
+   * that is gone has none, any other failure throws as a detail read does.
+   */
+  followPullRequests(host: string, pushes: readonly PushedBranch[], urls: readonly string[]): Promise<FoundPullRequest[][]>
   /** Host and `owner/repo` of the folder's repository; cached for 10 minutes per folder. */
   repositoryIdentity(cwd: string): Promise<RepositoryIdentity>
   /**
