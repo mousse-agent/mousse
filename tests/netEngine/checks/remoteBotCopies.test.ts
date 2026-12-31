@@ -104,7 +104,8 @@ describe('bots of another computer on the viewing computer', () => {
     await fabric.connect(viewer, ownerOnViewer)
     await vi.waitFor(() => expect(writing()).toEqual(['Restarting the second server']), { timeout: 30_000 })
 
-    say(keeper, 'Both servers are up.')
+    // The message names the text it was made from, as a bot's own answer does: that text is no longer being written.
+    owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Both servers are up.', threadId: home, transcriptMessageId: 'm_reply_copies' })
     await vi.waitFor(() => expect(heard).toContain('message: Both servers are up.'), { timeout: 20_000 })
     expect(writing()).toEqual([])
     await new Promise((resolve) => setTimeout(resolve, 500))
