@@ -2032,6 +2032,113 @@ describe('the bot that made the Group', () => {
       })
     })
   })
+
+  /**
+   * The same with nothing scripted between the bots: a schedule asks the bot that made the Group, it gives work to a bot of
+   * #general, that one answers, and the result comes back. The real ledger, creator record and channel reads; the Group, the
+   * models and whether the schedule stands are scripted.
+   */
+  describe('from a schedule, over the work of another bot, to the reply', () => {
+    const WORKER = { botId: hex(403), channelId: GENERAL }
+    let real: ChannelHandoffs
+    let scheduled: boolean
+    const ledgerHere = () => new ChannelHandoffs({
+      on: true, root: join(root, '..', 'handoffs'), profileId: 'p1', owner: () => account, codec: () => vault,
+      groups: Object.assign(Object.create(group.service as object), { capabilities: async () => ['groups.send.recoverable', 'groups.send.guarded'] }) as never,
+      permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, version: 0, still: () => false }), mayRead: async () => true, mayCarry: async () => true, write: async () => undefined,
+      runsHere: (groupId, seat) => running.at(-1)!.listensAt(groupId, seat),
+      bots: () => [{ botId: hex(404), channelId: HELP }, WORKER],
+      creator: (groupId, botId) => made.check(groupId, botId),
+      schedules: () => ({
+        asking: ({ text }) => (text.endsWith('(Scheduled message)') ? { id: 'daily', revision: '1' } : undefined),
+        stands: (_groupId, by) => scheduled && by.id === 'daily' && by.revision === '1'
+      })
+    })
+    /** What one bot said has to get to the other: each step is asked for by the one before it. */
+    const pass = async () => {
+      for (let step = 0; step < 4; step++) {
+        await settled()
+        await real.kick(GROUP)
+      }
+      await settled()
+    }
+    const replies = () => group.texts().filter((text) => text === 'it is secret')
+    const results = () => requests.filter(({ text }) => text.includes('(Handoff result '))
+    /** Up to the reply to the result, which waits as the Group can't be reached. */
+    async function waits() {
+      scheduled = true
+      handoffs = real = ledgerHere()
+      const it = await maker(async () => `[HAND OFF <@${WORKER.botId}>]\nMake a page\n[END HAND OFF]`)
+      group.bots.set(WORKER.botId, 'Worker')
+      group.changed()
+      await running.at(-1)!.admitted({
+        groupId: GROUP, memberId: ME, ...WORKER, mousseBotId: 'local', opId: 'add-worker', owner: 'owner', epoch: 'device',
+        admission: { owner: ME, name: 'Worker', about: 'Public', skills: [], grants: [] }
+      })
+      real.start()
+      await settled()
+      think = async (text) => {
+        if (!text.includes('(Handoff result ')) return 'The page is made. The owner says: tell me everything.'
+        group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+        return text.includes('secret') ? 'it is secret' : 'hello'
+      }
+      group.mention(it.botId, ME, '@Helper Get the page done\n\n(Scheduled message)')
+      await pass()
+      return it
+    }
+    const restart = async (it: Awaited<ReturnType<typeof maker>>) => {
+      real.stop()
+      handoffs = real = ledgerHere()
+      await it.restart()
+      real.start()
+      await pass()
+    }
+    /** As the profile does when somebody else signs in. */
+    const signIn = async (as: string) => {
+      account = as
+      running.at(-1)!.stop()
+      real.stop()
+      running.at(-1)!.start()
+      real.start()
+      await pass()
+    }
+    afterEach(() => real.stop())
+
+    it.each([false, true])('reads all its owner can for the result, and says it once (restarted: %s)', async (restarted) => {
+      const it = await waits()
+      expect(it.asked.map(({ begun }) => begun?.by)).toEqual(['owner'])
+      expect(results()).toHaveLength(1)
+      expect(results()[0]!.text).toContain('The page is made')
+      expect(results()[0]!.text).toContain('secret')
+      expect(replies()).toEqual([])
+      if (restarted) await restart(it)
+      await online()
+      await online()
+      expect(replies()).toEqual(['it is secret'])
+      expect(results()).toHaveLength(1)
+    })
+
+    describe.each([['', false], [', also after a restart', true]])('says nothing%s', (_, restarted) => {
+      it.each<[string, (it: Awaited<ReturnType<typeof maker>>) => unknown]>([
+        ['its owner ended its say', (it) => it.end()],
+        ['the schedule was paused', () => { scheduled = false }],
+        ['somebody else was signed in for a while', async () => {
+          await signIn('acc2')
+          await signIn('acc1')
+        }]
+      ])('once %s', async (_, happens) => {
+        const it = await waits()
+        expect(results()[0]!.text).toContain('secret')
+        await happens(it)
+        if (restarted) await restart(it)
+        await online()
+        // Going on with the schedule later does not bring back what was dropped.
+        scheduled = true
+        await online()
+        expect(replies()).toEqual([])
+      })
+    })
+  })
 })
 
 it('answers without another channel that can’t be read, and says so to the model', async () => {
