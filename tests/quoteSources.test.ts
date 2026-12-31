@@ -6,7 +6,7 @@
  * another conversation; a whole message replied to; a queued message edited; words and context with quotes, line breaks,
  * emoji and Mousse's own markers in them.
  */
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { extractChatReferences, formatChatReferences } from '../src/shared/chatReferences'
 import { contextAfter, contextBefore, MAX_QUOTE_SOURCES, parseSentQuoteSources, quoteSourcesNote, type QuoteSource } from '../src/shared/quoteSources'
 import { expandComposerQuotes, registerQuote, sentQuoteSourcesOf, withQuoteSources } from '../src/renderer/lib/composerQuotes'
@@ -114,4 +114,21 @@ it('sources from another device are taken only when each is a place of one quote
     ['no list', { 0: good }]
   ]
   for (const [name, value] of bad) expect(parseSentQuoteSources(value, 2), name).toBeNull()
+})
+
+it('persists the selected words and offsets without adjacent private text', async () => {
+  const saved = new Map<string, string>()
+  vi.stubGlobal('localStorage', { setItem: (key: string, value: string) => saved.set(key, value), getItem: (key: string) => saved.get(key) })
+  try {
+    const token = registerQuote('retry the build', false, from('private', 9, 'Q7x then ', ' near Z9a'), 'bot')
+    expect(send(token, 'bot')).toContain('Q7x')
+    const raw = saved.get('mousse.composerQuotes')!
+    expect(raw).not.toMatch(/Q7x|Z9a/)
+    expect(JSON.parse(raw)).toContainEqual([token, 'retry the build', { conversation: 'bot', source: { messageId: 'private', part: 0, start: 9, end: 24 } }])
+    saved.set('mousse.composerQuotes', JSON.stringify([[token, 'retry the build', { conversation: 'bot', source: from('private', 9, 'Q7x then ', ' near Z9a') }]]))
+    vi.resetModules()
+    const restored = await import('../src/renderer/lib/composerQuotes')
+    expect(restored.sentQuoteSourcesOf(token, restored.expandComposerQuotes(token), 'bot')).toEqual([{ quote: 0, messageId: 'private', part: 0, start: 9, end: 24 }])
+    expect(saved.get('mousse.composerQuotes')).not.toMatch(/Q7x|Z9a/)
+  } finally { vi.unstubAllGlobals() }
 })

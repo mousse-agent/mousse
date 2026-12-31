@@ -1,3 +1,4 @@
+import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -69,7 +70,8 @@ describe('thread search index', () => {
   })
 
   it('neither finds nor shows the words around a quote, which only the agent is told', async () => {
-    const store = open(home())
+    const folder = home()
+    const store = open(folder)
     const words = '> retry the build\n\nwhy?'
     const note = quoteSourcesNote(words, [{ quote: 0, messageId: 'said', part: 0, start: 12, end: 27, before: 'the harbour ', after: ' at noon' }])
     thread(store, 'Quotes', [message('said', 'the harbour retry the build at noon'), message('asks', `${words}\n\n${note}`)])
@@ -77,6 +79,23 @@ describe('thread search index', () => {
     const hit = (await store.searchThreadsAsync('why?')).find((result) => result.matchType === 'message')!
     expect(hit).toMatchObject({ messageId: 'asks' })
     expect(JSON.stringify(hit)).not.toContain('Mousse references')
+
+    // A phone sent the note to an older daemon. Its v2 index contains the raw body and is otherwise current.
+    store.closeThreadStorage()
+    await store.closeSearchIndex()
+    const db = new DatabaseSync(join(folder, 'thread-index.db'))
+    try {
+      db.exec("UPDATE info SET value = '2' WHERE key = 'version'")
+      const raw = words + '\n\n' + note
+      const row = db.prepare("DELETE FROM msg WHERE message_id='asks' RETURNING thread_id, rid, ord").get()!
+      db.prepare("INSERT INTO msg(thread_id,rid,ord,message_id,body,folded) VALUES (?,?,?,'asks',?,?)").run(row.thread_id!, row.rid!, row.ord!, raw, raw.toLowerCase())
+    } finally { db.close() }
+    const upgraded = open(folder)
+    expect(messageIds(await upgraded.searchThreadsAsync('retry'))).toContain('asks')
+    const checked = new DatabaseSync(join(folder, 'thread-index.db'), { readOnly: true })
+    try {
+      expect(checked.prepare("SELECT body FROM msg WHERE message_id='asks'").get()?.body).toBe(words)
+    } finally { checked.close() }
   })
 
   it('decides who may be matched before the limit', async () => {

@@ -95,9 +95,10 @@ function project(snapshot: PersonalRightsSnapshot, target: Read, profileId: stri
   const { rights: r, memberId, calendars, isolatedProfileId } = snapshot
   requireValid(snapshot.current === true && snapshot.profileId === profileId && !!profileId &&
     id(memberId) && snapshot.botOwnerId === memberId && r.personal === true && r.canEdit === true, 'access_denied')
+  // What is read back is taken at any size: a newer writer may send more than this one does (`validation.ts` keeps its limit).
   requireValid(r.groupId === target.groupId && r.botId === target.botId && id(r.groupOwner) &&
     Number.isSafeInteger(r.version) && r.version >= 0 && typeof r.about === 'string' &&
-    r.about.length <= 2000 && !/[\u0000\p{Cs}]/u.test(r.about) && (r.set === undefined || typeof r.set === 'boolean'))
+    !/[\u0000\p{Cs}]/u.test(r.about) && (r.set === undefined || typeof r.set === 'boolean'))
   requireValid(Array.isArray(calendars) && unique(calendars.map(c => c.id)) &&
     (!calendars.length || (typeof isolatedProfileId === 'string' && !!isolatedProfileId.trim() && isolatedProfileId !== profileId)))
   requireValid(Array.isArray(r.abilities) && unique(r.abilities.map(a => a.abilityId)))
@@ -189,7 +190,7 @@ function checkChoice(edit: Save, rights: BotRights, committed: boolean) {
   }
 }
 
-export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPermissionHandlers {
+export function createPersonalRightsHandlers(port: PersonalRightsPort, uncapped?: () => boolean): GroupPermissionHandlers {
   const { groupId, profileId, lifetime } = port
   async function read(input: Read, signal: AbortSignal) {
     requireValid(!signal.aborted)
@@ -217,7 +218,8 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
       return result.rights
     },
     async 'groups.rights.save'(input, caller) {
-      requireValid(validPermissionInput('groups.rights.save', input) && input.groupId === groupId, 'invalid_params')
+      const flags = { botText: uncapped?.() === true }
+      requireValid(validPermissionInput('groups.rights.save', input, flags) && input.groupId === groupId, 'invalid_params')
       const signal = caller ? AbortSignal.any([caller, lifetime]) : lifetime
       const edit = structuredClone(input)
       requireValid(edit.rolesVersion !== undefined, 'invalid_params')
@@ -230,13 +232,15 @@ export function createPersonalRightsHandlers(port: PersonalRightsPort): GroupPer
         requireValid(before.rolesVersion === edit.rolesVersion, 'stale_revision')
         checkChoice(edit, before.rights, false)
       }
+      // Recheck right before sending: a downgrade restores the 2,000-unit about cap before anything is written.
+      requireValid(validPermissionInput('groups.rights.save', edit, { botText: uncapped?.() === true }), 'invalid_params')
       requireValid(!signal.aborted)
       let receipt: { version: number }
       try {
         receipt = await port.save(structuredClone(edit), signal)
       } catch (error) {
         if (!signal.aborted && error instanceof DomainRpcError &&
-            ['access_denied', 'stale_revision', 'id_conflict', 'invalid_params', 'not_available'].includes(error.code))
+            ['access_denied', 'stale_revision', 'id_conflict', 'invalid_params', 'not_available', 'limit'].includes(error.code))
           requireValid(false, error.code)
         throw new DomainRpcError('cannot_check', 'Personal bot permissions could not be confirmed.')
       }

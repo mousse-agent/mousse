@@ -80,7 +80,10 @@ const LONG_METHODS = new Set([
   'actions.redo',
   'actions.revertCode',
   'workspace.restore',
-  'workspace.discardPendingChanges'
+  'workspace.discardPendingChanges',
+  // They download a package there.
+  'extensions.install',
+  'extensions.update'
 ])
 
 export interface RoutedClientDeps {
@@ -246,9 +249,13 @@ export class RoutedClient {
     return { ...params, startedFrom }
   }
 
-  /** The versions of the routed rows `node` accepts; undefined for a computer from before the API. */
-  async versions(node: NodeId, session?: BridgeClient): Promise<Record<string, number> | undefined> {
-    return (await this.info(node, session ?? (await this.sessionFor(node, this.deps.computer(node)))))?.routed
+  /**
+   * The versions of the routed rows `node` accepts; undefined for a computer from before the API. `signal` ends only this
+   * caller's wait: the question goes on for whoever else asked it over this session.
+   */
+  async versions(node: NodeId, session?: BridgeClient, signal?: AbortSignal): Promise<Record<string, number> | undefined> {
+    const over = session ?? (await this.sessionFor(node, this.deps.computer(node), signal))
+    return (await (signal ? this.infoWithSignal(node, over, signal) : this.info(node, over)))?.routed
   }
 
   /**
@@ -304,14 +311,16 @@ export class RoutedClient {
     return remoteCallWaiting('versions', () => held)
   }
 
-  /** The keys of a call that the owner's version of the row accepts; the first it does not know, or undefined. */
-  async unsupportedKey(
+  /** The keys of a call that the owner's version of the row accepts, asked over `session`; the first it does not know, or undefined. */
+  private async unsupportedKey(
     node: NodeId,
+    session: BridgeClient,
     method: string,
     row: RoutedRow,
-    params: Record<string, unknown>
+    params: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<{ outdated: boolean; key?: string }> {
-    const versions = await this.versions(node)
+    const versions = await this.versions(node, session, signal)
     const version = versions?.[method]
     if (version === undefined) return { outdated: true }
     const known = new Set(routedKeysAt(row, version))
@@ -498,9 +507,22 @@ export class RoutedClient {
     options: RoutedCallOptions
   ): Promise<unknown> {
     const computer = this.deps.computer(node)
-    const session = await this.sessionFor(node, computer, options.signal)
+    let session = await this.sessionFor(node, computer, options.signal)
     const params = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined))
-    const verdict = await this.guard(node, session, computer, () => this.unsupportedKey(node, method, row, params))
+    const supports = () => this.unsupportedKey(node, session, method, row, params, options.signal)
+    let verdict = await this.guard(node, session, computer, () =>
+      supports().catch((error: unknown) => {
+        const lost = (isLinkLoss(error) || session.state() !== 'open') && !isUnresponsive(error)
+        if (!lost || this.deps.gone?.(node) || this.deps.signal.aborted || options.signal?.aborted) throw error
+        return undefined
+      })
+    )
+    if (!verdict) {
+      // Two computers that just connected keep one of their connections and close the other. Nothing of the call was sent
+      // yet, so it goes on over the one that stays, once. A computer that is really away is offline here as before.
+      session = await this.sessionFor(node, computer, options.signal)
+      verdict = await this.guard(node, session, computer, supports)
+    }
     if (verdict.outdated) throw computerOutdated(computer, method, verdict.key)
     // The window that asked closing (or giving up) and the profile closing end the whole call.
     const asked = AbortSignal.any([this.deps.signal, ...(options.signal ? [options.signal] : [])])

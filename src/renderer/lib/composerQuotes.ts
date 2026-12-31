@@ -158,12 +158,19 @@ const sameSource = (a: HeldSource | undefined, b: HeldSource | undefined) =>
   a?.conversation === b?.conversation && a?.source.messageId === b?.source.messageId &&
   a?.source.part === b?.source.part && a?.source.start === b?.source.start && a?.source.end === b?.source.end
 
+// Persist the place, never adjacent words. Remove those words from preview drafts on first read too.
+const draftField = (field: string, value: unknown) => field === 'before' || field === 'after' ? undefined : value
+
 /** The app's one registry, read from local storage on first use. */
 export function quoteRegistry(): QuoteRegistry {
   if (shared) return shared
   shared = new Map()
   try {
-    const saved = JSON.parse(globalThis.localStorage?.getItem(STORAGE_KEY) ?? '[]') as unknown
+    const raw = globalThis.localStorage?.getItem(STORAGE_KEY) ?? '[]'
+    const saved = JSON.parse(raw, draftField) as unknown
+    if (/"(?:before|after)":/.test(raw)) {
+      try { globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify(saved)) } catch { /* The draft is still readable when storage is full. */ }
+    }
     if (Array.isArray(saved)) {
       for (const entry of saved) {
         if (!Array.isArray(entry) || typeof entry[0] !== 'string' || typeof entry[1] !== 'string') continue
@@ -199,7 +206,7 @@ export function registerQuote(text: string, memoryOnly = false, source?: QuoteSo
     unkept.delete(oldest)
   }
   try {
-    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...registry].filter(([held]) => !unkept.has(held)).map(([held, words]) => [held, words, tokenSources.get(held)])))
+    globalThis.localStorage?.setItem(STORAGE_KEY, JSON.stringify([...registry].filter(([held]) => !unkept.has(held)).map(([held, words]) => [held, words, tokenSources.get(held)]), draftField))
   } catch {
     // Storage full or unavailable: the quote still works until the app closes.
   }

@@ -128,6 +128,17 @@ describe('local dictation transcribed while the user speaks', () => {
     await expect(live.finish().text).rejects.toThrow('The local speech engine was stopped')
   })
 
+  it('a piece that could not be heard is not reported as one without words', async () => {
+    const { capture, state } = fakeCapture()
+    const onWords = vi.fn()
+    transcribeLocalSamples.mockRejectedValueOnce(new Error('out of memory')).mockResolvedValue('')
+    const live = await startLiveTranscription(PARAKEET, stream, { capture, onWords })
+    state.send(speech(1))
+    await expect(live.flush()).rejects.toThrow('out of memory')
+    expect(onWords).not.toHaveBeenCalled()
+    live.cancel()
+  })
+
   it('drops everything when cancelled', async () => {
     let answer!: (text: string) => void
     transcribeLocalSamples.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)))

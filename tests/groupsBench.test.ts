@@ -1410,10 +1410,14 @@ describe.runIf(onLinux)('a program the bench starts', () => {
   it('has ended when all that is left of it is a dead helper nobody collects', async () => {
     let said = ''
     // The helper's parent leaves the group and goes on, and never asks what became of it.
-    const program = start('/bin/sh', ['-c', "/bin/sh -c 'sleep 0.05 & echo $! $$; exec /usr/bin/setsid sleep 10 >/dev/null 2>&1' &"], (text) => (said += text))
+    const program = start('/bin/sh', ['-c', "/bin/sh -c 'sleep 30 & echo $! $$; exec /usr/bin/setsid sleep 10 >/dev/null 2>&1' &"], (text) => (said += text))
     await vi.waitFor(() => expect(said).toMatch(/^\d+ \d+$/m), { timeout: 5000, interval: 5 })
     const [helper, parent] = /^\d+ \d+$/m.exec(said)![0].split(' ').map(Number)
     onTestFinished(() => void process.kill(parent))
+    // The helper ends only once the parent has left, however long that takes: `stop` ends what still runs in the group.
+    const group = (pid: number) => Number(readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1)!.split(' ')[2])
+    await vi.waitFor(() => expect(group(parent)).not.toBe(program.child.pid), { timeout: 5000, interval: 5 })
+    process.kill(helper)
     await vi.waitFor(() => expect([program.running(), alive(helper)]).toEqual([false, false]), { timeout: 5000, interval: 5 })
     // It is still there, so its group is too.
     expect(process.kill(-program.child.pid!, 0)).toBe(true)

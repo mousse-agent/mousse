@@ -138,7 +138,7 @@ it('sends the whole of a selected part, also when the first send fails, and show
   sample.sending = 'ok'
   await act(async () => [...host.querySelectorAll<HTMLElement>('.bot-not-sent button')].find((b) => b.textContent === 'Retry')!.click())
   await act(() => vi.waitFor(() => expect(sample.messages('atlas', 'design').at(-1)!.text).toBe(`> ${PART}\n\nOn it`)))
-  expect(host.querySelector('.bot-you .sent-quote-text')?.textContent).toBe(PART)
+  expect(host.querySelector('.is-own .sent-quote-text')?.textContent).toBe(PART)
 })
 
 /** A private conversation beside its channel, each with its box. */
@@ -187,7 +187,7 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   ['on its words', words, {}, true],
   ['on the empty space at the side of the transcript', transcript, {}, true],
   ['on the empty space of no message', transcript, { clientY: 300, from: [20, 300] }, false],
-  ['on one of its buttons', () => row().querySelector('.bot-message-actions button')!, {}, false],
+  ['on one of its buttons', () => row().querySelector('.group-row-tools button')!, {}, false],
   ['that ends a drag over words', words, { clientX: 90 }, false],
   ['with Shift, which extends the selection', words, { shiftKey: true }, false]
 ])('a double-click %s', async (_, target, init, replies) => {
@@ -245,6 +245,34 @@ it('warns of a key before other people read it, takes it out, or sends it when t
   })
   expect(hint()).not.toBeNull()
   expect(JSON.stringify({ ...localStorage })).not.toContain(KEY)
+})
+
+it('disables Send as is and keeps the key hint when a locked Group draft has no readers yet', async () => {
+  for (const key of Object.keys(localStorage)) if (key.startsWith('mousse.keyHint.')) localStorage.removeItem(key)
+  await open()
+  await act(async () => {
+    const { chat, view } = useGroupsStore.getState()
+    chat!.lock(view!, { memberIds: [], botIds: [] })
+  })
+  await write(KEY)
+  expect(hint()).not.toBeNull()
+  const buttons = [...hint()!.querySelectorAll('button')]
+  const sendAsIs = buttons.find((b) => b.textContent === 'Send as is')!
+  const removeIt = buttons.find((b) => b.textContent === 'Remove it')!
+  expect(sendAsIs.disabled).toBe(true)
+  expect(removeIt.disabled).toBe(false)
+  await act(async () => {
+    sendAsIs.click()
+    host.querySelector('textarea')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(hint()).not.toBeNull()
+  expect(Object.keys(localStorage).some((key) => key.startsWith('mousse.keyHint.'))).toBe(false)
+  await act(async () => {
+    const { chat, view } = useGroupsStore.getState()
+    chat!.lock(view!, undefined)
+  })
+  expect(hint()).not.toBeNull()
+  expect([...hint()!.querySelectorAll('button')].find((b) => b.textContent === 'Send as is')!.disabled).toBe(false)
 })
 
 const people = { members: [{ memberId: 'sam', name: 'Sam', role: 'member' as const }, { memberId: 'lee', name: 'Lee', role: 'member' as const }], bots: [] }

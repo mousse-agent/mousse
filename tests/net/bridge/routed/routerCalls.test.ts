@@ -2,6 +2,7 @@
  * What the router does with a call on its way: refusals that reach the window unchanged, the words for
  * a computer that refused or is older, a lost reply, big replies and queue changes.
  */
+import { quoteSourcesNote } from '../../../../src/shared/quoteSources'
 import { withBuiltInAgents } from '../../../../src/mms/run/testkit/harness'
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -219,6 +220,26 @@ describe("the person's Archive of a thread on another computer", () => {
     expect(t.owner.threads.getThread(thread.id)?.archivedAt).toBeUndefined()
   }, 60_000)
 })
+
+it.each([2, 3])('routes a quote to a queue.edit v%d owner without exposing its note to queue readers', async (version) => {
+  const thread = t.thread()
+  const threadId = t.qualified(thread.id)
+  const words = '> retry\n\nwhy?'
+  const content = words + '\n\n' + quoteSourcesNote(words, [{ quote: 0, messageId: 'm7' }])
+  const client = clientWith((real) => ({
+    rpc: async (method: string, params: unknown, options: unknown) => {
+      const answer = await real.rpc(method, params, options)
+      if (method !== 'net.info') return answer
+      const info = answer as { routed: Record<string, number> }
+      return { ...info, routed: { ...info.routed, 'queue.edit': version } }
+    }
+  }))
+  await withClient(client, async () => {
+    await t.dispatch('queue.enqueue', { threadId, content, requestId: 'quote-' + version })
+    expect(t.owner.runEngine.queue.list(thread.id)[0]?.content).toBe(version === 3 ? content : words)
+    expect((await t.dispatch('queue.list', { threadId })).items[0].content).toBe(words)
+  })
+}, 60_000)
 
 describe('refusals', () => {
   it('reach the window as the ownerâ€™s own error, with its code and details', async () => {

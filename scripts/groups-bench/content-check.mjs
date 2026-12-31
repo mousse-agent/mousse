@@ -159,7 +159,7 @@ try {
 
     if (reacts) await check('Jo reacts from the picker, changes it and takes it back, and Mina is told of each', async () => {
       const pick = async (name) => {
-        await mouse('mouseMoved', await spotOf(row(question) + ' .bot-bubble'))
+        await mouse('mouseMoved', await spotOf(row(question) + ' .group-row-content'))
         await desktop.click('Add reaction', 10_000, row(question))
         if (name === 'React 👍') await picture('content-2-picker')
         await desktop.click(name, 10_000, row(question))
@@ -186,7 +186,7 @@ try {
     })
 
     if (!reacts || !files) await check('what is not offered is not shown', async () => {
-      await mouse('mouseMoved', await spotOf(row(question) + ' .bot-bubble'))
+      await mouse('mouseMoved', await spotOf(row(question) + ' .group-row-content'))
       await until('the message can be replied to', 5000, async () => (await desktop.js(`!!document.querySelector('${row(question)} [data-reply-action]')`)) || undefined)
       must(reacts || !(await desktop.js(`!!document.querySelector('${row(question)} [aria-label="Add reaction"]')`)), 'a reaction is offered')
       must(files || !(await desktop.js(`!!document.querySelector('.group-input-area input[type=file]')`)), 'files can be attached')
@@ -244,6 +244,11 @@ try {
       await doubleClick(await spotOf(words, 0.3))
       await until('the reply shows', 5000, async () => (await replyingTo()).startsWith('Mina: Which poster') || undefined)
       must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
+      const lines = await desktop.js(`(() => {
+        const box = (part) => document.querySelector('.group-input-area ' + part).getBoundingClientRect()
+        return { reply: box('.composer-reply').bottom, field: box('textarea').top }
+      })()`)
+      must(lines.reply <= lines.field + 1, `the reply is beside the text box, not over it: ${JSON.stringify(lines)}`)
       await picture('content-6-double-click-reply')
       await desktop.click('Cancel reply')
       await doubleClick(await spotOf(row(question), 0.97))

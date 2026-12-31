@@ -4,7 +4,7 @@ import { GroupPersonalBots, personalBotStore, type BotAnswersLookup, type Person
 import type { GroupPermissionHandlers } from '../registerPermissions'
 import { validPermissionInput } from '../validation'
 import { createPersonalRightsHandlers, type PersonalRightsPort } from './personalRights'
-import { readPlacement } from './nativePersonal'
+import { isUnsentAdd, readPlacement } from './nativePersonal'
 
 export const personalMethods = ['groups.personal.list', 'groups.personal.add'] as const
 type Rights = 'groups.rights.read' | 'groups.rights.save'
@@ -51,7 +51,7 @@ function check(ok: unknown, code = 'cannot_check'): asserts ok {
 const id = (value: string) => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
 
 export function personalManagement(profileId: string, groupId: string, port: PersonalManagementPort,
-  ordinary: GroupPermissionHandlers, renewal?: PersonalRenewal): GroupPermissionHandlers {
+  ordinary: GroupPermissionHandlers, renewal?: PersonalRenewal, uncapped?: () => boolean): GroupPermissionHandlers {
   const { memberId, stay, lifetime } = port
   const methods = new Set(port.methods)
   const handlers = { ...ordinary }
@@ -70,7 +70,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       return result
     } catch (error) {
       const code = bound() && !signal.aborted && error instanceof DomainRpcError &&
-        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain'].includes(error.code)
+        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain', 'limit'].includes(error.code)
         ? error.code : 'cannot_check'
       throw new DomainRpcError(code, 'Bot permissions could not be confirmed.')
     }
@@ -99,7 +99,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
       return port.save(input, signal)
     }
   }
-  const personal = createPersonalRightsHandlers(original)
+  const personal = createPersonalRightsHandlers(original, uncapped)
 
   // Keep the write on the original binding. Only a confirmed native receipt
   // unlocks a new reader, never a second write or a retry on an unverified bot.
@@ -150,7 +150,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         }
         throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
       }
-    })['groups.rights.save']!
+    }, uncapped)['groups.rights.save']!
     const result = await save(edit, request)
     check(deliver())
     return { result, deliver }
@@ -160,7 +160,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     return (input: GroupPermissionCalls[M][0], caller?: AbortSignal) => {
       let deliver = bound
       return run(caller, async signal => {
-        check(validPermissionInput(method, input) && input.groupId === groupId, 'invalid_params')
+        check(validPermissionInput(method, input, method === 'groups.rights.save' ? { botText: uncapped?.() === true } : undefined) && input.groupId === groupId, 'invalid_params')
         const copy = structuredClone(input)
         const { botId } = copy
         const kind = await classify(botId, signal)
@@ -169,7 +169,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         const selected = kind === 'personal' ? personal : ordinary
         if (kind === 'personal') check(methods.has(method) && port.methods.includes(method), 'not_available')
         if (kind === 'personal' && renewal && method === 'groups.rights.save') {
-          check(validPermissionInput('groups.rights.save', copy))
+          check(validPermissionInput('groups.rights.save', copy, { botText: uncapped?.() === true }))
           const confirmed = await confirmSave(copy, signal, caller, renewal)
           deliver = confirmed.deliver
           return confirmed.result
@@ -190,7 +190,7 @@ export function personalManagement(profileId: string, groupId: string, port: Per
   async function save(input: GroupPermissionCalls['groups.rights.save'][0], caller?: AbortSignal) {
     const copy = structuredClone(input)
     const kind = await run(caller, signal => {
-      check(validPermissionInput('groups.rights.save', copy) && copy.groupId === groupId, 'invalid_params')
+      check(validPermissionInput('groups.rights.save', copy, { botText: uncapped?.() === true }) && copy.groupId === groupId, 'invalid_params')
       return classify(copy.botId, signal)
     })
     if (kind === 'personal') return saveRights(copy, caller)
@@ -221,15 +221,26 @@ export function personalManagement(profileId: string, groupId: string, port: Per
     check(validPermissionInput('groups.personal.list', input) && input.groupId === groupId, 'invalid_params')
     return bots('groups.personal.list', signal).list({ groupId })
   })
-  // The new bot is itself a change of the Group, told before its answer is here: that ends the session it was added under.
-  // Whether it is in is then read back once under the next session of the same watch and login, by the same operation and
-  // choices. It is never sent again: an operation the client does not know as done stays unconfirmed.
-  async function confirmAdd(input: GroupPermissionCalls['groups.personal.add'][0], caller: AbortSignal | undefined, scope: PersonalRenewal) {
+  const unconfirmed = (stage: string, error: unknown): never => {
+    const code = error instanceof DomainRpcError ? error.code : 'cannot_check'
+    if (code === 'cannot_check') console.warn('[groups] personal add unconfirmed', { stage, code })
+    throw error
+  }
+  const readerFor = (reader: NonNullable<Awaited<ReturnType<PersonalRenewal['renew']>>>, request: AbortSignal) => {
+    const next = reader.port
+    const period = next.lifetime
+    const abort = AbortSignal.any([request, period])
+    const live = () => !abort.aborted && reader.still() && reader.port === next && next.lifetime === period &&
+      next.profileId === profileId && next.groupId === groupId && next.memberId === memberId && next.stay === stay &&
+      [...methods].every(method => next.methods.includes(method))
+    return { next, period, abort, live }
+  }
+  // A proven pre-write `withdrawn` from the pipe queue means the add never left
+  // this process. Wait for the renewed session on the same watch, login, rights
+  // and methods, then run the same opId at most once (lookup runs first).
+  async function renewReader(scope: PersonalRenewal, request: AbortSignal, attempts = 4) {
     const { watch, ownerKey } = scope
-    const request = caller ?? new AbortController().signal
-    for (let left = 4; left && !request.aborted; left--) {
-      // Placement or private-reader events can interrupt groups.features or the
-      // renewal reader with unavailable/withdrawn. Only retry the read.
+    for (let left = attempts; left && !request.aborted; left--) {
       let reader
       try {
         reader = await scope.renew(request)
@@ -238,14 +249,27 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         throw error
       }
       check(reader && reader.watch === watch && reader.ownerKey === ownerKey)
-      const next = reader.port
-      const period = next.lifetime
-      const abort = AbortSignal.any([request, period])
-      const live = () => !abort.aborted && reader.still() && reader.port === next && next.lifetime === period &&
-        next.profileId === profileId && next.groupId === groupId && next.memberId === memberId && next.stay === stay &&
-        [...methods].every(method => next.methods.includes(method))
-      if (!request.aborted && (!reader.still() || period.aborted)) continue
-      check(live())
+      if (!request.aborted && (!reader.still() || reader.port.lifetime.aborted)) continue
+      const boundReader = readerFor(reader, request)
+      check(boundReader.live())
+      return { reader, ...boundReader, left }
+    }
+    throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
+  }
+  // The new bot is itself a change of the Group, told before its answer is here: that ends the session it was added under.
+  // Whether it is in is then read back once under the next session of the same watch and login, by the same operation and
+  // choices. It is never sent again: an operation the client does not know as done stays unconfirmed.
+  async function confirmAdd(input: GroupPermissionCalls['groups.personal.add'][0], caller: AbortSignal | undefined, scope: PersonalRenewal) {
+    const request = caller ?? new AbortController().signal
+    for (let left = 4; left && !request.aborted;) {
+      let acquired
+      try {
+        acquired = await renewReader(scope, request, left)
+      } catch (error) {
+        return unconfirmed('confirm_renew', error)
+      }
+      left = acquired.left
+      const { reader, next, period, abort, live } = acquired
       try {
         const result = await new GroupPersonalBots(personalBotStore(next.chat, {
           list: group => next.stream.list(group),
@@ -261,31 +285,82 @@ export function personalManagement(profileId: string, groupId: string, port: Per
         const ended = !reader.still() || period.aborted
         if (request.aborted || !ended ||
             (error instanceof DomainRpcError && error.code !== 'cannot_check' && error.code !== 'unavailable' && error.code !== 'withdrawn'))
-          throw error
+          return unconfirmed(ended ? 'confirm_ended' : 'confirm_lookup', error)
+        left--
       }
     }
-    throw new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.')
+    return unconfirmed('confirm_exhausted', new DomainRpcError('cannot_check', 'Bot permissions could not be confirmed.'))
   }
-  const add: NonNullable<GroupPermissionHandlers['groups.personal.add']> = (input, caller) => run(caller, async signal => {
-    check(validPermissionInput('groups.personal.add', input) && input.groupId === groupId, 'invalid_params')
-    const result = await bots('groups.personal.add', signal).add(input)
-    const { botId } = result
-    // The add has already returned a receipt. A failed disclosure check cannot
-    // settle it as refused. Keep the operation ID for an exact journal retry.
-    check(id(botId) && await classify(botId, signal).catch(() => undefined) === 'personal' &&
-      port.methods.includes('groups.personal.add'))
-    return { botId, ...readPlacement(result) }
-  })
+  async function retryUnsentAdd(input: GroupPermissionCalls['groups.personal.add'][0], caller: AbortSignal | undefined, scope: PersonalRenewal) {
+    const request = caller ?? new AbortController().signal
+    let acquired
+    try {
+      acquired = await renewReader(scope, request)
+    } catch (error) {
+      return unconfirmed('retry_renew', error)
+    }
+    const { reader, next, period, abort, live } = acquired
+    try {
+      check(next.methods.includes('groups.personal.add'))
+      const result = await new GroupPersonalBots(personalBotStore(next.chat, {
+        list: group => next.stream.list(group),
+        admit: (key, build) => next.stream.admit(key, snapshot => {
+          check(live() && snapshot.current === true && snapshot.groupId === groupId &&
+            snapshot.owner === stay && snapshot.members.some(m => m.stay === stay && m.memberId === memberId))
+          return build(snapshot)
+        })
+      }, next.botAnswers)).add(input)
+      check(live() && id(result.botId) && await classify(result.botId, abort, next, live) === 'personal' &&
+        next.methods.includes('groups.personal.add'))
+      check(live())
+      return { botId: result.botId, ...readPlacement(result) }
+    } catch (error) {
+      const code = live() && error instanceof DomainRpcError &&
+        ['invalid_params', 'access_denied', 'not_available', 'stale_revision', 'id_conflict', 'uncertain', 'limit'].includes(error.code)
+        ? error.code : 'cannot_check'
+      const normalized = new DomainRpcError(code, 'Bot permissions could not be confirmed.')
+      // If the retried write ended the renewed session, only confirm via read-only lookup.
+      if (!isUnsentAdd(error) && code === 'cannot_check' && !request.aborted && (!reader.still() || period.aborted))
+        return confirmAdd(input, caller, scope)
+      return unconfirmed('retry_add', normalized)
+    }
+  }
+  const add = (input: GroupPermissionCalls['groups.personal.add'][0], caller: AbortSignal | undefined, onUnsent: () => void) =>
+    run(caller, async signal => {
+      check(validPermissionInput('groups.personal.add', input, { botText: uncapped?.() === true }) && input.groupId === groupId, 'invalid_params')
+      const result = await bots('groups.personal.add', signal).add(input).catch(error => {
+        if (isUnsentAdd(error)) onUnsent()
+        throw error
+      })
+      const { botId } = result
+      // The add has already returned a receipt. A failed disclosure check cannot
+      // settle it as refused. Keep the operation ID for an exact journal retry.
+      check(id(botId) && await classify(botId, signal).catch(() => undefined) === 'personal' &&
+        port.methods.includes('groups.personal.add'))
+      return { botId, ...readPlacement(result) }
+    })
   if (methods.has('groups.personal.add')) handlers['groups.personal.add'] = async (input, caller) => {
     const asked = structuredClone(input)
     const { watch, ownerKey } = renewal ?? {}
+    let unsent = false
     try {
-      return await add(asked, caller)
+      return await add(asked, caller, () => { unsent = true })
     } catch (error) {
+      if (unsent) {
+        if (!renewal || !watch || !ownerKey || caller?.aborted ||
+            !(error instanceof DomainRpcError) || error.code !== 'cannot_check')
+          return unconfirmed('initial_withdrawn', error)
+        check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked, { botText: uncapped?.() === true }))
+        return retryUnsentAdd(asked, caller, renewal)
+      }
       // Only the end of the session itself leaves this open. Whatever was refused while it lasted is refused.
       if (!renewal || !watch || !ownerKey || renewal.still() || caller?.aborted ||
-          !(error instanceof DomainRpcError) || error.code !== 'cannot_check') throw error
-      check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked))
+          !(error instanceof DomainRpcError) || error.code !== 'cannot_check') {
+        if (error instanceof DomainRpcError && error.code === 'cannot_check')
+          return unconfirmed(renewal?.still() ? 'initial_live' : 'initial_ended', error)
+        throw error
+      }
+      check(renewal.watch === watch && renewal.ownerKey === ownerKey && validPermissionInput('groups.personal.add', asked, { botText: uncapped?.() === true }))
       return confirmAdd(asked, caller, renewal)
     }
   }

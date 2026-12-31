@@ -16,6 +16,7 @@ import {
   GROUP_SENT_IDS,
   type GroupBotCalls,
   type GroupLimits,
+  type GroupUncapped,
   type GroupCalls,
   type GroupEditCalls,
   type GroupMethod,
@@ -210,8 +211,12 @@ const abilityChange = (adding: boolean): Rule => value => {
   if (adding && ((!scope.length && to.length) || (tools?.length ?? 0) !== scope.length)) return false
   return (tools ?? []).every(tool => scope.includes(tool.id))
 }
-const rights = (adding: boolean) => ({
-  about: (v: unknown) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v),
+const aboutText = (uncapped = false): Rule =>
+  (v: unknown) => typeof v === 'string' && (uncapped || v.length <= 2000) && !/[\u0000\p{Cs}]/u.test(v)
+const reviseText = (uncapped = false): Rule =>
+  (v: unknown) => text(v) && (uncapped || [...v].length <= 4000)
+const rights = (adding: boolean, botTextUncapped = false) => ({
+  about: aboutText(botTextUncapped),
   skills: inputList(token),
   abilities: inputList(abilityChange(adding), 'abilityId')
 })
@@ -284,7 +289,8 @@ const permissionInputs: Record<GroupPermissionMethod, Rule> = {
 }
 
 const receiptLine = exact({
-  id, at: version, askerId: id, botIds: list(id),
+  // What is read back takes any number of bots: a newer writer may record more than three.
+  id, at: version, askerId: id, botIds: list(id, undefined, ANY),
   ability: v => ['answer', 'free_busy', 'calendar_details', 'create_event', 'files', 'project_status', 'deploy', 'private_answers'].includes(v as string),
   result: v => ['read', 'done', 'refused', 'unknown', 'sent_with_ok'].includes(v as string)
 })
@@ -297,8 +303,21 @@ export function validReceiptPage(input: Receipts[0], value: unknown): value is R
     receipts.every(r => r.botIds.includes(input.botId) && (r.result !== 'sent_with_ok' || r.ability === 'private_answers'))
 }
 
-export function validPermissionInput<M extends GroupPermissionMethod>(method: M, value: unknown): value is GroupPermissionCalls[M][0] {
-  return Object.hasOwn(permissionInputs, method) && permissionInputs[method](value)
+export function validPermissionInput<M extends GroupPermissionMethod>(
+  method: M,
+  value: unknown,
+  uncapped?: Partial<GroupUncapped>
+): value is GroupPermissionCalls[M][0] {
+  if (!Object.hasOwn(permissionInputs, method)) return false
+  if (method === 'groups.rights.save' && uncapped?.botText === true)
+    return exact({ ...revisionChange, ...rights(false, true), botId: id }, { privateAnswers: holders, rolesVersion: version })(value)
+  if (method === 'groups.personal.add' && uncapped?.botText === true)
+    return exact({ ...channel, ...op, ...rights(true, true), mousseBotId: token, snapshotId: digest }, admissionOptions)(value)
+  if (method === 'groups.approvals.revise' && uncapped?.approvals === true)
+    return exact({ ...approval, digest }, {
+      text: reviseText(true), memberIds: people.memberIds, withoutOthersSource: (v) => v === true
+    })(value)
+  return permissionInputs[method](value)
 }
 const roster = { name, memberIds: list(id, undefined, ANY), botIds: list(id, undefined, ANY) }
 const revision = exact({ revision: count })
@@ -824,13 +843,18 @@ const watchTag = { watchId: (v: unknown) => typeof v === 'string' && /^[1-9]\d{0
  * when it changes (mousse-spaces#152). Exactly these two flags: anything else is a fault, like any other field.
  */
 const groupLimits = exact({ unbounded: flag, longBody: flag })
+/**
+ * Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps,
+ * as reported on an opted-in watch and on `groups.changed` with reason `uncapped` (mousse-spaces#251).
+ */
+const groupUncapped = exact({ approvals: flag, botText: flag })
 const watchAck = exact(
   { ...group, channels: list(exact({ channelId: id, head: count }, { maxRead: count, floor: count }), 'channelId', ANY) },
   // `private`: this Group has private conversations on this watch. Whether one may be read is asked of each call anyway.
-  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
+  { ...watchTag, revision: count, private: (v) => v === true, limits: groupLimits, uncapped: groupUncapped, notLive: exact({ channelIds: (v) => list(id, undefined, ANY)(v) && (v as unknown[]).length > 0, reason: (v) => v === 'server_update' }) }
 )
 /** The client's `groups.watch` reply: the same Group, and every channel asked for, covered or named as not live. */
-export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive; limits?: GroupLimits } {
+export function validWatchAck(input: GroupWatchInput, value: unknown): value is { groupId: string; channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; watchId?: string; revision?: string; notLive?: GroupNotLive; limits?: GroupLimits; uncapped?: GroupUncapped } {
   if (!watchAck(value)) return false
   const ack = value as { groupId: string; channels: { channelId: string }[]; notLive?: GroupNotLive }
   const named = [...ack.channels.map((c) => c.channelId), ...(ack.notLive?.channelIds ?? [])]
@@ -876,20 +900,24 @@ const changes: Rule[] = [
   exact({ ev: (v) => v === 'groups.changed', ...channel, reason: (v) => v === 'reset', cause: (v) => v === 'floor', floor: count }, watchTag),
   exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'ended', error: (v) => typeof v === 'string' && endCodes.has(v) }, watchTag),
   // mousse-spaces#152 (docs/groups-wire-caps.md): what the Group's server takes changed on this watch's connection.
-  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag)
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'capabilities', limits: groupLimits }, watchTag),
+  // mousse-spaces#251: whether every enrolled device of this owner reads past the old caps changed.
+  exact({ ev: (v) => v === 'groups.changed', ...group, reason: (v) => v === 'uncapped', uncapped: groupUncapped }, watchTag)
 ]
 /** mousse-spaces#152 (docs/groups-wire-caps.md): the client's word that what a Group's server takes changed. Not for a window as it is. */
 export type GroupCapabilitiesEvent = { groupId: string; reason: 'capabilities'; limits: GroupLimits }
+/** mousse-spaces#251: the client's word that owner-device uncapped gates changed. */
+export type GroupUncappedEvent = { groupId: string; reason: 'uncapped'; uncapped: GroupUncapped }
 export type GroupFloorEvent = { groupId: string; channelId: string; reason: 'reset'; cause: 'floor'; floor: string }
 /**
  * A frame the client pushed between replies. `groups.changed` must match one exact shape (`null` otherwise: a protocol
  * fault); other events (a hosted pass step) are not for any window and are ignored.
  */
-export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent; watchId?: string } | 'ignore' | null {
+export function watchEvent(value: Record<string, unknown>): { event: GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent | GroupUncappedEvent; watchId?: string } | 'ignore' | null {
   if (value.ev !== 'groups.changed') return typeof value.ev === 'string' && !('re' in value) ? 'ignore' : null
   if (!changes.some((rule) => rule(value))) return null
   const { ev: _ev, watchId, ...event } = value
-  return { event: event as GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
+  return { event: event as GroupWatchEvent | GroupFloorEvent | GroupCapabilitiesEvent | GroupUncappedEvent, ...(typeof watchId === 'string' ? { watchId } : {}) }
 }
 
 // Each reply answers its request: the same action, Group and operation.

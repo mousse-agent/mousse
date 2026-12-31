@@ -148,9 +148,14 @@ export function quoteSourcesNote(text: string, sources: ReadonlyArray<SentQuoteS
   return lines.length ? `${NOTE_START}${lookUp}\n${lines.join('\n')}${NOTE_END}` : ''
 }
 
-/** `content` without its note, for a message whose quotes changed: the note names them by their place. */
-export function withoutQuoteSourcesNote(content: string): string {
+export function splitQuoteNote(content: string): { text: string; note: string } {
   const start = content.indexOf(NOTE_START)
   const end = start < 0 ? -1 : content.indexOf(NOTE_END, start)
-  return end < 0 ? content : `${content.slice(0, start).trimEnd()}${content.slice(end + NOTE_END.length)}`
+  if (end < 0) return { text: content, note: '' }
+  const after = end + NOTE_END.length
+  return { text: content.slice(0, start).trimEnd() + content.slice(after), note: content.slice(start, after) }
+}
+
+export function withoutQuoteSourcesNote(content: string): string {
+  return splitQuoteNote(content).text
 }

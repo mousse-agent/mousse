@@ -93,7 +93,7 @@ function WorkerApprovals({ botId, threadId, title }: Worker & { botId: string })
 
   return <>
     {requests.map(({ pending, options }) => (
-      <NeedsYouItem key={pending.requestId} itemKey={`approval:${pending.requestId}`}>
+      <NeedsYouItem key={pending.requestId} itemKey={`approval:${pending.requestId}`} line={`An approval for ${title}`}>
         <div className="bot-thread-approvals">
           <section className="bot-thread-approval-group" aria-label={`Approvals for ${title}`}>
             <div className="bot-thread-approval-title">{title}</div>

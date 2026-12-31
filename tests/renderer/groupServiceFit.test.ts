@@ -16,6 +16,7 @@ const { GroupApprovalCard } = await import('../../src/renderer/components/groups
 const { GroupRequestLine } = await import('../../src/renderer/components/groups/GroupRequestLine')
 const { refusedWords } = await import('../../src/renderer/components/groups/groupNotices')
 const { linkPermissions, permissionsChanged, useApprovals, useGroupRead } = await import('../../src/renderer/stores/groupPermissions')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 const at = { groupId: 'g', channelId: 'c' }
@@ -261,4 +262,36 @@ it('tells the owner of what an action uses who asked for it and exactly what it 
   for (const words of ['Scout wants to do this.', 'Priya asked for it.', 'Create an event', 'Title', 'Lunch']) expect(text()).toContain(words)
   // An action names those it reaches in its input. That nobody else would see it is no reason to refuse a yes.
   expect(button('Allow Once')!.disabled).toBe(false)
+})
+
+it('lifts approval edit maxLength only while uncapped.approvals is true and keeps the text on a limit refusal', async () => {
+  const longText = 'x'.repeat(4001)
+  try {
+    useGroupsStore.setState({ uncapped: new Map() })
+    cards = [open()]
+    await show()
+    await until(() => expect(button('Edit')).toBeTruthy())
+    await press('Edit')
+    const box = () => host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Answer"]')!
+    expect(box().getAttribute('maxlength')).toBe('4000')
+
+    await act(async () => {
+      useGroupsStore.setState({ uncapped: new Map([['g', { approvals: true, botText: false }]]) })
+    })
+    expect(box().getAttribute('maxlength')).toBeNull()
+
+    await act(async () => {
+      const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!
+      setValue.call(box(), longText)
+      box().dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    change = () => {
+      throw coded('limit')
+    }
+    await press('Make new card')
+    await until(() => expect(text()).toContain(refusedWords('limit')))
+    expect(box().value).toBe(longText)
+  } finally {
+    useGroupsStore.setState({ uncapped: new Map() })
+  }
 })

@@ -129,7 +129,9 @@ export const ROUTED_KEY_RULE = Object.freeze({
       'answers',
       'state',
       'draftInput',
-      'feedback'
+      'feedback',
+      // An extension's settings by its own names (`extensions.updateSettings`), and the words typed into a card.
+      'values'
     ]) as readonly string[]
   })
 })

@@ -299,6 +299,11 @@ interface BotsState {
    */
   typing(botId: string): void
   /**
+   * Something the bot kept for its owner (`BotChatMessage.waiting`) comes into the chat: the one they picked, or, without
+   * `messageId`, at most one as they come to the chat (`bots.chat.bringUp`). Settles once it is in the chat.
+   */
+  bringUp(botId: string, messageId?: string): Promise<void>
+  /**
    * What this computer marks on the bots it lists, by bot ref (`bot-marks.json` on this computer): pinned, hidden, muted,
    * marked unread. Read once the list shows, and again when any window here changes them.
    */
@@ -677,13 +682,14 @@ export async function readBotWebPicture(botId: string, messageId: string, src: s
 const WEB_PICTURE_PIECES_AT_ONCE = 4
 /**
  * `botId`'s `messages` with `incoming` added or replaced by id, in seq order. A bot of another computer's files are
- * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read.
+ * placed (`remoteBotFiles.ts`), and its pictures without a copy here are read. One that still waits on the list above
+ * the message box (`waiting`) is not in the chat: only `withOpen` keeps it.
  */
 function upsert(botId: string, messages: BotChatMessage[], incoming: BotChatMessage[]): BotChatMessage[] {
   const placed = placeRemoteFiles(botId, incoming)
   copyRemotePictures(botId, placed, readRemoteFile)
   const byId = new Map(messages.map((message) => [message.id, message]))
-  for (const message of placed) byId.set(message.id, message)
+  for (const message of placed) if (!message.waiting) byId.set(message.id, message)
   return [...byId.values()].sort(bySeq)
 }
 /**
@@ -772,11 +778,22 @@ export const useBotsStore = create<BotsState>((set, get) => {
     const messages = cache ? placeRemoteFiles(botId, cache.messages) : undefined
     return cache && messages !== cache.messages ? { chats: { ...state.chats, [botId]: { ...cache, messages: messages! } } } : {}
   }))
+  /** What came for a bot's chat while a page of it is read: newer than that page. One list for each read. */
+  const reads = new Map<string, Set<BotChatMessage[]>>()
+  const startRead = (botId: string): BotChatMessage[] => {
+    const came: BotChatMessage[] = []
+    reads.set(botId, (reads.get(botId) ?? new Set()).add(came))
+    return came
+  }
   const putConfirmed = (botId: string, incoming: BotChatMessage[]) => {
+    for (const came of reads.get(botId) ?? []) came.push(...incoming)
     set((state) => {
       if (removed.has(botId)) return {}
       const cache = state.chats[botId] ?? EMPTY_BOT_CHAT
-      return { chats: { ...state.chats, [botId]: { ...cache, messages: upsert(botId, cache.messages, incoming), open: withOpen(botId, cache.open, incoming) } }, ...withoutSent(state, botId, incoming) }
+      // One older than what is loaded comes with its own page: in front here, `loadOlder` would start at it and skip
+      // the messages between.
+      const oldest = cache.hasMore ? cache.messages[0]?.seq ?? -Infinity : -Infinity
+      return { chats: { ...state.chats, [botId]: { ...cache, messages: upsert(botId, cache.messages, incoming.filter((message) => message.seq >= oldest)), open: withOpen(botId, cache.open, incoming) } }, ...withoutSent(state, botId, incoming) }
     })
     settleSends(incoming)
   }
@@ -1143,6 +1160,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       // Its copies known here are asked for again: kept on this computer as recently shown, or read again if let go.
       recheckRemoteCopies(botId, readRemoteFile)
       const asked = cacheOf(botId).messages.at(-1)?.seq ?? 0
+      const came = startRead(botId)
       try {
         // A bot of another computer names no limit: its computer still sends its newest page, and a copy here, read when
         // it does not answer, comes whole, so a quote of any message the copy holds still lands.
@@ -1162,16 +1180,14 @@ export const useBotsStore = create<BotsState>((set, get) => {
           // deleted (the chat was cleared from another device).
           const whole = !page.stale && !more
           const held = (current?.messages ?? []).filter((message) => (whole ? message.seq > asked : !gap || message.seq > first))
-          // What waits on the owner: the page's `open`, whatever its age, with what came since it was read (newer than
-          // its newest message). A copy, which has none, keeps what was held and updates it with the page.
-          const newest = Math.max(-Infinity, ...page.messages.map((message) => message.seq))
-          const open = page.open
-            ? withOpen(botId, withOpen(botId, [], page.open), [...page.messages, ...held.filter((message) => message.seq > newest)])
-            : withOpen(botId, current?.open ?? [], page.messages)
+          // What came while the page was read is newer than it. One older than the page comes with its own.
+          const messages = upsert(botId, held, [...page.messages, ...came.filter((message) => !more || message.seq >= first)])
+          // What waits on the owner: the page's `open`, whatever its age. A copy, which has none, keeps what was held.
+          const open = withOpen(botId, page.open ? withOpen(botId, [], page.open) : current?.open ?? [], [...page.messages, ...came])
           const { [botId]: _old, ...live } = state.live
           return {
             // A stale copy short of a page is not the whole chat: `stale` keeps it from reading as such.
-            chats: { ...state.chats, [botId]: { messages: upsert(botId, held, page.messages), hasMore: more, loadingOlder: false, loaded: true, stale: Boolean(page.stale), open } },
+            chats: { ...state.chats, [botId]: { messages, hasMore: more, loadingOlder: false, loaded: true, stale: Boolean(page.stale), open } },
             // A message this window sent that the read shows saved (its answer lost with the connection) is sent.
             ...withoutSent(state, botId, page.messages),
             live: page.live ? { ...live, [botId]: page.live } : live,
@@ -1188,7 +1204,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           // What is held may lack newer messages: it shows no message gone until a read succeeds.
           set((state) => (state.chats[botId] ? { chats: { ...state.chats, [botId]: { ...state.chats[botId]!, loaded: false } } } : {}))
         } else set((state) => ({ chatLoad: { ...state.chatLoad, [botId]: 'failed' } }))
-      }
+      } finally { reads.get(botId)?.delete(came) }
     },
 
     loadOlder(botId) {
@@ -1204,6 +1220,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       const owner = epoch
       const beforeSeq = cache.messages[0]!.seq
       set((state) => ({ chats: { ...state.chats, [botId]: { ...cache, loadingOlder: true } } }))
+      const came = startRead(botId)
       const operation: Promise<BotOlderLoad> = (async (): Promise<BotOlderLoad | 'moved'> => {
         try {
           const page = await bots().messages(botId, { beforeSeq, limit: BOT_CHAT_PAGE })
@@ -1221,7 +1238,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
             const current = state.chats[botId] ?? cache
             const stale = current.stale || Boolean(page.stale)
             const hasMore = outcome === 'failed' ? current.hasMore : !start
-            return { chats: { ...state.chats, [botId]: { ...current, messages: upsert(botId, current.messages, page.messages), open: withOpen(botId, current.open, page.messages), hasMore, loadingOlder: false, stale } } }
+            const from = hasMore ? Math.min(...page.messages.map((message) => message.seq)) : -Infinity
+            const brought = [...page.messages, ...came.filter((message) => message.seq < beforeSeq && message.seq >= from)]
+            return { chats: { ...state.chats, [botId]: { ...current, messages: upsert(botId, current.messages, brought), open: withOpen(botId, current.open, brought), hasMore, loadingOlder: false, stale } } }
           })
           return outcome === 'exhausted' && !proven() ? 'failed' : outcome
         } catch (cause) {
@@ -1229,6 +1248,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
           set((state) => ({ error: errorText(cause), errorBotId: botId, chats: { ...state.chats, [botId]: { ...cacheOf(botId), loadingOlder: false } } }))
           return 'failed'
         } finally {
+          reads.get(botId)?.delete(came)
           if (owner === epoch) olderLoads.delete(botId)
         }
         // A dropped page is asked for again, from where the chat starts now.
@@ -1255,7 +1275,9 @@ export const useBotsStore = create<BotsState>((set, get) => {
     },
 
     markRead(botId) {
-      const last = cacheOf(botId).messages.at(-1)
+      const { messages, open } = cacheOf(botId)
+      // What waits on the list above the message box is in sight too, and may be newer than the chat's last message.
+      const last = [...messages.slice(-1), ...open].sort(bySeq).at(-1)
       if (!last || (readSeq.get(botId) ?? 0) >= last.seq) return
       // Read state lives with the bot: a computer that is offline is told once it is back and its chat is read again.
       if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
@@ -1271,6 +1293,21 @@ export const useBotsStore = create<BotsState>((set, get) => {
       if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
       typingSent.set(botId, now)
       void bots().typing(botId).catch(() => typingSent.delete(botId))
+    },
+
+    async bringUp(botId, messageId) {
+      if (!cacheOf(botId).open.some((message) => message.waiting && (messageId === undefined || message.id === messageId))) return
+      if (get().bots.find((bot) => bot.id === botId)?.lives?.offline) return
+      const owner = epoch
+      if (messageId !== undefined) set({ error: null })
+      try {
+        const message = await bots().bringUp(botId, messageId)
+        // One no longer waiting here was brought up, and maybe answered, before this answer came: that is newer.
+        if (message && owner === epoch && cacheOf(botId).open.some((held) => held.id === message.id && held.waiting)) putMessages(botId, [message])
+      } catch (cause) {
+        // Nobody asked for the one that comes up by itself: it only stays on the list.
+        if (messageId !== undefined) fail(owner, cause, botId)
+      }
     },
 
     focusRemote(botId, focused) {

@@ -184,6 +184,7 @@ import { profileDrafts } from './groups/runtime/approvalDraftWorker'
 import { approvalDraftModel } from './groups/runtime/approvalDraftModel'
 import { bindCalendarWorker } from './groups/runtime/calendarWorker'
 import { digest as groupChoiceDigest } from './groups/abilities/inputs'
+import { groupMentionLimit } from '../shared/groups'
 import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderAnswerState, responderModels } from './groups/bots/responderModel'
@@ -201,6 +202,12 @@ import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/co
 import { HostedGroups } from './groups/hosted/HostedGroups'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
+import {
+  AccountDevicesService,
+  createFileOutboxStorage,
+  isValidAccountPrefix,
+  readGroupAccountDevicesFeatures
+} from './groups/accountDevices'
 import { fileBridgeStore, forgetSavedReplies } from './groups/bots/savedReplies'
 import { isGroupTurnKey } from '../shared/bots/personal/botMessages'
 import { GroupNotes } from './bots/memory/GroupNotes'
@@ -494,6 +501,8 @@ export class MmsProfileServices {
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  /** Self-hosted account-devices join coordinator (stays inert while disabled). */
+  readonly accountDevices: AccountDevicesService
   private managedHosted?: ManagedHosted
   /** What the other devices of this Mousse ID hear when this computer's Groups change. */
   readonly groupsMark = new GroupsMark(
@@ -2026,6 +2035,7 @@ export class MmsProfileServices {
         this.groupResponders.wake()
         this.scheduled.channels.ready()
       }
+      this.accountDevices?.handleGroupChanged(reason)
       this.events.emit({
         channel: 'protocol:event',
         data: { type: 'ui.notify', data: { kind: 'groups.changed', reason, profileId: this.profileId } }
@@ -2104,6 +2114,34 @@ export class MmsProfileServices {
       () => readIssuers(spacesTransport),
       () => this.groupsMark.moved()
     )
+    const accountDevicesScope = () => {
+      if (!spacesTransport.linked()) return undefined
+      const account = spacesTransport.account()
+      if (!isValidAccountPrefix(account)) return undefined
+      return { account, link: this.netEngine.plus.generation() }
+    }
+    this.accountDevices = new AccountDevicesService({
+      profileId: this.profileId,
+      net: {
+        helperFeatures: () => this.netEngine.helperFeatures(),
+        currentScope: accountDevicesScope,
+        onHelperStateChange: (listener) => this.netEngine.onHelperStateChange(listener),
+        onHelperEvent: (listener) => this.netEngine.onHelperEvent(listener),
+        request: (op, fields) => this.netEngine.helperRequest(op, fields)
+      },
+      groups: {
+        managed: (op, input, guard) => this.groups.managed(op, input, guard),
+        groupFeatures: (groupId) => readGroupAccountDevicesFeatures(this.groups, groupId)
+      },
+      storage: createFileOutboxStorage(join(this.homeDir, 'groups', 'account-devices-outbox.json')),
+      getCodec: createSecretCodec
+    })
+    this.platform.onDispose(
+      this.netEngine.plus.onLinkChange(() => {
+        this.accountDevices.onAccountChange(accountDevicesScope(), 'account_switch')
+      })
+    )
+    this.platform.onDispose(() => this.accountDevices.dispose())
     const managedHosted = this.managedHosted
     const rollupModels = responderModels(harness)
     const groupsOwnerNow = () => {
@@ -2146,6 +2184,7 @@ export class MmsProfileServices {
         if (!listed.length) throw new DomainRpcError('unavailable', 'Group request could not be completed')
         return listed.includes('groups.bots.asks')
       },
+      mostAsked: (groupId) => groupMentionLimit(this.groups.limitsFor(groupId)),
       suggested: () => botModels.suggested(),
       changed: (groupId) => {
         this.events.emit({
@@ -3983,7 +4022,12 @@ export class MmsProfileServices {
   private createExtensions(homeDir: string): ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } {
     const store = new ExtensionStateStore(join(homeDir, 'extensions'))
     const secrets = new ExtensionSecrets(homeDir)
+    // What another computer's page compares to know it should read again (`extensions.changes`).
+    const run = randomUUID()
+    const changes = { all: 0, catalog: 0 }
     const emitChanged = (data: ExtensionsChangedEventData): void => {
+      changes.all += 1
+      if (data.reason === 'catalog' || data.reason === 'registries') changes.catalog += 1
       this.events.emit({ channel: 'protocol:event', data: { type: 'extensions.changed', data } })
     }
     let installer: ExtensionInstallerService | undefined
@@ -4066,6 +4110,7 @@ export class MmsProfileServices {
       accounts,
       bridge,
       ready,
+      revisions: () => ({ revision: `${run}:${changes.all}`, catalog: `${run}:${changes.catalog}` }),
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),
       accountsChanged: async (extensionId, botId) => { await this.extensionPanels?.panels.dropAccountSessions(extensionId, botId === undefined ? 'thread' : 'bot', botId) },
       botConnections: async (extensionId) => this.personalBots?.extensionConnections(extensionId) ?? [],
@@ -4266,6 +4311,7 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     this.started = true
     this.groupResponders.start()
+    this.accountDevices.start()
     this.scheduled.channels.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.

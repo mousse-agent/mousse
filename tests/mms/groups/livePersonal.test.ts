@@ -306,3 +306,130 @@ it.each(['rights-revoked', 'other-owner', 'authorized-committed', 'persistent-de
     await service.close()
   }
 )
+
+it.each(['succeeds', 'rights-revoked', 'watch-replaced', 'other-owner', 'roster-changed', 'second-withdrawn', 'retry-ended-committed'] as const)(
+  'retries a proven pre-write withdrawn add at most once with the same opId (%s)',
+  async scenario => {
+    const service = new GroupService('p', 'home', vi.fn())
+    const watch = {}
+    const methods = [...admissionOps, 'groups.rights.read', 'groups.rights.save'] as const
+    const skill = { id: 'plan', name: 'Plan', version: '1', text: 'Local skill' }
+    const baseRoster = () => ({ groupId, owner: memberId, groupOwner: botId, roles: [], rolesVersion: 4, current: true,
+      members: [{ memberId, stay: memberId }, { memberId: botId, stay: botId }], joined: [], snapshotId: nativeSnapshot })
+    const identity = (epoch = '4'.repeat(64)) => ({
+      profileId: '2'.repeat(32), ownerId: '3'.repeat(64), epoch, groupId, actor: { memberId, stay: memberId }
+    })
+    const admitted = vi.fn(async () => {})
+    const profile = {
+      admitted,
+      chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal' as const, accessory: 'glasses' as const } }] }) },
+      choices: async () => ({ skills: [skill], calendars: [], enabled: ['answer' as const] })
+    }
+    const readers = [new AbortController()]
+    let s0Still = true
+    let s1Still = true
+    let committed = false
+    const addOpIds: string[] = []
+    let ownerCalls = 0
+    let verifyAfterWithdrawn = false
+    let sawFirstWithdrawn = false
+    const makeSession = (still: () => boolean, opts: { watch?: object; rights?: boolean } = {}) => ({
+      rights: opts.rights ?? true, roles: false, ownerTools: false, privateEnabled: true, privateVerified: true, draftWorker: false, calendarWorker: false,
+      methods: ['groups.rights.read', 'groups.rights.save'] as ('groups.rights.read' | 'groups.rights.save' |
+        'groups.rights.agree' | 'groups.receipts.list')[],
+      personal: ['groups.personal.list', 'groups.personal.add'] as ('groups.personal.list' | 'groups.personal.add')[],
+      personalOps: [...methods],
+      watch: opts.watch ?? watch, still, call: vi.fn()
+    })
+    const makeSend = (ownerIndex: number) => async (op: PersonalOp, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      switch (op) {
+        case 'groups.owner.session':
+          if (ownerIndex === 0 && sawFirstWithdrawn) verifyAfterWithdrawn = true
+          return identity(ownerIndex === 1 && scenario === 'other-owner' ? '9'.repeat(64) : '4'.repeat(64))
+        case 'groups.personal.list': {
+          const r = baseRoster()
+          if (ownerIndex === 1 && scenario === 'roster-changed') r.snapshotId = '9'.repeat(64)
+          return r
+        }
+        case 'groups.personal.add':
+          addOpIds.push(String(params.opId))
+          if (ownerIndex === 0) {
+            s0Still = false
+            sawFirstWithdrawn = true
+            readers[0]!.abort()
+            throw new DomainRpcError('withdrawn', 'not written')
+          }
+          if (scenario === 'second-withdrawn') {
+            s1Still = false
+            throw new DomainRpcError('withdrawn', 'still not written')
+          }
+          committed = true
+          if (scenario === 'retry-ended-committed') {
+            s1Still = false
+            throw new DomainRpcError('cannot_check', 'admission ended renewed session')
+          }
+          return { botId, placed: true }
+        case 'groups.personal.status':
+          return committed ? { state: 'committed', botId, placed: true } : { state: 'absent' }
+        case 'groups.rights.read':
+          return { groupId, botId, personal: true, canEdit: true, groupOwner: 'f'.repeat(32), set: true, version: 2,
+            about: input.about, agreements: [], rolesVersion: 4,
+            skills: [{ id: 'plan', on: true }], abilities: [{ abilityId: 'answer', kind: 'answer', version: 1, to: [] }],
+            ...(params.includeRunner ? { runner: { channelId: input.channelId, mousseBotId: 'pip', opId: input.opId,
+              admission: { owner: memberId, name: 'Pip', about: input.about, skills: [{ id: 'plan', text: 'Local skill' }], grants: [] } } } : {}) }
+        default: throw Error(op)
+      }
+    }
+    const permissionSession = vi.spyOn(service, 'permissionSession')
+      .mockResolvedValueOnce(makeSession(() => s0Still))
+      .mockResolvedValueOnce(makeSession(() => s1Still, {
+        ...(scenario === 'watch-replaced' ? { watch: {} } : {}),
+        ...(scenario === 'rights-revoked' ? { rights: false } : {})
+      }))
+      .mockResolvedValue(makeSession(() => true))
+    vi.spyOn(service, 'watchReady').mockResolvedValue(true)
+    vi.spyOn(service, 'privateSession')
+      .mockResolvedValueOnce({ lifetime: readers[0]!.signal, call: vi.fn() })
+      .mockRejectedValue(new DomainRpcError('cannot_check', 'must not re-fetch privateSession'))
+    vi.spyOn(service, 'requestSession').mockResolvedValue(undefined)
+    vi.spyOn(service, 'liveOwner').mockImplementation(async (_g, session, lifetime) => {
+      const idx = ownerCalls++
+      return livePersonal({ profileId: 'p', groupId, methods, lifetime, send: makeSend(idx), current: session.still }, profile)
+    })
+    const source = groupPermissionSource(async () => service)
+    const handlers = await source.resolve('p', groupId)
+    const { snapshotId } = await handlers['groups.personal.list']!({ groupId })
+    const result = handlers['groups.personal.add']!({ ...input, snapshotId })
+    if (scenario === 'succeeds' || scenario === 'retry-ended-committed') {
+      await expect(result).resolves.toEqual({ botId, placed: true })
+      expect(addOpIds).toEqual([input.opId, input.opId])
+      expect(admitted).toHaveBeenCalledTimes(1)
+    } else if (scenario === 'roster-changed') {
+      await expect(result).rejects.toMatchObject({ code: 'stale_revision' })
+      expect(addOpIds).toEqual([input.opId])
+      expect(admitted).not.toHaveBeenCalled()
+    } else if (scenario === 'second-withdrawn') {
+      await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
+      expect(addOpIds).toEqual([input.opId, input.opId])
+      expect(admitted).not.toHaveBeenCalled()
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'cannot_check' })
+      expect(addOpIds).toEqual([input.opId])
+      expect(admitted).not.toHaveBeenCalled()
+    }
+    expect(verifyAfterWithdrawn).toBe(false)
+    if (scenario !== 'retry-ended-committed') expect(permissionSession).toHaveBeenCalledTimes(2)
+    await service.close()
+  }
+)
+
+it('does not leak withdrawn on add when renewal is unavailable', async () => {
+  const { send, local } = await fixture()
+  const base = send.getMockImplementation()!
+  send.mockImplementation(async (op, params) => {
+    if (op === 'groups.personal.add') throw new DomainRpcError('withdrawn', 'not written')
+    return base(op, params)
+  })
+  const { snapshotId } = await local['groups.personal.list']!({ groupId })
+  await expect(local['groups.personal.add']!({ ...input, snapshotId })).rejects.toMatchObject({ code: 'cannot_check' })
+})

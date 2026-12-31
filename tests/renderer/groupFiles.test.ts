@@ -10,7 +10,7 @@ import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createGroupFiles } from '../../src/renderer/stores/groupFiles'
 import { withoutPhotoDetails } from '../../src/renderer/lib/photoDetails'
-import { filesWarnings, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
+import { filesProblem, filesWarnings, GroupMessageFiles } from '../../src/renderer/components/groups/GroupMessageFiles'
 import { canSendText } from '../../src/renderer/components/groups/groupMentions'
 import { GROUP_FILE_CHUNK, type GroupMessageFile } from '../../src/shared/groupFiles'
 
@@ -106,6 +106,39 @@ it('lets go of a file that was removed while it was added, and of every one when
   expect(gone).toEqual(['f1', 'f2'])
 })
 
+it('explains when the account is unknown instead of showing a generic add failure', async () => {
+  const { files, fail } = setup()
+  files.set(BOX, place, undefined, [attached('1', 'a', 'notes.txt')])
+  await until(() => expect(states(files)).toEqual(['failed']))
+  expect(filesProblem(files.list(BOX))).toBe('Mousse couldn’t confirm your account yet to add notes.txt. Try again in a moment.')
+  files.set(BOX, place, undefined, [attached('1', 'a', 'notes.txt'), attached('2', 'b', 'other.txt')])
+  await until(() => expect(states(files)).toEqual(['failed', 'failed']))
+  expect(filesProblem(files.list(BOX))).toBe('Mousse couldn’t confirm your account yet to add 2 files. Try again in a moment.')
+  fail.set('groups.files.stage', 'unavailable')
+  files.set(BOX, place, 'me', [attached('3', 'c', 'third.txt')])
+  await until(() => expect(states(files)).toEqual(['failed']))
+  expect(filesProblem(files.list(BOX))).toBe('Mousse couldn’t add third.txt just now.')
+})
+
+it('revokes preview URLs when files are removed or cleared, and keeps them when handed to a sent message', async () => {
+  const { files } = setup()
+  const kept = { ...attached('1', 'a', 'a.png', 'image/png'), previewUrl: 'blob:keep' }
+  const dropped = { ...attached('2', 'b', 'b.png', 'image/png'), previewUrl: 'blob:drop' }
+  const cleared = { ...attached('3', 'c', 'c.png', 'image/png'), previewUrl: 'blob:clear' }
+  files.set(BOX, place, 'me', [kept, dropped])
+  await until(() => expect(states(files)).toEqual(['ready', 'ready']))
+  files.set(BOX, place, 'me', [kept])
+  expect(revoked).toEqual(['blob:drop'])
+  const sent = files.ready(BOX)!
+  files.taken(BOX, sent)
+  expect(revoked).toEqual(['blob:drop'])
+  expect(files.preview(sent[0]!.fileId)).toBe('blob:keep')
+  files.set(BOX, place, 'me', [cleared])
+  await until(() => expect(states(files)).toEqual(['ready']))
+  files.clear(() => true)
+  expect(revoked).toEqual(['blob:drop', 'blob:clear'])
+})
+
 const file: GroupMessageFile = { index: 0, name: 'a.png', type: 'image/png', size: '3', sha256: 'x' }
 const of = { ...place, messageId: 'm', file }
 
@@ -166,6 +199,36 @@ it('draws a list of thousands of files in portions, each in its place', async ()
   expect(seen).toEqual([[100, 'Show 500 more of 1,200'], [600, 'Show 500 more of 700'], [1100, 'Show 200 more'], [1300, undefined]])
   expect(names()).toEqual(many.map((one) => one.name))
   act(() => root.unmount())
+})
+
+it('draws no file again when more of a long list are shown, or the message is drawn again for nothing', async () => {
+  const { files } = setup()
+  let drawn = 0
+  const many = Array.from({ length: 700 }, (_, index) => {
+    const one = { ...file, index, name: `${index}.txt` } as GroupMessageFile
+    // Every row reads the type of its file while it is drawn.
+    return Object.defineProperty(one, 'type', { get: () => (drawn++, 'text/plain') })
+  })
+  const host = document.createElement('div')
+  const list = createRoot(host)
+  const show = () => list.render(createElement(GroupMessageFiles, { files: many, source: files, at: { ...place, messageId: 'm' }, onSize: () => undefined }))
+  act(show)
+  const each = drawn / 100
+  expect(each).toBeGreaterThan(0)
+  drawn = 0
+  act(show)
+  expect(drawn).toBe(0)
+  const button = host.querySelector<HTMLElement>('.group-files > button')!
+  act(() => button.click())
+  expect(drawn).toBe(500 * each)
+  // A browser styles every file again when something comes or goes after them: new ones come last in their own box, and
+  // the button stays, hidden, once all are there.
+  expect(host.querySelector('.group-files > div')!.lastElementChild!.querySelectorAll('.group-file')).toHaveLength(500)
+  act(() => button.click())
+  expect(host.querySelectorAll('.group-file')).toHaveLength(700)
+  expect(host.querySelector('.group-files > button')).toBe(button)
+  expect(button.style.display).toBe('none')
+  act(() => list.unmount())
 })
 
 it('sends files without words, but no reply or blank line without either', () => {

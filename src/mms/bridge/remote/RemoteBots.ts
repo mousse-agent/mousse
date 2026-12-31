@@ -433,6 +433,9 @@ export function validateRemoteBotParams(method: RemoteBotMethod, value: unknown)
     case 'bots.chat.markRead':
       ok(whole(p.seq, 0))
       break
+    case 'bots.chat.bringUp':
+      ok(p.messageId === undefined || text(p.messageId, 200))
+      break
     case 'bots.asks.answer':
       ok(typeof p.askId === 'string' && ASK_ID.test(p.askId))
       ok(BOT_ASK_ANSWERS.includes(p.answer as BotAskAnswer))
@@ -1638,6 +1641,10 @@ export function remoteBotMethods(options: {
     }),
     method('bots.chat.markRead', async (p, port) => port.markRead(botId(p), p.seq as number)),
     method('bots.chat.typing', async (p, port) => port.typing(botId(p))),
+    method('bots.chat.bringUp', async (p, port, context) => {
+      const { message } = port.bringUp(botId(p), p.messageId as string | undefined)
+      return message ? { message: fitted(remoteBotMessage(message, botId(p), context.caller.node)) } : {}
+    }),
     method('bots.chat.heard', async (p, port) => port.noteHeard(botId(p), heardPartsOf(p.parts)!)),
     method('bots.chat.voiceAnswer', async (p, port, context) => port.voiceAnswer(botId(p), p.askId as string, voiceValuesOf(p.values)!, context.caller.node)),
     method(

@@ -175,6 +175,8 @@ const TOOLS: Record<string, readonly [Verb, string]> = {
   automation_ask: ["ask", "you a question"],
   secret_request: ["ask", "you for a secret"],
   secret_run: ["run", "a command with a secret"],
+  secret_list: ["list", "saved secrets"],
+  secret_read: ["read", "a saved secret"],
   command_run: ["run", "a command"],
   // A bot's settings
   consult: ["ask", "a context thread"],
@@ -242,7 +244,8 @@ export function mousseToolLabels(tool: string, input?: unknown): MousseToolLabel
   const name = isBotVariant(tool) ? tool : canonicalToolName(tool);
   const args = record(input);
   const subagent = args && !isCutInput(args) && SUBAGENT_TOOLS[name] && callsSubagent(name, args) ? SUBAGENT_TOOLS[name] : undefined;
-  const own = subagent ?? TOOLS[name] ?? (family ? ([family[1], family[2]] as const) : undefined);
+  const gives = name === "secret_read" && args && named(args.shareWithThreadId) ? (["give", "a thread a saved secret"] as const) : undefined;
+  const own = subagent ?? gives ?? TOOLS[name] ?? (family ? ([family[1], family[2]] as const) : undefined);
   if (!own) {
     const name = tool.replace(/_/g, " ").trim();
     return { running: `Running ${name} in Mousse`, done: `Ran ${name} in Mousse`, failed: `Couldn't run ${name} in Mousse` };

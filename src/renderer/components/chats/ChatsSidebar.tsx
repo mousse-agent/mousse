@@ -36,10 +36,6 @@ import '../../styles/bots.css'
 
 const NO_MARKS: BotMarks = Object.freeze({})
 
-export function ChatAvatar({ name }: { name: string }) {
-  const color = [...name].reduce((value, char) => value + char.charCodeAt(0), 0) % 5
-  return <span className={`chat-avatar chat-color-${color}`} aria-hidden="true">{name.slice(0, 1).toUpperCase()}</span>
-}
 /**
  * A sidebar section's heading. Its title folds the section; each section remembers its choice for the profile, and all
  * start open.

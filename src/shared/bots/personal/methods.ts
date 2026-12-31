@@ -139,6 +139,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
   'bots.chat.stop',
   'bots.chat.markRead',
   'bots.chat.typing',
+  'bots.chat.bringUp',
   'bots.asks.answer',
   'bots.permissions.set',
   'bots.permissions.revoke',
@@ -332,6 +333,12 @@ export interface BotsPersonalV2Api {
    * `BOT_TYPING_HOLD_MS` after the last. What needs the owner, and the reply they watched stream, post at once.
    */
   'bots.chat.typing': { params: { botId: string }; result: Record<string, never> }
+  /**
+   * Something the bot asked of its own accord comes into the chat, where it is said as if now (`BotChatMessage.waiting`):
+   * the one the owner picked on the list above the message box, or, without `messageId`, at most one as they come to the
+   * chat, and none in the middle of a conversation. `message`: it, where it is in the chat now.
+   */
+  'bots.chat.bringUp': { params: { botId: string; messageId?: string }; result: { message?: BotChatMessage } }
   /** What the owner did not hear of the bot's replies in voice chat: the bot is told with its next turn, never in the chat. */
   'bots.chat.heard': { params: { botId: string; parts: import('../../heardReply').HeardPart[] }; result: Record<string, never> }
   /** What the device a voice chat runs on answers the bot's voice tools (`voice.ask`). `taken`: it was the one asked. */

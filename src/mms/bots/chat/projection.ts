@@ -5,7 +5,7 @@ import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import type { BotScheduleWhen } from '../../../shared/scheduleLabel'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
 import { isGroupMentionRow, isGroupTurn, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
-import { hiddenChatActivity, noticeClass, unattendedChatTurn } from '../activation/unattended'
+import { hiddenChatActivity, noticeClass, ownAccord, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
 import { maskedCopy } from '../../secrets/secretMasking'
@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
 import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
-import { launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
+import { BOT_VISIT_GAP_MS, launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
 import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
@@ -421,6 +421,9 @@ export class BotChatProjection {
    * stream (`streamedTurn`), so it never vanishes and comes back. What was held posts right after the owner's next
    * message, in order, each once, or when the hold runs out (`releaseHeld`). A row the chat never shows
    * (`outOfSightRow`) is neither held nor ends a hold.
+   *
+   * What the bot asks of its own accord (`ownAccord`) does not post: it waits on the list above the message box
+   * (`waiting`) until it is brought up (`bringUp`), which an answer to it does too.
    */
   post(input: PostInput): BotChatMessage {
     const id = input.id ?? `bm_${randomUUID()}`
@@ -430,6 +433,8 @@ export class BotChatProjection {
       const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id) && !this.ofGroup({ id, activationId: input.activationId })
       const typing = shownBot && this.options.typing?.holds(input.botId) === true
       const holding = typing && !this.streamedTurn(input.activationId)
+      // An answer to something that waits brings it up first, so the chat reads question, then answer.
+      if (input.author === 'owner' && input.replyTo) this.bringUp(input.botId, input.replyTo)
       // A hold that ran out posts what it held before this, so the chat keeps their order.
       if (shownBot && !typing) this.releaseHeld(input.botId)
       if (input.unlessLatest) {
@@ -493,6 +498,7 @@ export class BotChatProjection {
       const shownMessage = this.toMessage(this.store.message(id)!)
       const tell = input.quiet || outOfSightRow(input.kind, id) || this.ofGroup(shownMessage) ? null : this.options.classify?.(shownMessage, input) ?? null
       const holds = holding && !waitsOnOwner(shownMessage)
+      if (shownBot && asked.length && !input.askId && this.ownAccord(input.activationId)) this.store.run('UPDATE bot_messages SET waiting = 1 WHERE id = ?', id)
       if (holds) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', id)
       else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? at : null, id)
       // Emitted once the row is durable: after this transaction's commit, or its caller's; before anything it releases.
@@ -536,6 +542,48 @@ export class BotChatProjection {
         // A listener never undoes what posted.
       }
     })
+  }
+
+  /**
+   * Brings something the bot kept for its owner into the chat, as said now (`bots.chat.bringUp`): only one that still
+   * waits on the list, so a second call, or another window's, changes nothing. Joins the caller's transaction, if any.
+   */
+  bringUp(botId: string, messageId: string): boolean {
+    return this.store.db.transaction(() => {
+      if (!this.store.listedMessages(botId).some((row) => row.id === messageId)) return false
+      this.store.bringUpMessage(messageId, this.store.now())
+      this.store.db.afterCommit(() => { this.republish(messageId) })
+      return true
+    })
+  }
+
+  /**
+   * What the bot brings up as its owner comes to the chat (`bots.chat.bringUp`): the newest thing that waits, which is
+   * what a notification just told them of. Nothing in the middle of a conversation (`BOT_VISIT_GAP_MS`), nor while what it
+   * brought up last is still the last thing said, so ten visits make one knock.
+   */
+  nextToBringUp(botId: string): string | undefined {
+    const next = this.store.listedMessages(botId).at(-1)
+    if (!next) return undefined
+    const last = this.lastTalk(botId)
+    if (last && (waitsOnOwner(last) || Date.parse(this.store.now()) - Date.parse(last.at) < BOT_VISIT_GAP_MS)) return undefined
+    return next.id
+  }
+
+  /** The last message of the conversation: the bot's quiet lines are none of it, however many came since. */
+  private lastTalk(botId: string): BotChatMessage | undefined {
+    for (let beforeSeq: number | undefined; ;) {
+      const page = this.store.messages(botId, { limit: 50, ...(beforeSeq === undefined ? {} : { beforeSeq }) })
+      const last = page.map((row) => this.toMessage(row)).reverse().find((message) => !message.aside || waitsOnOwner(message))
+      if (last || page.length < 50) return last
+      beforeSeq = page[0]!.seq
+    }
+  }
+
+  /** Whether the turn behind a message speaks of the bot's own accord (`ownAccord`). */
+  ownAccord(activationId: string | null | undefined): boolean {
+    const activation = activationId ? this.store.activation(activationId) : undefined
+    return activation !== undefined && ownAccord(activation, (id) => this.store.activation(id))
   }
 
   /**
@@ -713,6 +761,8 @@ export class BotChatProjection {
       ...(action ? { action } : {}),
       ...(expiredRun?.trigger.kind === 'schedule' ? { expiredActionSchedule: expiredRun.trigger.scheduleId } : {}),
       ...(row.author === 'bot' && this.scheduledRow(row, reminder) ? { scheduled: true as const } : {}),
+      ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
+      ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
       seq: row.seq,
       id: row.id,
       at: row.at,
@@ -1053,7 +1103,10 @@ export class BotChatProjection {
     // What waits on the owner, the first that does: a permission ask, an action to send, a question, held messages. A
     // thread it started that waits on the owner (its approval shows in the chat's needs-you slot) counts for presence
     // only: the older status fields keep what they said.
-    const asked = waitingOn[0] ?? chatQuestions[0]
+    // One the chat shows comes before those that only wait on the list, of which the newest is next (`nextToBringUp`).
+    const listed = this.store.listedMessages(definition.id).map((row) => row.id)
+    const questions = [...waitingOn, ...chatQuestions]
+    const asked = questions.find((question) => !listed.includes(question.messageId!)) ?? questions.find((question) => question.messageId === listed.at(-1))
     const threadWaits = paused ? undefined : threads.find((thread) => thread.status === 'needs_input' && !thread.unreached)
     const needsLine = asks[0] ? `Wants to ${hide(this.card(asks[0]).title)}`
       : approval ? `${this.options.asksFirst?.() === true ? 'Waiting for you' : 'Wants to send'}: ${oneLine(hide(approvalLabel), 80)}`

@@ -100,11 +100,12 @@ function visible(row: VerifiedOwnerReceipt, query: Query, view: ReturnType<typeo
   const { access, now, owner } = view
   const { state, viewer } = access
   const r = row.receipt
+  // What is read back takes any number of bots: a newer writer may record more than three.
   if (row.botId !== query.botId || row.botOwner !== (owner ?? null) || r.group !== query.groupId ||
       !position(row.at) || row.at > now || row.at <= now - lifetime || !position(row.position) ||
       !row.id || !r.requestId || !r.step || !r.asker || !r.rightsVersion || !r.sourceVersion ||
       !position(r.audienceVersion) || !id(row.askerId) || !abilities.has(r.ability) || !results.has(r.result) ||
-      !Array.isArray(r.botIds) || r.botIds.length > 3 || !r.botIds.includes(query.botId) ||
+      !Array.isArray(r.botIds) || !r.botIds.includes(query.botId) ||
       new Set(r.botIds).size !== r.botIds.length || !Array.from(r.botIds).every(id)) return false
 
   const personal = viewer === owner && viewer === row.botOwner && access.botOwnerSince !== null &&

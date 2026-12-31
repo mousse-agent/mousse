@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { validPermissionInput } from '../../../src/mms/groups/validation'
 import { createPersonalRightsHandlers, type PersonalRightsSnapshot } from '../../../src/mms/groups/runtime/personalRights'
 
 const target = { groupId: 'a'.repeat(32), botId: 'b'.repeat(32) }
@@ -162,4 +163,50 @@ it('confirms removing holders when native keeps an unpinned calendar as on: fals
     abilities: [{ abilityId: 'free_busy', version: 1, to: [], scope: [calId], tools: [{ id: calId, digest: pin }] }]
   })).rejects.toMatchObject({ code: 'cannot_check' })
   expect(saved).toBe(true)
+})
+
+it('reads personal bot about text past the old 2,000-unit cap while keeping malformed and writer checks', async () => {
+  const { snapshot, read } = fixture()
+  for (const about of ['a'.repeat(2001), '😀'.repeat(1001)]) {
+    snapshot.rights.about = about
+    await expect(read()).resolves.toMatchObject({ about })
+  }
+  for (const about of ['a'.repeat(2001) + '\u0000', 'a'.repeat(2001) + '\ud800']) {
+    snapshot.rights.about = about
+    await expect(read()).rejects.toMatchObject({ code: 'cannot_check' })
+  }
+  const base = {
+    ...target, expectedVersion: 2, rolesVersion: 3, opId: 'about-1', skills: [],
+    abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' as const }] }]
+  }
+  // Writer cap counts UTF-16 code units: 1,000 emoji = 2,000 units, 1,001 emoji = 2,002 units.
+  expect(validPermissionInput('groups.rights.save', { ...base, about: '😀'.repeat(1000) })).toBe(true)
+  expect(validPermissionInput('groups.rights.save', { ...base, about: 'a'.repeat(2001) })).toBe(false)
+  expect(validPermissionInput('groups.rights.save', { ...base, about: '😀'.repeat(1001) })).toBe(false)
+})
+
+it('saves about past 2,000 units only while uncapped is true, blocks on downgrade, and preserves limit refusal', async () => {
+  const { snapshot, controller } = fixture()
+  const base = {
+    ...target, expectedVersion: 2, rolesVersion: 3, opId: 'about-long', skills: [],
+    privateAnswers: [{ kind: 'everyone' as const }],
+    abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' as const }] }]
+  }
+  const longAbout = 'a'.repeat(2001)
+  let allow = true
+  let saved = 0
+  const handlers = createPersonalRightsHandlers({
+    groupId: target.groupId, profileId: snapshot.profileId, lifetime: controller.signal,
+    read: async () => structuredClone(snapshot),
+    save: async () => {
+      saved++
+      throw new DomainRpcError('limit', 'too large')
+    }
+  }, () => allow)
+  await expect(handlers['groups.rights.save']!({ ...base, about: longAbout })).rejects.toMatchObject({ code: 'limit' })
+  expect(saved).toBe(1)
+
+  allow = false
+  await expect(handlers['groups.rights.save']!({ ...base, about: longAbout })).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(saved).toBe(1)
 })

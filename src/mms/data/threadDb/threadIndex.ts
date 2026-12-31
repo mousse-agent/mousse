@@ -20,7 +20,8 @@ import type { ThreadDbEngine } from './threadDbEngine'
 import { THREAD_DB_FILE } from './threadDbEngine'
 
 export const INDEX_FILE = 'thread-index.db'
-const INDEX_VERSION = '2'
+// v2 may contain quote context sent by another device, even in otherwise current rows.
+const INDEX_VERSION = '3'
 
 const TABLES = ['msg_fts', 'msg', 'indexed', 'info']
 const SCHEMA = `

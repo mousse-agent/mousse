@@ -71,7 +71,7 @@ export function createGroupFiles(
       const { attached } = find(box, id)!
       let fileId: string | undefined
       try {
-        if (owner === undefined) throw failed('unavailable')
+        if (owner === undefined) throw failed('owner_unknown')
         const { file: source, left } = await withoutPhotoDetails(attached.file)
         // A long paste is a file, so the message box itself never sees the key in it.
         const warning: FileWarning | undefined = attached.pastedText && pastedSecretShape(await source.text()) ? 'key' : left ? 'place' : undefined
@@ -95,8 +95,13 @@ export function createGroupFiles(
     })
   }
 
+  const release = (one: BoxFile) => {
+    if (one.state === 'ready') unstage(one.file.fileId)
+    if (one.attached.previewUrl) URL.revokeObjectURL(one.attached.previewUrl)
+  }
+
   const drop = (box: string, gone: readonly BoxFile[]) => {
-    for (const one of gone) if (one.state === 'ready') unstage(one.file.fileId)
+    for (const one of gone) release(one)
     put(box, list(box).filter((one) => !gone.includes(one)))
   }
 
@@ -137,7 +142,7 @@ export function createGroupFiles(
     set(box: string, place: Place, owner: string | undefined, next: readonly AttachedFile[]) {
       const before = list(box)
       const ids = new Set(next.map((attached) => attached.id))
-      for (const one of before) if (!ids.has(one.attached.id) && one.state === 'ready') unstage(one.file.fileId)
+      for (const one of before) if (!ids.has(one.attached.id)) release(one)
       put(box, next.map((attached) => before.find((one) => one.attached.id === attached.id) ?? { attached, state: 'adding' }))
       for (const { id } of next) if (!before.some((one) => one.attached.id === id)) add(box, place, owner, id)
     },

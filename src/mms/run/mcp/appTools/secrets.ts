@@ -2,7 +2,7 @@ import type { SecretFetchInput, PreparedSecretFetch } from '../../../secrets/sec
 import { resolveSecretBinding } from '../../../secrets/secretBinding'
 import type { Tool } from '@earendil-works/pi-ai'
 import { Type } from 'typebox'
-import { isKeyName } from '../../../../shared/automationKeys'
+import { isKeyName, keyNameOf } from '../../../../shared/automationKeys'
 import type { AppToolHost } from './host'
 import { abortRace, checkedInHandler, plainSchema, truncateForDisplay, truncateForModel, type AppToolTurn, type MousseTool, type ToolCallContext, type ToolOutcome } from './types'
 import { secretOutcomeText, type SecretRequestInput, type SecretRequestOutcome } from '../../../secrets/SecretRequests'
@@ -34,6 +34,8 @@ export interface SecretToolHost {
   masker(threadId: string): SecretMasker | undefined
   /** The profile's secrets an agent may name to the person (`secret_list`): never values. */
   list?(): SavedSecretView[]
+  /** Whether a saved secret of this name may be given to a thread (`share`): not one bound to a service or shared with `/secform`. */
+  saved?(name: string): boolean
   /**
    * A saved secret's value for `secret_read`, which the person just allowed in `runId`: shown unmasked in that run's
    * reply only, masked in the thread from then on. Undefined when there is none it may read.
@@ -77,7 +79,7 @@ const REQUEST_DEFINITION: Tool = {
 const RUN_DEFINITION: Tool = {
   name: 'secret_run',
   description: [
-    'Run one shell command in the thread\'s project folder (or, with no project, the folder you work in) with secrets the user gave this thread (through secret_request, or shared with /secform).',
+    'Run one shell command in the thread\'s project folder (or, with no project, the folder you work in) with secrets the user gave this thread (through secret_request, or shared with /secform), or a saved one their request needs: Mousse asks them the first time.',
     'Each secret is the environment variable of its name (as: "env", the default), or a private file whose path is in NAME_FILE',
     '(as: "file"); the file is deleted when the command ends. Refer to the variable in the command (e.g. "$HF_TOKEN"), never the value.',
     'The output comes back with every secret masked, and Authorization headers hidden.',
@@ -109,7 +111,7 @@ const COMMAND_DEFINITION: Tool = {
 
 const LIST_DEFINITION: Tool = {
   name: 'secret_list',
-  description: 'List the saved secrets the user keeps in Mousse (API keys, tokens, passwords): each one\'s name, label and expiry, never its value. Use it when the user asks for one of their saved secrets, then secret_read it.',
+  description: 'List the saved secrets the user keeps in Mousse (API keys, tokens, passwords): each one\'s name, label and expiry, never its value. Check it when you need access to a service. Use one with secret_run; secret_read gives its value.',
   parameters: Type.Object({})
 }
 
@@ -145,6 +147,21 @@ function runAvailable(host: AppToolHost, turn: AppToolTurn, tool = 'secret_run')
   return runFolder(host, turn, turn.threadId, turn.runId) ? true : NO_FOLDER
 }
 
+/** A secret's name as an agent wrote it, in any case (`posthog_api_key`), or null when it can't be one. */
+const secretNameOf = (value: unknown): string | null => (typeof value === 'string' ? keyNameOf(value) : null)
+
+/** The card that gives saved secrets to the thread that asks. */
+const letUse = (names: readonly string[]): string => `Let this thread use ${names.join(', ')}?\nIts agents can run commands with ${names.length > 1 ? 'them' : 'it'} from now on. Mousse hides the value in what they print.`
+
+/** The longest command `secret_run` takes, and how much of one its card shows. */
+const MAX_COMMAND_CHARS = 16_000
+const CARD_COMMAND_CHARS = 600
+/** `secret_run`'s card for saved secrets its thread was not given: which ones, and the command that runs on Allow. */
+const letRun = (names: readonly string[], command: string): string => {
+  const more = command.length - CARD_COMMAND_CHARS
+  return `${letUse(names)}\n$ ${command.slice(0, CARD_COMMAND_CHARS)}${more > 0 ? `… (${more} more characters)` : ''}`
+}
+
 const text = (value: unknown, max: number): string => (typeof value === 'string' ? value.trim().slice(0, max) : '')
 
 /** A bot's sandbox that failed to start for `secret_run` or `command_run`: its message is what the bot is told. */
@@ -153,6 +170,37 @@ class SandboxRefusal extends Error {}
 /** `secret_request` and `secret_run` (#595, the chat part), and `command_run`, a bot's command on the same runner. */
 export function secretTools(host: AppToolHost): MousseTool[] {
   const secrets = (): SecretToolHost | undefined => host.secrets?.()
+  /**
+   * The secrets a `secret_run` call names, or why it can't run. `ask`: the saved ones its thread was not given, which the
+   * person must allow first. A bot is never offered saved secrets.
+   */
+  const secretsNamed = (service: SecretToolHost, args: Record<string, unknown>, threadId: string, bot: boolean): { wanted: Array<Pick<SecretForCommand, 'name' | 'as'>>; ask: string[] } | { problem: string } => {
+    const named = args.secrets
+    if (!Array.isArray(named) || named.length === 0 || named.length > 8) return { problem: 'Name one to eight secrets.' }
+    const command = typeof args.command === 'string' ? args.command : ''
+    const wanted: Array<Pick<SecretForCommand, 'name' | 'as'>> = []
+    const ask = new Set<string>()
+    for (const raw of named) {
+      const entry = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
+      const given = typeof entry.name === 'string' ? entry.name.trim() : ''
+      const name = keyNameOf(given)
+      if (!name) return { problem: 'Each secret is named like HF_TOKEN.' }
+      // The variable has the saved name, so a command that reads the other spelling would get nothing.
+      if (name !== given && command.includes(given)) return { problem: `The secret's name is ${name}, in capitals, and so is its variable. Nothing ran: use ${name} in the command too.` }
+      if (!service.usableIn(name, threadId)) {
+        if (bot || !service.share || !service.saved?.(name)) return { problem: `This thread has no secret named ${name}. Ask the user for it with secret_request.` }
+        ask.add(name)
+      }
+      wanted.push({ name, as: entry.as === 'file' ? 'file' : 'env' })
+    }
+    return { wanted, ask: [...ask] }
+  }
+  /** The saved secrets a `secret_run` call needs the person to allow; none when it can't run anyway. */
+  const secretsToAllow = (args: Record<string, unknown>, threadId: string, bot: boolean): string[] => {
+    const service = secrets()
+    const named = service && typeof args.command === 'string' && args.command.trim() && args.command.length <= MAX_COMMAND_CHARS ? secretsNamed(service, args, threadId, bot) : undefined
+    return named && 'ask' in named ? named.ask : []
+  }
   /**
    * The thread a secret belongs to: the caller's. A personal bot's are the bot's ("use secrets you give it"), whichever of
    * its turns asked: filed under its chat thread, where its owner sees the card and types the secret, and usable from its
@@ -203,23 +251,18 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     if (!cwd) return { text: ctx.turn.bot ? `${tool} needs your files folder, and this bot has none.` : NO_FOLDER, isError: true }
     const command = typeof args.command === 'string' ? args.command : ''
     if (!command.trim()) return { text: 'A command is required.', isError: true }
-    if (command.length > 16_000) return { text: 'The command is too long.', isError: true }
+    if (command.length > MAX_COMMAND_CHARS) return { text: 'The command is too long.', isError: true }
     // A bot's command with a secret is a command: a destructive one waits for its owner's OK, as its other commands do.
     if (ctx.turn.bot) {
       const decided = ctx.turn.bot.check({ kind: 'builtin', tool: 'shell', nativeName: tool, args: { command, cwd } })
       if (!decided.ok) return { text: checkMessage(decided), isError: true }
     }
-    const named = tool === BOT_COMMAND_TOOL ? [] : args.secrets
-    if (!Array.isArray(named) || (tool === 'secret_run' && named.length === 0) || named.length > 8) return { text: 'Name one to eight secrets.', isError: true }
-    const wanted: Array<Pick<SecretForCommand, 'name' | 'as'>> = []
-    for (const raw of named) {
-      const entry = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
-      const name = entry.name
-      if (!isKeyName(name)) return { text: 'Each secret is named like HF_TOKEN.', isError: true }
-      if (!service.usableIn(name, threadId))
-        return { text: `This thread has no secret named ${name}. Ask the user for it with secret_request.`, isError: true }
-      wanted.push({ name, as: entry.as === 'file' ? 'file' : 'env' })
-    }
+    const named = tool === BOT_COMMAND_TOOL ? { wanted: [], ask: [] } : secretsNamed(service, args, threadId, Boolean(ctx.turn.bot))
+    if ('problem' in named) return { text: named.problem, isError: true }
+    const { wanted, ask } = named
+    // Given only by the person's OK to exactly this: a secret that was removed and saved again while the card waited was not on it.
+    if (ask.length && ctx.allowed !== letRun(ask, command)) return { text: `The user has not let this thread use ${ask.join(', ')}. Nothing ran: call secret_run again, and they get a card to allow it.`, isError: true }
+    for (const name of ask) service.share!(name, threadId)
     // A bot's command runs as its sandbox says for Mousse's own runner (probed now): held, open, or not at all, with the
     // words its owner sees on the card (which the probe posts).
     let contain: BotSecretContain | undefined
@@ -296,8 +339,8 @@ export function secretTools(host: AppToolHost): MousseTool[] {
     if (!service?.reveal || !service.share) return { text: 'secret_read is not available here.', isError: true }
     const threadId = callerThread(ctx)
     if (!threadId) return { text: 'Cannot read a secret without an active thread.', isError: true }
-    const name = args.name
-    if (!isKeyName(name)) return { text: 'Name the secret like HF_TOKEN (see secret_list).', isError: true }
+    const name = secretNameOf(args.name)
+    if (!name) return { text: 'Name the secret like HF_TOKEN (see secret_list).', isError: true }
     const target = typeof args.shareWithThreadId === 'string' ? args.shareWithThreadId.trim() : ''
     if (target) {
       if (!host.threadName?.(target) && host.threadName) return { text: `No thread ${target} was found.`, isError: true }
@@ -306,7 +349,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       } catch {
         return { text: `There is no saved secret named ${name} to give.`, isError: true }
       }
-      return { text: `${name} was given to thread ${target}. Its agents can use it by name (secret_run); you got no value.` }
+      return { text: target === threadId ? `This thread can use ${name} now: pass its name to secret_run. You got no value.` : `${name} was given to thread ${target}. Its agents can use it by name (secret_run); you got no value.` }
     }
     const value = service.reveal(name, threadId, callerRun(ctx))
     if (value === undefined) return { text: `There is no saved secret named ${name} that can be read (one bound to a service, or for one use only, stays hidden).`, isError: true }
@@ -349,7 +392,12 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       // mode allows edits, and a read-only turn or a read-only child cannot call it.
       access: 'editsWorkspace',
       permissionKey: 'mousse:secret_run',
-      approvalPrompt: 'Allow the agent to run this command with a secret you gave this thread?',
+      // A saved secret the thread was not given: the person allows it on one card, in every mode, and the command runs.
+      runsWithoutAsking: (args, turn) => (secretsToAllow(args, turn.threadId, Boolean(turn.bot)).length ? 'always' : 'edit'),
+      approvalPrompt: (args, caller) => {
+        const names = secretsToAllow(args, caller.threadId, false)
+        return names.length ? letRun(names, String(args.command)) : 'Allow the agent to run this command with a secret you gave this thread?'
+      },
       // A personal bot's owner allowed "use secrets you give it" and "run commands": that is its answer, so nothing asks.
       botGrantAnswers: true,
       botDescription: 'Run a command from your files folder with secrets your owner gave you (secret_request, or shared with /secform): each as an environment variable (default) or a private file, by name. Its output is masked. It runs without asking first, as your other commands do: from your files folder, with none of your owner\'s other settings or credentials, only the secrets you name. With your command sandbox on it runs there (only your folders, and the network as your owner set it); with it off, like your owner\'s own commands. Use it only for the work your owner asked for.',
@@ -423,8 +471,9 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       authorize: checkedInHandler('the person allows every call on a card naming the target thread; the handler checks it exists'),
       permissionKey: 'mousse:secret_read',
       approvalPrompt: (args, caller) => {
-        const name = isKeyName(args.name) ? args.name : 'a saved secret'
+        const name = secretNameOf(args.name) ?? 'a saved secret'
         const target = typeof args.shareWithThreadId === 'string' ? args.shareWithThreadId.trim() : ''
+        if (target && target === caller.threadId) return letUse([name])
         return target
           ? `Give ${name} to ${threadLabel(target)}? Its agents could use it; this agent won't see it.`
           : `Show the value of ${name} to the agent in ${threadLabel(caller.threadId)}?`
@@ -432,7 +481,7 @@ export function secretTools(host: AppToolHost): MousseTool[] {
       listed: () => readable(),
       available: () => (readable() ? true : 'Saved secrets are not available here.'),
       offered: () => readable(),
-      describe: (args) => `${typeof args.shareWithThreadId === 'string' && args.shareWithThreadId ? 'Gave' : 'Read'} the saved secret ${isKeyName(args.name) ? args.name : ''}`.trim(),
+      describe: (args) => `${typeof args.shareWithThreadId === 'string' && args.shareWithThreadId ? 'Gave' : 'Read'} the saved secret ${secretNameOf(args.name) ?? ''}`.trim(),
       handler: async (args, ctx) => readSecret(args, ctx)
     },
     {

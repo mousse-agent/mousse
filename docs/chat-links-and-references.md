@@ -103,5 +103,7 @@ Text selected in a thread and replied to goes in the message as a Markdown quote
 - A quote with no known place is told nothing of, never a guess: one typed by hand, one from another thread, or one whose words the message quotes more often than the composer had pills for.
 - A quote answered with (Reply on a whole message) is told by its message id.
 - An answer to an agent's question, and a slash command, go without the note.
-- Editing a queued message keeps the note while its quotes stay the same, and drops it once they change (`queuedContentWithText`).
+- Drafts keep the selected words and range. Neighbouring words stay in memory and are absent after a reload.
+- The computer running the thread hides the note from queue readers. It keeps the note on edit only while the quotes stay the same. Remote senders omit the note unless that computer offers `queue.edit` version 3 or later.
+- Search index version 3 rebuilds older caches that may contain a note.
 - Bots get the same lines through `bots.chat.send` instead (`docs/bots.md`, Replies).

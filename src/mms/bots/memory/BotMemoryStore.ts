@@ -1387,9 +1387,34 @@ export class BotMemoryStore {
     }
   }
 
+  /** Short passwords are safe to match here. A coincidental match loses only the optional context.
+   * Replace the original line before general redaction can change its words. */
+  private cutQuoteContext(botId: string, values: readonly string[]): void {
+    if (!this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'")) return
+    const hide = secretHider(values.map((value) => ({ value, mark: '' })), { short: true })
+    for (const row of this.all('SELECT id, text, activation_id, quotes_json FROM bot_messages WHERE bot_id = ? AND quotes_json IS NOT NULL', botId)) {
+      const sources = JSON.parse(row.quotes_json as string) as SentQuoteSource[]
+      const words = sentQuotesOf(row.text as string)
+      const quotes = sources.map((source) => {
+        const { before = '', after = '', ...place } = source
+        if (hide(before) === before && hide(after) === after) return source
+        const quote = words[source.quote]
+        if (row.activation_id && quote !== undefined) {
+          const journal = this.get('SELECT seq FROM bot_journal WHERE bot_id = ? AND source_key = ?', botId, `bm:${source.messageId}`)
+          const ref = journal && `j${String(journal.seq)}`
+          replaceQuoteLine(this.db, botId, row.id as string, row.activation_id as string, quoteSourceLine(source, quote, ref), quoteSourceLine(place, quote, ref))
+        }
+        return place
+      })
+      if (quotes.some((quote, i) => quote !== sources[i])) this.run('UPDATE bot_messages SET quotes_json = ? WHERE id = ?', JSON.stringify(quotes), row.id as string)
+    }
+  }
+
   /** Cuts forgotten passwords out of everything `bots.db` keeps of the bot. Returns the seqs of the journal rows that said one. */
   private cutSecrets(botId: string, values: readonly string[]): number[] {
+    if (!values.length) return []
     const cut = secretHider(values.map((value) => ({ value, mark: '[removed at your request]' })))
+    this.cutQuoteContext(botId, values)
     const pieces = values.map(secretPiece).filter((piece) => piece !== undefined)
     if (!pieces.length) return []
     const holds = (column: string) => `(${pieces.map(() => `instr(${column}, ?) > 0`).join(' OR ')})`
@@ -1410,15 +1435,6 @@ export class BotMemoryStore {
           if (words !== row.words) this.run(`UPDATE ${table} SET ${column} = ? WHERE rowid = ?`, words, num(row.row)!)
         }
     }
-    // The words around a quote go whole: with a mark in them they could be too long to send again (`parseQuoteSource`).
-    if (this.get("SELECT 1 FROM pragma_table_info('bot_messages') WHERE name = 'quotes_json'"))
-      for (const row of this.all(`SELECT id, quotes_json FROM bot_messages WHERE bot_id = ? AND ${holds('quotes_json')}`, botId, ...pieces)) {
-        const quotes = (JSON.parse(row.quotes_json as string) as SentQuoteSource[]).map((source) => {
-          const { before = '', after = '', ...place } = source
-          return cut(before) === before && cut(after) === after ? source : place
-        })
-        this.run('UPDATE bot_messages SET quotes_json = ? WHERE id = ?', JSON.stringify(quotes), row.id as string)
-      }
     this.cutGroupWords?.(botId, cut)
     return seqs
   }
@@ -1843,6 +1859,15 @@ function redactQuestionCopies(tx: BotStoreTx, has: (table: string) => boolean, b
   if (question.message_id === messageId && typeof asked === 'string') for (const tool of ['question_ask', 'ask_owner']) redactCalls(tool, "activation_id = ? AND json_extract(json, '$.input.question') = ?", question.activation_id, asked)
 }
 
+// The same quote can be in the initial prompt, a joined turn or its journal copy.
+function replaceQuoteLine(tx: BotStoreTx, botId: string, rowId: string, activationId: string, line: string, text: string): void {
+  const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
+  if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id = ? AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, activationId, line)
+  if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = replace(text, ?, ?) WHERE bot_id = ? AND from_message = ?').run(line, text, botId, rowId)
+  if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND activation_id = ? AND instr(text, ?) > 0').run(line, text, botId, activationId, line)
+}
+
 function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, text: string): void {
   heldCalls(tx)?.forgetMessage(botId, messageId)
   const has = (table: string) => Boolean(tx.statement("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table))
@@ -1878,10 +1903,7 @@ function defaultRedactMessage(tx: BotStoreTx, botId: string, messageId: string, 
       for (const source of sources) {
         const line = source.messageId === messageId && row.activation_id && words[source.quote] !== undefined ? quoteSourceLine(source, words[source.quote]!, journaled && `j${journaled.seq}`) : undefined
         if (!line) continue
-        if (has('bot_activations')) tx.statement("UPDATE bot_activations SET trigger_json = json_set(trigger_json, '$.input', replace(json_extract(trigger_json, '$.input'), ?, ?)) WHERE id = ? AND instr(json_extract(trigger_json, '$.input'), ?) > 0").run(line, text, row.activation_id, line)
-        if (has('bot_dispatches')) tx.statement("UPDATE bot_dispatches SET prompt_json = json_set(prompt_json, '$.text', replace(json_extract(prompt_json, '$.text'), ?, ?)) WHERE activation_id = ? AND instr(json_extract(prompt_json, '$.text'), ?) > 0").run(line, text, row.activation_id, line)
-        if (has('bot_work_notes')) tx.statement('UPDATE bot_work_notes SET text = replace(text, ?, ?) WHERE bot_id = ? AND from_message = ?').run(line, text, botId, row.id)
-        if (has('bot_journal')) tx.statement('UPDATE bot_journal SET text = replace(text, ?, ?) WHERE bot_id = ? AND activation_id = ? AND instr(text, ?) > 0').run(line, text, botId, row.activation_id, line)
+        replaceQuoteLine(tx, botId, row.id, row.activation_id!, line, text)
       }
     }
   }

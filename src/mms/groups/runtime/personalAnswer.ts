@@ -65,8 +65,9 @@ export function validRunner(value: unknown): value is Runner {
   if (!fields(value, ['channelId', 'mousseBotId', 'opId', 'admission']) ||
       !id(value.channelId) || !token(value.mousseBotId) || !token(value.opId)) return false
   const a = value.admission
+  // What is read back is taken at any size: a newer writer may store a longer name.
   return fields(a, ['owner', 'name', 'about', 'skills', 'grants']) && id(a.owner) &&
-    words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) && [...a.name].length <= 64 &&
+    words(a.name) && !!a.name.trim() && !/\p{Cc}/u.test(a.name) &&
     words(a.about) && distinct(a.skills, skill => {
       if (fields(skill, ['id', 'text'], ['on']) && (!('on' in skill) || skill.on === false) &&
           token(skill.id) && words(skill.text) && skill.text.trim()) return skill.id
@@ -82,8 +83,8 @@ export async function personalAnswer(binding: PersonalBinding, asker: string,
   live: Awaited<ReturnType<typeof livePersonal>>, signal: AbortSignal) {
   const proof = await permitted(binding, asker, live, signal, 'answer')
   if (!proof || signal.aborted || live.port.lifetime.aborted) return
-  const { pin, admission } = proof
-  return { pin, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
+  const { pin, version, admission } = proof
+  return { pin, version, instructions: [admission.about, ...admission.skills.filter(enabled).map(s => s.text)].join('\n') }
 }
 
 /** Private notes need their own explicit holder, even for the bot owner.
@@ -150,5 +151,5 @@ async function permitted(binding: PersonalBinding, asker: string,
   // signed version and exact sealed choices once more before returning text.
   const latest = await live.runner(botId, signal)
   if (!currentOwner() || !latest || digest(latest) !== pin) return
-  return { pin, admission }
+  return { pin, version: record.version, admission }
 }

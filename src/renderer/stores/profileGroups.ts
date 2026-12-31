@@ -16,7 +16,7 @@ import type {
   GroupSend,
   GroupSummary,
   GroupUnsentCalls,
-  GroupWatchEvent, GroupNotLive, GroupWatchReply, GroupLimits,
+  GroupWatchEvent, GroupNotLive, GroupWatchReply, GroupLimits, GroupUncapped,
   HostedGroupCalls,
   HostedGroupMethod,
   HostedGroupsState,
@@ -89,11 +89,19 @@ export const pageHidden = () => typeof document !== 'undefined' && document.visi
 
 /**
  * Why a message is still in its box: it could not be kept until it is sent. `unprotected`: this computer has no vault to
- * encrypt it with. `unsaved`: it could not be written. `full`: too many wait. `later`: Mousse can't take it just now.
+ * encrypt it with. `unsaved`: it could not be written. `full`: too many wait. `invalid`: MMS rejected the request itself.
+ * `unavailable`: MMS could not confirm the account or accept saves just now. `later`: Mousse can't take it just now.
  */
-export type NotKept = 'unprotected' | 'unsaved' | 'full' | 'later'
-// `unavailable`: MMS can't tell whose Groups these are, so for whom to keep it.
-const NOT_KEPT: Record<string, NotKept> = { unprotected: 'unprotected', storage_unavailable: 'unsaved', unavailable: 'unsaved', limit: 'full' }
+export type NotKept = 'unprotected' | 'unsaved' | 'full' | 'invalid' | 'unavailable' | 'later'
+const NOT_KEPT: Record<string, NotKept> = {
+  unprotected: 'unprotected',
+  storage_unavailable: 'unsaved',
+  unavailable: 'unavailable',
+  limit: 'full',
+  invalid_params: 'invalid',
+  invalid_request: 'invalid',
+  id_conflict: 'invalid'
+}
 
 function conversation(
   call: <M extends GroupMethod | keyof GroupUnsentCalls | keyof GroupFileCalls | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
@@ -849,13 +857,18 @@ function conversation(
         outbox.add(id, input, written)
       }
       if (input.createdAt === undefined) return here()
-      if (anyway && !input.files) {
-        unprotected ||= store.getState().notKept.get(id) === 'unprotected'
-        return here()
+      if (anyway && !input.files && whose !== undefined) {
+        const last = store.getState().notKept.get(id)
+        if (last === 'unprotected' || last === 'unsaved') {
+          unprotected ||= last === 'unprotected'
+          return here()
+        }
       }
       saving.add(id)
       try {
-        if (!whose) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
+        // An unknown owner never skips saving. Only an older service that never reports owners (`''`) falls back to `unsaved`.
+        if (whose === undefined) throw Object.assign(new Error(), { code: online() ? 'unavailable' : 'offline' })
+        if (whose === '') throw Object.assign(new Error(), { code: online() ? 'storage_unavailable' : 'offline' })
         const after = outbox.head(id)
         const { order } = await call('groups.unsent.save', {
           input: input as KeptGroupSend,
@@ -1051,6 +1064,15 @@ export function profileGroups(profile: string) {
     else next.delete(groupId)
     useGroupsStore.setState({ limits: next })
   }
+  /** Owner-device uncapped gates for this Group: only while its watch says so. */
+  function noteUncapped(groupId: string, uncapped?: GroupUncapped) {
+    const before = state().uncapped
+    if (JSON.stringify(before.get(groupId) ?? null) === JSON.stringify(uncapped ?? null)) return
+    const next = new Map(before)
+    if (uncapped) next.set(groupId, uncapped)
+    else next.delete(groupId)
+    useGroupsStore.setState({ uncapped: next })
+  }
   // The service that refused what older ones do not know, until this window connects again (`generation`).
   let plainFor: number | undefined
   /**
@@ -1196,7 +1218,7 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision, notLive, limits } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, notLive, limits, uncapped } = (reply ?? {}) as Partial<GroupWatchReply>
         const channels = Array.isArray(listed) ? listed : []
         const before = covered
         covered = new Set(channels.map((c) => c.channelId))
@@ -1205,6 +1227,7 @@ export function profileGroups(profile: string) {
         if (before && channels.some((c) => !before.has(c.channelId))) others.read(target)
         noteCoverage(target, notLive)
         noteLimits(target, limits)
+        noteUncapped(target, uncapped)
         // Another channel was opened meanwhile.
         queueMicrotask(follow)
         const shown = state().view
@@ -1405,6 +1428,7 @@ export function profileGroups(profile: string) {
     }
     // mousse-spaces#152 (docs/groups-wire-caps.md): what its server takes changed. The client checks each send itself.
     if (event.reason === 'limits') return noteLimits(event.groupId, event.limits)
+    if (event.reason === 'uncapped') return noteUncapped(event.groupId, event.uncapped)
     if (event.reason === 'coverage') {
       noteCoverage(event.groupId, event.notLive)
       if (event.groupId !== watching || !covered) return
@@ -1417,6 +1441,7 @@ export function profileGroups(profile: string) {
     if (event.reason === 'ended') {
       noteCoverage(event.groupId)
       noteLimits(event.groupId)
+      noteUncapped(event.groupId)
     }
     if (event.reason === 'message') {
       const known = heads.get(event.groupId)

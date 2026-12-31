@@ -42,6 +42,15 @@ export const QUEUED_TURN_HOLD_MS = 1500;
 /** How long the space under a finished reply takes to close, at normal Animation speed. */
 export const COLLAPSE_MS = 260;
 
+/** How long the chat takes to glide up for a message sent here, at normal Animation speed. */
+export const GLIDE_MS = 180;
+
+/** The part of a glide left `elapsed` ms into it: 1 at the start, 0 at the end (ease out). */
+export function glideLeft(elapsed: number, duration: number): number {
+  if (duration <= 0 || elapsed >= duration) return 0;
+  return Math.pow(1 - Math.max(0, elapsed / duration), 2);
+}
+
 /** The space left `elapsed` ms into closing a space of `from` px (ease out: fast first, settling). */
 export function collapsedReserve(from: number, elapsed: number, duration: number): number {
   if (duration <= 0 || elapsed >= duration) return 0;

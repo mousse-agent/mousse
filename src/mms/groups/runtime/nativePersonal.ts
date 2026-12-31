@@ -30,6 +30,12 @@ function check(ok: unknown, code = 'cannot_check'): asserts ok {
   if (!ok) throw new DomainRpcError(code, 'Personal bot admission could not be confirmed.')
 }
 
+const unsentAdds = new WeakSet<object>()
+/** True only when `groups.personal.add` failed with `withdrawn` before writing to the client. */
+export function isUnsentAdd(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && unsentAdds.has(error)
+}
+
 function shape(value: unknown, required: string[], optional: string[] = []): asserts value is Record<string, unknown> {
   check(value && typeof value === 'object' && !Array.isArray(value))
   const proto = Object.getPrototypeOf(value)
@@ -144,9 +150,19 @@ export function nativePersonal(session: NativePersonalSession): PersonalOwnerStr
     const admission = build(catalogue)
     check(admission.owner === stay)
     live(true)
-    const reply = await session.call(adding, {
-      groupId, channelId, mousseBotId, opId, snapshotId, rolesVersion, digest, admission
-    }, lifetime)
+    let reply: unknown
+    try {
+      reply = await session.call(adding, {
+        groupId, channelId, mousseBotId, opId, snapshotId, rolesVersion, digest, admission
+      }, lifetime)
+    } catch (error) {
+      if (error instanceof DomainRpcError && error.code === 'withdrawn') {
+        const wrapped = new DomainRpcError('cannot_check', 'Personal bot admission could not be confirmed.')
+        unsentAdds.add(wrapped)
+        throw wrapped
+      }
+      throw error
+    }
     live(true)
     shape(reply, ['botId'], ['placed', 'placement'])
     check(id(reply.botId))
@@ -160,6 +176,7 @@ export function nativePersonal(session: NativePersonalSession): PersonalOwnerStr
       live(write)
       return result
     } catch (error) {
+      if (error instanceof DomainRpcError && isUnsentAdd(error)) throw error
       let code = 'cannot_check'
       try {
         live(write)
