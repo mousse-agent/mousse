@@ -39,7 +39,7 @@ let seen: Map<string, string>
 const iso = (at = Date.now()) => new Date(at).toISOString()
 const textOf = (element: Element) => {
   const copy = element.cloneNode(true) as Element
-  for (const extra of copy.querySelectorAll('[aria-hidden="true"], .bot-message-tools, .bot-you-actions, .bot-bubble-time, .bot-bubble-foot, .bot-reply-quote')) extra.remove()
+  for (const extra of copy.querySelectorAll('[aria-hidden="true"], .bot-you-actions, .bot-bubble-time, .bot-bubble-foot, .bot-reply-quote')) extra.remove()
   return (copy.textContent ?? '').replace(/\s+/g, ' ').trim()
 }
 const bubbles = () => [...host.querySelectorAll('.chat-transcript .chat-participant-message')]

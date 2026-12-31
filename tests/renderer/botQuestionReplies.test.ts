@@ -196,7 +196,8 @@ describe('a question in the bot chat', () => {
   // message and so to every question it asked.
   it('Reply on the message goes to the message box, not into a question\'s field', async () => {
     await open([three()])
-    await click(transcript().querySelector('[data-message-id="rb"] [aria-label="Reply"]') ?? button('Reply', transcript()))
+    await click(transcript().querySelector('[data-message-id="rb"] .bot-message-arrow'))
+    await click([...document.querySelectorAll('.bot-message-menu [role="menuitem"]')].find((item) => item.textContent === 'Reply'))
     await act(async () => { await new Promise((resolve) => window.requestAnimationFrame(resolve)) })
     const box = host.querySelector<HTMLTextAreaElement>('.bot-input-area textarea.composer-input')!
     expect(document.activeElement).toBe(box)
