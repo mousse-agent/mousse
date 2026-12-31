@@ -6,7 +6,7 @@ const MOST_ROUTES = 100
 
 /** With the channel of each bot, which the plan has elsewhere. */
 type End = { bot: SetupKey; channel: SetupKey }
-export type CheckedHandoffs = { routes: { from: End; to: End; asks?: true }[] }
+export type CheckedHandoffs = { routes: { from: End; to: End }[] }
 
 /** The part of a Group setup that lets bots give work to bots in other channels. */
 export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 'allow'>; on?: boolean }): GroupSetupSection<CheckedHandoffs> {
@@ -27,7 +27,7 @@ export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 
             type: 'object',
             additionalProperties: false,
             required: ['from', 'to'],
-            properties: { from: { type: 'string', description: 'The key of a bot of this plan.' }, to: { type: 'string', description: 'The key of a bot of this plan in another channel.' }, asks: { type: 'boolean', const: true, description: 'Lets what your owner asks "from" be passed on where not everyone in the channel of "to" can read the question. Without it such work is refused.' } }
+            properties: { from: { type: 'string', description: 'The key of a bot of this plan.' }, to: { type: 'string', description: 'The key of a bot of this plan in another channel.' } }
           }
         }
       }
@@ -44,35 +44,29 @@ export function createHandoffsSection(deps: { handoffs(): Pick<ChannelHandoffs, 
         return { bot: bot.key, channel: bot.channel }
       }
       const routes = given.routes.map((route: unknown) => {
-        const { from: giver, to: taker, asks, ...more } = (route ?? {}) as Record<string, unknown>
-        if (Object.keys(more).length || (asks !== undefined && asks !== true)) throw new Error('A route of handoffs has only "from", "to" and "asks", which is true or left out.')
+        const { from: giver, to: taker, ...more } = (route ?? {}) as Record<string, unknown>
+        if (Object.keys(more).length) throw new Error('A route of handoffs has only "from" and "to".')
         const from = endOf(giver)
         const to = endOf(taker)
         if (from.channel === to.channel) throw new Error(`${from.bot} and ${to.bot} are in the same channel, where bots ask each other by their tag. A handoff goes to another channel.`)
         const both = `${from.bot} ${to.bot}`
         if (seen.has(both)) throw new Error(`handoffs has the route from ${from.bot} to ${to.bot} twice.`)
         seen.add(both)
-        return { from, to, ...(asks ? { asks } : {}) }
+        return { from, to }
       })
       return { routes }
     },
-    lines: ({ routes }, names) => routes.flatMap(({ from, to, asks }) => [
-      {
-        text: `${names.bot(from.bot)} can give work to ${names.bot(to.bot)}, posted under your name. Everyone in #${names.channel(to.channel)} reads the work, and everyone in #${names.channel(from.channel)} reads the result.`,
-        grants: true as const
-      },
-      ...(asks ? [{
-        text: `What you ask ${names.bot(from.bot)} in #${names.channel(from.channel)} can be passed on in its words to everyone in #${names.channel(to.channel)}, also to those who can’t read #${names.channel(from.channel)}.`,
-        grants: true as const
-      }] : [])
-    ]),
-    steps: ({ routes }, names) => routes.map(({ from, to, asks }) => ({
+    lines: ({ routes }, names) => routes.map(({ from, to }) => ({
+      text: `${names.bot(from.bot)} can give work to ${names.bot(to.bot)}, posted under your name. Everyone in #${names.channel(to.channel)} reads the work, and everyone in #${names.channel(from.channel)} reads the result. It is written only from what everyone in #${names.channel(to.channel)} can read already.`,
+      grants: true as const
+    })),
+    steps: ({ routes }, names) => routes.map(({ from, to }) => ({
       id: `route:${from.bot}:${to.bot}`,
       text: `Let ${names.bot(from.bot)} give work to ${names.bot(to.bot)}`,
       async run(at) {
         const seat = ({ bot, channel }: End) => ({ botId: at.botId(bot), channelId: at.channelId(channel) })
         const { account, groupId, memberId, opId, signal } = at
-        await deps.handoffs().allow({ account, groupId, memberId, opId }, { from: seat(from), to: seat(to), ...(asks ? { asks } : {}) }, () => !signal.aborted && at.still())
+        await deps.handoffs().allow({ account, groupId, memberId, opId }, { from: seat(from), to: seat(to) }, () => !signal.aborted && at.still())
       }
     }))
   }
