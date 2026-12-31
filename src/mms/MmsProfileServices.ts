@@ -201,6 +201,9 @@ import { StagedFiles } from './groups/files/stagedFiles'
 import { UnsentMessages } from './groups/unsentMessages'
 import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
+import { groupPermissionSource } from './groups/runtime/source'
+import { GroupSetups } from './groups/setup/GroupSetups'
+import { setupSections } from './groups/setup/sections'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import {
@@ -506,6 +509,8 @@ export class MmsProfileServices {
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  /** Group setups that this profile's bots propose. Absent without personal bots. */
+  groupSetups?: GroupSetups
   /** Self-hosted account-devices join coordinator (stays inert while disabled). */
   readonly accountDevices: AccountDevicesService
   private managedHosted?: ManagedHosted
@@ -2043,6 +2048,7 @@ export class MmsProfileServices {
       if (reason === 'list' && this.started && !this.requests.stopping) {
         this.groupResponders.wake()
         this.scheduled.channels.ready()
+        this.groupSetups?.ready()
       }
       this.accountDevices?.handleGroupChanged(reason)
       this.events.emit({
@@ -2254,11 +2260,13 @@ export class MmsProfileServices {
     })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       this.groupResponders.stop()
+      void this.groupSetups?.stop()
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account).then(() => {
         if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen) {
           this.groupResponders.start()
           this.scheduled.channels.ready()
+          this.groupSetups?.ready()
         }
       }).catch(() => console.warn('[groups] bot replies paused after an account change'))
     })
@@ -2277,6 +2285,32 @@ export class MmsProfileServices {
       () => this.ownerAddress.name() ?? 'Owner',
       managedHosted
     )
+    if (this.personalBots) {
+      const bots = this.personalBots
+      const permissions = groupPermissionSource(async () => this.groups)
+      const setups = this.groupSetups = new GroupSetups({
+        profileId: this.profileId,
+        root: join(this.homeDir, 'groups', 'setups'),
+        codec: createSecretCodec,
+        owner: groupsOwnerNow,
+        // Not one of another computer: that computer would have to run it.
+        bots: () => bots.service.list().bots.filter(({ id }) => this.isLocalBot(id)).map(({ id, name }) => ({ id, name })),
+        hosted: this.hostedGroups,
+        groups: this.groups,
+        permissions: (groupId, signal) => permissions.resolve(this.profileId, groupId, signal),
+        joined: (groupId, mousseBotId) => this.groupResponders.personalIn(groupId, mousseBotId),
+        sections: setupSections({}),
+        changed: (mousseBotId) => this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'groups.setup', mousseBotId, profileId: this.profileId } }
+        })
+      })
+      bots.tools.groupSetups = {
+        read: (botId) => setups.forBot(botId),
+        propose: (botId, plan) => setups.propose(botId, plan)
+      }
+      this.platform.onDispose(() => setups.stop(true))
+    }
     // Asking-side coordinator for adding personal bots from other computers on the same Mousse ID.
     this.computerGroups = new ComputerPersonalClient({
       profileId: this.profileId,
@@ -4324,6 +4358,7 @@ export class MmsProfileServices {
     this.groupResponders.start()
     this.accountDevices.start()
     this.scheduled.channels.ready()
+    this.groupSetups?.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
@@ -4581,6 +4616,7 @@ export class MmsProfileServices {
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
     this.channelSchedules.left(groupId)
+    this.groupSetups?.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
