@@ -247,6 +247,15 @@ ask any number of bots where the Group takes that, and 32 elsewhere. The bot is 
 tags more ends with how many were not asked. Which bots it asks is kept with the answer, so a retry never sends another list;
 only when the server refuses that many (`update_required`) and the client keeps nothing of it does the message go again with the first 32.
 
+A bot can also give work to a bot in another channel (`src/mms/groups/handoffs`), on the routes its owner agreed to in a
+Group setup. It writes the work in a block of its answer. Mousse posts only those words in the other channel, under the
+owner's name and with a mark that says which bot wrote them, and brings the answer back the same way. Everyone in the
+other channel reads the work, and everyone in the first one reads the result. Only a question of the owner, or a schedule
+of theirs, can begin it. Work never returns to a bot it went through and passes three bots at most; a bot that reads
+results gives away nothing more for them. The route, the reporting lines and both channels are checked again before each
+post. Both bots must run on this computer. A bot that says nothing for an hour, or was asked before Mousse restarted,
+counts as not answered, and the first channel is told.
+
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
 The bot can catch up on mentions made while Mousse was closed. A personal bot can't: each start of Mousse is a new
