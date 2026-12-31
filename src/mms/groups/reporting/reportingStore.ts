@@ -74,6 +74,15 @@ export class ReportingStore {
     }
   }
 
+  /** Throws when it stays. */
+  delete(account: string, groupId: string): void {
+    try {
+      fs.rmSync(this.fileOf(account, groupId), { force: true, maxRetries: 3, retryDelay: 20 })
+    } catch {
+      throw refusal('storage_unavailable')
+    }
+  }
+
   deleteGroup(groupId: string): void {
     try {
       fs.rmSync(this.folderOf(groupId), { recursive: true, force: true, maxRetries: 3, retryDelay: 20 })

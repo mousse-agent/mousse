@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { decideReporting, managersOf, seatOf, type ReportingAsk, type ReportingAuthority, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
+import { decideReporting, managersOf, seatOf, type GroupReportingCalls, type ReportingAsk, type ReportingAuthority, type ReportingLines as Lines, type ReportingPermit, type ReportingSeat } from '../../../shared/groupReporting'
 import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
@@ -36,8 +36,8 @@ const READS = 3
 /**
  * The reporting lines of this person's bots in each Group, kept on this computer.
  *
- * - Only `save` changes them, and only while the owner's yes to exactly these seats holds. It is on no protocol method and
- *   in no tool, so a bot can't give itself or another one anything.
+ * - Only `save` adds to them, and only while the owner's yes to exactly these seats holds. It is on no protocol method and
+ *   in no tool, so a bot can't give itself or another one anything. The owner's window can take them away (`remove`).
  * - Every seat is a bot of this owner that is in its channel now, read from the Group when the lines are saved and again
  *   for each decision.
  * - A Group without lines, or a bot without a seat, has no authority here.
@@ -90,10 +90,49 @@ export class ReportingLines implements ReportingAuthority {
       if (made) return structuredClone(made)
     }
     const next: KeptLines = { v: 1, profile: this.deps.profileId, account, groupId, memberId, version: expectedVersion + 1, seats, opId, request }
-    this.store.save(next)
-    this.known.set(keyOf(account, groupId), next)
-    this.deps.changed?.(groupId)
+    this.write(next)
     return structuredClone(linesOf(next))
+  }
+
+  /** For the owner's window. Asks the Group nothing. */
+  shown(groupId: string): GroupReportingCalls['groups.reporting.read'][1] {
+    const account = this.deps.owner()
+    if (!account) return {}
+    try {
+      const lines = this.of(groupId)
+      return { account, ...(lines ? { lines } : {}) }
+    } catch {
+      return { account, unreadable: true }
+    }
+  }
+
+  /**
+   * The owner takes the lines away, also offline. It only narrows, so it needs no approval but their press. Lines that
+   * can't be opened go too: while they are there, the bots they may name answer nobody.
+   */
+  remove({ groupId, account, version }: GroupReportingCalls['groups.reporting.remove'][0]): Record<string, never> {
+    // Shown to one account, never taken from another.
+    if (this.mine() !== account) throw refusal('stale_revision')
+    let kept: KeptLines | undefined
+    try {
+      kept = this.kept(account, groupId)
+    } catch (error) {
+      if (version !== undefined) throw error
+      this.store.delete(account, groupId)
+      this.known.delete(keyOf(account, groupId))
+      this.deps.changed?.(groupId)
+      return {}
+    }
+    if (!kept?.seats.length) return {}
+    if (kept.version !== version) throw refusal('stale_revision')
+    this.write({ ...kept, version: kept.version + 1, seats: [], opId: `removed-${kept.version + 1}`, request: '' })
+    return {}
+  }
+
+  private write(next: KeptLines): void {
+    this.store.save(next)
+    this.known.set(keyOf(next.account, next.groupId), next)
+    this.deps.changed?.(next.groupId)
   }
 
   /** Whether a bot may do this by itself now. Rejects when that can't be checked: nothing is done then. */
