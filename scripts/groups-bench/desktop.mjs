@@ -7,6 +7,8 @@ import { Failed, own, plainEnv, until, within } from './lib.mjs'
 const root = resolve(import.meta.dirname, '../..')
 const electron = join(root, 'node_modules/electron/dist/electron')
 const ENTRY = 'scripts/groups-bench/desktop-main.mjs'
+// What that entry imports.
+const CONSENT = 'scripts/groups-bench/consent.mjs'
 
 // What the open chat shows, read from the page. Only rows a person can see count. A row names its sender when it starts
 // a run of theirs; `sender` is carried over the rest of the run, as a reader does. `waiting`: it shows the clock of a
@@ -84,6 +86,7 @@ export class Desktop {
     for (const [name, from] of [
       ['package.json', join(root, 'package.json')],
       [ENTRY, join(root, ENTRY)],
+      [CONSENT, join(root, CONSENT)],
       [clients, client],
       [stamp, join(root, stamp)]
     ]) {

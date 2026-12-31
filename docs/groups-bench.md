@@ -8,6 +8,7 @@ node scripts/groups-bench.mjs run --managed  # the managed server, whose address
 node scripts/groups-bench.mjs run --sends    # messages and answers get lost on the way; also with --managed
 node scripts/groups-bench.mjs joint --phone ../mousse-client  # the phone paired with the desktop: see The joint check
 node scripts/groups-bench.mjs load           # no app: 5,000 native clients on one server, for half an hour
+node scripts/groups-bench.mjs requests       # how long the desktop app takes, and what it asks the server for that
 ```
 
 A run takes one to three minutes, and one with `--sends` about five. `load` takes about 40, and `load --smoke` half a minute. It ends with status 0 when every check held, 1 when one failed or an app does not meet a requirement, and 2 when nothing was tested because something is missing first.
@@ -255,6 +256,20 @@ These stay `not established` in every report:
 - **What a person sees**: opening a Group from the device's own copy, and creating one. The Groups are written into the server's files before it starts.
 
 Everything is on loopback. The server's files are in the temporary folder, which is often memory (`filesInMemory` in the report): then a real disk's delay is missing. Two load runs at once use the same cores and slow each other, and so may anything else that runs. `othersOnServerCores` tells how much that was. Nothing here is about a private server on another computer, about Mousse Plus or about a real network.
+
+## How long the app takes
+
+`requests` measures the desktop app with the server 35 and 200 ms away (there and back). `--delay <ms>` takes one distance of your choice. Jo has the desktop app and Mina a native client, on a private server. Jo opens the first channel right after the app started, then a second one, and each writes one message to the other.
+
+For each of the four it prints the times from the press, and which requests the app made until it asked for nothing more. `readers` is the line above the messages that says who can read them. `report.json` also has every request with its time (`requests`) and every line the header showed (`header`). A request's `ms` is the time between the app and its Groups client, so it starts when the client gets the request, not while it waits its turn in the app.
+
+It measures and does not judge: it fails only when something does not come at all. Compare runs on the same computer, one after the other, and several of each.
+
+- The two distances run side by side, each in a network of its own (`unshare`) whose loopback has the delay (`tc netem`). Nothing outside is slowed down, and no administrator is needed.
+- A small program stands in the place of the app's Groups client, passes everything on to the real one and notes names, times and sizes (`scripts/groups-bench/request-log.mjs`), never what is in them.
+- The delay is also on the way of anything else in the app that uses loopback.
+
+It needs `prepare --only desktop,server`, and `ip` and `tc` (iproute2) besides [what the keyring needs](#the-keyring).
 
 ## Prepare
 
