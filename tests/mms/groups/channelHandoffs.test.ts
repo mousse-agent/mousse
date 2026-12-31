@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ChannelHandoffs, HANDOFFS_ON, type ChannelHandoffsDeps, type HandoffPermit, type HandoffQuestion } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
+import { ChannelHandoffs, CONTINUES_ON, HANDOFFS_ON, type ChannelHandoffsDeps, type HandoffPermit, type HandoffQuestion } from '../../../src/mms/groups/handoffs/ChannelHandoffs'
 import { HandoffStore } from '../../../src/mms/groups/handoffs/handoffStore'
 import { createHandoffsSection } from '../../../src/mms/groups/handoffs/section'
 import { registerHandoffs } from '../../../src/mms/groups/handoffs/registerHandoffs'
@@ -1019,6 +1019,16 @@ describe('going on with results, without another word of the owner', () => {
     expect(group.list().at(-1)!.channelId).toBe(CEO.channelId)
     return asQuestion(CEO)
   }
+
+  it('is decided to be on, and still goes nowhere while work between channels is off', async () => {
+    expect([CONTINUES_ON, HANDOFFS_ON]).toEqual([true, false])
+    await begin()
+    const result = group.list().at(-1)!
+    expect(may(result)).toBeDefined()
+    on = false
+    await restart()
+    expect(may(result)).toBeUndefined()
+  })
 
   it.each([['a schedule of theirs', CHECK_IN], ['a message of theirs', 'Get the launch done']])('goes from %s over a result to a second bot, in its own words', async (_, text) => {
     const q = await begin({ text })
