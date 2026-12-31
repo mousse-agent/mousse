@@ -13,7 +13,7 @@ import { Checkbox } from '../ui/Tick'
 import { AudienceLine, useChannelAudience } from './GroupAudience'
 import { useAnswers } from './ChosenAnswer'
 import { GroupChatComposer, GroupTranscript, ownWords, showMessageIn, useEarlierMessages, type GroupDisplayMessage } from './GroupConversation'
-import { senderName } from './GroupFaces'
+import { nameOrYou } from './GroupFaces'
 import { useComposerFiles } from './GroupMessageFiles'
 import { onPanelEscape } from './groupPanel'
 import { useGroupReactions } from './GroupReactions'
@@ -222,7 +222,7 @@ function ParentStrip({ log, parent, view }: { log: HTMLElement | null; parent?: 
   }
   return (
     <button type="button" className="group-parent-strip" title="Go to the message" onClick={show}>
-      <strong>{senderName(parent, view.group)}</strong>
+      <strong>{nameOrYou(parent, view.group)}</strong>
       <span dir="auto">{groupLine(ownWords(parent))}</span>
     </button>
   )
