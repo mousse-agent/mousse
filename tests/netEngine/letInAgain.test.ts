@@ -26,6 +26,7 @@ const connection = () => pair.caller.netEngine.client(pair.ownerOnCaller).connec
 
 beforeAll(async () => {
   pair = await pairProfiles({ back: false })
+  await pair.fabric.settledConnection(pair.callerComputer, pair.ownerOnCaller)
   // Only a thread somebody wrote in is listed for a reader.
   thread = pair.owner.threads.createThread('Left open').id
   pair.owner.threads.markThreadStarted(thread)

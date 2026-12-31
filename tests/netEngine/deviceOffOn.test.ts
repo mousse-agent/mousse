@@ -114,7 +114,7 @@ describe('a device turned off and on again', () => {
 
     await laptop.dispatch('threads.focus', { threadId: open })
     await laptop.dispatch('thread.snapshot', { threadId: open })
-    const { connection } = laptop.mms.netEngine.client(host)
+    const connection = await fabric.settledConnection(laptop, host)
     say('Before')
     await eventually(() => expect(JSON.stringify(laptop.events)).toContain('Before'))
 
