@@ -2,6 +2,7 @@
 
 import { memo, useEffect, useRef, type ComponentProps, type ComponentType, type ReactNode } from "react";
 import type { Element, ElementContent, Root } from "hast";
+import type { PluggableList } from "unified";
 import { defaultRehypePlugins, parseMarkdownIntoBlocks, Streamdown, type Components } from "streamdown";
 import { Children, cloneElement, isValidElement } from "react";
 import { cn } from "./utils/cn";
@@ -372,6 +373,10 @@ export type MarkdownProps = {
    * typed casually stays as typed (`guardCasualMarkdown`), and each attachment bracket can be its chip (`markSentChips`).
    */
   person?: boolean;
+  /** False: `$` is a dollar, and nothing is typeset. Absent: as the setting says. */
+  math?: boolean;
+  /** In place of Streamdown's own. Kept for the module's life, and always the same for one `components`: blocks are cached by that. */
+  remarkPlugins?: PluggableList;
 };
 
 /** Splits text into blocks as Streamdown does, counting the blocks it splits (see render-counts). */
@@ -521,6 +526,14 @@ function renderMarkdownLink({ href, children, ...props }: ComponentProps<"a">, t
   return <FollowedLink {...props} href={routedHref}>{children}</FollowedLink>;
 }
 
+function PlainQuote({ children, ...props }: ComponentProps<"blockquote">) {
+  return (
+    <blockquote className="an-md-blockquote" {...props}>
+      {withoutBreaksBetweenBlocks(children)}
+    </blockquote>
+  );
+}
+
 // Hoisted to module scope on purpose: defining these inline per render
 // gives every Markdown a brand-new `components` identity, which forces
 // Streamdown to reconcile + re-run shiki highlighting for ALL code blocks
@@ -597,14 +610,7 @@ const markdownComponents: Components = {
         </div>
       );
     }
-    return (
-      <blockquote
-        className="an-md-blockquote"
-        {...props}
-      >
-        {withoutBreaksBetweenBlocks(children)}
-      </blockquote>
-    );
+    return <PlainQuote {...props}>{children}</PlainQuote>;
   },
   hr: ({ ...props }) => (
     <hr className="an-md-hr border-an-border-color" {...props} />
@@ -662,8 +668,8 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
       box.toggleAttribute("data-more-left", hidden > 1 && box.scrollLeft > 1);
       box.toggleAttribute("data-more-right", hidden > 1 && box.scrollLeft < hidden - 1);
     };
-    mark();
     box.addEventListener("scroll", mark, { passive: true });
+    // It tells the first size too, once the page is laid out: measuring here would lay it out once more for every table.
     const sizes = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(mark);
     sizes?.observe(box);
     if (box.firstElementChild) sizes?.observe(box.firstElementChild);
@@ -684,6 +690,15 @@ function MarkdownTable({ children, ...props }: ComponentProps<"table">) {
 /** Assigned tasks open thread links on click without looking them up on render. */
 export const markdownWithPlainThreadLinks: Partial<Components> = {
   a: (props) => renderMarkdownLink(props, false),
+};
+
+/**
+ * For words from other people (a Group's messages): a quote is a quote, never a box that says "Warning" as the app would,
+ * and a `mermaid` fence is its code.
+ */
+export const plainMarkdown: Partial<Components> = {
+  pre: codeBlockPre([]),
+  blockquote: ({ children, ...props }) => <PlainQuote {...props}>{children}</PlainQuote>,
 };
 
 // Inline math arrives as inline code tagged by remarkMousseMath.
@@ -915,12 +930,12 @@ function setupFor(images: MarkdownImages | undefined, override: Partial<Componen
  */
 const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
 
-export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components, person = false }: MarkdownProps) {
+export const Markdown = memo(function Markdown({ content: written, className, streaming = false, revealWords = false, images, components, person = false, math: mathAllowed = true, remarkPlugins }: MarkdownProps) {
   countRender("Markdown");
   const trimmed = (person ? written : showChatOnly(written, { live: streaming })).replace(LEADING_BLANK_LINES, "");
   const content = person ? guardCasualMarkdown(trimmed) : trimmed;
   const renderMath = useRenderMath();
-  const math = renderMath && mayContainMath(content);
+  const math = mathAllowed && renderMath && mayContainMath(content);
   const ruled = setupFor(images, components);
   const live = useLiveMarkdown();
   const words = streaming && revealWords;
@@ -961,6 +976,7 @@ export const Markdown = memo(function Markdown({ content: written, className, st
       <Streamdown
         components={ruled ? ruled[math ? "math" : "plain"] : math ? markdownMathComponents : markdownComponents}
         rehypePlugins={person ? images ? personImageRulePlugins : personPlugins : words ? images ? imageRulePluginsWithWords : threadPluginsWithWords : images ? imageRulePlugins : threadPlugins}
+        remarkPlugins={remarkPlugins}
         plugins={math ? markdownMathPlugins : markdownPlugins}
         BlockComponent={CachedBlock}
         parseMarkdownIntoBlocksFn={

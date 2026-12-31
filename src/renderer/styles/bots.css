@@ -178,7 +178,7 @@ html:not([data-acrylic='true']):not([data-wallpaper]) .bot-conversation .chat-in
 .bot-exchange-line > button:focus-visible { outline: none; color: var(--text-primary); background-image: var(--ui-focus-layer); }
 .bot-exchange-line > button > span:not(.bot-exchange-faces) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bot-exchange-faces { display: inline-flex; flex: none; }
-.bot-exchange-faces > * + * { margin-left: -6px; }
+.bot-exchange-faces > :where(:not(:first-child)) { margin-left: -6px; }
 .bot-exchange-chevron { flex: none; transition: transform 150ms ease-out; }
 .bot-exchange-line > button[aria-expanded="true"] > .bot-exchange-chevron { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { .bot-exchange-line > button, .bot-exchange-chevron { transition: none; } }
