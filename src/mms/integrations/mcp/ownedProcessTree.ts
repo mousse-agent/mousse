@@ -23,7 +23,7 @@ export function isOwnedPid(pid: unknown): pid is number {
 }
 
 export function supportsOwnedMcpTree(platform = process.platform): boolean {
-  return platform === 'win32' || platform === 'linux'
+  return platform === 'win32' || platform === 'linux' || platform === 'darwin'
 }
 
 function sleep(ms: number): Promise<void> {
@@ -91,9 +91,17 @@ function decodeCaptured(buffer: Buffer): string {
   return buffer.toString('utf8')
 }
 
-function runCaptured(command: string, args: string[]): Promise<{ code: number | null; stdout: string; stderr: string }> {
+function runCaptured(
+  command: string,
+  args: string[],
+  env?: NodeJS.ProcessEnv
+): Promise<{ code: number | null; stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(command, args, {
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      ...(env ? { env } : {})
+    })
     const stdout: Buffer[] = []
     const stderr: Buffer[] = []
     child.stdout?.on('data', (chunk) => stdout.push(Buffer.from(chunk)))
@@ -107,6 +115,95 @@ function runCaptured(command: string, args: string[]): Promise<{ code: number | 
       })
     })
   })
+}
+
+const DARWIN_PS_ENV: NodeJS.ProcessEnv = {
+  PATH: '/bin:/usr/bin',
+  LC_ALL: 'C',
+  LANG: 'C'
+}
+
+export interface DarwinProcessRow {
+  pid: number
+  ppid: number
+  startKey: string
+}
+
+export function parseDarwinStartKey(stdout: string): string | undefined {
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const match = trimmed.match(/^(\S+)\s+(.+)$/)
+    if (!match) continue
+    const state = match[1]!
+    if (state.startsWith('Z')) return undefined
+    const startKey = match[2]!.replace(/\s+/g, ' ').trim()
+    return startKey || undefined
+  }
+  return undefined
+}
+
+export function parseDarwinProcessTable(stdout: string): DarwinProcessRow[] {
+  const rows: DarwinProcessRow[] = []
+  for (const line of stdout.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const match = trimmed.match(/^(\d+)\s+(\d+)\s+(\S+)\s+(.+)$/)
+    if (!match) continue
+    const pid = Number(match[1])
+    const ppid = Number(match[2])
+    const state = match[3]!
+    const startKey = match[4]!.replace(/\s+/g, ' ').trim()
+    if (!isOwnedPid(pid) || !Number.isInteger(ppid) || ppid < 0 || state.startsWith('Z') || !startKey) continue
+    rows.push({ pid, ppid, startKey })
+  }
+  return rows
+}
+
+export function walkDarwinProcessTree(rootPid: number, table: readonly DarwinProcessRow[]): OwnedProcessIdentity[] {
+  const byParent = new Map<number, OwnedProcessIdentity[]>()
+  for (const row of table) {
+    let list = byParent.get(row.ppid)
+    if (!list) {
+      list = []
+      byParent.set(row.ppid, list)
+    }
+    list.push({ pid: row.pid, startKey: row.startKey })
+  }
+  const ordered: OwnedProcessIdentity[] = []
+  const seen = new Set<number>([rootPid, process.pid])
+  const queue = [rootPid]
+  while (queue.length > 0 && ordered.length < MAX_OWNED_MCP_TREE_WALK) {
+    const current = queue.shift()!
+    for (const child of byParent.get(current) ?? []) {
+      if (seen.has(child.pid)) continue
+      seen.add(child.pid)
+      ordered.push(child)
+      queue.push(child.pid)
+    }
+  }
+  if (queue.length > 0 || ordered.length > MAX_OWNED_MCP_TREE_WALK) {
+    throw new McpProcessTreeError(
+      `Owned MCP process tree exceeds the ${MAX_OWNED_MCP_TREE_WALK}-process safety limit`
+    )
+  }
+  return ordered
+}
+
+async function readDarwinStartKey(pid: number): Promise<string | undefined> {
+  const result = await runCaptured('/bin/ps', ['-p', String(pid), '-o', 'state=,lstart='], DARWIN_PS_ENV)
+  if (result.code !== 0) return undefined
+  return parseDarwinStartKey(result.stdout)
+}
+
+async function listDarwinProcessTable(): Promise<DarwinProcessRow[]> {
+  const result = await runCaptured('/bin/ps', ['-ax', '-o', 'pid=,ppid=,state=,lstart='], DARWIN_PS_ENV)
+  if (result.code !== 0) {
+    throw new McpProcessTreeError(
+      `Failed to enumerate owned MCP descendants: ${result.stderr.trim() || `ps exited ${result.code}`}`
+    )
+  }
+  return parseDarwinProcessTable(result.stdout)
 }
 
 const POWERSHELL_UTF8 = '$OutputEncoding = [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false'
@@ -141,6 +238,7 @@ async function readWindowsStartKey(pid: number): Promise<string | undefined> {
 export async function readOwnedStartKey(pid: number): Promise<string | undefined> {
   if (!isOwnedPid(pid)) return undefined
   if (process.platform === 'linux') return readLinuxStartKey(pid)
+  if (process.platform === 'darwin') return readDarwinStartKey(pid)
   if (process.platform === 'win32') return readWindowsStartKey(pid)
   throw new McpProcessTreeError(`Owned MCP descendant termination is unsupported on ${process.platform}`)
 }
@@ -155,6 +253,10 @@ export async function listDirectOwnedChildren(pid: number): Promise<OwnedProcess
     }
     return children
   }
+  if (process.platform === 'darwin') {
+    const table = await listDarwinProcessTable()
+    return table.filter((row) => row.ppid === pid).map(({ pid: childPid, startKey }) => ({ pid: childPid, startKey }))
+  }
   if (process.platform === 'win32') return listWindowsDirectChildren(pid)
   throw new McpProcessTreeError(`Owned MCP descendant termination is unsupported on ${process.platform}`)
 }
@@ -162,6 +264,9 @@ export async function listDirectOwnedChildren(pid: number): Promise<OwnedProcess
 export async function snapshotOwnedProcessTree(rootPid: number): Promise<OwnedProcessIdentity[]> {
   if (!supportsOwnedMcpTree()) {
     throw new McpProcessTreeError(`Owned MCP descendant termination is unsupported on ${process.platform}`)
+  }
+  if (process.platform === 'darwin') {
+    return walkDarwinProcessTree(rootPid, await listDarwinProcessTable())
   }
   const ordered: OwnedProcessIdentity[] = []
   const seen = new Set<number>([rootPid, process.pid])
@@ -256,8 +361,14 @@ function waitForHandleExit(child: ChildProcess, timeoutMs: number): Promise<void
 /**
  * Terminate one exact spawned stdio child and its snapshotted descendants.
  * Never signals a PID after that ChildProcess handle has exited.
+ * `onAfterSnapshot` runs after the initial descendant snapshot (for example, closing `child.stdin`),
+ * so a server that exits promptly on stdin EOF cannot reparent its children before async tree enumeration finishes.
  */
-export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: number): Promise<void> {
+export async function terminateOwnedStdioTree(
+  child: ChildProcess,
+  timeoutMs: number,
+  onAfterSnapshot?: () => void
+): Promise<void> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error('Invalid MCP stdio close timeout')
   }
@@ -267,16 +378,21 @@ export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: nu
   const alreadyExited = child.exitCode !== null || child.signalCode !== null
 
   if (!alreadyExited && !isOwnedPid(pid)) {
+    onAfterSnapshot?.()
     await waitForHandleExit(child, remaining())
     return
   }
 
   let descendants: OwnedProcessIdentity[] = []
-  if (!alreadyExited && isOwnedPid(pid)) {
-    descendants = await snapshotOwnedProcessTree(pid)
+  try {
+    if (!alreadyExited && isOwnedPid(pid)) {
+      descendants = await snapshotOwnedProcessTree(pid)
+    }
+  } finally {
+    onAfterSnapshot?.()
   }
 
-  if (!alreadyExited) {
+  if (!alreadyExited && child.exitCode === null && child.signalCode === null) {
     try {
       child.kill('SIGTERM')
     } catch {
@@ -303,7 +419,7 @@ export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: nu
     }
     if (process.platform === 'win32') {
       await awaitedWindowsTaskkill(pid)
-    } else if (process.platform === 'linux') {
+    } else if (process.platform === 'linux' || process.platform === 'darwin') {
       posixSignal(pid, 'SIGKILL')
       for (const descendant of descendants) {
         if (await isOwnedIdentityAlive(descendant)) posixSignal(descendant.pid, 'SIGKILL')
@@ -315,7 +431,7 @@ export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: nu
     if (!supportsOwnedMcpTree()) {
       throw new McpProcessTreeError(`Owned MCP descendant termination is unsupported on ${process.platform}`)
     }
-    if (process.platform === 'linux') {
+    if (process.platform === 'linux' || process.platform === 'darwin') {
       for (const descendant of descendants) {
         if (await isOwnedIdentityAlive(descendant)) posixSignal(descendant.pid, 'SIGKILL')
       }

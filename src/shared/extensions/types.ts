@@ -601,7 +601,7 @@ export type ExtensionPanelCommand =
       commandId: string
       extensionId: string
       generation: number
-      reason: 'disabled' | 'updated' | 'revoked' | 'uninstalled' | 'rolled-back' | 'disconnected'
+      reason: 'disabled' | 'updated' | 'revoked' | 'uninstalled' | 'rolled-back' | 'disconnected' | 'failed'
     }
 
 /** A user-chosen local media file a panel may stream through `mousse-ext-media://` under a revocable lease. */
@@ -848,7 +848,7 @@ export interface ExtensionRevisions {
 export interface ExtensionsChangedEventData {
   /** Empty when everything may have changed (e.g. registries). */
   extensionIds: string[]
-  reason: 'installed' | 'updated' | 'enabled' | 'disabled' | 'uninstalled' | 'revoked' | 'rolled-back' | 'connections' | 'registries' | 'catalog' | 'settings' | 'reconnected'
+  reason: 'installed' | 'updated' | 'enabled' | 'disabled' | 'uninstalled' | 'revoked' | 'rolled-back' | 'failed' | 'connections' | 'registries' | 'catalog' | 'settings' | 'reconnected'
 }
 
 /** `extensions.panel.listSessions`: the open panels of one owner, or every open panel. */
