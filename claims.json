@@ -30,6 +30,20 @@
       "expiresAt": "2026-12-31T06:53:01.456Z"
     },
     {
+      "task": "groups-formatted-messages",
+      "session": "pc-0db3bc-fbd471",
+      "machine": "pc-0db3bc",
+      "branch": "groups-formatted-messages",
+      "paths": [
+        "src/renderer/components/groups/GroupMessageText.tsx",
+        "src/renderer/styles/group-rows.css",
+        "src/renderer/chat/components/agent-elements/markdown.tsx",
+        "src/shared/previewText.ts"
+      ],
+      "claimedAt": "2026-12-31T06:09:33.938Z",
+      "expiresAt": "2026-12-31T08:09:33.938Z"
+    },
+    {
       "task": "groups-messages-next",
       "session": "pc-0db3bc-ebff76",
       "machine": "pc-0db3bc",
