@@ -376,6 +376,19 @@ describe('the transcript', () => {
     expect([...transcript().querySelectorAll('button')].some((each) => each.textContent === 'Retry')).toBe(false)
   })
 
+  it.each([
+    ['its answer is all that is left of a message\'s', 'chat', []],
+    ['work\'s stays, as what happened', 'work', ['Paused until 14:00']]
+  ] as const)('a usage pause is said once, under the chat; when it ends, %s', async (_, lane, left) => {
+    const line = message(2, { id: 'e1', kind: 'error', text: '', error: { text: 'Paused until 14:00', lane, action: { kind: 'resume', label: 'Resume' } } })
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'Plan the trip' }), line, message(3, { id: 'o2', author: 'owner', text: 'And pack' })]
+    await open({ ...inbox, state: 'paused' })
+    expect(host.querySelector('.bot-paused-line')!.textContent).toContain('Paused until 14:00')
+    expect(transcript().querySelectorAll('.bot-error')).toHaveLength(0)
+    await act(async () => { useBotsStore.setState(({ bots }) => ({ bots: bots.map((each) => (each.id === 'inbox' ? { ...each, state: 'idle' as const } : each)) })) })
+    expect([...transcript().querySelectorAll('.bot-error')].map((each) => each.textContent)).toEqual(left)
+  })
+
   it('folds offered messages from a bot on another computer behind the bot exchange chip and draws its bubble when opened', async () => {
     const localMouskey = summary('local-mouskey', { name: 'Mouskey', look: { kind: 'mouse', colour: 'green', accessory: 'none', eyes: 'round', eyeColour: 'black' } })
     const remoteMouskey = summary('nod_000000000000000000000001:mouskey', {

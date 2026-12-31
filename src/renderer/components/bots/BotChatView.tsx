@@ -187,6 +187,9 @@ export function liveResumeLine(messages: readonly BotChatMessage[], paused: bool
   return undefined
 }
 
+/** A usage limit's line for the chat's own turn: the paused line says it while the pause holds, and then the answer comes. */
+const chatPauseLine = ({ error }: BotChatMessage): boolean => error?.lane === 'chat' && error.action?.kind === 'resume'
+
 const messageElement = (id: string) => {
   const element = document.querySelector(`.bot-conversation [data-message-id="${CSS.escape(id)}"]`)
   return element instanceof HTMLElement ? element : null
@@ -1411,8 +1414,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   // The rows: messages, and quiet lines for work started and asks answered; what replies left on the owner's messages.
   // The lines of the owner's `/` commands go among them by time; they are this window's only, never the bot's.
   const notes = useBotsStore((s) => s.notes[bot.id] ?? NO_NOTES)
-  // A usage pause that still holds is said once, on the paused line above the composer (with its Resume); its chat line
-  // shows only once the pause is over, quietly, as what happened.
+  // A usage pause that still holds is said once, on the paused line above the composer (with its Resume). The line of
+  // work or a scheduled run shows in the chat once the pause is over, quietly, as what happened.
   const paused = presence.state === 'paused'
   const resumeOn = useMemo(() => liveResumeLine(messages, paused), [messages, paused])
   const pauseLine = resumeOn ? messages.find((message) => message.id === resumeOn)?.error?.text : undefined
@@ -1426,7 +1429,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     return ids
   }, [bot.watchers, messages])
   const { rows, marks } = useMemo(() => {
-    const shaped = chatRows(resumeOn ? messages.filter((message) => message.id !== resumeOn) : messages, bot.name, (message) => (message.ask ? askAnswerLine(message.ask, message.kind === 'notice') : undefined), hiddenWatchers)
+    const shaped = chatRows(messages.filter((message) => message.id !== resumeOn && !chatPauseLine(message)), bot.name, (message) => (message.ask ? askAnswerLine(message.ask, message.kind === 'notice') : undefined), hiddenWatchers)
     return { rows: withNotes(shaped.rows, notes), marks: shaped.marks }
   }, [messages, resumeOn, bot.name, notes, hiddenWatchers])
   // A bot of another computer sends no change events here: its chips are read again when a chip's line arrives (shared
