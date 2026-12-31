@@ -2,12 +2,13 @@
  * A summary that goes up tells the targets and tasks of the channels below, as far as the bot of the upper channel may.
  * Inputs: a view that is missing or ends before the read, before the send and between two tries, a task that changes in
  * between, a lost answer that did and did not arrive, a state that can't be read, and a reader who may not read a source.
+ * Also handed-over work without a task: named, not to be told, settled, and asked for other channels than it covers.
  * The targets, the summaries and the scheduler are the real ones. The Group is made up, and no schedule or message is real.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
 import { ChannelRollups } from '../../../src/mms/groups/rollups/ChannelRollups'
 import { rollupTasks, tasksText } from '../../../src/mms/groups/rollups/rollupTasks'
@@ -19,12 +20,14 @@ import { ScheduledJobService } from '../../../src/mms/scheduled/ScheduledJobServ
 import { ScheduledJobStore } from '../../../src/mms/scheduled/ScheduledJobStore'
 import type { GroupItemState } from '../../../src/shared/groupTargets'
 import { osVault } from './sealedFolder'
-import { CEO, DAY, DESIGN, FakeGroup, GROUP, hex, ME, no, OP, SITE } from './upwardGroup'
+import { ANN, BO, CEO, DAY, DESIGN, FakeGroup, GROUP, hex, ME, no, OP, SITE } from './upwardGroup'
 
 const [LEAD, DORA, SAM] = [21, 22, 23].map(hex) as [string, string, string]
 const homes: Record<string, string> = { [LEAD]: CEO, [DORA]: DESIGN, [SAM]: SITE }
 const vault = osVault()
 let home: string, group: FakeGroup, now: number, targets: GroupTargets, broken: string | undefined
+/** What the handoffs answer for work without a task, and what they were asked. */
+let missing: () => string[], asked: string[][]
 let scheduler: ScheduledJobService, schedules: ChannelSchedules, written: number, edits: number
 
 const setUp = (views: string[]) =>
@@ -82,11 +85,17 @@ beforeEach(async () => {
   now = Date.now()
   written = edits = 0
   broken = undefined
+  missing = () => []
+  asked = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   targets = new GroupTargets({
     groups: group as never, root: join(home, 'targets'), profileId: 'default', owner: () => 'local', codec: () => vault,
     home: (_, botId) => homes[botId], manages: async () => { throw new Error('no bot gives another one work here') }
   })
+  begin()
+})
+/** Mousse as it starts over what is on this disk. */
+function begin() {
   scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('a channel schedule never starts an agent') } }, new ScheduledJobStore(MousseConfigStore.loadProfile(home)))
   scheduler.setClock(() => new Date(now))
   const rollups = new ChannelRollups({
@@ -101,6 +110,10 @@ beforeEach(async () => {
     rights: async () => { throw new Error('a rollup asks no bot') },
     rollups: new ScheduledRollups({
       rollups, label: () => 'Chat model', root: join(home, 'rollups'), codec: () => vault,
+      missing: (_, channelIds) => {
+        asked.push(channelIds)
+        return missing()
+      },
       tasks: rollupTasks({
         homes: (_, channelId) => Object.keys(homes).filter((botId) => homes[botId] === channelId),
         list: async (botId, query) => {
@@ -112,7 +125,7 @@ beforeEach(async () => {
     codec: () => vault
   })
   scheduler.setChannelRunner(schedules)
-})
+}
 afterEach(() => {
   schedules.stop()
   scheduler.beginShutdown()
@@ -259,6 +272,140 @@ it('tells no task to a channel with somebody who may not read where it is from',
   await scheduler.tickNow()
   expect(group.posts).toEqual([])
   expect((await only()).paused).toBe(true)
+})
+
+describe('handed-over work without a task', () => {
+  const LINE = 'Some work handed to #site may be missing here.'
+  const OPEN_LINE = 'Some handed-over work may be missing here.'
+  const lines = () => group.posts.map((text) => text.split('\n').filter((line) => line.includes('may be missing')))
+  const talk = async () => {
+    group.say(DESIGN, 'News')
+    await nextDay()
+  }
+
+  it('is said by its channel once, again when the channels change, and again after it was settled', async () => {
+    await due()
+    missing = () => [SITE]
+    await scheduler.tickNow()
+    await talk()
+    missing = () => [SITE, DESIGN]
+    await talk()
+    missing = () => []
+    await talk()
+    missing = () => [SITE]
+    await talk()
+    expect(lines()).toEqual([[LINE], [], ['Some work handed to #design, #site may be missing here.'], [], [LINE]])
+  })
+
+  it('is said without a channel while it can’t be told, once, and that forgets nothing', async () => {
+    await due()
+    missing = () => [SITE]
+    await scheduler.tickNow()
+    missing = () => { throw no('storage_unavailable') }
+    await talk()
+    await talk()
+    missing = () => [SITE]
+    await talk()
+    expect(lines()).toEqual([[LINE], [OPEN_LINE], [], []])
+  })
+
+  it('makes no summary by itself', async () => {
+    await due()
+    await scheduler.tickNow()
+    for (const answer of [() => [SITE], () => { throw no('unavailable') }]) {
+      missing = answer
+      await nextDay()
+    }
+    expect(group.posts).toHaveLength(1)
+    // It is still said with the next news.
+    missing = () => [SITE]
+    await talk()
+    expect(lines()).toEqual([[], [LINE]])
+  })
+
+  it('names no channel that the summary does not cover, and is asked for none', async () => {
+    await due()
+    missing = () => [CEO, hex(99), SITE]
+    await scheduler.tickNow()
+    expect(lines()).toEqual([[LINE]])
+    expect(asked).toEqual([[DESIGN, SITE]])
+  })
+
+  it('that got its task shows the task once, and no line', async () => {
+    await setUp([DESIGN])
+    await due()
+    missing = () => [DESIGN]
+    await scheduler.tickNow()
+    expect(lines()[0]).toHaveLength(1)
+    missing = () => []
+    await targets.create(DORA, { opId: 'handed', groupId: GROUP, kind: 'task', botId: DORA, title: 'Handed over' })
+    await nextDay()
+    await talk()
+    expect(group.posts.map((text) => text.includes('- Task: Handed over'))).toEqual([false, true, false])
+    expect(lines().slice(1)).toEqual([[], []])
+  })
+
+  it('is read anew after a restart between the draft and the send', async () => {
+    await due()
+    missing = () => [SITE]
+    // Mousse stops after the model wrote and before the words are made.
+    once('groups.list', () => { throw no('unavailable') })
+    await scheduler.tickNow()
+    expect(asked).toEqual([])
+    schedules.stop()
+    scheduler.beginShutdown()
+    missing = () => [DESIGN]
+    begin()
+    await again()
+    expect(written).toBe(1)
+    expect(lines()).toEqual([['Some work handed to #design may be missing here.']])
+  })
+
+  it('stays in the words of a try that may have arrived', async () => {
+    await due()
+    missing = () => [SITE]
+    lost[1]![1]()
+    await scheduler.tickNow()
+    missing = () => []
+    await again()
+    expect(lines()).toEqual([[LINE]])
+  })
+
+  it('is not asked about or said while a reader may not read a source, and is once they can', async () => {
+    await due()
+    missing = () => [SITE]
+    lost[1]![1]()
+    await scheduler.tickNow()
+    expect(asked).toHaveLength(1)
+    group.channels[SITE]!.memberIds = [ME]
+    group.revision++
+    await again()
+    expect(asked).toHaveLength(1)
+    expect(group.posts).toEqual([])
+    const { id, paused } = await only()
+    expect(paused).toBe(true)
+    group.channels[SITE]!.memberIds.push(ANN)
+    group.revision++
+    await schedules.pause({ groupId: GROUP, channelId: CEO, memberId: ME, account: 'local', id, paused: false })
+    await nextDay()
+    expect(lines()).toEqual([[LINE]])
+  })
+
+  it('goes to nobody who joins the upper channel after the check', async () => {
+    await due()
+    missing = () => {
+      // Right after the readers were checked.
+      if (!group.channels[CEO]!.memberIds.includes(BO)) {
+        group.channels[CEO]!.memberIds.push(BO)
+        group.revision++
+      }
+      return [SITE]
+    }
+    await scheduler.tickNow()
+    expect(asked).toHaveLength(1)
+    expect(group.posts).toEqual([])
+    expect((await only()).paused).toBe(true)
+  })
 })
 
 it('counts what does not fit', () => {
