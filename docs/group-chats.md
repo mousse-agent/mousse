@@ -426,7 +426,12 @@ and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups
 
 - The yes covers exactly what the card showed: the plan, each line, the account. When a bot, a Group or a tool changed since,
   the card has to be read again.
-- Mousse makes the changes as the owner, through the calls their own window uses. The bot gets no right over the Group.
+- Mousse makes the changes as the owner, through the calls their own window uses. A bot that changes a Group that was there
+  gets no right over it.
+- **The bot that makes a new Group** has its owner's say inside it, when the card says so (`src/mms/groups/creator`): it reads
+  every channel its owner can, gives work to their other bots, and decides what to tell where. It has that only in a turn its
+  owner's own words began, on the computer that runs it, while that person owns the Group. It gives no other bot any of it,
+  reaches nothing outside the Group, and shares no channel's history by itself. **Group settings > Bots** ends it, also offline.
 - A new channel is read by its owner alone, and a bot is asked by its owner alone, unless the card says otherwise.
 - A bot joins with one that exists already. A plan makes no bots, and uses only those of this computer.
 - Each write is kept before it is sent, closed by the OS vault. After a lost answer or a restart the same one is sent again,
