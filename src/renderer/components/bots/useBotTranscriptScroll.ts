@@ -48,6 +48,11 @@ export interface BotTranscriptScrollHandle {
   holdPlace(): void
   /** The reader opens or folds something at `element`: it stays where it is, or comes back into view when above it. */
   foldAt(element: HTMLElement): void
+  /**
+   * Something the reader opened or closed moves until `rested`. The chat holds what it shows when all of it `fits` in
+   * view, or they had scrolled up; else its end follows, which brings into view what opens there.
+   */
+  foldMoves(fits: boolean, rested: Promise<void>): void
 }
 
 const byLane = new WeakMap<Element, BotTranscriptScrollHandle>()
@@ -441,6 +446,15 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         const offset = element.getBoundingClientRect().top - transcriptElement.getBoundingClientRect().top
         anchorOn(element, offset < 0 ? LANDING_MARGIN : offset)
         foldSettles()
+        sync()
+      },
+      foldMoves(fits, rested) {
+        const element = lane()
+        if (!element || (!fits && s.mode === 'follow')) return
+        interrupt()
+        s.mode = 'anchored'
+        s.anchor = capture(element) ?? s.anchor
+        void rested.then(foldSettles)
         sync()
       }
     }

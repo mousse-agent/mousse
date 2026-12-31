@@ -25,7 +25,7 @@ const MESSAGES: BotChatMessage[] = [
   { ...row(5, 'bot', 'Short one.'), at: '2026-11-07T09:01:00.000Z' },
   // Two wide replies with steps (a Steps button in their corner), in one minute: the first without its time, the last with it.
   { ...row(8, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'read', text: 'Read the drive list' }] },
-  { ...row(9, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'search', text: 'Searched the folders' }] }
+  { ...row(9, 'bot', LONG), at: '2026-11-07T09:02:00.000Z', chips: [{ icon: 'search', text: 'Searched the folders' }, { icon: 'edit', text: 'started thread', highlight: 'Clean up the backup folder on the storage drive', thread: 't1' }] }
 ]
 /** Added for the last step only: a reply with an applet, which takes the whole reply width where bubbles keep a gutter. */
 const WITH_APPLET: BotChatMessage = { ...row(6, 'bot', 'Here it is.'), applets: [{ threadId: 'thread', reference: { appletId: 'applet', revisionId: 'revision', sourceHash: 'hash', title: 'Sudoku hint', description: '' } }] }
@@ -71,6 +71,18 @@ function render(px: number) {
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   /** The middle of a reply's bubble, in page pixels, for a real pointer move. */
   point: (id: string) => { article(id).scrollIntoView({ block: 'center' }); const box = article(id).querySelector('.bot-bubble')!.getBoundingClientRect(); return { x: Math.round(box.left + 40), y: Math.round(box.top + box.height / 2) } },
+  /** Opens a reply's steps, under its time. */
+  openSteps: (id: string) => article(id).querySelector<HTMLButtonElement>('.bot-worked')!.click(),
+  /** With them open: whether they are under the time, and what the pointer finds on a step's Open and on each tool. */
+  openedSteps: (id: string) => {
+    const found = (button: HTMLElement) => { const box = button.getBoundingClientRect(); return [0.1, 0.5, 0.9].every((part) => button.contains(document.elementFromPoint(box.left + box.width * part, box.top + box.height / 2))) }
+    const steps = article(id).querySelector<HTMLElement>('.bot-steps-fold')!
+    return {
+      under: steps.getBoundingClientRect().top >= article(id).querySelector('.bot-worked')!.getBoundingClientRect().bottom,
+      open: Array.from(steps.querySelectorAll<HTMLElement>('.bot-step-open'), found),
+      tools: Array.from(article(id).querySelectorAll<HTMLElement>('.bot-message-actions button'), found)
+    }
+  },
   /** Keyboard focus on a reply's Copy. */
   focusCopy: (id: string) => { article(id).querySelector<HTMLButtonElement>('.bot-message-tools button[aria-label="Copy"]')!.focus(); return document.activeElement?.getAttribute('aria-label') },
   /** Focus on the last control before a reply, so that the next Tab enters it. */
