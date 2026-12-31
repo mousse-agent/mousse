@@ -179,14 +179,14 @@ describe('every answer stays where it was read', () => {
     expect(chat()).toEqual(['O: What does the plan cost?', 'B: Checking. → What does the plan cost?', 'O: And the roof?', 'B: The plan costs ten. → What does the plan cost?'])
   })
 
-  it('more texts than there are places above a message keep their order', async () => {
+  it('even a long series of texts stays above the next message', async () => {
     const running = await turn((await owner('List them')).activationId!)
     for (let n = 1; n <= 10; n++) running.says(`Number ${n}.`)
     await owner('Thanks')
     running.reads()
     running.says('Any time.')
     await running.ends()
-    expect(chat().filter((line) => line.startsWith('B: Number')).map((line) => line.split(' →')[0])).toEqual(Array.from({ length: 10 }, (_, n) => `B: Number ${n + 1}.`))
+    expect(chat().slice(1, -1)).toEqual([...Array.from({ length: 10 }, (_, n) => `B: Number ${n + 1}. → List them`), 'O: Thanks'])
     expect(chat().at(-1)).toBe('B: Any time. → Thanks')
   })
 

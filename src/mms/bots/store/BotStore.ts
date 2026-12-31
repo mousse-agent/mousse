@@ -1385,9 +1385,9 @@ export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE 
 
 /**
  * The places left free above each message of the owner's, for words of the bot they read before it that are posted after
- * it (`placeAbove`): a turn's unposted texts, one or two as a rule.
+ * it (`placeAbove`). Leave room for a whole transcript without renumbering any message a client has seen.
  */
-const PLACES_ABOVE_OWNER = 8
+const PLACES_ABOVE_OWNER = 65_536
 
 /** The chat rows only the list above the message box has: not brought up yet (`waiting`), with a question still open. */
 const LISTED_MESSAGE = `(waiting = 1 AND EXISTS (SELECT 1 FROM bot_questions asked WHERE asked.message_id = bot_messages.id AND asked.status = 'open'))`
