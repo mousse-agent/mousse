@@ -721,7 +721,7 @@ export type CodexChatInput = {
    * tool at all while it can't start (or no sandbox is given). A sandbox that fails to start for real is reported to
    * `sandbox.startFailed`.
    */
-  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox'>>
+  bot?: Pick<BotAuthority, 'check'> & Partial<Pick<BotAuthority, 'tools' | 'workspace' | 'appTools' | 'sandbox' | 'lane'>>
   /** Codex writes no rollout of the thread, and it is not kept to be resumed (`TurnInput.unwritten`). */
   unwritten?: true
   onText: (text: string) => void
@@ -752,7 +752,7 @@ export type CodexChatInput = {
    */
   delivery?: TurnDeliveryPort
   /** A batch is read: the reply's rows split there. */
-  onSteerRead?: () => void
+  onSteerRead?: (cut?: boolean) => void
   /** The server accepted another turn of the run. */
   onProviderTurn?: () => void
   /** A person is asked about the call `callId` (an approval or a question); false once it is answered. */
@@ -897,6 +897,8 @@ class TurnRun {
   /** The current Codex turn settled (any status). */
   private settle?: { resolve: (turn: CodexTurn) => void; reject: (error: unknown) => void }
   private readonly order: string[] = []
+  /** A turn/steer would discard this visible item until Codex reports item/completed. */
+  writingReply?: string
   private readonly parts = new Map<string, string>()
   private thinking = ''
   /** The reasoning summary part (`itemId:summaryIndex`) the last summary delta belonged to. */
@@ -1454,6 +1456,10 @@ class TurnRun {
       this.clearRetryTimer()
       this.retries = 0
       if (!this.parts.has(delta.itemId)) this.order.push(delta.itemId)
+      if (this.bot?.lane === 'chat' && !this.writingReply && delta.delta.trim()) {
+        this.writingReply = delta.itemId
+        this.input.delivery?.writingReply?.(true)
+      }
       this.parts.set(delta.itemId, (this.parts.get(delta.itemId) ?? '') + delta.delta)
       this.publishText()
       return
@@ -1524,6 +1530,10 @@ class TurnRun {
         if (this.parts.get(item.id) !== text) {
           this.parts.set(item.id, text)
           this.publishText()
+        }
+        if (this.writingReply === item.id) {
+          this.writingReply = undefined
+          this.input.delivery?.writingReply?.(false)
         }
       }
       const settled = codexToolEvent(item, 'complete')
@@ -4664,8 +4674,13 @@ export class CodexProviderService {
       let steerWake: (() => void) | undefined
       const read = (tokens: readonly string[]): void => {
         if (!tokens.length) return
-        input.onSteerRead?.()
+        // A steer sent before the first word can cross the first delta in flight.
+        input.onSteerRead?.(Boolean(current.writingReply))
         for (const token of tokens) input.delivery?.consumed(token)
+        if (current.writingReply) {
+          current.writingReply = undefined
+          input.delivery?.writingReply?.(false)
+        }
       }
       current.onUserMessage = (clientId) => {
         if (!steered.delete(clientId)) return
