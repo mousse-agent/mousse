@@ -2,12 +2,11 @@ import type { CSSProperties } from 'react'
 import type { BotFaceState } from '../components/bots/face/BotFace'
 import type { LiveWords } from '../dictation/liveWords'
 import { ArrowUp, Mic, MicOff, Square, X } from '../lib/icons'
-import { SpeechHistoryWave } from '../speech/SpeechHistoryWave'
-import { SpeechWave } from '../speech/SpeechWave'
 import type { VoiceSessionSnapshot, VoiceSessionState } from '../voice/VoiceSession'
 import type { BotLook } from '../../shared/bots/personal/look'
 import { PillBead } from './PillBead'
 import { useToastHeight } from './PillToast'
+import { PillVoiceWave } from './PillVoiceWave'
 import type { PillSigns } from './pillStore'
 import { dismissPillVoiceNotice, endPillVoice, interruptPillVoice, mutePillVoice, sendPillVoiceNow, usePillVoiceStore, type PillVoiceNotice } from './pillVoice'
 
@@ -44,17 +43,6 @@ export function PillWords({ words }: { words: LiveWords }) {
 }
 
 /**
- * While the reply is spoken, the read-aloud wave in the accent; otherwise the microphone's wave. One of them shows
- * whenever voice chat runs (rule 8); the speaking face at bead size looks much like the idle one, so the wave says it.
- */
-function VoiceWave({ state, levels }: { state: VoiceSessionState; levels: VoiceSessionSnapshot['levels'] }) {
-  const speakerLevels = usePillVoiceStore((store) => (state === 'speaking' ? store.speakerLevels : null))
-  return state === 'speaking'
-    ? <SpeechWave levels={speakerLevels} className="pill-voice-wave pill-voice-speaking-wave" />
-    : <SpeechHistoryWave levels={state === 'muted' ? null : levels} className="pill-voice-wave" />
-}
-
-/**
  * Voice chat in the pill: the composer's shape with the bot's face in its pose, the wave and the words as they are
  * heard where the field was, then Mute, End and Send now (Stop the voice while the reply is spoken). The reply comes in
  * Quick chat's toast. Nothing here takes focus (rule 10).
@@ -71,6 +59,8 @@ export function PillVoiceBar({ name, look, signs, diameter, height, mirrored, sn
   style: CSSProperties
 }) {
   const { state, levels, error } = snapshot
+  // One wave shows whenever voice chat runs (rule 8): the reply's while it is spoken, otherwise the microphone's.
+  const speakerLevels = usePillVoiceStore((store) => (state === 'speaking' ? store.speakerLevels : null))
   const muted = state === 'muted'
   const words = state === 'hearing' ? snapshot.words : null
   const shownError = !words && state !== 'starting' && error ? error : ''
@@ -85,7 +75,7 @@ export function PillVoiceBar({ name, look, signs, diameter, height, mirrored, sn
         <PillBead name={name} look={look} signs={signs} diameter={diameter} face={FACE[state]} />
       </button>
       <div className="pill-voice-live" role="status" aria-label={`Voice chat: ${STATE_TEXT[state]}`}>
-        <VoiceWave state={state} levels={levels} />
+        <PillVoiceWave state={state} levels={state === 'speaking' ? speakerLevels : levels} height={height} mirrored={mirrored} />
         {words ? <PillWords words={words} /> : (
           <span className="pill-voice-words" data-tone={shownError ? 'error' : 'state'} title={shownError || undefined}>
             {shownError || STATE_TEXT[state]}

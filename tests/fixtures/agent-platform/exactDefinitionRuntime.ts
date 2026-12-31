@@ -100,7 +100,7 @@ export function installExactDefinitionRuntime(options: ExactRuntimeOptions): Exa
       turns.push({ input, host })
       const ref = { provider: input.llmProvider, instanceId: input.instanceId, model: input.model }
       sink.providerRef(ref)
-      const messages: Message[] = [...input.messages]
+      const messages: Message[] = input.messages ? [...input.messages] : [{ role: 'user', content: input.prompt, timestamp: Date.now() }]
       const tools: Tool[] = (host.bridge?.toolPolicy?.allow ?? []).map((name) => ({ name, description: name, parameters: { type: 'object' } as never }))
       const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
       let text = ''

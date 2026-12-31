@@ -36,8 +36,8 @@ export function moveFocus(event: ReactKeyboardEvent<HTMLElement>, columns: numbe
 }
 
 /** The grid of everyday emoji (`EVERYDAY_EMOJI`): the composer's, and a reaction's "+". `chosen` is marked as picked. */
-export function EmojiGrid({ label, chosen, onPick, className }: { label: string; chosen?: string; onPick(emoji: string): void; className?: string }) {
-  return <div className={`bot-emoji-grid${className ? ` ${className}` : ''}`} role="menu" aria-label={label} onKeyDown={(event) => moveFocus(event, 8)}>
+export function EmojiGrid({ role = 'menu', label, chosen, onPick, className }: { role?: 'menu' | 'group'; label: string; chosen?: string; onPick(emoji: string): void; className?: string }) {
+  return <div className={`bot-emoji-grid${className ? ` ${className}` : ''}`} role={role} aria-label={label} onKeyDown={(event) => moveFocus(event, 8)}>
     {EVERYDAY_EMOJI.map((emoji) => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === chosen} aria-label={emoji} onClick={() => onPick(emoji)}>{emoji}</button>)}
   </div>
 }

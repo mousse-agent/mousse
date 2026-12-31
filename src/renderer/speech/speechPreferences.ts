@@ -278,7 +278,7 @@ export function readAloudVoiceKey(selection: ReadAloudSelection): string {
 /** The voice read aloud uses with `selection`: the saved choice when the model still has it, else the default. */
 export function voiceFor(preferences: SpeechPreferences, selection: ReadAloudSelection): string | undefined {
   const { speak } = voiceAbility(selection)
-  return speak && voiceOf(speak, preferences.voices[readAloudVoiceKey(selection)])
+  return speak && voiceOf(speak, preferences.voices[readAloudVoiceKey(selection)], selection.source === 'provider' ? selection.providerId : undefined)
 }
 
 function load(profileId: string): SpeechPreferences {

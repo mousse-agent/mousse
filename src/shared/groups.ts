@@ -60,6 +60,9 @@ export type GroupPage = Channel & {
     sequence: string
     memberId: string
     text: string
+    /** Unix ms, by the writer's clock and when the server took it. Absent from private conversations and older clients. */
+    created?: number
+    committed?: number
     botId?: string
     mentions?: string[]
     /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
@@ -176,6 +179,9 @@ export type GroupReceipt = Channel & {
   clientMessageId: string
   messageId: string
   sequence: string
+  /** As in a message. A receipt that an older client saved has no `committed`. */
+  created?: number
+  committed?: number
 }
 /** A message kept until it is confirmed. The names say where it was written once its Group is not listed any more. */
 type UnsentMessage = {
@@ -236,7 +242,8 @@ export type GroupCalls = {
   // Plus keys can arrive after the window asked which methods the client offers.
   'groups.list': [{ cursor?: string }, { groups: GroupSummary[]; next?: string; chatUnavailable?: true; hostedInvites?: true }]
   'groups.info': [Group & { includeLook?: true }, GroupInfo]
-  'groups.channels.info': [Channel, ChannelInfo]
+  /** `shown`: the window opens this channel, so what is asked for it goes first (`GroupService`). The client is not told. */
+  'groups.channels.info': [Channel & { shown?: true }, ChannelInfo]
   'groups.open': [Channel & AskSent & { after?: string; includeMeta?: true }, GroupPage]
   'groups.send': [GroupSendRequest, GroupReceipt]
 } & GroupEditCalls &
@@ -613,7 +620,7 @@ export interface GroupsAdapter {
     { groups: GroupSummary[]; next?: string; chatUnavailable?: true }
   >
   'groups.info': Method<Group & { includeLook?: true }, GroupInfo>
-  'groups.channels.info': Method<Channel, ChannelInfo>
+  'groups.channels.info': Method<Channel & { shown?: true }, ChannelInfo>
   'groups.channels.create': Method<ChannelEdit, SavedChannel>
   'groups.channels.update': Method<ChannelEdit & Channel, SavedChannel>
   'groups.moderate': Method<Edit & { action: 'member.remove'; memberId: string }, Revision>

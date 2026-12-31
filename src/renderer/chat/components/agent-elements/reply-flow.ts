@@ -4,8 +4,8 @@ import { useMotionScale } from "../../../lib/motion";
 /**
  * Word flow of a reply that is still streaming, for a bot's chat: the reply is shown a few whole
  * words at a time, at an even pace, so it reads as a steady flow instead of jumps of a sentence or a
- * paragraph. Each word that shows fades in (`revealWords` on Markdown, global.css). A thread keeps
- * its calmer paragraph pacing (`usePacedText`).
+ * paragraph. Each word that shows fades in (`revealWords` on Markdown, global.css). A thread writes
+ * its own replies with the same rules at a finer pace (reply-writing.ts).
  *
  * Nothing that shows ever has to change shape later, so lines already on screen do not re-wrap:
  * - only whole words show, never one still being written;
@@ -117,12 +117,13 @@ export function nextFlowStep(text: string, shown: number, target: number, size: 
  * `FLOW_IDLE_MS`, a last word that ends a sentence shows too (`quietEnd`). With Animation speed Off
  * or reduced motion the words show as they come, with no flow. Not flowing, it is the whole text.
  * A new `key` (another reply in the same place) starts the flow again from nothing, without remounting the caller.
+ * `arrived`: what is there on the first draw was there before it, and shows at once.
  */
-export function useFlowingText(text: string, flowing: boolean, key = ''): string {
+export function useFlowingText(text: string, flowing: boolean, key = '', arrived = false): string {
   const still = useMotionScale() === 0;
   const [, setStep] = useState(0);
   const state = useRef<{ key: string; shown: number; text: string; tick: number; idle: number; size: number; quiet: boolean } | null>(null);
-  state.current ??= { key, shown: 0, text, tick: 0, idle: 0, size: 0, quiet: false };
+  state.current ??= { key, shown: arrived ? flowEnd(text) : 0, text, tick: 0, idle: 0, size: 0, quiet: false };
   const s = state.current;
   if (s.key !== key) {
     window.clearTimeout(s.tick);

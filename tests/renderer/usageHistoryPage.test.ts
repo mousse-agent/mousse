@@ -3,6 +3,9 @@
  * The Usage page: History and Limits tabs; the history's tiles, filters, projects and priciest sessions; and history
  * added up across the person's computers, each sending only its totals over the device link.
  */
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -239,7 +242,6 @@ describe('Limits tab behavior', () => {
       }))
     })
     expect(host.textContent).not.toContain('Ollama')
-    expect(q('[data-testid="usage-section-usage-other"]')).toBeNull()
     expect(q('[data-testid="usage-section-usage-attention"]')).toBeNull()
 
     const expired = q('[data-testid="usage-window"]')!
@@ -258,5 +260,164 @@ describe('Limits tab behavior', () => {
     expect(trendsSection.getAttribute('data-open')).toBe('true')
     expect(q('[data-testid="trends-body"]')).not.toBeNull()
     expect(localStorage.getItem('mousse.usage.section.trends')).toBe('open')
+  })
+})
+
+describe('API keys in Limits', () => {
+  const today = Date.now()
+  /** An uncapped key, first read three days ago: $6 since then by every app, $2 of it Mousse's. */
+  const openRouter: ProviderUsage = {
+    id: 'openrouter', label: 'OpenRouter', status: 'available', authType: 'api_key', windows: [], credit: { balanceUsd: 28.4 },
+    apiUsage: {
+      limitId: 'fixture-id', unit: 'USD', readings: [{ label: 'Account balance', left: 28.4 }], counter: { scope: 'Key', used: 46 },
+      tracking: { start: today - 3 * 86_400_000, used: 6, samples: [3, 2, 1, 0].map((ago) => ({ at: today - ago * 86_400_000, used: (3 - ago) * 2 })) },
+      mousse: { start: today - 3 * 86_400_000, days: [{ at: today, used: 2 }], since: 2 }
+    }
+  }
+  const plan = providers[0]!
+  const serve = (...list: ProviderUsage[]) => Object.assign((window as unknown as { mousse: { providers: object } }).mousse.providers, {
+    usageSlots: async () => ({ slots: list.map(({ id, label, authType }) => ({ id, label, instanceId: id, ...(authType ? { authType } : {}) })) }),
+    getUsageFor: async ({ providerId, preview }: { providerId: string; preview?: boolean }) => (preview ? {} : { provider: list.find(({ id }) => id === providerId) })
+  })
+  const cards = () => [...document.querySelectorAll<HTMLElement>('.usage-provider')]
+  const card = (name: string) => cards().find((entry) => entry.querySelector('h3')!.textContent === name)!
+  const press = (inside: Element, name: string) => act(() => [...inside.querySelectorAll('button')].find((button) => (button.getAttribute('aria-label') ?? button.textContent) === name)!.click())
+  const openLimits = async () => { sessionStorage.setItem('mousse.usage.tab', 'limits'); localStorage.setItem('mousse.usage.tab', 'limits'); await render(); press(document.body, 'Limits'); await settle() }
+
+  function enterLimit(value: string) {
+    const input = q('[data-testid="usage-virtual-limit-form"] input') as HTMLInputElement
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value)
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+  }
+
+  it('shows Gateway chat once on the Vercel card and shared chart, separate from the team total', async () => {
+    const { ProviderAuthService } = await import('../../src/mms/providers/ProviderAuthService')
+    const { createProviderAccess } = await import('../../src/mms/providers/providerAccess')
+    const { LineEditStatsStore } = await import('../../src/mms/stats/LineEditStatsStore')
+    const { usageStore, usageSlotList } = await import('../../src/mms/usage/UsageStore')
+    const home = mkdtempSync(join(tmpdir(), 'gateway-limits-'))
+    const auth = new ProviderAuthService(join(home, 'auth.json'), { environmentKeys: false })
+    const stats = new LineEditStatsStore(home)
+    const profile = { providerAccess: createProviderAccess(auth, { isRemoved: () => false }), claudeSubscription: { configured: () => false } }
+    const store = usageStore(profile)
+    const id = 'vercel-ai-gateway'
+    const name = 'Vercel AI Gateway'
+    const modelId = 'example/chat'
+    let team = 100
+    // Hand-authored Gateway config, SDK stream and account readings. No network fallback.
+    vi.stubGlobal('fetch', async (url: string) => {
+      switch (String(url)) {
+        case 'https://ai-gateway.vercel.sh/v1/credits':
+          return Response.json({ balance: '20', total_used: team })
+        case 'https://ai-gateway.vercel.sh/v1/ai/config':
+          return Response.json({ models: [{
+            id: modelId, name: 'Example', modelType: 'language',
+            specification: { specificationVersion: 'v2', provider: 'example', modelId: 'chat' },
+            pricing: { input: '0.000002', input_cache_read: '0.000001', output: '0.00001' }
+          }] })
+        case 'https://ai-gateway.vercel.sh/v1/ai/language-model': {
+          const parts = [
+            { type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'Done' }, { type: 'text-end', id: 't' },
+            { type: 'finish', finishReason: 'stop', providerMetadata: { gateway: { gatewayCost: '0.08' } },
+              usage: { inputTokens: 15000, cachedInputTokens: 5000, outputTokens: 1500, totalTokens: 16500 } }
+          ]
+          return new Response(parts.map(part => 'data: ' + JSON.stringify(part) + '\n\n').join(''), { headers: { 'content-type': 'text/event-stream' } })
+        }
+        default: throw new Error('Unexpected API request')
+      }
+    })
+    try {
+      await auth.setApiKey(id, 'fixture-gateway')
+      await auth.setSpeechKey('speech-vercel', 'fixture-gateway')
+      auth.chatTokens = provider => stats.providerDays(provider)
+      Object.assign(window.mousse.providers, {
+        usageSlots: async () => ({ slots: usageSlotList(profile as never) }),
+        getUsageFor: async ({ providerId }: { providerId: string }) => ({ provider: await store.readProvider(providerId) })
+      })
+      // Saving a speech key starts catalog initialization. Queue this refresh behind it.
+      await auth.refreshDynamicModels()
+      await store.readProvider(id)
+      const model = auth.models.getModel(id, modelId)!
+      const reply = await auth.models.streamSimple(model, { messages: [{ role: 'user', content: 'Hi', timestamp: 1 }] }).result()
+      expect(reply.stopReason).toBe('stop')
+      // Historical daily totals can include the effort suffix in the stored model ID.
+      stats.recordUsage({ timestamp: new Date().toISOString(), provider: reply.provider, model: reply.model + ':low', ...reply.usage })
+      team += 3
+      await store.readProvider(id)
+      limitTrends.mockImplementation(async () => ({ trends: [] }))
+      await openLimits()
+      expect(cards().map(entry => entry.querySelector('h3')!.textContent)).toEqual([name])
+      const rows = [...card(name).querySelectorAll('[data-testid="usage-amount"]')].map(row => row.textContent)
+      // $0.02 uncached + $0.005 cached + $0.015 output. Never add the billed cost a second time.
+      expect(rows).toEqual([expect.stringContaining('$20.00'), expect.stringMatching(/Used by all apps.*\$3\.00/), expect.stringMatching(/Used by Mousse.*\$0\.04/)])
+      const plots = [...document.querySelectorAll<HTMLElement>('.usage-history-plot')].filter(plot => !plot.closest('[hidden]'))
+      expect(plots).toHaveLength(1)
+      const plot = plots[0]!
+      plot.getBoundingClientRect = () => new DOMRect(0, 0, 300, 100)
+      act(() => { plot.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 299 })) })
+      expect([...plot.querySelectorAll('.usage-history-tip-row')].map(row => row.textContent))
+        .toEqual([expect.stringMatching(/All apps.*\$3\.00/), expect.stringMatching(/Mousse.*\$0\.04/)])
+      press(card(name), 'Usage settings')
+      press(document.body, 'Set')
+      enterLimit('5')
+      press(document.body, 'Save')
+      expect(card(name).querySelector('.usage-level-text')!.textContent).toContain('$2.00')
+      act(() => root!.unmount())
+      host!.remove()
+      await auth.setApiKey(id, 'fixture-replacement')
+      await store.readProvider(id)
+      await openLimits()
+      expect(card(name).textContent).not.toContain('Virtual limit')
+      expect(card(name + ' · Speech').textContent).toContain('Virtual limit')
+    } finally {
+      store.stop()
+      vi.unstubAllGlobals()
+      auth.stop()
+      stats.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  it('a virtual limit counts what was used since the first reading, and stays with its profile', async () => {
+    serve(openRouter)
+    await openLimits()
+    const bar = () => card('OpenRouter').querySelector('[role="meter"], [role="progressbar"], .usage-bar')
+    press(card('OpenRouter'), 'Usage settings')
+    press(document.body, 'Set')
+    enterLimit('0')
+    expect(document.querySelector<HTMLButtonElement>('[data-testid="usage-virtual-limit-form"] button')!.disabled).toBe(true)
+    enterLimit('8')
+    press(document.body, 'Save')
+    // $6 of $8 used.
+    expect(card('OpenRouter').querySelector('.usage-level-text')!.textContent).toContain('$2.00')
+    act(() => root!.unmount())
+    host!.remove()
+    await openLimits()
+    expect(bar()).not.toBeNull()
+    act(() => useAppStore.setState({ profileId: 'prf_other' }))
+    expect(bar()).toBeNull()
+  })
+
+  it('the one chart shows a key’s use per day when it is picked, and the plans’ limits otherwise', async () => {
+    serve(openRouter, plan)
+    await openLimits()
+    const charts = () => [...document.querySelectorAll('.usage-history-plot')].filter((plot) => !plot.closest('[hidden]')).length
+    expect([charts(), !!q('[data-testid="usage-limit-trends"]'), !!q('[data-testid="usage-api-trends"]')]).toEqual([1, true, false])
+    act(() => root!.unmount())
+    host!.remove()
+    localStorage.setItem('mousse.usageHistory.view', JSON.stringify({ range: '30d', provider: 'openrouter', hidden: [] }))
+    await openLimits()
+    expect([charts(), !!q('[data-testid="usage-limit-trends"]'), !!q('[data-testid="usage-api-trends"]')]).toEqual([1, false, true])
+    // With API keys only there is no plan to chart: every key counted in dollars is, and credits stay off that scale.
+    act(() => root!.unmount())
+    host!.remove()
+    localStorage.removeItem('mousse.usageHistory.view')
+    limitTrends.mockImplementation(async () => ({ trends: [] }))
+    serve(openRouter, { ...openRouter, id: 'vercel-ai-gateway', label: 'Vercel AI Gateway' }, { ...openRouter, id: 'speech-elevenlabs', label: 'ElevenLabs', apiUsage: { ...openRouter.apiUsage!, unit: 'credits' } })
+    await openLimits()
+    const legend = q('[data-testid="usage-api-trends"] .usage-limit-trends-legend')!.textContent!
+    expect(['OpenRouter', 'Vercel AI Gateway', 'ElevenLabs'].map((name) => legend.includes(name))).toEqual([true, true, false])
   })
 })

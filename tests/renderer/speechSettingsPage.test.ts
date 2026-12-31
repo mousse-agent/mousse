@@ -6,7 +6,7 @@ import { useReadAloudStore } from '../../src/renderer/readAloud/readAloudStore'
 import { useSpeechPreferences, type RemoteSpeechModel } from '../../src/renderer/speech/speechPreferences'
 import { useComputersStore } from '../../src/renderer/lib/computers'
 import { SETTINGS_SEARCH_INDEX } from '../../src/renderer/lib/settingsSearch'
-import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type RemoteCall } from './speechPage'
+import { closePage, dialog, fakes, menu, openMenu, openPage, page, pick, press, row, setUpPage, studioIs, studioOffer, STUDIO, theirs, update, type, type RemoteCall } from './speechPage'
 
 const TTS1: RemoteSpeechModel = { model: { source: 'provider', providerId: 'openai', modelId: 'tts-1' }, label: 'TTS One', voice: 'onyx' }
 const KOKORO = { source: 'local', modelId: 'kokoro-82m', label: 'Kokoro 82M' } as const
@@ -34,7 +34,22 @@ describe('Settings, Speech', () => {
     expect([...page.querySelectorAll('.settings-item-title')].filter((title) => !title.closest('.settings-group'))).toEqual([])
     expect(menu('Listening')!.textContent).toBe('Choose a model')
     expect(await openMenu('Listening')).toEqual(['  Browse all models'])
-    expect(page.querySelector('.settings-item-desc')).toBeNull()
+    expect([...page.querySelectorAll('.settings-item-desc')].map((text) => text.textContent)).toEqual(['None connected. Downloaded models work without one.'])
+  })
+
+  it('reads one voice list and leaves other computers idle until a menu needs them', async () => {
+    const studio = vi.fn(() => studioOffer())
+    fakes.studio = studio
+    await openPage({ studio: 'open' })
+    expect(studio).not.toHaveBeenCalled()
+    expect(fakes.options).toHaveBeenCalledTimes(1)
+    menu('Speaking')!.focus()
+    expect(await openMenu('Speaking')).toContain('Studio')
+    expect(studio).toHaveBeenCalledTimes(1)
+    // Browse was highlighted before the computer's answer inserted a row above it.
+    await press('Enter')
+    expect(preferences().readAloudNode).toBeNull()
+    expect(dialog()?.textContent).toContain('Speaking models')
   })
 
   it('lists only models that are ready, by where they run, and picking one picks where it runs', async () => {
@@ -174,13 +189,13 @@ describe('Settings, Speech', () => {
     fakes.studio = () => studioOffer({ selection: null })
     await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO }, dictation: { source: 'provider', providerId: 'openrouter', modelId: 'elevenlabs/old', label: 'OpenRouter · ElevenLabs: Old' } })
     const reason = (title: string) => row(title)!.querySelector('.settings-item-desc')?.textContent
-    expect([reason('Speaking'), reason('Listening')]).toEqual(['No model is chosen on Studio.', 'OpenRouter no longer lists this model.'])
+    expect([reason('Speaking'), reason('Listening')]).toEqual(['No model is chosen on Studio.', 'OpenRouter no longer lists this model. Choose another model.'])
   })
 
   it.each([
     ['a computer whose own model was used', { preferences: { readAloudNode: STUDIO } }, 'Kokoro 82MStudio', undefined],
     ['a computer that is gone', { preferences: { readAloudNode: 'node_gone' } }, 'Its own choiceUnavailable computer', 'That computer is no longer connected. Choose another model.'],
-    ['a provider that is signed out', { readAloud: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS-1' } }, 'TTS-1OpenAI', 'OpenAI is not connected.'],
+    ['a provider that is signed out', { readAloud: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS-1' } }, 'TTS-1OpenAI', 'OpenAI is not connected. Choose another model.'],
     ['a model that was deleted', { readAloud: KOKORO }, 'Kokoro 82MThis computer', 'Not on this computer any more. Download it again or choose another model.']
   ] as const)('still shows a choice saved before: %s', async (_case, start, shown, reason) => {
     await openPage({ studio: 'open', ...start } as never)
@@ -195,6 +210,25 @@ describe('Settings, Speech', () => {
     expect(preferences().readAloudNode).toBe(STUDIO)
     expect(preferences().remoteModels[STUDIO]?.readAloud).toBeUndefined()
     expect(row('Speaking')!.querySelector('.settings-item-desc')).toBeNull()
+  })
+
+  it('keeps a manually chosen ElevenLabs ID until its account name arrives', async () => {
+    const model = { providerId: 'speech-elevenlabs', providerLabel: 'ElevenLabs', modelId: 'eleven_multilingual_v2', label: 'Multilingual v2' }
+    const george = { id: 'george', label: 'George' }
+    fakes.online = [{ ...model, can: { speak: { voices: [george], defaultVoice: george.id } } }]
+    await openPage({ readAloud: { source: 'provider', ...model } })
+    const input = row('Voice ID')!.querySelector('input')!
+    await type(input, 'my_clone')
+    await act(async () => row('Voice ID')!.querySelector('button')!.click())
+    expect(preferences().voices['provider:speech-elevenlabs:eleven_multilingual_v2']).toBe('my_clone')
+    const selected = () => page.querySelector('[aria-label="Voice"]')?.textContent
+    expect(selected()).toBe('my_clone')
+    fakes.online = [{ ...model, can: { speak: { voices: [george, { id: 'my_clone', label: 'Studio clone' }], defaultVoice: george.id } } }]
+    await act(async () => {
+      fakes.providersChanged('new voices')
+      await vi.runOnlyPendingTimersAsync()
+    })
+    expect(selected()).toBe('Studio clone')
   })
 
   it('picks a voice for the model in use, here and on another computer', async () => {
@@ -275,7 +309,7 @@ describe('Settings, Speech', () => {
   it('opens the model window from the last line of a menu', async () => {
     await openPage()
     await pick('Listening', 'Browse all models')
-    expect(dialog()!.querySelector('h3')!.textContent).toBe('Listening models')
+    expect(dialog()!.querySelector('h3')!.textContent).toBe('Listening models for this device')
     expect(useDictationStore.getState().selection).toBeNull()
   })
 

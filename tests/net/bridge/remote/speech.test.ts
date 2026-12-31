@@ -175,7 +175,9 @@ describe('phone speech methods', () => {
     ok('speech.configure', {
       voice: { selection: { source: 'local', modelId: 'kokoro-82m' }, voice: 'bm_george' }
     })
+    ok('speech.configure', { language: 'de' })
     bad('speech.configure', {})
+    bad('speech.configure', { language: '../de' })
     bad('speech.configure', { speed: 9 })
     // Whether a computer serves speech, and its vocabulary, change only on that computer.
     bad('speech.configure', { serveRemoteSpeech: true })

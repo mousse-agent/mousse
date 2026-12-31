@@ -82,7 +82,6 @@ const { useChatsStore, OPEN_BOT_HOLD_MS } = await import('../../src/renderer/sto
 const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
 const { useAppStore } = await import('../../src/renderer/stores/appStore')
 const { useThreadFilterStore } = await import('../../src/renderer/stores/threadFilterStore')
-const { REPLY_AFTER_MS } = await import('../../src/renderer/components/bots/replyGesture')
 const { setBotsClient, useBotsStore } = await import('../../src/renderer/stores/botsStore')
 const { botMessageScroller, DOING_HOLD_MS, BOT_HANDOFF_MS } = await import('../../src/renderer/components/bots/BotChatView')
 const { SETTLE_MS, clearBotLiveReplies } = await import('../../src/renderer/stores/botLiveReplies')
@@ -302,7 +301,8 @@ describe('the transcript', () => {
     const reply = (seq: number, more: Partial<BotChatMessage>) => message(seq, { at: '2026-11-12T17:30:35.000Z', kind: 'run_report', chips: [{ icon: 'read', text: 'read the log' }], replyTo: { id: 'o1', author: 'owner', text: 'No' }, ...more })
     fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', at: '2026-11-12T10:00:00.000Z', text: 'No' }), reply(2, { workedMs: 36_000 }), reply(3, { workedMs: 3_725_000 }), reply(4, {})]
     await open()
-    expect([...transcript().querySelectorAll('.bot-worked')].map((line) => line.textContent)).toEqual(['Worked for 36s', 'Worked for 1h 2m', 'Steps'])
+    expect([...transcript().querySelectorAll('.bot-worked')].map((line) => [line.textContent, line.getAttribute('aria-label')]))
+      .toEqual([['36s', 'Worked for 36s'], ['1h 2m', 'Worked for 1h 2m'], ['Steps', 'Steps']])
   })
 
   it('a message on its way joins its group, and shows its time with a small clock beside it, never "Sending…"', async () => {
@@ -898,21 +898,20 @@ describe('reply quotes', () => {
   })
 })
 
-it('a double-click on a message replies to it, and never while the bot’s computer is away', async () => {
+it('a double-click beside a message replies to it, and never on its words or while the bot’s computer is away', async () => {
   fake.chats.inbox = [message(1, { text: 'First' })]
   await open()
-  // The reply waits for a third click, which would select the paragraph instead.
-  const twice = async () => {
-    await act(async () => {
-      for (const type of ['mousedown', 'dblclick']) transcript().querySelector('[data-find-text]')!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
-    })
-    await act(() => new Promise((resolve) => setTimeout(resolve, REPLY_AFTER_MS + 20)))
-  }
-  await twice()
+  const twice = (where: string) => act(async () => {
+    for (const type of ['mousedown', 'dblclick']) transcript().querySelector(where)!.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true }))
+  })
+  const beside = '[data-message-id="m1"]'
+  await twice('[data-find-text]')
+  expect(useBotsStore.getState().replyingTo.inbox ?? null).toBeNull()
+  await twice(beside)
   expect(useBotsStore.getState().replyingTo.inbox).toMatchObject({ id: 'm1', author: 'bot' })
   await act(async () => useBotsStore.getState().setReplyingTo('inbox', null))
   await act(async () => useBotsStore.setState((state) => ({ bots: state.bots.map((bot) => ({ ...bot, lives: { node: 'laptop', name: 'Laptop', offline: true as const } })) })))
-  await twice()
+  await twice(beside)
   expect(useBotsStore.getState().replyingTo.inbox ?? null).toBeNull()
 })
 

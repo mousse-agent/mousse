@@ -17,11 +17,13 @@ describe('readOpenRouterCredits', () => {
         [OPENROUTER_KEY_URL]: { status: 200, body: { data: { limit: null, limit_remaining: null, usage: 3.5 } } }
       })
     })
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       status: 'available',
       windows: [],
-      credit: { balanceUsd: 37.75, usedUsd: 12.25, limitUsd: 50 }
+      credit: { balanceUsd: 37.75, usedUsd: 12.25 },
+      apiUsage: { counter: { scope: 'Key', used: 3.5 } }
     })
+    expect(result.credit).not.toHaveProperty('limitUsd')
   })
 
   it('prefers the tighter per-key cap from /key when limit is configured', async () => {
@@ -31,7 +33,7 @@ describe('readOpenRouterCredits', () => {
         [OPENROUTER_KEY_URL]: { status: 200, body: { data: { limit: 15, limit_remaining: 4.5, usage: 10.5 } } }
       })
     })
-    expect(result).toEqual({
+    expect(result).toMatchObject({
       status: 'available',
       windows: [],
       credit: { balanceUsd: 4.5, usedUsd: 10.5, limitUsd: 15 }
@@ -52,4 +54,22 @@ describe('readOpenRouterCredits', () => {
       problem: 'key_rejected'
     })
   })
+})
+
+it('retains enforced windows separately from lifetime spend when account access is denied', async () => {
+  const result = await readOpenRouterCredits('fixture', { fetch: fakeFetch({
+    [OPENROUTER_CREDITS_URL]: { status: 403, body: { error: 'private' } },
+    [OPENROUTER_KEY_URL]: { status: 200, body: { data: {
+      usage: 102, limit: 10, limit_remaining: 7, limit_reset: 'weekly',
+      budgets: [{ scope: 'workspace', limit_usd: 20, spend_usd: 16, remaining_usd: 4, resets_at: '2027-01-01T00:00:00Z' }]
+    } } }
+  }) })
+  expect(result).toMatchObject({
+    credit: { balanceUsd: 7, usedUsd: 3, limitUsd: 10 },
+    apiUsage: { counter: { used: 102 }, readings: expect.arrayContaining([
+      expect.objectContaining({ limit: 20, left: 4, resetsAt: '2027-01-01T00:00:00.000Z' }),
+      expect.objectContaining({ note: expect.stringMatching(/admin/) })
+    ]) }
+  })
+  expect(JSON.stringify(result)).not.toContain('private')
 })

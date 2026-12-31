@@ -95,3 +95,15 @@ In a bot of another computer's message, a plain link is read as that computer's 
 The usual reach applies to every view. A private thread can be referenced only from a private thread, and a bot is never given a private thread; the composer refuses one with one line, and a refused paste is not inserted (`pastedThreadRefusal`). A bot reads a subagent as far as it reaches the thread that started it. A thread of another computer is read there, as that computer allows.
 
 Pill activation is resource-first: projects open the Files view, threads select their chat, terminals select their owning thread/view/session, agent references (from older versions) open their owning thread, browser references open an internal browser tab, and only file references dispatch `mousse:open-file`.
+
+## Where a quote is from
+
+Text selected in a thread and replied to goes in the message as a Markdown quote. When the composer knows where it was selected, the message ends with a `[Mousse references]` block of its own with no references in it (`quoteSourcesNote`, `src/shared/quoteSources.ts`). It gives the agent one line for each quote: the message id, the UTF-16 range in that message's text as shown, and up to 80 characters shown on either side. So the same words quoted from two places are not the same to the agent. Every app hides the block, as it does any other.
+
+- A quote with no known place is told nothing of, never a guess: one typed by hand, one from another thread, or one whose words the message quotes more often than the composer had pills for.
+- A quote answered with (Reply on a whole message) is told by its message id.
+- An answer to an agent's question, and a slash command, go without the note.
+- Drafts keep the selected words and range. Neighbouring words stay in memory and are absent after a reload.
+- The computer running the thread hides the note from queue readers. It keeps the note on edit only while the quotes stay the same. Remote senders omit the note unless that computer offers `queue.edit` version 3 or later.
+- Search index version 3 rebuilds older caches that may contain a note.
+- Bots get the same lines through `bots.chat.send` instead (`docs/bots.md`, Replies).

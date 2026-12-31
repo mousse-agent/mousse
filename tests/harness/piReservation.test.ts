@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RunCounterBook, RunCounters, RunSpend, type SpendRequest } from '../../src/mms/harness/budget'
-import { MIN_GRANT_TOKENS } from '../../src/mms/harness/pi/reservation'
+import { MIN_GRANT_TOKENS } from '../../src/mms/harness/piReservation'
 
 // PR 4 §16 `reservation.test.ts`: the input bound, the grant from the run's ledger, and the refusal
 // thresholds (256 without thinking; the thinking budget plus 1024 with it, after the context clamp).

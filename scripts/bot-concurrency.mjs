@@ -153,7 +153,7 @@ export function cleaner({ home, secrets = [], env = process.env }) {
 // --- the service --------------------------------------------------------------------------------------------
 
 /** What this speaks to a checkout's service with, and its window's own reading of a reply as it is written. */
-export const loadApi = (repo) => loadLocalMmsClient(repo, "export { liveReplyText } from './src/renderer/stores/botLiveReplies'")
+export const loadApi = (repo) => loadLocalMmsClient(repo, "export { liveReplyText } from './src/shared/bots/personal/liveReply'")
 
 /** A connection bound to the home's first active profile, speaking the personal bot methods. */
 export async function connect(home, api) {

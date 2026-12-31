@@ -48,6 +48,23 @@ describe('UsageStore', () => {
     store.stop()
   })
 
+  it('polls an API key only for its spending history, once an hour, and leaves a plan’s polling as it was', async () => {
+    let now = Date.parse('2026-12-20T10:00:00.000Z')
+    const read: string[] = []
+    const store = new UsageStore({
+      slots: () => [{ id: 'openrouter', label: 'OpenRouter', authType: 'api_key' }, { id: 'opencode-go', label: 'OpenCode Go', authType: 'api_key' }, { id: 'codex', label: 'Codex' }],
+      readProvider: async (id) => { read.push(id); return okUsage(id) },
+      lastTrendReadAt: async () => 0,
+      tracksSpend: (id) => id === 'openrouter',
+      clock: () => now
+    })
+    const polled = async (minutes: number) => { now += minutes * 60_000; read.length = 0; await store.pollTrends(); return [...read] }
+    expect(await polled(0)).toEqual(['openrouter', 'codex'])
+    expect(await polled(15)).toEqual(['codex'])
+    expect(await polled(45)).toEqual(['openrouter', 'codex'])
+    store.stop()
+  })
+
   it('dedupes concurrent reads and fences stale in-flight writes after invalidate', async () => {
     const first = deferred<ProviderUsage>()
     let calls = 0

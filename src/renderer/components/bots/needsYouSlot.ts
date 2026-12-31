@@ -132,11 +132,26 @@ export function plainAnswerOf(message: BotChatMessage): NeedsYouAnswer | undefin
   return { message, question }
 }
 
+const NUMBERS = new Intl.ListFormat('en-GB')
+
 /**
- * The one quiet line a settled question leaves under its bubble; none while it is open, nor when the owner answered it:
- * their own row says so ("You answered “Flat B”", or their words).
+ * The quiet lines a message's settled questions leave under its bubble: one for all that ended the same way, named by
+ * their numbers ("2 and 3 · Skipped") unless they are all it asked ("Skipped").
  */
-export function settledQuestionLine(question: BotChatQuestion): string | undefined {
+export function settledQuestionLines(questions: readonly BotChatQuestion[]): string[] {
+  const ended = new Map<string, string[]>()
+  for (const [index, question] of questions.entries()) {
+    const line = settledQuestionLine(question)
+    if (line) ended.set(line, [...(ended.get(line) ?? []), String(index + 1)])
+  }
+  return [...ended].map(([line, numbers]) => (numbers.length === questions.length ? line : `${NUMBERS.format(numbers)} · ${line}`))
+}
+
+/**
+ * How a settled question ended, in a few words; nothing while it is open, nor when the owner answered it: their own row
+ * says so ("You answered “Flat B”", or their words).
+ */
+function settledQuestionLine(question: BotChatQuestion): string | undefined {
   if (question.status === 'open') return undefined
   if (question.status === 'withdrawn') return 'No longer needed'
   if (question.status === 'moved_on') return 'You wrote something else'

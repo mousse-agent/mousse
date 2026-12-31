@@ -178,9 +178,13 @@ function mockBridge() {
     bots.bots = bots.bots.map((bot) => bot.id === MOUSSE.id
       ? { ...bot, state: activationId ? 'working' : 'idle', chat: activationId ? { activationId } : undefined }
       : bot)
+    const asked = lastAsked()
+    if (activationId && asked) await act(async () => { bots.emit.activity(MOUSSE.id, null, activationId, undefined, asked.id) })
     await act(async () => { bots.emit.changed(MOUSSE.id) })
     await settle()
   }
+  /** The owner's newest message, which the turn that starts reads. */
+  const lastAsked = () => (bots.chats[MOUSSE.id] ?? []).filter((row) => row.author === 'owner').at(-1)
   return {
     pill,
     threads,
@@ -197,7 +201,8 @@ function mockBridge() {
     },
     botPost: async (words: string, activationId: string) => {
       const seq = Math.max(0, ...(bots.chats[MOUSSE.id] ?? []).map((row) => row.seq)) + 1
-      const row = botRow(seq, { id: `posted${seq}`, activationId, text: words })
+      const asked = (bots.chats[MOUSSE.id] ?? []).find((row) => row.author === 'owner' && row.activationId === activationId)!
+      const row = botRow(seq, { id: `posted${seq}`, activationId, text: words, streamedAs: `a${sequence}`, replyTo: { id: asked.id, author: 'owner', text: asked.text } })
       bots.chats[MOUSSE.id] = [...(bots.chats[MOUSSE.id] ?? []), row]
       await act(async () => { bots.emit.message(MOUSSE.id, row) })
       await settle()

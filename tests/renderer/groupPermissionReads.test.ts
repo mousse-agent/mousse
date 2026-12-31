@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from './testAct'
 
 const permissions = await import('../../src/renderer/stores/groupPermissions')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root
 let asked: ((methods: string[]) => Promise<void>)[]
@@ -224,6 +225,15 @@ it('asks one question at a time, so many of them never fill the client', async (
   expect(most).toBe(1)
 })
 
+it('asks who can read a channel without waiting for another answer, and only that', async () => {
+  const sent: string[] = []
+  const kinds = ['groups.requests.list', 'groups.private.list', 'groups.audience'] as const
+  permissions.linkPermissions(((method: string) => (sent.push(method), new Promise(() => {}))) as never, kinds)
+  const One = ({ method }: { method: (typeof kinds)[number] }) => (permissions.useGroupRead(method, { groupId: 'atlas', channelId: 'design' } as never), null)
+  for (const n of [1, 2, 3]) await act(async () => root.render(kinds.slice(0, n).map((method) => createElement(One, { key: method, method }))))
+  expect(sent).toEqual(['groups.requests.list', 'groups.audience'])
+})
+
 it('shows a revised card in place of the one it was made from, and leaves the others', async () => {
   const card = (approvalId: string, text = approvalId) => ({ approvalId, text }) as never
   permissions.linkPermissions((async () => ({ cards: [card('a'), card('b')], agreements: [] })) as never, ['groups.approvals.list'])
@@ -235,6 +245,32 @@ it('shows a revised card in place of the one it was made from, and leaves the ot
   // One that kept its ID is only brought up to date.
   await act(async () => permissions.showCard(card('b', 'b, newer')))
   expect(host.textContent).toBe('a2,b, newer')
+})
+
+it('asks for the approvals at once where no channel is open, and else after its messages', async () => {
+  let asked = 0
+  permissions.linkPermissions((async () => (asked++, { cards: [], agreements: [] })) as never, ['groups.approvals.list'])
+  const Cards = () => (permissions.useApprovals(), null)
+  const group = { groupId: 'atlas', revision: '1' }
+  let read: object | undefined
+  const told = new Set<() => void>()
+  const store = { getState: () => ({ read }), subscribe: (listener: () => void) => (told.add(listener), () => told.delete(listener)) }
+  const shown = (target?: object) => act(async () => useGroupsStore.setState({ chat: { store } as never, target: (target ?? null) as never, view: null }))
+  await shown({ groupId: 'atlas', channelId: 'design' })
+  await act(async () => root.render(createElement(Cards)))
+  // Those of the channel before it do not count.
+  for (const [channelId, times] of [['general', 0], ['design', 1]] as const) {
+    read = { group, channel: { channelId } }
+    await act(async () => told.forEach((listener) => listener()))
+    expect(asked).toBe(times)
+  }
+  await act(async () => root.render(null))
+  read = undefined
+  permissions.resetPermissions()
+  await shown()
+  await act(async () => root.render(createElement(Cards)))
+  expect(asked).toBe(2)
+  useGroupsStore.setState({ chat: null })
 })
 
 it('keeps the ID of a change that may have gone through when the person does not confirm the next try', async () => {

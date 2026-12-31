@@ -8,8 +8,7 @@ import { WAKE_LINE_PREFIX } from '../../../shared/bots/personal/wakes'
 import type { BotTagDelivery } from '../../../shared/bots/personal/botOutbox'
 import type { TaggableBot } from '../../lib/composerBotChips'
 import { presenceWaitsForInternet, type BotPresence } from '../../../shared/bots/personal/presence'
-import { showChatOnly } from '../../../shared/chatOnly'
-import { replyPreviewText } from '../../../shared/threadPreview'
+import type { BotLiveRow } from '../../stores/botLiveReplies'
 
 /**
  * How a bot's chat reads as a messenger: what the renderer infers from the chat's rows alone (`bot_messages`), with
@@ -57,19 +56,20 @@ export function workSignalsOf(message: BotChatMessage): { titles: string[]; queu
 }
 
 /**
- * One row of the transcript: a message, or a quiet centred line between messages. `of`: the message a line stands in
- * for (an answer the owner tapped), so a reply to it, or a quote of it, finds it there.
+ * One row of the transcript: a message, or a quiet centred line between messages. `sending`: the owner's message is on its
+ * way. `live`: words of a running turn not posted yet, by the key they are drawn under (`withLive`). `of`: the message a
+ * line stands in for (an answer the owner tapped), so a reply to it, or a quote of it, finds it there.
  */
 export type BotChatRow =
-  | { kind: 'message'; message: BotChatMessage }
-  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
+  | { kind: 'message'; message: BotChatMessage; sending?: true; live?: string }
+  | { kind: 'system'; id: string; at: string; text: string; title?: string; of?: string; note?: 'info' | 'error'; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[]; secretShare?: string; settings?: BotSettingsCard }
 
-/** A row of this window only: a `/` command's line, or (`cut`) the words of a reply its turn stopped before finishing. */
-export interface BotWindowLine { id: string; at: string; text: string; error?: true; cut?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
+/** A row of this window only: a `/` command's line. */
+export interface BotWindowLine { id: string; at: string; text: string; error?: true; expiredReviews?: BotChatMessage[]; actionHistory?: BotChatMessage[] }
 
 /**
- * `rows` with this window's own lines (`notes`, oldest first: the owner's `/` commands, replies cut off) among them by
- * time: each before the first row that came after it, the newest at the end.
+ * `rows` with this window's own lines (`notes`, oldest first: the owner's `/` commands) among them by time: each
+ * before the first row that came after it, the newest at the end.
  */
 export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindowLine[]): BotChatRow[] {
   if (!notes.length) return rows as BotChatRow[]
@@ -84,9 +84,28 @@ export function withNotes(rows: readonly BotChatRow[], notes: readonly BotWindow
   return merged
 }
 
-const noteRow = (note: BotWindowLine): BotChatRow => (note.cut
-  ? { kind: 'system', id: note.id, at: note.at, text: note.text, cut: true }
-  : { kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+const noteRow = (note: BotWindowLine): BotChatRow => ({ kind: 'system', id: note.id, at: note.at, text: note.text, note: note.error ? 'error' : 'info' })
+
+/**
+ * `rows` with the words of running turns that are not posted yet, each where its message will stand (`BotStore.placeAbove`):
+ * above the first message its owner sent after its words began, else at the end. `quoteOf`: what it answers, as its
+ * message will quote it.
+ */
+export function withLive(rows: BotChatRow[], live: readonly BotLiveRow[], quoteOf: (id: string) => BotChatMessage['replyTo']): BotChatRow[] {
+  if (!live.length) return rows
+  const merged = [...rows]
+  for (const { key, activationId, answers, since, seenAt } of live) {
+    const replyTo = answers === undefined ? undefined : quoteOf(answers)
+    const row: BotChatRow = {
+      kind: 'message', live: key,
+      message: { id: `live:${key}`, seq: -1, at: new Date(Number.isNaN(since) ? seenAt : since).toISOString(), author: 'bot', kind: 'text', text: '', chips: [], activationId, ...(replyTo ? { replyTo } : {}) }
+    }
+    const next = merged.findIndex((other) => (other.kind === 'system' ? other.of !== undefined && Date.parse(other.at) > since
+      : other.message.author === 'owner' && Date.parse(other.message.at) > (other.sending ? seenAt : since)))
+    merged.splice(next < 0 ? merged.length : next, 0, row)
+  }
+  return merged
+}
 
 /** Who sent a message in a run: another of the owner's bots (`botId`, as `botMessageFrom` has it), or an agent thread (`threadId`). */
 export interface BotExchangeSender { name: string; botId?: string; computer?: string; threadId?: string }
@@ -142,31 +161,6 @@ export function botExchanges(rows: readonly BotChatRow[], days: ReadonlyArray<{ 
     runs.push(run)
   })
   return runs
-}
-
-/** The most a quiet line says before it opens into its message. */
-const QUIET_LINE_CHARS = 240
-
-/**
- * The quiet line a message shows as (docs/plans/bot-asks-one-thing.md): what the bot said of its own accord (`aside`), in
- * words alone. One short paragraph is the line; more than that shows its opening line (`line`), which opens into the
- * message. Undefined for every other message: an answer to the owner, one that asks or carries something (a card, a
- * file, a picture), what a schedule or a reminder they set brought, an error, and another bot's or thread's message.
- */
-export function quietLine(row: BotChatRow): { line?: string } | undefined {
-  if (row.kind !== 'message' || !row.message.aside || row.message.author !== 'bot' || row.message.kind === 'error' || exchangeSender(row)) return undefined
-  const { message } = row
-  if (message.scheduled || message.systemLine || message.error || message.ask || message.action || message.browserAsk || message.question || message.reminder ||
-    message.cards?.length || message.applets?.length || message.attachments?.length) return undefined
-  const words = showChatOnly(message.text).trim()
-  if (!words || /!\[[^\]]*\]\(/.test(words)) return undefined
-  return words.length <= QUIET_LINE_CHARS && !words.includes('\n') ? {} : { line: openingLine(message) }
-}
-
-/** A message's opening line, in plain words. */
-export function openingLine(message: Pick<BotChatMessage, 'text' | 'plainFrom'>): string {
-  const words = showChatOnly(message.plainFrom !== undefined ? message.text.slice(0, message.plainFrom) : message.text).replace(/```[\s\S]*?(```|$)/g, '\n')
-  return words.split('\n').map((line) => replyPreviewText(line, QUIET_LINE_CHARS)).find(Boolean) ?? 'An update'
 }
 
 /** One thread by its id; one bot by its id when both rows keep it, else by the name (and computer, for offered rows) each holds. */
@@ -329,8 +323,13 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
  * writes these from the calls it allowed (shared/bots/personal/chips.ts), never from model text.
  */
 export function stepText(chip: BotChip): string {
-  const text = chip.text.charAt(0).toUpperCase() + chip.text.slice(1)
-  return chip.highlight ? `${text}${chip.thread ? ': ' : ' · '}${chip.highlight}` : text
+  const { text, highlight } = stepWords(chip)
+  return highlight ? `${text}${chip.thread ? ': ' : ' · '}${highlight}` : text
+}
+
+/** The two parts of a step's line: what it did, and what with. */
+export function stepWords(chip: BotChip): { text: string; highlight?: string } {
+  return { text: chip.text.charAt(0).toUpperCase() + chip.text.slice(1), ...(chip.highlight ? { highlight: chip.highlight } : {}) }
 }
 
 /**

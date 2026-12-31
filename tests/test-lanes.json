@@ -46,6 +46,7 @@
     "tests/harness/piRpcLifecycle.test.ts",
     "tests/harness/piRpcProcess.test.ts",
     "tests/harness/piRuntimeProcess.test.ts",
+    "tests/harness/piVercelGateway.test.ts",
     "tests/mmsOwnerLease.test.ts",
     "tests/monitors/threadMonitorsProcess.test.ts",
     "tests/net/bridge/dispatch/git.test.ts",

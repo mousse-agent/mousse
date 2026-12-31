@@ -69,7 +69,7 @@ const SETTINGS: Sides<MousseSettings> = {
     appGlass: onOff('In-app glass'),
     appGlassIntensity: from('Glass amount', 0, 100, true),
     renderMath: onOff('Render math'),
-    replyPacing: onOff('Replies by paragraph'),
+    replyPacing: onOff('Smooth replies'),
     interfaceFont: { change: 'Interface font', as: { type: 'font' } },
     codeFont: { change: 'Code font', as: { type: 'font' } },
     threadProjectColors: oneOf('Project colors on threads', ['off', 'outline', 'fill', 'gradient']),

@@ -1,4 +1,4 @@
-import type { QuoteSource } from "../../../lib/composerQuotes";
+import { contextAfter, contextBefore, type QuoteSource } from "../../../../shared/quoteSources";
 import { FIND_SCOPE_SELECTOR, isFindSkipped } from "./find/dom-highlight";
 
 /**
@@ -20,10 +20,16 @@ function textNodes(scope: Element): Text[] {
 /** Words without white space: a selection has line breaks between blocks that the text nodes do not. */
 const solid = (text: string) => text.replace(/\s+/g, "");
 
-/** Whether `shown` (a part's words up to its end, when `toEnd`) are the quote's; one selected on into the next message opens with them. */
-function isQuoted(shown: string, quote: string, toEnd: boolean): boolean {
+/** Whether `shown`, with `rest` after it in its part, are the quote's words; a quote selected on into the next message opens with a part's last ones. */
+function isQuoted(shown: string, quote: string, rest: string): boolean {
   const words = solid(shown);
-  return words !== "" && (words === solid(quote) || (toEnd && solid(quote).startsWith(words)));
+  return words !== "" && (words === solid(quote) || (!rest.trim() && solid(quote).startsWith(words)));
+}
+
+/** The words of `nodes` as one text: a space where one block ends and the next begins, which the nodes have none for. */
+function wordsOf(nodes: ReadonlyArray<{ node: Text; text: string }>): string {
+  const blockOf = (node: Text) => node.parentElement?.closest("p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th, div");
+  return nodes.map(({ node, text }, index) => (index > 0 && blockOf(nodes[index - 1]!.node) !== blockOf(node) ? ` ${text}` : text)).join("");
 }
 
 /** Where `range`, the selection of `text`, is in the message it starts in; undefined outside a message's words. */
@@ -37,20 +43,31 @@ export function quoteSourceOf(range: Range, text: string): QuoteSource | undefin
   let start = -1;
   let end = -1;
   let shown = "";
+  const before: Array<{ node: Text; text: string }> = [];
+  let after: Array<{ node: Text; text: string }> = [];
   for (const node of textNodes(scope)) {
-    if (range.intersectsNode(node)) {
-      const first = node === range.startContainer ? range.startOffset : 0;
-      const last = node === range.endContainer ? range.endOffset : node.length;
-      if (last > first) {
-        if (start < 0) start = length + first;
-        end = length + last;
-        shown += node.data.slice(first, last);
+    const selected = range.intersectsNode(node);
+    const first = selected && node === range.startContainer ? range.startOffset : 0;
+    const last = selected ? (node === range.endContainer ? range.endOffset : node.length) : 0;
+    const words = node.data.slice(first, last);
+    // White space at the selection's ends is not in the quote, so not in its place either.
+    if (words.trim()) {
+      if (start < 0) {
+        const opens = first + words.length - words.trimStart().length;
+        start = length + opens;
+        before.push({ node, text: node.data.slice(0, opens) });
       }
-    }
+      const closes = first + words.trimEnd().length;
+      end = length + closes;
+      shown += words;
+      after = [{ node, text: node.data.slice(closes) }];
+    } else (start < 0 ? before : after).push({ node, text: node.data });
     length += node.length;
   }
-  if (start < 0 || !isQuoted(shown, text, end === length)) return undefined;
-  return { messageId, part: Number(scope.dataset.partIndex ?? "0"), start, end };
+  const rest = wordsOf(after);
+  if (start < 0 || !isQuoted(shown, text, rest)) return undefined;
+  const goesOn = solid(shown) !== solid(text);
+  return { messageId, part: Number(scope.dataset.partIndex ?? "0"), start, end, before: contextBefore(wordsOf(before)), after: contextAfter(rest), ...(goesOn ? { goesOn } : {}) };
 }
 
 /** The words of the quote `text` where `source` says they are, in its message drawn under `root`; null when they are not there. */
@@ -62,6 +79,7 @@ export function quoteSourceRange(root: Element, source: QuoteSource, text: strin
   const range = document.createRange();
   let length = 0;
   let shown = "";
+  let rest = "";
   for (const node of textNodes(scope)) {
     const first = Math.max(0, source.start - length);
     const last = Math.min(node.length, source.end - length);
@@ -70,7 +88,8 @@ export function quoteSourceRange(root: Element, source: QuoteSource, text: strin
       range.setEnd(node, last);
       shown += node.data.slice(first, last);
     }
+    rest += node.data.slice(Math.max(0, source.end - length));
     length += node.length;
   }
-  return isQuoted(shown, text, source.end === length) ? range : null;
+  return isQuoted(shown, text, rest) ? range : null;
 }

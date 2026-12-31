@@ -3,8 +3,7 @@
  * Replying to a part of a Group message, and to a whole one by double-click. What goes wrong silently: a quote sent cut
  * short, words of one conversation in the box of another, or a reply begun by a gesture that meant something else.
  * Inputs: a send that works, one that fails and is tried again; a box that is open, closed, or closed while the bar
- * shows; a double-click on words, beside them, on a control, after a drag, with a key, where nobody can post, and one
- * that a third click makes a paragraph's selection; a quote of a message that is there, said twice, renamed or gone.
+ * shows; a double-click on words, beside them, on a control, after a drag, with a key, and where nobody can post; a quote of a message that is there, said twice, renamed or gone.
  */
 import { act, createElement, Fragment } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -17,7 +16,6 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 const { GroupConversation, lastOwnWords, quotedMessage } = await import('../../src/renderer/components/groups/GroupConversation')
-const { REPLY_AFTER_MS } = await import('../../src/renderer/components/bots/replyGesture')
 const { SelectionReplyButton } = await import('../../src/renderer/components/SelectionReplyButton')
 const { draftReply, draftText } = await import('../../src/renderer/components/groups/groupMentions')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
@@ -42,9 +40,9 @@ function Window({ id }: { id: string }) {
     view && chat ? createElement('section', { className: 'chat-conversation' }, createElement(GroupConversation, { chat, view })) : null,
     createElement(SelectionReplyButton))
 }
-async function open() {
+async function open(...more: { messageId: string; sequence: string; memberId: string; text: string }[]) {
   const api = atlas()
-  const sample = atlasChat(api, { messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: SAID }] })
+  const sample = atlasChat(api, { messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: SAID }, ...more] })
   const bots = fakeBots()
   installPreload(bots, { platformRequest: { request: sample.request } })
   setBotsClient(bots.client)
@@ -89,19 +87,12 @@ const replyingTo = () => {
   const { chat, view } = useGroupsStore.getState()
   return draftReply(chat!.store.getState().drafts.get(chat!.key(view!)))
 }
-async function doubleClick(target: Element, { from = [20, 120], third = false, ...init }: MouseEventInit & { from?: [number, number]; third?: boolean } = {}) {
-  const at = { bubbles: true, cancelable: true, clientX: 20, clientY: 120, ...init }
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  try {
-    act(() => {
-      target.dispatchEvent(new MouseEvent('mousedown', { ...at, detail: 2, clientX: from[0], clientY: from[1] }))
-      target.dispatchEvent(new MouseEvent('dblclick', { ...at, detail: 2 }))
-      if (third) target.dispatchEvent(new MouseEvent('mousedown', { ...at, detail: 3 }))
-      vi.advanceTimersByTime(REPLY_AFTER_MS)
-    })
-  } finally {
-    vi.useRealTimers()
-  }
+async function doubleClick(target: Element, { from = [450, 120], ...init }: MouseEventInit & { from?: [number, number] } = {}) {
+  const at = { bubbles: true, cancelable: true, clientX: 450, clientY: 120, ...init }
+  act(() => {
+    target.dispatchEvent(new MouseEvent('mousedown', { ...at, detail: 2, clientX: from[0], clientY: from[1] }))
+    target.dispatchEvent(new MouseEvent('dblclick', { ...at, detail: 2 }))
+  })
   await frames()
 }
 
@@ -184,11 +175,12 @@ it('never offers the box of the conversation beside it, also when its own closes
 })
 
 it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
-  ['on its words', words, {}, true],
+  ['on its words', words, { clientX: 20, from: [20, 120] }, false],
+  ['beside its words, where the browser selects the last one', words, {}, true],
   ['on the empty space at the side of the transcript', transcript, {}, true],
-  ['on the empty space of no message', transcript, { clientY: 300, from: [20, 300] }, false],
+  ['on the empty space of no message', transcript, { clientY: 300, from: [450, 300] }, false],
   ['on one of its buttons', () => row().querySelector('.group-row-tools button')!, {}, false],
-  ['that ends a drag over words', words, { clientX: 90 }, false],
+  ['that ends a drag', words, { from: [380, 120] }, false],
   ['with Shift, which extends the selection', words, { shiftKey: true }, false]
 ])('a double-click %s', async (_, target, init, replies) => {
   await open()
@@ -201,10 +193,21 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   expect(barButtons().length > 0).toBe(!replies)
 })
 
-it('begins no reply when a third click selects the paragraph', async () => {
-  await open()
-  await doubleClick(words(), { third: true })
-  expect(replyingTo()).toBeUndefined()
+it('a message with marks shows without them, is replied to without them, and is copied as written', async () => {
+  const written = 'Use **draft_v2_final**,\nnot `v1`'
+  const copied = vi.fn(async () => undefined)
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: copied } }))
+  try {
+    await open({ messageId: 'm2', sequence: '2', memberId: 'sam', text: written })
+    const second = host.querySelector<HTMLElement>('[data-message-id="m2"]')!
+    expect(second.querySelector('.group-message-text')!.textContent).toBe('Use draft_v2_final,\nnot v1')
+    await act(async () => second.querySelector<HTMLElement>('[aria-label^="Copy"]')!.click())
+    expect(copied.mock.calls).toEqual([[written]])
+    await act(async () => second.querySelector<HTMLElement>('[aria-label^="Reply"]')!.click())
+    expect(replyingTo()).toEqual({ messageId: 'm2', sender: 'Sam', text: 'Use draft_v2_final, not v1' })
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
 
 it('a double-click keeps the word selected once only admins can post', async () => {
@@ -277,13 +280,15 @@ it('disables Send as is and keeps the key hint when a locked Group draft has no 
 
 const people = { members: [{ memberId: 'sam', name: 'Sam', role: 'member' as const }, { memberId: 'lee', name: 'Lee', role: 'member' as const }], bots: [] }
 const said = (messageId: string, memberId: string, text: string) => ({ messageId, sequence: messageId.slice(1), memberId, text })
-const log = [said('m1', 'sam', 'Yes, the tall\none'), said('m2', 'lee', 'Yes, the tall one'), said('m3', 'sam', '> Lee: Yes, the tall one\n\nGood')]
+const log = [said('m1', 'sam', 'Yes, the tall\none'), said('m2', 'lee', 'Yes, the tall one'), said('m3', 'sam', '> Lee: Yes, the tall one\n\nGood'), said('m4', 'lee', 'The **red** one:\n\n- by _Friday_')]
 it.each<[string, string, string | undefined]>([
   ['the sender it names, not the nearest who said the same', 'Sam: Yes, the tall one', 'm1'],
   ['the nearest that has a selected part', 'the tall one', 'm2'],
   ['a long one by its opening', 'Lee: Yes, the…', 'm2'],
   ['a sender who has another name now', 'Leonie: Yes, the tall one', 'm2'],
   ['words of its own, not those it quotes itself', 'Good', 'm3'],
+  ['one with marks, quoted without them', 'Lee: The red one: by Friday', 'm4'],
+  ['one with marks, quoted with them by an older app', 'Lee: The **red** one: - by _Friday_', 'm4'],
   ['one that is gone', 'Sam: Which crane?', undefined]
 ])('a sent quote leads to %s', (_, quote, id) => {
   expect(quotedMessage(quote, log, people)?.messageId).toBe(id)
@@ -291,6 +296,6 @@ it.each<[string, string, string | undefined]>([
 
 it('Up brings back the person’s own last words, without a quote or what Mousse wrote for them', () => {
   const offer = `[mousse:transfer:offer:v1] ${JSON.stringify({ transferId: 'a'.repeat(32), successorId: 'b'.repeat(32), revision: '1', expires: 1 })}`
-  expect(lastOwnWords([...log, said('m4', 'sam', offer), said('m5', 'lee', 'Mine')], [], 'sam')).toBe('Good')
+  expect(lastOwnWords([...log, said('m5', 'sam', offer), said('m6', 'lee', 'Mine')], [], 'sam')).toBe('Good')
   expect(lastOwnWords(log, [], 'jo')).toBeUndefined()
 })

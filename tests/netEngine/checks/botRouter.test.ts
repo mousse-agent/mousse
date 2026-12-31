@@ -28,7 +28,7 @@ import { NetError, newId, type NodeId } from '../../../src/shared/net'
 import { parseQualifiedId, qualifyId } from '../../../src/shared/threadRef'
 import { BOT_SHOWN_FILE_VERSION, botFileRef, shownFileRef } from '../../../src/shared/bots/personal/remoteFiles'
 import { MAX_BOT_CHAT_ATTACHMENT_BYTES } from '../../../src/shared/bots/personal/methods'
-import { BOT_CHAT_STOP_TURN_VERSION, BOT_QUESTION_SEND_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
+import { BOT_CHAT_STOP_TURN_VERSION, BOT_SPOKEN_SEND_VERSION } from '../../../src/shared/bots/personal/methodTable'
 import { localImagePath, markdownImages } from '../../../src/shared/replyImages'
 import { pictureFailure } from '../../../src/renderer/lib/pictureLoad'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
@@ -447,28 +447,23 @@ describe('a window’s calls about a bot of another computer', () => {
     }
   }, 60_000)
 
-  it("hands which question a reply answers to the bot's computer, and sends one from before that word the reply alone", async () => {
-    const send = vi.spyOn(owner.mms.personalBots!.service, 'chatAccept')
+  it('sends the selected place only to a bot computer that understands it', async () => {
+    const source = owner.mms.personalBots!.chat.post({ botId: keeper, author: 'bot', kind: 'text', text: 'Now retry' })
+    const quotes = [{ quote: 0, messageId: source.id, part: 0, start: 4, end: 9, before: 'Now ', after: '' }]
+    const text = '> retry\n\nwhy?'
+    const send = (clientRequestId: string) => viewer.dispatch('bots.chat.send', { botId: q, text, quotes, clientRequestId })
+    expect((await send('router-quote-new')).message).toMatchObject({ text, quotes })
     const client = viewer.mms.bridge.router.client
     const offered = (Object.getPrototypeOf(client) as RoutedClient).botVersions
-    const questionId = 'q_00000000-0000-4000-8000-000000000000'
+    const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
+      const versions = await offered.apply(client, args)
+      return versions && { ...versions, 'bots.chat.send': 6 }
+    })
     try {
-      await viewer.dispatch('bots.chat.send', { botId: q, text: 'Sunday', clientRequestId: 'router-question-1', replyTo: 'bm_asked', questionId })
-      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Sunday', replyTo: 'bm_asked', questionId }))
-      const older = vi.spyOn(client, 'botVersions').mockImplementation(async (...args) => {
-        const versions = await offered.apply(client, args)
-        return versions && { ...versions, 'bots.chat.send': BOT_QUESTION_SEND_VERSION - 1 }
-      })
-      try {
-        await viewer.dispatch('bots.chat.send', { botId: q, text: 'Saturday', clientRequestId: 'router-question-2', replyTo: 'bm_asked', questionId })
-      } finally {
-        older.mockRestore()
-      }
-      expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ text: 'Saturday', replyTo: 'bm_asked' }))
-      expect(send.mock.lastCall![0]).not.toHaveProperty('questionId')
-    } finally {
-      send.mockRestore()
-    }
+      const { message } = await send('router-quote-old')
+      expect(message.text).toBe(text)
+      expect(message.quotes).toBeUndefined()
+    } finally { older.mockRestore() }
   }, 60_000)
 
   it("hands Stop's turn to the bot's computer, and sends one from before that word the Stop alone", async () => {

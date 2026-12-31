@@ -307,6 +307,13 @@ export interface ChatComposerProps {
    * instead of turning it into a text-file attachment (e.g. Spaces Groups, which send text only).
    */
   allowAttachments?: boolean
+  /** Without attachments: a file was pasted or dropped and not taken, so the caller can say why. */
+  onFilesRefused?: () => void
+  /**
+   * The thread or bot this composer writes to, kept with the text quoted here (`registerQuote`), so that only this
+   * conversation's agent is told where in it the text was. Absent: nothing is told.
+   */
+  conversation?: string
   /** Text quoted into this composer stays out of local storage (`registerQuote`): a Group's messages are not kept there. */
   quotesInMemory?: boolean
   /**
@@ -518,6 +525,8 @@ export function ChatComposer({
   ariaLabel,
   placeholder,
   allowAttachments = true,
+  onFilesRefused,
+  conversation,
   quotesInMemory = false,
   isTextValid,
   onSend,
@@ -1427,6 +1436,11 @@ export function ChatComposer({
         return
       }
       const text = event.clipboardData?.getData('text/plain') ?? ''
+      if (raw.length && !text && onFilesRefused) {
+        event.preventDefault()
+        onFilesRefused()
+        return
+      }
       // A thread link (Copy reference) is pasted as text, unless this chat may not point at that thread.
       const refused = pastedThreadRefusal ? threadIdsInText(text).map(pastedThreadRefusal).find(Boolean) : null
       if (refused) {
@@ -1886,7 +1900,7 @@ export function ChatComposer({
     const node = composerInputRef.current
     if (!node || disabled) return
     const current = node.value
-    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source)))
+    commitEdit(insertQuoteToken(current, node.selectionStart ?? current.length, node.selectionEnd ?? current.length, registerQuote(text, quotesInMemory, source, conversation)))
   }
   // Review with… on text selected in the conversation: the model and account it picked, and the text as the excerpt.
   const reviewRef = useRef(review)
@@ -2265,7 +2279,7 @@ export function ChatComposer({
 
   const handleDragOver = (event: React.DragEvent<HTMLDivElement>) => {
     if (disabled || readOnly) return
-    if (((onAddReference || dropThreadsAsLinks) && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || (allowAttachments && event.dataTransfer.types.includes('Files'))) {
+    if (((onAddReference || dropThreadsAsLinks) && event.dataTransfer.types.includes(MOUSSE_REFERENCE_MIME)) || ((allowAttachments || onFilesRefused) && event.dataTransfer.types.includes('Files'))) {
       event.preventDefault()
       event.dataTransfer.dropEffect = 'copy'
     }
@@ -2380,7 +2394,7 @@ export function ChatComposer({
       dropThreadLink(reference.threadId, reference.title, at)
       return
     }
-    if (!allowAttachments) return
+    if (!allowAttachments && !onFilesRefused) return
     const files = Array.from(event.dataTransfer.files)
     if (!files.length) return
     event.preventDefault()
@@ -2392,6 +2406,7 @@ export function ChatComposer({
       if (parsed && onAddReference) dropReference(parsed, at)
       return
     }
+    if (!allowAttachments) return onFilesRefused?.()
     // Dropped on the text among words, each file also gets its chip at the drop point.
     const added = addFiles(files)
     if (added?.length && at !== null) placeChips(at, at, added.map(attachmentEntry))

@@ -84,6 +84,9 @@ function lastUserTurn(messages) {
   return { text, hasToolResult }
 }
 
+/** The question alone, without the earlier messages of the channel before it (`withEarlier` in earlierMessages.ts). */
+const questionOf = (given) => given.split('\n\nThe message to answer:\n').at(-1)
+
 function findTool(tools, wanted) {
   if (!Array.isArray(tools) || !wanted) return undefined
   for (const tool of tools) {
@@ -175,10 +178,11 @@ export class ModelStandin {
     }
     const stream = body.stream !== false
     const messages = Array.isArray(body.messages) ? body.messages : []
-    const { text, hasToolResult } = lastUserTurn(messages)
+    const { text: given, hasToolResult } = lastUserTurn(messages)
+    const text = questionOf(given)
     const tools = Array.isArray(body.tools) ? body.tools : []
     const isEngine = tools.length > 0
-    this.last = { text, pictures: picturesOf(messages) }
+    this.last = { text, given, pictures: picturesOf(messages) }
     if (isEngine) this.offered = tools.map((tool) => tool?.function?.name ?? tool?.name)
     // What the last turn with tools was asked, files included.
     if (isEngine) this.asked = text
@@ -196,7 +200,7 @@ export class ModelStandin {
       const answer = typeof call.engineReply === 'function' ? call.engineReply(text, messages) : call.engineReply
       return replyWithText(res, this.model, answer, stream)
     }
-    const answer = typeof this.oneShotReply === 'function' ? this.oneShotReply(text, messages) : this.oneShotReply
+    const answer = typeof this.oneShotReply === 'function' ? this.oneShotReply(text, given) : this.oneShotReply
     const { holding } = this
     if (holding && text.includes(holding.words)) {
       res.on('close', () => holding.ended++)

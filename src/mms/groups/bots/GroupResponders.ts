@@ -7,10 +7,12 @@ import type { GroupSendGuard, GroupService } from '../GroupService'
 import { filesDigest, questionWithFiles } from '../files/questionFiles'
 import type { GroupRights } from '../permissions/rights'
 import { askable, askNote, notAsked, tagsMany, written, type Asked } from './botAsks'
+import { EARLIER_UNREAD, earlierMessages, withEarlier } from './earlierMessages'
 import { fitted, messagesOf } from './replyMessages'
 import { validFileBytes } from '../validation'
 import type { ResponderModels } from './responderModel'
 import { ResponderStore } from './responderStore'
+import { isScheduledSummary } from '../rollups/summaryFormat'
 import { mentionsPage, posted, refusal, registered, runHere, settledReply, validChange, validPause, validPlace, type Kept, type Mention, type Mentions, type SavedAs } from './responderWire'
 
 type CheckedSession = {
@@ -88,6 +90,8 @@ type Run = {
   since?: { version: number; head?: string }
   /** The question for which it can't be told now whether it is allowed, and until when that is asked again. */
   doubt?: { messageId: string; until: number }
+  /** The question whose earlier messages could not be read. A read that hangs ends the client, so it is not tried twice. */
+  unread?: string
   /** What the last permission rested on (`changedSince`). */
   facts?: Record<string, string>
   /** The last trouble that was logged. */
@@ -163,15 +167,15 @@ function untilStopped<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
     const stop = () => reject(refusal('withdrawn'))
     if (signal.aborted) stop()
     signal.addEventListener('abort', stop, { once: true })
-    work.then(resolve, reject)
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', stop))
   })
 }
 
 /**
  * The bots this computer runs in Groups. Each was made here for one channel, and answers only the people chosen for it.
  *
- * - A bot gets the words of one mention and its own settings. It has no conversation or notes, and no tools but for a
- *   personal bot that its owner asks (`turn`).
+ * - A bot gets the words of one mention, its own settings and, when a person asks, the latest messages of its channel
+ *   before that (`earlier`). It has no notes, and no tools but for a personal bot that its owner asks (`turn`).
  * - Who asks is the member ID the client verified. That person, the owner, the bot and the channel are read again before
  *   the model is asked and before the answer is posted. A change meanwhile stops the answer or has it checked again.
  * - Mentions are answered in order, one at a time. What was written before a bot was saved or resumed is never answered.
@@ -1120,7 +1124,7 @@ export class GroupResponders {
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions, note, publish,
+            still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions, note, publish, info: access.info,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
@@ -1135,7 +1139,7 @@ export class GroupResponders {
         if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {
-          still, proof: proofOf(grant), note, publish
+          still, proof: proofOf(grant), note, publish, info: access.info
         }
       }
       // That log says nothing of what one bot asks another.
@@ -1144,7 +1148,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
-      return { still, proof: proofOf(permit.grant), note: '', publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
+      return { still, proof: proofOf(permit.grant), note: '', info: access.info, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
     }
     throw refusal('unavailable')
   }
@@ -1257,31 +1261,45 @@ export class GroupResponders {
       return false
     }
     if (unknown) return !!this.unsure(run, mention, false)
-    const permit = await this.permitted(run, mention, createHash('sha256').update(text).digest('hex'))
+    const digest = createHash('sha256').update(text).digest('hex')
+    let permit = await this.permitted(run, mention, digest)
     if (!permit) return false
     if (!permit.still()) throw refusal('withdrawn')
+    // The bot's own tools are its owner's: nobody else's question ever reaches them, whoever may ask it. Nor does another
+    // bot's, whose `memberId` is only its owner's: that person asked nothing.
+    const turn = run.kept.personal && !botId && memberId === run.kept.memberId ? this.deps.turn : undefined
+    // A try that was cut off may have acted: the second one can only read the web.
+    const alone = permit.alone === true && !asks
+    // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
+    // What one bot asks another is all that one gets.
+    const earlier = botId ? undefined : await untilStopped(this.earlier(run, mention, permit.info, !!turn && alone), run.over.signal)
+    if (!permit.still()) {
+      // Something changed during that read. Whoever asks must be allowed now, or nothing reaches the model.
+      permit = await this.permitted(run, mention, digest)
+      if (!permit) return false
+      // Which messages it may get depends on who reads the channel.
+      if (!permit.still() || (permit.alone === true && !asks) !== alone) throw refusal('withdrawn')
+    }
+    const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
-    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), asks: asks + 1, proof: permit.proof }
+    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), asks: asks + 1, proof: allowed.proof }
     this.commit(run, { pending: current })
 
     const { personal, groupId, name } = run.kept
-    // The bot's own tools are its owner's: nobody else's question ever reaches them, whoever may ask it. Nor does another
-    // bot's, whose `memberId` is only its owner's: that person asked nothing.
-    const turn = personal && !botId && memberId === run.kept.memberId ? this.deps.turn : undefined
     const stop = new AbortController()
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(turn ? TURN_MS : ANSWER_MS)])
     run.asking = { pending: current, stop }
     let reply = ''
     try {
-      const settings = { ...settingsOf(run.kept), instructions: [permit.instructions ?? run.kept.instructions, permit.note].filter(Boolean).join('\n') }
+      const settings = { ...settingsOf(run.kept), instructions: [allowed.instructions ?? run.kept.instructions, allowed.note].filter(Boolean).join('\n') }
       reply = await untilStopped((async () => {
-        const given = files && await this.withFiles(run, mention, files, permit.still, signal, (images) => (turn ? this.deps.turnPictures : this.deps.models.pictures)?.(settings, images) === true)
+        const attached = files && await this.withFiles(run, mention, files, allowed.still, signal, (images) => (turn ? this.deps.turnPictures : this.deps.models.pictures)?.(settings, images) === true)
+        const given = earlier === undefined ? attached : { text: withEarlier(earlier, attached?.text ?? text), images: attached?.images ?? [] }
         if (!turn) return this.deps.models.reply(settings, given?.text ?? text, signal, given?.images)
         return turn({
           botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions: settings.instructions,
           ...(given ? { given } : {}),
-          // A try that was cut off may have acted: the second one can only read the web.
-          alone: permit.alone === true && !asks, ...(permit.place ? { place: permit.place } : {}), ...(asks ? { again: true as const } : {})
+          alone, ...(allowed.place ? { place: allowed.place } : {}), ...(asks ? { again: true as const } : {})
         }, signal)
       })(), signal)
     } catch (error) {
@@ -1300,6 +1318,28 @@ export class GroupResponders {
     this.commit(run, { pending: { ...current, reply, ...(messagesOf(reply).some(tagsMany) ? { asked: {} } : {}) } })
     await this.post(run)
     return true
+  }
+
+  /**
+   * The latest messages of the bot's channel before the question, as its owner, who is in the channel, reads them. Everyone
+   * who can read the answer can read them too. `own`: only the owner's and the bot's, as the turn may hold the owner's
+   * private tools and must not be steered by anybody else. A failed read never costs the answer: the bot is told of it.
+   */
+  private async earlier(run: Run, { sequence, messageId }: Mention, info: GroupInfo, own: boolean): Promise<string | undefined> {
+    if (run.unread === messageId) return EARLIER_UNREAD
+    const { groupId, channelId, memberId, botId } = run.kept
+    const { authority } = run
+    const guard: GroupSendGuard = { still: () => this.alive(run) && (!checked(authority) || authority.still()) }
+    try {
+      return await earlierMessages({ groupId, channelId, before: sequence }, info, botId,
+        (input) => this.deps.groups.call('groups.history', input, undefined, false, guard),
+        // A scheduled summary is posted as the owner's message, with what others said.
+        own ? (message) => (message.botId ? message.botId === botId : message.memberId === memberId && !isScheduledSummary(message.text)) : undefined)
+    } catch (error) {
+      run.unread = messageId
+      console.warn('[groups] a bot answers without the earlier messages', { code: codeOf(error) ?? (error as Error)?.name })
+      return EARLIER_UNREAD
+    }
   }
 
   /** The question with its files. They are read only while the answer is allowed, and nothing is given once it is not. */

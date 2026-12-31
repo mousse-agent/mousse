@@ -19,6 +19,7 @@ function failureText(error: unknown): string {
  */
 export function SecretRow({
   title,
+  leading,
   anchor,
   inputId,
   fieldLabel,
@@ -31,9 +32,12 @@ export function SecretRow({
   onReplace,
   onSave,
   actions,
+  question,
   busy = false
 }: {
   title: ReactNode
+  /** Before the title: whose key it is, as a logo. */
+  leading?: ReactNode
   /** The settings search anchor (`anchor` on SettingsRow). */
   anchor?: string
   inputId: string
@@ -55,6 +59,8 @@ export function SecretRow({
   onSave: (value: string) => Promise<void>
   /** More buttons beside Replace while the field is closed (Remove). */
   actions?: ReactNode
+  /** What the row asks before one of `actions`: its answers stand in place of the buttons. */
+  question?: ReactNode
   /** Another action of the same row is running. */
   busy?: boolean
 }) {
@@ -123,6 +129,8 @@ export function SecretRow({
 
   const status = error ? (
     <span className="settings-status-bad">{error}</span>
+  ) : question ? (
+    description
   ) : saved ? (
     <span className="settings-status-ok">Saved</span>
   ) : editing && editingHint ? (
@@ -135,13 +143,14 @@ export function SecretRow({
     <SettingsRow
       anchor={anchor}
       title={title}
+      leading={leading}
       htmlFor={editing ? inputId : undefined}
       description={
         <>
           {status}
           {/* Always in the document, so the change is announced. */}
           <span className="sr-only" role="status">
-            {saved ? 'Saved' : ''}
+            {saved && !question ? 'Saved' : ''}
           </span>
           {error && (
             <span className="sr-only" role="alert">
@@ -188,6 +197,8 @@ export function SecretRow({
               {saving ? <Loader2 size={14} className="icon-spin" /> : <Check size={14} />}
             </button>
           </span>
+        ) : question ? (
+          <span className="settings-icon-actions">{question}</span>
         ) : (
           <span className="settings-icon-actions">
             <button

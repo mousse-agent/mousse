@@ -22,6 +22,7 @@ import { isFacePictureKey, MAX_FACE_PICTURE_BYTES } from './facePicture'
 import { WEB_PICTURE_MAX_BYTES } from '../net-public/publicImageFetch'
 import { SECFORM_MAX_FIELDS } from '../../shared/secform'
 import { BOT_METHODS } from '../../shared/bots/personal/methodTable'
+import { parseSentQuoteSources, sentQuotesOf, type SentQuoteSource } from '../../shared/quoteSources'
 
 /**
  * The Bot UI's methods (`bots.personal.v2`, Bot Phase 1 §5.11): profile-bound, validated with exact
@@ -155,7 +156,11 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
         throw new DomainRpcError('invalid_params', 'The message is empty or too long')
       if (p.replyTo !== undefined && !text(p.replyTo, 200)) throw new DomainRpcError('invalid_params', 'replyTo is a message id')
       if (p.spoken !== undefined && typeof p.spoken !== 'boolean') throw new DomainRpcError('invalid_params', 'spoken must be a boolean')
-      if (p.questionId !== undefined && (typeof p.questionId !== 'string' || !QUESTION_ID.test(p.questionId) || p.replyTo === undefined)) throw new DomainRpcError('invalid_params', 'questionId names a question of the message replied to')
+      if (p.quotes !== undefined) {
+        const quotes = parseSentQuoteSources(p.quotes, sentQuotesOf(p.text).length)
+        if (!quotes) throw new DomainRpcError('invalid_params', 'quotes say where each quote of the message was selected')
+        p.quotes = quotes
+      }
       break
     // A piece of work, or a background command (`rem_…`): its line's Stop and `/stop` name either.
     case 'bots.work.stop':
@@ -213,9 +218,10 @@ function validate(method: BotsPersonalV2Method, value: unknown): Params {
       break
     case 'bots.questions.answer':
       if (typeof p.questionId !== 'string' || !QUESTION_ID.test(p.questionId)) throw new DomainRpcError('invalid_params', 'A question id is required')
-      // A tap names one answer; a card's answers come together, one per question.
-      if (p.answers !== undefined ? p.choice !== undefined || !cardAnswersShaped(p.answers, MAX_BOT_CHAT_TEXT) : !text(p.choice, MAX_CHOICE_LABEL_CHARS))
-        throw new DomainRpcError('invalid_params', 'The choice is one of the question\'s answers')
+      // One of: a tap, which names one answer; a card's answers, together, one per question; the owner's own words.
+      if ([p.choice, p.text, p.answers].filter((given) => given !== undefined).length !== 1) throw new DomainRpcError('invalid_params', 'Give one of choice, text and answers')
+      if (p.answers !== undefined ? !cardAnswersShaped(p.answers, MAX_BOT_CHAT_TEXT) : p.text !== undefined ? !text(p.text, MAX_BOT_CHAT_TEXT) : !text(p.choice, MAX_CHOICE_LABEL_CHARS))
+        throw new DomainRpcError('invalid_params', p.text !== undefined ? 'The answer is empty or too long' : 'The choice is one of the question\'s answers')
       break
     case 'bots.permissions.set':
       if (typeof p.enabled !== 'boolean') throw new DomainRpcError('invalid_params', 'enabled must be true or false')
@@ -348,7 +354,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.personal.resume': return bots.resume(botId)
     case 'bots.delete': return bots.delete(botId, 'local')
     case 'bots.chat.list': return bots.chatListShown(botId, { ...(p.beforeSeq !== undefined ? { beforeSeq: p.beforeSeq as number } : {}), ...(p.limit !== undefined ? { limit: p.limit as number } : {}) })
-    case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}), ...(typeof p.questionId === 'string' ? { questionId: p.questionId } : {}) })
+    case 'bots.chat.send': return bots.chatAccept({ botId, text: p.text as string, ...(p.attachments ? { attachments: p.attachments as BotChatAttachment[] } : {}), clientRequestId: p.clientRequestId as string, ...(typeof p.replyTo === 'string' ? { replyTo: p.replyTo } : {}), ...(p.spoken === true ? { spoken: true } : {}), ...(p.quotes ? { quotes: p.quotes as SentQuoteSource[] } : {}) })
     case 'bots.chat.stop': return bots.chatStop(botId, typeof p.activationId === 'string' ? p.activationId : undefined, 'local')
     case 'bots.work.stop': return bots.workStop(botId, p.workId as string, 'local')
     case 'bots.browser.resumeAsk': return bots.resumeBrowserAsk(botId, p.workId as string, p.askId as string)
@@ -366,7 +372,7 @@ async function handle(method: BotsPersonalV2Method, p: Params, bots: BotChatServ
     case 'bots.asks.answer': return bots.answer(botId, p.askId as string, p.answer as BotAskAnswer)
     case 'bots.chainHold.answer': return bots.answerChainHold(botId, p.holdId as string, p.answer as 'continue' | 'stop')
     case 'bots.actions.answer': return bots.answerAction({ forBot: botId, actionId: p.actionId as string, digest: p.digest as string, answer: p.answer as 'send' | 'not_now' })
-    case 'bots.questions.answer': return bots.answerQuestion({ botId, questionId: p.questionId as string, ...(p.answers !== undefined ? { answers: p.answers as BotCardAnswer[] } : { choice: p.choice as string }), clientRequestId: p.clientRequestId as string })
+    case 'bots.questions.answer': return bots.answerQuestion({ botId, questionId: p.questionId as string, ...(p.answers !== undefined ? { answers: p.answers as BotCardAnswer[] } : p.text !== undefined ? { text: p.text as string } : { choice: p.choice as string }), clientRequestId: p.clientRequestId as string })
     case 'bots.questions.skip': return bots.skipQuestion({ botId, questionId: p.questionId as string })
     case 'bots.permissions.set': return bots.setPermission(botId, p.permissionId as string, p.enabled as boolean)
     case 'bots.permissions.revoke': return bots.revokePermission(botId, p.permissionId as string)

@@ -101,6 +101,7 @@ import { DomainRpcError, type TrustedProfileBinding } from '../../mms/protocol/d
 import { ipcFailure, type IpcFailure } from '../../shared/ipcFailure'
 import { ThreadActivityTracker } from '../data/ThreadActivityTracker'
 import { registerNativeBrowserIpc, type NativeBrowserHost } from '../browser/NativeBrowserHost'
+import type { SpeechConnections } from '../../shared/speechProviders'
 import { LOCAL_TTS_MODELS, type KokoroTtsModel, type ProviderSpeechRequest, type ProviderSpeechResult } from '../../shared/readAloud'
 import { SPEECH_HOST_METHODS, SPEECH_REMOTE_METHODS } from '../../shared/speechRelay'
 import { windowConnectionEventChannel } from './windowConnectionEvents'
@@ -643,7 +644,10 @@ export const REMOTE_PROVIDER_RESULTS: Readonly<Record<string, string>> = Object.
   'providers.local.detect': 'rows',
   'providers.local.connect': '.',
   'providers.local.setModel': 'ok',
-  'providers.local.checkTools': '.'
+  'providers.local.checkTools': '.',
+  'providers.speechConnections': '.',
+  'providers.setSpeechKey': 'ok',
+  'providers.refreshSpeechModels': 'ok'
 })
 
 export function registerGuiIpc(
@@ -4955,8 +4959,9 @@ export function registerGuiIpc(
   registerHandler('commands:setGuestShortcuts', (event, entries: unknown) => {
     setGuestShortcuts(event.sender.id, entries)
   })
-  registerHandler('settings:getOptions', async () => {
-    const res = await guiMms.request<{ options: unknown }>('settings.getOptions')
+  registerHandler('settings:getOptions', async (_event, view: unknown) => {
+    const params = view === 'cached' || view === 'speech' ? { view } : undefined
+    const res = await guiMms.request<{ options: unknown }>('settings.getOptions', params)
     return res.options
   })
   registerHandler('settings:getTitleOptions', async () => {
@@ -4965,7 +4970,7 @@ export function registerGuiIpc(
   })
 
   registerHandler('lineEdits:getStats', () => guiMms.request('stats.lineEdits'))
-  registerHandler('usageStats:getStats', () => guiMms.request('stats.usage'))
+  registerHandler('usageStats:getStats', () => guiMms.request('stats.usage', { summaryOnly: true }))
 
   registerHandler('providers:getUsage', async () =>
     guiMms.request('providers.getUsage')
@@ -5043,8 +5048,12 @@ export function registerGuiIpc(
   )
   registerHandler('readAloud:nativeCancel', (event, slotId: unknown) => nativeTts.cancel(event.sender, slotId))
   registerHandler('readAloud:nativeClose', (event, slotId: unknown) => nativeTts.close(event.sender, slotId))
+  registerHandler('providers:speechConnections', () => guiMms.request<SpeechConnections>('providers.speechConnections', { view: 'cached' }))
   registerHandler('providers:setSpeechKey', async (_e, providerId: string, apiKey: string | null, replace: boolean) => {
     await guiMms.request('providers.setSpeechKey', { providerId, apiKey, replace })
+  })
+  registerHandler('providers:refreshSpeechModels', async (_e, providerId: string) => {
+    await guiMms.request('providers.refreshSpeechModels', { providerId })
   })
   registerHandler('readAloud:synthesizeWithProvider', async (_e, request: ProviderSpeechRequest): Promise<ProviderSpeechResult> => {
     const res = await guiMms.request<{ audioBase64: string; mimeType: string }>('providers.synthesizeSpeech', {

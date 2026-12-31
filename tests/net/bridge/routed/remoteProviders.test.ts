@@ -278,4 +278,75 @@ describe("Settings → Providers of another computer", () => {
     expect(read).not.toHaveBeenCalled()
     expect(agreed).not.toHaveBeenCalled()
   }, 60_000)
+
+  describe('its speech providers', () => {
+    // A provider without a list of models to read: nothing here goes to the internet.
+    const GROQ = 'speech-groq'
+    const connections = async () => (await t.dispatch('providers.speechConnections', { node: t.node })).connections as Array<Record<string, unknown>>
+    const holding = (home: string, key: string) => filesUnder(home).filter((file) => file.bytes.includes(Buffer.from(key))).map((file) => file.path)
+
+    it('connects, changes and disconnects one there; the key is saved on that computer only, and never comes back', async () => {
+      const [first, second] = [`fixture-${randomUUID()}`, `fixture-${randomUUID()}`]
+      const logged: unknown[][] = []
+      for (const level of ['log', 'info', 'warn', 'error', 'debug'] as const)
+        vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void logged.push(args))
+      const eventsBefore = t.events.length
+      expect(await connections()).toEqual([])
+
+      const replies = [await t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: first, replace: false })]
+      const connected = await connections()
+      expect(connected).toEqual([{ id: GROQ, label: 'Groq', use: 'both', own: true }])
+      // A second Connect does not take the place of the key that is there.
+      expect((await t.refused(t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: second, replace: false }))).code).toBe('speech_key_conflict')
+      expect(holding(homeOf.get(t.owner)!, first).map((path) => path.split('/').at(-1))).toEqual(['speech-keys.json'])
+      replies.push(await t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: second, replace: true }))
+      // Only where that computer keeps its keys: its ledger, audit and logs hold neither.
+      expect(holding(homeOf.get(t.owner)!, second).map((path) => path.split('/').at(-1))).toEqual(['speech-keys.json'])
+      expect(holding(homeOf.get(t.owner)!, first)).toEqual([])
+      for (const key of [first, second]) {
+        expect(holding(homeOf.get(t.caller)!, key)).toEqual([])
+        expect(JSON.stringify([replies, connected, t.events.slice(eventsBefore), logged.map((args) => args.map(String))])).not.toContain(key)
+      }
+      expect(t.caller.providerAuth.speechConnections([]).connections).toEqual([])
+
+      await t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: null, replace: true })
+      expect(await connections()).toEqual([])
+      expect(holding(homeOf.get(t.owner)!, second)).toEqual([])
+    }, 60_000)
+
+    it('is refused while this computer has less than Full there, and nothing changes there', async () => {
+      const saved = vi.spyOn(t.owner.providerAuth, 'setSpeechKey')
+      const refreshed = vi.spyOn(t.owner.providerAuth, 'refreshSpeechModels')
+      try {
+        for (const level of ['off', 'read'] as const) {
+          t.may(level)
+          await t.refused(t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: 'fixture-refused', replace: false }))
+          await t.refused(t.dispatch('providers.refreshSpeechModels', { node: t.node, providerId: 'speech-elevenlabs' }))
+        }
+        expect(saved).not.toHaveBeenCalled()
+        expect(refreshed).not.toHaveBeenCalled()
+      } finally {
+        t.may('full')
+      }
+    }, 60_000)
+
+    it('sends no key to a computer from before this, and says to update it', async () => {
+      const client = t.client()
+      const realVersions = client.versions.bind(client)
+      vi.spyOn(client, 'versions').mockImplementation(async (node, session) => {
+        const { 'providers.speechConnections': _read, 'providers.setSpeechKey': _save, 'providers.refreshSpeechModels': _refresh, ...older } = await realVersions(node, session)
+        return older
+      })
+      const sent = vi.spyOn(t.session(), 'rpc')
+      const key = `fixture-${randomUUID()}`
+      for (const call of [
+        t.dispatch('providers.speechConnections', { node: t.node }),
+        t.dispatch('providers.setSpeechKey', { node: t.node, providerId: GROQ, apiKey: key, replace: false })
+      ])
+        expect((await t.refused(call)).code).toBe('computer_outdated')
+      expect(JSON.stringify(sent.mock.calls.map(([method, params]) => [method, params]))).not.toContain(key)
+      expect(sent.mock.calls.some(([method]) => String(method).includes('setSpeechKey'))).toBe(false)
+      expect(holding(homeOf.get(t.owner)!, key)).toEqual([])
+    }, 60_000)
+  })
 })

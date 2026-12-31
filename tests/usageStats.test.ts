@@ -78,6 +78,7 @@ describe('usage analytics', () => {
       const reloaded = new LineEditStatsStore(home, { now })
       const usage = reloaded.getUsageSnapshot()
       expect(usage.turns).toHaveLength(2)
+      expect(reloaded.getUsageSnapshot('summary')).toEqual({ ...usage, turns: [] })
       expect(usage.turns[0]).toMatchObject({ provider: 'openai', model: 'GPT', input: 12, output: 3, cacheRead: 0, cacheWrite: 1 })
       expect(usage.turns[1]).toMatchObject({ provider: 'anthropic', model: 'Claude', input: 21, output: 4, cacheRead: 0, cacheWrite: 2 })
       expect(reloaded.getSnapshot(new Date('2026-12-21T13:00:00.000Z')).total).toBe(17)

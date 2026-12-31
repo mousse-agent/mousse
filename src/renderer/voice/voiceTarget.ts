@@ -26,13 +26,14 @@ export interface VoiceTargetStatus {
 export interface VoiceReply {
   /** The answer it belongs to: a turn, or the part of a turn written after it read what was said. */
   turnId: string
-  /** The turn itself, when `turnId` names only a part of it. */
-  sourceTurnId?: string
   rowId: string
   /** The full text of this row so far. Rows arrive in conversation order. */
   text: string
-  /** The message is written to its end: its words do not change any more (an applet may still be added). Never of a cut reply, or of a bot's draft. */
-  final?: true
+  /**
+   * The message is written to its end: its words do not change any more (an applet may still be added). Never of a cut
+   * reply. `end`: nor does the next message go on with its last sentence, so that is said however it ends.
+   */
+  final?: true | 'end'
   kind?: 'text' | 'tool'
   threadId?: string
   botId?: string
@@ -52,8 +53,8 @@ export interface VoiceTarget {
    */
   noteHeard(parts: HeardPart[]): Promise<void>
   onReply(listener: (reply: VoiceReply) => void): () => void
-  /** Called once a row handed to `onReply` is final, after its text. A bot chat never says so: its drafts can be replaced. */
-  onRowFinal?(listener: (rowId: string) => void): () => void
+  /** Called once a row handed to `onReply` is final, after its text. */
+  onRowFinal?(listener: (rowId: string, final: true | 'end') => void): () => void
   /** Called after the last text update, or with an error if a turn failed or could not start. */
   onTurnEnd(listener: (turnId: string, error?: string, attachments?: SpeechAttachments) => void): () => void
   status(): VoiceTargetStatus

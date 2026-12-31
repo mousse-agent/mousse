@@ -42,7 +42,7 @@ export function SourceControlSettings() {
     }
   }, [])
 
-  useEffect(() => { void load(true) }, [load])
+  useEffect(() => { void load(false) }, [load])
 
   // While Connect runs, follow it; when it ends connected, New project's list is read for the new account.
   const operationId = github?.operation?.id

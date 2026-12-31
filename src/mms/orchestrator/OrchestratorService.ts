@@ -1,3 +1,4 @@
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
@@ -184,6 +185,7 @@ import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/aut
 import { ownerRelayLine, type OwnerRelayPart, type OwnerRelayRow } from '../../shared/ownerRelay'
 import { MAX_RELAY_CARD_QUESTIONS, type ThreadRelayQuestions } from '../../shared/bots/personal/questions'
 import { BOT_COMPACTION_HOLD_MS, isBotRoomAbort, isBotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from '../bots/activation/dispatcher'
+import { turnWords } from '../bots/activity/statusLine'
 import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type ProviderSelection, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
@@ -436,7 +438,7 @@ import {
   waitAcquireExecutionLease,
   type ThreadLeaseHandle
 } from '../queue/ThreadExecutionLease'
-import { ThreadSession, isReadOnlyShared, type ActiveTurnControl, type SharedWorkspace } from './ThreadSession'
+import { SessionContext, ThreadSession, isReadOnlyShared, type ActiveTurnControl, type SharedWorkspace } from './ThreadSession'
 import { DeliveryController, noDelivery, type DeliveryExtras } from './DeliveryController'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
 import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
@@ -3129,7 +3131,7 @@ export class OrchestratorService extends EventEmitter {
     if (outcome === 'not_active') return { stopped: false, message: `The runtime no longer runs this helper. To stop everything it may still do, stop ${hosting}.` }
     return { stopped: false, message: `runtime_owned: the runtime runs this helper and cannot stop it on its own (agent ${native.agentId}). Stop ${hosting} instead.` }
   }
-  private readonly sessionAls = new AsyncLocalStorage<ThreadSession>()
+  private readonly sessionAls = new SessionContext()
   private persistFn?: (threadId?: string | null) => void
   /** The timed save's (`persist` without `immediate`): sent to the database without blocking the event loop. */
   private persistInBackgroundFn?: (threadId: string) => Promise<void>
@@ -3437,8 +3439,7 @@ export class OrchestratorService extends EventEmitter {
         return taken
       },
       accepted: (token) => {
-        const reply = assembler.replyBeforeSteer()
-        bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
+        bot.accepted(token, turnWords(this.liveMessagesForSave(threadId), runId))
         const spoken = spokenBotSteers.get(token)
         if (spoken) this.appToolTurns.update(runId, { spoken })
         spokenBotSteers.delete(token)
@@ -3755,13 +3756,12 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private get session(): ThreadSession {
-    const scoped = this.sessionAls.getStore()
-    if (scoped?.released) {
-      // Backstop: work that kept a released session is moved to the thread's current one.
-      this.residency.noteStaleUse(scoped.threadId)
-      return this.getOrCreateSession(scoped.threadId)
-    }
-    return scoped ?? this.boundSession
+    const scoped = this.sessionAls.current()
+    if (!scoped) return this.boundSession
+    if (scoped.session) return scoped.session
+    // Backstop: work of a thread that was released goes on in the thread's current session.
+    this.residency.noteStaleUse(scoped.threadId)
+    return this.getOrCreateSession(scoped.threadId)
   }
 
   /**
@@ -9607,7 +9607,7 @@ export class OrchestratorService extends EventEmitter {
       const settled = engine.getRun(payload.runId)
       if (!settled || (!TERMINAL_RUN_STATUSES.has(settled.status) && settled.status !== 'queued')) throw error
     } finally {
-      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}) })
+      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}), written: turnWords(this.liveMessagesForSave(payload.threadId), payload.runId) })
     }
   }
 
@@ -14112,7 +14112,7 @@ export class OrchestratorService extends EventEmitter {
       console.warn('an idle thread could not be released; it stays loaded', { threadId, error: error instanceof Error ? error.message : String(error) })
       return false
     }
-    session.released = true
+    session.release()
     this.sessions.delete(threadId)
     if (this.measured?.threadId === threadId) this.measured = undefined
     try {
@@ -14261,7 +14261,8 @@ export class OrchestratorService extends EventEmitter {
   queueAsShown(threadId: string, items: QueuedMessage[]): QueuedMessage[] {
     return this.withQueueWait(threadId, items).map((item) => {
       const origin = this.shownOrigin(item)
-      return origin === item.origin ? item : { ...item, origin }
+      const content = withoutQuoteSourcesNote(item.content)
+      return origin === item.origin && content === item.content ? item : { ...item, origin, content }
     })
   }
 
@@ -19435,6 +19436,7 @@ export class OrchestratorService extends EventEmitter {
       const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
+        writingReply: (writing) => delivery.writingReply(writing),
         providerOwned: (token, opts) => delivery.providerOwned(token, opts),
         taken: (token) => delivery.taken(token),
         consumed: (token) => delivery.consumed(token),

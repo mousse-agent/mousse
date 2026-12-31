@@ -1,7 +1,7 @@
 import type { StoreApi } from 'zustand'
 import { handedFilesOf } from '../../shared/handedFiles'
 import { isThreadActivityActive, isTurnStoppable, type ChatMessage, type QueuedMessage, type ThreadActivityState, type TurnState } from '../../shared/types'
-import { assistantDisplayText } from '../chat/adapters/mousseToUI'
+import { assistantDisplayText } from '../../shared/stoppedReply'
 import { showToast } from '../components/ui/Toast'
 import { lineTaken } from '../lib/newChatSends'
 import { isOutcomeUncertain } from '../lib/uncertainSend'

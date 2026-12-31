@@ -45,8 +45,8 @@ export function summarizeHeapSnapshot(snapshot: any, top: number): HeapSummary {
   const edgeFields: string[] = meta.edge_fields
   const nodeTypes: string[] = meta.node_types[0]
   const edgeTypes: string[] = meta.edge_types[0]
-  const nodesRaw: number[] = snapshot.nodes
-  const edgesRaw: number[] = snapshot.edges
+  const nodesRaw: ArrayLike<number> = snapshot.nodes
+  const edgesRaw: ArrayLike<number> = snapshot.edges
   const strings: string[] = snapshot.strings
   const NF = nodeFields.length
   const EF = edgeFields.length
@@ -216,16 +216,89 @@ export function summarizeHeapSnapshot(snapshot: any, top: number): HeapSummary {
   }
 }
 
+/**
+ * Reads a snapshot file as V8 writes it (its description, then the numbers of `nodes` and `edges`, then `strings`), a
+ * piece at a time and the numbers straight into typed arrays: as one string a file would have to stay under about
+ * 512 MB, and parsing it takes several times its size. Of `strings` it keeps only what can be a class's name, the one
+ * use the summary has for them; thread text is passed over. Self-contained, as `summarizeHeapSnapshot`.
+ */
+export function readHeapSnapshotFile(file: string, fs: Pick<typeof import('node:fs'), 'openSync' | 'readSync' | 'closeSync'>): any {
+  const fd = fs.openSync(file, 'r')
+  try {
+    const piece = Buffer.allocUnsafe(1 << 20)
+    let length = 0
+    let at = 0
+    const next = (): number => {
+      if (at === length) {
+        length = fs.readSync(fd, piece, 0, piece.length, null)
+        at = 0
+        if (!length) return -1
+      }
+      return piece[at++]
+    }
+    /** The text up to and including `mark`. */
+    const through = (mark: string): string => {
+      const bytes: number[] = []
+      for (let matched = 0; matched < mark.length;) {
+        const byte = next()
+        if (byte < 0) throw new SyntaxError('cut short')
+        bytes.push(byte)
+        matched = byte === mark.charCodeAt(matched) ? matched + 1 : byte === mark.charCodeAt(0) ? 1 : 0
+      }
+      return Buffer.from(bytes).toString('utf8')
+    }
+    const numbers = <T extends Uint32Array | Float64Array>(list: T): T => {
+      let filled = 0
+      let value = -1
+      for (;;) {
+        const byte = next()
+        if (byte >= 48 && byte <= 57) value = (value < 0 ? 0 : value * 10) + byte - 48
+        else {
+          if (value >= 0) list[filled++] = value
+          value = -1
+          if (byte === 93) break
+          if (byte < 0) throw new SyntaxError('cut short')
+        }
+      }
+      if (filled !== list.length) throw new SyntaxError('not the numbers it promised')
+      return list
+    }
+    const { snapshot } = JSON.parse(`${through('"nodes":[')}]}`)
+    // A node's size can pass 4 GB (a buffer).
+    const nodes = numbers(new Float64Array(snapshot.node_count * snapshot.meta.node_fields.length))
+    through('"edges":[')
+    const edges = numbers(new Uint32Array(snapshot.edge_count * snapshot.meta.edge_fields.length))
+    through('"strings":[')
+    const strings: string[] = []
+    for (let byte = next(); byte !== 93; byte = next()) {
+      if (byte < 0) throw new SyntaxError('cut short')
+      if (byte !== 34) continue
+      let name = ''
+      for (let char = next(); char !== 34; char = next()) {
+        if (char < 0) throw new SyntaxError('cut short')
+        if (name.length <= 64) name += String.fromCharCode(char)
+        // An escaped character, which no class name has: the backslash kept above says so.
+        if (char === 92) next()
+      }
+      strings.push(name.length <= 64 ? name : '')
+    }
+    return { snapshot, nodes, edges, strings }
+  } finally {
+    fs.closeSync(fd)
+  }
+}
+
 /** The worker's source: reads the file, runs `summarizeHeapSnapshot` on it and posts the summary. */
 function workerSource(): string {
   return [
     "const { parentPort, workerData } = require('node:worker_threads')",
-    "const { readFileSync } = require('node:fs')",
+    "const fs = require('node:fs')",
     // A bundler may wrap nested functions in a naming helper; the worker has none.
     'var __name = (fn) => fn',
+    `const read = (${readHeapSnapshotFile.toString()})`,
     `const summarize = (${summarizeHeapSnapshot.toString()})`,
     'try {',
-    "  parentPort.postMessage({ ok: true, value: summarize(JSON.parse(readFileSync(workerData.file, 'utf8')), workerData.top) })",
+    "  parentPort.postMessage({ ok: true, value: summarize(read(workerData.file, fs), workerData.top) })",
     '} catch (error) {',
     // Only the error's class: a parse error's message quotes the file, which holds thread text.
     "  const name = error && ['Error', 'TypeError', 'RangeError', 'SyntaxError', 'ReferenceError'].includes(error.name) ? error.name : 'Error'",
@@ -235,11 +308,11 @@ function workerSource(): string {
 }
 
 /**
- * The largest snapshot file the summary reads. The worker reads the file as one string and parses it, which needs
- * a few times the file's size, and a string cannot pass about 512 MB at all.
+ * The largest snapshot file the summary reads. Writing one holds the service (292 MB took 7 seconds), and reading it
+ * takes about its size in memory for a moment, so the cap leaves room for a service grown well past its limit, no more.
  */
-export const HEAP_SUMMARY_MAX_FILE_MB = 256
-/** The worker's heap limit: room to parse a file at the cap, and no more taken from the service. */
+export const HEAP_SUMMARY_MAX_FILE_MB = 640
+/** The worker's heap limit, which its typed arrays (the snapshot's numbers) do not count toward. */
 export const HEAP_SUMMARY_WORKER_HEAP_MB = 1536
 
 /**

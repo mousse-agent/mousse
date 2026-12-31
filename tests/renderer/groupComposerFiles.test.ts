@@ -20,9 +20,15 @@ import {
   type GroupDraft,
   type GroupEdit
 } from '../../src/renderer/components/groups/groupMentions'
+import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 import type { ComposerPrivacy } from '../../src/renderer/components/groups/GroupConversation'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
+const toasts = vi.hoisted(() => [] as string[])
+vi.mock('../../src/renderer/components/ui/Toast', async (original) => ({
+  ...(await original<object>()),
+  showToast: ({ message }: { message: string }) => void toasts.push(message)
+}))
 const { GroupChatComposer } = await import('../../src/renderer/components/groups/GroupConversation')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -60,6 +66,7 @@ let revoked: string[]
 let created: string[]
 
 beforeEach(() => {
+  toasts.length = 0
   revoked = []
   created = []
   let n = 0
@@ -85,13 +92,16 @@ function setup() {
   const gone: string[] = []
   const hold: { method?: string; release?: () => void } = {}
   const sent: Array<{ text: string; mentions: string[]; fileIds: string[] }> = []
+  const server = { offered: true }
+  const asked: string[] = []
   let next = 0
   const files = createGroupFiles((async (method: string, input: { fileId?: string }) => {
+    if (method === 'groups.files.offered') asked.push(method)
     if (hold.method === method) await new Promise<void>((resolve) => (hold.release = resolve))
     const code = fail.get(method)
     fail.delete(method)
     if (code) throw coded(code)
-    if (method === 'groups.files.offered') return { offered: true }
+    if (method === 'groups.files.offered') return { offered: server.offered }
     if (method === 'groups.files.stage') return { fileId: `f${++next}` }
     if (method === 'groups.files.write') return { offset: '0', complete: true }
     if (method === 'groups.files.unstage') {
@@ -104,6 +114,8 @@ function setup() {
     drafts: new Map<string, GroupDraft>(),
     notKept: new Map(),
     live: 'on' as const,
+    revision: 0,
+    read: undefined as typeof view | undefined,
     owner: 'me' as string | undefined
   }))
   const chat = {
@@ -151,6 +163,8 @@ function setup() {
   }
   return {
     files,
+    server,
+    asked,
     store,
     chat,
     fail,
@@ -158,8 +172,17 @@ function setup() {
     hold,
     sent,
     setClosed: (nextClosed: boolean) => act(() => controls.setClosed(nextClosed)),
+    render: () => act(async () => root.render(createElement(Harness))),
+    /** Opened, with its messages there: whether the Group takes files is asked then. */
+    async open() {
+      await act(async () => root.render(createElement(Harness)))
+      await act(async () => store.setState({ read: view }))
+    },
     async mount() {
       await act(async () => root.render(createElement(Harness)))
+      // Whether the Group takes files is asked once the channel's messages are there.
+      expect(files.store.getState().offered.has(groupId)).toBe(false)
+      await act(async () => store.setState({ read: view }))
       await until(() => expect(files.store.getState().offered.get(groupId)).toBe(true))
     }
   }
@@ -213,6 +236,65 @@ async function drop(target: Element, files: File[]) {
 }
 
 const composer = () => host.querySelector<HTMLElement>('.composer')!
+
+const picture = () => new File(['png'], 'shot.png', { type: 'image/png' })
+
+it('says why a pasted picture is not taken, keeps the words, and takes one once the server does', async () => {
+  const s = setup()
+  s.server.offered = false
+  await s.open()
+  await until(() => expect(s.files.store.getState().offered.get(groupId)).toBe(false))
+  await type('Look at this')
+  await paste([picture()])
+  await drop(composer(), [picture()])
+  expect(toasts).toHaveLength(2)
+  expect(toasts[0]).toContain('server can’t take files')
+  expect(button('Attach files')).toBeUndefined()
+  expect(s.files.list(BOX)).toEqual([])
+  expect(draftText(currentDraft(s.store))).toBe('Look at this')
+
+  // The server was updated: the connection came back, and with it the button.
+  s.server.offered = true
+  await act(async () => s.store.setState({ live: 'reconnecting' as never }))
+  await until(() => expect(button('Attach files')).toBeDefined())
+  await paste([picture()])
+  await until(() => expect(s.files.ready(BOX)).toHaveLength(1))
+  expect(created).toHaveLength(1)
+  expect(toasts).toHaveLength(2)
+})
+
+it('asks again after a failed check, on the next word of the service', async () => {
+  const s = setup()
+  s.fail.set('groups.files.offered', 'unavailable')
+  await s.open()
+  expect(button('Attach files')).toBeUndefined()
+  await act(async () => useGroupsStore.setState((now) => ({ words: now.words + 1 })))
+  await until(() => expect(button('Attach files')).toBeDefined())
+})
+
+it('asks nothing for a pasted picture before the messages are there, and a second one leaves the answer on its way', async () => {
+  const s = setup()
+  await s.render()
+  await paste([picture()])
+  expect(s.asked).toEqual([])
+  expect(toasts).toHaveLength(1)
+  s.hold.method = 'groups.files.offered'
+  await s.open()
+  await paste([picture()])
+  s.hold.method = undefined
+  await act(async () => s.hold.release!())
+  await until(() => expect(button('Attach files')).toBeDefined())
+  expect(s.asked).toEqual(['groups.files.offered'])
+})
+
+it('never takes a picture into a private message', async () => {
+  const s = setup()
+  await s.mount()
+  s.setClosed(true)
+  await paste([picture()])
+  expect(toasts).toEqual(['Files can’t be sent privately yet.'])
+  expect(s.files.list(BOX)).toEqual([])
+})
 
 it('attaches a dropped file without text, holds Send while adding, and sends once ready', async () => {
   const s = setup()

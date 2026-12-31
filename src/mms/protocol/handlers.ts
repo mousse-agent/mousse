@@ -598,6 +598,11 @@ function noteSentFrom(ctx: HandlerContext, threadId: string): void {
   }
 }
 
+/** Speech providers are changed on this computer, or by a person on another one that has Full here (a routed call). */
+function requireSpeechOwner(ctx: HandlerContext): void {
+  if (!connectionIsLocal(ctx.connection) && !ctx.connection?.bridgeCaller) throw new DomainRpcError('forbidden', 'Speech providers are managed in Settings, Speech.')
+}
+
 /**
  * Who a protocol request answers a question as: always the user, through the client the request
  * came in on (a request with no connection of its own arrives over the Bridge). An agent answers
@@ -5038,7 +5043,7 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { activity: remote ? { ...activity, ...remote } : activity, revision: ctx.globalSequence() }
     }
     case 'stats.usage':
-      return ctx.mms.lineEditStats.getUsageSnapshot()
+      return ctx.mms.lineEditStats.getUsageSnapshot(isObject(params) && params.summaryOnly === true ? 'summary' : 'full')
     case 'stats.lineEdits':
       return ctx.mms.lineEditStats.getSnapshot()
     case 'stats.recordManualEdits': {
@@ -5449,18 +5454,28 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return { titleOptions }
     }
     case 'settings.getOptions': {
-      await ctx.mms.providerAuth.init()
-      // The first read after start waits for each instance's first check (`awaitFirstChecks`).
-      const llmProviders = (await ctx.mms.harness?.llmProviders({ kind: 'device' })) ?? []
-      const agentTypes = buildAgentTypesFromCatalogs(ctx.mms.providerAuth.getCatalogLlmProviders())
-      // The bot model choices: the listed models that can hold a bot now. A failed read offers only Automatic.
-      const holdable = ctx.mms.botModels ? await ctx.mms.botModels.holdable().catch(() => []) : []
+      const view = isObject(params) ? params.view : undefined
+      const cached = view === 'cached' || view === 'speech'
+      const scope = { kind: 'device' } as const
+      const { harness, providerAuth, botModels } = ctx.mms
+      if (!cached) await providerAuth.init()
+      // Settings follows provider events. A read of either listing must not start a probe,
+      // including the second snapshot read for bot eligibility.
+      const llmProviders = cached
+        ? harness?.listedLlmProviders(scope) ?? []
+        : (await harness?.llmProviders(scope)) ?? []
+      if (view === 'speech') {
+        return { options: { themes: THEME_OPTIONS, accentColors: ACCENT_COLORS, llmProviders: [], agentTypes: [], voiceModels: providerAuth.voiceModels(llmProviders) } }
+      }
+      const agentTypes = buildAgentTypesFromCatalogs(providerAuth.getCatalogLlmProviders())
+      const known = cached ? harness?.cachedSnapshots?.(scope) ?? [] : undefined
+      const holdable = botModels ? await botModels.holdable(known).catch(() => []) : []
       return {
         options: {
           themes: THEME_OPTIONS,
           accentColors: ACCENT_COLORS,
           llmProviders,
-          voiceModels: ctx.mms.providerAuth.voiceModels(llmProviders),
+          ...(!cached && { voiceModels: providerAuth.voiceModels(llmProviders) }),
           agentTypes,
           botProviders: botProviderOptions(llmProviders, holdable)
         }
@@ -5599,11 +5614,25 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       const agent = (await ctx.mms.harness?.instances.usage({ kind: 'device' }))?.find((entry) => entry.id === providerId)
       return { usage: agent ? usageText(agent.label, agent) : undefined }
     }
+    case 'providers.speechConnections': {
+      requireSpeechOwner(ctx)
+      // The local Settings page follows provider events. Routed reads still refresh the other computer.
+      if (isObject(params) && params.view === 'cached') {
+        return ctx.mms.providerAuth.speechConnections(ctx.mms.harness?.listedLlmProviders({ kind: 'device' }) ?? [])
+      }
+      await ctx.mms.providerAuth.init()
+      return ctx.mms.providerAuth.speechConnections((await ctx.mms.harness?.llmProviders({ kind: 'device' })) ?? [])
+    }
     case 'providers.setSpeechKey': {
-      if (!connectionIsLocal(ctx.connection)) throw new DomainRpcError('forbidden', 'Manage speech keys on this computer.')
+      requireSpeechOwner(ctx)
       const p = isObject(params) ? params : {}
       const providerId = asString(p.providerId, 'providerId', 128)
       await ctx.mms.providerAuth.setSpeechKey(providerId, p.apiKey === null ? null : asString(p.apiKey, 'apiKey', 8192), p.replace === true)
+      return { ok: true }
+    }
+    case 'providers.refreshSpeechModels': {
+      requireSpeechOwner(ctx)
+      await ctx.mms.providerAuth.refreshSpeechModels(asString(isObject(params) ? params.providerId : undefined, 'providerId', 128))
       return { ok: true }
     }
     case 'providers.synthesizeSpeech': {

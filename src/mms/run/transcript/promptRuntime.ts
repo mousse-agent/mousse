@@ -27,7 +27,7 @@ export class CumulativeStream {
   /** Separators the source put into its cumulative text, by the offset where each starts. */
   private readonly syntheticSeparators = new Map<number, string>()
 
-  constructor(private readonly emit: (phase: 'start' | 'delta' | 'complete', content: string) => void) {}
+  constructor(private readonly emit: (phase: 'start' | 'delta' | 'complete', content: string, incomplete?: boolean) => void) {}
 
   update(content: string): void {
     if (!this.started) {
@@ -91,9 +91,9 @@ export class CumulativeStream {
   }
 
   /** Closes the current segment (a thought or a note before a tool call); what streams next opens another. */
-  break(): void {
+  break(incomplete?: boolean): void {
     if (!this.started) return
-    this.emit('complete', this.latest)
+    this.emit('complete', this.latest, incomplete)
     this.started = false
     this.latest = ''
     this.offset = this.seen
@@ -258,7 +258,7 @@ export interface StreamSink {
 /** Text and thinking relays for one turn, bound to the sink. */
 export function promptStreams(sink: StreamSink): { text: CumulativeStream; thinking: CumulativeStream } {
   return {
-    text: new CumulativeStream((phase, content) => sink.text({ phase, content, contentIndex: 0 })),
+    text: new CumulativeStream((phase, content, incomplete) => sink.text({ phase, content, contentIndex: 0, ...(incomplete ? { incomplete: true } : {}) })),
     thinking: new CumulativeStream((phase, content) => sink.thinking({ phase, content }))
   }
 }

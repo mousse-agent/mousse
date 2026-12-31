@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import { COHERE_LANGUAGES } from '../../shared/dictation'
+import { isElevenVoiceId, type VoiceModel } from '../../shared/voiceModels'
 import { DEFAULT_PILL_SETTINGS, type PillSettings } from '../../shared/pill'
+import type { PhoneSpeechKind } from '../../shared/speechRelay'
 import type { MousseSettings, MousseSettingsUpdate } from '../../shared/settings'
 import { ComputerPicker } from '../components/settings/ComputerPicker'
 import { SettingsAdvanced, SettingsGroup, SettingsRow, Switch } from '../components/settings/SettingsRow'
@@ -9,25 +10,22 @@ import { useDictationStore } from '../dictation/dictationStore'
 import { useComputers } from '../lib/computers'
 import { Loader2, Mic, Play, Stop, VolumeHigh } from '../lib/icons'
 import { useReadAloudStore } from '../readAloud/readAloudStore'
-import { sizeText } from '../speechModels/modelColumns'
+import { useOnlineVoiceModels } from '../speechModels/useOnlineVoiceModels'
 import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
-import { speechComputers, switchLanguage, useSpeechCatalogue, useVoiceChoice, type CurrentModel } from '../speechModels/speechCatalogue'
+import { chooseModel, speechComputers, switchLanguage, useSpeechCatalogue, useVoiceChoice } from '../speechModels/speechCatalogue'
+import { SPEECH_KINDS } from '../speechModels/speechKinds'
 import { useAppStore } from '../stores/appStore'
-import { dictationLanguageChoice, SPEECH_SPEEDS, supportsDictationLanguage, useSpeechPreferences } from './speechPreferences'
+import { LanguageRow, PackLanguageRow, reasonOf, speedOptions, usesText } from './speechRows'
+import { useSpeechConnections } from './speechConnections'
+import { supportsDictationLanguage, useSpeechPreferences } from './speechPreferences'
+import { speechNode } from './speechRoute'
+import { SpeechProviders } from './SpeechProviders'
 import { TheirSpeechSettings } from './TheirSpeechSettings'
 import { VocabularySetting } from './VocabularySetting'
 import '../styles/speech.css'
 
 const PREVIEW_KEY = 'speech-settings-preview'
 const PREVIEW_TEXT = 'This is how messages sound when they are read aloud. You can change the voice and the speed at any time.'
-
-const SPEED_OPTIONS = SPEECH_SPEEDS.map((speed) => ({ value: String(speed), label: `${speed}×` }))
-
-/** Detection first, then each language by name. */
-const DICTATION_LANGUAGE_OPTIONS = [
-  { value: 'auto', label: 'Auto-detect' },
-  ...[...COHERE_LANGUAGES].sort((a, b) => a.label.localeCompare(b.label)).map((entry) => ({ value: entry.code, label: entry.label }))
-]
 
 /** The quiet that ends a spoken turn; a value saved elsewhere joins the list. */
 const PAUSES_MS = [500, 800, 1000, 1200, 1500]
@@ -62,51 +60,59 @@ function Computers({ children }: { children: ReactNode }) {
       <ComputerPicker value={picked?.node ?? ''} computers={computers} onChange={(node) => setPicked(listed.find((entry) => entry.node === node) ?? null)} />
       {gone ? (
         <SettingsGroup><SettingsRow title={<span role="status">{`${gone.name} is no longer connected. Choose another computer.`}</span>} /></SettingsGroup>
-      ) : computer ? <TheirSpeechSettings key={computer.node} computer={computer} /> : children}
-    </>
-  )
-}
-
-/** One line per setting. Which model listens and which speaks, then how talking works. */
-function OwnSpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
-  return (
-    <>
-      <SettingsGroup>
-        <Listening />
-        <Speaking />
-      </SettingsGroup>
-      <Talking settings={settings} onUpdate={onUpdate} />
-    </>
-  )
-}
-
-/** Why the chosen model cannot be used now: the only text a row here has. */
-const reasonOf = (current: CurrentModel | null) => (current?.reason ? <span className="speech-settings-warn">{current.reason}</span> : undefined)
-
-function Listening() {
-  const modelId = useId()
-  const languageId = useId()
-  const catalogue = useSpeechCatalogue('dictation')
-  const selection = useDictationStore((state) => state.selection)
-  const { dictationNode, dictationLanguage } = useSpeechPreferences((state) => state.preferences)
-  const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
-  const languages = dictationLanguageChoice(selection, dictationLanguage)
-  const languageOptions = languages.codes
-    ? DICTATION_LANGUAGE_OPTIONS.filter((option) => languages.codes!.includes(option.value))
-    : DICTATION_LANGUAGE_OPTIONS
-  return (
-    <>
-      <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect kind="dictation" id={modelId} catalogue={catalogue} />} />
-      {!dictationNode && supportsDictationLanguage(selection) && (
-        <SettingsRow title="Language" anchor="speech-dictation-language" leading={<span />} htmlFor={languageId} control={<Select id={languageId} className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={languages.value} onChange={setLanguage} options={languageOptions} />} />
+      ) : (
+        <div key={computer?.node ?? ''} className="sp-page">{computer ? <TheirSpeechSettings computer={computer} /> : children}</div>
       )}
     </>
   )
 }
 
-function Speaking() {
+/** One line per setting. Which model listens and which speaks, the providers of both, then how talking works. */
+function OwnSpeechSettings({ settings, onUpdate }: SpeechSettingsProps) {
+  const models = useOnlineVoiceModels()
+  return (
+    <>
+      <SettingsGroup>
+        <Listening models={models} />
+        <Speaking models={models} />
+      </SettingsGroup>
+      <OwnProviders />
+      <Talking settings={settings} onUpdate={onUpdate} />
+    </>
+  )
+}
+
+function OwnProviders() {
+  const read = useSpeechConnections()
+  const dictation = useDictationStore((state) => state.selection)
+  const readAloud = useReadAloudStore((state) => state.selection)
+  const preferences = useSpeechPreferences((state) => state.preferences)
+  const uses = (kind: PhoneSpeechKind, id: string): boolean => {
+    const selection = kind === 'dictation' ? dictation : readAloud
+    return selection?.source === 'provider' && selection.providerId === id && !speechNode(kind, preferences, selection)
+  }
+  return <SpeechProviders read={read} inUse={(id) => usesText(uses('dictation', id), uses('readAloud', id))} />
+}
+
+function Listening({ models }: { models: VoiceModel[] | null }) {
+  const [open, setOpen] = useState(false)
   const modelId = useId()
-  const catalogue = useSpeechCatalogue('readAloud')
+  const catalogue = useSpeechCatalogue('dictation', models, open)
+  const selection = useDictationStore((state) => state.selection)
+  const { dictationNode, dictationLanguage } = useSpeechPreferences((state) => state.preferences)
+  const setLanguage = useSpeechPreferences((state) => state.setDictationLanguage)
+  return (
+    <>
+      <SettingsRow title="Listening" anchor="speech-dictation" leading={<Mic size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(catalogue.current)} control={<ModelSelect onOpenChange={setOpen} id={modelId} catalogue={catalogue} onPick={(row) => chooseModel('dictation', row)} onBrowse={SPEECH_KINDS.dictation.openWindow} />} />
+      {!dictationNode && supportsDictationLanguage(selection) && <LanguageRow selection={selection} language={dictationLanguage} onChange={setLanguage} />}
+    </>
+  )
+}
+
+function Speaking({ models }: { models: VoiceModel[] | null }) {
+  const [open, setOpen] = useState(false)
+  const modelId = useId()
+  const catalogue = useSpeechCatalogue('readAloud', models, open)
   const { current } = catalogue
   const { voices, voice, setVoice } = useVoiceChoice()
   const speed = useSpeechPreferences((state) => state.preferences.speed)
@@ -125,8 +131,8 @@ function Speaking() {
   const label = status === 'idle' ? 'Play sample' : 'Stop sample'
   return (
     <>
-      <SettingsRow title="Speaking" anchor="speech-read-aloud" leading={<VolumeHigh size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(current)} control={<ModelSelect kind="readAloud" id={modelId} catalogue={catalogue} onPicked={replay} />} />
-      <PackLanguage current={current} />
+      <SettingsRow title="Speaking" anchor="speech-read-aloud" leading={<VolumeHigh size={15} strokeWidth={1.8} />} htmlFor={modelId} description={reasonOf(current)} control={<ModelSelect onOpenChange={setOpen} id={modelId} catalogue={catalogue} onPick={(row) => { chooseModel('readAloud', row); replay() }} onBrowse={SPEECH_KINDS.readAloud.openWindow} />} />
+      <PackLanguageRow current={current} onSwitch={(row, pack) => void switchLanguage('readAloud', row, pack)} />
       {current && (
         <SettingsRow
           title={voices.length > 0 ? 'Voice' : 'Speed'}
@@ -142,53 +148,38 @@ function Speaking() {
                 <Select ariaLabel="Voice" className="sp-voice" align="end" filterAfter={FILTER_AFTER} value={voice ?? ''} onChange={(next) => { setVoice(next); replay() }} options={voices.map((option) => ({ value: option.id, label: option.label }))} />
               )}
               <span data-settings-anchor="speech-speed">
-                <Select ariaLabel="Speed" className="sp-speed" align="end" value={String(speed)} options={SPEED_OPTIONS} onChange={(next) => setSpeed(Number(next))} />
+                <Select ariaLabel="Speed" className="sp-speed" align="end" value={String(speed)} options={speedOptions} onChange={(next) => setSpeed(Number(next))} />
               </span>
             </>
           }
         />
       )}
+      {current?.row?.model.source === 'provider' && current.row.model.providerId === 'speech-elevenlabs' && (
+        <ElevenVoiceId key={current.key} choose={(id) => { setVoice(id); replay() }} />
+      )}
     </>
   )
 }
 
-/** The language of a speaking model that comes as one download per language; one that is not there yet is downloaded first. */
-function PackLanguage({ current }: { current: CurrentModel | null }) {
+function ElevenVoiceId({ choose }: { choose(id: string): void }) {
+  const [draft, setDraft] = useState('')
   const id = useId()
-  const [wanted, setWanted] = useState<string | null>(null)
-  const row = current?.row
-  const packs = row?.packs
-  if (!row || !packs || row.model.source !== 'local') return null
-  const { modelId } = row.model
-  const next = packs.find((pack) => pack.id === wanted)
-  const { state } = next ?? {}
-  const text =
-    state?.status === 'downloading'
-      ? `Downloading ${next!.language}, ${Math.floor((state.receivedBytes / Math.max(1, state.totalBytes)) * 100)}%`
-      : state?.status === 'error'
-        ? <span className="speech-settings-error" role="alert">{`${next!.language}: ${state.message}`}</span>
-        : undefined
   return (
     <SettingsRow
-      title="Language"
-      anchor="speech-language"
-      leading={<span />}
+      title="Voice ID"
       htmlFor={id}
-      description={text}
+      leading={<span />}
+      description="If your voice is missing, allow Voices Read on your ElevenLabs key or enter the voice ID here."
       control={
-        <Select
-          id={id}
-          className="sp-voice"
-          align="end"
-          value={modelId}
-          options={packs.map((pack) => ({ value: pack.id, label: pack.language, ...(pack.state.status === 'downloaded' ? {} : { description: `Downloads ${sizeText(row.bytes ?? 0)}` }) }))}
-          onChange={(packId) => {
-            const pack = packs.find((entry) => entry.id === packId)
-            if (!pack) return
-            setWanted(packId)
-            void switchLanguage('readAloud', row, pack)
-          }}
-        />
+        <form className="sp-voice-id" onSubmit={(event) => {
+          event.preventDefault()
+          if (!isElevenVoiceId(draft.trim())) return
+          choose(draft.trim())
+          setDraft('')
+        }}>
+          <input id={id} className="settings-input" autoComplete="off" value={draft} onChange={(event) => setDraft(event.target.value)} />
+          <button className="settings-btn" type="submit" disabled={!isElevenVoiceId(draft.trim())}>Use voice</button>
+        </form>
       }
     />
   )

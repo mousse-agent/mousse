@@ -4,6 +4,8 @@
 
 .turn-live {
   gap: 2px;
+  /* A tool row's own margin (global.css), so a run's first line stays where it is when its group line replaces it. */
+  margin-block: 2px;
   color: color-mix(in srgb, var(--text-secondary) 85%, transparent);
   /* The reply's size (14px) at regular weight, like the tool rows. */
   font-size: 14px;
@@ -16,18 +18,23 @@
   display: none;
 }
 
-/* A paced reply has text the row cannot see on screen yet: "Writing…" stays until the reply right above it shows some. */
-.turn-answer > :has(.an-markdown) + .turn-live[data-until-text] {
-  display: none;
-}
-
 .turn-live-thought,
 .turn-progress {
   height: 22px;
 }
 
+/* A thought's first headline makes room above a step already on screen, so the step glides down for it. */
+.turn-live-thought[data-makes-room] {
+  animation: turn-makes-room calc(240ms * var(--ui-motion-scale, 1)) var(--ui-collapse-ease, ease-out) both;
+}
+
+@keyframes turn-makes-room {
+  from { height: 0; margin-bottom: -6px; opacity: 0; }
+}
+
 /* The thought's headline: one line, cut at the row's width. */
 .turn-live-headline {
+  display: block;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -88,12 +95,91 @@
   flex-shrink: 0;
 }
 
+/* What a new step or headline does to the one before it (step-line.tsx): both stand on one spot while the old fades. */
+.turn-swap {
+  display: inline-grid;
+  min-width: 0;
+}
+
+.turn-swap > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.turn-progress-icon.turn-swap > * {
+  display: inline-flex;
+}
+
+.turn-progress-icon.turn-swap[data-swaps] > [data-comes] {
+  animation: turn-comes calc(260ms * var(--ui-motion-scale, 1)) ease-out calc(40ms * var(--ui-motion-scale, 1)) both;
+}
+
+.turn-swap > [data-leaves] {
+  animation: turn-leaves calc(180ms * var(--ui-motion-scale, 1)) ease-out both;
+}
+
+/* A new headline is uncovered from its first word to its last. */
+.turn-live-headline-swap[data-swaps] > [data-comes] {
+  mask-image: linear-gradient(90deg, #000 40%, transparent 60%);
+  mask-size: 260% 100%;
+  animation: turn-uncovers calc(620ms * var(--ui-motion-scale, 1)) cubic-bezier(.3, .1, .4, 1) calc(60ms * var(--ui-motion-scale, 1)) both;
+}
+
+/* A step's words: one line, cut at its end. A word that left fades over the line, where it stood. */
+.turn-step {
+  position: relative;
+  display: flex;
+  min-width: 0;
+}
+
+.turn-step-line {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.turn-step > [data-leaves] {
+  position: absolute;
+  top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: turn-leaves calc(120ms * var(--ui-motion-scale, 1)) ease-out both;
+}
+
+.turn-step-failed {
+  color: var(--danger);
+}
+
+/* What the step works on, dim after its label. */
+.turn-step-detail {
+  color: color-mix(in srgb, var(--text-secondary) 55%, transparent);
+}
+
+.turn-step-detail[data-first] {
+  margin-left: 4px;
+}
+
+@keyframes turn-leaves {
+  to { opacity: 0; filter: blur(2px); }
+}
+
+@keyframes turn-comes {
+  from { opacity: 0; filter: blur(2px); }
+}
+
+@keyframes turn-uncovers {
+  from { mask-position: 100% 0; }
+  to { mask-position: 0 0; }
+}
+
 .turn-progress-label {
   flex-shrink: 0;
   white-space: nowrap;
 }
 
-/* What the running call works on, after its label: dim, one line, cut at the end. */
+/* How much of a call is written, and the computer a sync waits for: dim, one line, cut at the end. */
 .turn-progress-detail {
   min-width: 0;
   overflow: hidden;

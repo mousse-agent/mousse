@@ -363,7 +363,7 @@ export class LineEditStatsStore extends EventEmitter {
     return Number(result.changes ?? 0)
   }
 
-  getUsageSnapshot(): UsageStatsSnapshot {
+  getUsageSnapshot(view: 'full' | 'summary' = 'full'): UsageStatsSnapshot {
     if (!this.db && !existsSync(this.dbPath) && !existsSync(this.legacyJsonPath)) {
       return {
         turns: [],
@@ -374,7 +374,8 @@ export class LineEditStatsStore extends EventEmitter {
         rollups: []
       }
     }
-    const turnRows = this.statement(`
+    // Activity filters the permanent rollups. Only detailed consumers need retained turns.
+    const turnRows = view === 'summary' ? [] : this.statement(`
       SELECT timestamp, provider, model, input, output, cache_read, cache_write
       FROM usage_turns
       ORDER BY id ASC
@@ -449,6 +450,20 @@ export class LineEditStatsStore extends EventEmitter {
       totals,
       days,
       rollups
+    }
+  }
+
+  /** One provider's tokens per UTC day and model, for as long as Mousse has kept count. */
+  providerDays(provider: string): UsageDailyRollup[] {
+    if (!this.db && !existsSync(this.dbPath) && !existsSync(this.legacyJsonPath)) return []
+    try {
+      return this.statement(`
+        SELECT day, provider, model, input, output, cache_read AS cacheRead, cache_write AS cacheWrite, tokens
+        FROM usage_daily_rollups WHERE provider = ? ORDER BY day ASC
+      `).all(provider) as unknown as UsageDailyRollup[]
+    } catch (err) {
+      console.error('[LineEditStatsStore] Failed to read daily tokens:', err)
+      return []
     }
   }
 

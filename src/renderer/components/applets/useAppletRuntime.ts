@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { AppletReference } from '../../../shared/applets'
 import { readAppletAppearance, subscribeAppletAppearance } from './appearance'
 import { appletHeightKey, rememberAppletHeight, rememberedAppletHeight } from './appletHeights'
-import type { AppletUiEvent } from '../../../shared/appletRuntime'
+import type { AppletSight, AppletUiEvent } from '../../../shared/appletRuntime'
 import { computerFailureKind } from '../../../shared/bridge/computerErrors'
 import { parseQualifiedId } from '../../../shared/threadRef'
 import type { AppletConversation } from './appletActions'
@@ -37,19 +37,10 @@ export interface AppletRuntimeOptions {
 const MOUNT_MARGIN = '200px 0px'
 
 /**
- * Cards waiting for an applet slot (all three hold applets on screen). Each tries again when a slot may have come
- * free: a page of this window was unmounted, released or stopped, or a card left the screen.
- */
-const slotWaiters = new Set<() => void>()
-function slotMayBeFree() {
-  for (const retry of [...slotWaiters]) retry()
-}
-
-/**
  * Starts the applet when its preview comes near the screen and returns the address of its page, which the preview
  * draws in a `<webview>` (`AppletFrame`). The page runs in its own process and session that the main process owns; the
- * window's own scrolling, clipping and layering place it, so nothing here follows geometry. A card out of sight tells
- * main, which may then release its page for a newer applet; a released card starts again when it comes back.
+ * window's own scrolling, clipping and layering place it, so nothing here follows geometry. A card away from the screen
+ * tells main, which keeps the last few such pages; a released card starts again when it comes near the screen.
  */
 export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, options: AppletRuntimeOptions) {
   const { host, threadId, profileId, reference, enabled, restart, bot, onInput } = options
@@ -90,10 +81,9 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     let canRetryLoad = false
     // The thread's computer came back while a mount was in flight: a retryable failure of that mount retries at once.
     let reconnectedWhileMounting = false
-    let intersecting = false
-    // On screen, not just near it: only a card out of sight may lose its page to a newer applet.
+    let near = false
     let onScreen = false
-    let shown = true
+    let told: AppletSight = 'shown'
     let appearance = readAppletAppearance()
     let resizeTimer: ReturnType<typeof setTimeout> | undefined
     let sized = false
@@ -109,19 +99,14 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     const remove = () => {
       const id = runtime.current
       drop()
-      if (id) void api.unmount({ runtimeId: id }).then(slotMayBeFree, () => {})
+      if (id) void api.unmount({ runtimeId: id }).catch(() => {})
     }
     const report = () => {
       const id = runtime.current
-      if (!id || shown === onScreen) return
-      shown = onScreen
-      const sent = api.visible({ runtimeId: id, visible: onScreen })
-      if (!onScreen) void sent.then(slotMayBeFree, () => {})
-      else void sent.catch(() => {})
-    }
-    const retry = () => {
-      slotWaiters.delete(retry)
-      void start()
+      const sight = !near ? 'away' : onScreen && document.visibilityState === 'visible' ? 'shown' : 'near'
+      if (!id || told === sight) return
+      told = sight
+      void api.sight({ runtimeId: id, sight }).catch(() => {})
     }
     const retryLoad = () => {
       if (disposed || !canRetryLoad) return
@@ -131,11 +116,9 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       void start()
     }
     const start = async () => {
-      if (disposed || failed || mounting || runtime.current || !intersecting) return
+      if (disposed || failed || mounting || runtime.current || !near) return
       mounting = true
-      slotWaiters.delete(retry)
       reconnectedWhileMounting = false
-      let busy = false
       try {
         const result = await api.mount({
           threadId,
@@ -143,21 +126,14 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
           revisionId: reference.revisionId,
           sourceHash: reference.sourceHash,
           appearance,
-          host,
           ...(botId && messageId ? { bot: { botId, messageId } } : {})
         })
-        if ('busy' in result) {
-          // Every slot holds an applet on screen: wait quietly (the card stays in its loading state) for one.
-          busy = true
-          if (!disposed) slotWaiters.add(retry)
-          return
-        }
         if (disposed) {
           await api.unmount({ runtimeId: result.runtimeId }).catch(() => {})
           return
         }
         runtime.current = result.runtimeId
-        shown = true
+        told = 'shown'
         setReadOnly(Boolean(result.readOnly))
         setSrc(result.src)
         report()
@@ -184,7 +160,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
         retryLoad()
       }
       // The card may have come back while a released page was still being replaced.
-      if (!busy && !disposed && !runtime.current && intersecting) void start()
+      if (!disposed && !runtime.current && near) void start()
     }
     const unsubscribeComputer = threadNode ? useComputersStore.subscribe((state, previous) => {
       if (!state.byNode[threadNode]?.online || previous.byNode[threadNode]?.online) return
@@ -193,7 +169,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     }) : undefined
     const intersection = new IntersectionObserver(
       (entries) => {
-        intersecting = entries.some((entry) => entry.isIntersecting)
+        near = entries.some((entry) => entry.isIntersecting)
         report()
         void start()
       },
@@ -208,16 +184,17 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       { root: scroller }
     )
     sight.observe(node)
+    document.addEventListener('visibilitychange', report)
     const unsubscribeAppearance = subscribeAppletAppearance((value) => {
       appearance = value
       const id = runtime.current
       if (id) void api.appearance({ runtimeId: id, appearance: value }).catch(() => {})
     })
     const receive = (event: AppletUiEvent) => {
-      if (event.type === 'released' || event.type === 'error') queueMicrotask(slotMayBeFree)
       if (event.runtimeId !== runtime.current) return
       if (event.type === 'released') {
         drop()
+        // It came back near the screen while main let its page go.
         void start()
         return
       }
@@ -251,16 +228,16 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     const unsubscribe = api.onEvent(receive)
     return () => {
       disposed = true
-      slotWaiters.delete(retry)
       intersection.disconnect()
       sight.disconnect()
+      document.removeEventListener('visibilitychange', report)
       unsubscribe()
       unsubscribeAppearance()
       unsubscribeComputer?.()
       clearTimeout(resizeTimer)
       const id = runtime.current
       runtime.current = null
-      if (id) void api.unmount({ runtimeId: id }).then(slotMayBeFree, () => {})
+      if (id) void api.unmount({ runtimeId: id }).catch(() => {})
       // The page is gone with its runtime; its webview goes too (another thread opened, Source replaced the preview).
       setSrc(null)
       setReady(false)

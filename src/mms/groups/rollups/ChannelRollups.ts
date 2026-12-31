@@ -28,7 +28,7 @@ const MAX_MESSAGES = 240
 const MAX_BYTES = 96 * 1024
 const ROSTER_TRIES = 3
 /** Messages the Groups client writes itself to hand a Group over. */
-const CONTROL = /^\[mousse:transfer:(offer|accept):v1\] /
+export const CONTROL = /^\[mousse:transfer:(offer|accept):v1\] /
 /** What nobody said: a summary of summaries would go on for ever where several schedules post in one channel. */
 const leftOut = ({ botId, text }: GroupPage['messages'][number]) => CONTROL.test(text) || (!botId && isScheduledSummary(text))
 
