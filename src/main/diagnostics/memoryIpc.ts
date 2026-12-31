@@ -46,13 +46,23 @@ function liveContents(): ContentsLike[] {
     let pid = 0
     try { pid = contents.getOSProcessId() } catch { continue }
     if (!pid) continue
-    const marked = webContentsRole(contents.id)
     const type = contents.getType()
+    // Electron calls the page of any view a window too: only a window's own page is one.
     const role: ContentsLike['role'] = devtools.has(contents.id) ? 'devtools'
-      : marked ?? (type === 'window' ? 'window' : type === 'webview' ? 'browser' : 'renderer')
+      : webContentsRole(contents.id) ?? (type === 'webview' ? 'browser' : BrowserWindow.fromWebContents(contents)?.webContents === contents ? 'window' : 'renderer')
     out.push({ pid, role, ...(role === 'browser' ? hostOf(contents) : {}) })
+    // Frames of other sites run in processes of their own, which belong to the page they are in.
+    if (role === 'browser') for (const framePid of framePidsOf(contents)) if (framePid !== pid) out.push({ pid: framePid, role, frame: true })
   }
   return out
+}
+
+function framePidsOf(contents: Electron.WebContents): Set<number> {
+  try {
+    return new Set(contents.mainFrame.framesInSubtree.map((frame) => frame.osProcessId).filter((pid) => pid > 0))
+  } catch {
+    return new Set()
+  }
 }
 
 /** The window an in-app browser tab shows in: a webview's host, or the window a browser view is attached to. */

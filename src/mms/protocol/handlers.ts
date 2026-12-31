@@ -144,6 +144,7 @@ import type { ProtocolEventType } from './types'
 import { imageAt, messagesAfter, messagesBefore, newestPage, withNewestImages, withoutImageBytes, withImageBudget } from './transcriptPaging'
 import { isOpenActivityRow } from '../run/restartNote'
 import { ROUTED_AGENT_READ, ROUTED_MESSAGES_PAGE_BYTES, ROUTED_PTY_MAX_COLS, ROUTED_PTY_MAX_ROWS, ROUTED_RUN_WAIT_MAX_MS, ROUTED_SEND_WINDOW_KEY, ROUTED_SNAPSHOT_MESSAGE_BYTES } from '../../shared/bridge/routed'
+import { jobResultOf } from '../bots/jobs'
 import { waitOnRun } from '../run/runWait'
 import { agentMessagesPage } from './agentMessagesPage'
 import { THREAD_RESULT_MAX_CHARS } from '../run/mcp/appTools/thread'
@@ -4297,7 +4298,8 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
       return waitOnRun({
         engine: ctx.mms.runEngine,
         waitingOnPerson: (id) => ctx.mms.questions.listPendingForThread(id).length,
-        queued: (id) => ctx.mms.orchestrator.queuedCount(id)
+        queued: (id) => ctx.mms.orchestrator.queuedCount(id),
+        reply: (id, ended) => jobResultOf(undefined, ctx.mms.orchestrator.visibleMessagesWithoutLoading(id), ended)
       }, { threadId, ...(runId ? { runId } : {}), timeoutMs, resultMaxChars: THREAD_RESULT_MAX_CHARS, signal })
     }
     case 'runs.effects': {

@@ -11,6 +11,8 @@ export interface RemoteWork {
   threadId: string
   runId: string
   starter: Starter
+  /** From before Mousse followed such runs: only a few of a computer's are read at once (`OLDER_AT_ONCE`). */
+  older?: true
 }
 
 /** How that run ended there; `gone`: its thread is no longer there. */
@@ -18,11 +20,16 @@ export interface RemoteWorkEnd {
   status: 'done' | 'failed' | 'stopped' | 'gone'
   result?: string
   stoppedBy?: BotJobStopCause
+  /** The run that ended for it, when a pause or restart had handed the work's run on. */
+  endedRunId?: string
   /** Whether the thread there goes on by itself after this run (`RunWaitReply.more`); undefined when that computer can't say. */
   more?: boolean
   /** The run it went on with, once there is one. */
   nextRunId?: string
 }
+
+/** Most older work of one computer read at once. */
+const OLDER_AT_ONCE = 2
 
 export interface RemoteWorkRunsDeps {
   /** The routed reads; undefined while this computer is not connected to its other computers. */
@@ -38,12 +45,12 @@ export interface RemoteWorkRunsDeps {
 
 /**
  * Follows the runs of bots' work on other computers to their end, one long read per run, so the end reaches the bot as a
- * thread's end here does, and goes on with the runs its subagents there start (`RemoteWorkEnd.nextRunId`). Apart from `RemoteWakeThreads`, which follows a thread for the wakes that wait on it: work waits
- * for one run, which may stand behind another. A computer that does not answer is asked again, backing off; one that
+ * thread's end here does, and goes on with the runs its subagents there start (`RemoteWorkEnd.nextRunId`). Apart from
+ * `RemoteWakeThreads`, which follows a thread for the wakes that wait on it: work waits for one run, which may stand behind another. A computer that does not answer is asked again, backing off; one that
  * refuses this computer is not asked again until Mousse restarts or the work gets a new run.
  */
 export class RemoteWorkRuns {
-  private readonly loops = new Map<string, AbortController>()
+  private readonly loops = new Map<string, { controller: AbortController; older?: string }>()
   private readonly refused = new Set<string>()
 
   constructor(private readonly deps: RemoteWorkRunsDeps) {}
@@ -53,8 +60,10 @@ export class RemoteWorkRuns {
     for (const item of work) {
       const key = `${item.jobId}:${item.runId}`
       if (this.loops.has(key) || this.refused.has(key)) continue
+      const older = item.older && parseQualifiedId(item.threadId)?.node
+      if (older && [...this.loops.values()].filter((loop) => loop.older === older).length >= OLDER_AT_ONCE) continue
       const controller = new AbortController()
-      this.loops.set(key, controller)
+      this.loops.set(key, { controller, ...(older ? { older } : {}) })
       void this.run(key, item, controller.signal)
         .catch((error: unknown) => console.warn('a bot\'s work on another computer stopped being followed', { threadId: item.threadId, error: error instanceof Error ? error.message : String(error) }))
         .finally(() => { this.loops.delete(key) })
@@ -62,7 +71,7 @@ export class RemoteWorkRuns {
   }
 
   stop(): void {
-    for (const controller of this.loops.values()) controller.abort()
+    for (const { controller } of this.loops.values()) controller.abort()
   }
 
   /** The work followed now (tests). */
@@ -105,7 +114,7 @@ export class RemoteWorkRuns {
         const { status } = reply.run
         const text = (value: unknown) => typeof value === 'string' ? value : undefined
         const stoppedBy = jobStopCauseOf({ status, outcome: { interruptedBy: text(reply.run.interruptedBy), restartCause: text(reply.run.restartCause) } })
-        this.deps.ended(work, { status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}),
+        this.deps.ended(work, { status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}), ...(reply.run.runId !== work.runId ? { endedRunId: reply.run.runId } : {}),
           ...(reply.more !== undefined ? { more: reply.more } : {}), ...(reply.nextRunId ? { nextRunId: reply.nextRunId } : {}) })
         // Its next run is followed as the work's own (`follow`). Until there is one, this run is looked at again.
         if (!reply.more || reply.nextRunId) return

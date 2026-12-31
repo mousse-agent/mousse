@@ -51,6 +51,8 @@ export type Written = Pick<Outgoing, 'groupName' | 'channelName'> & { saved?: nu
 /** Tried again quietly for this long before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
+/** For what waits for an update of Mousse, which can take days. */
+const BEHIND_LONGEST_MS = 5 * 60_000
 /** How long until MMS is asked once more to keep that a message was given up. */
 const REMARK_MS = 30_000
 const WRITTEN_LIMIT = 500
@@ -67,6 +69,8 @@ export function createGroupOutbox(
     send(input: GroupSend, saved: boolean): Promise<GroupReceipt>
     sent(channel: string): void
     denied(channel: string): void
+    /** Mousse is too old for this Group: its messages wait for the update as long as it takes. */
+    behind?(groupId: string): boolean
     /** A message was given up. The channel may not be on screen. */
     failed(channel: string, maybe: boolean): void
     /** A saved message was given up, or its owner sends it again: it counts once this worked. */
@@ -237,7 +241,8 @@ export function createGroupOutbox(
         let code: string | undefined = 'offline'
         // It failed while its files were uploaded: the message itself never went out.
         let before = false
-        const expired = () => Date.now() - message.since >= GIVE_UP_MS
+        const behind = () => port.behind?.(input.groupId) === true
+        const expired = () => !behind() && Date.now() - message.since >= GIVE_UP_MS
         if (!held && !store.getState().missing.has(channel) && !refusing.has(input.groupId) && !refusing.has(channel) && port.online() && !(message.waited && expired())) {
           change(channel, id, { maybe: true })
           const started = Date.now()
@@ -293,7 +298,8 @@ export function createGroupOutbox(
           }
           continue
         }
-        await pause(RETRY_MS[Math.min(tries++, RETRY_MS.length - 1)]!)
+        const longest = RETRY_MS.length - 1
+        await pause(behind() ? Math.min(RETRY_MS[longest]! * 2 ** tries++, BEHIND_LONGEST_MS) : RETRY_MS[Math.min(tries++, longest)]!)
         // Every message here waited, also one written meanwhile.
         waitedAll(channel)
       }

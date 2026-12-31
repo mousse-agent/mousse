@@ -111,4 +111,21 @@ describe('a bot wake on a thread on another computer', () => {
     expect(ended).toHaveBeenCalledWith(id, expect.objectContaining({ status: 'completed', runId: 'r10' }))
     threads.stop()
   })
+
+  it('a thread whose subagents still work there is not done, though it runs nothing itself', async () => {
+    const id = 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'
+    const { threads, ended } = follower([
+      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
+      { status: 'finished', run: { runId: 'r9', status: 'completed' }, more: true },
+      { status: 'idle', more: true },
+      { status: 'idle', more: true },
+      { status: 'idle', more: false }
+    ])
+    const seen: Array<boolean | undefined> = []
+    ended.mockImplementation(() => { seen.push(threads.state(id)?.busy) })
+    await threads.prime(id, 'local')
+    await until(() => seen.length >= 2)
+    expect(seen).toEqual([true, false])
+    threads.stop()
+  })
 })

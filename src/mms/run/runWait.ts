@@ -46,7 +46,7 @@ export interface RunWaitReply {
   resultText?: string
   resultChars?: number
   /**
-   * With `finished`: whether the thread goes on by itself after that run, as subagents of it still work or what one told it
+   * With `finished` or `idle`: whether the thread goes on by itself (after that run), as subagents of it still work or what one told it
    * starts its next turn. A computer before this field leaves it out: then it is not known.
    */
   more?: boolean
@@ -60,6 +60,8 @@ export interface RunWaitDeps {
   waitingOnPerson(threadId: string): number
   /** Messages waiting in the thread's queue. */
   queued(threadId: string): number
+  /** What run `runId` replied, from the thread's transcript: for a run the thread went on with by itself, whose text is not kept apart. */
+  reply?(threadId: string, runId: string): string | undefined
   /** How often a wait looks for a request that waits on a person (they are not run events). */
   pollMs?: number
 }
@@ -135,7 +137,7 @@ export async function waitOnRun(
   }
 
   const finished = (run: RunRecord): RunWaitReply => {
-    const text = readRunResultText(engine.store, threadId, run.runId)
+    const text = readRunResultText(engine.store, threadId, run.runId) ?? (GOES_ON_SOURCES.has(run.source) ? deps.reply?.(threadId, run.runId) : undefined)
     const cut = text !== undefined && text.length > request.resultMaxChars
     return {
       status: 'finished',
@@ -172,7 +174,7 @@ export async function waitOnRun(
     if (run && requests > 0) return { status: 'needs_input', run: runView(run), ...ancestors, needsInput: { requests }, ...(continuedFrom ? { continuedFrom } : {}) }
     if (!run) {
       const queued = deps.queued(threadId)
-      if (queued === 0) return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}) }
+      if (queued === 0) return { status: 'idle', ...(requests > 0 ? { needsInput: { requests } } : {}), more: nextTurnComes(engine.store, threadId) }
       return final ? { status: 'timeout', pending: 'queued_message' } : undefined
     }
     if (!final) return undefined
