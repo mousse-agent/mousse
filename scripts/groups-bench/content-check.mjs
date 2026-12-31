@@ -13,7 +13,7 @@ import { parseArgs } from 'node:util'
 import { crc32, deflateSync } from 'node:zlib'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
-import { GnomeKeyring } from './keyring.mjs'
+import { keyringHere } from './keyring.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { Server } from './server.mjs'
 
@@ -70,7 +70,7 @@ const must = (ok, why) => {
 const refusal = (promise) => promise.then(() => 'answered', (error) => error.code ?? error.message)
 
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
-const keyring = new GnomeKeyring({ home: place('k'), log: log('keyring') })
+const keyring = keyringHere({ home: place('k'), log: log('keyring') })
 let desktop, mina, sam
 let noKeyring
 const picture = (name) => desktop.picture(join(out, name + '.png'))
@@ -89,7 +89,6 @@ async function doubleClick(spot) {
     await mouse('mouseReleased', spot, count)
   }
 }
-const replyingTo = () => desktop.js(`document.querySelector('.group-input-area .composer-reply-text')?.textContent ?? ''`)
 
 try {
   await check('the server, the Group and three people are there', async () => {
@@ -241,22 +240,23 @@ try {
       must((await ask('groups.open', { channelId })).messages.filter((m) => m.text === 'The oven plan').length === 1, 'it is there more than once')
     })
 
-    await check('a double-click on a message, and beside it, replies to it', async () => {
-      const words = row(question) + ' .group-message-text'
-      await desktop.js(`document.querySelector(${JSON.stringify(words)}).scrollIntoView({ block: 'center' })`)
-      await doubleClick(await spotOf(words, 0.3))
-      await until('the reply shows', 5000, async () => (await replyingTo()).startsWith('Mina: Which poster') || undefined)
-      must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
-      const lines = await desktop.js(`(() => {
-        const box = (part) => document.querySelector('.group-input-area ' + part).getBoundingClientRect()
-        return { reply: box('.composer-reply').bottom, field: box('textarea').top }
-      })()`)
-      must(lines.reply <= lines.field + 1, `the reply is beside the text box, not over it: ${JSON.stringify(lines)}`)
-      await picture('content-6-double-click-reply')
-      await desktop.click('Cancel reply')
+    await check('a double-click beside a message opens its replies, and those of both people stand under it', async () => {
+      const panel = '.group-replies-panel'
+      const said = () => desktop.js(`[...document.querySelectorAll('${panel} .group-message-text')].map((x) => x.innerText)`)
       await doubleClick(await spotOf(row(question), 0.97))
-      await until('the reply shows', 5000, async () => (await replyingTo()).startsWith('Mina: Which poster') || undefined)
-      await desktop.click('Cancel reply')
+      await until('the replies are open, with the keyboard in their box', 5000, async () => (await desktop.js(`!!document.activeElement?.closest('${panel}')`)) || undefined)
+      await desktop.send('Input.insertText', { text: 'The blue one' })
+      await desktop.press('Enter', 13)
+      const got = await until('Mina has it', 20_000, async () => (await ask('groups.open', { channelId, parentId: question })).messages.find((m) => m.text === 'The blue one'))
+      must(got.parentId === question && !got.alsoInChannel, 'Mina reads ' + JSON.stringify(got))
+      must(!(await ask('groups.open', { channelId })).messages.some((m) => m.text === 'The blue one'), 'the reply stands in the channel too')
+      await say('Then I print it', { parentId: question })
+      await until('it comes into the open replies', 20_000, async () => (await said()).includes('Then I print it') || undefined)
+      await until('the message says how many there are', 5000, async () => (await desktop.js(`document.querySelector('.group-conversation ${row(question)} .group-replies-line')?.innerText.includes('2 replies')`)) || undefined)
+      await picture('content-6-replies')
+      await desktop.press('Escape', 27)
+      await say('Tomorrow', { parentId: question })
+      await until('a new one is counted once they are closed', 20_000, async () => (await desktop.js(`document.querySelector('${row(question)} .group-replies-line').innerText.includes('1 new')`)) || undefined)
     })
     await check('selected words can be read aloud or replied to, and only they are quoted', async () => {
       const words = row(question) + ' .group-message-text'
@@ -290,7 +290,7 @@ try {
       await desktop.press('Backspace', 8)
     })
 
-    await check('in a bot chat too, a double-click on a message, and beside it, replies to it', async () => {
+    await check('in a bot chat too, a double-click beside a message replies to it', async () => {
       // No AI is connected, so the bot answers nothing and nobody outside is asked. Jo's own message is enough.
       const { bot } = await desktop.request('bots.create', { look: { colour: 'teal', accessory: 'glasses' }, name: 'Oven helper', description: 'Knows the oven', clientRequestId: id() })
       const open = `[...document.querySelectorAll('.bot-row')].find((x) => x.innerText.includes('Oven helper') && x.checkVisibility())`
@@ -303,15 +303,12 @@ try {
       const mine = `.bot-conversation article.bot-you:not(.is-pending)`
       await until('the message is there and can be replied to', 20_000, async () => (await desktop.js(`!!document.querySelector('${mine} [data-reply-action]')`)) || undefined)
       const pill = () => desktop.js(`document.querySelector('.bot-input-area .bot-replying')?.innerText ?? ''`)
-      for (const [where, selector, x] of [['on it', mine + ' .bot-markdown', 0.5], ['beside it', mine, 0.05]]) {
-        await sleep(400)
-        await doubleClick(await spotOf(selector, x))
-        await until(`the reply shows after a double-click ${where}`, 5000, async () => (await pill()).includes('When does the new oven') || undefined)
-        must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
-        await picture(where === 'on it' ? 'content-12-bot-double-click' : 'content-13-bot-double-click-beside')
-        await desktop.click('Don\'t reply to this message')
-        await until('the reply is taken back', 5000, async () => !(await pill()) || undefined)
-      }
+      await doubleClick(await spotOf(mine, 0.05))
+      await until('the reply shows', 5000, async () => (await pill()).includes('When does the new oven') || undefined)
+      must(!(await desktop.has('Reply to the selected text')), 'the bar for selected text opened too')
+      await picture('content-12-bot-double-click')
+      await desktop.click('Don\'t reply to this message')
+      await until('the reply is taken back', 5000, async () => !(await pill()) || undefined)
       must(bot?.id, 'the bot was not made')
       await desktop.openChannel(GROUP, 'design')
     })

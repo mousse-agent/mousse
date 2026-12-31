@@ -49,6 +49,7 @@ export class Keyring {
 
   async start() {
     const { home, address, log } = this
+    mkdirSync(home, { recursive: true, mode: 0o700 })
     // Nothing is started by name: what is not started here does not exist for the app.
     writeFileSync(join(home, 'bus.conf'), `<busconfig><type>session</type><listen>${address}</listen><auth>EXTERNAL</auth>
       <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>`)
@@ -88,3 +89,6 @@ export class GnomeKeyring extends Keyring {
     })
   }
 }
+
+/** For a script that runs with either: the one this computer has. */
+export const keyringHere = (options) => new (existsSync('/usr/bin/gnome-keyring-daemon') ? GnomeKeyring : Keyring)(options)

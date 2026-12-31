@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util'
 import { encodeCbor } from './cbor.mjs'
 import { Desktop } from './desktop.mjs'
 import { NativeDevice } from './device.mjs'
-import { GnomeKeyring } from './keyring.mjs'
+import { keyringHere } from './keyring.mjs'
 import { Failed, sleep, until } from './lib.mjs'
 import { reading, same } from './reading.mjs'
 import { Relay } from './relay.mjs'
@@ -94,7 +94,7 @@ const refusal = (promise) => promise.then(() => 'answered', (error) => error.cod
 
 const server = new Server({ binary: resolve(option.server), folder: place('server'), log: log('server') })
 const way = new Relay({ device: 'app', server })
-const keyring = new GnomeKeyring({ home: place('k'), log: log('keyring') })
+const keyring = keyringHere({ home: place('k'), log: log('keyring') })
 let desktop, mina, sam, skipped
 const picture = (name) => desktop.picture(join(out, name + '.png'))
 

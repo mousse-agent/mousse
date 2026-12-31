@@ -4,8 +4,11 @@
 //!
 //! Group 0 is the busy one, Group 1 the quiet one, and the others send once at the end. In each, member 0 writes and
 //! members 1 to `people` listen.
-use spaces_client::{now, pin, Endpoint, Error, Event, Subscription};
-use spaces_core::{wire::Message, Command, Id, PublicKey};
+use spaces_client::{messages::Text, now, pin, Endpoint, Error, LiveEvent, Subscription};
+use spaces_core::{
+    wire::{messages::Place, Message},
+    Command, Id, PublicKey,
+};
 use spaces_store::{GroupLimits, Service, SoftwareKey};
 use std::{
     collections::HashMap,
@@ -181,14 +184,17 @@ impl Listener {
         format!("member {} of Group {}", self.member, self.group.index)
     }
 
-    async fn join(&self, after: u64) -> Subscription {
+    /// Goes on from `place`, or from now, with the number of the newest message it was told of.
+    async fn join(&self, place: Option<Place>, told: usize) -> Subscription {
         let key = device(self.group.index, self.member);
         let joined = async {
             let client = self.shared.server.open(&key, self.group.id).await?;
-            client.subscribe(&[(self.group.channel, after)]).await
+            client.watch(&[(self.group.channel, place)], None).await
         };
         match joined.await {
-            Ok((subscription, heads)) if heads[0] >= after => subscription,
+            Ok((subscription, watched)) if watched[0].head >= told as u64 && !watched[0].reset => {
+                subscription
+            }
             Ok(_) => fail(format!(
                 "{} was told of fewer messages than it has",
                 self.name()
@@ -215,16 +221,11 @@ impl Listener {
         let mut rejoins = vec![];
         loop {
             let event = tokio::select! {
-                event = subscription.next() => event,
+                event = subscription.next_live() => event,
                 _ = over.changed() => return (times, rejoins),
             };
-            let (channel, seq, message) = match event {
-                Ok(Event::Message {
-                    channel,
-                    seq,
-                    message,
-                    ..
-                }) => (channel, seq, message),
+            let (place, posts) = match event {
+                Ok(LiveEvent::Messages { place, posts, .. }) => (place, posts),
                 Ok(_) => continue,
                 Err(error) => fail(format!(
                     "{} lost its connection after {} messages: {error}",
@@ -233,38 +234,43 @@ impl Listener {
                 )),
             };
             let at = Instant::now();
-            let i = times.len();
-            let next = (self.group.history + i + 1) as u64;
-            if i == self.expected {
-                fail(format!(
-                    "{} got one more message than was sent, number {seq}: {:?}",
-                    self.name(),
-                    message.text
-                ));
+            // The place covers all of these messages, so it leaves after the last one.
+            let mut leaves = false;
+            for post in posts {
+                let i = times.len();
+                let next = (self.group.history + i + 1) as u64;
+                let (seq, said) = (post.seq, post.said.map(|said| said.text));
+                if i == self.expected {
+                    fail(format!(
+                        "{} got one more message than was sent, number {seq}: {said:?}",
+                        self.name()
+                    ));
+                }
+                if post.channel != self.group.channel || post.wrote.author != writer {
+                    fail(format!(
+                        "{} got a message of another channel or sender, number {seq}",
+                        self.name()
+                    ));
+                }
+                if seq != next
+                    || said != Ok(Text::Whole(text(&self.shared.run, self.group.index, i)))
+                {
+                    fail(format!(
+                        "{} got another message than was due as number {next}. It has number {seq} and says {said:?}",
+                        self.name()
+                    ));
+                }
+                times.push(at);
+                self.got.store(times.len(), Relaxed);
+                self.shared.missing.fetch_sub(1, Relaxed);
+                leaves |= self.leaves(times.len());
             }
-            if channel != self.group.channel
-                || message.group != self.group.id
-                || message.author != writer
-            {
-                fail(format!(
-                    "{} got a message of another channel or sender, number {seq}",
-                    self.name()
-                ));
-            }
-            if seq != next || message.text != text(&self.shared.run, self.group.index, i) {
-                fail(format!(
-                    "{} got another message than was due as number {next}. It has number {seq} and says {:?}",
-                    self.name(),
-                    message.text
-                ));
-            }
-            times.push(at);
-            self.got.store(times.len(), Relaxed);
-            self.shared.missing.fetch_sub(1, Relaxed);
-            if self.leaves(times.len()) {
+            if leaves {
                 drop(subscription);
                 sleep(AWAY).await;
-                subscription = self.join(seq).await;
+                subscription = self
+                    .join(Some(place), self.group.history + times.len())
+                    .await;
                 rejoins.push(Rejoin {
                     member: self.member,
                     after: times.len(),
@@ -419,7 +425,7 @@ fn run(options: &Options) {
                             got: Arc::default(),
                         };
                         place.spawn(async move {
-                            (listener.join(group_start(&listener.group)).await, listener)
+                            (listener.join(None, listener.group.history).await, listener)
                         })
                     })
                     .collect();
@@ -581,10 +587,6 @@ fn run(options: &Options) {
         fs::write(out.join("phases.jsonl"), rows.concat()).unwrap();
         println!("written");
     });
-}
-
-fn group_start(group: &Group) -> u64 {
-    group.history as u64
 }
 
 /// One line for each message: when it was due, sent and acknowledged, and when its copies arrived. `arrived` has them in
