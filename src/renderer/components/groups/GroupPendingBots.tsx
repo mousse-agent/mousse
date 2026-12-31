@@ -10,7 +10,7 @@ import {
 } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
-import { RosterAvatar } from './GroupEditors'
+import { GroupBotFace } from './GroupFace'
 
 /**
  * Bots waiting for their owner's approval, which a moderator can withdraw. An older Mousse can still approve one. That
@@ -71,7 +71,7 @@ export function GroupPendingBots({ view }: { view: GroupView }) {
           {bots.map((bot) => (
             <SettingsRow
               key={bot.botId}
-              leading={<RosterAvatar name={bot.name} bot />}
+              leading={<GroupBotFace bot={bot} />}
               title={bot.name}
               description={group.members.find((m) => m.memberId === bot.ownerMemberId)?.name ?? bot.ownerMemberId}
               control={

@@ -1,8 +1,7 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useStore, type StoreApi } from 'zustand'
 import type { BotWatcherCard } from '../../../shared/bots/personal/cards'
 import type { BotChip } from '../../../shared/bots/personal/chat'
-import { BOT_COLOUR_HEX, normalizeBotLook } from '../../../shared/bots/personal/look'
 import { groupLine } from '../../../shared/groupWords'
 import { readGroupQuestion } from '../../../shared/groupQuestions'
 import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, groupMessageTooLong, type GroupInfo, type GroupPage, type GroupSend, type GroupSummary } from '../../../shared/groups'
@@ -20,14 +19,12 @@ import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
 import { jumpToMessage } from '../bots/botMessageJump'
 import { replyOnRow } from '../bots/replyGesture'
-import { BotFace } from '../bots/face/BotFace'
 import { placeMessages } from '../bots/messageGroups'
-import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import type { ComposerKeyHint } from '../PastedKeyHint'
 import { showToast } from '../ui/Toast'
 import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
-import { parseWireBotLook } from './groupBotLooks'
+import { GroupBotFace, PersonFace } from './GroupFace'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
@@ -41,7 +38,6 @@ import { BotReactionBar } from '../bots/BotReactions'
 import { GroupMessageText } from './GroupMessageText'
 import { GroupQuestionCard, groupQuestionsOf, type GroupQuestions } from './GroupQuestionCard'
 import '../../styles/bots.css'
-import '../../styles/botTag.css'
 import '../../styles/group-rows.css'
 
 /** Optional bot run details attached to a Group bot message when supplied. */
@@ -115,51 +111,6 @@ export function quotedMessage(quote: string, earlier: readonly GroupDisplayMessa
 export function lastOwnWords(messages: readonly GroupDisplayMessage[] | undefined, outgoing: readonly Outgoing[] | undefined, me: string): string | undefined {
   const text = outgoing?.at(-1)?.input.text ?? [...(messages ?? [])].reverse().find((m) => !m.botId && m.memberId === me && !isTransferControlMessage(m.text))?.text
   return text && sentMessageWords(text)
-}
-
-function MentionChips({
-  mentions,
-  group
-}: {
-  mentions: readonly string[]
-  group: Pick<GroupInfo, 'members' | 'bots'>
-}) {
-  if (!mentions.length) return null
-  return (
-    <span className="chat-network-mentions">
-      {mentions.map((id) => {
-        const bot = group.bots.find((b) => b.botId === id)
-        if (bot) {
-          const look = parseWireBotLook(bot.look)
-          if (look) {
-            return (
-              <span
-                key={id}
-                className="bot-tag is-group"
-                style={{ '--tag-colour': BOT_COLOUR_HEX[normalizeBotLook(look).colour] } as CSSProperties}
-              >
-                <span className="bot-tag-face" aria-hidden>
-                  <BotFace look={look} state="idle" size={16} view="head" still />
-                </span>
-                <span className="bot-tag-name">{bot.name}</span>
-              </span>
-            )
-          }
-          return (
-            <span key={id} className="bot-tag is-gone">
-              {bot.name}
-            </span>
-          )
-        }
-        const member = group.members.find((m) => m.memberId === id)
-        return (
-          <span key={id} className="bot-tag is-gone">
-            {member?.name ?? id}
-          </span>
-        )
-      })}
-    </span>
-  )
 }
 
 /** Under a message that could not be delivered. Until then only a clock says it is on its way. */
@@ -251,9 +202,7 @@ function GroupMessageRow({
   // The line that stands in for files is for an app that shows none.
   const text = message.fallback ? '' : message.text
   const isOwn = !isBot && message.memberId === group.myMemberId
-  const senderBot = message.botId ? group.bots.find((b) => b.botId === message.botId) : undefined
   const sender = senderName(message, group)
-  const senderLook = isBot ? parseWireBotLook(senderBot?.look) : undefined
   // Bot run details only ever show for bot messages that carry them; person messages never show them.
   const runMeta = isBot ? message.botRun : undefined
   const reply = () => onReply({ messageId: message.messageId, sender, text: replyOpening(groupLine(ownWords(message, drafts))) })
@@ -282,7 +231,7 @@ function GroupMessageRow({
       data-row={rowKey}
     >
       <div className="group-row-side">
-        {!starts ? time : senderLook ? <BotFace look={senderLook} state="idle" size={32} view="head" still /> : <ChatAvatar name={sender} />}
+        {!starts ? time : message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
       </div>
       <div className="group-row-body">
         {starts && (
@@ -298,7 +247,7 @@ function GroupMessageRow({
           )}
           {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
           <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
-            <GroupMessageText text={asked ? asked.lead : text} by={isBot ? 'bot' : isOwn ? 'me' : 'person'} onShowQuote={onShowQuote} />
+            <GroupMessageText text={asked ? asked.lead : text} by={isBot ? 'bot' : isOwn ? 'me' : 'person'} named={mentions} group={group} onShowQuote={onShowQuote} />
           </div>
           {asked && (
             <GroupQuestionCard
@@ -307,7 +256,6 @@ function GroupMessageRow({
               settlement={questions.settled.get(message.messageId)}
             />
           )}
-          {!!mentions?.length && <MentionChips mentions={mentions} group={group} />}
           {stepsOpen && hasSteps && (
             <BotSteps botId={message.botId!} chips={runMeta?.chips ?? []} commands={runMeta?.commands} />
           )}

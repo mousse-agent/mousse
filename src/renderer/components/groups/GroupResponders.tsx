@@ -9,12 +9,11 @@ import { MenuButton, type MenuItem } from '../changes/MenuButton'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { Select } from '../ui/Select'
-import { parseWireBotLook } from './groupBotLooks'
 import { openBotSheet } from './GroupBotSheet'
 import { useChannelAudience } from './GroupAudience'
 import { CHECKING, readerWords } from './readerWords'
 import { GroupBotWizard } from './GroupBotWizard'
-import { RosterAvatar } from './GroupEditors'
+import { GroupBotFace } from './GroupFace'
 import { GroupFact, GroupPane } from './GroupPane'
 import { sameNames } from './sameNames'
 import { canAddBot, INSTRUCTIONS_MAX, useGroupResponders, type GroupResponders } from './useGroupResponders'
@@ -104,7 +103,7 @@ export function GroupBots({
           <SettingsRow
             key={b.botId}
             className={b.inactive ? 'is-inactive' : undefined}
-            leading={<RosterAvatar name={b.name} bot look={parseWireBotLook(b.look)} />}
+            leading={<GroupBotFace bot={b} />}
             title={b.name}
             description={
               about.length

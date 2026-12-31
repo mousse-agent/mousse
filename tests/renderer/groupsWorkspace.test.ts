@@ -386,8 +386,8 @@ it('shows mention highlights on live-arrived messages', async () => {
   await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2', mentions: ['build'], messageId: 'second' })
   const articles = [...host.querySelectorAll('article.chat-participant-message')]
   expect(articles).toHaveLength(2)
-  expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
-  expect(articles[1].querySelector('.chat-network-mentions')?.textContent).toBe('Build')
+  expect(articles[0].querySelector('.bot-tag')).toBeNull()
+  expect(articles[1].querySelector('.bot-tag')?.textContent).toBe('@Build')
 })
 
 it('requests bot looks and message metadata when the client advertises them', async () => {
@@ -422,8 +422,8 @@ it('shows no live mention highlight when the message at that sequence has anothe
   await push({ groupId: 'atlas', channelId: 'design', reason: 'message', head: '2', mentions: ['build'], messageId: 'other' })
   const articles = [...host.querySelectorAll('article.chat-participant-message')]
   expect(articles).toHaveLength(2)
-  expect(articles[0].querySelector('.chat-network-mentions')).toBeNull()
-  expect(articles[1].querySelector('.chat-network-mentions')).toBeNull()
+  expect(articles[0].querySelector('.bot-tag')).toBeNull()
+  expect(articles[1].querySelector('.bot-tag')).toBeNull()
 })
 
 it('shows nothing of a Group whose watch ends with lost access, and lets the watch go', async () => {

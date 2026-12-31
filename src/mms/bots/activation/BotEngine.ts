@@ -16864,8 +16864,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /** A bot's name as its owner set it, for the running list; undefined when it is gone. */
   botName(botId: string): string | undefined {
+    return this.shownAs(botId)?.name
+  }
+
+  /** How the bot looks now, read like its name. */
+  botLook(botId: string): KnownBotLook | undefined {
+    const shown = this.shownAs(botId)
+    return shown && normalizeBotLook(shown.look)
+  }
+
+  private shownAs(botId: string): BotDefinition | undefined {
     const row = this.store.registry(botId)
-    return row?.revision ? this.host.definitions.revision(row.botId, row.revision)?.name : undefined
+    return row?.revision ? this.host.definitions.revision(row.botId, row.revision) : undefined
   }
 
   /** The bot's background commands running now (`watch_list`, the chat's Background work). */
