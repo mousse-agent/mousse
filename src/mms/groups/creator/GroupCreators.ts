@@ -1,0 +1,171 @@
+import { createHash } from 'node:crypto'
+import * as fs from 'node:fs'
+import { join } from 'node:path'
+import type { GroupCreatorShown } from '../../../shared/groupCreator'
+import type { GroupInfo } from '../../../shared/groups'
+import { atomicWriteFileSync, fsyncDirectorySync } from '../../data/AtomicFs'
+import { ensurePrivateDirectory } from '../../data/privateAcl'
+import type { SecretCodec } from '../../providers/secretCodec'
+import { refusal } from '../bots/responderWire'
+
+export interface GroupCreatorsDeps {
+  profileId: string
+  /** A folder of its own. */
+  root: string
+  codec: () => SecretCodec
+  /** Whose Groups the client holds now. Undefined while that can't be told. */
+  owner: () => string | undefined
+  groups: { call(method: 'groups.info', input: { groupId: string }): Promise<GroupInfo> }
+  /** Which personal bot this computer runs as that bot of that Group. */
+  personal: (groupId: string, botId: string) => string | undefined
+  changed: (groupId: string) => void
+}
+type Creator = { botId: string; mousseBotId: string; memberId: string; since: number }
+/** `used`: the setup steps that gave it. One that runs again brings back nothing that was ended since. */
+type Kept = { v: 1; profile: string; account: string; groupId: string; version: number; creator?: Creator; used: string[] }
+/** Whether a bot has it, as checked now. `still` says at any later moment whether that holds: look right before an effect. */
+export type CreatorProof = { version: number; still(): boolean }
+
+const digest = (text: string) => createHash('sha256').update(text).digest('hex')
+
+/**
+ * Which bot made each Group of this account, with its owner's yes on the setup's card.
+ *
+ * - Only an approved setup that made the Group gives it, to the bot that proposed that setup, under the ID it got there.
+ *   No bot, tool, window or other computer can give it, and a Group that was there before has none.
+ * - It holds only while the person who agreed owns the Group, and the bot is theirs, active and run by this computer.
+ * - It is that bot's alone. It passes to no bot it gives work to, and to nobody who asks it something.
+ */
+export class GroupCreators {
+  /** Counts what changed here, so a proof from before it says no. */
+  private turn = 0
+
+  constructor(private readonly deps: GroupCreatorsDeps) {}
+
+  /**
+   * Whether that bot made that Group and still has its owner's say there. Undefined: it has not. Throws while it can't be
+   * told, which is never a yes. Ask only for a turn that the owner's own words began.
+   */
+  async check(groupId: string, botId: string): Promise<CreatorProof | undefined> {
+    const account = this.mine()
+    const turn = this.turn
+    const kept = this.load(account, groupId)
+    const creator = kept?.creator
+    if (!creator || creator.botId !== botId) return undefined
+    const holds = () => this.turn === turn && this.deps.owner() === account && this.deps.personal(groupId, botId) === creator.mousseBotId
+    if (!holds()) return undefined
+    const info = await this.deps.groups.call('groups.info', { groupId })
+    if (info.groupId !== groupId || info.role !== 'owner' || info.myMemberId !== creator.memberId) return undefined
+    if (!info.bots.some((bot) => bot.botId === botId && bot.ownerMemberId === creator.memberId && !bot.inactive)) return undefined
+    if (!holds()) return undefined
+    return { version: kept.version, still: holds }
+  }
+
+  /** The step of an approved setup that made this Group. The same step again changes nothing, also after it was ended. */
+  give(input: { account: string; groupId: string; memberId: string; botId: string; mousseBotId: string; opId: string }, still: () => boolean, now = Date.now()): void {
+    const { account, groupId, memberId, botId, mousseBotId, opId } = input
+    if (!still() || this.mine() !== account) throw refusal('withdrawn')
+    const kept = this.load(account, groupId) ?? { v: 1, profile: this.deps.profileId, account, groupId, version: 0, used: [] }
+    if (kept.used.includes(opId)) return
+    // A Group is made once, so it has one of these at most.
+    if (kept.used.length) throw refusal('access_denied')
+    this.save({ ...kept, version: kept.version + 1, creator: { botId, mousseBotId, memberId, since: now }, used: [opId] })
+  }
+
+  shown(groupId: string): GroupCreatorShown {
+    const account = this.mine()
+    try {
+      const creator = this.load(account, groupId)?.creator
+      return { account, ...(creator ? { creator: { botId: creator.botId, since: creator.since } } : {}) }
+    } catch {
+      return { account, unreadable: true }
+    }
+  }
+
+  /** The owner takes it away. What can't be read is taken away too: its place is kept, so nothing gives it again. */
+  end({ groupId, account, botId }: { groupId: string; account: string; botId?: string }): void {
+    if (this.mine() !== account) throw refusal('stale_revision')
+    let kept: Kept | undefined
+    try {
+      kept = this.load(account, groupId)
+    } catch {
+      if (botId !== undefined) throw refusal('storage_unavailable')
+      kept = { v: 1, profile: this.deps.profileId, account, groupId, version: 1, used: ['unreadable'] }
+    }
+    if (!kept) return
+    if (kept.creator && kept.creator.botId !== botId) throw refusal('stale_revision')
+    const { creator: _, ...rest } = kept
+    this.save({ ...rest, version: kept.version + 1 })
+  }
+
+  /** The profile left or deleted that Group. */
+  left(groupId: string): void {
+    const account = this.deps.owner()
+    this.turn++
+    if (account === undefined) return
+    try {
+      fs.rmSync(this.fileOf(account, groupId), { force: true, maxRetries: 3, retryDelay: 20 })
+      fsyncDirectorySync(this.deps.root)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.warn('[groups] who made a Group could not be forgotten')
+    }
+  }
+
+  private mine(): string {
+    const account = this.deps.owner()
+    if (account === undefined) throw refusal('unavailable')
+    return account
+  }
+
+  private fileOf(account: string, groupId: string): string {
+    return join(this.deps.root, `${digest(JSON.stringify([this.deps.profileId, account, groupId])).slice(0, 32)}.sealed`)
+  }
+
+  private vault(): SecretCodec {
+    let codec: SecretCodec | undefined
+    try {
+      codec = this.deps.codec()
+    } catch {
+      // Answered below, as without one.
+    }
+    if (!codec?.osProtected?.()) throw refusal('unprotected')
+    return codec
+  }
+
+  /** Throws when what is there can't be read: that is not the same as nothing. */
+  private load(account: string, groupId: string): Kept | undefined {
+    let sealed: Buffer
+    try {
+      sealed = fs.readFileSync(this.fileOf(account, groupId))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw refusal('storage_unavailable')
+    }
+    try {
+      const [sum, text] = JSON.parse(this.vault().decrypt(sealed) ?? '[]') as string[]
+      const kept = typeof text === 'string' && digest(text) === sum ? JSON.parse(text) as Kept : undefined
+      if (kept?.v === 1 && kept.profile === this.deps.profileId && kept.account === account && kept.groupId === groupId &&
+          Number.isSafeInteger(kept.version) && Array.isArray(kept.used)) return kept
+    } catch {
+      // Answered below.
+    }
+    throw refusal('storage_unavailable')
+  }
+
+  private save(kept: Kept): void {
+    const codec = this.vault()
+    // Whatever becomes of the write, nobody goes on with a proof from before it.
+    this.turn++
+    try {
+      const text = JSON.stringify(kept)
+      const sealed = codec.encrypt(JSON.stringify([digest(text), text]))
+      if (!sealed) throw new Error('not encrypted')
+      ensurePrivateDirectory(this.deps.root)
+      atomicWriteFileSync(this.fileOf(kept.account, kept.groupId), sealed, { mode: 0o600 })
+    } catch (error) {
+      console.warn('[groups] who made a Group could not be saved', { code: (error as NodeJS.ErrnoException)?.code ?? 'vault' })
+      throw refusal('storage_unavailable')
+    }
+    this.deps.changed(kept.groupId)
+  }
+}
