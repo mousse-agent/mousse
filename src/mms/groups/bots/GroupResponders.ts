@@ -1193,7 +1193,7 @@ export class GroupResponders {
         if (row.allowed !== true) return this.passed('not allowed')
         const { personal } = run.kept
         // Words of a bot from another channel, or that only may be, ask nobody here: they have none of the owner's say.
-        const passedOn = !from && !!this.deps.handoffs && this.deps.handoffs.originOf({ groupId, messageId, text: row.text }).kind !== 'none'
+        const passedOn = this.passedOn(run, row)
         const asks = !passedOn && (await this.asks())
         if (!still()) continue
         // A bot that reporting lines were set for asks others only along them. A change of them is another grant.
@@ -1412,7 +1412,7 @@ export class GroupResponders {
     const lone = alone
     // What it read elsewhere holds for this check of the question only: any change since has both done again.
     // Work from another channel gets none of it: its result is read where the owner never agreed to show that.
-    const passedOn = !!this.deps.handoffs && this.deps.handoffs.originOf({ groupId: run.kept.groupId, messageId, text }).kind !== 'none'
+    const passedOn = this.passedOn(run, mention)
     const elsewhere = botId || passedOn || (mine && delegated) || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit), run.over.signal)
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false
@@ -1434,7 +1434,7 @@ export class GroupResponders {
     }
     const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
-    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), ...(mine && delegated ? { delegated: true as const } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
+    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), ...((mine && delegated) || passedOn ? { delegated: true as const } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
     this.commit(run, { pending: current })
 
     const { personal, groupId, name } = run.kept
@@ -1532,6 +1532,20 @@ export class GroupResponders {
     } catch (error) {
       console.warn('[groups] a bot answers without its tools: whose words it was asked in is not known', { code: codeOf(error) ?? (error as Error)?.name })
       return undefined
+    }
+  }
+
+  /**
+   * Whether a question under the owner's name is a bot's words from another channel, or may be. One that was taken for that
+   * before stays it, also after a restart that lost what was kept of the handoff. Without a ledger to ask, each may be.
+   */
+  private passedOn({ kept: { groupId, pending } }: Run, { botId, messageId, text }: Mention): boolean {
+    if (botId) return false
+    if (pending?.messageId === messageId && pending.delegated) return true
+    try {
+      return this.deps.handoffs?.originOf({ groupId, messageId, text }).kind !== 'none'
+    } catch {
+      return true
     }
   }
 
