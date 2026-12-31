@@ -25,7 +25,7 @@ export type Outgoing = {
    * it then goes out only when the person asks again.
    */
   waited?: boolean
-  /** Its Group's server needs an update first: it waits for that as long as it takes (`updated`). */
+  /** Its Group's server, or this Mousse, needs an update first: it waits for that as long as it takes (`updated`). */
   behind?: true
   /** The server's own ID, sequence and time, once it confirmed the message. */
   messageId?: string
@@ -56,7 +56,7 @@ export type Written = Pick<Outgoing, 'groupName' | 'channelName'> & { saved?: nu
 /** Tried again quietly for this long before the message says it was not sent. */
 export const GIVE_UP_MS = 30_000
 const RETRY_MS = [1000, 2000, 4000, 8000]
-/** For what waits for an update of its server, which can take days. The live updates of its Group end the pause (`updated`). */
+/** For what waits for an update, which can take days. The live updates of its Group end the pause (`updated`). */
 const BEHIND_LONGEST_MS = 5 * 60_000
 /** How long until MMS is asked once more to keep that a message was given up. */
 const REMARK_MS = 30_000
@@ -74,6 +74,8 @@ export function createGroupOutbox(
     send(input: GroupSend, saved: boolean): Promise<GroupReceipt>
     sent(channel: string): void
     denied(channel: string): void
+    /** Its server is too old for Mousse, or Mousse for it: its messages wait for the update as long as it takes. */
+    behind?(groupId: string): boolean
     /** A message was given up. The channel may not be on screen. */
     failed(channel: string, maybe: boolean, input: GroupSend): void
     /** A saved message was given up, or its owner sends it again: it counts once this worked. */
@@ -134,7 +136,7 @@ export function createGroupOutbox(
     else channels.delete(channel)
     store.setState({ channels })
   }
-  /** One written after a message that waits for its server's update waits with it: the server is away while it is replaced. */
+  /** One written after a message that waits for an update waits with it: the server is away while it is replaced. */
   const behind = (channel: string) => (list(channel).some((m) => m.state === 'queued' && m.behind) ? { behind: true as const } : {})
   const change = (channel: string, id: string, next: Partial<Outgoing>) =>
     put(
@@ -288,7 +290,8 @@ export function createGroupOutbox(
           // that MMS holds (`held`) was refused in an attempt whose answer did not come here.
           if (before || GROUP_SEND_NOT_TAKEN.has(code) || !(GROUP_SEND_PASSING.has(code) || code === 'id_conflict' || code === 'held')) change(channel, id, { maybe })
         }
-        if (code === 'server_update_required') {
+        // `update_required` alone can also mean only this message, which an older server can't take.
+        if (code === 'server_update_required' || (GROUP_SEND_PASSING.has(code) && port.behind?.(input.groupId))) {
           if (!message.behind) put(channel, list(channel).map((m) => (m.state === 'queued' ? { ...m, behind: true } : m)))
         } else if (!GROUP_SEND_PASSING.has(code) || expired()) {
           const reason = code === 'limit' && input.files

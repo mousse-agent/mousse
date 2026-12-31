@@ -218,10 +218,12 @@ export const GROUP_SEND_PASSING: ReadonlySet<unknown> = new Set([
   'pass_expired',
   'pass_invalid',
   // Its owner can update it at any time.
-  'server_update_required'
+  'server_update_required',
+  // This Mousse is too old for the Group, which passes with its update. Or the server for this message: then it is given up in time.
+  'update_required'
 ])
 /** Refused before the message was handed on: it cannot have arrived. */
-export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited', 'server_update_required'])
+export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited', 'server_update_required', 'update_required'])
 export const GROUP_UNSENT_METHODS = [
   'groups.unsent.save',
   'groups.unsent.list',

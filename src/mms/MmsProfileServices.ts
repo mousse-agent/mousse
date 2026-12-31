@@ -2506,7 +2506,9 @@ export class MmsProfileServices {
     // this event, not from how the thread stands.
     this.orchestrator.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
-      if (event.type !== 'run.status' || !TERMINAL_RUN_STATUSES.has(run.status)) return
+      if (event.type !== 'run.status') return
+      if (run.status === 'running') void this.agentBrowserInstance?.runStarted(event.threadId).catch(() => undefined)
+      if (!TERMINAL_RUN_STATUSES.has(run.status)) return
       const ended = { status: run.status, runId: run.runId, ...(run.completedAt ? { endedAt: run.completedAt } : {}) }
       this.personalBots?.threadRunEnded(event.threadId, ended)
       this.threadWakes.threadRunEnded(event.threadId, ended)

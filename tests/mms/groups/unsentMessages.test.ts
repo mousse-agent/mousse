@@ -289,6 +289,16 @@ it('keeps a message waiting that the Group’s server is too old for, and does n
   expect(store.list(MINA, 'w').messages).toMatchObject([{ state: 'failed', maybe: false }])
 })
 
+it('keeps a message waiting that Mousse is too old for, and does not say that it may have arrived', () => {
+  const store = kept()
+  store.save(message(1), 'w')
+  store.answered(hex(1), 'update_required')
+  expect(store.request(hex(1), 'w')).toEqual(request(1))
+  expect(kept().list(MINA, 'w').messages.map((m) => m.state)).toEqual(['queued'])
+  store.answered(hex(1), 'access_denied')
+  expect(store.list(MINA, 'w').messages).toMatchObject([{ state: 'failed', maybe: false }])
+})
+
 it('gives a message up here also when the disk does not take that, and says so until it does', () => {
   const store = kept()
   store.save(message(1), 'w')

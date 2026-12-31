@@ -338,9 +338,9 @@ export function useMessagePerson(chat: ProfileChat, view: GroupView, memberId: s
   // Not before it is known whether there is one: a second would be begun.
   if (!other || !conversations) return undefined
   const there = conversations.find(({ under, audience: { readers, bots } }) => {
-    // Who reads along because of an office was not chosen, and is there with anybody.
-    const chosen = readers.filter((r) => !because(r, bots)).map((r) => r.memberId)
-    return under === undefined && !bots.length && chosen.length === 2 && chosen.includes(myMemberId) && chosen.includes(memberId)
+    const others = readers.filter((r) => r.memberId !== myMemberId)
+    // Who reads along because of an office is there with anybody, also when it is the one to write to.
+    return under === undefined && !bots.length && others.some((r) => r.memberId === memberId) && others.every((r) => r.memberId === memberId || because(r, bots))
   })
   if (there) return () => openPrivate({ groupId, channelId, conversationId: there.conversationId })
   const canPost = !channel.adminsOnly || group.role !== 'member'

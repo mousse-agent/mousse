@@ -17,7 +17,7 @@ const electron = vi.hoisted(() => {
     readFootprintsMb: vi.fn(async (_pids: number[]): Promise<Map<number, number> | null> => null),
     module: {
       app: { getAppMetrics: () => electron.getAppMetrics() },
-      BrowserWindow: { getAllWindows: () => [win], fromWebContents: () => null },
+      BrowserWindow: { getAllWindows: () => [win], fromWebContents: (contents: unknown) => contents === windowContents ? win : null },
       clipboard: { writeText: vi.fn() },
       shell: { openExternal: vi.fn() },
       screen: { getDisplayMatching: () => ({ scaleFactor: 1.5 }) },
@@ -34,6 +34,7 @@ vi.mock('electron', () => electron.module)
 vi.mock('../src/mms/diagnostics/processMemory', () => ({ readFootprintsMb: (pids: number[]) => electron.readFootprintsMb(pids) }))
 
 import { registerMemoryDiagnosticsIpc } from '../src/main/diagnostics/memoryIpc'
+import { markWebContentsRole } from '../src/main/diagnostics/webContentsRoles'
 
 class FakeService extends EventEmitter {
   enabled = false
@@ -94,6 +95,32 @@ describe("the desktop app's process report", () => {
     expect(report.hints.acrylic).toBe(true)
     // A cache whose name is not a fixed name is dropped; a cache keeps only its numbers.
     expect(report.windows).toEqual([{ w: 1200, h: 800, scale: 1.5, visible: true, domNodes: 3000, mountedTurns: 4, mountedRows: 20, images: 1, imagesDecodedMbEstimated: 0.5, canvases: 1, canvasMbEstimated: 0.2, webglContexts: 0, browserTabs: 0, jsHeapUsedMb: 48.8, jsHeapTotalMb: 78.1, caches: { codeHighlight: { entries: 3, limit: 100 }, markdown: { entries: 9, kbEstimated: 1_536, limitKb: 10_240 } } }])
+    handle.stop()
+  })
+
+  it('names an in-app browser tab and the frames in it as such, and only a window as a window', async () => {
+    vi.useFakeTimers()
+    // Electron answers `window` for the page of every view.
+    const view = (id: number, pid: number, framePids: number[] = []) => ({
+      id, getOSProcessId: () => pid, getType: () => 'window', isDestroyed: () => false, once: () => undefined,
+      mainFrame: { framesInSubtree: [pid, ...framePids].map((osProcessId) => ({ osProcessId })) }
+    })
+    const tab = view(21, 501, [502])
+    markWebContentsRole(tab as never, 'browser', () => ({ width: 1024, height: 768 }), () => false)
+    electron.contents.push(electron.windowContents, tab, view(22, 503))
+    electron.getAppMetrics.mockReturnValueOnce([4242, 501, 502, 503].map((pid) => ({ pid, type: 'Tab', memory: { workingSetSize: 1024, privateBytes: 1024 }, cpu: { percentCPUUsage: 0 } })))
+    const service = new FakeService()
+    service.enabled = true
+    const handle = registerMemoryDiagnosticsIpc(() => {}, service, { acrylic: () => false })
+    await vi.advanceTimersByTimeAsync(0)
+    service.emit('event', { type: 'diagnostics.memory.collect', data: { requestId: 'req-2', windows: true } })
+    await vi.advanceTimersByTimeAsync(0)
+    answerCollects()
+    await vi.advanceTimersByTimeAsync(0)
+    const report = service.reports().at(-1)!.params as { processes: Array<{ role: string }>; hints: { views: { browser: number } }; views: unknown }
+    expect(report.processes.map((entry) => entry.role)).toEqual(['window', 'browser', 'browser', 'renderer'])
+    expect(report.hints.views.browser).toBe(1)
+    expect(report.views).toEqual([{ role: 'browser', w: 1024, h: 768, visible: false }])
     handle.stop()
   })
 })
