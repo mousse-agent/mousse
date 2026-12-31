@@ -1320,7 +1320,7 @@ export class GroupResponders {
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant),
-            began, ...(creator ? { creator: { memberId: hostId, channelId, still: creator.still } } : {}), guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
+            began, creator: creator && { memberId: hostId, channelId, still: creator.still }, guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
