@@ -4,8 +4,10 @@ import { isNeutralTool, NEUTRAL_TOOLS, type NeutralTool } from '../../harness/to
 import { foldersOf, workspaceOf, type BotBudget, type BotManifest, type BotPermissionLine } from './definition'
 import { BOT_LIST_TOOL, BOT_SEND_TOOL } from './botMessages'
 import { BOT_OFFER_TOOL } from './offers'
+import { GROUP_SETUP_PROPOSE_TOOL, GROUP_SETUP_READ_TOOL } from '../../groupSetup'
 import { BOT_MEMORY_TOOLS } from './memory'
 import { BOT_ITEM_TOOLS } from './items'
+import { GROUP_TARGET_TOOLS } from '../../groupTargets'
 import { BOT_CATALOGUE_TOOL, BOT_CHAT_ATTACHMENT_TOOL, BOT_USE_TOOL } from './catalogue'
 import { canonicalGrantName, canonicalToolName, hasBotVariant, isRunningVariant } from '../../toolAliases'
 
@@ -169,6 +171,13 @@ export const BOT_REPORT_BUG_TOOL = 'report_bug'
  * and a scheduled run get them (`BOT_TURN_KINDS`); a run started by hand, a consult and a subagent never do.
  */
 export const BOT_MESSAGE_TOOLS: readonly string[] = [BOT_LIST_TOOL, BOT_SEND_TOOL]
+
+/**
+ * Setting up a whole Group (`groupSetup.ts`): the bot reads what there is and proposes a plan, and only its owner's yes on
+ * the card does any of it. So it grants nothing, and like cards it is always on and never grantable: a chat turn alone,
+ * never work, a scheduled run, a consult, a subagent or a turn in a Group.
+ */
+export const BOT_GROUP_SETUP_TOOLS: readonly string[] = [GROUP_SETUP_READ_TOOL, GROUP_SETUP_PROPOSE_TOOL]
 
 /** Every new bot's app tools: the web, and its own tools. */
 export const BOT_DEFAULT_APP_TOOLS: readonly string[] = ['web_search', 'web_fetch', ...BOT_OWN_APP_TOOLS]
@@ -420,6 +429,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   ...BOT_SUBAGENT_TOOLS,
   ...BOT_MEMORY_TOOLS,
   ...BOT_ITEM_TOOLS,
+  ...GROUP_TARGET_TOOLS,
   BOT_MCP_LIST_TOOL,
   BOT_PROFILE_TOOL,
   BOT_RUNNING_TOOL,
@@ -436,6 +446,7 @@ const BOT_OFFERABLE_APP_TOOLS: ReadonlySet<string> = new Set([
   BOT_REPORT_BUG_TOOL,
   ...BOT_MESSAGE_TOOLS,
   BOT_OFFER_TOOL,
+  ...BOT_GROUP_SETUP_TOOLS,
   'skill_list', 'skill_load', 'permission_ask', 'consult',
   // The tool catalogue (docs/plans/bot-context.md §15): looking up a group, and calling its tools on Codex and Pi.
   BOT_CATALOGUE_TOOL, BOT_USE_TOOL
@@ -471,6 +482,8 @@ const BOT_INSIDE_TOOLS: ReadonlySet<string> = new Set([
   BOT_REPORT_BUG_TOOL,
   ...BOT_MESSAGE_TOOLS,
   BOT_OFFER_TOOL,
+  // Its reading names Groups and channels that other people named: from outside.
+  GROUP_SETUP_PROPOSE_TOOL,
   'automation_draft_save', 'automation_ask', 'automation_update', 'automation_pause', BOT_AUTOMATION_ENABLE_TOOL,
   'thread_create', 'thread_send',
   ...BOT_PROFILER_TOOLS,
@@ -505,11 +518,11 @@ const GROUPED_TOOLS: ReadonlyMap<string, string> = new Map([
 
 /**
  * Whether a bot's thread lists `name` only while the turn holds it: the tools of a group (the owner's threads, the
- * computer, the profiler, themes, scheduled jobs, secrets, quick actions), `automation_enable` and `command_run`. A turn holds them only
+ * computer, the profiler, themes, scheduled jobs, secrets, quick actions), a Group's targets, `automation_enable` and `command_run`. A turn holds them only
  * where `compileBotThread` gave them (never a consult; a subagent only what a thread's subagent may use).
  */
 export function isBotTurnHeldTool(name: string): boolean {
-  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || name === BOT_AUTOMATION_ENABLE_TOOL || name === BOT_COMMAND_TOOL
+  return THREAD_TOOL_NAMES.has(name) || PROFILER_TOOL_SET.has(name) || THEME_TOOL_SET.has(name) || GROUPED_TOOLS.has(name) || (GROUP_TARGET_TOOLS as readonly string[]).includes(name) || name === BOT_AUTOMATION_ENABLE_TOOL || name === BOT_COMMAND_TOOL
 }
 
 /**

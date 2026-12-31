@@ -151,6 +151,7 @@ Object.assign(window, {
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
         if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
+        if (method === 'groups.reporting.read') return {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }

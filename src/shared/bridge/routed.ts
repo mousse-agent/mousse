@@ -1855,8 +1855,16 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
       'Group bots are set up and removed through the profile’s own Groups client on the computer itself; only a local connection may call them.'
   },
   {
+    methods: ['groups.access.list', 'groups.access.revoke'],
+    reason: 'What a bot reads in other channels is read by the computer that runs it, as its owner approved there; only a local window may see or end it.'
+  },
+  {
     methods: ['groups.rollups.create', 'groups.rollups.schedules', 'groups.rollups.schedule'],
     reason: 'A summary of a Group channel is made, and posted on a schedule, by the computer that reads the channel for its own person; only a local window may ask for it.'
+  },
+  {
+    methods: ['groups.setup.list', 'groups.setup.approve', 'groups.setup.end'],
+    reason: 'A Group setup that a bot proposed is agreed to on the computer that runs the bot and makes the changes as its person; only a local window may see or answer it.'
   },
   {
     methods: ['groups.schedules.list', 'groups.schedules.save', 'groups.schedules.pause', 'groups.schedules.remove'],
@@ -1865,6 +1873,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   {
     methods: ['groups.handoffs.read', 'groups.handoffs.answer', 'groups.handoffs.remove'],
     reason: 'Work that bots of this computer give to other channels is kept on it, and a yes to it is its owner\'s; only a local window may see it, answer it or take it away.'
+  },
+  {
+    methods: ['groups.reporting.read', 'groups.reporting.remove'],
+    reason: 'Who reports to whom among the bots of this computer is kept on it; only a local window may see it or take it away.'
   },
   {
     methods: ['quickActions.get', 'quickActions.change'],
