@@ -14,7 +14,8 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
   const online = useGroupsStore((s) => s.online)
   const [read, setRead] = useState<{ groupId: string; account: string; bots: BotReads[] }>()
   const [busy, setBusy] = useState(false)
-  const [failed, setFailed] = useState(false)
+  /** The one whose Stop holds but could not be saved: its row is gone already, and it would come back with a restart. */
+  const [failed, setFailed] = useState<{ botId: string; from: string } | null>(null)
   const shown = useRef<string | null>(groupId)
   const asks = useRef(0)
   const load = useCallback(async () => {
@@ -31,7 +32,7 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
   }, [groupId])
   useEffect(() => {
     shown.current = groupId
-    setFailed(false)
+    setFailed(null)
     void load()
     return () => {
       shown.current = null
@@ -42,16 +43,16 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
   const rows = read.bots.flatMap((bot) => bot.reads
     .filter((one) => bot.channelId === channelId || one.channelId === channelId)
     .map((one) => ({ bot, ...one })))
-  if (!rows.length) return null
+  if (!rows.length && !failed) return null
   const nameOf = (id: string) => '#' + (group.channels.find((one) => one.channelId === id)?.name ?? 'former channel')
 
   async function stop(botId: string, from: string) {
     setBusy(true)
-    setFailed(false)
+    setFailed(null)
     try {
       await request('groups.access.revoke', { groupId, account: read!.account, botId, channelId: from })
     } catch {
-      if (shown.current === groupId) setFailed(true)
+      if (shown.current === groupId) setFailed({ botId, from })
     } finally {
       await load()
       setBusy(false)
@@ -77,7 +78,12 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
           />
         )
       })}
-      {failed && <p role="alert">Couldn’t save that on this computer. Try again.</p>}
+      {failed && (
+        <p role="alert">
+          Stopped for now, but this computer couldn’t save it.{' '}
+          <button type="button" className="settings-btn" disabled={busy} onClick={() => void stop(failed.botId, failed.from)}>Try again</button>
+        </p>
+      )}
     </SettingsGroup>
   )
 }

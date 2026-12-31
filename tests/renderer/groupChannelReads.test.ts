@@ -139,7 +139,15 @@ it('says when a Stop could not be saved, though it holds already', async () => {
   await open()
   vault.osProtected = () => false
   await stop()
-  expect(host.querySelector('[role="alert"]')?.textContent).toContain('Couldn’t save that')
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain('couldn’t save it')
+  expect(service.list(idOf('atlas')).bots).toEqual([])
+  vault = osVault()
+  const retry = [...host.querySelectorAll('button')].find((one) => one.textContent === 'Try again')!
+  await act(async () => retry.click())
+  await settle()
+  expect(row()).toBe(false)
+  // Now it holds after a restart too.
+  start()
   expect(service.list(idOf('atlas')).bots).toEqual([])
 })
 
@@ -159,10 +167,10 @@ it('never lets an earlier answer show what was stopped since', async () => {
   hold = new Promise((resolve) => (go = resolve))
   // The Group changed, so the list is read again, and that answer is late.
   api.group.revision = '9007199254740994'
-  await act(async () => useGroupsStore.getState().refresh())
+  await act(async () => useGroupsStore.getState().reread())
   await settle()
-  if (button()) await stop()
-  else service.revoke({ groupId: idOf('atlas'), account: 'local', botId: idOf('notes'), channelId: idOf('design') })
+  expect(hold).toBeUndefined()
+  await stop()
   go()
   await settle()
   expect(service.list(idOf('atlas')).bots).toEqual([])
