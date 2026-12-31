@@ -1,0 +1,124 @@
+import type { Starter } from '../../shared/access'
+import { parseQualifiedId } from '../../shared/threadRef'
+import type { RunWaitReply } from '../run/runWait'
+import { jobStopCauseOf, type BotJobStopCause } from '../../shared/bots/personal/jobs'
+import { DEFAULT_IDLE_MS, DEFAULT_MAX_RETRY_MS, DEFAULT_RETRY_MS, DEFAULT_SLICE_MS, REMOTE_READ_ENDS, REMOTE_THREAD_GONE, type RemoteWakeReads } from './remoteWakeThreads'
+
+/** A piece of work a bot handed to a thread on another computer: the run there that does it, and who asked for it. */
+export interface RemoteWork {
+  jobId: string
+  /** The thread's qualified id. */
+  threadId: string
+  runId: string
+  starter: Starter
+}
+
+/** How that run ended there; `gone`: its thread is no longer there. */
+export interface RemoteWorkEnd {
+  status: 'done' | 'failed' | 'stopped' | 'gone'
+  result?: string
+  stoppedBy?: BotJobStopCause
+}
+
+export interface RemoteWorkRunsDeps {
+  /** The routed reads; undefined while this computer is not connected to its other computers. */
+  reads(): RemoteWakeReads | undefined
+  computer(node: string, remoteThreadId: string): string | undefined
+  /** The work still open with run `runId`, as it stands now; undefined ends its loop. */
+  open(jobId: string, runId: string): RemoteWork | undefined
+  ended(work: RemoteWork, end: RemoteWorkEnd): void
+  retryMs?: number
+  maxRetryMs?: number
+  idleMs?: number
+}
+
+/**
+ * Follows the runs of bots' work on other computers to their end, one long read per run, so the end reaches the bot as a
+ * thread's end here does. Apart from `RemoteWakeThreads`, which follows a thread for the wakes that wait on it: work waits
+ * for one run, which may stand behind another. A computer that does not answer is asked again, backing off; one that
+ * refuses this computer is not asked again until Mousse restarts or the work gets a new run.
+ */
+export class RemoteWorkRuns {
+  private readonly loops = new Map<string, AbortController>()
+  private readonly refused = new Set<string>()
+
+  constructor(private readonly deps: RemoteWorkRunsDeps) {}
+
+  /** Follows each of `work` that nothing follows yet. */
+  follow(work: readonly RemoteWork[]): void {
+    for (const item of work) {
+      const key = `${item.jobId}:${item.runId}`
+      if (this.loops.has(key) || this.refused.has(key)) continue
+      const controller = new AbortController()
+      this.loops.set(key, controller)
+      void this.run(key, item, controller.signal)
+        .catch((error: unknown) => console.warn('a bot\'s work on another computer stopped being followed', { threadId: item.threadId, error: error instanceof Error ? error.message : String(error) }))
+        .finally(() => { this.loops.delete(key) })
+    }
+  }
+
+  stop(): void {
+    for (const controller of this.loops.values()) controller.abort()
+  }
+
+  /** The work followed now (tests). */
+  following(): string[] {
+    return [...this.loops.keys()]
+  }
+
+  private async run(key: string, first: RemoteWork, signal: AbortSignal): Promise<void> {
+    const ref = parseQualifiedId(first.threadId)
+    if (!ref) return
+    let failures = 0
+    const backOff = () => pause(Math.min((this.deps.retryMs ?? DEFAULT_RETRY_MS) * 2 ** failures++, this.deps.maxRetryMs ?? DEFAULT_MAX_RETRY_MS), signal)
+    while (!signal.aborted) {
+      // Asked at every round: the work may have ended, moved on to another run, or be another person's by now.
+      const work = this.deps.open(first.jobId, first.runId)
+      if (!work) return
+      const reads = this.deps.reads()
+      if (!reads) {
+        await backOff()
+        continue
+      }
+      let reply: RunWaitReply
+      try {
+        reply = await reads.follow({ node: ref.node, remoteThreadId: ref.id, computer: this.deps.computer(ref.node, ref.id) ?? 'that computer', starter: work.starter }, { runId: work.runId, timeoutMs: DEFAULT_SLICE_MS, signal })
+      } catch (error) {
+        if (signal.aborted) return
+        const code = String((error as { code?: unknown } | null)?.code)
+        if (REMOTE_THREAD_GONE.has(code)) return this.deps.ended(work, { status: 'gone' })
+        if (REMOTE_READ_ENDS.has(code)) {
+          this.refused.add(key)
+          return
+        }
+        await backOff()
+        continue
+      }
+      failures = 0
+      if (signal.aborted) return
+      // Only this run's end, or the end of the one a pause or restart handed it on to, is the work's.
+      if (reply.status === 'finished' && reply.run && (reply.run.runId === work.runId || reply.continuedFrom === work.runId)) {
+        const { status } = reply.run
+        const text = (value: unknown) => typeof value === 'string' ? value : undefined
+        const stoppedBy = jobStopCauseOf({ status, outcome: { interruptedBy: text(reply.run.interruptedBy), restartCause: text(reply.run.restartCause) } })
+        return this.deps.ended(work, { status: status === 'completed' ? 'done' : status === 'failed' ? 'failed' : 'stopped', ...(reply.resultText?.trim() ? { result: reply.resultText } : {}), ...(stoppedBy ? { stoppedBy } : {}) })
+      }
+      // It waits on a person there, or the answer was about something else: read again after a while, never in a tight loop.
+      await pause(this.deps.idleMs ?? DEFAULT_IDLE_MS, signal)
+    }
+  }
+}
+
+function pause(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    const timer = setTimeout(done, ms)
+    timer.unref?.()
+    signal.addEventListener('abort', done, { once: true })
+  })
+}

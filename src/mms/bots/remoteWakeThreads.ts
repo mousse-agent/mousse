@@ -16,7 +16,7 @@ import type { WakeThreadState } from './wakeSources'
  * - **A run's end is pushed.** When the followed run ends there, `ended` is called with the thread's qualified id, as a
  *   run's end here calls `threadRunEnded`, so the wakes on it are looked at then, not at the next tick.
  * - **Never a false end.** A computer that does not answer is asked again later (backing off up to `maxRetryMs`). Only a
- *   refusal of this device (`ENDS`) makes the thread unreachable, which ends the wakes on it with that reason.
+ *   refusal of this device (`REMOTE_READ_ENDS`) makes the thread unreachable, which ends the wakes on it with that reason.
  */
 
 /** What the follower needs of the routed reads. */
@@ -44,13 +44,13 @@ export interface RemoteWakeThreadsDeps {
 }
 
 /** Refusals that make the thread unreachable: that computer will not answer this one. */
-const ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_used', 'computer_needs_update', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
+export const REMOTE_READ_ENDS: ReadonlySet<string> = new Set(['computer_not_shared', 'computer_outdated', 'computer_not_used', 'computer_needs_update', 'remote_thread_not_found', 'remote_thread_gone', 'unknown_computer', STAYS_HERE])
 /** Refusals that say the thread is gone there (deleted, or made private): the wakes on it end so. */
-const GONE: ReadonlySet<string> = new Set(['remote_thread_not_found', 'remote_thread_gone'])
-const DEFAULT_SLICE_MS = 10 * 60_000
-const DEFAULT_IDLE_MS = 15_000
-const DEFAULT_RETRY_MS = 5_000
-const DEFAULT_MAX_RETRY_MS = 5 * 60_000
+export const REMOTE_THREAD_GONE: ReadonlySet<string> = new Set(['remote_thread_not_found', 'remote_thread_gone'])
+export const DEFAULT_SLICE_MS = 10 * 60_000
+export const DEFAULT_IDLE_MS = 15_000
+export const DEFAULT_RETRY_MS = 5_000
+export const DEFAULT_MAX_RETRY_MS = 5 * 60_000
 /** A prime read waits this long at most: it asks how the thread stands, never for its run to end. */
 const PRIME_MS = 1
 
@@ -85,7 +85,7 @@ export class RemoteWakeThreads {
     try {
       reply = await reads.follow(target, { timeoutMs: PRIME_MS })
     } catch (error) {
-      if (!ENDS.has(codeOf(error))) throw error
+      if (!REMOTE_READ_ENDS.has(codeOf(error))) throw error
       return { state: 'unreachable', problem: messageOf(error) }
     }
     const seen = this.apply(threadId, reply)
@@ -221,9 +221,9 @@ export class RemoteWakeThreads {
         reply = await reads.follow(target, { ...(runId ? { runId } : {}), timeoutMs: this.deps.sliceMs ?? DEFAULT_SLICE_MS, signal })
       } catch (error) {
         if (signal.aborted) return
-        if (ENDS.has(codeOf(error))) {
+        if (REMOTE_READ_ENDS.has(codeOf(error))) {
           const prior = this.seen.get(threadId)
-          this.seen.set(threadId, { state: { state: GONE.has(codeOf(error)) ? 'deleted' : 'unreachable' }, endedRuns: prior?.endedRuns ?? new Map() })
+          this.seen.set(threadId, { state: { state: REMOTE_THREAD_GONE.has(codeOf(error)) ? 'deleted' : 'unreachable' }, endedRuns: prior?.endedRuns ?? new Map() })
           this.deps.ended(threadId)
           return
         }
