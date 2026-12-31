@@ -25,6 +25,8 @@ const DESIGN = { botId: hex(22), channelId: hex(32) }
 const ALL = [CEO, GROWTH, DESIGN]
 const names = new Map([[CEO.botId, 'CEO'], [GROWTH.botId, 'Growth'], [DESIGN.botId, 'Design'], [CEO.channelId, 'ceo'], [GROWTH.channelId, 'growth'], [DESIGN.channelId, 'design']])
 const MARKER = 'PURPLE-FALCON'
+/** In a question of the owner. */
+const PRIVATE = 'ORANGE-OTTER'
 const no = (code: string) => new DomainRpcError(code, code)
 const settled = async () => { for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve)) }
 
@@ -132,8 +134,8 @@ function reply(name: string, prompt: string, writing: boolean): string {
   if (writing) return 'Plan the spring campaign'
   if (name === 'Growth') return 'The campaign is planned'
   if (prompt.includes('Handoff result')) return 'Growth is done'
-  const secret = prompt.includes(MARKER) ? MARKER : 'nothing'
-  return `Design has ${secret}.\n[HAND OFF <@${GROWTH.botId}>]\nUse ${secret} of design\n[END HAND OFF]`
+  const secret = [MARKER, PRIVATE].filter((one) => prompt.includes(one)).join(' and ') || 'nothing'
+  return `I know ${secret}.\n[HAND OFF <@${GROWTH.botId}>]\nUse ${secret}\n[END HAND OFF]`
 }
 
 async function start() {
@@ -190,9 +192,11 @@ function stop() {
 const letRead = (also: { memberId: string; name: string }[] = []) => reads.approve({
   account: 'acc', groupId: GROUP, memberId: ME, ...CEO, channelIds: [DESIGN.channelId], also, opId: hex(80)
 }, () => true)
-const route = (asks = true) => handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(81) }, { from: CEO, to: GROWTH, ...(asks ? { asks: true as const } : {}) }, () => true)
-const ask = async () => {
-  group.write(CEO.channelId, '@CEO Have Growth plan the spring campaign', [CEO.botId])
+const route = () => handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(81) }, { from: CEO, to: GROWTH }, () => true)
+/** Ann of #growth reads #ceo too, so what is asked there is nothing new to anybody in #growth. */
+const openCeo = () => group.change(CEO.channelId, [ME, ANN])
+const ask = async (text = 'Have Growth plan the spring campaign') => {
+  group.write(CEO.channelId, `@CEO ${text}`, [CEO.botId])
   await settled()
   await handoffs.kick(GROUP)
   await settled()
@@ -217,6 +221,7 @@ afterEach(() => {
 })
 
 it('gives #growth its work, and nothing of what the CEO read in #design', async () => {
+  openCeo()
   await letRead([{ memberId: ANN, name: 'Ann' }])
   await route()
   await ask()
@@ -235,6 +240,7 @@ it('gives #growth its work, and nothing of what the CEO read in #design', async 
 })
 
 it('keeps it so through a lost connection and a restart, and sends the work once', async () => {
+  openCeo()
   await letRead([{ memberId: ANN, name: 'Ann' }])
   await route()
   group.before = (op) => { if (op === 'groups.send') throw no('offline') }
@@ -266,10 +272,38 @@ it('refuses while somebody in #growth may not learn what the CEO reads', async (
   expect(await tasks()).toEqual([])
 })
 
-it('refuses a question asked where #growth can not read it', async () => {
-  await route(false)
-  await ask()
-  await refused('not everyone there may read the question')
+it('leaves no trace of a private question, also after a retry and a restart', async () => {
+  await route()
+  // The first tries can't tell who reads #growth, so the work waits.
+  const away = (op: string, input: any) => { if (op === 'groups.channels.info' && input.channelId === GROWTH.channelId) throw no('unavailable') }
+  group.before = away
+  await ask(`Have Growth plan the campaign for ${PRIVATE}`)
+  await handoffs.kick(GROUP)
+  // It was asked, and the answer said it where it was asked.
+  expect(group.in(CEO.channelId).slice(0, 2)).toEqual([expect.stringContaining(PRIVATE), expect.stringContaining(PRIVATE)])
+  const none = async () => {
+    expect(await reached()).not.toContain(PRIVATE)
+    expect(model.some((one) => one.writing)).toBe(false)
+    expect(group.in(CEO.channelId).slice(2).join()).not.toContain(PRIVATE)
+  }
+  await none()
+  group.before = () => undefined
+  await handoffs.kick(GROUP)
+  await settled()
+  await refused('its owner has to give the words for that channel')
+  await none()
+
+  // The same question once more, with a restart while it waits.
+  group.before = away
+  await ask(`Have Growth plan the campaign for ${PRIVATE}`)
+  stop()
+  group.before = () => undefined
+  await start()
+  await handoffs.kick(GROUP)
+  await settled()
+  expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
+  expect(await tasks()).toEqual([])
+  expect(await reached()).not.toContain(PRIVATE)
   expect(model.some((one) => one.writing)).toBe(false)
 })
 
@@ -277,9 +311,8 @@ it.each<[string, () => unknown]>([
   ['somebody joined #growth who may not', () => group.change(GROWTH.channelId, [ME, ANN, DAN])],
   ['the owner took the route away', () => handoffs.remove({ groupId: GROUP, account: 'acc', id: hex(81) })]
 ])('drops work that was written before %s', async (_, change) => {
-  // Everyone in #growth can read where the question is asked, so no line of the card is needed for its words.
-  group.change(CEO.channelId, [ME, ANN])
-  await route(false)
+  openCeo()
+  await route()
   group.before = (op) => { if (op === 'groups.send') throw no('offline') }
   await ask()
   expect(JSON.stringify(ledger())).toContain('Plan the spring campaign')
@@ -295,6 +328,7 @@ it.each<[string, () => unknown]>([
 it('gives work on with no trace of a read that was taken away', async () => {
   await letRead()
   reads.revoke({ groupId: GROUP, account: 'acc', botId: CEO.botId, channelId: DESIGN.channelId })
+  openCeo()
   await route()
   await ask()
   expect(group.in(GROWTH.channelId).join()).toContain('Plan the spring campaign')

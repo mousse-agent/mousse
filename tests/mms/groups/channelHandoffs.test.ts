@@ -642,20 +642,25 @@ describe('what the work is written from', () => {
     expect(group.list().map((one) => one.channelId)).toEqual([DESIGN.channelId, SITE.channelId])
   })
 
-  it('is refused where somebody there can not read the question, unless the card let the owner’s words go', async () => {
+  it('is refused where somebody there can not read the question, whatever routes the owner agreed to', async () => {
     outsider()
-    await answer(question(CEO), block(DESIGN, 'Draw'))
+    await answer(question(CEO, { text: 'PRIVATE QUESTION' }), block(DESIGN, 'Draw'))
+    expect(prompts).toEqual([])
+    expect(kept()).not.toContain('PRIVATE QUESTION')
+    expect(group.list().map((one) => one.channelId)).toEqual([CEO.channelId])
+    expect(group.list()[0]!.text).toContain('its owner has to give the words for that channel')
+    expect(group.list()[0]!.text).not.toContain('PRIVATE QUESTION')
+  })
+
+  it('has the question in memory alone: work that was not written before a restart is not written after it', async () => {
+    mayCarry = async () => { throw no('unavailable') }
+    await answer(question(CEO, { text: 'PRIVATE QUESTION' }), block(DESIGN, 'Draw'))
+    expect(kept()).not.toContain('PRIVATE QUESTION')
+    mayCarry = async () => true
+    await restart()
     expect(prompts).toEqual([])
     expect(group.list().map((one) => one.channelId)).toEqual([CEO.channelId])
-    expect(group.list()[0]!.text).toContain('not everyone there may read the question')
-    await handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(77) }, { from: CEO, to: DESIGN, asks: true }, () => true)
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    expect(group.list().at(-1)!.channelId).toBe(DESIGN.channelId)
-    // That is for the owner's words alone. What a bot was given is not.
-    await handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: hex(78) }, { from: DESIGN, to: SITE, asks: true }, () => true)
-    group.places.get(DESIGN.channelId)!.memberIds = [ME]
-    await answer(asQuestion(DESIGN), block(SITE, 'Build'))
-    expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
+    expect(group.list()[0]!.text).toContain('Mousse was restarted')
   })
 
   it('drops the kept words when somebody joined who may not read the question, also after a restart', async () => {
@@ -719,9 +724,8 @@ it('shows both audiences on the card, refuses a route inside one channel, and al
   const part = section.read({ routes: [{ from: 'ceo', to: 'design' }] }, plan)
   const labels = { bot: (key: string) => key, channel: (key: string) => key }
   expect(section.lines(part, labels)).toEqual([{ grants: true, text: expect.stringMatching(/under your name.*#design reads the work.*#board reads the result/) }])
-  const asks = section.read({ routes: [{ from: 'ceo', to: 'design', asks: true }] }, plan)
-  expect(section.lines(asks, labels)[1]).toEqual({ grants: true, text: expect.stringContaining('those who can’t read #board') })
-  expect(() => section.read({ routes: [{ from: 'ceo', to: 'design', asks: false }] }, plan)).toThrow('true or left out')
+  // A yes to a route is none to the words of later questions, and no plan can ask for that.
+  expect(() => section.read({ routes: [{ from: 'ceo', to: 'design', asks: true }] }, plan)).toThrow('only "from" and "to"')
   expect(() => section.read({ routes: [{ from: 'ceo', to: 'aide' }] }, plan)).toThrow('same channel')
   expect(() => section.read({ routes: [{ from: 'ceo', to: 'nobody' }] }, plan)).toThrow('no bot of this plan')
   const at = {
