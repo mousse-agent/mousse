@@ -32,6 +32,8 @@ class FakeGroup {
   help = { memberIds: [ME, ANN], botIds: [BOT], adminsOnly: false }
   bots = [{ botId: BOT, name: 'Release helper', ownerMemberId: ME, online: true }] as { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: true }[]
   rightsSet = true
+  /** Reading the bot's rights, before it is answered. */
+  readRights: () => unknown = () => undefined
   /** Every message the Group has, by the ID its sender gave it. */
   messages = new Map<string, { channelId: string; text: string; mentions: string[] }>()
   committed = new Map<string, number>()
@@ -89,7 +91,10 @@ function start() {
     owner: () => account,
     rights: async (groupId) => ({
       still: () => true,
-      call: async (_, input) => ({ groupId, botId: input.botId, personal: false, set: group.rightsSet })
+      call: async (_, input) => {
+        await group.readRights()
+        return { groupId, botId: input.botId, personal: false, set: group.rightsSet }
+      }
     }),
     listens: () => bot,
     codec: () => vault,
@@ -243,6 +248,85 @@ describe('a question that is due before its bot listens', () => {
     await schedules.pause({ ...place, account: ACCOUNT, id, paused: true })
     await comes()
     expect(group.messages.size).toBe(0)
+  })
+})
+
+describe("a run whose bot's rights can't be read", () => {
+  /** What the log says of schedules that wait. */
+  const waited = () => vi.mocked(console.warn).mock.calls.filter(([what]) => String(what).includes('a schedule waits')).map(([, more]) => more)
+  const failing = (code: string, times = Infinity) => {
+    let left = times
+    group.readRights = () => { if (left-- > 0) throw no(code) }
+  }
+
+  it.each(['cannot_check', 'unavailable', 'withdrawn'])('reads them again at once when the Group changed under it (%s), and posts once', async (code) => {
+    await due()
+    failing(code, 2)
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(1)
+    expect(waited()).toEqual([])
+  })
+
+  it('goes by what they are then: nothing is posted once nobody may ask the bot', async () => {
+    await due()
+    let reads = 0
+    group.readRights = () => {
+      if (reads++) return
+      group.rightsSet = false
+      throw no('cannot_check')
+    }
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(0)
+    expect((await only()).skipped?.reason).toMatch(/Nobody may ask/)
+  })
+
+  it.each(['cannot_check', 'withdrawn'])('waits for word of that Group while it stays so (%s), says the code alone, and posts once after it', async (code) => {
+    await due()
+    failing(code)
+    await scheduler.tickNow()
+    expect(waited()).toEqual([{ code }])
+    group.readRights = () => undefined
+    await scheduler.tickNow()
+    scheduler.channels.ready(hex(99))
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(0)
+    scheduler.channels.ready(GROUP)
+    await vi.waitFor(() => expect(group.messages.size).toBe(1))
+    await scheduler.tickNow()
+    expect(group.messages.size).toBe(1)
+  })
+
+  it('is given up after a few such words, and says so', async () => {
+    await due()
+    failing('withdrawn')
+    for (let n = 0; n < 5; n++) {
+      scheduler.channels.ready(GROUP)
+      await scheduler.tickNow()
+    }
+    await vi.waitFor(async () => expect((await only()).skipped?.reason).toMatch(/could not be reached/))
+    expect(group.messages.size).toBe(0)
+  })
+
+  it('goes on at once after a word that came while it ran, without another look of the scheduler', async () => {
+    await due()
+    let reads = 0
+    group.readRights = () => {
+      if (++reads > 3) return
+      if (reads === 3) scheduler.channels.ready(GROUP)
+      throw no('cannot_check')
+    }
+    await scheduler.tickNow()
+    await vi.waitFor(() => expect(group.messages.size).toBe(1))
+    expect(reads).toBe(4)
+  })
+
+  it('says why it waits without an account, and not a word of the Group', async () => {
+    await due()
+    account = undefined
+    await scheduler.tickNow()
+    expect(waited()).toEqual([{ code: 'no_account' }])
+    const said = JSON.stringify(vi.mocked(console.warn).mock.calls)
+    for (const secret of [WORDS, GROUP, HELP, BOT, 'Release helper']) expect(said).not.toContain(secret)
   })
 })
 

@@ -2424,7 +2424,11 @@ export class MmsProfileServices {
     })
     const offModels = harness.instances.subscribe(({ type }) => { if (type === 'snapshots') this.groupResponders.modelsChanged() })
     const offPermissions = this.groups.subscribePrivate(({ groupId, what }) => {
-      if (what === 'roles' || what === 'rights') this.groupResponders.permissionsChanged(groupId)
+      if (what === 'roles' || what === 'rights') {
+        this.groupResponders.permissionsChanged(groupId)
+        // Reading them can have failed for a schedule while they changed.
+        this.scheduled.channels.ready(groupId)
+      }
       if (what === 'rights') void this.reportingOnServer.refresh(groupId)
     })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
