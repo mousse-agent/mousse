@@ -67,8 +67,10 @@ let account: string | undefined
 let wanted: { version: number; limits: ReportingLimits }
 let disk: Map<string, string>
 let changed: number
+/** The bot that made the Group and has its owner's say. */
+let creator: () => string | undefined
 const start = () => new ReportingOnServer({
-  groups: server.groups as never, profileId: 'p1', owner: () => account, wanted: () => structuredClone(wanted), changed: () => void changed++,
+  groups: server.groups as never, profileId: 'p1', owner: () => account, wanted: () => structuredClone(wanted), changed: () => void changed++, creator: async () => creator(),
   store: {
     loadServer: (who, groupId) => { const text = disk.get(who + groupId); return text === undefined ? undefined : (JSON.parse(text) as KeptOnServer) },
     saveServer: (kept) => void disk.set(kept.account + kept.groupId, JSON.stringify(kept))
@@ -86,6 +88,7 @@ beforeEach(() => {
   wanted = { version: 0, limits: {} }
   disk = new Map()
   changed = 0
+  creator = () => undefined
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
 
@@ -179,6 +182,52 @@ it('sends the removal that comes while an approval is on its way', async () => {
   await late
   expect(server.limits).toEqual({ [A]: [] })
   expect(it.state(GROUP)).toBeUndefined()
+})
+
+it('sets no limit for the bot that made the Group, and the one of its seat once that ended, also offline and after a restart', async () => {
+  creator = () => A
+  const it = start()
+  await approve(it, { [A]: [B], [B]: [A] })
+  expect(server.limits).toEqual({ [B]: [A] })
+  expect(it.state(GROUP)).toBeUndefined()
+  expect(JSON.stringify(server.sets)).not.toContain(`"botId":"${A}"`)
+  // Its owner ends it while the Group can't be reached.
+  server.before = () => { throw no('offline') }
+  creator = () => undefined
+  it.ended(GROUP)
+  await it.refresh(GROUP)
+  expect(it.state(GROUP)).toBe('waiting')
+  expect(server.limits).toEqual({ [B]: [A] })
+  server.before = () => undefined
+  const again = start()
+  expect(again.state(GROUP)).toBe('waiting')
+  await again.refresh(GROUP)
+  expect(server.limits).toEqual({ [A]: [B], [B]: [A] })
+  expect(again.state(GROUP)).toBeUndefined()
+})
+
+it('sets the limit after a restart that lost the note of the end, and widens nothing by an end', async () => {
+  creator = () => A
+  await approve(start(), { [A]: [B], [B]: [A] })
+  server.elsewhere({ [B]: [] })
+  creator = () => undefined
+  await start().refresh(GROUP)
+  expect(server.limits).toEqual({ [A]: [B], [B]: [] })
+  const it = start()
+  it.ended(GROUP)
+  await it.refresh(GROUP)
+  expect(server.limits).toEqual({ [A]: [B], [B]: [] })
+})
+
+it('sends nothing while it can not be told who made the Group', async () => {
+  creator = () => { throw no('cannot_check') }
+  const it = start()
+  await approve(it, { [A]: [B] })
+  expect(server.sets).toEqual([])
+  expect(it.state(GROUP)).toBe('waiting')
+  creator = () => undefined
+  await it.refresh(GROUP)
+  expect(server.limits).toEqual({ [A]: [B] })
 })
 
 it('tells a server that lost a limit again, and nobody else’s bot or one that is gone', async () => {
