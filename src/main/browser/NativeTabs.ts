@@ -19,10 +19,11 @@ import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
+import { applyBrowserIdentity } from './browserIdentity'
 import { focusKey } from './focusKey'
 import { CANCEL_PICK, PICK_ELEMENT, PICK_WORLD, elementAt, type PickedRect } from './elementPicker'
 import { pageIcon } from './pageIcon'
-import { BaseWindow, BrowserWindow, WebContentsView, type ContextMenuParams, type DownloadItem, type NativeImage, type NavigationEntry, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { BaseWindow, BrowserWindow, WebContentsView, session as electronSession, type ContextMenuParams, type DownloadItem, type NativeImage, type NavigationEntry, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -599,6 +600,7 @@ const downloadListeners = new WeakMap<WebContents, (item: DownloadItem) => void>
 function guardSession(session: Session): void {
   if (guardedSessions.has(session)) return
   guardedSessions.add(session)
+  applyBrowserIdentity(session)
   session.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)))
   session.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission))
   session.setDevicePermissionHandler(() => false)
@@ -661,9 +663,9 @@ export class NativeTabs {
   }
 
   private blankView(owner: BrowserOwner): WebContentsView {
-    const view = new WebContentsView({ webPreferences: { ...guestPreferences, partition: partition(owner) } })
-    guardSession(view.webContents.session)
-    return view
+    const session = electronSession.fromPartition(partition(owner))
+    guardSession(session)
+    return new WebContentsView({ webPreferences: { ...guestPreferences, session } })
   }
 
   /**
