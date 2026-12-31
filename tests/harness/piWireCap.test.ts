@@ -5,7 +5,7 @@ import { streamSimple as bedrockStream } from '@earendil-works/pi-ai/api/bedrock
 import { streamSimple as googleStream } from '@earendil-works/pi-ai/api/google-generative-ai'
 import { streamSimple as completionsStream } from '@earendil-works/pi-ai/api/openai-completions'
 import { streamSimple as responsesStream } from '@earendil-works/pi-ai/api/openai-responses'
-import { grantFloor, hookCap, hookThinkingBudget, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../../src/mms/harness/pi/reservation'
+import { grantFloor, hookCap, hookThinkingBudget, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../../src/mms/harness/piReservation'
 
 // PR 4 §16 `wireCap.test.ts`: the wire-cap mirror against pinned pi-ai's own request builders. Each
 // API's real `streamSimple` builds its request and hands it to `onPayload`, which records the
