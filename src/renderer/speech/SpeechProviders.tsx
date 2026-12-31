@@ -21,9 +21,10 @@ function problemText(problem: NonNullable<SpeechConnectionsRead['problem']>, nam
 /**
  * Settings, Speech: the providers this computer, or `computer`, can use for speech. Those with a key of their own for
  * speech are connected, changed and disconnected here; those of Settings, Providers are only named. `inUse` says what
- * uses one now; `readUse` asks another computer for it again, before a disconnect is asked about.
+ * uses one now; `readUse` asks another computer for it again before a disconnect is
+ * asked about, and says whether it answered.
  */
-export function SpeechProviders({ computer, read, inUse, readUse }: { computer?: { node: string; name: string }; read: SpeechConnectionsRead; inUse(id: string): string | undefined; readUse?(): Promise<unknown> }) {
+export function SpeechProviders({ computer, read, inUse, readUse }: { computer?: { node: string; name: string }; read: SpeechConnectionsRead; inUse(id: string): string | undefined; readUse?(): Promise<boolean> }) {
   const { connections, problem, fresh } = read
   const [connecting, setConnecting] = useState(false)
   const { leaving, leave } = useLeaving()
@@ -74,7 +75,7 @@ function SharedProvider({ connection: { id, label } }: { connection: SpeechConne
   return <SettingsRow title={label} leading={logo(id)} description={id.startsWith('local-') ? 'Set up in Settings, Providers' : 'Uses your key from Settings, Providers'} />
 }
 
-function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse, readUse }: { computer?: { node: string; name: string }; connection: SpeechConnection; fresh: boolean; inUse: string | undefined; readUse?(): Promise<unknown> }) {
+function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse, readUse }: { computer?: { node: string; name: string }; connection: SpeechConnection; fresh: boolean; inUse: string | undefined; readUse?(): Promise<boolean> }) {
   const inputId = useId()
   const [asking, setAsking] = useState(false)
   const [checking, setChecking] = useState(false)
@@ -92,8 +93,9 @@ function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse, r
     setError(null)
     if (readUse) {
       setChecking(true)
-      await readUse()
+      const answered = await readUse()
       setChecking(false)
+      if (!answered) return setError(`Could not check what uses it on ${computer?.name}. Try again.`)
     }
     setAsking(true)
   }

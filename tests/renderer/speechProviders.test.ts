@@ -114,7 +114,7 @@ describe('the speech providers of this computer', () => {
 
 describe('the speech providers and models of another computer', () => {
   /** Studio's own choices and downloads, as it keeps them. */
-  let studio: { dictation: Record<string, unknown> | null; readAloud: Record<string, unknown> | null; providers: unknown[]; calls: RemoteCall[] }
+  let studio: { dictation: Record<string, unknown> | null; readAloud: Record<string, unknown> | null; providers: unknown[]; runsElsewhere?: boolean; calls: RemoteCall[] }
   let ownBefore: string
   const openThere = async (start: Parameters<typeof openPage>[0] = {}): Promise<void> => {
     await openPage({ studio: 'open', ...start })
@@ -130,7 +130,7 @@ describe('the speech providers and models of another computer', () => {
       if (method === 'speech.choose') return { ok: true, selection: (studio[kind] = { ...(params.selection as object), label: 'Chosen' }) }
       if (method === 'speech.download') return { ok: true, state: { status: 'downloaded' } }
       if (method === 'speech.delete') return { ok: true, state: { status: 'not-downloaded' }, selection: (studio[kind] = null) }
-      return studioOffer({ kind, selection: studio[kind], providers: studio.providers, ...(kind === 'dictation' ? { local: [theirs('moonshine-base', 'Moonshine Base', 'not-downloaded')] } : {}) })
+      return studioOffer({ kind, selection: studio[kind], providers: studio.providers, ...(studio.runsElsewhere ? { runsElsewhere: true } : {}), ...(kind === 'dictation' ? { local: [theirs('moonshine-base', 'Moonshine Base', 'not-downloaded')] } : {}) })
     }
   })
   afterEach(() => {
@@ -202,17 +202,32 @@ describe('the speech providers and models of another computer', () => {
     expect(said('ElevenLabs')).toBe('Speaking uses it now')
   })
 
-  it('leaves a model chosen on that computer while its first download ran', async () => {
+  it('asks about no disconnect while that computer does not say what it uses', async () => {
+    fakes.connections[STUDIO] = connected('speech-elevenlabs')
+    await openThere()
+    const answer = fakes.studio
+    fakes.studio = (call) => (call.method === 'speech.options' ? { ok: false, code: 'failed', error: 'No.' } : answer(call))
+    await click(button('Disconnect ElevenLabs'))
+    expect(said('ElevenLabs')).toBe('Could not check what uses it on Studio. Try again.')
+    expect(button('Disconnect', row('ElevenLabs')!)).toBeUndefined()
+    fakes.studio = answer
+    await click(button('Disconnect ElevenLabs'))
+    expect(button('Disconnect', row('ElevenLabs')!)).toBeDefined()
+  })
+
+  it.each([
+    ['another model', () => { studio.dictation = { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' } }],
+    ['another computer', () => { studio.runsElsewhere = true }]
+  ])('leaves %s chosen on that computer while its first download ran', async (_what, chooseThere) => {
     const downloaded = Promise.withResolvers<unknown>()
     const answer = fakes.studio
     fakes.studio = (call) => (call.method === 'speech.download' ? downloaded.promise : answer(call))
     await openThere()
     await pick('Listening', 'Browse all models')
     await pickModel('Moonshine Base')
-    studio.dictation = { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' }
+    chooseThere()
     await act(async () => downloaded.resolve({ ok: true, state: { status: 'downloaded' } }))
     expect(studio.calls.filter(({ method }) => method === 'speech.choose')).toEqual([])
-    expect(studio.dictation).toMatchObject({ modelId: 'whisper-small' })
   })
 
   it('shows its providers also when each answer takes longer than the time between two looks', async () => {

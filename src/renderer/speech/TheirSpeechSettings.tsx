@@ -67,11 +67,12 @@ function choose(kind: PhoneSpeechKind, computer: SpeechComputer, model: PhoneSpe
   }))
 }
 
-/** What `node` uses itself now, asked there: something else may have been chosen on it meanwhile. */
+/** What `node` uses itself now, asked there: something else may have been chosen on it meanwhile. Empty for nothing; undefined when it does not answer. */
 async function chosenNow(kind: PhoneSpeechKind, node: string): Promise<string | undefined> {
   const offer = await readComputerNow(kind, node)
   if (!offer) return undefined
-  return offer.selection && !offer.runsElsewhere ? modelKey(choiceOf(offer.selection as SpeechSelection)) : ''
+  if (offer.runsElsewhere) return 'elsewhere'
+  return offer.selection ? modelKey(choiceOf(offer.selection as SpeechSelection)) : ''
 }
 
 /** Downloads a model onto `computer`; the first model it ever has is then used, as on this computer. */
@@ -125,7 +126,7 @@ function TheirPage({ computer, listening, speaking }: { computer: SpeechComputer
         {/* An answer about the model this computer asks for has that model's voices, not those of its own choice. */}
         {selection && <TheirVoice computer={computer} offer={speaking.offer} selection={selection} voicesRead={!speaking.answer?.model && !speaking.offer.runsElsewhere} saving={speaking.saving} />}
       </SettingsGroup>
-      <SpeechProviders computer={computer} read={read} inUse={inUse} readUse={() => Promise.all([readComputerNow('dictation', node), readComputerNow('readAloud', node)])} />
+      <SpeechProviders computer={computer} read={read} inUse={inUse} readUse={async () => (await Promise.all([readComputerNow('dictation', node), readComputerNow('readAloud', node)])).every(Boolean)} />
       {browsing && (
         <ModelBrowser
           key={browsing}
