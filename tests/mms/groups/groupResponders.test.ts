@@ -14,6 +14,7 @@ import type { ResponderChange, ResponderSettings } from '../../../src/shared/gro
 import type { GroupWatchEvent } from '../../../src/shared/groups'
 import { reportingBounds, type ReportingLines, type ReportingPower } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
+import { ChannelReads } from '../../../src/mms/groups/access/ChannelReads'
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
@@ -248,6 +249,7 @@ let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
 let mostAsked: number | undefined
 let reporting: ReportingLines | undefined
+let reads: ChannelReads | undefined
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -263,6 +265,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     personal,
     recoverPersonal,
     turn,
+    reads,
     turnPictures: (_settings, images) => images.every((image) => image.mimeType === 'image/png'),
     route: id => id === 'local' ? offers[0] : undefined,
     root,
@@ -308,6 +311,7 @@ beforeEach(() => {
   think = async (text) => `answer to ${text}`
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
   turn = undefined
+  reads = undefined
   mostAsked = 32
   reporting = undefined
   running = []
@@ -1124,6 +1128,72 @@ it('says that its owner still reads alone only while that and their right to ask
   expect(await responders.stillAlone(asked).catch(() => undefined)).toBeUndefined()
   responders.stop()
   await expect(responders.stillAlone(asked)).rejects.toMatchObject({ code: 'unavailable' })
+})
+
+/** The bot answers in #help, and its owner let it read #general. */
+async function readsGeneral(botId: string, responders: GroupResponders) {
+  reads = new ChannelReads({
+    groups: group.service, owner: () => account, root: join(root, '..', 'access'), codec: () => vault,
+    changed: (groupId) => responders.permissionsChanged(groupId)
+  })
+  ;(responders as unknown as { deps: GroupRespondersDeps }).deps.reads = reads
+  await reads.approve({ account: 'acc1', groupId: GROUP, memberId: ME, botId, channelId: HELP, channelIds: [GENERAL], also: [], opId: 'read' }, () => true)
+  await settled()
+  return () => void reads!.revoke({ groupId: GROUP, account: 'acc1', botId, channelId: GENERAL })
+}
+
+it('gives a bot what others wrote in a channel its owner let it read, and then none of the owner’s tools', async () => {
+  group.members = new Map([[ME, 'Me']])
+  group.help.memberIds = [ME]
+  const { botId, asked, responders } = await withTools(async () => 'done')
+  const stop = await readsGeneral(botId, responders)
+  group.history = [{ channelId: GENERAL, memberId: ME, text: 'my plan' }]
+  group.mention(botId, ME, 'one')
+  await settled()
+  group.history.push({ channelId: GENERAL, memberId: ME, botId: hex(405), text: 'we shipped' })
+  group.mention(botId, ME, 'two')
+  await settled()
+  stop()
+  group.mention(botId, ME, 'three')
+  await settled()
+  expect(asked.map(({ alone }) => alone)).toEqual([true, false, true])
+  expect(asked[0]!.given!.text).toContain('my plan')
+  expect(asked[1]!.given!.text).toContain('we shipped')
+  expect(JSON.stringify(asked[2])).not.toContain('my plan')
+})
+
+it.each<[string, (stop: () => void) => void]>([
+  ['its owner ends the read', (stop) => stop()],
+  ['someone joins the Group', () => {
+    group.members.set(hex(13), 'Kim')
+    group.changed()
+  }]
+])('drops an answer made from another channel when %s before it is posted', async (_, happens) => {
+  let answer = (_text: string) => {}
+  const { botId, asked, responders } = await withTools(() => new Promise((resolve) => (answer = resolve)))
+  const stop = await readsGeneral(botId, responders)
+  group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
+  group.mention(botId, ME, 'q')
+  await settled()
+  expect(asked[0]!.given!.text).toContain('secret')
+  happens(stop)
+  answer('it is secret')
+  await settled()
+  expect(group.texts()).toEqual([])
+})
+
+it('answers without another channel that can’t be read, and says so to the model', async () => {
+  const { botId, asked, responders } = await withTools(async () => 'done')
+  await readsGeneral(botId, responders)
+  const call = group.service.call
+  group.service.call = ((method: string, input: { channelId?: string }, ...rest: never[]) => {
+    if (method === 'groups.history' && input.channelId === GENERAL) throw no('offline')
+    return (call as (...all: unknown[]) => unknown)(method, input, ...rest)
+  }) as typeof call
+  group.mention(botId, ME, 'q')
+  await settled()
+  expect(asked[0]!.given!.text).toContain('could not be read this time')
+  expect(group.texts()).toEqual(['done'])
 })
 
 it('does not repeat what tools did when Mousse stopped during an answer', async () => {

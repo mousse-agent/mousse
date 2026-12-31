@@ -2,6 +2,7 @@ import { registerUpdateRolloutMethods } from './updates/registerRollout'
 import type { DaemonEndCause } from './run/types'
 import { LargeReplies } from './groups/largeReplies'
 import { registerResponders } from './groups/bots/registerResponders'
+import { registerAccess } from './groups/access/registerAccess'
 import { registerRollups } from './groups/rollups/registerRollups'
 import { registerSchedules } from './groups/schedules/registerSchedules'
 import { registerSetups } from './groups/setup/registerSetups'
@@ -340,6 +341,7 @@ export class MousseMainService extends MmsProfileServices {
     registerSetups(this.domains, async (profileId) => (await profile(profileId)).groupSetups, largeGroupReplies)
     registerSchedules(this.domains, async (profileId) => (await profile(profileId)).channelSchedules)
     registerReporting(this.domains, async (profileId) => (await profile(profileId)).reportingLines)
+    registerAccess(this.domains, async (profileId) => (await profile(profileId)).channelReads)
     registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }

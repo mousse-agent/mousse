@@ -357,6 +357,26 @@ remove them there, also offline.
 - A bot of the same owner that runs on another computer is not held to them.
 - A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
 - A second setup never replaces lines that are there. They have to be removed first.
+### Bots that read other channels
+
+A bot answers in one channel, and the Group's server lets it read only that one. Its owner can let it read other channels
+too, by approving a Group setup's card that names each of them (`src/mms/groups/access`). A bot can only propose that.
+
+- It is no right in the Group. The computer that runs the bot reads those channels as its owner, so the bot never gets
+  what its owner can't read at that moment. Only that computer knows of it.
+- With each question a person asks, the bot gets the newest messages of those channels (24 of each, 48 KiB in all). What another
+  bot asks gets none.
+- Everyone in the bot's own channel reads its answers. So each of them, and the owner of each bot there, must read the
+  other channel too, or be named on the card. When someone else joins, the bot can't read that channel any more until the owner
+  approves it again. Answers it gave before stay readable to people who join later.
+- The Group is read again at one revision before the messages are read, and once more after. An answer goes out only at that
+  revision and with the same approval. Otherwise it is dropped.
+- An answer that was given other people's or bots' messages runs without the owner's connected tools and skills, also when the
+  owner is alone in the Group.
+- Private conversations and private replies are in no channel's history, so they are never part of it.
+- **Channel info > Reads across channels** lists them, and **Stop** ends one, also offline. A setup that runs again after
+  that does not bring it back, also after a restart. Leaving the Group deletes them. They are kept closed by the OS vault, for one account
+  and Group each. When they can't be opened, the bots that have some don't answer.
 
 ### Earlier personal bots
 
