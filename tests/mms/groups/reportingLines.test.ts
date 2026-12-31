@@ -270,6 +270,50 @@ it('gives a bot its place back, and holds one that a change leaves out', async (
   expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([CEO])
 })
 
+describe('lines set on another of the owner’s computers', () => {
+  const far = (more: ReportingSeat[] = seats(), held: string[] = []) => ({ seats: more, held })
+
+  it('hold a bot here back, and give it no power', async () => {
+    const lines = start()
+    expect(lines.bounds(GROUP)).toBeUndefined()
+    lines.learned('acc1', GROUP, 'studio', far())
+    const bounds = start().bounds(GROUP)!
+    // The far CEO may give out work, and the owner never approved that here.
+    expect([...bounds.mayAsk(CEO)!]).toEqual([])
+    expect([...bounds.mayAsk(DESIGN)!]).toEqual([CEO])
+    expect(bounds.mayAsk(hex(99))).toBeUndefined()
+    expect((await lines.permit({ groupId: GROUP, by: CEO, power: 'delegate', to: DESIGN })).decision).toEqual({ do: 'refuse', code: 'no_seat' })
+    expect(lines.shown(GROUP)).toEqual({ account: 'acc1', elsewhere: true })
+  })
+
+  it('free no bot when they go, whatever that computer says then', () => {
+    const lines = start()
+    lines.learned('acc1', GROUP, 'studio', far())
+    lines.learned('acc1', GROUP, 'studio', far([]))
+    expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
+    lines.learned('acc1', GROUP, 'attic', far())
+    expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
+    for (const wrong of [undefined, {}, { seats: [seat(DESIGN, 'department', CEO)], held: [] }, { seats: [], held: ['x'] }])
+      expect(() => lines.learned('acc1', GROUP, 'studio', wrong)).toThrow(expect.objectContaining({ code: 'cannot_check' }))
+    expect(() => lines.learned('acc2', GROUP, 'studio', far())).toThrow(expect.objectContaining({ code: 'cannot_check' }))
+    // Nothing new was said, so nobody is told again.
+    const { length } = changed
+    lines.learned('acc1', GROUP, 'studio', far([]))
+    expect(changed).toHaveLength(length)
+  })
+
+  it('give way only to what the owner approved here, and are not passed on', async () => {
+    const lines = start()
+    lines.learned('acc1', GROUP, 'studio', far())
+    expect(lines.told(GROUP)).toEqual({ seats: [], held: [] })
+    await lines.save(change(), yes)
+    expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([DESIGN, SALES])
+    lines.remove({ groupId: GROUP, account: 'acc1', version: 1 })
+    expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([])
+    expect(lines.told(GROUP).held).toContain(DESIGN)
+  })
+})
+
 describe('the part of a setup', () => {
   const plan = {
     group: { groupId: GROUP },

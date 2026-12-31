@@ -1007,7 +1007,8 @@ const computerResponderInputs = {
     ...wirePlace, botId: id, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
   }, { look, resume: (v) => v === true }),
-  'groups.computer.responders.pause': exact({ ...wirePlace, botId: id })
+  'groups.computer.responders.pause': exact({ ...wirePlace, botId: id }),
+  'groups.computer.responders.reporting': exact({ spaceId: id })
 } satisfies Record<ComputerResponderMethod, Rule>
 
 export function validComputerResponder(method: string, value: unknown): boolean {
