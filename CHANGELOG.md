@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Type /archive or /settle in a thread to archive it.
 - You can now set up speech on your other computers from Settings, Speech. Pick a computer at the top, then browse, download and delete its models, choose its language and voice, and connect its speech providers. It needs this version too, and must allow this computer Full control.
 - Settings, Speech now lists your speech providers. Connect one with its key, replace the key, or disconnect it. If Listening or Speaking uses it, Mousse tells you before you disconnect.
 - Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
