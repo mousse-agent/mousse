@@ -9,6 +9,7 @@ import { validPermissionInput } from '../../../src/mms/groups/validation'
 import { DomainHandlerRegistry, type DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
+import { wireEvent, wireMessage, wirePage } from '../../fixtures/groups/messages'
 
 const groupId = 'a'.repeat(32)
 const other = 'e'.repeat(32)
@@ -34,6 +35,9 @@ class Child extends EventEmitter {
 /** Twelve channels, more than an older client watches. */
 const ids = Array.from({ length: 12 }, (_, i) => i.toString(16).repeat(32))
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+/** What the client says of one new message of a channel, and what a window hears then. */
+const said = (sequence: string, of = channelId) => wireEvent({ groupId, channelId: of }, wireMessage({ sequence }))
+const heard = (sequence: string, known: string, of = channelId) => ({ ...said(sequence, of), known })
 
 async function started(capabilities: string[] = pinned, extraMentions?: boolean) {
   const child = new Child()
@@ -48,7 +52,7 @@ async function watched(child: Child, groups: GroupService, events: GroupWatchEve
   const reply = groups.watch({ groupId: id, channelIds: [channelId] }, connection, (e) => events.push(e))
   await tick()
   const request = child.requests.at(-1)!
-  child.receive({ re: request.id, result: { groupId: id, channels: [{ channelId, head: '4' }] } })
+  child.receive({ re: request.id, result: { groupId: id, channels: [{ channelId, place: 'p', head: '4' }] } })
   return reply
 }
 
@@ -59,13 +63,6 @@ describe('Groups hello from the pinned client', () => {
     expect(caps).toEqual(expect.arrayContaining([...GROUP_CHAT_METHODS]))
     expect(caps).not.toContain('groups.later.op0')
     expect(child.kill).not.toHaveBeenCalled()
-    await groups.close()
-  })
-
-  it('forwards the message metadata flag only when advertised', async () => {
-    const { caps, groups } = await started([...pinned, 'groups.messages.meta', 'groups.messages.unknown'])
-    expect(caps).toContain('groups.messages.meta')
-    expect(caps).not.toContain('groups.messages.unknown')
     await groups.close()
   })
 
@@ -117,12 +114,12 @@ describe('groups.watch', () => {
   it('forwards changes only to the windows watching that Group', async () => {
     const { child, groups } = await started()
     const one: GroupWatchEvent[] = [], two: GroupWatchEvent[] = []
-    await expect(watched(child, groups, one)).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    await expect(watched(child, groups, one)).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '4' }] })
     await watched(child, groups, two, 'w2', other)
-    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5' })
+    child.receive({ ev: 'groups.changed', ...said('5') })
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '9' })
     expect(one).toEqual([
-      { groupId, channelId, reason: 'message', head: '5' },
+      heard('5', '4'),
       { groupId, reason: 'revision', revision: '9' }
     ])
     expect(two).toEqual([])
@@ -137,7 +134,7 @@ describe('groups.watch', () => {
     await tick()
     child.receive({
       re: child.requests.at(-1)!.id,
-      result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5', private: true }
+      result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], watchId: '1', revision: '5', private: true }
     })
     await pending
     child.receive({ ev: 'groups.changed', reason: 'permissions', what: 'features', groupId, watchId: '1' })
@@ -166,7 +163,7 @@ describe('groups.watch', () => {
     await tick()
     child.receive({
       re: child.requests.at(-1)!.id,
-      result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1', revision: '5', private: true }
+      result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], watchId: '1', revision: '5', private: true }
     })
     await pendingWatch
     const pendingSession = groups.privateSession(groupId)
@@ -183,49 +180,23 @@ describe('groups.watch', () => {
     await groups.close()
   })
 
-  it('forwards optional live mentions on message changes and rejects malformed mentions', async () => {
-    const botA = 'b'.repeat(32)
-    const botB = 'd'.repeat(32)
-    // Opts in with `mentions: true` only when the client advertised `groups.watch.mentions`.
-    const messageId = 'e'.repeat(32)
-    const withoutOptIn = await started(pinned)
-    const plain: GroupWatchEvent[] = []
-    await watched(withoutOptIn.child, withoutOptIn.groups, plain)
-    expect(withoutOptIn.child.requests.at(-1)!.input).toEqual({ groupId, channelIds: [channelId] })
-    // A watch that did not opt in never passes mentions on, whatever the client sends.
-    withoutOptIn.child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA], messageId })
-    expect(plain).toEqual([{ groupId, channelId, reason: 'message', head: '5' }])
-    await withoutOptIn.groups.close()
-
-    const { child, groups } = await started([...pinned, 'groups.watch.mentions'])
+  it('says which messages of a change are new, also while more of it is on its way', async () => {
+    const { child, groups } = await started()
     const events: GroupWatchEvent[] = []
     await watched(child, groups, events)
-    expect(child.requests.at(-1)!.input).toEqual({ groupId, channelIds: [channelId], mentions: true })
-    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA, botB], messageId })
-    expect(events).toEqual([{ groupId, channelId, reason: 'message', head: '5', mentions: [botA, botB], messageId }])
-    expect(child.kill).not.toHaveBeenCalled()
+    const change = (...messages: ReturnType<typeof wireMessage>[]) => wireEvent({ groupId, channelId }, ...messages)
+    const edited = change(wireMessage({ sequence: '3', clock: '5' })), first = { ...change(wireMessage({ sequence: '5', clock: '6' })), more: true as const }
+    const rest = change(wireMessage({ sequence: '6', clock: '7' })), later = change(wireMessage({ sequence: '7', clock: '8' }))
+    for (const event of [edited, first, rest, later]) child.receive({ ev: 'groups.changed', ...event })
+    expect(events).toEqual([{ ...edited, known: '4' }, { ...first, known: '4' }, { ...rest, known: '4' }, { ...later, known: '6' }])
     await groups.close()
-
-    // Malformed mentions on message or mentions on revision are protocol faults.
-    for (const bad of [
-      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: ['not-hex'] },
-      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA, botA] },
-      { ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', mentions: [botA], messageId: 'nope' },
-      { ev: 'groups.changed', groupId, reason: 'revision', revision: '9', mentions: [botA] }
-    ]) {
-      const next = await started()
-      await watched(next.child, next.groups, [])
-      next.child.receive(bad)
-      expect(next.child.kill).toHaveBeenCalled()
-      await next.groups.close()
-    }
   })
 
   it('shares one client watch between windows on the same Group', async () => {
     const { child, groups } = await started()
     const one: GroupWatchEvent[] = [], two: GroupWatchEvent[] = []
     await watched(child, groups, one)
-    await expect(groups.watch({ groupId, channelIds: [channelId] }, 'w2', (e) => two.push(e))).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    await expect(groups.watch({ groupId, channelIds: [channelId] }, 'w2', (e) => two.push(e))).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '4' }] })
     expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(1)
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '2' })
     expect(one).toHaveLength(1)
@@ -273,7 +244,7 @@ describe('groups.watch', () => {
     child.receive({ ev: 'groups.changed', groupId: other, reason: 'revision', revision: '1' })
     expect(events).toEqual([])
     expect(child.kill).not.toHaveBeenCalled()
-    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5', extra: 1 })
+    child.receive({ ev: 'groups.changed', ...said('5'), extra: 1 })
     expect(child.kill).toHaveBeenCalled()
     expect(events).toEqual([{ groupId, reason: 'ended', error: 'unavailable' }])
     await groups.close()
@@ -301,7 +272,7 @@ describe('groups.watch', () => {
     await tick()
     const request = child.requests.at(-1)!
     expect(request.input).toEqual({ groupId, channelIds: ids.slice(0, 8) })
-    child.receive({ re: request.id, result: { groupId, channels: ids.slice(0, 8).map((channelId) => ({ channelId, head: '4' })) } })
+    child.receive({ re: request.id, result: { groupId, channels: ids.slice(0, 8).map((channelId) => ({ channelId, place: 'p', head: '4' })) } })
     // The window is told which ones: the others are not live.
     expect((await reply).channels.map((c) => c.channelId)).toEqual(ids.slice(0, 8))
     await groups.close()
@@ -346,8 +317,8 @@ describe('groups.watch', () => {
     expect(second.id).not.toBe(first.id)
     // Early-renewal event beside the ok ack is forwarded without failing the watch.
     child.receive(need)
-    child.receive({ re: second.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
-    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    child.receive({ re: second.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }] } })
+    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '4' }] })
     await tick()
     expect(broker).toHaveBeenCalledTimes(2)
     await groups.close()
@@ -491,18 +462,15 @@ describe('groups.watch', () => {
       ])
       const retry = child.requests.at(-1)!
       expect(retry).toMatchObject({ op: 'groups.watch', input: { groupId, channelIds: [channelId] } })
-      child.receive({ re: retry.id, result: { groupId, channels: [{ channelId, head: '7' }] } })
+      child.receive({ re: retry.id, result: { groupId, channels: [{ channelId, place: 'p', head: '7' }] } })
       await tick()
       await tick()
       expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(watchesBefore + 2)
-      // No `ended` reached the window, and the advanced head is reported so missed messages load.
-      expect(events).toEqual([{ groupId, channelId, reason: 'message', head: '7' }])
-      // Subsequent events keep flowing to the same window.
+      expect(retry.input).toMatchObject({ places: { [channelId]: 'p' } })
+      // No `ended` reached the window, and what it missed comes to it like any change.
+      child.receive({ ev: 'groups.changed', ...said('7') })
       child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '9' })
-      expect(events).toEqual([
-        { groupId, channelId, reason: 'message', head: '7' },
-        { groupId, reason: 'revision', revision: '9' }
-      ])
+      expect(events).toEqual([heard('7', '4'), { groupId, reason: 'revision', revision: '9' }])
       // The other Group's watch was untouched.
       expect(otherEvents).toEqual([])
       await groups.close()
@@ -537,7 +505,7 @@ describe('groups.watch', () => {
     await tick()
     const reopen = child.requests.at(-1)!
     expect(reopen).toMatchObject({ op: 'groups.watch', input: { groupId, channelIds: [channelId] } })
-    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
+    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }] } })
     await tick()
     expect(events).toEqual([])
     await groups.close()
@@ -604,8 +572,8 @@ describe('watch frames with a watchId (mousse-spaces #58)', () => {
     await tick()
     const watch = child.requests.at(-1)!
     expect(watch.op).toBe('groups.watch')
-    child.receive({ re: watch.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
-    await expect(second).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    child.receive({ re: watch.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }] } })
+    await expect(second).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '4' }] })
     await first.catch(() => {})
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '5' })
     expect(events).toEqual([{ groupId, reason: 'revision', revision: '5' }])
@@ -617,8 +585,8 @@ describe('watch frames with a watchId (mousse-spaces #58)', () => {
     const first: GroupWatchEvent[] = []
     const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => first.push(e))
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], watchId: '1' } })
-    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, head: '4' }] })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], watchId: '1' } })
+    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '4' }] })
     child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'revision', revision: '2' })
     expect(first).toEqual([{ groupId, reason: 'revision', revision: '2' }])
 
@@ -638,8 +606,8 @@ describe('watch frames with a watchId (mousse-spaces #58)', () => {
     await tick()
     const next = child.requests.at(-1)!
     expect(next.op).toBe('groups.watch')
-    child.receive({ re: next.id, result: { groupId, channels: [{ channelId, head: '6' }], watchId: '2' } })
-    await expect(again).resolves.toEqual({ groupId, channels: [{ channelId, head: '6' }] })
+    child.receive({ re: next.id, result: { groupId, channels: [{ channelId, place: 'p', head: '6' }], watchId: '2' } })
+    await expect(again).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '6' }] })
     // A late frame of the old watch is not the new one's.
     child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'unwatched' })
     child.receive({ ev: 'groups.changed', groupId, watchId: '2', reason: 'revision', revision: '7' })
@@ -664,8 +632,8 @@ describe('groups.unwatch on a newer client', () => {
     await tick()
     const next = child.requests.at(-1)!
     expect(next.op).toBe('groups.watch')
-    child.receive({ re: next.id, result: { groupId, channels: [{ channelId, head: '6' }] } })
-    await expect(again).resolves.toEqual({ groupId, channels: [{ channelId, head: '6' }] })
+    child.receive({ re: next.id, result: { groupId, channels: [{ channelId, place: 'p', head: '6' }] } })
+    await expect(again).resolves.toEqual({ groupId, channels: [{ channelId, place: 'p', head: '6' }] })
     expect(events).toEqual([])
     await groups.close()
   })
@@ -705,14 +673,16 @@ describe('groups.watch dispatch', () => {
     const reply = domains.dispatch(win, 'groups.watch', { groupId, channelIds: [channelId] })
     await tick()
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '1' }] } })
-    await expect(reply).resolves.toEqual({ groupId, channels: [{ channelId, head: '1' }] })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, place: 'p', head: '1' }] } })
+    const covered = { groupId, channels: [{ channelId, place: 'p', head: '1' }] }
+    await expect(reply).resolves.toEqual(covered)
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '2' })
-    expect(win.connection!.emitConnectionEvent).toHaveBeenCalledWith('groups.watch', { groupId, reason: 'revision', revision: '2' }, lifetime.signal)
+    // Where each channel stands comes in one stream with what happens after it.
+    expect(vi.mocked(win.connection!.emitConnectionEvent!).mock.calls.map(([, event]) => event)).toEqual([{ ...covered, reason: 'coverage' }, { groupId, reason: 'revision', revision: '2' }])
     // The window closes: nothing more is sent to it.
     lifetime.abort()
     child.receive({ ev: 'groups.changed', groupId, reason: 'revision', revision: '3' })
-    expect(win.connection!.emitConnectionEvent).toHaveBeenCalledTimes(1)
+    expect(win.connection!.emitConnectionEvent).toHaveBeenCalledTimes(2)
     await domains.dispatch(ctx(), 'groups.unwatch', { groupId })
     await groups.close()
   })
@@ -727,7 +697,7 @@ describe('groups.watch dispatch', () => {
     const second = ctx({ id: 'other window' } as never)
     const ops = () => child.requests.map((r) => r.op).filter((op) => op !== 'hello')
     const open = { groupId, channelId }
-    const page = { groupId, channelId, head: '0', messages: [] }
+    const page = wirePage(open, [])
     // Another request keeps the client, and both windows wait.
     const slow = domains.dispatch(win, 'groups.info', { groupId }).catch(() => undefined)
     await tick()
@@ -779,7 +749,7 @@ describe('groups.watch dispatch', () => {
     const reply = domains.dispatch(win, 'groups.watch', { groupId, channelIds: [channelId] })
     await tick()
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '1' }] } })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, place: 'p', head: '1' }] } })
     await reply
     invalidate.mockClear()
     child.receive({ ev: 'groups.changed', groupId, reason: 'ended', error: 'access_denied' })
@@ -807,44 +777,17 @@ describe('groups.watch dispatch', () => {
     await groups.close()
   })
 
-  it('opts into readSync only when supported, delivers read events without killing child, and drops them otherwise', async () => {
-    // Older client without groups.hosted.sync: never sends readSync.
-    const older = await started(pinned)
-    const olderEvents: GroupWatchEvent[] = []
-    await watched(older.child, older.groups, olderEvents)
-    expect(older.child.requests.at(-1)!.input).not.toHaveProperty('readSync')
-    older.child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: '5' })
-    await tick()
-    expect(olderEvents).toEqual([])
-    expect(older.child.kill).not.toHaveBeenCalled()
-    await older.groups.close()
-
-    // Newer client with groups.hosted.sync: sends readSync: true and delivers read events.
-    const newer = await started([...pinned, 'groups.hosted.sync'])
-    const newerEvents: GroupWatchEvent[] = []
-    await watched(newer.child, newer.groups, newerEvents)
-    expect(newer.child.requests.at(-1)!.input).toMatchObject({ readSync: true })
-    newer.child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'read', maxRead: '9' })
-    await tick()
-    expect(newerEvents).toEqual([{ groupId, channelId, reason: 'read', maxRead: '9' }])
-    expect(newer.child.kill).not.toHaveBeenCalled()
-    await newer.groups.close()
-  })
-
-  it('asks for reaction changes only of a client that keeps them, and drops them otherwise and for other channels', async () => {
-    const reaction = { groupId, channelId, reason: 'reaction', messageId: 'd'.repeat(32), version: '2' }
-    for (const [capabilities, asks] of [[pinned, false], [[...pinned, 'groups.reactions', 'groups.react'], true]] as const) {
-      const { child, groups } = await started([...capabilities])
-      const events: GroupWatchEvent[] = []
-      await watched(child, groups, events)
-      expect('reactions' in (child.requests.at(-1)!.input as object)).toBe(asks)
-      child.receive({ ev: 'groups.changed', ...reaction })
-      child.receive({ ev: 'groups.changed', ...reaction, channelId: other })
-      await tick()
-      expect(events).toEqual(asks ? [reaction] : [])
-      expect(child.kill).not.toHaveBeenCalled()
-      await groups.close()
-    }
+  it('tells what this person read, and drops what is about channels nobody watches', async () => {
+    const { child, groups } = await started()
+    const events: GroupWatchEvent[] = []
+    await watched(child, groups, events)
+    const read = { groupId, channelId, reason: 'read', place: 'p2', maxRead: '4' }
+    child.receive({ ev: 'groups.changed', ...read })
+    child.receive({ ev: 'groups.changed', ...read, channelId: other })
+    child.receive({ ev: 'groups.changed', ...said('5', other) })
+    expect(events).toEqual([read])
+    expect(child.kill).not.toHaveBeenCalled()
+    await groups.close()
   })
 
   it('accepts an enrolled handle from groups.info when opening a discovered-only Group', async () => {
@@ -878,7 +821,7 @@ describe('groups.watch dispatch', () => {
         membersCanAddChannels: false,
         membersCanInvite: false,
         retentionDays: 0,
-        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0 }],
+        channels: [{ channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }],
         members: [{ memberId, name: 'Ana', role: 'member' }],
         bots: []
       }
@@ -891,7 +834,7 @@ describe('groups.watch dispatch', () => {
 
 describe('a client whose watches resume', () => {
   const resuming = [...pinned, 'groups.watch.resume', 'groups.hosted.sync', 'groups.unwatch']
-  type Ack = { channels: { channelId: string; head: string; maxRead?: string; floor?: string }[]; revision?: string }
+  type Ack = { channels: { channelId: string; place: string; head: string; maxRead?: string; floor?: string }[]; revision?: string }
   const settle = async () => {
     for (let i = 0; i < 4; i++) await tick()
   }
@@ -907,21 +850,21 @@ describe('a client whose watches resume', () => {
     const events: GroupWatchEvent[] = []
     const reply = groups.watch({ groupId, channelIds }, 'w1', (e) => events.push(e))
     await tick()
-    expect(child.requests.at(-1)!.input).toEqual({ groupId, channelIds, readSync: true, resume: true })
+    expect(child.requests.at(-1)!.input).toEqual({ groupId, channelIds, resume: true })
     await answer(child, '1', ack)
     return { child, groups, events, reply: await reply }
   }
 
-  it('covers every channel and says the revision, without the floors', async () => {
-    const { groups, reply } = await live(ids, { channels: ids.map((channelId) => ({ channelId, head: '4', floor: '2' })) })
-    expect(reply).toEqual({ groupId, revision: '7', channels: ids.map((channelId) => ({ channelId, head: '4' })) })
+  it('covers every channel and says the revision', async () => {
+    const { groups, reply } = await live(ids, { channels: ids.map((channelId) => ({ channelId, place: 'p', head: '4', floor: '2' })) })
+    expect(reply).toEqual({ groupId, revision: '7', channels: ids.map((channelId) => ({ channelId, place: 'p', head: '4', floor: '2' })) })
     await groups.close()
   })
 
   it.each([
     ['none', []],
-    ['one nobody asked for', [{ channelId: 'f'.repeat(32), head: '1' }]],
-    ['only some, without a word about the others', ids.slice(0, 8).map((channelId) => ({ channelId, head: '1' }))]
+    ['one nobody asked for', [{ channelId: 'f'.repeat(32), place: 'p', head: '1' }]],
+    ['only some, without a word about the others', ids.slice(0, 8).map((channelId) => ({ channelId, place: 'p', head: '1' }))]
   ])('refuses an answer that covers %s', async (_what, channels) => {
     const { child, groups } = await started(resuming)
     const reply = groups.watch({ groupId, channelIds: ids }, 'w1', vi.fn())
@@ -932,84 +875,74 @@ describe('a client whose watches resume', () => {
     await groups.close()
   })
 
-  it('goes on after a pass ended from what it saw last, and tells only what came meanwhile', async () => {
-    const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], head: '4', maxRead: '3' }, { channelId: ids[1], head: '9' }] })
+  it('goes on after a pass ended from the place it came to, and every window hears what came meanwhile as new', async () => {
+    const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], place: 'p0', head: '4', maxRead: '3' }, { channelId: ids[1], place: 'p1', head: '9' }] })
     groups.setPassBroker(async () => {})
-    says(child, '1', { channelId: ids[0], reason: 'message', head: '6' })
-    says(child, '1', { channelId: ids[0], reason: 'read', maxRead: '5' })
+    says(child, '1', said('6', ids[0]))
+    const read = { groupId, channelId: ids[0], reason: 'read', place: 'read', maxRead: '5' }
+    says(child, '1', read)
     says(child, '1', { reason: 'revision', revision: '8' })
     events.length = 0
     says(child, '1', { reason: 'ended', error: 'pass_expired' })
     await settle()
-    expect(child.requests.at(-1)!.input).toEqual({
-      groupId,
-      channelIds: [ids[0], ids[1]],
-      readSync: true,
-      resume: true,
-      cursors: { [ids[0]]: '6', [ids[1]]: '9' },
-      revision: '8',
-      readMarks: { [ids[0]]: '5' }
-    })
-    await answer(child, '2', { revision: '9', channels: [{ channelId: ids[0], head: '6', maxRead: '6' }, { channelId: ids[1], head: '10' }] })
-    expect(events).toEqual([
-      { groupId, channelId: ids[0], reason: 'read', maxRead: '6' },
-      { groupId, channelId: ids[1], reason: 'message', head: '10' },
-      { groupId, reason: 'revision', revision: '9' }
-    ])
+    expect(child.requests.at(-1)!.input).toEqual({ groupId, channelIds: [ids[0], ids[1]], resume: true, places: { [ids[0]]: 'read', [ids[1]]: 'p1' }, revision: '8' })
+    // Where the server is by now moves nothing: what lies between comes as changes.
+    await answer(child, '2', { revision: '9', channels: [{ channelId: ids[0], place: 'later', head: '6', maxRead: '6' }, { channelId: ids[1], place: 'later', head: '10' }] })
+    says(child, '2', { ...read, place: 'read-2', maxRead: '6' })
+    says(child, '2', said('10', ids[1]))
+    expect(events).toEqual([{ groupId, reason: 'revision', revision: '9' }, { ...read, place: 'read-2', maxRead: '6' }, heard('10', '9', ids[1])])
+    const again = await groups.watch({ groupId, channelIds: [ids[0], ids[1]] }, 'w2', vi.fn())
+    expect(again.channels).toEqual([{ channelId: ids[0], place: 'read-2', head: '6', maxRead: '6' }, { channelId: ids[1], place: 'at-10', head: '10' }])
     await groups.close()
   })
 
-  it('says that reactions may have changed while a watch was renewed', async () => {
-    const { child, groups } = await started([...resuming, 'groups.reactions', 'groups.react'])
+  it('has every window start a channel over whose server is not where it was left', async () => {
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], place: 'p0', head: '4' }] })
     groups.setPassBroker(async () => {})
-    const events: GroupWatchEvent[] = []
-    const reply = groups.watch({ groupId, channelIds: [ids[0]] }, 'w1', (e) => events.push(e))
-    await tick()
-    await answer(child, '1', { channels: [{ channelId: ids[0], head: '4' }] })
-    await reply
-    expect(events).toEqual([])
     says(child, '1', { reason: 'ended', error: 'pass_expired' })
     await settle()
-    await answer(child, '2', { channels: [{ channelId: ids[0], head: '4' }] })
-    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'reaction' }])
+    const from = child.requests.at(-1)!
+    child.receive({ re: from.id, result: { groupId, watchId: '2', revision: '7', channels: [{ channelId: ids[0], place: 'restored', head: '2', reset: true }] } })
+    await settle()
+    expect(events).toEqual([{ groupId, reason: 'coverage', channels: [{ channelId: ids[0], place: 'restored', head: '2' }] }])
     await groups.close()
   })
 
   it('covers a new channel before it tells the windows of it, and misses nothing in the others', async () => {
-    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], place: 'p', head: '4' }] })
     says(child, '1', { reason: 'revision', revision: '8', channelsAdded: [ids[1]] })
     await settle()
     const unwatch = child.requests.at(-1)!
     expect(unwatch.op).toBe('groups.unwatch')
     expect(events).toEqual([])
     // Said on the old watch before it ended.
-    says(child, '1', { channelId: ids[0], reason: 'message', head: '5' })
+    says(child, '1', said('5', ids[0]))
     child.receive({ re: unwatch.id, result: { groupId, unwatched: true } })
     says(child, '1', { reason: 'ended', error: 'unwatched' })
     await settle()
-    expect(child.requests.at(-1)!.input).toMatchObject({ channelIds: [ids[0], ids[1]], cursors: { [ids[0]]: '5' }, revision: '8' })
+    expect(child.requests.at(-1)!.input).toMatchObject({ channelIds: [ids[0], ids[1]], places: { [ids[0]]: 'at-5' }, revision: '8' })
     // The replacement and both channels' next messages arrive in the same pipe read.
-    const channels = [{ channelId: ids[0], head: '5' }, { channelId: ids[1], head: '1' }]
+    const channels = [{ channelId: ids[0], place: 'p', head: '5' }, { channelId: ids[1], place: 'p', head: '1' }]
     child.stdout.emit('data', Buffer.concat([
       jsonFrame({ re: child.requests.at(-1)!.id, result: { groupId, watchId: '2', revision: '8', channels } }),
-      jsonFrame({ ev: 'groups.changed', groupId, watchId: '2', channelId: ids[1], reason: 'message', head: '2' }),
-      jsonFrame({ ev: 'groups.changed', groupId, watchId: '2', channelId: ids[0], reason: 'message', head: '6' })
+      jsonFrame({ ev: 'groups.changed', watchId: '2', ...said('2', ids[1]) }),
+      jsonFrame({ ev: 'groups.changed', watchId: '2', ...said('6', ids[0]) })
     ]))
     await settle()
     expect(events).toEqual([
-      { groupId, channelId: ids[0], reason: 'message', head: '5' },
-      { groupId, channelId: ids[1], reason: 'message', head: '1', begins: true },
+      heard('5', '4', ids[0]),
+      { groupId, reason: 'coverage', channels: [{ channelId: ids[0], place: 'at-5', head: '5' }, { channelId: ids[1], place: 'p', head: '1' }] },
       { groupId, reason: 'revision', revision: '8', channelsAdded: [ids[1]] },
-      { groupId, channelId: ids[1], reason: 'message', head: '2' },
-      { groupId, channelId: ids[0], reason: 'message', head: '6' }
+      heard('2', '1', ids[1]),
+      heard('6', '5', ids[0])
     ])
     const current = await groups.watch({ groupId, channelIds: [ids[0], ids[1]] }, 'w2', vi.fn())
-    expect(current.channels).toEqual([{ channelId: ids[0], head: '6' }, { channelId: ids[1], head: '2' }])
+    expect(current.channels).toEqual([{ channelId: ids[0], place: 'at-6', head: '6' }, { channelId: ids[1], place: 'at-2', head: '2' }])
     await groups.close()
   })
 
   it('ends for the windows when access is lost while a channel is added', async () => {
-    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], place: 'p', head: '4' }] })
     says(child, '1', { reason: 'revision', revision: '8', channelsAdded: [ids[1]] })
     await settle()
     // It ended by itself just before it was asked to.
@@ -1023,34 +956,36 @@ describe('a client whose watches resume', () => {
   })
 
   it('covers a removed channel no longer', async () => {
-    const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], head: '4' }, { channelId: ids[1], head: '4' }] })
+    const { child, groups, events } = await live([ids[0], ids[1]], { channels: [{ channelId: ids[0], place: 'p', head: '4' }, { channelId: ids[1], place: 'p', head: '4' }] })
     says(child, '1', { reason: 'revision', revision: '8', channelsRemoved: [ids[1]] })
-    says(child, '1', { channelId: ids[1], reason: 'message', head: '5' })
+    says(child, '1', said('5', ids[1]))
     expect(events).toEqual([{ groupId, reason: 'revision', revision: '8', channelsRemoved: [ids[1]] }])
     expect(child.requests.filter((r) => r.op === 'groups.watch')).toHaveLength(1)
     await groups.close()
   })
 
   it('takes in the channels a second window knows and the first did not', async () => {
-    const { child, groups } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    const { child, groups } = await live([ids[0]], { channels: [{ channelId: ids[0], place: 'p', head: '4' }] })
     const second = groups.watch({ groupId, channelIds: [ids[0], ids[1]] }, 'w2', vi.fn())
     await settle()
     child.receive({ re: child.requests.at(-1)!.id, result: { groupId, unwatched: true } })
     await settle()
-    await answer(child, '2', { channels: [{ channelId: ids[0], head: '4' }, { channelId: ids[1], head: '3' }] })
-    expect((await second).channels).toEqual([{ channelId: ids[0], head: '4' }, { channelId: ids[1], head: '3' }])
+    await answer(child, '2', { channels: [{ channelId: ids[0], place: 'p', head: '4' }, { channelId: ids[1], place: 'p', head: '3' }] })
+    expect((await second).channels).toEqual([{ channelId: ids[0], place: 'p', head: '4' }, { channelId: ids[1], place: 'p', head: '3' }])
     await groups.close()
   })
 
-  it('has a channel read again when messages expired before they were pushed', async () => {
-    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
-    says(child, '1', { channelId: ids[0], reason: 'reset', cause: 'floor', floor: '9' })
-    expect(events).toEqual([{ groupId, channelId: ids[0], reason: 'message', head: '9' }])
+  it('tells which messages are past their time', async () => {
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], place: 'p', head: '4' }] })
+    const gone = { groupId, channelId: ids[0], reason: 'reset', cause: 'floor', place: 'p2', floor: '3' }
+    says(child, '1', gone)
+    expect(events).toEqual([gone])
+    expect((await groups.watch({ groupId, channelIds: [ids[0]] }, 'w2', vi.fn())).channels).toEqual([{ channelId: ids[0], place: 'p2', head: '4', floor: '3' }])
     await groups.close()
   })
 
   it('says when the server went back to an earlier state', async () => {
-    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], head: '4' }] })
+    const { child, groups, events } = await live([ids[0]], { channels: [{ channelId: ids[0], place: 'p', head: '4' }] })
     says(child, '1', { reason: 'ended', error: 'reset_required' })
     expect(events).toEqual([{ groupId, reason: 'ended', error: 'reset_required' }])
     expect(child.kill).not.toHaveBeenCalled()
@@ -1064,7 +999,7 @@ describe('a server that takes 8 channels in a watch', () => {
     const child = new Child()
     const invalidate = vi.fn()
     const groups = new GroupService('p', 'home', invalidate, () => child)
-    const server = { updated: false, full: false, open: new Set<string>(), most: 0, tag: 0, inputs: [] as { channelIds: string[]; cursors?: Record<string, string> }[] }
+    const server = { updated: false, full: false, open: new Set<string>(), most: 0, tag: 0, inputs: [] as { channelIds: string[]; places?: Record<string, string> }[] }
     let done = 0
     const settle = async () => {
       for (let turn = 0; turn < 10; turn++) {
@@ -1087,7 +1022,7 @@ describe('a server that takes 8 channels in a watch', () => {
             server.inputs.push(input)
             const covered = server.updated ? input.channelIds : input.channelIds.slice(0, 8)
             const rest = input.channelIds.slice(covered.length)
-            child.receive({ re: id, result: { groupId, watchId, revision: '7', channels: covered.map((channelId) => ({ channelId, head: '4' })), ...(rest.length ? { notLive: { channelIds: rest, reason: 'server_update' } } : {}) } })
+            child.receive({ re: id, result: { groupId, watchId, revision: '7', channels: covered.map((channelId) => ({ channelId, place: 'p', head: '4' })), ...(rest.length ? { notLive: { channelIds: rest, reason: 'server_update' } } : {}) } })
           }
         }
         await tick()
@@ -1120,7 +1055,7 @@ describe('a server that takes 8 channels in a watch', () => {
     const t = await old()
     const events: GroupWatchEvent[] = []
     await t.watch(ids, 'w1', events)
-    t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', channelId: ids[0], reason: 'message', head: '9' })
+    t.child.receive({ ev: 'groups.changed', watchId: '1', ...said('9', ids[0]) })
     for (const at of [11, 10, 9, 8, 7]) {
       const reply = await t.watch(t.first(ids[at]), 'w1', events)
       expect(reply.channels[0].channelId).toBe(ids[at])
@@ -1130,10 +1065,10 @@ describe('a server that takes 8 channels in a watch', () => {
     // Never two on the server at once.
     expect(t.server.most).toBe(1)
     expect(t.server.open.size).toBe(1)
-    expect(t.server.inputs[1].cursors).toMatchObject({ [ids[0]]: '9' })
+    expect(t.server.inputs[1].places).toMatchObject({ [ids[0]]: 'at-9' })
     // What the replaced watch says late changes nothing.
     events.length = 0
-    t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', channelId: ids[0], reason: 'message', head: '10' })
+    t.child.receive({ ev: 'groups.changed', watchId: '1', ...said('10', ids[0]) })
     t.child.receive({ ev: 'groups.changed', groupId, watchId: '1', reason: 'ended', error: 'unavailable' })
     expect(events).toEqual([])
     await t.groups.close()
@@ -1146,7 +1081,7 @@ describe('a server that takes 8 channels in a watch', () => {
     const two = await t.watch(t.first(ids[10]), 'w2', [])
     expect(two.channels.map((c) => c.channelId).slice(0, 2)).toEqual([ids[10], ids[11]])
     expect(one.filter((e) => e.reason === 'coverage')).toEqual([
-      { groupId, reason: 'coverage', channelIds: two.channels.map((c) => c.channelId), notLive: two.notLive }
+      { groupId, reason: 'coverage', channels: two.channels, notLive: two.notLive }
     ])
     await t.groups.close()
   })
@@ -1197,7 +1132,7 @@ describe('a request that failed', () => {
       }
     }
   }
-  const watchOk = (input: { groupId?: string }) => ({ result: { groupId: input.groupId, revision: '1', channels: [{ channelId, head: '4' }] } })
+  const watchOk = (input: { groupId?: string }) => ({ result: { groupId: input.groupId, revision: '1', channels: [{ channelId, place: 'p', head: '4' }] } })
   function setup(answers: Record<string, (input: { groupId?: string }) => object>, starts: () => boolean = () => true) {
     const children: Child[] = []
     const invalidate = vi.fn()
@@ -1407,7 +1342,7 @@ describe('what a Group server takes, as the client reports it', () => {
       (e: { code?: string }) => e.code
     )
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], ...ack } })
     return { reply: await reply, events }
   }
 
@@ -1418,7 +1353,7 @@ describe('what a Group server takes, as the client reports it', () => {
   ])('takes a watch reply with %s, and the client goes on', async (_name, ack) => {
     const { child, groups } = await started(offers)
     const { reply } = await watchWith(child, groups, ack)
-    expect(reply).toMatchObject({ groupId, channels: [{ channelId, head: '4' }] })
+    expect(reply).toMatchObject({ groupId, channels: [{ channelId, place: 'p', head: '4' }] })
     expect(child.kill).not.toHaveBeenCalled()
     await groups.close()
   })
@@ -1440,11 +1375,8 @@ describe('what a Group server takes, as the client reports it', () => {
     const { child, groups } = await started(offers)
     const { events } = await watchWith(child, groups, { limits: { unbounded: false, longBody: false } })
     child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true, longBody: false } })
-    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '5' })
-    expect(events).toEqual([
-      { groupId, reason: 'limits', limits: { unbounded: true, longBody: false } },
-      { groupId, channelId, reason: 'message', head: '5' }
-    ])
+    child.receive({ ev: 'groups.changed', ...said('5') })
+    expect(events).toEqual([{ groupId, reason: 'limits', limits: { unbounded: true, longBody: false } }, heard('5', '4')])
     expect(child.kill).not.toHaveBeenCalled()
     child.receive({ ev: 'groups.changed', groupId, reason: 'capabilities', limits: { unbounded: true } })
     expect(child.kill).toHaveBeenCalled()
@@ -1492,7 +1424,7 @@ describe('messages past the old limits, only past those the client and the Group
   async function watchedWith(child: Child, groups: GroupService, id: string, ack: object, events: GroupWatchEvent[] = []) {
     const reply = groups.watch({ groupId: id, channelIds: [channelId] }, 'w1', (e) => events.push(e))
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId: id, channels: [{ channelId, head: '4' }], ...ack } })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId: id, channels: [{ channelId, place: 'p', head: '4' }], ...ack } })
     return reply
   }
   const written = (child: Child) => child.requests.filter((r) => r.op === 'groups.send').length
@@ -1581,7 +1513,7 @@ describe('messages past the old limits, only past those the client and the Group
     await tick()
     const reopen = child.requests.at(-1)!
     expect(reopen.op).toBe('groups.watch')
-    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }] } })
+    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }] } })
     await tick()
     expect(events).toContainEqual({ groupId, reason: 'limits' })
     await refused(groups, sendTo(groupId))
@@ -1593,7 +1525,7 @@ describe('messages past the old limits, only past those the client and the Group
 // Mirrors mousse-spaces crates/mousse-spaces-client/tests/stdio.rs (forty_mentions_send_once_and_every_reader_gets_one_merged_list)
 // and crates/mousse-spaces/tests/standalone_roundtrip/unbounded.rs at the desktop layer.
 describe('40-mention sends with extra mentions enabled', () => {
-  const offers = [...pinned, 'groups.limits', 'groups.watch.mentions']
+  const offers = [...pinned, 'groups.limits']
   const unbounded = { limits: { unbounded: true, longBody: false } }
   const many = Array.from({ length: 40 }, (_, i) => 'f'.repeat(24) + i.toString(16).padStart(8, '0'))
   const sendForty = (id: string, over: Partial<GroupSend> = {}): GroupSend =>
@@ -1604,7 +1536,7 @@ describe('40-mention sends with extra mentions enabled', () => {
   async function watchedWith(child: Child, groups: GroupService, id: string, ack: object, events: GroupWatchEvent[] = []) {
     const reply = groups.watch({ groupId: id, channelIds: [channelId] }, 'w1', (e) => events.push(e))
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId: id, channels: [{ channelId, head: '4' }], ...ack } })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId: id, channels: [{ channelId, place: 'p', head: '4' }], ...ack } })
     return reply
   }
 
@@ -1647,18 +1579,16 @@ describe('40-mention sends with extra mentions enabled', () => {
     expect(sent.clientMessageId).toBe(payload.clientMessageId)
     expect(sent.mentions).toEqual(many)
     expect(new Set(sent.mentions).size).toBe(40)
-    child.receive({ re: written[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    child.receive({ re: written[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1', created: 1, committed: 1 } })
     await expect(pending).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' })
 
     // Live and history carry all 40 mentions intact.
-    child.receive({ ev: 'groups.changed', groupId, channelId, reason: 'message', head: '1', messageId: 'd'.repeat(32), mentions: many })
-    expect(events).toContainEqual({ groupId, channelId, reason: 'message', head: '1', messageId: 'd'.repeat(32), mentions: many })
-    const opened = groups.call('groups.open', { groupId, channelId, includeMeta: true })
+    const stored = wireMessage({ sequence: '5', messageId: 'd'.repeat(32), text: 'All hands', mentions: many })
+    child.receive({ ev: 'groups.changed', ...wireEvent({ groupId, channelId }, stored) })
+    expect(events).toContainEqual({ ...wireEvent({ groupId, channelId }, stored), known: '4' })
+    const opened = groups.call('groups.open', { groupId, channelId })
     await tick()
-    child.receive({
-      re: child.requests.at(-1)!.id,
-      result: { groupId, channelId, head: '1', messages: [{ messageId: 'd'.repeat(32), memberId: 'b'.repeat(32), text: 'All hands', sequence: '1', mentions: many }] }
-    })
+    child.receive({ re: child.requests.at(-1)!.id, result: wirePage({ groupId, channelId }, [stored]) })
     await expect(opened).resolves.toMatchObject({ messages: [{ mentions: many }] })
     await groups.close()
   })
@@ -1680,7 +1610,7 @@ describe('40-mention sends with extra mentions enabled', () => {
     expect(both).toHaveLength(2)
     expect(both[0]!.input).toEqual(payload)
     expect(both[1]!.input).toEqual(payload)
-    child.receive({ re: both[1]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    child.receive({ re: both[1]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1', created: 1, committed: 1 } })
     await expect(retry).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' })
     await groups.close()
   })
@@ -1742,14 +1672,14 @@ describe('40-mention sends with extra mentions enabled', () => {
     await refused(groups, sendForty(groupId))
     expect(sends(child)).toHaveLength(0)
 
-    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }], ...unbounded } })
+    child.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], ...unbounded } })
     await tick()
     const payload = sendForty(groupId)
     const sending = groups.call('groups.send', payload)
     await tick()
     expect(sends(child)).toHaveLength(1)
     expect(sends(child)[0]!.input).toEqual(payload)
-    child.receive({ re: sends(child)[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    child.receive({ re: sends(child)[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1', created: 1, committed: 1 } })
     await expect(sending).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, sequence: '1' })
     await groups.close()
   })
@@ -1786,7 +1716,7 @@ describe('40-mention sends with extra mentions enabled', () => {
     await tick()
     expect(sends(children[1]!)).toHaveLength(1)
     expect(sends(children[1]!)[0]!.input).toEqual(payload)
-    children[1]!.receive({ re: sends(children[1]!)[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1' } })
+    children[1]!.receive({ re: sends(children[1]!)[0]!.id, result: { groupId, channelId, clientMessageId: payload.clientMessageId, messageId: 'd'.repeat(32), sequence: '1', created: 1, committed: 1 } })
     await expect(sending).resolves.toMatchObject({ clientMessageId: payload.clientMessageId, sequence: '1' })
     await groups.close()
   })
@@ -1821,7 +1751,7 @@ describe('owner device abilities and uncapped watch gates (mousse-spaces#243, #2
     const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', (e) => events.push(e))
     await tick()
     const req = child.requests.at(-1)!
-    child.receive({ re: req.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    child.receive({ re: req.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], ...ack } })
     return { req, reply: await reply }
   }
 
@@ -1869,7 +1799,7 @@ describe('owner device abilities and uncapped watch gates (mousse-spaces#243, #2
     const { child, groups } = await startedWithAbilities()
     const reply = groups.watch({ groupId, channelIds: [channelId] }, 'w1', vi.fn())
     await tick()
-    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, head: '4' }], ...ack } })
+    child.receive({ re: child.requests.at(-1)!.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], ...ack } })
     await expect(reply).rejects.toMatchObject({ code: 'unavailable' })
     expect(child.kill).toHaveBeenCalled()
     await groups.close()
@@ -1921,7 +1851,7 @@ describe('owner device abilities and uncapped watch gates (mousse-spaces#243, #2
     expect(reopen.op).toBe('groups.watch')
     expect(groups.uncappedFor(groupId)).toBeUndefined()
 
-    children[0]!.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, head: '4' }], ...bothUncapped } })
+    children[0]!.receive({ re: reopen.id, result: { groupId, channels: [{ channelId, place: 'p', head: '4' }], ...bothUncapped } })
     await tick()
     expect(groups.uncappedFor(groupId)).toEqual({ approvals: true, botText: true })
 

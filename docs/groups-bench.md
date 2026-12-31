@@ -271,6 +271,16 @@ At 35 ms it takes a little over a minute. Both distances take as long as the app
 
 It needs `prepare --only desktop,server`, and `ip` and `tc` (iproute2) besides [what the keyring needs](#the-keyring).
 
+## Without a server
+
+`scripts/groups-bench/world.mjs` holds made-up Groups in memory and answers each call about messages as their server would. The tests around Groups and the preview of its screens read from it. `scripts/groups-bench/client-standin.mjs` puts it behind the pipe of the Groups client, so the built app runs with made-up people and no server:
+
+1. `writeStandIn(path)` writes the program, and `Desktop.replaceClient(path)` has the app start it instead of the real client.
+2. `placeWorld(folder, world, me)` puts the Groups in the profile, and says who the person at the app is.
+3. `tellStandIn(folder, who, where, op, input)` lets somebody else write, react, edit or read while the app runs.
+
+This shows what the app does with an answer. It says nothing of the server or the real client: they may answer otherwise.
+
 ## Prepare
 
 Once, and again whenever an app or a pin changed. A run refuses builds that changed since they were prepared. It also refuses a desktop app, server and phone app that are not all made of the Spaces and Net commits this checkout pins, which can happen when parts are built one at a time.

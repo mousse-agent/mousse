@@ -35,10 +35,10 @@ export function moveFocus(event: ReactKeyboardEvent<HTMLElement>, columns: numbe
   items[next]!.focus()
 }
 
-/** The grid of everyday emoji (`EVERYDAY_EMOJI`): the composer's, and a reaction's "+". `chosen` is marked as picked. */
-export function EmojiGrid({ role = 'menu', label, chosen, onPick, className }: { role?: 'menu' | 'group'; label: string; chosen?: string; onPick(emoji: string): void; className?: string }) {
+/** The grid of everyday emoji (`EVERYDAY_EMOJI`): the composer's, and a reaction's "+". `chosen` are marked as picked: `several`, or the one. */
+export function EmojiGrid({ role = 'menu', label, chosen, several, onPick, className }: { role?: 'menu' | 'group'; label: string; chosen?: readonly string[]; several?: boolean; onPick(emoji: string): void; className?: string }) {
   return <div className={`bot-emoji-grid${className ? ` ${className}` : ''}`} role={role} aria-label={label} onKeyDown={(event) => moveFocus(event, 8)}>
-    {EVERYDAY_EMOJI.map((emoji) => <button key={emoji} type="button" role="menuitemradio" aria-checked={emoji === chosen} aria-label={emoji} onClick={() => onPick(emoji)}>{emoji}</button>)}
+    {EVERYDAY_EMOJI.map((emoji) => <button key={emoji} type="button" role={several ? 'menuitemcheckbox' : 'menuitemradio'} aria-checked={!!chosen?.includes(emoji)} aria-label={emoji} onClick={() => onPick(emoji)}>{emoji}</button>)}
   </div>
 }
 

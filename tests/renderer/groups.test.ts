@@ -644,7 +644,7 @@ it('shows and opens a newly created Group immediately via groups.info without bl
     groupId: 'created-1',
     name: 'NewGroup',
     revision: '1',
-    channels: [{ channelId: 'gen-1', name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: 'gen-1', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   const origInfo = api['groups.info']
   const origDetail = api['groups.channels.info']
@@ -689,7 +689,7 @@ it('does not insert an unverified Group when openReceipt fails on groups.channel
     groupId: 'created-2',
     name: 'PendingGroup',
     revision: '1',
-    channels: [{ channelId: 'gen-2', name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: 'gen-2', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   const origInfo = api['groups.info']
   const origDetail = api['groups.channels.info']
@@ -738,7 +738,7 @@ it('lists discovered-only hosted Groups, enrolls on open, and surfaces terminal 
     role: 'member' as const,
     membersCanAddChannels: false,
     membersCanInvite: false,
-    channels: [{ channelId: genId, name: 'general', isGeneral: true, unread: 0 }]
+    channels: [{ channelId: genId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }]
   }
   const api = atlas()
   let enrolled = false

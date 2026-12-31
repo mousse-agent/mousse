@@ -1,12 +1,10 @@
-import type { GroupMethod, GroupReactions, GroupReceipt, GroupSend } from '../../../src/shared/groups'
-import type { GroupDisplayMessage } from '../../../src/renderer/components/groups/GroupConversation'
+import { World, newChannel } from '../../../scripts/groups-bench/world.mjs'
+import type { GroupMessage } from '../../../src/shared/groupMessages'
+import type { GroupMethod, GroupSend, GroupWatchEvent } from '../../../src/shared/groups'
 import type { atlas } from './atlas'
 
-/**
- * `at`: when the server took it. The sample server says so as the Groups client does, in `committed`.
- * `replyTo`: the message that a reply also sent to the channel answers. Replies exist in this sample only.
- */
-export type SampleMessage = GroupDisplayMessage & { replyTo?: string }
+/** A message as its server holds it. Its number and its clock come with its place in the channel. */
+export type SampleMessage = Pick<GroupMessage, 'messageId' | 'memberId' | 'text'> & Partial<Omit<GroupMessage, 'sequence' | 'clock' | 'replies' | 'answer' | 'question'>>
 
 const asRead = ({ at, ...message }: SampleMessage) => ({ ...message, ...(at === undefined ? {} : { committed: Date.parse(at) }) })
 
@@ -19,26 +17,15 @@ const YESTERDAY: Line[] = [
   ['lee', 3, 'The crane caught my eye first. The date is a bit small though.'],
   ['jo', 0, 'Agreed. I can make the date bigger tonight.']
 ]
-/** What Sam asks in #design. */
-export const QUESTION = 'Which poster should we use for Saturday?'
 const TODAY: Line[] = [
   ['jo', 29, 'Morning! The date is bigger now, and the address sits right under it.'],
   ['sam', 26, 'Much easier to read from across the room.'],
   ['lee', 23, 'Cream paper would suit the crane. I’ll ask what 30 copies cost.'],
   ['lee', 5, '30 copies can be ready on Friday afternoon. They need the file by tomorrow.'],
   ['sam', 2, 'Good to know, thanks.'],
-  ['sam', 2, QUESTION],
+  ['sam', 2, 'Which poster should we use for Saturday?'],
   ['lee', 0, 'I can put them up on Friday evening once we have picked one.']
 ]
-
-/** What came back under Sam's question (minutes before now). */
-const REPLIES: Line[] = [
-  ['lee', 4, 'The crane. My neighbour asked about it when she saw the draft.'],
-  ['sam', 3, 'I’d go with the crane too. The plain one looks like a notice.'],
-  ['lee', 1, 'Then it’s up to you, Jo. The print shop needs the file by tomorrow.']
-]
-export const posterReplies = (now: number): SampleMessage[] =>
-  REPLIES.map(([memberId, before, text], index) => ({ memberId, text, at: new Date(now - before * MINUTE).toISOString(), messageId: 'reply-' + (index + 1), sequence: String(index + 1) }))
 
 /** The poster talk in Atlas #design: yesterday from 16:38, today until three minutes before `now`. */
 export function posterChat(now: number): SampleMessage[] {
@@ -49,17 +36,18 @@ export function posterChat(now: number): SampleMessage[] {
     [now - 3 * MINUTE, TODAY]
   ]
   return days
-    .flatMap(([end, lines]) => lines.map(([memberId, before, text]) => ({ memberId, text, at: new Date(end - before * MINUTE).toISOString() })))
-    .map((message, index) => ({ ...message, messageId: 'poster-' + (index + 1), sequence: String(index + 1) }))
+    .flatMap(([end, lines]) => lines.map(([memberId, before, text]) => ({ memberId, text, created: end - before * MINUTE })))
+    .map((message, index) => ({ ...message, messageId: 'poster-' + (index + 1) }))
 }
 
 /**
- * Atlas with a chat that works: Jo (you), Sam and Lee in #design. Answers the Group calls the window makes, so its real
- * store, outbox and components run. `sending`: what becomes of a message sent here; those that wait go through one by one on `release`.
+ * Atlas with a chat that works: Jo (you), Sam and Lee in #design. Answers the Group calls the window makes from the
+ * stand-in's world, so its real store, outbox and components run. `sending`: what becomes of a message sent here; those
+ * that wait go through one by one on `release`.
  */
 export function atlasChat(
   api: ReturnType<typeof atlas>,
-  { messages = posterChat(Date.now()), sending = 'ok' }: { messages?: SampleMessage[]; sending?: 'ok' | 'waits' | 'fails' } = {}
+  { messages = posterChat(Date.now()), sending = 'ok', page }: { messages?: SampleMessage[]; sending?: 'ok' | 'waits' | 'fails'; page?: number } = {}
 ) {
   Object.assign(api.group, {
     myMemberId: 'jo',
@@ -71,97 +59,81 @@ export function atlasChat(
     bots: []
   })
   for (const channel of api.group.channels) channel.unread = 0
-  const dated = messages.some((m) => m.at)
-  const logs = new Map([['atlas/design', messages]])
+  const world = new World(undefined, { page })
+  for (const group of [api.group, api.other])
+    world.state.groups.push({
+      groupId: group.groupId,
+      get revision() { return group.revision },
+      get members() { return group.members },
+      get bots() { return group.bots },
+      channels: group.channels.map((channel) => newChannel(channel.channelId, channel.name))
+    })
+  const place = (groupId: string, channelId: string) => [world.group(groupId), world.channel(groupId, channelId)] as const
+  for (const { created = Date.now(), ...message } of messages) world.write(...place('atlas', 'design'), { created, committed: created, version: '0', ...message })
+  /** This person's ID in a Group, whichever one is open. */
+  const me = (groupId: string) => (groupId === api.other.groupId ? api.other : api.group).myMemberId
   /** Messages on their way, the longest waiting first. A channel and its replies each send one at a time. */
   const waiting: (() => void)[] = []
-  /** The answer to each message taken, by the ID its sender gave it. */
-  const receipts = new Map<string, GroupReceipt>()
-  /** Who reacted to each message, and how often that changed. */
-  const reacted = new Map<string, { version: number; by: Map<string, string> }>()
-  const reactionsOf = (messageId: string): GroupReactions => {
-    const { version, by } = reacted.get(messageId) ?? { version: 0, by: new Map<string, string>() }
-    return {
-      messageId,
-      version: String(version),
-      reactions: [...new Set(by.values())].map((emoji) => ({ emoji, memberIds: [...by].filter(([, e]) => e === emoji).map(([id]) => id) }))
-    }
-  }
+  const watches = new Map<string, () => void>()
+  let live = (_event: GroupWatchEvent) => {}
   const sample = {
     sending,
-    reactionsOf,
-    /** Sets one person's reaction, as from any of their devices. */
-    react(messageId: string, memberId: string, emoji: string | null) {
-      const { version, by } = reacted.get(messageId) ?? { version: 0, by: new Map<string, string>() }
-      if ((by.get(memberId) ?? null) === emoji) return
-      const next = new Map(by)
-      next.delete(memberId)
-      if (emoji !== null) next.set(memberId, emoji)
-      reacted.set(messageId, { version: version + 1, by: next })
-    },
+    world,
     /** Lets the message that waits longest through. */
     release: () => waiting.shift()?.(),
-    dated,
-    messages: (groupId: string, channelId: string): readonly SampleMessage[] => logs.get(`${groupId}/${channelId}`) ?? [],
-    /** This person's ID in a Group, whichever one is open. */
-    me: (groupId: string) => (groupId === api.other.groupId ? api.other : api.group).myMemberId,
-    /** What the server does with a message on its way: makes it wait, refuses it, or writes it, once however often it comes. */
-    async take({ groupId, channelId, clientMessageId }: GroupSend, write: () => Pick<GroupReceipt, 'messageId' | 'sequence'>): Promise<GroupReceipt> {
-      if (sample.sending === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
-      if (sample.sending === 'fails') throw Object.assign(new Error(), { code: 'invalid_request' })
-      const known = receipts.get(clientMessageId)
-      if (known) return known
-      const { messageId, sequence } = write()
-      const receipt = { groupId, channelId, clientMessageId, messageId, sequence, ...(dated ? { committed: Date.now() } : {}) }
-      receipts.set(clientMessageId, receipt)
-      return receipt
+    /** The main list of a channel, as this person sees it. */
+    messages: (groupId: string, channelId: string): GroupMessage[] => world.page(world.channel(groupId, channelId), me(groupId), { groupId, channelId }).messages,
+    /** One emoji of one person, from any of their devices. */
+    react: (messageId: string, memberId: string, emoji: string, on = true) => world.ask(memberId, 'groups.react', { groupId: 'atlas', channelId: 'design', messageId, emoji, on }),
+    /** The live updates of a Group end, and nobody asked for that. */
+    interrupt(groupId: string) {
+      watches.get(groupId)?.()
+      live({ groupId, reason: 'ended', error: 'unavailable' })
     },
-    /** Writes a message of this member's to the channel. */
-    post(groupId: string, channelId: string, text: string, replyTo?: string): SampleMessage {
-      const log = sample.messages(groupId, channelId)
-      const sequence = String(log.length + 1)
-      const message: SampleMessage = {
-        messageId: 'sent-' + sequence,
-        sequence,
-        memberId: sample.me(groupId),
-        text,
-        ...(dated ? { at: new Date().toISOString() } : {}),
-        ...(replyTo ? { replyTo } : {})
-      }
-      logs.set(`${groupId}/${channelId}`, [...log, message])
-      return message
-    },
+    /** What the window hears of. */
+    chats: { onGroupWatch: (listener: typeof live) => ((live = listener), () => { live = () => {} }) },
     async request(method: string, input: never): Promise<unknown> {
-      const { groupId, channelId } = input as { groupId: string; channelId: string }
-      const log = logs.get(`${groupId}/${channelId}`) ?? []
-      switch (method as GroupMethod | 'groups.away' | 'groups.capabilities') {
+      const { groupId, channelId, channelIds } = input as { groupId: string; channelId: string; channelIds: string[] }
+      switch (method as GroupMethod | 'groups.away' | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch') {
         case 'groups.away':
           return {}
         case 'groups.capabilities':
-          return { capabilities: ['groups.list', 'groups.reactions', 'groups.react'] }
+          return { capabilities: ['groups.list', 'groups.watch', 'groups.history'] }
         case 'groups.list':
           return api['groups.list'](input)
         case 'groups.info':
           return api['groups.info'](input)
         case 'groups.channels.info': {
-          const channel = await api['groups.channels.info'](input)
-          return { ...channel, memberIds: (await api['groups.info']({ groupId })).members.map((m) => m.memberId), botIds: (await api['groups.info']({ groupId })).bots.map((b) => b.botId) }
+          const { members, bots } = await api['groups.info']({ groupId })
+          return { ...(await api['groups.channels.info'](input)), memberIds: members.map((m) => m.memberId), botIds: bots.map((b) => b.botId) }
         }
-        case 'groups.open': {
-          const { after = '0' } = input as { after?: string }
-          return { groupId, channelId, head: String(log.length), messages: log.filter((m) => Number(m.sequence) > Number(after)).map(asRead) }
+        case 'groups.watch': {
+          watches.get(groupId)?.()
+          // As the service tells it: what is watched first, then each change with the newest number it knew before.
+          const heads = new Map<string, string>()
+          const { ack, stop } = world.watch(me(groupId), { groupId, channelIds }, (event) => {
+            const known = heads.get(event.channelId)
+            heads.set(event.channelId, String(world.channel(groupId, event.channelId).head))
+            live(structuredClone({ ...event, ...(event.reason === 'messages' ? { known } : {}) }))
+          })
+          for (const { channelId, head } of ack.channels) heads.set(channelId, head)
+          watches.set(groupId, stop)
+          queueMicrotask(() => live({ groupId, reason: 'coverage', channels: ack.channels }))
+          return ack
         }
-        case 'groups.reactions':
-          return { groupId, channelId, messages: (input as { messageIds: string[] }).messageIds.map(reactionsOf) }
-        case 'groups.react': {
-          const { messageId, emoji } = input as { messageId: string; emoji: string | null }
-          sample.react(messageId, sample.me(groupId), emoji)
-          return { groupId, channelId, ...reactionsOf(messageId) }
-        }
-        case 'groups.send': {
-          const message = input as GroupSend
-          return sample.take(message, () => sample.post(groupId, channelId, message.text))
-        }
+        case 'groups.unwatch':
+          watches.get(groupId)?.()
+          return {}
+        case 'groups.send':
+          if (sample.sending === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
+          if (sample.sending === 'fails') throw Object.assign(new Error(), { code: 'invalid_request' })
+          return structuredClone(world.ask(me(groupId), method, input as GroupSend))
+        case 'groups.open':
+        case 'groups.history':
+        case 'groups.messages.get':
+        case 'groups.messages.read':
+        case 'groups.react':
+          return structuredClone(world.ask(me(groupId), method, input))
         default:
           throw Object.assign(new Error('Unavailable in this sample'), { code: 'unavailable' })
       }

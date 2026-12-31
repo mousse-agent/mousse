@@ -64,7 +64,7 @@ function service() {
       case 'hello':
         return { result: { version: input.version, capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.send.recoverable', 'groups.features', ...GROUP_FILE_OPS] } }
       case 'groups.list':
-        return { result: { groups: [{ groupId: G, name: 'Atlas', revision: '1', myMemberId: ME, role: 'owner', membersCanAddChannels: true, membersCanInvite: true, channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0 }] }] } }
+        return { result: { groups: [{ groupId: G, name: 'Atlas', revision: '1', myMemberId: ME, role: 'owner', membersCanAddChannels: true, membersCanInvite: true, channels: [{ channelId: GENERAL, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }] }] } }
       case 'groups.features':
         return { result: { methods: server.offers ? [...GROUP_FILE_OPS] : [] } }
       case 'groups.files.begin': {
@@ -91,7 +91,7 @@ function service() {
           at = server.sent.push({ clientMessageId: input.clientMessageId, text: input.text, files: uploads.map((one) => one!.bytes) }) - 1
           for (const id of input.files ?? []) server.uploads.delete(id)
         }
-        return { result: { groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId: hex(0xf00 + at), sequence: String(at + 1) } }
+        return { result: { groupId: input.groupId, channelId: input.channelId, clientMessageId: input.clientMessageId, messageId: hex(0xf00 + at), sequence: String(at + 1), created: at, committed: at } }
       }
       case 'groups.files.read': {
         if (!server.reads) return { error: 'access_denied' }

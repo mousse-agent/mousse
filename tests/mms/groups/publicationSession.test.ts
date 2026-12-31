@@ -113,7 +113,7 @@ function setup(caps = offer) {
   }
   const state = {
     features: { methods: offer } as unknown,
-    ack: { groupId, channels: [{ channelId, head: '1' }], revision: '7', watchId: '1' },
+    ack: { groupId, channels: [{ channelId, place: 'p', head: '1' }], revision: '7', watchId: '1' },
     operation: (_op: string, _input: unknown): unknown => 'absent'
   }
   const reply = vi.fn((op: string, input: unknown): unknown => {
@@ -140,7 +140,7 @@ async function hosted(methods = offer) {
   await client.watch()
   expect(client.reply).toHaveBeenCalledWith(
     'groups.watch',
-    expect.objectContaining({ groupId, readSync: true })
+    expect.objectContaining({ groupId })
   )
   return { ...client, broker, rotate: () => generation++ }
 }
@@ -433,7 +433,7 @@ it('requires a tagged live watch and all desktop hello capabilities without adve
   expect(await groups.publicationSession(groupId, owner())).toBeUndefined()
   expect(reply.mock.calls.map(([op]) => op)).not.toContain('groups.features')
   const legacy = setup()
-  Object.assign(legacy.state, { ack: { groupId, channels: [{ channelId, head: '1' }] } })
+  Object.assign(legacy.state, { ack: { groupId, channels: [{ channelId, place: 'p', head: '1' }] } })
   await legacy.watch()
   expect(await legacy.groups.publicationSession(groupId, owner())).toBeUndefined()
   expect((await legacy.groups.capabilities()).filter((m) => m.startsWith('groups.owner.'))).toEqual(

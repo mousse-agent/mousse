@@ -1,4 +1,6 @@
-import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupPage, GroupWatchEvent } from '../../shared/groups'
+import { isInList, MAIN_LIST } from '../../shared/groupCopy'
+import type { GroupMessage, GroupMessageCalls } from '../../shared/groupMessages'
+import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupWatchEvent } from '../../shared/groups'
 
 /** A new Group message, as the system notification says it. */
 export interface GroupAlert {
@@ -27,21 +29,25 @@ export function notificationBody(text: string, platform: NodeJS.Platform = proce
 type Channel = {
   /** The newest message heard of, so the same one told to another window is not alerted again. */
   head: bigint
-  /** How far this person has read, on any device. */
-  read: bigint
+  /** How far this person has read each list of it, on any device. */
+  read: Map<string, bigint>
   /** Muted here, or its access ended, since the message being read was asked for. */
   hushed?: boolean
 }
 
+type Due<Window> = { window: Window; profileId: string; groupId: string; channelId: string; message: GroupMessage }
+/** Where a message counts as unread: a reply that stands in the main list too counts there. */
+const listOf = (message: GroupMessage) => (isInList(message, MAIN_LIST) ? MAIN_LIST : message.parentId!)
+
 /**
  * Tells the person about new messages in their Groups, from the live updates the windows already have (`groups.watch`):
- * nothing is asked on a timer, and a message from before the watch is never alerted. A message is read without marking it
- * read, one at a time; several that come meanwhile in one channel are one alert, for the newest. A failed read is not
- * repeated: the message still counts as unread.
+ * nothing is asked on a timer, and a message from before the watch is never alerted, nor is a change of one. A message is
+ * read again without marking it read, one at a time; several that come meanwhile in one channel are one alert, for the
+ * newest. A failed read is not repeated: the message still counts as unread.
  */
 export class GroupAlerts<Window> {
   private readonly channels = new Map<string, Channel>()
-  private readonly due = new Map<string, { window: Window; profileId: string; groupId: string; channelId: string; head: bigint }>()
+  private readonly due = new Map<string, Due<Window>>()
   private working = false
 
   constructor(
@@ -57,21 +63,27 @@ export class GroupAlerts<Window> {
   ) {}
 
   heard(window: Window, profileId: string, event: GroupWatchEvent): void {
-    if (event.reason === 'message') {
+    if (event.reason === 'messages') {
       const { groupId, channelId } = event
       const key = JSON.stringify([profileId, groupId, channelId])
-      const head = BigInt(event.head)
-      const channel = this.channels.get(key)
-      if (channel && head <= channel.head) return
-      if (channel) channel.head = head
-      else this.channels.set(key, { head, read: 0n })
-      if (event.begins || !this.wanted(window, profileId, groupId, channelId)) return
-      this.due.set(key, { window, profileId, groupId, channelId, head })
+      const known = this.channels.get(key)
+      const from = known && known.head > BigInt(event.known) ? known.head : BigInt(event.known)
+      const message = event.messages.filter((m) => BigInt(m.sequence) > from).at(-1)
+      if (!message) return
+      const head = BigInt(message.sequence)
+      if (known) known.head = head
+      else this.channels.set(key, { head, read: new Map() })
+      if (!this.wanted(window, profileId, groupId, channelId)) return
+      this.due.set(key, { window, profileId, groupId, channelId, message })
       void this.work()
     } else if (event.reason === 'read') {
       const channel = this.channels.get(JSON.stringify([profileId, event.groupId, event.channelId]))
+      const list = event.parentId ?? MAIN_LIST
       const read = BigInt(event.maxRead)
-      if (channel && read > channel.read) channel.read = read
+      if (channel && read > (channel.read.get(list) ?? 0n)) channel.read.set(list, read)
+    } else if (event.reason === 'coverage') {
+      // Its server went back to an earlier state: the numbers begin again before those alerted.
+      for (const { channelId, head } of event.channels) if ((this.channels.get(JSON.stringify([profileId, event.groupId, channelId]))?.head ?? 0n) > BigInt(head)) this.forget(profileId, event.groupId, channelId)
     } else if (event.reason === 'revision') {
       for (const channelId of event.channelsRemoved ?? []) this.forget(profileId, event.groupId, channelId)
     } else if (event.reason === 'ended' && (event.error === 'access_denied' || event.error === 'trust_failed' || event.error === 'reset_required')) {
@@ -109,15 +121,15 @@ export class GroupAlerts<Window> {
     this.working = true
     try {
       for (let next = this.due.entries().next(); !next.done; next = this.due.entries().next()) {
-        const [key, { window, profileId, groupId, channelId, head }] = next.value
+        const [key, { window, profileId, groupId, channelId, message }] = next.value
         this.due.delete(key)
         const channel = this.channels.get(key)
         if (!channel) continue
         channel.hushed = false
         try {
-          const alert = await this.read(window, groupId, channelId, head)
+          const alert = await this.read(window, groupId, channelId, message)
           // Read elsewhere, opened or muted here, switched off or no longer this person's to see, while it was being read.
-          if (alert && this.channels.get(key) === channel && !channel.hushed && channel.read < head && this.wanted(window, profileId, groupId, channelId))
+          if (alert && this.channels.get(key) === channel && !channel.hushed && (channel.read.get(listOf(message)) ?? 0n) < BigInt(message.sequence) && this.wanted(window, profileId, groupId, channelId))
             this.deps.show(window, profileId, alert)
         } catch (error) {
           console.warn('[groups] a message was not alerted', { code: (error as { code?: unknown } | null)?.code ?? 'unknown' })
@@ -128,21 +140,24 @@ export class GroupAlerts<Window> {
     }
   }
 
-  /** Message `head` as an alert, or undefined when it is muted, read, the person's own or gone. */
-  private async read(window: Window, groupId: string, channelId: string, head: bigint): Promise<GroupAlert | undefined> {
+  /** A message as an alert, or undefined when it is muted, read, the person's own or gone. */
+  private async read(window: Window, groupId: string, channelId: string, { messageId, parentId, ...heard }: GroupMessage): Promise<GroupAlert | undefined> {
     const ask = <T>(method: string, params: object) => this.deps.request(window, method, params) as Promise<T>
+    const list = listOf({ messageId, parentId, ...heard })
     const { capabilities } = await ask<GroupCapabilities>('groups.capabilities', {})
-    // `groups.open` would mark it as read. Without the author's details a bot's message looks like its owner's.
-    if (!capabilities.includes('groups.history') || !capabilities.includes('groups.messages.meta')) return undefined
+    if (!capabilities.includes('groups.messages.get')) return undefined
     const channel = await ask<ChannelInfo>('groups.channels.info', { groupId, channelId })
-    if (channel.muted || !channel.unread) return undefined
-    const page = await ask<GroupPage>('groups.history', { groupId, channelId, before: String(head + 1n), includeMeta: true })
-    const message = page.messages.find((m) => BigInt(m.sequence) === head)
-    if (!message) return undefined
+    const waiting = ({ unread, unreadReplies }: Pick<ChannelInfo, 'unread' | 'unreadReplies'>) => (list === MAIN_LIST ? unread : unreadReplies) > 0
+    if (channel.muted || !waiting(channel)) return undefined
+    // As it stands now, and what it replies to: that says whether the replies are followed, and whether they were read.
+    const { messages } = await ask<GroupMessageCalls['groups.messages.get'][1]>('groups.messages.get', { groupId, channelId, messageIds: [messageId, ...(list === MAIN_LIST ? [] : [list])] })
+    const message = messages.find((m) => m.messageId === messageId)
+    if (!message || message.removed) return undefined
+    if (list !== MAIN_LIST && !messages.find((m) => m.messageId === list)?.replies?.unread) return undefined
     const group = await ask<GroupInfo>('groups.info', { groupId })
     // Asked last, so it says how things are now: whether the channel is still this person's, and what they read of it.
     const now = group.channels.find((c) => c.channelId === channelId)
-    if (!now?.unread || [now.maxRead, page.maxRead].some((read) => read !== undefined && BigInt(read) >= head)) return undefined
+    if (!now || !waiting(now) || (list === MAIN_LIST && now.maxRead !== undefined && BigInt(now.maxRead) >= BigInt(message.sequence))) return undefined
     // Sent by this person, here or on another device. Their bot's messages are not theirs.
     if (!message.botId && message.memberId === group.myMemberId) return undefined
     const author = message.botId

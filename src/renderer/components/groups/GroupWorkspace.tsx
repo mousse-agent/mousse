@@ -11,7 +11,7 @@ import { closeBotSettings, GroupBotSheet, useBotSettingsOpen } from './GroupBotS
 import { GroupPhoneBot } from './GroupPhoneBot'
 import { ChannelEditor, RosterAvatar } from './GroupEditors'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
-import { ChannelErrorBar, GroupChannelPreview, GroupConversation, type UnderMessage } from './GroupConversation'
+import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
 import { GroupRollup } from './GroupRollup'
 import { GroupSchedules } from './GroupSchedules'
@@ -120,10 +120,7 @@ function InfoPanel({ view }: { view: GroupView }) {
   )
 }
 
-/** Places for what goes with the open channel's messages: under one of them, and beside the conversation. */
-export type GroupWorkspacePlaces = { under?: UnderMessage; beside?: ReactNode }
-
-export function GroupWorkspace(places: GroupWorkspacePlaces) {
+export function GroupWorkspace() {
   const {
     view, panel, show, error, channelError, channelRetrying, online, chat,
     refresh, reread, target, groups, open
@@ -208,7 +205,6 @@ export function GroupWorkspace(places: GroupWorkspacePlaces) {
       onRetry={() => void reread()}
       online={online}
       chat={chat}
-      {...places}
     />
   )
 }
@@ -222,10 +218,8 @@ function GroupWorkspaceContent({
   channelRetrying,
   onRetry,
   online,
-  chat,
-  under,
-  beside
-}: GroupWorkspacePlaces & {
+  chat
+}: {
   view: GroupView
   panel: ReturnType<typeof useGroupsStore.getState>['panel']
   show: ReturnType<typeof useGroupsStore.getState>['show']
@@ -272,7 +266,7 @@ function GroupWorkspaceContent({
     closeBotSettings()
     showPanel(null)
   }, [at, showPanel])
-  const message = (id: string) => chat?.store.getState().history.get(chat.key(view))?.messages.find((m) => m.messageId === id)
+  const message = (id: string) => chat?.history.store.getState().channels.get(chat.key(view))?.copy.messages.get(id)
   const canInviteHere = !!invitations?.allowed(view)
   return (
     <main className="chat-workspace group-workspace settings-scope" aria-label="Chats workspace">
@@ -341,7 +335,7 @@ function GroupWorkspaceContent({
           error && <p role="alert">{error}</p>
         )}
         {chat ? (
-          <GroupConversation key={chat.key(view)} chat={chat} view={view} under={under} />
+          <GroupConversation key={chat.key(view)} chat={chat} view={view} />
         ) : (
           <div className="chat-workspace-empty group-identity">
             <span className="group-symbol">
@@ -366,7 +360,6 @@ function GroupWorkspaceContent({
       </section>}
       <GroupBotSettings view={view} />
       {!botSettings && (panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
-      {!settings && !botSettings && beside}
       {!settings && !botSettings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (

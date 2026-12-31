@@ -16,6 +16,7 @@ const refusal = (code: string) => new DomainRpcError(code, 'Group request could 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const sameSend = (a: KeptGroupSend, b: KeptGroupSend) =>
   a.groupId === b.groupId && a.channelId === b.channelId && a.createdAt === b.createdAt && a.text === b.text && a.mentions.join() === b.mentions.join() &&
+  a.parentId === b.parentId && a.alsoInChannel === b.alsoInChannel && a.everyone === b.everyone && (a.people ?? []).join() === (b.people ?? []).join() &&
   (a.files ?? []).map((f) => f.fileId).join() === (b.files ?? []).map((f) => f.fileId).join()
 
 /**

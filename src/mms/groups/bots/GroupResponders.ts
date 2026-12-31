@@ -969,12 +969,12 @@ export class GroupResponders {
     if (!this.current(run)) return
     const { botId, channelId } = run.kept
     switch (event.reason) {
-      case 'message':
-        // Without a list it can't be told whom the message mentions.
-        if (event.channelId === channelId && (!event.mentions || event.mentions.includes(botId))) void this.kick(run)
+      case 'messages':
+        // An edit starts no bot, but the list of what it has to answer reads otherwise then.
+        if (event.channelId === channelId && event.messages.some((m) => m.mentions?.includes(botId))) void this.kick(run)
         return
       case 'coverage':
-        run.covered = event.channelIds.includes(channelId)
+        run.covered = event.channels.some((c) => c.channelId === channelId)
         this.tell()
         void this.kick(run)
         return

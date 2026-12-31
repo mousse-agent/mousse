@@ -7,7 +7,8 @@ import { mapServerAccountDeviceError } from '../../../src/mms/groups/accountDevi
 import { command, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { jsonFrame } from '../../../src/mms/netEngine/helper/appChannel'
-import { GROUP_REACTION_METHODS, type GroupSend } from '../../../src/shared/groups'
+import type { GroupSend } from '../../../src/shared/groups'
+import { GROUP_MESSAGE_METHODS } from '../../../src/shared/groupMessages'
 import spaces from '../../fixtures/groups/spacesOperations.json'
 
 const frame = (value: unknown) => Buffer.from(jsonFrame(value))
@@ -25,7 +26,9 @@ const receipt = {
   channelId: send.channelId,
   clientMessageId: send.clientMessageId,
   messageId: 'd'.repeat(32),
-  sequence: '1'
+  sequence: '1',
+  created: 1_790_000_000_000,
+  committed: 1_790_000_000_100
 }
 
 class Child extends EventEmitter {
@@ -65,7 +68,7 @@ function crowd() {
   return {
     groupId: send.groupId, name: 'Atlas', revision: '8000', myMemberId: people[0].memberId, role: 'owner',
     membersCanAddChannels: true, membersCanInvite: true, retentionDays: 0,
-    channels: [{ channelId: send.channelId, name: 'general', isGeneral: true, unread: 0 }], members: people, bots
+    channels: [{ channelId: send.channelId, name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }], members: people, bots
   }
 }
 function pieces(re: number, value: unknown, size = 100_000) {
@@ -194,16 +197,16 @@ describe('profile child transport', () => {
     await groups.close()
   })
 
-  it('starts with every operation of the client with files and reactions', async () => {
+  it('starts with every operation of the client', async () => {
     const { child, groups } = setup()
     const listed = groups.call('groups.list', {})
     child.receive(frame({ re: 1, result: { version: 2, capabilities: spaces.operations } }))
     await Promise.resolve()
     child.receive(frame({ re: 2, result: page }))
     await expect(listed).resolves.toEqual(page)
-    expect(spaces.operations).toHaveLength(131)
+    expect(spaces.operations).toHaveLength(133)
     expect(await groups.listed()).toEqual(spaces.operations)
-    expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_REACTION_METHODS]))
+    expect(await groups.capabilities()).toEqual(expect.arrayContaining([...GROUP_MESSAGE_METHODS]))
     await groups.close()
   })
 

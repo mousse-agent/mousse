@@ -19,8 +19,8 @@ export function atlas() {
     membersCanInvite: false,
     retentionDays: 30,
     channels: [
-      { channelId: 'design', name: 'design', isGeneral: false, unread: 2 },
-      { channelId: 'general', name: 'general', isGeneral: true, unread: 0 }
+      { channelId: 'design', name: 'design', isGeneral: false, unread: 2 , unreadReplies: 0},
+      { channelId: 'general', name: 'general', isGeneral: true, unread: 0, unreadReplies: 0 }
     ],
     members: [
       { memberId: 'mina', name: 'Mina', role: 'owner' },
@@ -89,7 +89,7 @@ export function atlas() {
       const saved = update(groupId, expectedRevision)
       const channelId = 'channel-' + saved.revision
       channels.set(groupId + '/' + channelId, { memberIds, botIds })
-      g.channels.push({ channelId, name, isGeneral: false, unread: 0 })
+      g.channels.push({ channelId, name, isGeneral: false, unread: 0, unreadReplies: 0 })
       return { ...saved, channelId }
     },
     'groups.channels.update': async ({

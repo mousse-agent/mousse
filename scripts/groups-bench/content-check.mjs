@@ -28,7 +28,7 @@ const place = (name) => join(folder, name)
 const id = () => randomBytes(16).toString('hex')
 let said = ''
 const log = (who) => (text) => (said += String(text).replace(/^(?=.)/gm, `[${who}] `))
-const REACTIONS = ['groups.reactions', 'groups.react']
+const REACTIONS = ['groups.messages.get', 'groups.react']
 const FILES = ['groups.files.begin', 'groups.files.part', 'groups.files.read']
 const GROUP = 'Harbour Bakery'
 
@@ -123,16 +123,16 @@ try {
     const [MINA, JO] = [member('Mina'), member('Jo')]
     await ask('groups.channels.create', { opId: id(), expectedRevision: info.revision, name: 'design', memberIds: [MINA, JO], botIds: [] })
     const channelId = (await mina.group(GROUP)).channels.find((c) => c.name === 'design').channelId
-    await ask('groups.watch', { channelIds: [channelId], resume: true, ...(reacts ? { reactions: true } : {}) })
+    await ask('groups.watch', { channelIds: [channelId], resume: true })
     const say = (text, more = {}) => ask('groups.send', { channelId, clientMessageId: id(), text, mentions: [], ...more })
     const { messageId: question } = await say('Which poster do you like? The blue one is easier to read from the street.')
-    const reactionsOf = async (messageId) => (await ask('groups.reactions', { channelId, messageIds: [messageId] })).messages[0].reactions
-    const react = (emoji) => ask('groups.react', { channelId, messageId: question, emoji })
+    const reactionsOf = async (messageId) => (await ask('groups.messages.get', { channelId, messageIds: [messageId] })).messages[0].reactions ?? []
+    const react = (emoji, on = true) => ask('groups.react', { channelId, messageId: question, emoji, on })
     /** Mina hears that it changed, and reads it: nothing is asked before she is told. */
     async function minaSees(wanted, act) {
       told.length = 0
       await act()
-      await until('Mina is told that the reactions changed', 20_000, () => told.some((e) => e.reason === 'reaction' && e.messageId === question) || undefined)
+      await until('Mina is told that the reactions changed', 20_000, () => told.some((e) => e.reason === 'messages' && e.messages.some((m) => m.messageId === question)) || undefined)
       // She can still be hearing of an earlier change: what she reads settles it.
       let now
       await until(`Mina reads ${JSON.stringify(wanted)}`, 10_000, async () => (now = JSON.stringify(await reactionsOf(question))) === JSON.stringify(wanted) || undefined).catch(() => must(false, `Mina reads ${now}`))
@@ -146,18 +146,20 @@ try {
       await desktop.js(`void (window.sameWindow = true)`)
     }, { stops: true })
 
-    if (reacts) await check('Mina reacts, changes it and takes it back, and Jo sees each without a reload', async () => {
+    if (reacts) await check('Mina reacts twice and takes both back, and Jo sees each without a reload', async () => {
       await react('👍')
       await shows(question, ['👍 1'])
       await picture('content-1-existing-reaction')
       await react('🎉')
+      await shows(question, ['👍 1', '🎉 1'])
+      await react('👍', false)
       await shows(question, ['🎉 1'])
-      await react(null)
+      await react('🎉', false)
       await shows(question, [])
       must(await desktop.js('window.sameWindow === true'), 'the window was loaded again')
     })
 
-    if (reacts) await check('Jo reacts from the picker, changes it and takes it back, and Mina is told of each', async () => {
+    if (reacts) await check('Jo reacts from the picker twice and takes both back, and Mina is told of each', async () => {
       const pick = async (name) => {
         await mouse('mouseMoved', await spotOf(row(question) + ' .group-row-content'))
         await desktop.click('Add reaction', 10_000, row(question))
@@ -166,7 +168,8 @@ try {
       }
       await minaSees([{ emoji: '👍', memberIds: [JO] }], () => pick('React 👍'))
       await shows(question, ['👍 1 mine'])
-      await minaSees([{ emoji: '❤️', memberIds: [JO] }], () => pick('React ❤️'))
+      await minaSees([{ emoji: '👍', memberIds: [JO] }, { emoji: '❤️', memberIds: [JO] }], () => pick('React ❤️'))
+      await minaSees([{ emoji: '❤️', memberIds: [JO] }], () => desktop.click('👍 1', 10_000, row(question)))
       await minaSees([], () => desktop.click('❤️ 1', 10_000, row(question)))
       await shows(question, [])
     })
@@ -317,7 +320,7 @@ try {
     const closed = async (who, asked) => {
       const got = await Promise.all([
         asked('groups.open', {}),
-        ...(reacts ? [asked('groups.reactions', { messageIds: [question] })] : []),
+        ...(reacts ? [asked('groups.messages.get', { messageIds: [question] })] : []),
         ...(files ? [asked('groups.files.read', { messageId: shared, index: 0, offset: '0' })] : [])
       ])
       must(got.every((code) => code === 'access_denied'), `${who} gets ${got.join(', ')}`)

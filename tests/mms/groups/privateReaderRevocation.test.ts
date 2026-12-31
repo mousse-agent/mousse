@@ -52,7 +52,7 @@ async function start() {
   async function watch(watchId: string) {
     const pending = groups.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
     await client.reply('groups.watch', { result: {
-      groupId, channels: [{ channelId, head: '4' }], watchId, revision: '5', private: true
+      groupId, channels: [{ channelId, place: 'p', head: '4' }], watchId, revision: '5', private: true
     } })
     await pending
   }

@@ -42,9 +42,9 @@ function Window({ id }: { id: string }) {
 }
 async function open() {
   const api = atlas()
-  const sample = atlasChat(api, { messages: [{ messageId: 'm1', sequence: '1', memberId: 'sam', text: SAID }] })
+  const sample = atlasChat(api, { messages: [{ messageId: 'm1', memberId: 'sam', text: SAID }] })
   const bots = fakeBots()
-  installPreload(bots, { platformRequest: { request: sample.request } })
+  installPreload(bots, { platformRequest: { request: sample.request }, chats: sample.chats })
   setBotsClient(bots.client)
   await act(async () => {
     const id = `gestures-${++profile}`

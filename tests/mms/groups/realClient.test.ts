@@ -8,7 +8,7 @@ import { GroupService } from '../../../src/mms/groups/GroupService'
 import { privateNativeMethods } from '../../../src/mms/groups/runtime/private'
 import { groupClientInstalled, groupClientSupportsUncapped, provisionHostedProfile, UNCAPPED_COMMITS } from '../../../src/mms/groups/pipe'
 import { GROUP_FILE_OPS } from '../../../src/shared/groupFiles'
-import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
+import { GROUP_BOT_METHODS, GROUP_CHAT_METHODS, GROUP_DEVICE_ABILITIES, GROUP_EDIT_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_TRUST_METHODS } from '../../../src/shared/groups'
 
 // Source-only runs may omit the native build. The live job must exercise the
 // same staged executable the desktop app will resolve, even under Vitest.
@@ -150,10 +150,8 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           ...GROUP_SERVER_METHODS,
           ...(current ? GROUP_TRUST_METHODS : []),
           ...GROUP_TRANSFER_METHODS,
-          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? GROUP_REACTION_METHODS : []),
+          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.react'] : []),
           'groups.watch',
-          'groups.messages.meta',
-          'groups.messages.sent',
           'groups.send.recoverable'
         ]
           // The smoke server is at 127.0.0.1: invitations need an address others can reach.
@@ -221,7 +219,11 @@ describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
           'groups.send.mentions',
           'groups.unwatch',
           'groups.watch.mentions',
-          'groups.watch.resume'
+          'groups.watch.resume',
+          // What messages were asked for with before they had one shape.
+          'groups.messages.meta',
+          'groups.messages.sent',
+          ...([filesAndReactions, limitsOptIn, withFiles, withAsks, withAccountDevicesFeatures, withUncapped, withAbilitiesMarkers].includes(commit) ? ['groups.reactions'] : [])
         ].sort()
       )
     } finally {

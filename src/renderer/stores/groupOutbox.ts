@@ -1,8 +1,10 @@
 import { createStore } from 'zustand/vanilla'
 import type { GroupDraftFile } from '../../shared/groupFiles'
-import { GROUP_SEND_MENTIONS, GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupPage, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
+import type { PrivateMessage } from '../../shared/groupPermissions'
+import { GROUP_SEND_MENTIONS, GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
 
-type Message = GroupPage['messages'][number]
+/** Any message of a transcript. When it was written, and when the server took it; a private one does not say. */
+type Message = PrivateMessage & { created?: number; committed?: number }
 
 /**
  * A message written in this window, from the moment it is sent until the channel's own history shows it.
@@ -580,14 +582,14 @@ export function groupTimeline<M extends Message>(
     return index < 0 ? rows.length : index
   }
   for (const m of outgoing) {
-    const { clientMessageId: key, text, mentions, files } = m.input
+    const { clientMessageId: key, text, mentions, files, createdAt: created = m.since } = m.input
     if (m.state === 'sent') {
       if (shown.has(m.messageId!)) continue
-      const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text, committed: m.committed }
+      const message = { messageId: m.messageId!, sequence: m.sequence!, memberId: myMemberId, text, created }
       rows.splice(at(m.sequence!), 0, { key, message, mentions, files })
       continue
     }
-    const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text }, mentions, files, outgoing: m }
+    const row = { key, message: { messageId: key, sequence: '', memberId: myMemberId, text, created }, mentions, files, outgoing: m }
     if (m.before) rows.splice(at(m.before), 0, row)
     else rows.push(row)
   }

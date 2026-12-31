@@ -7,6 +7,9 @@ import { GroupBotNotes } from '../../src/renderer/components/groups/GroupBotNote
 import { useBotsStore } from '../../src/renderer/stores/botsStore'
 import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
 import { createStore } from 'zustand/vanilla'
+import { emptyCopy, withPage } from '../../src/shared/groupCopy'
+import type { GroupMessage } from '../../src/shared/groupMessages'
+import { wireMessage, wirePage } from '../fixtures/groups/messages'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 const { GroupConversation } = await import('../../src/renderer/components/groups/GroupConversation')
@@ -119,6 +122,33 @@ it('says when notes could not be read or deleted, and never while another Group 
   expect(host.querySelector('[role="alert"]')).toBeNull()
 })
 
+type Row = Partial<GroupMessage> & { sequence: string; botRun?: unknown }
+/** The chat of a window that read these messages of one channel, and answers nothing else. */
+function chatWith(...rows: Row[]) {
+  const copy = withPage(emptyCopy(), wirePage({ groupId, channelId: 'c'.repeat(32) }, rows.map(wireMessage)))!
+  const store = createStore(() => ({ drafts: new Map<string, string>(), notKept: new Map(), revision: 0, live: 'off' as const }))
+  return {
+    store,
+    key: () => 'k',
+    invalidate: vi.fn(),
+    place: () => undefined,
+    sent: () => undefined,
+    keepPlace: vi.fn(),
+    forgetDrafts: vi.fn(),
+    reply: vi.fn(),
+    edit: vi.fn((_view: unknown, text: string) => store.setState({ drafts: new Map([['k', text]]) })),
+    send: vi.fn(),
+    history: {
+      store: createStore(() => ({ channels: new Map([['k', { copy, members: [], bots: [] }]]) })),
+      open: vi.fn(async () => {}), restore: vi.fn(async () => {}), seen: vi.fn(async () => {}), live: () => false, hurry: vi.fn(), forget: vi.fn(),
+      earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false }
+    },
+    files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
+    reactions: { store: createStore(() => ({ picks: new Map() })), react: vi.fn() },
+    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
+  }
+}
+
 it('shows the bot face and name for bot replies and mention chips from message history', async () => {
   const otherBot = 'd'.repeat(32)
   const localView = {
@@ -140,42 +170,10 @@ it('shows the bot face and name for bot replies and mention chips from message h
     },
     channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
   }
-  const chatStore = createStore(() => ({
-    drafts: new Map<string, string>(),
-    notKept: new Map(),
-    liveMentions: new Map(),
-    // The messages the chat read, by channel.
-    history: new Map([
-      [
-        'k',
-        {
-          head: '2',
-          messages: [
-            { messageId: '1'.repeat(32), sequence: '1', memberId: jo, text: 'ping', mentions: [botId, otherBot] },
-            { messageId: '2'.repeat(32), sequence: '2', memberId: jo, botId, text: 'on it' }
-          ]
-        }
-      ]
-    ]),
-    revision: 0,
-    live: 'off' as const
-  }))
-  const chat = {
-    store: chatStore,
-    key: () => 'k',
-    invalidate: vi.fn(),
-    open: vi.fn(async () => {}),
-    place: () => undefined,
-    sent: () => undefined,
-    keepPlace: vi.fn(),
-    forgetDrafts: vi.fn(),
-    edit: vi.fn(),
-    send: vi.fn(),
-    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
-    files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
-    reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
-    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
-  }
+  const chat = chatWith(
+    { sequence: '1', memberId: jo, text: 'ping', mentions: [botId, otherBot] },
+    { sequence: '2', memberId: jo, botId, text: 'on it' }
+  )
   await act(async () => {
     root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
   })
@@ -196,7 +194,7 @@ it('shows the bot face and name for bot replies and mention chips from message h
   expect(articles[1]!.querySelector('.bot-face')?.getAttribute('data-kind')).toBe('mousse')
 })
 
-it('shows bot bubble actions and run metadata only for bot messages with run details, hides reactions, and quotes replies into the composer', async () => {
+it('shows bot bubble actions and run metadata only for bot messages with run details, and quotes replies into the composer', async () => {
   const localView = {
     group: {
       groupId,
@@ -215,74 +213,12 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
     },
     channel: { channelId: 'c'.repeat(32), name: 'general', adminsOnly: false }
   }
-  const chatStore = createStore(() => ({
-    drafts: new Map<string, string>(),
-    notKept: new Map(),
-    liveMentions: new Map(),
-    // The messages the chat read, by channel.
-    history: new Map([
-      [
-        'k',
-        {
-          head: '4',
-          messages: [
-            {
-              messageId: '1'.repeat(32),
-              sequence: '1',
-              memberId: jo,
-              text: 'Person message',
-              botRun: { workedMs: 60000, chips: [{ icon: 'read', text: 'Should stay hidden' }] }
-            },
-            {
-              messageId: '2'.repeat(32),
-              sequence: '2',
-              memberId: jo,
-              botId,
-              text: 'Bot reply with metadata',
-              at: '2026-12-20T18:42:00.000Z',
-              botRun: { workedMs: 72000, chips: [{ icon: 'read', text: 'Read logs' }] }
-            },
-            {
-              messageId: '3'.repeat(32),
-              sequence: '3',
-              memberId: jo,
-              botId,
-              text: 'Plain bot reply'
-            },
-            {
-              messageId: '4'.repeat(32),
-              sequence: '4',
-              memberId: me,
-              text: 'My own message'
-            }
-          ]
-        }
-      ]
-    ]),
-    revision: 0,
-    live: 'off' as const
-  }))
-  const reply = vi.fn()
-  const edit = vi.fn((_view: unknown, text: string) => {
-    chatStore.setState({ drafts: new Map([['k', text]]) })
-  })
-  const chat = {
-    store: chatStore,
-    key: () => 'k',
-    invalidate: vi.fn(),
-    open: vi.fn(async () => {}),
-    place: () => undefined,
-    sent: () => undefined,
-    keepPlace: vi.fn(),
-    forgetDrafts: vi.fn(),
-    edit,
-    reply,
-    send: vi.fn(),
-    earlier: { store: createStore(() => ({ channels: new Map() })), more: () => false },
-    files: { store: createStore(() => ({ boxes: new Map(), offered: new Map() })), ask: vi.fn(async () => {}), shown: () => undefined },
-    reactions: { store: createStore(() => ({ channels: new Map() })), show: vi.fn(), hide: vi.fn(), refresh: vi.fn() },
-    outbox: { store: createStore(() => ({ channels: new Map(), written: new Map() })), settle: vi.fn(), admit: vi.fn() }
-  }
+  const chat = chatWith(
+    { sequence: '1', memberId: jo, text: 'Person message', botRun: { workedMs: 60000, chips: [{ icon: 'read', text: 'Should stay hidden' }] } },
+    { sequence: '2', memberId: jo, botId, text: 'Bot reply with metadata', botRun: { workedMs: 72000, chips: [{ icon: 'read', text: 'Read logs' }] } },
+    { sequence: '3', memberId: jo, botId, text: 'Plain bot reply' },
+    { sequence: '4', memberId: me, text: 'My own message' }
+  )
   await act(async () => {
     root.render(createElement(GroupConversation, { chat: chat as never, view: localView as never }))
   })
@@ -292,8 +228,8 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
 
   const [personRow, botWithMetaRow, botPlainRow, ownRow] = articles
 
-  // Reactions are hidden everywhere while Spaces has no reaction support.
-  expect(host.querySelectorAll('.bot-react-bar')).toHaveLength(0)
+  // Any of them can get a reaction.
+  expect(host.querySelectorAll('.bot-react-bar')).toHaveLength(4)
 
   // Incoming person message: Read aloud + Copy + Reply, NO run metadata even if attached.
   expect(personRow!.querySelector('button[aria-label="Read aloud"]')).not.toBeNull()
@@ -317,7 +253,6 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   // Consecutive bot message without metadata: in the run of the one above, which carries the face and the name; no Worked toggle.
   expect(botPlainRow!.classList.contains('is-group-start')).toBe(false)
   expect(botPlainRow!.querySelector('.bot-worked')).toBeNull()
-  expect(botPlainRow!.querySelector('.bot-bubble-time')).toBeNull()
   expect(botWithMetaRow!.querySelector('.bot-face')).not.toBeNull()
   expect(botWithMetaRow!.querySelector('.group-row-by')?.textContent).toMatch(/^HelperBot/)
   expect(botPlainRow!.querySelector('.bot-face, .group-row-by')).toBeNull()
@@ -334,8 +269,8 @@ it('shows bot bubble actions and run metadata only for bot messages with run det
   await act(async () => {
     botWithMetaRow!.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click()
   })
-  expect(reply).toHaveBeenCalledWith(localView, { messageId: '2'.repeat(32), sender: 'Helper', text: 'Bot reply with metadata' })
-  expect(edit).not.toHaveBeenCalled()
+  expect(chat.reply).toHaveBeenCalledWith(localView, { messageId: wireMessage({ sequence: '2' }).messageId, sender: 'Helper', text: 'Bot reply with metadata' })
+  expect(chat.edit).not.toHaveBeenCalled()
 
   // Uses the shared bot chat composer: Emoji, Dictation, and Send shown; Attach and Voice chat hidden.
   expect(host.querySelector('.group-input-area .composer .composer-footer')).not.toBeNull()

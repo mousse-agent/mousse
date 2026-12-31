@@ -12,6 +12,8 @@ import type { GroupMessageFile } from '../../../src/shared/groupFiles'
 import type { ChatImageAttachment } from '../../../src/shared/types'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
+import type { GroupMessage } from '../../../src/shared/groupMessages'
+import { wireEvent, wireMessage, wirePage } from '../../fixtures/groups/messages'
 import { osVault } from './sealedFolder'
 
 const hex = (n: number) => n.toString(16).padStart(32, '0')
@@ -58,7 +60,7 @@ class FakeGroup {
   journal = new Map<string, { botId: string; request: string }>()
   feed: (Row & { botId: string })[] = []
   /** What was written before the first mention, in the order of its sequence. */
-  history: { channelId: string; memberId: string; botId?: string; text: string }[] = []
+  history: { channelId: string; memberId: string; botId?: string; text: string; removed?: GroupMessage['removed'] }[] = []
   /** The client passes on what one bot asks another. */
   asks = false
   asksKnown = true
@@ -77,13 +79,18 @@ class FakeGroup {
   tell(event: GroupWatchEvent) {
     for (const deliver of [...this.windows.values()]) deliver(event)
   }
+  /** A message told live. */
+  told(sequence: string, channelId = HELP, more: Partial<GroupMessage> = {}) {
+    this.tell({ ...wireEvent({ groupId: GROUP, channelId }, wireMessage({ sequence, ...more })), known: '0' })
+  }
   changed() {
     this.tell({ groupId: GROUP, reason: 'revision', revision: String(++this.revision) })
   }
   mention(botId: string, memberId: string, text: string, channelId = HELP, by: { from?: string; askerId?: string } = {}) {
     const n = this.feed.length + 1
-    this.feed.push({ botId, cursor: String(n), channelId, messageId: hex(1000 + n), memberId, sequence: String(this.history.length + n), text, ...by })
-    this.tell({ groupId: GROUP, channelId, reason: 'message', head: String(n), mentions: [botId], messageId: hex(1000 + n) })
+    const sequence = String(this.history.length + n)
+    this.feed.push({ botId, cursor: String(n), channelId, messageId: hex(1000 + n), memberId, sequence, text, ...by })
+    this.told(sequence, channelId, { messageId: hex(1000 + n), memberId, text, mentions: [botId] })
   }
   bytes: Buffer[] = []
   /** A mention with files: `[name, type, content]`. */
@@ -172,12 +179,12 @@ class FakeGroup {
       }
       case 'groups.history': {
         if (!this.help.memberIds.includes(ME)) throw no('access_denied')
-        const messages = this.history
-          .map((row, at) => ({ ...row, messageId: hex(5000 + at), sequence: String(at + 1) }))
-          .filter((row) => row.channelId === input.channelId && BigInt(row.sequence) < BigInt(input.before))
-          .slice(-12)
-          .map(({ channelId: _, ...rest }) => rest)
-        return { groupId: GROUP, channelId: input.channelId, head: String(this.history.length + this.feed.length), messages }
+        const before = BigInt(input.before as string)
+        const earlier = this.history
+          .map(({ channelId, ...row }, at) => ({ channelId, message: wireMessage({ messageId: hex(5000 + at), sequence: String(at + 1), ...row }) }))
+          .filter(({ channelId, message }) => channelId === input.channelId && BigInt(message.sequence) < before)
+          .map(({ message }) => message)
+        return wirePage({ groupId: GROUP, channelId: input.channelId as string }, earlier.slice(-12), earlier.length > 12 ? { older: true } : {}, { before: String(before) })
       }
       case 'groups.files.read': {
         const row = this.feed.find((one) => one.messageId === input.messageId && one.channelId === input.channelId)
@@ -228,7 +235,7 @@ class FakeGroup {
     watch: async (input: { channelIds: string[] }, connection: string, deliver: (event: GroupWatchEvent) => void) => {
       await this.before('groups.watch')
       this.windows.set(connection, deliver)
-      return { groupId: GROUP, channels: input.channelIds.map((channelId) => ({ channelId, head: '0' })) }
+      return { groupId: GROUP, channels: input.channelIds.map((channelId) => ({ channelId, place: 'p', head: '0' })) }
     },
     unwatch: (_groupId: string, connection: string) => void this.windows.delete(connection)
   } as unknown as GroupRespondersDeps['groups']
@@ -319,7 +326,7 @@ it('makes a bot in the chosen channel that answers each later mention once, with
   group.mention(botId, ANN, '@Helper hello')
   await settled()
   // Told again of what is done, as after a reconnect.
-  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '1' })
+  group.told('1', HELP, { mentions: [botId] })
   await settled()
   expect([...group.posted.values()]).toEqual([{ channelId: HELP, text: 'answer to @Helper hello' }])
   expect(requests).toHaveLength(1)
@@ -501,8 +508,8 @@ it.each<[string, (botId: string) => void]>([
   const responders = open()
   const { botId } = await responders.save(change())
   happens(botId)
-  // Whatever is written in its channel has it read all its mentions.
-  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '9' })
+  // The next word that names it has it read all its mentions.
+  group.told('9', HELP, { mentions: [botId] })
   await settled()
   expect(requests).toEqual([])
   group.members.set(ANN, 'Ann')
@@ -1756,9 +1763,9 @@ it('tells once for each change of a bot in which Group it is, and nothing when a
   expect(await since(() => responders.modelsChanged())).toBe(1)
   offers = [offer]
   expect(await since(() => responders.modelsChanged())).toBe(1)
-  expect(await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channelIds: [] }))).toBeGreaterThanOrEqual(1)
+  expect(await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channels: [] }))).toBeGreaterThanOrEqual(1)
   expect(await stateOf(responders, botId)).toBe('connecting')
-  await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channelIds: [HELP] }))
+  await since(() => group.tell({ groupId: GROUP, reason: 'coverage', channels: [{ channelId: HELP, place: 'p', head: '0' }] }))
   expect(await stateOf(responders, botId)).toBe('ready')
   // Other words for it, also when it is ready before and after.
   expect(await since(() => responders.save(change({ botId, opId: 'op-2', instructions: 'New' })))).toBeGreaterThanOrEqual(1)
@@ -2045,7 +2052,7 @@ it('answers a mention of both bots once per bot without a follow-up', async () =
   const { notes, helper } = await pair(responders)
   group.mention(helper, ANN, 'q')
   group.feed.push({ ...group.feed[0], botId: notes, cursor: '2' })
-  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '2' })
+  group.told('2', HELP, { mentions: [notes] })
   think = async (text) => (text.startsWith('Another') ? 'more' : 'the answer')
   await settled()
   expect(group.texts().sort()).toEqual(['the answer', 'the answer'])
@@ -2236,7 +2243,7 @@ it('passes a question from bot to bot, and ends when it comes back to one that h
   expect(replies().map(({ text, mentions }) => [text, mentions])).toEqual([['over to @Beta', [b]], ['over to @Gamma', [c]], ['over to @Alpha', [a]]])
   expect(group.feed.map(({ from, askerId }) => [from, askerId])).toEqual([[undefined, undefined], [a, ANN], [b, ANN]])
   // Told again, as after a reconnect, and after a restart.
-  group.tell({ groupId: GROUP, channelId: HELP, reason: 'message', head: '3' })
+  group.told('3', HELP, { mentions: [a, b, c] })
   await settled()
   responders.stop()
   open()
@@ -2602,13 +2609,14 @@ it('answers when the Group finds a file damaged, reads it once, and says it coul
 })
 
 describe('the messages of the channel before the question', () => {
-  const wrote = (memberId: string, text: string, more: { channelId?: string; botId?: string } = {}) =>
+  const wrote = (memberId: string, text: string, more: { channelId?: string; botId?: string; removed?: GroupMessage['removed'] } = {}) =>
     void group.history.push({ channelId: HELP, memberId, text, ...more })
 
   it('reach the bot with who wrote them, only from its channel, and mark nothing as read', async () => {
     const { botId } = await open().save(change())
     wrote(ANN, 'The poster is blue')
     wrote(ANN, 'Words of another channel', { channelId: GENERAL })
+    wrote(ANN, '', { removed: { by: ANN, at: 1 } })
     wrote(ME, 'It ships on Friday', { botId })
     group.mention(botId, ANN, 'What messages do you see?')
     await settled()

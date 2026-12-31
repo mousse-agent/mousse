@@ -73,7 +73,7 @@ it('keeps the order of its own requests, and what was passed over still gets its
   const { ask, order } = await opened()
   await ask('groups.approvals.list', {})
   await ask('groups.list', {})
-  for (let after = 1; after <= 20; after++) await ask('groups.open', { groupId: GROUP, channelId: CHANNEL, after: String(after) })
+  for (let n = 1; n <= 20; n++) await ask('groups.open', { groupId: GROUP, channelId: CHANNEL, parentId: n.toString(16).padStart(32, '0') })
   const got = await order()
   expect(got).toHaveLength(22)
   // A channel that never stops asking holds up neither of them for good.
