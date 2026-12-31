@@ -358,6 +358,8 @@ export interface TurnDeliveryPort {
    * offer path. True when the adapter accepted a batch (it continues with it as the provider's next turn).
    */
   atBoundary(): Promise<boolean>
+  /** Hold mid-turn offers while they would cut a bot's visible answer. Release as soon as the message ends. */
+  writingReply?(writing: boolean): void
   /**
    * The provider took responsibility for the batch (queued it on its side). `until: 'turn_end'`: it takes it only when
    * its turn ends (a follow-up run, a prompt queued behind the running one); the message still waits, with Interrupt &

@@ -98,6 +98,20 @@ async function turn(activationId: string, n = 1) {
 }
 
 describe('every answer stays where it was read', () => {
+  it.each([true, false])('a read after compaction alone keeps the reply once, with another step: %s', async (step) => {
+    const running = await turn((await owner('How much?')).activationId!)
+    running.says('Ten.')
+    running.prepared.steer!.compacted()
+    running.reads()
+    if (step) {
+      running.steps()
+      expect(chat()).toEqual(['O: How much?', 'B: Ten. → How much?'])
+    }
+    running.says('Including tax.')
+    await running.ends()
+    expect(chat()).toEqual(['O: How much?', 'B: Ten. → How much?', 'B: Including tax. → How much?'])
+  })
+
   it('an answer finished as the owner writes again stays above their message, once, and the next one follows', async () => {
     const plan = await owner('What does the plan cost?')
     const running = await turn(plan.activationId!)

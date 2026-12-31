@@ -629,7 +629,7 @@ class PiTurn {
   promptCache: { at?: number; ttlMs?: number } = {}
   /** The current assistant message's text blocks by `contentIndex`. */
   text = new Map<number, string>()
-  /** The turn's reply as one cumulative stream, broken at each tool call and closed with the joined text when the turn ends. */
+  /** The turn's reply as one cumulative stream, broken at tool calls and queued messages Pi reads. */
   readonly reply: CumulativeStream
   thinking = ''
   settled!: () => void
@@ -2478,7 +2478,12 @@ export class PiRpcEngine implements ProviderAdapter {
           // not by its text.
           const text = textOf(message).trim()
           const steer = turn.steers.find((entry) => (entry.state === 'sending' || entry.state === 'queued' || (entry.state === 'cutHeld' && entry.cleared === true)) && entry.text.trim() === text)
-          if (steer) this.steerRead(turn, steer)
+          if (steer) {
+            // Pi has finished the preceding step. Keep its final text above the message it just read.
+            turn.reply.update(turn.replyText())
+            turn.reply.break()
+            this.steerRead(turn, steer)
+          }
         }
         return
       }
