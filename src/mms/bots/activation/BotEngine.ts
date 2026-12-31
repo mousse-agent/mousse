@@ -117,6 +117,7 @@ import {
   type BotThreadCheck,
   type BotThreadSpec,
   type BotSystemText,
+  type BotTurnAgain,
   MAX_BOT_SYSTEM_TEXT_BYTES,
   botSystemTextSize
 } from '../../../shared/bots/personal/definition'
@@ -170,7 +171,7 @@ import { readRunResultText } from '../../run/delegation/hold'
 import { inboxCauses, rootedInWebhook, runEngineTreeFacts, startingRows } from '../../run/webhookProvenance'
 import { priceFor } from '../../usageHistory/pricing'
 import { createBotAuthority, extensionServerOf, runtimeExpandedPath, type BotFileReadState } from '../authority/botAuthority'
-import { type BotChatImages, BotChatService, chatInput } from '../chat/BotChatService'
+import { type BotChatImages, BotChatService, chatInput, notDeliveredId } from '../chat/BotChatService'
 import { BotTransferService, type BotTransferHost } from '../transfer/BotTransferService'
 import { askFingerprintOf, BotChatProjection, clockTime, starterManifest } from '../chat/projection'
 import { BotDefinitionError, type BotDefinitionEntry, type BotDefinitionStore } from '../definitions/BotDefinitionStore'
@@ -1566,6 +1567,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           reminder: !!reminder, reminderOwner: reminder?.ownerSet, quiet: this.quietReport(this.store.message(message.id)!.botId, message) })
       },
       answers: (activationId) => this.answeredOwnerMessageOf(activationId),
+      retry: (botId) => this.retryOffered(botId),
       schedules: (botId) => this.schedulesOf(botId).map((schedule) => ({ scheduleId: schedule.scheduleId, label: schedule.label, ...(schedule.nextAt ? { nextAt: schedule.nextAt } : {}), jobId: schedule.jobId, paused: schedule.paused, name: schedule.name, prompt: schedule.prompt,
         ...(schedule.when.kind === 'interval' || schedule.when.kind === 'cron' ? { when: schedule.when } : {}), ...(schedule.say !== undefined ? { say: schedule.say } : {}), createdBy: schedule.createdBy })),
       // The threads it started that still work: it is busy while it manages them.
@@ -2594,7 +2596,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Why the bot cannot run is returned, not thrown, so the message is still kept; `startQueuedChat`
    * starts the activation after the commit.
    */
-  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner: BotOwnerTurn | undefined, options: { starter: Starter; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; fast?: boolean; spoken?: true; issued?: BotIssuedFor }): BotEngineError | undefined {
+  queueChatInTx(botId: string, key: string, input: string, activationId: string, owner: BotOwnerTurn | undefined, options: { starter: Starter; fromBot?: BotMessageSender; webhookRooted?: true; ownerBot?: BotOwnerBotMark; relayNews?: { turn?: string; chain: number }; fromThread?: BotThreadSender; fast?: boolean; spoken?: true; issued?: BotIssuedFor; again?: BotTurnAgain }): BotEngineError | undefined {
     if (this.store.activationByKey(key)) return undefined
     let admitted: ReturnType<BotEngine['admissible']>
     try {
@@ -2616,7 +2618,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       ...(options.fromThread ? { fromThread: options.fromThread } : {}),
       ...(options.fast ? { fast: true } : {}),
       ...(options.spoken ? { spoken: true } : {}),
-      ...(options.issued ? { issued: options.issued } : {})
+      ...(options.issued ? { issued: options.issued } : {}),
+      ...(options.again ? { again: options.again } : {})
     }
     // Said at once: the chat shows the owner's reply coming (`BotSummary.chat`) from the moment their message is kept.
     if (this.insertQueued(botId, activationId, key, trigger, 'chat', admitted)) this.store.db.afterCommit(() => this.changed({ botId }))
@@ -2984,6 +2987,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         await this.recheckStuck(botId)
       } catch (error) {
         console.warn('a bot\'s models could not be checked', { botId, error: error instanceof Error ? error.message : String(error) })
+      }
+      try {
+        // The pump below starts what this queues.
+        if (!this.store.registry(botId)?.deletedAt && !this.transfer.isTransferring(botId) && !this.chatHeld(botId)) this.store.db.transaction(() => this.answerAfterLimitInTx(botId))
+      } catch (error) {
+        console.warn('what a usage limit left unanswered could not be tried again', { botId, error: error instanceof Error ? error.message : String(error) })
       }
     }
     for (const botId of this.host.definitions.ids()) {
@@ -4159,14 +4168,18 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * (`maintain`, or the owner's Resume); its row says so in the same line. Anything else ends.
    */
   private usagePause(row: BotActivationRow, until: string | undefined, instanceId: string | undefined, turn?: BotTurnModel, limitKind?: string): void {
+    // A reset that has passed already tells nothing: trying again at once would only meet the limit again.
+    if (until && Date.parse(until) <= this.now()) until = undefined
     if (turn?.pick && isPinned(turn.pick)) return this.entryLimitPause(row, until, turn.pick, limitKind)
     const family = instanceId ? this.providerLabel(instanceId) : undefined
     const waits = WORK_WAIT_RULES.usage_limit.allows(row)
     const limit = family ? `your ${family} usage limit` : 'a usage limit'
     // Without a reset time the pause lasts `USAGE_RECHECK_MS`, and the line says so: never "once it resets".
-    const retryAt = until ?? new Date(this.now() + USAGE_RECHECK_MS).toISOString()
+    const held = this.store.registry(row.botId)
+    const known = held?.pausedReason === 'usage_limit' && held.pausedUntil && Date.parse(held.pausedUntil) > this.now() ? held.pausedUntil : undefined
+    const retryAt = until ?? known ?? new Date(this.now() + USAGE_RECHECK_MS).toISOString()
     const text = until
-      ? `Paused until ${clockTime(until)} (${limit})${waits ? '. I\'ll carry on with this then.' : ''}`
+      ? `Paused until ${clockTime(until)} (${limit})${waits ? '. I\'ll carry on with this then.' : ownerRequest(row) ? '. I\'ll answer then.' : ''}`
       : `Paused (${limit}, with no reset time given). ${waits ? `I'll try this again every ${USAGE_RECHECK_MS / 60_000} minutes until it goes through.` : `I'll try again at ${clockTime(retryAt)}.`}`
     const error: BotError = { text, action: { kind: 'resume', label: 'Resume' } }
     let pauses = false
@@ -4181,9 +4194,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         this.store.setError(row.botId, { code: 'usage_limit', error })
       }
       // Runs side by side on one limited entry pause the bot once: a scheduled run whose sibling already paused it adds
-      // no second line. Each piece of work says it carries on, as it is the owner's.
-      if (waits || paused !== 'usage_limit')
-        this.chat.post({ botId: row.botId, author: 'bot', kind: 'error', text: '', error, activationId: row.id, lane: row.lane, id: `bm_${row.id}_limit` })
+      // no second line. Each piece of work says it carries on, and each message of the owner's when it is answered.
+      this.postLimit(row, error, !waits && paused === 'usage_limit')
       // Waiting work has not ended: its end is journaled when it does.
       if (!waits) this.journalEnd(row, 'usage_limit')
       return true
@@ -4212,7 +4224,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const retryAt = until ?? known?.until ?? new Date(this.now() + USAGE_RECHECK_MS).toISOString()
     const limit = provider ? `your ${provider} usage limit` : 'a usage limit'
     const text = until || known
-      ? `Paused until ${clockTime(retryAt)} (${limit})${waits ? '. I\'ll carry on with this then.' : ''}`
+      ? `Paused until ${clockTime(retryAt)} (${limit})${waits ? '. I\'ll carry on with this then.' : ownerRequest(row) ? '. I\'ll answer then.' : ''}`
       : `Paused (${limit}, with no reset time given). ${waits ? `I'll try this again every ${USAGE_RECHECK_MS / 60_000} minutes until it goes through.` : `I'll try again at ${clockTime(retryAt)}.`}`
     const error: BotError = { text, action: { kind: 'resume', label: 'Resume' } }
     const key = family ? `${pick.instanceId}#${family}` : pick.instanceId
@@ -4226,7 +4238,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         ...state,
         limits: { ...state.limits, [key]: { instanceId: pick.instanceId, until: holds && Date.parse(held!.until) > Date.parse(retryAt) ? held!.until : retryAt, ...(family ? { family } : {}), said: true } }
       }), pick)
-      if (!said) this.chat.post({ botId: row.botId, author: 'bot', kind: 'error', text: '', error, activationId: row.id, lane: row.lane, id: `bm_${row.id}_limit` })
+      this.postLimit(row, error, said)
       if (!waits) this.journalEnd(row, 'usage_limit')
       return true
     }) ?? false
@@ -4234,6 +4246,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const after = this.store.activation(row.id) ?? row
     if (!waits) return this.afterEnd(after)
     this.releaseParked(after, 'usage_limit')
+  }
+
+  /**
+   * The chat's line of a usage limit, once per limit (`said`), and one with each message of the owner's that waits for
+   * its end. A turn that tried again and met it again keeps its line, with the new time.
+   */
+  private postLimit(row: BotActivationRow, error: BotError, said: boolean): void {
+    const line = row.trigger.kind === 'manual' ? row.trigger.again?.limitLine : undefined
+    if (line && this.store.message(line)) {
+      this.store.setMessageError(line, { ...error, lane: row.lane })
+      this.store.db.afterCommit(() => this.chat.republish(line))
+    } else if (!said || ownerRequest(row)) this.chat.post({ botId: row.botId, author: 'bot', kind: 'error', text: '', error, activationId: row.id, lane: row.lane, id: limitLineId(row.id) })
+  }
+
+  /** Whether the bot's chat can't answer now, on the model it has now: its owner's pause, or a usage limit that still holds. */
+  private chatHeld(botId: string): boolean {
+    if (this.pauseHolds(botId)) return true
+    const pick = this.slotsNow(botId)[BOT_MODEL_SLOT_KEYS[0]]
+    return pick && isPinned(pick) ? this.entryLimitOf(botId, pick) !== undefined : this.store.registry(botId)?.pausedReason === 'usage_limit'
   }
 
   /**
@@ -4930,8 +4961,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const dispatch = this.store.dispatch(row.id, n)
     const now = this.store.activation(row.id)
     if (!dispatch || !now || !ownerSideTurn(row) || this.dispatchEnded(row, dispatch)) return
-    // Its chat was cleared as it ended: the message it answered is gone, and so is its answer.
-    if (ENDED_ACTIVATION_STATUSES.has(now.status) && ownerChatTurn(row) && !this.ownerMessageOf(row.id)) return
+    // Its chat was cleared as it ended: the message it answered is gone, and so is its answer. One that moved to the turn
+    // that answers it again is still there.
+    if (ENDED_ACTIVATION_STATUSES.has(now.status) && ownerChatTurn(row) && !this.ownerMessageOf(row.id) && !this.store.ownerWroteBy(row.botId, now.endedAt)) return
     for (const words of written) {
       if (this.wordsPosted(row.id, words.messageId)) continue
       // What to call the owner is asked after the turn's last reply (`postReply`).
@@ -12829,7 +12861,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private senderGone(row: BotActivationRow, depth = 0): boolean {
     if (depth > 16 || (row.provenance === 'botmsg' && this.handoffOfKey(row.botId, row.idempotencyKey) === undefined)) return true
     const question = /^(?:resume:)*question:([^:]+)/.exec(row.idempotencyKey)?.[1]
-    // Resume's retry of a question's default names the turn it retries there, not the question (`chatRetryOf`).
+    // Resume's retry of a question's default names the turn it retries there, not the question (`chatToRetry`).
     const before = question ? this.store.question(question)?.activationId ?? question : row.trigger.kind === 'work' ? row.trigger.from : this.ownerBotOf(row)?.turn
     return [...(this.store.dispatch(row.id, 1)?.prompt.merged ?? []), before].some((id) => {
       const turn = id ? this.store.activation(id) : undefined
@@ -12908,7 +12940,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * holds, else the text it was queued with (for another bot's message, that message as information).
    */
   private turnInput(row: BotActivationRow): string {
-    return this.ownerBotOf(row)?.input ?? row.trigger.input
+    const input = this.ownerBotOf(row)?.input ?? row.trigger.input
+    const again = row.trigger.kind === 'manual' ? row.trigger.again : undefined
+    return again ? `${againLine(again)}\n\n${input}` : input
   }
 
   /**
@@ -14617,22 +14651,12 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.entry(botId)
     // The usage limits this bot met on its entries go too, here and in the model choice: the next turn tries again.
     const limited = Object.values(this.store.registry(botId)?.model?.limits ?? {}).map((limit) => limit.instanceId)
-    // The owner's last message a usage limit left unanswered is answered now: a new chat turn takes it, and either
-    // replies or meets the limit again and says so. A chat turn ends at a limit, so without this Resume did nothing.
-    const retry = this.chatToRetry(botId)
     this.store.db.transaction(() => {
       this.store.setPaused(botId, null)
       this.store.setError(botId, null)
       this.store.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key = ?', botId, PAUSED_HINT_KEY)
       if (limited.length) this.updateModelStateInTx(botId, (state) => ({ ...state, limits: {} }))
-      if (retry && !this.store.activationByKey(retry.key)) {
-        const id = newActivationId()
-        // The retry keeps what started the original, whatever its key reads as. A message from the owner's own bot keeps
-        // its stored start (`botmsg`): its trust is read again on every read (`ownerBotTrusted`), never written down.
-        const stored = retry.row.trigger.kind === 'manual' && retry.row.trigger.ownerBot && retry.row.provenance === 'owner_message' ? 'botmsg' : retry.row.provenance
-        this.insertQueued(botId, id, retry.key, retry.row.trigger, 'chat', retry.admitted, { provenance: stored, readOutside: retry.row.readOutside })
-        this.store.moveOwnerRows(botId, retry.row.id, id)
-      }
+      this.answerAfterLimitInTx(botId)
     })
     for (const instanceId of new Set(limited)) {
       try { this.host.models?.clearLimited?.(instanceId) } catch { /* the next limit marks it again */ }
@@ -14656,19 +14680,143 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The chat turn Resume answers again: the newest one, when a usage limit ended it and nothing in the chat lane runs
-   * or waits. A Group's turns count for neither: what is said there stays there. None when the bot can't
-   * run now (its approval, its thread in the trash): Resume still clears the pause.
-   * Its key keeps the owner's start (`chat:`, `answer:`), as `chat:after:` does, so the retry still holds the owner's
-   * threads and memory (`threadsActOf`, `memoryLaneOf`). A start that may act without the owner (a wake, a thread's
-   * notice, a question's default) follows the `resume:` (`resume:wake:<id>`), so the retry may act as its original
-   * could. Any other start (another bot's message) is `resume:` alone, which acts as that message's turn could.
+   * The owner's newest messages their chat never answered, and the ended turns that held them, newest first. A turn that
+   * failed or was stopped answered none of its messages for certain, so they count together; an older one counts with it
+   * when it ended after the newer one's message came (they waited side by side), or a usage limit stopped it. One the
+   * owner wrote on after counts no more: they moved on. Undefined when the newest message is answered or on its way.
    */
-  private chatToRetry(botId: string): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
-    if (this.store.laneActivations(botId, 'chat', ['queued', 'running', 'waiting_grant']).some((row) => !this.groupTurnHeld(row))) return undefined
+  private unanswered(botId: string): { id: string; turns: BotActivationRow[]; messages: BotMessageRow[] } | undefined {
+    const seen: string[] = []
+    const ids: string[] = []
+    const turns: BotActivationRow[] = []
+    for (;;) {
+      const id = this.store.newestOwnerMessage(botId, seen)?.activationId
+      if (!id) break
+      seen.push(id)
+      const turn = this.store.activation(id)
+      // Never delivered; or it has no turn: being sent, or said and waiting for one.
+      if (this.store.message(notDeliveredId(id)) || (!turn && !this.store.stoppedShort(botId, id))) continue
+      if (!turn) {
+        // Refused as it was sent (`chatError`).
+        if (!ids.length) ids.push(id)
+        break
+      }
+      const newer = turns.at(-1)
+      if (turn.status !== 'failed' && turn.status !== 'cancelled') break
+      if (newer && turn.endReason !== 'usage_limit' && !(turn.endedAt && turn.endedAt >= newer.createdAt)) break
+      ids.push(id)
+      turns.push(turn)
+    }
+    const messages = ids.flatMap((id) => this.unforgotten(botId, id)).sort((a, b) => a.seq - b.seq)
+    return messages.length ? { id: ids[0]!, turns, messages } : undefined
+  }
+
+  /** The owner's messages chat turn `activationId` holds, without those they had forgotten. */
+  private unforgotten(botId: string, activationId: string): BotMessageRow[] {
+    return this.store.ownerMessages(botId, activationId).filter((row) => !REQUEST_FORGOTTEN.test(row.text.trim()))
+  }
+
+  /** The turns of the owner's side a usage limit stopped, newest first: their messages are answered once it ends. */
+  turnsAtLimit(botId: string): BotActivationRow[] {
+    const turns = this.unanswered(botId)?.turns ?? []
+    return turns[0]?.endReason === 'usage_limit' ? turns : []
+  }
+
+  /** Whether and where the chat offers Retry (`BotSummary.retry`). */
+  private retryOffered(botId: string): { messageId?: string } | undefined {
+    const left = this.unanswered(botId)
+    const reason = left?.turns[0]?.endReason
+    if (!left || reason === 'usage_limit') return undefined
+    const line = this.store.stoppedShort(botId, left.id)
+    // Its line has a way out of its own (sign in, pick a model), or nothing says that it ended.
+    if (line ? line.error?.action : reason !== 'stopped') return undefined
+    return line ? { messageId: line.id } : {}
+  }
+
+  /**
+   * One new chat turn answers `messages`, which `turns` (newest first) ended without answering: they move to it, so nothing
+   * is sent or shown twice, and those turns hold none any more. `by`: who pressed Retry, whose turn it then is.
+   */
+  private answerAgainInTx(botId: string, { turns, messages }: { turns: readonly BotActivationRow[]; messages: readonly BotMessageRow[] }, by?: { owner?: BotOwnerTurn }): { id: string; refused?: BotEngineError } {
+    const id = newActivationId()
+    const newest = turns[0]
+    const trigger = newest?.trigger.kind === 'manual' ? newest.trigger : undefined
+    const owner = by && by.owner?.node !== trigger?.owner?.node ? by.owner : trigger?.owner
+    const failed = turns.filter((turn) => turn.status !== 'done')
+    const began = failed.find((turn) => this.store.lastMainDispatch(turn.id)?.startedAt)
+    // Only taps were left: still the bot's words, not the owner's.
+    const key = `${newest && !turns.some(ownerChatTurn) ? 'answer' : 'chat'}:${RESUME_KEY_PREFIX}${newest?.id ?? messages.at(-1)!.id}`
+    const refused = this.queueChatInTx(botId, key, messages.map((row) => this.service.inputOf(row, id)).join('\n\n'), id, owner, {
+      starter: by || !trigger ? starterOfOwner(by?.owner) : trigger.starter,
+      ...(failed[0] ? { again: this.againOf(began ?? failed[0], Boolean(began)) } : {})
+    })
+    if (refused) return { id, refused }
+    this.store.moveOwnerMessages(botId, id, messages.map((row) => row.id))
+    // Joined, and never read: they are the new turn's request.
+    this.store.applyWorkNotes(turns.flatMap((turn) => this.store.pendingWorkNotes(turn.id).map((note) => note.id)))
+    // What reached a turn from outside reached the one that goes on from it.
+    if (failed.some((turn) => turn.readOutside !== false)) this.store.markReadOutside(id)
+    this.store.db.afterCommit(() => { for (const row of messages) this.chat.republish(row.id) })
+    return { id }
+  }
+
+  /** What a turn that tries `turn` again is told and keeps (`BotTurnAgain`). */
+  private againOf(turn: BotActivationRow, began: boolean): BotTurnAgain {
+    const line = this.store.message(limitLineId(turn.id))?.id ?? (turn.trigger.kind === 'manual' ? turn.trigger.again?.limitLine : undefined)
+    return { reason: turn.endReason ?? turn.status, ...(began ? { began: true } : {}), ...(line ? { limitLine: line } : {}) }
+  }
+
+  /**
+   * What a usage limit left unanswered in the bot's chat is tried again, once: the owner's messages, and the chat's newest
+   * turn when no message of theirs started it (a wake-up, a thread's notice, another bot's message). At the limit's end
+   * (`maintain`), at Resume, and when the owner writes again, whose message then joins the turn.
+   */
+  answerAfterLimitInTx(botId: string): void {
+    const left = this.unanswered(botId)
+    if (left?.turns[0]?.endReason === 'usage_limit') this.answerAgainInTx(botId, left)
+    const other = this.chatToRetry(botId)
+    if (!other || this.store.activationByKey(other.key)) return
+    const { row, key, admitted } = other
+    // It keeps what started the original, whatever its key reads as. A message from the owner's own bot keeps its stored
+    // start (`botmsg`): its trust is read again on every read (`ownerBotTrusted`), never written down.
+    const stored = row.trigger.ownerBot && row.provenance === 'owner_message' ? 'botmsg' : row.provenance
+    const again = this.againOf(row, Boolean(this.store.lastMainDispatch(row.id)?.startedAt))
+    this.insertQueued(botId, newActivationId(), key, { ...row.trigger, again }, 'chat', admitted, { provenance: stored, readOutside: row.readOutside })
+  }
+
+  /** `bots.chat.retry`: the owner's last messages, which got no answer, are answered again (`BotSummary.retry`). */
+  async retryChat(botId: string, from?: BotOwnerTurn): Promise<void> {
+    this.entry(botId)
+    if (this.transfer.isTransferring(botId)) throw new BotEngineError('transfer_in_progress', 'This bot is moving to another computer. Try again once the move finishes.')
+    const again = this.store.db.transaction(() => {
+      const left = this.unanswered(botId)
+      return left && { ...this.answerAgainInTx(botId, left, from ? { owner: from } : {}), held: left.id }
+    })
+    // Pressed twice, or on another device first: it is on its way.
+    if (!again) return
+    if (again.refused) return this.chatError(botId, again.refused.code, again.held)
+    await this.startQueuedChat(botId, again.id)
+  }
+
+  /**
+   * The bot's own newest chat turn, when a usage limit ended it, no message of the owner's is in it, and nothing in the
+   * chat runs or waits. A Group's turns count for neither: what is said there stays there. None when the bot can't
+   * run now (its approval, its thread in the trash): Resume still clears the pause.
+   * A start that may act without the owner (a wake, a thread's notice, a question's default) follows the `resume:`
+   * (`resume:wake:<id>`), so the retry may act as its original could. Any other start (another bot's message) is
+   * `resume:` alone, which acts as that message's turn could.
+   */
+  private chatToRetry(botId: string): { row: BotActivationRow & { trigger: Extract<BotActivationTrigger, { kind: 'manual' }> }; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
     const row = this.store.newestOwnChatTurn(botId)
-    if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual') return undefined
-    return this.chatRetryOf(botId, row)
+    if (!row || row.status !== 'failed' || row.endReason !== 'usage_limit' || row.trigger.kind !== 'manual' || ownerRequest(row) || this.store.ownerMessages(botId, row.id).length) return undefined
+    // Another bot's message that handed this bot a saved ask by the owner's tap keeps its key behind the `resume:`, so
+    // the retry is that handoff again (`handoffOfKey`, checked again then against the ask's current assignment).
+    const key = `${RESUME_KEY_PREFIX}${this.handoffOfKey(botId, row.idempotencyKey) ? row.idempotencyKey : `${actingChatStartOf(row.idempotencyKey) ?? ''}${row.id}`}`
+    try {
+      return { row: { ...row, trigger: row.trigger }, key, admitted: this.admissible(botId) }
+    } catch {
+      return undefined
+    }
   }
 
   /**
@@ -14703,21 +14851,6 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
-  private chatRetryOf(botId: string, row: BotActivationRow): { row: BotActivationRow; key: string; admitted: ReturnType<BotEngine['admissible']> } | undefined {
-    const owner = ['chat:', 'answer:'].find((start) => row.idempotencyKey.startsWith(start))
-    // Another bot's message that handed this bot a saved ask by the owner's tap keeps its key behind the `resume:`, so
-    // the retry is that handoff again (`handoffOfKey`, checked again then against the ask's current assignment).
-    const handed = owner ? undefined : this.handoffOfKey(botId, row.idempotencyKey)
-    const key = owner
-      ? `${owner}${RESUME_KEY_PREFIX}${row.id}`
-      : handed ? `${RESUME_KEY_PREFIX}${row.idempotencyKey}` : `${RESUME_KEY_PREFIX}${actingChatStartOf(row.idempotencyKey) ?? ''}${row.id}`
-    try {
-      return { row, key, admitted: this.admissible(botId) }
-    } catch {
-      return undefined
-    }
-  }
-
   /** The owner's message could not start the chat: an error row says why. */
   chatError(botId: string, code: string, activationId?: string): void {
     try {
@@ -14730,8 +14863,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * `bots.chat.stop`: the turn the chat shows (`BotSummary.chat`) stops. The owner's reply (no `activationId`, or one of
-   * the owner's side): the owner's side's turn that runs or waits at a wall, and one waiting to start (`ChatSide`); notice
-   * turns go on. A notice's turn (a wake-up, a thread's notice or message, another bot's message): that turn alone, with
+   * the owner's side): the owner's side's turn that runs or waits at a wall, and those waiting to start (`ChatSide`), whose
+   * messages Retry answers (`retryChat`); notice turns go on. A notice's turn (a wake-up, a thread's notice or message, another bot's message): that turn alone, with
    * the jobs it handed off; the notices that wait, the owner's side and the bot's work go on. A turn of another bot, of
    * work, or one that already ended changes nothing.
    */
@@ -14743,9 +14876,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (chatSideOf(row) === 'notices') return this.stopChatTurn(row.id, by)
     }
     // A reply the owner's Pause cut off can be stopped too: it then never goes on at Resume.
-    for (const row of this.store.laneActivations(botId, 'chat', [...CHAT_STOPPABLE]).filter((each) => chatSideOf(each) === 'owner' && chatTurnStoppable(each))) {
-      await this.stopChatTurn(row.id, by)
-    }
+    // All at once: each is cancelled before the first one's end starts the next, so a waiting one never starts.
+    await Promise.all(this.store.laneActivations(botId, 'chat', [...CHAT_STOPPABLE])
+      .filter((each) => chatSideOf(each) === 'owner' && chatTurnStoppable(each))
+      .map((row) => this.stopChatTurn(row.id, by)))
   }
 
   private async stopChatTurn(activationId: string, by: Starter): Promise<void> {
@@ -15341,8 +15475,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The owner's messages that joined a chat turn which ended before it read them (a Stop, a failure, or no time left to
-   * answer them): they start a turn of their own, together, holding those messages, so none goes unanswered.
+   * The owner's messages that joined a chat turn which ended before it read them: a new turn answers them. One that was
+   * done (no time was left for them) leaves only those; one that failed answered none for certain, so all of its messages
+   * go. What a usage limit stopped waits for its end, and what the owner stopped waits for Retry (`unanswered`).
    */
   private requeueChatNotes(botId: string): void {
     const ended = this.store.all(`SELECT DISTINCT n.activation_id FROM bot_work_notes n JOIN bot_activations a ON a.id = n.activation_id
@@ -15350,21 +15485,20 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     for (const entry of ended) {
       const row = this.store.activation(String(entry.activation_id))
       if (!row) continue
-      const id = newActivationId()
-      const key = `chat:after:${row.id}`
-      const refused = this.store.db.transaction((): BotEngineError | undefined => {
+      const refused = this.store.db.transaction((): { code: string; held: string } | undefined => {
         const notes = this.store.pendingWorkNotes(row.id)
-        if (!notes.length) return undefined
         this.store.applyWorkNotes(notes.map((note) => note.id))
-        if (this.store.activationByKey(key)) return undefined
-        const owner = row.trigger.kind === 'manual' ? row.trigger.owner : undefined
-        const error = this.queueChatInTx(botId, key, notes.map((note) => note.text).join('\n\n'), id, owner, { starter: row.trigger.starter })
-        // The new turn holds the messages it answers: its reply quotes them, and they are its owner's own words.
-        if (!error) this.store.moveOwnerMessages(row.id, id, notes.flatMap((note) => (note.fromMessage ? [note.fromMessage] : [])))
-        return error
+        if (row.endReason === 'usage_limit' || row.endReason === 'stopped') return undefined
+        const messages = this.unforgotten(botId, row.id).filter((message) => row.status !== 'done' || notes.some((note) => note.fromMessage === message.id))
+        if (!messages.length) return undefined
+        const again = this.answerAgainInTx(botId, { turns: [row], messages })
+        if (!again.refused) return undefined
+        // The turn that is done answered its other messages: these are kept apart, as ones refused as they were sent.
+        if (row.status === 'done') this.store.moveOwnerMessages(botId, again.id, messages.map((message) => message.id))
+        return { code: again.refused.code, held: row.status === 'done' ? again.id : row.id }
       })
       // The bot can't run now: the chat says why, as it does for a message that could not start a turn.
-      if (refused) this.chatError(botId, refused.code)
+      if (refused) this.chatError(botId, refused.code, refused.held)
     }
   }
 
@@ -19316,6 +19450,20 @@ const saidId = (activationId: string, messageId: string): string => `bm_${activa
 
 /** The same of words the turn ended in the middle of (`BotChatMessage.cut`). */
 const cutId = (activationId: string, messageId: string): string => `bm_${activationId}${CUT_WORDS_MARK}${messageId}`
+
+/** The chat's line that a usage limit stopped activation `activationId`. */
+const limitLineId = (activationId: string): string => `bm_${activationId}_limit`
+
+/** Whether a chat turn answers a message or a tap of the owner's (`bots.chat.send`), or answers it again. */
+const ownerRequest = (row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean => row.lane === 'chat' && /^(?:chat|answer):/.test(row.idempotencyKey)
+
+/** What a turn that tries an ended one again is told before the messages it answers (`BotTurnAgain`). */
+function againLine({ reason, began }: BotTurnAgain): string {
+  const why = reason === 'usage_limit' ? 'A usage limit kept you from answering this until now.'
+    : reason === 'stopped' ? 'The owner stopped you before you had answered this, and now wants the answer after all.'
+      : 'You failed before you had answered this, and are asked again.'
+  return `[Mousse] ${why}${began ? ' What you wrote then is in the chat and stays there, and what you did is done: check before you do anything a second time, and go on without repeating yourself.' : ''}`
+}
 
 /** Whether the activation is a turn of its owner's side of the chat, whose words they can read as it writes them. */
 const ownerSideTurn = (row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean => row.lane === 'chat' && chatSideOf(row) === 'owner'

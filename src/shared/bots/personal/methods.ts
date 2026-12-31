@@ -137,6 +137,7 @@ export const BOTS_PERSONAL_V2_METHODS = [
   'bots.chat.list',
   'bots.chat.send',
   'bots.chat.stop',
+  'bots.chat.retry',
   'bots.chat.markRead',
   'bots.chat.typing',
   'bots.chat.bringUp',
@@ -318,6 +319,7 @@ export interface BotsPersonalV2Api {
   }
   'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; quotes?: SentQuoteSource[] }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
+  'bots.chat.retry': { params: { botId: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
   /** Resumes bot work waiting on an explicit browser human-handoff ask, once. */

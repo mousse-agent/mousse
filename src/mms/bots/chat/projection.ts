@@ -324,6 +324,8 @@ export class BotChatProjection {
     classify?(message: BotChatMessage, input: Pick<PostInput, 'scheduleLine'>): 'now' | 'soon' | 'later' | null
     /** The owner's message a chat turn's reply answers as it stands now (`BotEngine.answeredOwnerMessageOf`). */
     answers?(activationId: string): string | undefined
+    /** Whether and where the chat offers Retry (`BotSummary.retry`). */
+    retry?(botId: string): { messageId?: string } | undefined
     /** A bot's schedules, from the shared store (`BotEngine.listSchedules`), for About → Runs. */
     schedules?(botId: string): Array<{ scheduleId: string; label: string; nextAt?: string; jobId?: string; paused?: boolean; name?: string; prompt?: string; when?: BotScheduleWhen; say?: string; createdBy?: 'owner' | 'bot' }>
     /**
@@ -1083,6 +1085,7 @@ export class BotChatProjection {
     const offline = state === 'working' && running.length > 0 && running.every((row) => row.offline)
     const last = this.store.lastMessage(definition.id)
     const ended = this.store.lastEndedActivation(definition.id)
+    const retry = this.options.retry?.(definition.id)
     const replied = last?.author === 'bot' && last.text ? last : this.store.lastBotReply(definition.id)
     const lastReply = replied?.text ? replyPreviewText(hide(replied.text)) : undefined
     const pausedLine = !paused ? undefined : pausedHere
@@ -1136,6 +1139,7 @@ export class BotChatProjection {
       ...(last ? { last: { text: oneLine(hide(wordsOf(last) || last.error?.text || plainCards(last.cards) || last.attachments?.map((file) => file.name).join(', ') || ''), 200), at: last.at, author: last.author } } : {}),
       ...(lastReply ? { lastReply } : {}),
       ...(ended ? { lastOutcome: ended.status === 'done' ? 'ok' as const : ended.status === 'failed' ? 'failed' as const : 'stopped' as const } : {}),
+      ...(retry ? { retry } : {}),
       unread: this.store.unread(definition.id, registry?.readSeq ?? 0),
       createdAt: registry?.createdAt ?? new Date(now).toISOString(),
       ...(registry?.homeThreadId ? { homeThreadId: registry.homeThreadId } : {}),

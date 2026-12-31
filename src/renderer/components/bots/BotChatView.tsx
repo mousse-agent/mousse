@@ -69,7 +69,6 @@ import { askAnswerLine } from '../asks/AskCard'
 import { BotMenu } from './BotMenu'
 import { BotTasksButton } from './BotTasksButton'
 import { BotModelButton } from './BotModelButton'
-import { botRetryOf } from './botRetry'
 import { ReportButton } from '../bugReports/ReportButton'
 import { BotSidePanel, REMOTE_SIDE_VIEWS, botFilesFolder, useBotSidePanel } from './BotSidePanel'
 import { botSetupBlock } from './botSetup'
@@ -146,7 +145,7 @@ export const DOING_HOLD_MS = 1000
 /**
  * The one red line of a bot's error, with its one way out (bot-ui §4.9). `settled`: what it said is over (a pause that
  * has ended, or an older line of one that still holds), so it reads quietly, without its button. `onRetry`: a failed chat
- * turn's Retry (`botRetryOf`), on the line itself. A line that is not a usage pause has the app's Report button too
+ * turn's Retry (`BotSummary.retry`), on the line itself. A line that is not a usage pause has the app's Report button too
  * (Settings → General → Report button), with its words.
  */
 /**
@@ -496,7 +495,12 @@ function PinnedLine({ botId, item }: { botId: string; item: BotPinned }) {
 
 /** Under a bubble whose send failed on its way, after its quiet retries: "Not sent · Retry". */
 function NotSentLine({ onRetry }: { onRetry(): void }) {
-  return <p className="bot-not-sent" role="status">Not sent · <button type="button" onClick={onRetry}>Retry</button></p>
+  return <RetryLine said="Not sent" onRetry={onRetry} />
+}
+
+/** A quiet line at the owner's side of the chat with its Retry: "Not sent · Retry", "Stopped · Retry". */
+function RetryLine({ said, onRetry }: { said: string; onRetry(): void }) {
+  return <p className="bot-not-sent" role="status">{said} · <button type="button" onClick={onRetry}>Retry</button></p>
 }
 
 /**
@@ -724,7 +728,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, starts, time,
       {(hasSteps || message.cut || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {/* The steps behind one quiet word: "32s" when the bot's computer knows how long it worked, else "Steps". */}
         {hasSteps && <WorkedToggle brief ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
-        {message.cut ? <span className="bot-cut-mark" title="This reply stopped before it was finished.">Stopped</span> : time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
+        {message.cut ? <span className="bot-cut-mark"><span title="This reply stopped before it was finished.">Stopped</span>{onRetry && !away && <> · <button type="button" onClick={onRetry}>Retry</button></>}</span> : time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
       {hasSteps && <BotStepsFold open={stepsOpen} bubble={bubble} onMove={stepsMove}><BotSteps rail botId={bot.id} chips={steps} commands={commands} /></BotStepsFold>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
@@ -1632,15 +1636,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id, store])
   const card = useMemo(() => chatCard(waiting, messages), [waiting, messages])
   const plainAnswers = useMemo(() => new Map(waiting.flatMap((message) => { const answer = plainAnswerOf(message); return answer ? [[message.id, answer] as const] : [] })), [waiting])
-  // Retry sits on the newest failed chat turn only, while nothing the owner wrote came after it.
-  const retryOn = useMemo(() => {
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
-      const message = messages[index]!
-      if (message.author === 'owner') return ''
-      if (message.kind === 'error' && botRetryOf(messages, message)) return message.id
-    }
-    return ''
-  }, [messages])
+  // Not while the owner's next message is on its way: the bot answers that one.
+  const unanswered = unreachable || pending.length ? undefined : bot.retry
   const [onScreen, setOnScreen] = useState('')
   const measure = useCallback(() => {
     const element = transcript.current
@@ -1681,7 +1678,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     else if (action.kind === 'pick_model') useBotsStore.setState({ aboutOpen: true, aboutFocus: 'runs-on' })
     else void store().resume(bot.id)
   }, [bot.id, home, store])
-  const retry = useCallback(() => { if (retryOn) void store().retry(bot.id, retryOn) }, [bot.id, retryOn, store])
+  const retry = useCallback(() => void store().retry(bot.id), [bot.id, store])
   // Reply on a message: its quote goes above the composer, which takes the focus.
   const reply = useCallback((message: BotChatMessage) => {
     store().setReplyingTo(bot.id, quoteOf(message))
@@ -1920,11 +1917,13 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
             {message.author === 'owner'
               ? <OwnerMessage botId={bot.id} message={message} pending={sending} unsent={sending && unsent[message.id] === true} onRetrySend={retrySend} botName={bot.name} quote={quote} asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} starts={place.starts} time={time} waits={!sending && waitsForCard(message, card)} marks={(marks ?? NO_MARKS).get(message.id)} delivery={deliveries.get(message.id)} onReply={sending || unreachable ? undefined : reply} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} />
               : <BotMessage bot={bot} message={message} onAction={act} settled={message.error?.action?.kind === 'resume' && message.id !== resumeOn} quote={quote} starts={place.starts} time={time} onReply={reply} onApplet={openApplet}
-                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === retryOn ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(row.live ? { live: rowLive(row.live), inPlace: liveInPlace || replyKeys.arrived.has(row.live) } : {})} {...(index > lastOwner && (replyKeys.keys.has(message.id) || work.keys.has(message.id)) ? { follow: followEnd } : {})} />}
+                asked={message.replyTo ? byId.get(message.replyTo.id) : undefined} hiddenWatchers={hiddenWatchers} onRetry={message.id === unanswered?.messageId ? retry : undefined} expanded={isExpanded(message)} onToggleExpand={setMessageExpanded} {...(row.live ? { live: rowLive(row.live), inPlace: liveInPlace || replyKeys.arrived.has(row.live) } : {})} {...(index > lastOwner && (replyKeys.keys.has(message.id) || work.keys.has(message.id)) ? { follow: followEnd } : {})} />}
           </Fragment>
         // The one typing bubble: the chat turn's, else the lead job's, where its report will land.
         }).concat(liveShown ? [<Fragment key={replyKeys.typing}>{null}<BotMessage bot={bot} message={liveMessage} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={live} inPlace={liveInPlace} follow={followEnd} /></Fragment>]
           : workShown ? [<Fragment key={workShown.key}>{null}<BotMessage bot={bot} message={workShown.message} onAction={act} quote={false} starts={typingStarts} time={false} onReply={reply} onApplet={openApplet} live={workShown.live} inPlace={liveInPlace} follow={followEnd} /></Fragment>] : [])}
+        {/* Stopped before it said a word: nothing of the turn is in the chat to hold its Retry. */}
+        {unanswered && !unanswered.messageId && <RetryLine said="Stopped" onRetry={retry} />}
         {/* A bot of another computer is resumed from here only with Full there. */}
         {paused && <p className="bot-paused-line" role="status">{(pauseLine ?? (presence.line || 'Paused')).replace(/\.$/, '')}.{canSetup && <> <button type="button" onClick={() => void store().resume(bot.id)}>Resume</button></>}</p>}
         </KeepSelection>

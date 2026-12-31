@@ -358,6 +358,24 @@ describe('the transcript', () => {
     expect(retry).toHaveBeenCalledWith('inbox', bubbleId)
   })
 
+  it.each([
+    ['on the line of a failure', { kind: 'error' as const, text: 'It failed.', error: { text: 'It failed.' } }, '.bot-error'],
+    ['beside the words a Stop cut off', { text: 'Day one', cut: true as const }, '.bot-cut-mark'],
+    ['under the message, stopped before a word', undefined, '.chat-transcript > .bot-not-sent']
+  ])('Retry stands %s, asks the bot once, and goes as the owner writes on', async (_, end, place) => {
+    fake.chats.inbox = [message(1, { id: 'o1', author: 'owner', text: 'Plan the trip', activationId: 'a1' }), ...(end ? [message(2, { id: 'e1', activationId: 'a1', ...end })] : [])]
+    await open({ ...inbox, retry: end ? { messageId: 'e1' } : {} })
+    const retry = () => transcript().querySelector<HTMLElement>(place)
+    expect(retry()!.textContent).toContain(end?.kind === 'error' ? 'It failed.' : 'Stopped · Retry')
+    await click(button('Retry', retry()!))
+    expect(fake.client.retry).toHaveBeenCalledWith('inbox')
+    expect(fake.client.send).not.toHaveBeenCalled()
+    vi.mocked(fake.client.send).mockImplementationOnce(() => new Promise(() => {}))
+    await type(box(), 'Never mind')
+    await press('Enter')
+    expect([...transcript().querySelectorAll('button')].some((each) => each.textContent === 'Retry')).toBe(false)
+  })
+
   it('folds offered messages from a bot on another computer behind the bot exchange chip and draws its bubble when opened', async () => {
     const localMouskey = summary('local-mouskey', { name: 'Mouskey', look: { kind: 'mouse', colour: 'green', accessory: 'none', eyes: 'round', eyeColour: 'black' } })
     const remoteMouskey = summary('nod_000000000000000000000001:mouskey', {
