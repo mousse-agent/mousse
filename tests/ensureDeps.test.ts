@@ -95,11 +95,17 @@ describe('owned dependency setup', () => {
     expect(existsSync(receiptOf(dir))).toBe(true)
     expect(existsSync(lockDbOf(dir))).toBe(true)
 
-    // Non-dep manifest change (e.g. npm version) must reuse node_modules.
+    // Packaging sets the app's version, in package.json and package-lock.json: node_modules must stay.
     const sentinel = join(dir, 'node_modules', '.sentinel')
     writeFileSync(sentinel, 'kept')
+    const lockBefore = readFileSync(join(dir, 'package-lock.json'), 'utf8')
+    expect(runNpm(dir, ['version', '2.0.0-nightly.1', '--no-git-tag-version']).status).toBe(0)
+    expect(readFileSync(join(dir, 'package-lock.json'), 'utf8')).not.toBe(lockBefore)
+    expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
+    expect(existsSync(sentinel)).toBe(true)
+
+    // So must another change that installs nothing.
     const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-    pkg.version = '2.0.0-nightly.1'
     pkg.scripts.dev = 'node other.mjs'
     writeFileSync(join(dir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
     expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
@@ -111,6 +117,12 @@ describe('owned dependency setup', () => {
     expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
     expect(existsSync(sentinel)).toBe(false)
     expect(existsSync(receiptOf(dir))).toBe(true)
+
+    // So must a new script that `npm ci` runs.
+    pkg.scripts.prepare = `node -e "require('fs').writeFileSync('prepared', '')"`
+    writeFileSync(join(dir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
+    expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
+    expect(existsSync(join(dir, 'prepared'))).toBe(true)
   }, 30_000)
 
   it('stamps full npm ci and refuses receipts for --ignore-scripts, --omit=peer --omit=optional, and --no-optional', () => {
@@ -246,13 +258,4 @@ describe('owned dependency setup', () => {
     expect(existsSync(join(dir, 'node_modules', '.vite'))).toBe(false)
     expect(existsSync(evalDir)).toBe(true)
   }, 30_000)
-
-  it('orders npm version before npm ci in every packaging workflow job', () => {
-    const workflow = readFileSync(join(repoRoot, '.github', 'workflows', 'package.yml'), 'utf8')
-    const versions = [...workflow.matchAll(/^\s*- run: npm version .*/gm)]
-    const installs = [...workflow.matchAll(/^\s*- run: npm ci$/gm)]
-    expect(versions).toHaveLength(3)
-    expect(installs).toHaveLength(3)
-    for (let i = 0; i < 3; i++) expect(versions[i].index!).toBeLessThan(installs[i].index!)
-  })
 })

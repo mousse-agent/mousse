@@ -1,6 +1,7 @@
 // What the packaging scripts share about the network helper: the six desktop targets as Rust target triples, where
-// a packaged app keeps its helper, and how `mousse-helper --version` names its build.
-import { existsSync, readdirSync } from 'node:fs'
+// a packaged app keeps its helper, how `mousse-helper --version` names its build, and how nightlies reuse one.
+import { createHash } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** The six desktop targets (`<os>-<arch>`, as the owner checks name them) and their Rust target triples. */
@@ -26,6 +27,26 @@ export function targetName(platform, arch) {
 /** The helper's file name for a Rust target triple. */
 export function helperFileName(triple) {
   return triple.includes('-windows-') ? 'mousse-helper.exe' : 'mousse-helper'
+}
+
+const checksum = (path) => createHash('sha256').update(readFileSync(path)).digest('hex')
+
+/**
+ * The binary `build()` makes, or the copy an earlier nightly of the same sources, scripts and toolchain kept in
+ * `dir` (.github/actions/cache-rust-helper restores that folder by a key of all three). `mode` is `restore`, `save`
+ * or nothing: outside nightlies every build is a fresh one.
+ */
+export function buildOrReuse({ mode, dir, name, build }) {
+  const kept = join(dir, name)
+  if (mode === 'restore' && existsSync(kept) && existsSync(`${kept}.sha256`) && checksum(kept) === readFileSync(`${kept}.sha256`, 'utf8').trim())
+    return { output: kept, reused: true }
+  const output = build()
+  if (mode === 'save') {
+    mkdirSync(dir, { recursive: true })
+    copyFileSync(output, kept)
+    writeFileSync(`${kept}.sha256`, `${checksum(kept)}\n`)
+  }
+  return { output, reused: false }
 }
 
 /** `mousse-helper --version` reads `mousse-helper <version> build <build> control <control>`. */

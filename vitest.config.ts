@@ -47,7 +47,9 @@ export default defineConfig({
           name: 'unit',
           include: ['tests/**/*.test.ts'],
           exclude: budgetedTests,
-          maxWorkers: '50%',
+          // A person's computer keeps half its cores for the person. CI's runners have nothing else to do. A
+          // `--maxWorkers` flag changes nothing: each project's own number wins.
+          maxWorkers: process.env.CI ? '100%' : '50%',
           sequence: { groupOrder: 0 }
         }
       },

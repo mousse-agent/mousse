@@ -1,0 +1,34 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "react"],
+  "jsPlugins": ["./scripts/lint-rules.mjs"],
+  // Only the rules named here run.
+  "categories": { "correctness": "off" },
+  // The code base is clean of these, so they fail lint. Mark a deliberately
+  // unawaited promise with `void`; explain a deliberately empty block in a comment.
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "no-empty": ["error", { "allowEmptyCatch": false }]
+  },
+  "overrides": [
+    {
+      "files": ["src/{main,mms,preload,shared,cli}/**/*.{ts,tsx}"],
+      "rules": { "mousse/no-console-window": "error", "mousse/no-native-process-start": "error" }
+    },
+    {
+      // The launchers that call CreateProcessW themselves, each with CREATE_NO_WINDOW.
+      "files": ["src/mms/git/windowsGitProcess.ts", "src/mms/harness/windowsProviderProcess.ts"],
+      "rules": { "mousse/no-native-process-start": "off" }
+    },
+    {
+      // Background code: the daemon, its helpers and the CLI that starts the service.
+      "files": ["src/{mms,cli}/**/*.{ts,tsx}"],
+      "rules": { "mousse/no-inherited-stdio": "error" }
+    },
+    {
+      "files": ["src/renderer/**/*.{ts,tsx}"],
+      "rules": { "react/rules-of-hooks": "error", "react/exhaustive-deps": "warn" }
+    }
+  ]
+}
