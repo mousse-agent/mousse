@@ -20,11 +20,12 @@ import { addWorktree, worktreeCheckoutPlan } from '../worktree/worktreeCheckout'
 import { disconnectedWorktreeFolder, worktreeRegistrationOf } from '../worktree/worktreeLayout'
 import type { WorktreeList, WorktreeRecord } from '../worktree/WorktreeList'
 import { bringBackSavedAsync, dropSave, finishSweepsAsync, LOCKED_REASON, saveProblemAsync, sweepWorktreeAsync, worktreeLockedAsync } from '../worktree/worktreeSave'
-import { measureTree, skipKey } from './diskMeasure'
+import { measureTree, skipKey, type LinkedFile } from './diskMeasure'
 import type { ResourceLifecycleStore } from './ResourceLifecycleStore'
+import { linkedSets, sharedCaches } from './sharedCaches'
 import { StorageFacts, type FolderFacts } from './StorageFacts'
 import type { PolicySnapshot, StoragePolicyStore } from './StoragePolicyStore'
-import { dueForRemoval, lastUse, letBe, planCleanup, plural, SETTLE_MS, trimmable, type PlanEntry, type WorktreeDecision, type WorktreeFacts } from './storagePlan'
+import { CacheTotal, dueForRemoval, lastUse, letBe, planCleanup, plural, SETTLE_MS, trimmable, type PlanEntry, type WorktreeDecision, type WorktreeFacts } from './storagePlan'
 import { mayDeleteInAsync } from './verifiedDelete'
 
 const HOUR_MS = 60 * 60_000
@@ -366,12 +367,20 @@ export class StorageCleanupService {
     return items
   }
 
-  /** Trims what the limit makes due, now that what was removed is gone. */
+  /**
+   * Trims what the limit makes due, now that what could be removed is gone. Decided again after each: another goes for one
+   * that could not, and for a removal that waits or was refused.
+   */
   private async trimDue(policy: StoragePolicy, digest: string): Promise<StorageCleanupItem[]> {
     const items: StorageCleanupItem[] = []
-    for (const entry of planCleanup(await this.entries(), policy, this.now())) {
-      if (this.stopping) break
-      if (entry.decision.act !== 'trim') continue
+    const tried = new Set<string>()
+    const trimming = { began: false }
+    while (!this.stopping) {
+      const entries = (await this.entries()).map((entry) => tried.has(entry.record.id) ? { ...entry, busy: entry.busy ?? 'Tried in this run' } : entry)
+      const entry = planCleanup(entries, policy, this.now(), trimming).find(({ decision }) => decision.act === 'trim')
+      if (!entry) break
+      tried.add(entry.record.id)
+      trimming.began ||= !entry.decision.held
       const why = entry.decision.held ? { days: this.unusedDays(entry) } : { days: 0, cacheGb: policy.worktrees.cacheGb! }
       items.push(this.keepOutcome(entry.record, await this.onDisk(() => this.trim(entry, why, digest))))
       await yieldToLoop()
@@ -489,7 +498,17 @@ export class StorageCleanupService {
     }
     this.facts.setFolders(folders)
     this.facts.checked(ids, this.now())
+    await this.findShared()
     await this.facts.save()
+  }
+
+  /** Finds again which files of the rebuildable folders only these worktrees hold, several of them each (`sharedCaches`). */
+  private async findShared(): Promise<void> {
+    const linked = (await this.entries()).flatMap(({ record, facts }) => facts?.cache?.linked?.length ? [{ record, facts, root: record.path, linked: facts.cache.linked }] : [])
+    for (const [index, shared] of (await sharedCaches(linked)).entries()) {
+      const { record, facts } = linked[index]!
+      this.facts.set(record.id, { ...facts, cache: { ...facts.cache!, shared } })
+    }
   }
 
   private async lookAt(record: WorktreeRecord, policy: StoragePolicy, mounts: readonly string[] | undefined): Promise<void> {
@@ -530,11 +549,11 @@ export class StorageCleanupService {
     const ended = this.endedReason(record)
     const facts: WorktreeFacts = { ...before, lookedAt: now, kept: undefined, cannotSave: undefined, leaveOut: undefined }
     // A running dispatch job's worktree is its own, and one brought back from a removed folder is the person's.
-    if (record.owner.kind === 'dispatch' && !ended || record.owner.kind === 'folder') return this.measured(record, facts, [], now)
+    if (record.owner.kind === 'dispatch' && !ended || record.owner.kind === 'folder') return this.measured(record, facts, [], async () => [], now)
     facts.kept = await this.outOfBounds(record, Boolean(ended))
     if (facts.kept && facts.kept !== LOCKED_REASON) return facts
-    const trim = await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record))
-    const folders = trim.folders.map(({ folder }) => folder)
+    const check = async (deep: boolean): Promise<string[]> => (await checkTrimFolders(record.path, mounts, this.extraTrimFolders(record), deep)).folders.map(({ folder }) => folder)
+    const listed = await check(false)
     // No Git status runs in an ended one: it has no age to tell, and in a dispatch's no filter of the repository may run.
     if (!ended) {
       const seen = await lookAtWorktree(record.path, now)
@@ -546,37 +565,44 @@ export class StorageCleanupService {
         // Changed since the last look, in a way no file or commit time tells: used by now at the latest.
         if (before.content && seen.changedAt <= before.lookedAt) used.push(now)
       }
-      used.push(Math.min(now, await builtAt(record.path, folders)))
+      used.push(Math.min(now, await builtAt(record.path, [...listed, ...before.cache?.folders ?? []])))
       facts.usedAt = Math.max(...used)
     }
+    const found = await this.measured(record, facts, listed, () => check(true), now)
     if (dueForRemoval({ record, facts, ...(ended ? { ended } : {}) }, policy, now)) {
-      facts.cannotSave = await saveProblemAsync(record.path, folders)
-      const leaveOut = facts.cannotSave ? await overLimitFolders(record.path, folders).catch(() => undefined) : undefined
-      if (leaveOut?.length) facts.leaveOut = { folders: leaveOut, confirm: await removeTarget(record.path, leaveOut) }
+      const { folders } = found.cache!
+      found.cannotSave = await saveProblemAsync(record.path, folders)
+      const leaveOut = found.cannotSave ? await overLimitFolders(record.path, folders).catch(() => undefined) : undefined
+      if (leaveOut?.length) found.leaveOut = { folders: leaveOut, confirm: await removeTarget(record.path, leaveOut) }
     }
-    return this.measured(record, facts, folders, now)
+    return found
   }
 
-  /** The facts with what deleting the folder, and its rebuildable `folders` alone, frees. Measured again only when it was used since. */
-  private async measured(record: WorktreeRecord, facts: WorktreeFacts, folders: string[], now: number): Promise<WorktreeFacts> {
+  /**
+   * The facts with what deleting the folder, and its rebuildable folders alone, frees. Those of them that may go (`check`
+   * looks through every one that is `listed`) are found, and measured, again only when the worktree was used since.
+   */
+  private async measured(record: WorktreeRecord, facts: WorktreeFacts, listed: string[], check: () => Promise<string[]>, now: number): Promise<WorktreeFacts> {
     const age = now - (facts.measuredAt ?? -Infinity)
     const used = lastUse({ record, facts })
-    const stands = facts.cache && folders.length === facts.cache.folders.length && folders.every((folder) => facts.cache!.folders.includes(folder)) &&
+    const known = facts.cache?.listed
+    const stands = known && listed.length === known.length && listed.every((folder) => known.includes(folder)) &&
       age < (used <= facts.measuredAt! ? MEASURE_AGAIN_MS : now - used < HOUR_MS ? MEASURE_AGAIN_IN_USE_MS : 0)
     if (stands) return facts
+    const folders = await check()
     const paths = folders.map((folder) => join(record.path, folder))
     const cache = await this.sizeOf(paths)
     const rest = await this.sizeOf([record.path], paths)
-    return { ...facts, bytes: rest.bytes, cache: { folders, bytes: cache.bytes }, measuredAt: now, approximate: cache.approximate || rest.approximate ? true : undefined }
+    return { ...facts, bytes: rest.bytes, cache: { folders, bytes: cache.bytes, listed, linked: linkedSets(record.path, cache.linked) }, measuredAt: now, approximate: cache.approximate || rest.approximate ? true : undefined }
   }
 
-  /** What deleting `paths` frees, leaving out what is in `skip`. */
-  private async sizeOf(paths: readonly string[], skip: readonly string[] = []): Promise<{ bytes: number; approximate: boolean }> {
+  /** What deleting `paths`, all on one drive, frees, leaving out what is in `skip`; `linked`: their files with names elsewhere. */
+  private async sizeOf(paths: readonly string[], skip: readonly string[] = []): Promise<{ bytes: number; approximate: boolean; linked: Map<number | bigint, LinkedFile> }> {
     const left = new Set(skip.map((path) => skipKey(path)))
-    const total = { bytes: 0, approximate: false }
+    const total = { bytes: 0, approximate: false, linked: new Map<number | bigint, LinkedFile>() }
     const deadline = Date.now() + MEASURE_BUDGET_MS
     for (const path of paths) {
-      const measured = await this.measure(path, { mode: 'reclaim', budgetMs: Math.max(1, deadline - Date.now()), skip: left })
+      const measured = await this.measure(path, { mode: 'reclaim', budgetMs: Math.max(1, deadline - Date.now()), skip: left, linked: total.linked })
       total.bytes += measured.bytes
       total.approximate ||= measured.estimated || measured.partial
     }
@@ -593,7 +619,7 @@ export class StorageCleanupService {
     const size = stands ? { bytes: before.row.bytes ?? 0, approximate: Boolean(before.row.bytesApproximate) } : await this.sizeOf([folder.path])
     const overLimit = facts.worktree ? await overLimitFolders(folder.path).catch(() => undefined) : undefined
     // Trim is offered only where there is something to trim.
-    const canTrim = (facts.worktree || facts.repository) && (await checkTrimFolders(folder.path, mounts).catch(() => undefined))?.folders.length
+    const canTrim = (facts.worktree || facts.repository) && (await checkTrimFolders(folder.path, mounts, [], false).catch(() => undefined))?.folders.length
     const removeLoses = facts.worktree
       ? `Its files are saved first and come back with Restore${overLimit?.length ? `, except ${namedFolders(overLimit)} (ignored), deleted for good` : ''}. Its branch stays.`
       : facts.repository ? 'The folder and its own Git repository are deleted for good, with any commit that is only there.'
@@ -621,6 +647,7 @@ export class StorageCleanupService {
     } else {
       const record = await list?.get(id)
       if (record) await this.lookAt(record, this.policyOrNone(), mounts)
+      await this.findShared()
     }
     await this.facts.save()
   }
@@ -730,7 +757,7 @@ export class StorageCleanupService {
     const facts = this.facts.get(record.id)
     if (facts?.cache && result.gone.length) {
       const folders = facts.cache.folders.filter((folder) => !result.gone.includes(folder))
-      this.facts.set(record.id, { ...facts, cache: { folders, bytes: folders.length ? Math.max(0, facts.cache.bytes - result.bytes) : 0 } })
+      this.facts.set(record.id, { ...facts, cache: folders.length ? { ...facts.cache, folders, bytes: Math.max(0, facts.cache.bytes - result.bytes) } : { folders, bytes: 0 } })
     }
     return result
   }
@@ -808,6 +835,7 @@ export class StorageCleanupService {
     await this.facts.ready()
     const mounts = await readMountPoints()
     for (const { record, ended } of await this.entries()) if (ended && !this.stopping) await this.lookAt(record, NO_RULES, mounts)
+    await this.findShared()
     const items = await this.removeDue('schedule', NO_RULES, undefined)
     await this.facts.save()
     return items
@@ -856,8 +884,9 @@ export class StorageCleanupService {
   /**
    * The low disk rule: on each file system with less free than the setting, trims the worktrees unused longest until it
    * has the setting free, reading free space again after each. It only trims: nothing is saved or removed early. A drive
-   * where two trims in a row give almost nothing back (its files are shared with other folders, or something else is
-   * filling it) is let be for an hour, and so is one with nothing left to trim: emptying more worktrees would not help.
+   * where two trims in a row give almost nothing back of what they should (something else is filling it) is let be for an
+   * hour, and so is one with nothing left to trim: emptying more worktrees would not help. Trims that give back the little
+   * they should go on, so packages linked to a store elsewhere can all go for little (the plan says why that is accepted).
    */
   private async lowDiskPhase(policy: StoragePolicy, digest: string): Promise<StorageCleanupItem[]> {
     const gb = policy.worktrees.lowDiskFreeGb
@@ -923,7 +952,7 @@ export class StorageCleanupService {
   }
 
   /** The row of a worktree that has a folder: what the plan says of it, and what the last look found. */
-  private folderRow({ record, facts, decision, ended, ...entry }: PlanEntry & { decision: WorktreeDecision }): StorageWorktreeRow {
+  private folderRow({ record, facts, decision, ended, ...entry }: PlanEntry & { decision: WorktreeDecision }, cacheBytes: number): StorageWorktreeRow {
     const trimmed = record.state.kind === 'trimmed' ? record.state.at.slice(0, 10) : undefined
     const cannotSave = decision.held === 'cannot-save'
     const leaveOut = cannotSave ? facts?.leaveOut : undefined
@@ -937,7 +966,7 @@ export class StorageCleanupService {
     return {
       id: record.id, ...this.named(record), keepReady: record.keepReady,
       group: cannotSave ? 'cannot-save' : decision.act !== 'keep' || decision.held ? 'due' : trimmed ? 'trimmed' : 'live',
-      ...(facts?.bytes !== undefined ? { bytes: facts.bytes + (facts.cache?.bytes ?? 0), ...(facts.approximate ? { bytesApproximate: true } : {}) } : {}),
+      ...(facts?.bytes !== undefined ? { bytes: facts.bytes + cacheBytes, ...(facts.approximate ? { bytesApproximate: true } : {}) } : {}),
       lastUsedAt: new Date(lastUse({ record, facts })).toISOString(),
       reason: trimmed && decision.act === 'keep' && !decision.held && !entry.busy ? `Trimmed ${trimmed}. ${decision.reason}` : decision.reason,
       actions,
@@ -954,12 +983,14 @@ export class StorageCleanupService {
     await this.facts.ready()
     const plan = planCleanup(await this.entries(), this.policyOrNone(), this.now())
     const gone = (await this.mine()).filter(({ state }) => state.kind !== 'live' && state.kind !== 'trimmed')
-    const rows = [...plan.map((entry) => this.folderRow(entry)), ...gone.map((record) => this.goneRow(record)), ...this.facts.folders.map(({ row }) => row)]
+    // A row says what deleting that one frees; what several share comes on top, once.
+    const cache = new CacheTotal(plan), own = plan.map((entry) => cache.freedBy(entry))
+    const rows = [...plan.map((entry, index) => this.folderRow(entry, own[index]!)), ...gone.map((record) => this.goneRow(record)), ...this.facts.folders.map(({ row }) => row)]
     const { checkedAt } = this.facts
     return {
       rows,
-      totalBytes: rows.reduce((total, row) => total + (row.bytes ?? 0), 0),
-      cacheBytes: plan.reduce((total, { facts }) => total + (facts?.cache?.bytes ?? 0), 0),
+      totalBytes: rows.reduce((total, row) => total + (row.bytes ?? 0), own.reduce((left, bytes) => left - bytes, cache.bytes)),
+      cacheBytes: cache.bytes,
       ...(checkedAt !== undefined ? { lastCheck: { at: new Date(checkedAt).toISOString(), ...this.facts.freed(this.now()) } } : {}),
       running: this.isRunning()
     }

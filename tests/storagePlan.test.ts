@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { planCleanup, TRY_AGAIN_MS, type PlanEntry, type WorktreeFacts } from '../src/mms/lifecycle/storagePlan'
+import { CacheTotal, planCleanup, TRY_AGAIN_MS, type PlanEntry, type WorktreeFacts } from '../src/mms/lifecycle/storagePlan'
 import type { WorktreeOwner, WorktreeRecord } from '../src/mms/worktree/WorktreeList'
 import { STORAGE_POLICY_DEFAULTS, type StoragePolicy } from '../src/shared/storage'
 
@@ -85,6 +85,30 @@ describe('the limit for rebuildable folders', () => {
     // One that is due and cannot be saved waits the same.
     const cannotSave = (ago: number) => worktree('a', 20 * DAY, 6, { facts: { cannotSave: 'A merge is in progress', refused: { at: NOW - ago, reason: 'x' } } })
     expect([acts([cannotSave(HOUR)]), acts([cannotSave(TRY_AGAIN_MS)])]).toEqual([{ a: 'keep' }, { a: 'trim' }])
+  })
+
+  it('once the removals are done, counts what is still there and trims it like any other', () => {
+    const due = (change: Parameters<typeof worktree>[3] = {}) => worktree('due', 20 * DAY, 6, change), refused = { facts: { refused: { at: NOW - HOUR, reason: 'x' } } }
+    const after = (entry: PlanEntry) => Object.fromEntries(planCleanup([entry, worktree('b', 2 * DAY, 6)], policy(), NOW, { began: false }).map(({ record, decision }) => [record.id, decision.act]))
+    expect([acts([due(), worktree('b', 2 * DAY, 6)]), after(due())]).toEqual([{ due: 'remove', b: 'keep' }, { due: 'trim', b: 'keep' }])
+    // What was refused a while ago stays now too, so the page already says that `b` goes for it.
+    expect([acts([due(refused), worktree('b', 2 * DAY, 6)]), after(due(refused))]).toEqual([{ due: 'remove', b: 'trim' }, { due: 'remove', b: 'trim' }])
+    expect(after(due({ busy: 'x' }))).toEqual({ due: 'keep', b: 'trim' })
+    // 9 GB left, under the limit: a run that trimmed for it goes on until a fifth is free.
+    const left = [worktree('a', 3 * DAY, 3), worktree('b', 2 * DAY, 6)]
+    expect([false, true].map((began) => planCleanup(left, policy(), NOW, { began }).map(({ decision }) => decision.act))).toEqual([['keep', 'keep'], ['trim', 'keep']])
+  })
+
+  it('counts what several share once, until the last of them goes', () => {
+    const sharing = (id: string, unused: number, cacheGb: number, ...sets: string[]) => worktree(id, unused, cacheGb, { facts: { cache: { folders: ['node_modules'], bytes: cacheGb * GB, shared: sets.map((set) => ({ id: set, bytes: 7 * GB })) } } })
+    // 1 + 1 + 1 + 7 GB is the limit; 1 GB more is over it, and `a` and `b` leave the 7 GB to `c`.
+    expect(acts([sharing('a', 5 * DAY, 1, 's'), sharing('b', 4 * DAY, 1, 's'), sharing('c', 3 * DAY, 1, 's')])).toEqual({ a: 'keep', b: 'keep', c: 'keep' })
+    expect(acts([sharing('a', 5 * DAY, 1, 's'), sharing('b', 4 * DAY, 1, 's'), sharing('c', 3 * DAY, 2, 's')])).toEqual({ a: 'trim', b: 'trim', c: 'trim' })
+    expect(acts([sharing('a', 5 * DAY, 0, 's'), sharing('b', 4 * DAY, 0, 's'), sharing('c', 3 * DAY, 0, 't'), worktree('d', 2 * DAY, 1)])).toEqual({ a: 'trim', b: 'trim', c: 'keep', d: 'keep' })
+    // One in use keeps what it shares, whatever goes.
+    expect(acts([sharing('a', 5 * DAY, 1, 's'), { ...sharing('b', 4 * DAY, 4, 's'), busy: 'x' }, worktree('c', 3 * DAY, 1)])).toEqual({ a: 'trim', b: 'keep', c: 'trim' })
+    const total = new CacheTotal([sharing('a', DAY, 1, 's'), sharing('b', DAY, 2, 's', 't')])
+    expect([total.bytes, total.freedBy(sharing('a', DAY, 1, 's')), total.freedBy(sharing('b', DAY, 2, 's', 't'))].map((bytes) => bytes / GB)).toEqual([17, 1, 9])
   })
 
   it('does nothing when it is off, whatever they hold', () => {

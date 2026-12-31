@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { execSync } from 'node:child_process'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, truncateSync, utimesSync, writeFileSync } from 'node:fs'
+import { lstat, readdir } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative, sep } from 'node:path'
 import { type StorageCleanupItem, type StorageCleanupReport, type StoragePolicy } from '../src/shared/storage'
@@ -249,6 +250,23 @@ describe('unused worktrees are saved, removed, and come back', () => {
     await f.service.removeWorktree('record-task', (await row()).confirm!)
     expect((await f.list.get('record-task'))!.state.kind).toBe('saved')
     expect(existsSync(f.worktree)).toBe(false)
+  }, 60_000)
+
+  it.each(['node_modules/custom', 'build/node_modules/custom', 'build/data'])('keeps one with a checkout of its own in %s, where a person works, and does not trim that either', async (at) => {
+    const f = fixture({ freeSpace: async () => 0 }); setPolicy(f, { worktrees: { removeDays: 14, lowDiskFreeGb: 10 } })
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\nbuild/\n')
+    const checkout = join(f.worktree, at)
+    mkdirSync(checkout, { recursive: true }); writeFileSync(join(f.worktree, 'package.json'), '{}'); writeFileSync(join(checkout, '..', 'index.js'), 'x')
+    git(checkout, ['init', '-q']); writeFileSync(join(checkout, 'draft.txt'), 'the only copy\n')
+    f.clockState.offset = 40 * DAY
+    expect(item(await f.service.run('manual'), 'worktree-unused')).toMatchObject({ outcome: 'kept', reason: expect.stringContaining('contains another repository') })
+    // The low disk rule and the page's Trim.
+    f.clockState.offset = 60 * DAY
+    await f.service.checkLowDisk()
+    expect(await f.service.trimWorktree('record-task')).toBe(`Nothing to trim: ${at} is a Git checkout.`)
+    expect(readFileSync(join(checkout, 'draft.txt'), 'utf8')).toBe('the only copy\n')
+    expect(existsSync(join(checkout, '.git', 'HEAD'))).toBe(true)
+    expect((await f.list.get('record-task'))!.state.kind).toBe('live')
   }, 60_000)
 
   it('never trims, saves or removes one Git has locked', async () => {
@@ -592,20 +610,64 @@ describe('the limit for rebuildable folders', () => {
     expect(trimmed(f.worktree)).toBe(false)
   }, 60_000)
 
-  it('leaves one a program outside Mousse works in, and takes the next one the hour after', async () => {
+  it('leaves one a program outside Mousse works in, and takes the next one instead', async () => {
     const { f, newer } = await two({ outsideUse: async () => ({ in: (folder) => folder.includes('newer') ? undefined : 'node is running in it' }) })
     expect(item(await f.service.run('schedule'))).toMatchObject({ outcome: 'kept', reason: 'node is running in it' })
-    expect(await row(f)).toMatchObject({ reason: 'Not trimmed yet: node is running in it' })
-    f.clockState.offset = HOUR
-    await f.service.run('schedule')
     expect([trimmed(f.worktree), trimmed(newer)]).toEqual([false, true])
+  }, 60_000)
+
+  it('counts one that is due to be removed for as long as it is there: refused, another goes instead; waiting for its turn, it is trimmed', async () => {
+    const due = { worktrees: { cacheGb: 10, removeDays: 14 } }
+    const refused = await two({ outsideUse: async () => ({ in: (folder) => folder.includes('newer') ? undefined : 'node is running in it' }) }); setPolicy(refused.f, due)
+    expect(rows(await refused.f.service.run('manual'))).toEqual([['worktree-unused', 'task', 'kept'], ['worktree-trim', 'newer', 'removed']])
+    expect([trimmed(refused.f.worktree), trimmed(refused.newer)]).toEqual([false, true])
+    expect((await refused.f.service.worktreeRows()).cacheBytes).toBe(6 * GB)
+    // The first look has nothing to compare with, so the removal waits for the next run.
+    const waiting = await two(); setPolicy(waiting.f, due)
+    expect(rows(await waiting.f.service.run('schedule'))).toEqual([['worktree-trim', 'task', 'removed']])
+    expect([existsSync(join(waiting.f.worktree, 'a.txt')), trimmed(waiting.newer)]).toEqual([true, false])
+  }, 60_000)
+
+  it('counts what several hold together once and trims for it, and counts nothing another folder holds too', async () => {
+    // Every file counts as 1 GB. Three worktrees with 1 GB each of their own and nine files they share.
+    const each: typeof measureTree = (root, options) => measureTree(root, { ...options, filesOnly: true, fs: {
+      lstat: (async (path: string, how?: never) => { const stat = await lstat(path, how); if (typeof stat.blocks === 'number' && stat.isFile()) Object.assign(stat, { size: GB, blocks: GB / 512 }); return stat }) as never, readdir: (path) => readdir(path)
+    } })
+    const f = fixture({ measure: each }); setPolicy(f); ignoreModules(f)
+    const all = [f.worktree, await another(f, 'b', Date.now() - 3 * DAY), await another(f, 'c', Date.now() - 2 * DAY)]
+    const outside = join(f.root, 'outside'); mkdirSync(outside); modules(f.worktree)
+    for (let index = 0; index < 9; index++) {
+      const file = join(outside, `shared-${index}`); writeFileSync(file, 'x')
+      for (const worktree of all) linkSync(file, join(worktree, 'node_modules', 'pkg', `shared-${index}`))
+    }
+    for (const [index, worktree] of all.entries()) utimesSync(join(worktree, 'node_modules'), OLD, new Date(OLD.getTime() + index * DAY))
+    const held = async () => { await f.service.run('schedule'); return (await f.service.worktreeRows()).cacheBytes / GB }
+    setPolicy(f, limit)
+    expect(await held()).toBe(3)
+    // The other holder of all but one lets go. Nothing in the worktrees changed, so they are not measured again.
+    setPolicy(f)
+    for (const name of readdirSync(outside).slice(1)) rmSync(join(outside, name))
+    expect(await held()).toBe(11)
+    // A row says what deleting that one frees, its two files outside node_modules with it.
+    const { rows: listed, totalBytes } = await f.service.worktreeRows()
+    expect([listed.map(({ bytes }) => bytes! / GB), totalBytes / GB]).toEqual([[3, 3, 3], 9 + 8])
+    linkSync(join(f.worktree, 'node_modules', 'pkg', 'shared-1'), join(outside, 'again'))
+    expect(await held()).toBe(10)
+    rmSync(outside, { recursive: true })
+    expect(await held()).toBe(12)
+
+    // Over 10 GB: what they share goes only with the last of them.
+    setPolicy(f, limit)
+    const report = await f.service.run('schedule')
+    expect(all.map(trimmed)).toEqual([true, true, true])
+    expect(report.items.map(({ bytes }) => bytes / GB)).toEqual([1, 1, 10])
+    expect((await f.service.worktreeRows()).cacheBytes).toBe(0)
   }, 60_000)
 
   it('tries one that could not go again at once when a person asks, and not on the schedule', async () => {
     let outside: string | undefined = 'node is running in it'
     const { f } = await two({ outsideUse: async () => ({ in: () => outside }) })
-    // One is refused in the first run, the other in the second.
-    await f.service.run('schedule'); await f.service.run('schedule'); outside = undefined
+    await f.service.run('schedule'); outside = undefined
     expect(rows(await f.service.run('schedule'))).toEqual([])
     expect(trimmed(f.worktree)).toBe(false)
     await f.service.run('manual')

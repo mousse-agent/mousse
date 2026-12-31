@@ -1,5 +1,6 @@
 import type { StoragePolicy } from '../../shared/storage'
 import type { WorktreeRecord } from '../worktree/WorktreeList'
+import type { LinkedSet, SharedSet } from './sharedCaches'
 
 /**
  * What storage cleanup does with each worktree, decided in this one place from what the last look at it found. A
@@ -40,7 +41,15 @@ export interface WorktreeFacts {
   approximate?: true
   measuredAt?: number
   /** The folders a build or an install makes again, and what deleting them frees. */
-  cache?: { folders: string[]; bytes: number }
+  cache?: {
+    folders: string[]
+    bytes: number
+    /** The folders a quick look found (`checkTrimFolders`, not `deep`): while they stay the same, `folders` stands. */
+    listed?: string[]
+    /** Their files with names elsewhere, and those of them only other worktrees' `cache` holds too, as the last run found (`sharedCaches`). */
+    linked?: LinkedSet[]
+    shared?: SharedSet[]
+  }
   /** Why a save cannot hold it. Looked at once it is due to be removed. */
   cannotSave?: string
   /** The ignored folders a confirmed Remove leaves out of the save, and what that confirmation names (`removeTarget`). */
@@ -87,7 +96,7 @@ export function dueForRemoval(entry: PlanEntry, policy: StoragePolicy, now: numb
 /** Whether the worktree may be trimmed when space is wanted: it has something to trim, and nothing uses it or did in the last hour. */
 export function trimmable(entry: PlanEntry, now: number): boolean {
   const { record, facts, busy, ended } = entry
-  return Boolean(facts?.cache?.bytes) && !facts!.kept && !busy && !ended && !record.keepReady &&
+  return Boolean(facts?.cache?.bytes || facts?.cache?.shared?.length) && !facts!.kept && !busy && !ended && !record.keepReady &&
     record.owner.kind !== 'dispatch' && record.owner.kind !== 'folder' && now - lastUse(entry) >= TRIM_MIN_UNUSED_MS
 }
 
@@ -116,24 +125,53 @@ function removal(entry: PlanEntry, policy: StoragePolicy, now: number): Worktree
   return { act: 'remove', reason: `${ended ?? `Unused for ${plural(Math.floor(unused / DAY_MS), 'day')}`}; saved and removed soon` }
 }
 
+/** What the rebuildable folders of worktrees hold together (`bytes`): each its own, and what several share, once, until the last of them goes. */
+export class CacheTotal {
+  bytes = 0
+  private readonly holders = new Map<string, number>()
+
+  constructor(entries: ReadonlyArray<Pick<PlanEntry, 'facts'>>) {
+    for (const { facts } of entries) for (const { id } of facts?.cache?.shared ?? []) this.holders.set(id, (this.holders.get(id) ?? 0) + 1)
+    const counted = new Set<string>()
+    for (const { facts } of entries) {
+      this.bytes += facts?.cache?.bytes ?? 0
+      for (const { id, bytes } of facts?.cache?.shared ?? []) if (!counted.has(id)) { counted.add(id); this.bytes += bytes }
+    }
+  }
+
+  /** What deleting the folders of this one frees now: its own, and what it is the last to hold. */
+  freedBy({ facts }: Pick<PlanEntry, 'facts'>): number {
+    return (facts?.cache?.shared ?? []).reduce((sum, { id, bytes }) => sum + (this.holders.get(id) === 1 ? bytes : 0), facts?.cache?.bytes ?? 0)
+  }
+
+  remove(entry: Pick<PlanEntry, 'facts'>): void {
+    this.bytes -= this.freedBy(entry)
+    for (const { id } of entry.facts?.cache?.shared ?? []) this.holders.set(id, this.holders.get(id)! - 1)
+  }
+}
+
 /**
  * Decides every worktree of a profile (`entries`: its live and trimmed ones). Those due to be removed are taken first;
  * then, when what the others' rebuildable folders hold is over the limit, the longest unused are trimmed. In acting
- * order: the longest unused first.
+ * order: the longest unused first. `trimming`: a run removed what it could, and what is still there, for whatever reason,
+ * counts with its folders and may be trimmed like any other; it `began` once it trimmed one for the limit.
  */
-export function planCleanup(entries: readonly PlanEntry[], policy: StoragePolicy, now: number): Array<PlanEntry & { decision: WorktreeDecision }> {
+export function planCleanup(entries: readonly PlanEntry[], policy: StoragePolicy, now: number, trimming?: { began: boolean }): Array<PlanEntry & { decision: WorktreeDecision }> {
   const plan = entries.map((entry) => ({ ...entry, decision: removal(entry, policy, now) })).sort((a, b) => lastUse(a) - lastUse(b))
   const { cacheGb } = policy.worktrees
   if (cacheGb === null) return plan
   const limit = cacheGb * GB
-  let held = plan.reduce((sum, { facts, decision }) => sum + (decision.act === 'keep' ? facts?.cache?.bytes ?? 0 : 0), 0)
-  if (held <= limit) return plan
+  const stays = ({ facts, decision }: typeof plan[number]): boolean => decision.act === 'keep' || decision.act === 'remove' && (trimming !== undefined || letBe(facts, now))
+  const held = new CacheTotal(plan.filter(stays))
+  if (held.bytes <= limit && !trimming?.began) return plan
   for (const entry of plan) {
-    if (held <= (now - lastUse(entry) >= ROOM_FROM_UNUSED_MS ? limit * ROOM : limit)) break
-    if (entry.decision.act !== 'keep' || !trimmable(entry, now)) continue
-    const { cache, refused } = entry.facts!
-    if (letBe(entry.facts, now)) { entry.decision = { ...entry.decision, reason: `Not trimmed yet: ${refused!.reason}` }; continue }
-    held -= cache!.bytes
+    if (held.bytes <= (now - lastUse(entry) >= ROOM_FROM_UNUSED_MS ? limit * ROOM : limit)) break
+    if (!stays(entry) || !trimmable(entry, now)) continue
+    if (letBe(entry.facts, now)) {
+      if (entry.decision.act === 'keep') entry.decision = { ...entry.decision, reason: `Not trimmed yet: ${entry.facts!.refused!.reason}` }
+      continue
+    }
+    held.remove(entry)
     entry.decision = { act: 'trim', reason: `Trimmed next: rebuildable folders are over the ${cacheGb} GB limit` }
   }
   return plan

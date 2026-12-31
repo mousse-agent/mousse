@@ -7,7 +7,7 @@ const { lstat, readdir } = plainFsPromises
 export interface MeasureOptions {
   /**
    * `reclaim` counts only what removing the tree frees: a file with a hard link outside the tree frees nothing, and one
-   * whose every link was met in it frees its space once.
+   * whose every link was met in it frees its space once. `linked` has the files whose other links were not met.
    * `usage` counts every file once per `dev:ino` across the shared `seen` set, so shared files are not doubled.
    * Both count the space the folders take themselves.
    */
@@ -19,6 +19,11 @@ export interface MeasureOptions {
   signal?: AbortSignal
   /** Hard-linked files already counted (usage mode). Only multi-link inodes are recorded. */
   seen?: Pick<Set<string>, 'has' | 'add'> & { delete?(key: string): boolean }
+  /**
+   * Hard-linked files with links not met yet, by file id (reclaim mode). Trees on one drive that go together are measured
+   * with the same map: a file linked between them frees its space.
+   */
+  linked?: Map<number | bigint, LinkedFile>
   /** Folders to leave out, as `skipKey` values: another root measures them. */
   skip?: ReadonlySet<string>
   /** Leave out the space the folders take themselves, to compare with a size that knows only files (Git's). */
@@ -28,6 +33,9 @@ export interface MeasureOptions {
   now?: () => number
   fs?: { lstat: typeof lstat; readdir: (path: string) => Promise<string[]> }
 }
+
+/** A hard-linked file: how many names it has, how many of them were met, and one of those. */
+export interface LinkedFile { links: number; names: number; bytes: number; path: string }
 
 export interface Measurement {
   bytes: number
@@ -91,10 +99,9 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
   const bigLstat = (path: string): Promise<BigIntStats> => ops.lstat(path, { bigint: true }) as Promise<BigIntStats>
 
   /** What one folder adds; kept apart until the folder is confirmed unchanged. `linked`: hard-linked files met in it (reclaim mode). */
-  interface Local { bytes: number; files: number; estimated: boolean; added: string[]; linked: Array<{ id: number | bigint; names: number; bytes: number }> }
+  interface Local { bytes: number; files: number; estimated: boolean; added: string[]; linked: Array<{ id: number | bigint; links: number; bytes: number; path: string }> }
   const start = (bytes = 0): Local => ({ bytes, files: 0, estimated: false, added: [], linked: [] })
-  /** Hard-linked files with names not met yet, and how many (reclaim mode). */
-  const missing = new Map<number | bigint, number>()
+  const linked: NonNullable<MeasureOptions['linked']> = options.linked ?? new Map()
   const count = async (stat: Stats, path: string, into: Local): Promise<void> => {
     if (!stat.isFile()) return
     const bytes = windows ? stat.size : (stat.blocks ?? Math.ceil(stat.size / 512)) * 512
@@ -102,7 +109,7 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
     if (stat.nlink > 1) {
       // Asked again only when a plain number cannot hold the file id.
       const id = Number.isSafeInteger(stat.ino) ? stat.ino : await bigLstat(path).then(({ ino }) => ino, () => stat.ino)
-      if (options.mode === 'reclaim') { into.linked.push({ id, names: stat.nlink, bytes }); return }
+      if (options.mode === 'reclaim') { into.linked.push({ id, links: stat.nlink, bytes, path }); return }
       const key = `${stat.dev}:${id}`
       if (seen.has(key)) return
       seen.add(key)
@@ -115,14 +122,15 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
     result.bytes += local.bytes
     result.files += local.files
     if (local.estimated) result.estimated = true
-    for (const { id, names, bytes } of local.linked) {
-      const known = missing.get(id)
-      const left = (known ?? names) - 1
-      if (left > 0) {
-        if (known !== undefined || missing.size < LINKED_FILES_MAX) missing.set(id, left)
+    for (const { id, links, bytes, path } of local.linked) {
+      const known = linked.get(id)
+      const names = (known?.names ?? 0) + 1
+      if (names < links) {
+        if (known) known.names = names
+        else if (linked.size < LINKED_FILES_MAX) linked.set(id, { links, names, bytes, path })
         continue
       }
-      missing.delete(id)
+      linked.delete(id)
       result.bytes += bytes
       result.files += 1
     }
