@@ -403,7 +403,7 @@ too, by approving a Group setup's card that names each of them (`src/mms/groups/
 - The Group is read again at one revision before the messages are read, and once more after. An answer with words of other
   channels goes out only with the same approval, and names that revision (`expectedRevision`): the Group's server takes it only
   while it is still there, so nobody who joins as it is posted gets it. Otherwise it is dropped, also after a restart. While the
-  Groups client can't do that (`groups.send.guarded`), the bot is given nothing of other channels. When only the server
+  Groups client can't do that (`groups.bots.reply.guarded`), the bot is given nothing of other channels. When only the server
   can't, the answer is not posted.
 - An answer that was given other people's or bots' messages runs without the owner's connected tools and skills, also when the
   owner is alone in the Group.
