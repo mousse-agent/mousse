@@ -7,6 +7,7 @@ import { registerRollups } from './groups/rollups/registerRollups'
 import { registerSchedules } from './groups/schedules/registerSchedules'
 import { registerSetups } from './groups/setup/registerSetups'
 import { registerReporting } from './groups/reporting/registerReporting'
+import { registerGroupTools } from './groups/tools/registerTools'
 import { registerGroupBotNotes, registerGroupCapabilities, registerGroupMethods, registerGroupWatch, registerHostedGroupMethods } from './groups/registerMethods'
 import { registerGroupComputerMethods } from './groups/registerComputerGroups'
 import { groupPermissionSource } from './groups/runtime/source'
@@ -342,6 +343,7 @@ export class MousseMainService extends MmsProfileServices {
     registerSchedules(this.domains, async (profileId) => (await profile(profileId)).channelSchedules)
     registerReporting(this.domains, async (profileId) => (await profile(profileId)).reportingLines)
     registerAccess(this.domains, async (profileId) => (await profile(profileId)).channelReads)
+    registerGroupTools(this.domains, async (profileId) => (await profile(profileId)).channelTools)
     registerGroupBotNotes(this.domains, async (profileId) => {
       const services = await profile(profileId)
       return { localBot: (id) => services.isLocalBot(id), notes: () => services.keptGroupNotes() }

@@ -93,6 +93,8 @@ export interface BotMessageSender {
    * message started: the owner's message, a thread's, a schedule, a wake; or one the owner's Continue sent).
    */
   chain: number
+  /** Of a chat Group's turn (`isGroupTurnKey`): the bot whose words began it, by its ID in that Group. Absent: the owner's own. */
+  groupBot?: string
 }
 
 /** The key of the turn bot `fromBotId`'s message `messageId` starts, and the start of every key of its messages. */

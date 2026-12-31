@@ -247,6 +247,9 @@ let vault: ReturnType<typeof osVault>
 let requests: { settings: ResponderSettings; text: string; signal: AbortSignal; images?: readonly ChatImageAttachment[] }[]
 let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
+let channelTools: GroupRespondersDeps['tools']
+let handoffs: GroupRespondersDeps['handoffs']
+let ownTools: string[]
 let mostAsked: number | undefined
 let reporting: ReportingLines | undefined
 let reads: ChannelReads | undefined
@@ -266,6 +269,9 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     recoverPersonal,
     turn,
     reads,
+    tools: channelTools,
+    handoffs,
+    ownTools: () => ownTools,
     turnPictures: (_settings, images) => images.every((image) => image.mimeType === 'image/png'),
     route: id => id === 'local' ? offers[0] : undefined,
     root,
@@ -312,6 +318,9 @@ beforeEach(() => {
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
   turn = undefined
   reads = undefined
+  channelTools = undefined
+  handoffs = { originOf: () => ({ kind: 'none' }) }
+  ownTools = []
   mostAsked = 32
   reporting = undefined
   running = []
@@ -1081,6 +1090,161 @@ it.each([['me', ME], ['someone else', ANN]])("gives no tools to another bot of m
   await settled()
   expect(asked).toEqual([])
   expect(group.texts()).toEqual(['answer to q'])
+})
+
+describe('a question in the words of another bot of the owner', () => {
+  const BETA = hex(405)
+  let held: boolean
+  let version: string
+  let forBots: boolean[]
+  const lend = () => {
+    held = true
+    version = 'v1'
+    forBots = []
+    channelTools = {
+      version: () => version,
+      forTurn: async (_bot, _access, byBot) => (forBots.push(byBot), { holds: () => held, fits: () => true, ready: () => true })
+    }
+  }
+  const delegated = (from = BETA, to = hex(404), channelId = HELP) =>
+    ({ originOf: () => ({ kind: 'delegated' as const, origin: { botId: from, channelId: GENERAL }, to: { botId: to, channelId } }) })
+  const join = async () => {
+    group.asks = true
+    group.bots.set(BETA, 'Beta')
+    group.help.botIds.push(BETA)
+    group.changed()
+    await settled()
+  }
+
+  it('gets the tools given for it, and names the bot that asks', async () => {
+    lend()
+    const { botId, asked } = await withTools(async () => 'done')
+    await join()
+    group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
+    await settled()
+    expect(asked).toMatchObject([{ byBot: { botId: BETA, name: 'Beta' }, place: '#help · asked by Beta' }])
+    expect(asked[0]!.stands!()).toBe(true)
+    expect(forBots).toEqual([true])
+    expect(group.texts()).toEqual(['done'])
+  })
+
+  it('gets none when somebody else began it, or when nothing was given', async () => {
+    lend()
+    const { botId, asked } = await withTools(async () => 'with tools')
+    await join()
+    group.mention(botId, ME, 'for Ann', HELP, { from: BETA, askerId: ANN })
+    await settled()
+    channelTools!.forTurn = async () => undefined
+    group.mention(botId, ME, 'for me', HELP, { from: BETA, askerId: ME })
+    await settled()
+    expect(asked).toEqual([])
+    expect(requests.map(({ text }) => text)).toEqual(['for Ann', 'for me'])
+  })
+
+  it("takes a handoff for that bot's words, never for the owner's own", async () => {
+    lend()
+    handoffs = delegated()
+    const { botId, asked } = await withTools(async () => 'done')
+    await join()
+    group.mention(botId, ME, 'work')
+    await settled()
+    expect(asked).toMatchObject([{ byBot: { botId: BETA, name: 'Beta' } }])
+    expect(forBots).toEqual([true])
+  })
+
+  it.each([
+    ['is unknown', { originOf: () => ({ kind: 'unknown' as const }) }],
+    ['can not be read', { originOf: () => { throw new Error('locked') } }],
+    ['is nowhere to be asked', undefined],
+    ['names another bot as the one it is for', delegated(BETA, hex(406))],
+    ['names another channel', delegated(BETA, hex(404), GENERAL)],
+    ['names a bot that is not there', delegated(hex(499))]
+  ])("gives no tool of either kind, and no owner's turn, when its origin %s", async (_, port) => {
+    lend()
+    ownTools = ['group_items_list']
+    handoffs = port
+    const { botId, asked } = await withTools(async () => 'with tools')
+    await join()
+    group.mention(botId, ME, 'work')
+    await settled()
+    expect(asked).toEqual([])
+    expect(forBots).toEqual([])
+    expect(requests.map(({ text }) => text)).toEqual(['work'])
+  })
+
+  it('does not stand any more once its origin or its place in the channel is gone', async () => {
+    lend()
+    handoffs = delegated()
+    const { botId, asked } = await withTools(() => new Promise(() => {}))
+    await join()
+    group.mention(botId, ME, 'work')
+    await settled()
+    const { stands } = asked[0]!
+    expect(stands!()).toBe(true)
+    const { originOf } = handoffs
+    handoffs.originOf = () => ({ kind: 'none' })
+    expect(stands!()).toBe(false)
+    handoffs.originOf = originOf
+    expect(stands!()).toBe(true)
+    group.changed()
+    expect(stands!()).toBe(false)
+  })
+
+  it("stays a bot's after a restart, also when nothing is kept of the handoff any more, and gets no tool then", async () => {
+    lend()
+    ownTools = ['group_items_list']
+    handoffs = delegated()
+    const { botId, asked, responders } = await withTools(() => new Promise(() => {}))
+    await join()
+    group.mention(botId, ME, 'work')
+    await settled()
+    expect(asked).toHaveLength(1)
+    responders.stop()
+    handoffs = { originOf: () => ({ kind: 'none' }) }
+    turn = async (question) => (asked.push(question), "the owner's turn")
+    open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+    await settled()
+    expect(asked).toHaveLength(1)
+    expect(requests.map(({ text }) => text)).toEqual(['work'])
+  })
+
+  it('posts nothing of an answer made while the bot had other tools', async () => {
+    lend()
+    const { botId } = await withTools(async () => (version = 'v2', 'found with a tool that was taken away'))
+    await join()
+    group.mention(botId, ME, 'q', HELP, { from: BETA, askerId: ME })
+    await settled()
+    expect(group.texts()).toEqual([])
+  })
+
+  it('checks that bot and the grant again for a call that waited for its owner', async () => {
+    lend()
+    const { botId, responders } = await withTools(async () => 'waits for you')
+    await join()
+    group.members = new Map([[ME, 'Me']])
+    group.help.memberIds = [ME]
+    group.changed()
+    await settled()
+    const asked = { groupId: GROUP, groupBotId: botId, memberId: ME }
+    const lent = { byBot: BETA, serverId: 'mail', tool: 'send' }
+    const waits = (await responders.stillAlone(asked, lent))!
+    expect(waits.still()).toBe(true)
+    held = false
+    expect(waits.still()).toBe(false)
+    expect(await responders.stillAlone(asked, lent)).toBeUndefined()
+    held = true
+    expect(await responders.stillAlone(asked, { ...lent, byBot: hex(499) })).toBeUndefined()
+  })
+
+  it("keeps other people's words from a turn that has more than the web", async () => {
+    lend()
+    group.history = [{ channelId: HELP, memberId: ANN, text: 'ANNWORD' }, { channelId: HELP, memberId: ME, text: 'MYWORD' }]
+    const { botId, asked } = await withTools(async () => 'done')
+    group.mention(botId, ME, 'mine')
+    await settled()
+    expect(asked[0]!.given!.text).toContain('MYWORD')
+    expect(asked[0]!.given!.text).not.toContain('ANNWORD')
+  })
 })
 
 it('says that the owner reads alone only while nobody else is in the Group, and stops when someone joins', async () => {

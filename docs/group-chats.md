@@ -262,7 +262,8 @@ still the version that an earlier answer rested on, so an edit made after the qu
 
 When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
 (`BotEngine.answerInGroup`) and can use tools. Nobody else's question gets there: other people get the same answer
-without tools as from any Group bot.
+without tools as from any Group bot. A question from another bot of the same owner gets there only with tools given for it,
+as below.
 
 | Who is in the Group | What the bot can use |
 |---|---|
@@ -288,6 +289,24 @@ without tools as from any Group bot.
   copy). Nothing of it is in the private chat.
 - **When an answer is cut off** within the same login, the question is asked once more with the web alone, as the first try
   may have acted already. After a restart of Mousse it is dropped.
+
+#### Tools for a channel
+
+The owner can give a bot single MCP tools for its channel (`ChannelTools`), in the bot's **Agent settings > Tools** or by
+approving a Group setup. It then has them when another of the owner's bots asks it for the owner, and while other people read
+the channel. Nothing is given by default, no bot can give one, and none is more than the bot has in the owner's own chat.
+
+- **What ends one:** the owner removes it, the tool is not the one the owner saw (its server's settings, its inputs or whether
+  it says that it only reads), or other people read the channel. This is read again before each call, and right before it leaves.
+- **When a bot asks**, the turn has only these tools: no web, skill or extension, and nothing else of the owner's. Who reports
+  to whom must allow it too (`permit` with `tools`). While that is missing or can't be read, it has none.
+- **Whose words it was asked in** decides, not whose account carried them. The Group says it of a bot's mention, and the ledger
+  of handoffs of a message under the owner's name (`originOf`). Only a message known as the owner's own gets the owner's turn.
+  One whose origin is not proven gets no tool at all. This is kept with the question, so it holds after a restart.
+- **A tool that asks first** names the asking bot on its card. **Send** checks that bot and the grant again.
+- Other people's earlier messages are left out of a turn that has such a tool. A second try after a cut-off has none.
+
+They are sealed by the OS vault in `groups/tools`. Leaving the Group deletes them.
 
 ### Several messages in one answer
 

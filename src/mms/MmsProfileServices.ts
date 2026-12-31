@@ -197,6 +197,10 @@ import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
 import { ReportingLines } from './groups/reporting/ReportingLines'
 import { GroupTargets } from './groups/targets/GroupTargets'
+import { GROUP_TARGET_TOOLS } from '../shared/groupTargets'
+import { createToolsSection } from './groups/tools/section'
+import { ChannelTools } from './groups/tools/ChannelTools'
+import { mcpGroupTools } from './groups/tools/mcpTools'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -512,6 +516,7 @@ export class MmsProfileServices {
   readonly channelSchedules: ChannelSchedules
   /** Who reports to whom among this person's bots in each Group. */
   readonly reportingLines: ReportingLines
+  readonly channelTools: ChannelTools
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -1100,7 +1105,7 @@ export class MmsProfileServices {
     const opened = openPersonalBots({
       profileHome: homeDir,
       // Read when the owner answers a card, long after both are there.
-      groupStillAlone: (asked) => this.groupResponders.stillAlone(asked),
+      groupStillAlone: (asked, lent) => this.groupResponders.stillAlone(asked, lent),
       threadWords: (threadId, runId) => turnWords(this.threads.loadThreadData(threadId).messages.map((row) =>
         row.turnId === runId && row.streaming ? { ...row, streaming: false, incomplete: true } : row
       ), runId),
@@ -2223,15 +2228,28 @@ export class MmsProfileServices {
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
+    const channelToolCatalogue = mcpGroupTools(() => this.orchestrator.botMcp())
+    this.channelTools = new ChannelTools({
+      root: join(this.homeDir, 'groups', 'tools'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      groups: this.groups,
+      catalogue: channelToolCatalogue,
+      reporting: this.reportingLines,
+      bot: (groupId, channelId, botId) => this.groupResponders.personalAt(groupId, channelId, botId)
+    })
     this.groupResponders = new GroupResponders({
       reads: this.channelReads,
+      tools: this.channelTools,
+      // Its owner's targets there. They decide each call themselves, and need no grant.
+      ownTools: (groupId) => (this.groupTargets.has(groupId) ? GROUP_TARGET_TOOLS : []),
       rights: groupId => this.groups.responderRights(groupId),
       reporting: (groupId) => this.reportingLines.bounds(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
-      turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup({ ...question, ...(this.groupTargets.has(question.groupId) ? { targets: true as const } : {}) }, signal) : undefined,
+      turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup(question, signal) : undefined,
       turnPictures: ({ instanceId, model }, images) => images.every((image) => harness.catalog.promptImages(instanceId, model, image.mimeType)),
       asks: async () => {
         const listed = await this.groups.listed()
@@ -2343,6 +2361,7 @@ export class MmsProfileServices {
           access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
           reporting: createReportingSection({ reportingLines: this.reportingLines }),
           targets: createTargetsSection({ targets: this.groupTargets }),
+          tools: createToolsSection({ tools: this.channelTools, catalogue: channelToolCatalogue }),
           checkins: createCheckinsSection({ schedules: this.channelSchedules })
         }),
         changed: (mousseBotId) => this.events.emit({
@@ -4665,6 +4684,7 @@ export class MmsProfileServices {
     this.reportingLines.left(groupId)
     this.channelReads.left(groupId)
     this.groupTargets.left(groupId)
+    this.channelTools.deleteGroup(groupId)
     this.managedHosted?.left(groupId)
   }
 

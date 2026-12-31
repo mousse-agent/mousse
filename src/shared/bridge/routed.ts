@@ -1875,6 +1875,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Who reports to whom among the bots of this computer is kept on it; only a local window may see it or take it away.'
   },
   {
+    methods: ['groups.channelTools.list', 'groups.channelTools.save'],
+    reason: "The owner's own MCP tools that a bot may use in a Group are chosen in a local window of the computer that runs the bot."
+  },
+  {
     methods: ['quickActions.get', 'quickActions.change'],
     reason: "A window reads and changes its own computer's quick actions; another computer reads them with quickActions.list."
   },
