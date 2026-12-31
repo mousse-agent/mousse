@@ -31,6 +31,19 @@
       "expiresAt": "2026-12-30T18:53:56.254Z"
     },
     {
+      "task": "groups-open-channel-first",
+      "session": "pc-0db3bc-929683",
+      "machine": "pc-0db3bc",
+      "branch": "groups-open-channel-first",
+      "paths": [
+        "src/mms/groups/GroupService.ts",
+        "src/renderer/components/groups/GroupAudience.tsx",
+        "src/renderer/stores/groupPermissions.ts"
+      ],
+      "claimedAt": "2026-12-31T03:37:02.847Z",
+      "expiresAt": "2026-12-31T05:37:02.847Z"
+    },
+    {
       "task": "mousse/feat-shared-provider-model-discovery-icons",
       "session": "pc-0db3bc-ff7057",
       "machine": "pc-0db3bc",
