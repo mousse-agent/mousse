@@ -9573,12 +9573,13 @@ describe('opens a channel with its messages first', () => {
     await settle()
     request.mockClear()
     connection('ready')
-    await settle()
+    const of = () => request.mock.calls.map(([method, input]) => [method, (input as { groupId?: string }).groupId].filter(Boolean).join(' '))
+    await act(() => vi.waitFor(() =>
+      expect(of().filter((one) => /list|open|info atlas|watch/.test(one) && !/changes/.test(one))).toEqual([
+        // Two pages of the list.
+        'groups.list', 'groups.list', 'groups.open atlas', 'groups.info atlas', 'groups.channels.info atlas', 'groups.watch atlas', 'groups.watch second'
+      ])
+    ))
     expect(shown()).toEqual([1, 2, 3])
-    const of = request.mock.calls.map(([method, input]) => [method, (input as { groupId?: string }).groupId].filter(Boolean).join(' '))
-    expect(of.filter((one) => /list|open|info atlas|watch/.test(one) && !/changes/.test(one))).toEqual([
-      // Two pages of the list.
-      'groups.list', 'groups.list', 'groups.open atlas', 'groups.info atlas', 'groups.channels.info atlas', 'groups.watch atlas', 'groups.watch second'
-    ])
   })
 })
