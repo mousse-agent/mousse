@@ -33,6 +33,7 @@ import { ExtensionSearchService, type WebSearchCallerContext } from '../../src/m
 import { ExtensionSecrets } from '../../src/mms/extensions/extensionSecrets'
 import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
 import { McpManager, type InjectedMcpClient } from '../../src/mms/integrations/mcp/McpManager'
+import { accountSetKey } from '../../src/mms/integrations/mcp/connectionKey'
 import { McpRegistry } from '../../src/mms/integrations/mcp/McpRegistry'
 import { WebTools } from '../../src/mms/orchestrator/WebTools'
 import { webTools } from '../../src/mms/run/mcp/appTools/web'
@@ -502,7 +503,7 @@ describe('private extension search capability (Slice 2)', () => {
       clientFactory: {
         connect: async () => {
           connect2Entered()
-          await connect2Gate
+          await c2Gate
           return {
             listTools: async () => ({ tools: [] }),
             callTool: async () => ({ content: [] }),
@@ -528,6 +529,7 @@ describe('private extension search capability (Slice 2)', () => {
     const res2 = await pending2
     expect(rpcCalls).toBe(0)
     expect(res2.isError).toBe(true)
+    expect(res2.text).toContain('disabled in Settings')
     expect(h2.keylessHits).toHaveLength(0)
 
     // 3. Remaining time after connecting (not initial budget) is sent in `params.timeoutMs` (R8).
@@ -568,31 +570,34 @@ describe('private extension search capability (Slice 2)', () => {
     expect(seenTimeoutMs).toBe(300)
   })
 
-  it('fences generation synchronously after final async readConnections and scopes connections to caller accounts (R5, R6)', async () => {
-    // R5: fence generation during the final `readConnections` await; dispatch must not execute.
+  it('fences generation and lineage bot disconnects synchronously after final async readConnections and scopes accounts (R5, R6, R13)', async () => {
+    // R5: fence generation during the post-connect `readConnections` await; dispatch must not execute.
     let rpcCalls = 0
+    let connected = false
+    let fencedPostConnect = false
     const h = await createHarness({
       clientFactory: {
-        connect: async () => ({
-          listTools: async () => ({ tools: [] }),
-          callTool: async () => ({ content: [] }),
-          request: async (): Promise<ExtensionSearchOutcome> => {
-            rpcCalls += 1
-            return { status: 'ok', results: [] }
-          },
-          close: async () => undefined
-        })
+        connect: async () => {
+          connected = true
+          return {
+            listTools: async () => ({ tools: [] }),
+            callTool: async () => ({ content: [] }),
+            request: async (): Promise<ExtensionSearchOutcome> => {
+              rpcCalls += 1
+              return { status: 'ok', results: [] }
+            },
+            close: async () => undefined
+          }
+        }
       }
     })
     harnesses.push(h)
 
     const origRead = h.store.readConnections.bind(h.store)
-    let calls = 0
-    vi.spyOn(h.store, 'readConnections').mockImplementation(async () => {
-      calls += 1
+    const readSpy = vi.spyOn(h.store, 'readConnections').mockImplementation(async () => {
       const connections = await origRead()
-      // On the post-connect recheck (3rd read: initial authorize + pre-connect + post-connect), fence the extension.
-      if (calls === 3) {
+      if (connected && !fencedPostConnect) {
+        fencedPostConnect = true
         const rec = h.store.getInstalled(EXT_ID)!
         await h.installer.setEnabled({ extensionId: EXT_ID, expectedGeneration: rec.generation, enabled: false })
       }
@@ -603,10 +608,52 @@ describe('private extension search capability (Slice 2)', () => {
       { target: { extensionId: EXT_ID, providerId: PROVIDER_ID }, query: 'fence-mid-read', numResults: 5, maxChars: 10_000 },
       { threadId: 'thread-normal', projectPath: '/work/proj-1' }
     )
+    readSpy.mockRestore()
+    expect(fencedPostConnect).toBe(true)
     expect(rpcCalls).toBe(0)
     expect(res.status).toBe('revoked')
 
-    // R6: an extension combining `accounts` and `searchProviders` connects with caller-filtered accounts, not unrestricted default.
+    // R13: disconnect a lineage bot during the post-connect `readConnections` await; synchronous check stops dispatch.
+    let botConnectedAfterConnect = false
+    let botRpcCalls = 0
+    const hBot = await createHarness({
+      clientFactory: {
+        connect: async () => {
+          botConnectedAfterConnect = true
+          return {
+            listTools: async () => ({ tools: [] }),
+            callTool: async () => ({ content: [] }),
+            request: async (): Promise<ExtensionSearchOutcome> => {
+              botRpcCalls += 1
+              return { status: 'ok', results: [] }
+            },
+            close: async () => undefined
+          }
+        }
+      }
+    })
+    harnesses.push(hBot)
+    hBot.connectedBots.add('bot-connected')
+    hBot.lineageBots.set('bot-child-connected', 'bot-connected')
+    let disconnectedPostConnect = false
+    const origBotRead = hBot.store.readConnections.bind(hBot.store)
+    vi.spyOn(hBot.store, 'readConnections').mockImplementation(async () => {
+      const connections = await origBotRead()
+      if (botConnectedAfterConnect && !disconnectedPostConnect) {
+        disconnectedPostConnect = true
+        hBot.connectedBots.delete('bot-connected')
+      }
+      return connections
+    })
+    const botRaceRes = await hBot.search.search(
+      { target: { extensionId: EXT_ID, providerId: PROVIDER_ID }, query: 'lineage-disconnect', numResults: 5, maxChars: 10_000 },
+      { threadId: 'bot-child-connected', projectPath: '/work/proj-1' }
+    )
+    expect(disconnectedPostConnect).toBe(true)
+    expect(botRpcCalls).toBe(0)
+    expect(botRaceRes).toMatchObject({ status: 'revoked', reason: 'bot_not_connected' })
+
+    // R6: an extension combining `accounts` and `searchProviders` connects with caller-filtered accounts and answers on it.
     const root2 = await mkdtemp(join(tmpdir(), 'mousse-search-accts-'))
     try {
       const profileRoot = join(root2, 'profile')
@@ -625,14 +672,18 @@ describe('private extension search capability (Slice 2)', () => {
         v.integrations.mcp.enableForMainAgent = true
       })
       const observedAccounts: Array<readonly string[] | undefined> = []
+      const connectedKeys: string[] = []
       const mcp = new McpManager({ ...extensionOnly, context }, settings as never, async () => {}, {
         clientFactory: {
-          connect: async (_server, key) => ({
-            listTools: async () => ({ tools: [] }),
-            callTool: async () => ({ content: [] }),
-            request: async (): Promise<ExtensionSearchOutcome> => ({ status: 'ok', engine: key, results: [] }),
-            close: async () => undefined
-          })
+          connect: async (_server, key) => {
+            connectedKeys.push(key)
+            return {
+              listTools: async () => ({ tools: [] }),
+              callTool: async () => ({ content: [] }),
+              request: async (): Promise<ExtensionSearchOutcome> => ({ status: 'ok', results: [] }),
+              close: async () => undefined
+            }
+          }
         }
       })
       let installer!: ExtensionInstallerService
@@ -682,7 +733,13 @@ describe('private extension search capability (Slice 2)', () => {
         mcp,
         resolveThreadProject: () => ({ found: true, projectId: null })
       })
-      await searchSvc.search({ target: { extensionId: 'acme.search-accts', providerId: 'p' }, query: 'hi', numResults: 5, maxChars: 10_000 }, { threadId: 't-1' })
+      const acctRes = await searchSvc.search(
+        { target: { extensionId: 'acme.search-accts', providerId: 'p' }, query: 'hi', numResults: 5, maxChars: 10_000 },
+        { threadId: 't-1' }
+      )
+      expect(acctRes).toMatchObject({ status: 'answered', outcome: { status: 'ok', results: [] } })
+      expect(connectedKeys).toHaveLength(1)
+      expect(connectedKeys[0]!.endsWith(`::${accountSetKey(['work@example.com'])}`)).toBe(true)
       expect(observedAccounts.length).toBeGreaterThan(0)
       expect(observedAccounts.every((set) => Array.isArray(set) && set.length === 1 && set[0] === 'work@example.com')).toBe(true)
       await mcp.shutdown({ timeoutMs: 5_000 })

@@ -98,7 +98,7 @@ export type ExtensionSearchDispatchResult =
 export interface ExtensionSearchServiceOptions {
   bridge: Pick<
     ExtensionIntegrationBridge,
-    'isEnabledFor' | 'isExplicitlyBlockedForThread' | 'listSearchProviders' | 'resolveSearchProvider' | 'resolveProjectId' | 'generationLifetime'
+    'isEnabledFor' | 'isEnabledForNow' | 'isExplicitlyBlockedForThread' | 'listSearchProviders' | 'resolveSearchProvider' | 'resolveProjectId' | 'generationLifetime'
   >
   mcp: Pick<McpManager, 'requestExtension'>
   /** Authoritative thread-to-project lookup (required so missing thread/project data always fails closed). */
@@ -160,7 +160,7 @@ export class ExtensionSearchService {
       if (!fromPath) return { ok: false, reason: 'unresolved_project' }
       return { ok: true, projectId: fromPath }
     }
-    return { ok: true }
+    return { ok: false, reason: 'unresolved_project' }
   }
 
   /**
@@ -294,6 +294,11 @@ export class ExtensionSearchService {
         const refusal = caller.bot.stillHolds?.('web_search')
         if (refusal) throw new SearchAccessDeniedError('web_permission_denied', refusal)
         if (caller.bot.extensionLive?.(provider.extensionId) !== true) {
+          throw new SearchAccessDeniedError('bot_not_connected')
+        }
+      }
+      if (initialAuth.mcpCaller.ownerKind === 'bot') {
+        if (!this.options.bridge.isEnabledForNow(provider.extensionId, { botId: initialAuth.mcpCaller.ownerId })) {
           throw new SearchAccessDeniedError('bot_not_connected')
         }
       }
