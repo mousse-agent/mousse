@@ -101,17 +101,6 @@
       ],
       "claimedAt": "2026-12-31T04:33:58.635Z",
       "expiresAt": "2026-12-31T15:17:38.029Z"
-    },
-    {
-      "task": "voice-chat-keep-speech-after-reply-stops",
-      "session": "pc-edd4ed-9bae7d",
-      "machine": "pc-edd4ed",
-      "branch": "voice-chat-keep-speech-after-reply-stops",
-      "paths": [
-        "src/renderer/voice/VoiceSession.ts"
-      ],
-      "claimedAt": "2026-12-31T09:54:36.636Z",
-      "expiresAt": "2026-12-31T11:54:36.636Z"
     }
   ]
 }
