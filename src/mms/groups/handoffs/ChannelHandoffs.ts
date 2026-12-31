@@ -427,7 +427,7 @@ export class ChannelHandoffs {
           continue
         }
         this.tried.delete(postId)
-        const why = error instanceof Refused ? error.message : passing ? 'the Group could not be reached' : 'the Group did not take it'
+        const why = error instanceof Refused ? error.message : code === 'unsupported' ? 'this Group can not promise who reads it' : passing ? 'the Group could not be reached' : 'the Group did not take it'
         if (!(error instanceof Refused)) console.warn('[groups] work between channels was refused', { code })
         this.edit(groupId, (now) => {
           const hand = now.hands.find((one) => one.id === (work?.hand ?? back!).id)
@@ -586,7 +586,7 @@ export class ChannelHandoffs {
       if (one?.state === 'waiting') one.state = 'sent', one.since = this.now()
     })
     try {
-      await this.post(kept.groupId, item.to, item.id, saved.post, saved.postedAt!, permitted)
+      await this.post(kept.groupId, item.to, item.id, saved.post, saved.postedAt!, info.revision, permitted)
     } catch (error) {
       this.edit(kept.groupId, (now) => {
         const one = itemOf(now, item.id)
@@ -602,6 +602,7 @@ export class ChannelHandoffs {
     // Read last of all, and enough by itself when there is no result to show.
     const permits: (() => boolean)[] = []
     const versions: number[] = []
+    const revisions = new Set<string>()
     const withheld = new Map<string, string>()
     for (const item of hand.items) {
       if (item.result === undefined) continue
@@ -609,6 +610,7 @@ export class ChannelHandoffs {
         const checked = await this.checked(kept, hand.from, item.to, hand.from.channelId, still, item.yes)
         permits.push(checked.permitted)
         versions.push(checked.version)
+        revisions.add(checked.info.revision)
       } catch (error) {
         // The words were kept with this result in them, and may be there already: nothing else can go under that ID.
         // Now it would need a yes that it did not need when it was given: nobody agreed to show this.
@@ -619,6 +621,8 @@ export class ChannelHandoffs {
     }
     const { info, permitted } = await this.checked(kept, hand.from, hand.from, hand.from.channelId, still, undefined, true)
     permits.push(permitted)
+    // All of it goes to the people who were there at one moment.
+    if (revisions.add(info.revision).size > 1) throw refusal('withdrawn')
     this.edit(kept.groupId, (now) => {
       const one = now.hands.find(({ id }) => id === hand.id)
       if (one?.state !== 'returning') return
@@ -637,7 +641,7 @@ export class ChannelHandoffs {
     const saved = this.of(kept.groupId)?.hands.find(({ id }) => id === hand.id)
     if (saved?.state !== 'returned') throw refusal('withdrawn')
     try {
-      await this.post(kept.groupId, hand.from, back.id, saved.back!.post!, saved.back!.postedAt!, () => permits.every((permitted) => permitted()))
+      await this.post(kept.groupId, hand.from, back.id, saved.back!.post!, saved.back!.postedAt!, info.revision, () => permits.every((permitted) => permitted()))
     } catch (error) {
       const after = this.edit(kept.groupId, (now) => {
         const one = now.hands.find(({ id }) => id === hand.id)
@@ -709,14 +713,16 @@ export class ChannelHandoffs {
     throw refusal('unavailable')
   }
 
-  private async post(groupId: string, { botId, channelId }: HandoffSeat, id: string, text: string, createdAt: number, still: () => boolean): Promise<void> {
+  private async post(groupId: string, { botId, channelId }: HandoffSeat, id: string, text: string, createdAt: number, revision: string, still: () => boolean): Promise<void> {
     const { groups } = this.deps
-    const recoverable = (await groups.capabilities()).includes('groups.send.recoverable')
+    const offered = await groups.capabilities()
+    // The words are for the people who were checked. A client that can't hold the Group to that gets none of them.
+    if (!offered.includes('groups.send.guarded')) throw new Refused('this Group can not promise who reads it')
     // After an account change the Groups are sent to only by who listed them since.
     const { signal } = new AbortController()
     await groups.call('groups.list', {}, signal, true, { still })
     const { messageId } = await groups.call('groups.send', {
-      groupId, channelId, clientMessageId: id, text, mentions: [botId], ...(recoverable ? { createdAt } : {})
+      groupId, channelId, clientMessageId: id, text, mentions: [botId], expectedRevision: revision, ...(offered.includes('groups.send.recoverable') ? { createdAt } : {})
     }, signal, true, { still })
     this.edit(groupId, (kept) => {
       const from = kept.origins.find((one) => one.id === id)
@@ -736,9 +742,10 @@ export class ChannelHandoffs {
       from.messageId = messageId
       const now = this.now()
       const item = itemOf(kept, mark.id)
-      if (item?.state === 'sent') item.messageId = messageId, item.since = now
-      const back = kept.hands.find((hand) => hand.state === 'returned' && hand.back!.id === mark.id)?.back
-      if (back) back.messageId = messageId, back.since = now
+      // Its send may have seemed lost: here it is, so it is not sent again and its answer counts.
+      if (item?.state === 'sent' || item?.state === 'waiting') item.state = 'sent', item.messageId = messageId, item.since = now
+      const hand = kept.hands.find((one) => one.back?.id === mark.id)
+      if (hand) hand.state = 'returned', hand.back!.messageId = messageId, hand.back!.since = now
     })
   }
 
