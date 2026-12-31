@@ -4,14 +4,15 @@
  * Inputs that change the outcome:
  * - file kinds: a changed tracked file, an untracked file in a new folder, a staged change, a small ignored file, an
  *   executable bit, a link, `node_modules` (trimmed, never saved)
- * - stops: after `sweeping` with the folder half deleted; a file written after the save
+ * - stops: at every step from the save to `saved` (`stops` below); a file written after the save. What a power loss
+ *   leaves of the save itself is in saveOnDisk.test.ts.
  * - the branch: still at the saved commit (comes back on it), moved on (comes back detached); never deleted
  * - can't save: a merge in progress
  */
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative } from 'node:path'
-import { afterEach, describe, expect, test } from 'vitest'
+import { dirname, join, relative } from 'node:path'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { finishSweepAsync, bringBackSavedAsync, releaseUnusedWorktreeAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { WorktreeList, worktreeListFor } from '../src/mms/worktree/WorktreeList'
@@ -95,8 +96,8 @@ test('a saved and deleted worktree comes back with the same files, staged state,
   expect(git(f.path, ['rev-parse', 'HEAD'])).toBe(head)
   expect(git(f.path, ['branch', '--show-current'])).toBe('feature')
   expect(git(f.path, ['diff', '--cached', '--name-status'])).toBe(staged)
-  // The save's ref goes once the worktree is back.
-  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+  // The save's ref goes once the worktree is back, and its files on the disk.
+  await vi.waitFor(() => expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe(''))
 })
 
 test('a delete stopped half way loses nothing, and a file written after the save is kept and comes back', async () => {
@@ -118,6 +119,46 @@ test('a delete stopped half way loses nothing, and a file written after the save
   expect(readFileSync(join(f.path, 'a.txt'), 'utf8')).toBe('written after the save\n')
   expect(readFileSync(join(f.path, 'notes', 'todo.md'), 'utf8')).toBe('untracked\n')
 })
+
+/** What each step of a sweep leaves on disk when the service stops right after it, from the save to right before `saved`. */
+const stops: Array<[string, 'live' | 'sweeping', (f: Awaited<ReturnType<typeof fixture>>, aside: string) => void]> = [
+  ['the save, before the record says so', 'live', () => undefined],
+  ['the record, before the rename', 'sweeping', () => undefined],
+  ['the rename, before the first file goes', 'sweeping', (f, aside) => renameSync(f.path, aside)],
+  ['all files but the .git file', 'sweeping', (f, aside) => { renameSync(f.path, aside); for (const name of readdirSync(aside)) if (name !== '.git') rmSync(join(aside, name), { recursive: true }) }],
+  ['the folder, before Git unregisters it', 'sweeping', (f) => rmSync(f.path, { recursive: true })],
+  ['Git\'s registration, before the record says saved', 'sweeping', (f) => { rmSync(f.path, { recursive: true }); git(f.repo, ['worktree', 'remove', f.path]) }]
+]
+
+test.each(stops)('a stop right after %s is finished at the next start, and every file comes back', async (name, state, leave) => {
+  const f = await fixture()
+  dirty(f.path)
+  const before = filesOf(f.path), staged = git(f.path, ['diff', '--cached'])
+  const saved = await saveWorktreeAsync(f.path, f.record.id)
+  if ('cannot' in saved) throw new Error(saved.cannot)
+  const aside = join(dirname(f.path), '.main.sweep-0a0a0a0a')
+  if (state === 'sweeping') await f.list.changeState(f.record.id, ['live'], { kind: 'sweeping', at: new Date().toISOString(), save: saved.save, aside, commonDir: saved.commonDir })
+  leave(f, aside)
+
+  const list = new WorktreeList(f.home)
+  const found = (await list.get(f.record.id))!
+  expect(found.state.kind).toBe(state)
+  if (state === 'sweeping') {
+    const finished = await finishSweepAsync({ list, record: found })
+    // A folder never renamed is still the worktree, with nothing deleted.
+    expect(finished).toHaveProperty(name === 'the record, before the rename' ? 'restored' : 'saved')
+    expect(readdirSync(dirname(f.path))).toEqual('restored' in finished ? ['main'] : [])
+  }
+  const now = (await list.get(f.record.id))!
+  if (now.state.kind === 'live') {
+    expect(filesOf(f.path)).toEqual(before)
+    expect(await sweepWorktreeAsync({ list, record: now, stillDue: () => undefined })).toHaveProperty('saved')
+  }
+  await bringBackSavedAsync({ list, record: (await list.get(f.record.id))!, add: f.add })
+  expect(filesOf(f.path)).toEqual(before)
+  expect(git(f.path, ['diff', '--cached'])).toBe(staged)
+  expect(git(f.path, ['branch', '--show-current'])).toBe('feature')
+}, 60_000)
 
 test('it comes back detached at the saved commit when its branch moved on, and a merge in progress cannot be saved', async () => {
   const f = await fixture()
