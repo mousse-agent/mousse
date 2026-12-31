@@ -110,7 +110,9 @@ const WATCH_SCREEN = `(() => {
   const look = () => {
     const header = document.querySelector('.group-conversation .chat-conversation-header')
     const now = {
-      channel: header?.querySelector('h1 button')?.textContent ?? '',
+      channel: header?.querySelector('h1')?.textContent ?? '',
+      // Only what was read about the channel can be opened from its name.
+      details: !!header?.querySelector('h1 button'),
       readers: header?.querySelector('.group-audience')?.textContent ?? '',
       texts: [...document.querySelectorAll('article[data-message-id]')].filter((row) => !row.querySelector('[aria-label="Sending"], [role="alert"]')).map((row) => row.querySelector('.group-message-text')?.textContent ?? '')
     }
@@ -184,10 +186,9 @@ async function measured({ folder, copy, client, server: binary, result, picture 
     await open()
     const press = await pressed(from, 'Open #' + channel)
     const here = (so) => (one) => one.channel === '#' + channel && so(one)
-    const header = await shows(press, here(() => true))
     const messages = await shows(press, here(({ texts }) => texts.length > 0))
     if (!messages) throw new Failed(`#${channel} shows no messages`)
-    await action(name, from, { press, header, messages, readers: await shows(press, here(named)) })
+    await action(name, from, { press, messages, details: await shows(press, here(({ details }) => details)), readers: await shows(press, here(named)) })
   }
 
   let problem
