@@ -202,7 +202,7 @@ describe('I01 MCP runtime defects', () => {
     expect(failed.text).toContain('nope')
   })
 
-  // Owned MCP process trees are a Windows and Linux feature; see supportsOwnedMcpTree.
+  // Owned MCP process trees are supported on Windows, Linux and macOS; see supportsOwnedMcpTree.
   it.runIf(supportsOwnedMcpTree())('calls the stdio fixture server for list/call content and cancellation', { timeout: 20_000 }, async () => {
     const fixture = fileURLToPath(
       new URL('./fixtures/agent-platform/integrations/mcp-fixture-server.mjs', import.meta.url)

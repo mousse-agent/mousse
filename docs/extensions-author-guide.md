@@ -39,8 +39,7 @@ acme-video-studio-1.4.0-darwin-arm64.mousse-ext
 
 Mousse never needs your source code. Ship whatever runs:
 
-- **Node backend:** bundle and minify it into one file (for example `bin/server.mjs` built with esbuild). Point the
-  command at a launcher you bundle, not at a `node` on the user's `PATH`.
+- **Node backend:** bundle and minify it into one file (for example `bin/server.mjs` built with esbuild). Mousse runs `.mjs`, `.cjs` and `.js` commands with its own bundled runtime, so you do not need to bundle a separate launcher or rely on `node` on the user's `PATH`.
 - **Native backend:** ship a compiled executable per platform. Build one package per target and list each in the
   registry. The targets are `darwin-arm64`, `darwin-x64`, `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, and
   `universal` for packages that run anywhere (skills-only or panel-only extensions, or a JS backend). An exact

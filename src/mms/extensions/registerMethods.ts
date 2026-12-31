@@ -596,8 +596,12 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
         else next[key] = settingValue(setting, value)
       }
       await services.store.writeSettings(record.extensionId, next)
-      await services.changed('settings', [record.extensionId])
-      return settingsView(services, record)
+      if (record.status === 'failed') {
+        await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
+      } else {
+        await services.changed('settings', [record.extensionId])
+      }
+      return settingsView(services, services.store.getInstalled(record.extensionId) ?? record)
     }
   })
   register({
@@ -612,8 +616,12 @@ export function registerExtensionMethods(domains: DomainHandlerRegistry, domainF
       const record = requireRecord(services, params.extensionId)
       plainSecretSlot(record, params.slot)
       services.secrets.set(record, params.slot, params.value)
-      // Running servers keep the old value until they restart: close them so the next call starts with the new one.
-      await services.changed('settings', [record.extensionId])
+      // Running servers keep the old value until they restart; a failed extension retries with the new secret.
+      if (record.status === 'failed') {
+        await services.installer.setEnabled({ extensionId: record.extensionId, expectedGeneration: record.generation, enabled: true })
+      } else {
+        await services.changed('settings', [record.extensionId])
+      }
       return { ok: true }
     }
   })
