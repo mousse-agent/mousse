@@ -3340,19 +3340,42 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * `result.watcherId` ended, or run `result.runId` of a thread did. That turn answers it, so the notice of the same end
    * is taken in with it (`BotDispatchRow.prompt.merged`): it ends with the turn when that ends done, and runs after it
    * when it fails or is stopped. The notice may come a moment after the read: `takeReadNotice` finds it then. A reply read
-   * while its work goes on (`goesOn`) takes in the notice of that reply only: the end of the work is news.
+   * while the bot's work there goes on (`workGoesOn`, returned) takes in the notice of that reply only: its end is news.
    */
-  resultRead(botId: string, activationId: string, result: { watcherId: string } | { runId: string; goesOn?: true }): void {
+  resultRead(botId: string, activationId: string, result: { watcherId: string } | { runId: string }): boolean {
     const reader = this.store.activation(activationId)
-    if (!reader || reader.botId !== botId || reader.lane !== 'chat' || ENDED_ACTIVATION_STATUSES.has(reader.status)) return
+    if (!reader || reader.botId !== botId || reader.lane !== 'chat' || ENDED_ACTIVATION_STATUSES.has(reader.status)) return false
+    const goesOn = 'runId' in result && this.workGoesOn(botId, result.runId)
     // Kept a minute past a turn's end, for a notice still on its way.
     for (const id of this.resultsRead.keys()) {
       const endedAt = this.store.activation(id)?.endedAt
       if (endedAt && Date.parse(endedAt) < this.now() - 60_000) this.resultsRead.delete(id)
     }
     const read = this.resultsRead.get(activationId) ?? new Set<string>()
-    this.resultsRead.set(activationId, read.add('watcherId' in result ? result.watcherId : result.goesOn ? replyOnly(result.runId) : result.runId))
+    this.resultsRead.set(activationId, read.add('watcherId' in result ? result.watcherId : goesOn ? replyOnly(result.runId) : result.runId))
     for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) this.takeReadNotice(row)
+    return goesOn
+  }
+
+  /**
+   * Whether work of the bot that ended its turn on run `runId` here goes on, as its subagents still work: as its job sees
+   * it, which its notices tell of, so other people's work in the thread never counts. A job that ended was told of, or is.
+   */
+  private workGoesOn(botId: string, runId: string): boolean {
+    const threadId = this.host.runs()?.getRun(runId)?.threadId
+    if (!threadId || !this.host.jobThread) return false
+    try {
+      const jobs = this.store.openJobsOn(threadId).filter((job) => job.botId === botId)
+      const seen = jobs.length ? this.host.jobThread(threadId) : undefined
+      const work = seen && this.workOn(threadId)
+      return seen !== undefined && jobs.some((job) => {
+        const own = this.jobSeen(job, seen, work)
+        return own?.status === 'subagents' && (own.runId === undefined || own.runId === runId)
+      })
+    } catch {
+      // Not known: the end is told, once more at worst.
+      return true
+    }
   }
 
   /** Queued notice `row` goes with the chat turn that read its result already (`resultRead`), if one did and no other turn has it. */
