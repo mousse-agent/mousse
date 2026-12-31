@@ -34,7 +34,7 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
   // While that is not known, it is asked again when something says that it may be answered now.
   useEffect(() => {
     const again = () => {
-      if (!files.store.getState().offered.has(groupId)) void files.ask(groupId)
+      if (!files.store.getState().offered.has(groupId)) void files.ask(groupId, true)
     }
     const stop = store.subscribe((now, before) => {
       if (now.revision !== before.revision) again()
@@ -58,8 +58,8 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
       showToast({
         key: 'groups.files',
         tone: 'attention',
-        message: known
-          ? 'This Group can’t take pictures or files yet. Its server needs an update.'
+        message: !files.can() ? 'Mousse can’t send files in Groups from this computer yet. Update Mousse here.'
+          : known ? 'This Group can’t take pictures or files yet. Its server needs an update.'
           : 'Mousse is still checking whether this Group takes files. Try again in a moment.'
       })
     }
