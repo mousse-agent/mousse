@@ -747,9 +747,14 @@ button.subagent-notice-row:focus-visible,
   flex: 0 0 auto;
 }
 
-.subagent-notice-words[data-kind="message"] .chat-user-image-carousel {
+.subagent-notice-words[data-kind="message"] > .chat-user-pictures {
+  width: auto;
+}
+
+.subagent-notice-words[data-kind="message"] > .chat-user-image.is-alone {
   align-self: flex-start;
-  margin-left: 0;
+  width: auto;
+  max-width: 100%;
 }
 
 /* Its actions sit at the end of its line, whose words make room while they show, so the message takes one line. */

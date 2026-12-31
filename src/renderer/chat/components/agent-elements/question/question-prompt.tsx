@@ -200,11 +200,11 @@ export function QuestionPrompt({
         className="flex items-center justify-between gap-px"
         data-total-questions={resolvedTotal}
       >
-        <div className="flex items-center gap-2 text-base text-an-tool-color">
+        <div className="flex items-start gap-2 text-base text-an-tool-color">
           <span className="h-5 min-w-5 px-1 rounded-[4px] inline-flex items-center justify-center text-base font-medium text-an-tool-color-muted">
             {clampedIndex}
           </span>
-          <span>{activeQuestion.title}</span>
+          <span className="whitespace-pre-wrap break-words">{activeQuestion.title}</span>
         </div>
       </div>
 

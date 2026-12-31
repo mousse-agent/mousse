@@ -7,7 +7,7 @@ import { phoneChoices, phoneList } from './phoneList'
 import type { PhoneReviews } from './phoneReviews'
 
 type Local = Parameters<PhoneReviews['offer']>[0]
-type Request = GroupPermissionCalls['groups.personal.add'][0] & { memberId: string }
+type Request = Omit<GroupPermissionCalls['groups.personal.add'][0], 'groupId'> & { memberId: string }
 type Connection = {
   caller: BridgeCaller
   agent: boolean
@@ -30,8 +30,10 @@ export async function phoneRequest(reviews: PhoneReviews, connection: Connection
   const { caller, agent, lifetime, phone } = connection
   check(validPhoneProposal(method, raw) && !lifetime.aborted)
   const auth = phoneAuthority(caller, () => lifetime.aborted ? undefined : connection.evidence(), agent)
-  const { memberId, ...request } = structuredClone(raw) as Request
-  check(request.groupId === auth.groupId && memberId === auth.memberId)
+  const { memberId, ...named } = structuredClone(raw) as Request
+  check(memberId === auth.memberId)
+  // From here on, and in the journal, the Group has the ID that this computer knows it by.
+  const request = { ...named, groupId: auth.groupId }
   const journal = phoneJournal(auth, (method, params) => connection.call(method, params))
   return auth.run(async () => {
     if (method === 'groups.phone.personal.status') return journal.status(request.opId)

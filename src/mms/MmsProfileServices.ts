@@ -2070,6 +2070,7 @@ export class MmsProfileServices {
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
+      seek: () => this.groupResponders.wake(),
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {
@@ -4113,6 +4114,9 @@ export class MmsProfileServices {
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
     this.mcpManager.setExtensionLaunchResolver(bridge)
+    this.mcpManager.setExtensionFailureHandler(async ({ extensionId, generation, code, message }) => {
+      await installer?.markFailed(extensionId, generation, { code, message })
+    })
     // Loading what is already installed changes nothing a client shows: refresh discovery quietly, no event.
     const ready = installer.startup().then(
       async () => {
@@ -4130,6 +4134,7 @@ export class MmsProfileServices {
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
+      this.mcpManager.setExtensionFailureHandler(undefined)
       this.mcpManager.setExtensionPanelEventHandler(undefined)
       this.mcpManager.setExtensionSessionResolver(undefined)
       this.mcpManager.setExtensionCallerResolver(undefined)

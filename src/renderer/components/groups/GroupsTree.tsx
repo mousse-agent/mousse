@@ -83,7 +83,6 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     error,
     listError,
     online,
-    refresh,
     edits,
     requests,
     approvals,
@@ -97,7 +96,9 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
   const groups = pending.length
     ? listed.filter((group) => group.groupId === target?.groupId || !pending.some((item) => standsFor(item, group)))
     : listed
-  const listAlert = listError ?? (error && !target ? error : null)
+  const notice = listError ?? (target ? null : error)
+  // Beside a list that could not be read again, the refresh button above shows it: here it is only read out.
+  const shownAbove = !!listError && groups.length > 0
   // Read each Group's join requests once per connection, so a waiting one shows a count here without asking again.
   useEffect(() => {
     if (!approvals || !online) return
@@ -263,14 +264,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
         )
       })}
       {chat && !filtering && <UnsentGroupMessages chat={chat} />}
-      {listAlert && (
-        <p role={groups.length ? 'status' : 'alert'}>
-          {listAlert}{' '}
-          <button className="settings-btn" onClick={() => void refresh()}>
-            Retry
-          </button>
-        </p>
-      )}
+      {notice && <p className={shownAbove ? 'sr-only' : 'chat-empty-hint'} role={groups.length ? 'status' : 'alert'}>{notice}</p>}
     </nav>
   )
 }

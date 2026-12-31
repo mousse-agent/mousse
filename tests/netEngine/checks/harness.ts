@@ -39,6 +39,7 @@ import { withBuiltInAgents } from '../../../src/mms/run/testkit/harness'
 import type { DomainConnectionContext } from '../../../src/mms/protocol/domainRegistry'
 import { dispatchMethod } from '../../../src/mms/protocol/handlers'
 import type { EngineHelper } from '../../../src/mms/netEngine/helper/connections'
+import type { EngineConnection } from '../../../src/mms/netEngine/session/transport'
 import { fingerprintOf } from '../../../src/mms/netEngine/pairing'
 import type { EnginePeerRow, EnginePeerStore } from '../../../src/mms/netEngine/store'
 import type { NodeId } from '../../../src/shared/net'
@@ -995,6 +996,27 @@ export class Fabric {
     await eventually(() => {
       if (!caller.mms.netEngine.online(node)) throw new Error('not connected yet')
     })
+  }
+
+  /**
+   * The connection `computer` keeps to `node`, once it has settled: in use for a second, and none the app is still
+   * moving to. Just after pairing the helper opens a second one, and the first closes when the app has moved over
+   * (`path.reopen`). A check that a connection stays open starts from this one.
+   */
+  async settledConnection(computer: Computer, node: NodeId): Promise<EngineConnection> {
+    const { ups } = computer.engine as unknown as { ups: Map<number, Record<string, unknown>> }
+    let kept: EngineConnection | undefined
+    let since = 0
+    await eventually(() => {
+      const { connection } = computer.mms.netEngine.client(node)
+      const moving = [...ups].some(([conn, up]) => up.selectedPath && up.identity === connection.endpoint && conn !== Number(connection.id))
+      if (moving || connection !== kept) {
+        kept = connection
+        since = Date.now()
+      }
+      if (Date.now() - since < 1_000) throw new Error(moving ? 'still moving to a newer connection' : 'not settled yet')
+    }, 30_000)
+    return kept!
   }
 
   /**
