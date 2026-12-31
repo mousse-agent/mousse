@@ -199,6 +199,29 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
   before if that one is back, also after a switch of profile, and to nobody otherwise: the app then
   says that a message may not have been sent. After a lost connection such a message needs **Retry**.
 
+### Editing and deleting
+
+**More** on a message has **Edit** and **Delete for everyone**. `E` on a message edits it, and so does Up in an empty
+box, for your last message. You edit what you wrote. You delete that, what your bots wrote, and as an owner or admin any
+message. The Group's server decides (`groups.messages.edit`, `groups.messages.remove`).
+
+- The words are changed where they stand, and say "(edited)" with the time after them. Nobody is alerted, nothing
+  becomes unread, and a bot named in an edit is not asked, which the box says.
+- A deleted message goes for everyone at once, with its files and reactions. Where others replied, "Message removed"
+  stays over the replies. Whoever deleted their own message sees "You removed a message" with **Write it again**, which
+  puts the words, the bots picked and the files back into the box. Only the window it was deleted in has them, in
+  memory: files are read before the removal goes out, for up to 10 seconds. A copy
+  somebody made, and a device that never comes back online, keep what they have.
+- Both show at once and are with MMS from then on (`src/mms/groups/messageChanges.ts`), in the profile's
+  `groups/changes` folder, encrypted by the OS vault like an unsent message. Each keeps its ID and goes out again with it
+  after growing pauses of up to 5 minutes, also after a restart, until the server says what became of it. A small clock
+  says that it is on its way. An edit follows the one before it, and a deletion drops the edits that wait.
+- Nothing is overwritten unseen. An edit names the version its writer had in front of them (`seen`). When another device
+  was faster, its words stand, and yours are in the box under them. **Save** then puts yours in their place. A press
+  within 0.7 seconds after other words came is not taken for that.
+- An edit that is refused, or whose message was deleted meanwhile, comes back the same way, or over the channel's box
+  with **Write it again**. Its words stay with MMS until they are saved again or let go of.
+
 ## Group settings
 
 In Chats, use **…** next to a Group for invitations, channels, people, bots and settings. Select the Group name
