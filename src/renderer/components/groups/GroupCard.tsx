@@ -121,14 +121,23 @@ function Card({ name, face, about, sizeKey, children }: { name: string; face: Re
   const pressed = useGroupCard((s) => s.at?.pressed ?? null)
   const anchor = useMemo(() => ({ current: pressed }), [pressed])
   const box = useRef<HTMLDivElement>(null)
-  // It goes when what it belongs to was scrolled away or is not on the page any more.
+  // It goes when what it belongs to was scrolled away or is not on the page any more. It stays when that was only pushed
+  // out of sight, by a list above it that was still being filled.
   useEffect(() => {
     if (!pressed) return
+    let scrolled = false
+    const scroll = ({ target }: Event) => {
+      scrolled ||= (target as Node).contains(pressed)
+    }
     const watch = new IntersectionObserver((seen) => {
-      if (!seen.at(-1)!.isIntersecting) closeGroupCard()
+      if (!seen.at(-1)!.isIntersecting && (scrolled || !pressed.checkVisibility())) closeGroupCard()
     })
     watch.observe(pressed)
-    return () => watch.disconnect()
+    window.addEventListener('scroll', scroll, true)
+    return () => {
+      watch.disconnect()
+      window.removeEventListener('scroll', scroll, true)
+    }
   }, [pressed])
   return (
     <CardPopover open anchorRef={anchor} placement="beside" label={name} className="group-card" initialFocusRef={box} sizeKey={sizeKey} onClose={closeGroupCard}>

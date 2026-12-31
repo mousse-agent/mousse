@@ -152,7 +152,7 @@ it('has no card for somebody who left, and closes the one of somebody who leaves
   expect(card()).toBeNull()
 })
 
-it('is closed by a second press, by Escape, by another channel, and when what was pressed can’t be seen any more', async () => {
+it('is closed by a second press, by another channel, and when what was pressed was scrolled away or is gone', async () => {
   await start('priya')
   const kim = picture(KIM)!
   await press(kim)
@@ -161,9 +161,22 @@ it('is closed by a second press, by Escape, by another channel, and when what wa
   expect([card()!.getAttribute('role'), card()!.getAttribute('aria-label')]).toEqual(['dialog', 'Kim'])
   await press(kim)
   expect(card()).toBeNull()
+  const list = kim.closest('.group-transcript')!
+  let shown = true
+  kim.checkVisibility = () => shown
   await press(kim)
-  await act(async () => seen.get(kim)!(true))
+  // The page around it grew and pushed it out of sight: nobody asked for the card to go.
+  await act(async () => seen.get(kim)!(false))
   expect(card()).toBeTruthy()
+  await act(async () => {
+    list.dispatchEvent(new Event('scroll'))
+    seen.get(kim)!(true)
+  })
+  expect(card()).toBeTruthy()
+  await act(async () => seen.get(kim)!(false))
+  expect(card()).toBeNull()
+  await press(kim)
+  shown = false
   await act(async () => seen.get(kim)!(false))
   expect(card()).toBeNull()
   await press(kim)
