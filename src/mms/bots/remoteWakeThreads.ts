@@ -154,7 +154,10 @@ export class RemoteWakeThreads {
       const newer = prior?.state.state === 'running' && prior.state.runId !== undefined && reply.run?.runId !== undefined && reply.run.runId !== prior.state.runId && reply.continuedFrom !== prior.state.runId
       state = newer ? prior!.state : { state: 'idle', ...named, lastRun, busy: true }
     } else if (reply.status === 'idle') {
-      state = { state: 'idle', ...named, ...(prior?.state.lastRun ? { lastRun: prior.state.lastRun } : {}), busy: reply.more ?? false }
+      // A run may start and end between two reads: the thread's last run is the one that computer names, when it does.
+      const last = reply.lastRun
+      const lastRun = !last || last.runId === prior?.state.lastRun?.runId ? prior?.state.lastRun : { status: last.status, runId: last.runId }
+      state = { state: 'idle', ...named, ...(lastRun ? { lastRun } : {}), busy: reply.more ?? false }
     } else {
       // Still going, waiting on a person there, or about to start (`pending`).
       state = { state: 'running', ...named, ...(reply.run?.runId ? { runId: reply.run.runId } : {}), busy: true }

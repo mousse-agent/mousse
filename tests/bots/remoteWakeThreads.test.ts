@@ -128,4 +128,18 @@ describe('a bot wake on a thread on another computer', () => {
     expect(seen).toEqual([true, false])
     threads.stop()
   })
+
+  it('a run that started and ended between two reads is the thread\'s last one, once that computer names it', async () => {
+    const id = 'nod_7xwp4dj8cje2ccefp29rcjnxs4:t1'
+    const { threads, ended } = follower([
+      { status: 'timeout', run: { runId: 'r9', status: 'running' } },
+      { status: 'finished', run: { runId: 'r9', status: 'completed' }, more: true },
+      { status: 'idle', more: true, lastRun: { runId: 'r9', status: 'completed' } },
+      { status: 'idle', more: false, lastRun: { runId: 'r10', status: 'failed' } }
+    ])
+    await threads.prime(id, 'local')
+    await until(() => ended.mock.calls.length >= 2)
+    expect(threads.state(id)).toMatchObject({ state: 'idle', busy: false, lastRun: { runId: 'r10', status: 'failed' } })
+    threads.stop()
+  })
 })
