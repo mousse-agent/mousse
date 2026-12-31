@@ -11,7 +11,7 @@ app.setPath('userData', process.env.TEST_BROWSER_HOME!)
 
 const PAGE = (path: string) => `<!doctype html><title>${path}</title><body style="height:4000px">
 <form method="post" action="/answer"><input id="field" value="${path === '/prefilled' ? 'given' : ''}"><textarea id="note"></textarea></form><input id="search" type="search">
-<div id="editor" contenteditable></div><iframe sandbox src="/frame"></iframe>
+<div id="editor" contenteditable></div><div id="mentions" role="combobox" contenteditable></div><iframe sandbox src="/frame"></iframe>
 <script>
   if (location.pathname === '/guarded') onbeforeunload = (event) => event.preventDefault()
   // As React does: what is typed becomes the field's own default.
@@ -41,7 +41,8 @@ app.whenReady().then(async () => {
   const window = new BrowserWindow({ show: false, width: 800, height: 600 })
   const held = new Set<string>()
   const closed: string[] = []
-  const tabs = new NativeTabs({ mayUnload: (id) => !held.has(id), closed: (id) => closed.push(id) })
+  const popups: string[] = []
+  const tabs = new NativeTabs({ mayUnload: (id) => !held.has(id), closed: (id) => closed.push(id), popup: (_opener, id) => popups.push(id) })
   const owner = { profileId: 'p1', threadId: 'one', session: { kind: 'thread' as const } }
   const later = () => tabs.unloadIdle(Date.now() + UNLOAD_AFTER_MS)
   const js = (id: string, code: string) => tabs.contents(id).executeJavaScript(code)
@@ -115,13 +116,31 @@ app.whenReady().then(async () => {
   await later()
   assert.equal(tabs.unloaded(words), true, 'once the words are gone it may go')
   await stay('/editor', 'words typed in an editor', (id) => type(id, 'editor'))
+  await stay('/mentions', 'words typed in an editor that suggests names', (id) => type(id, 'mentions'))
   await stay('/guarded', 'a page that objects to being left', (id) => tabs.input(id, tabs.documentVersion(id), { kind: 'click', x: 0.9, y: 0.9 }))
-  await stay('/form', "a form's answer", async (id) => {
-    await js(id, 'document.forms[0].submit()')
-    await until(() => tabs.info(id).title === '/answer' && !tabs.info(id).loading, 'the answer')
-    await new Promise((resolve) => setTimeout(resolve, 300))
-  })
-  assert.equal(asked.filter((entry) => entry.endsWith('/answer')).join(), 'POST /answer')
+  for (const enctype of ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'])
+    await stay('/form', `the answer to a ${enctype} form`, async (id) => {
+      await js(id, `document.forms[0].enctype = '${enctype}'; document.forms[0].submit()`)
+      await until(() => tabs.info(id).title === '/answer' && !tabs.info(id).loading, 'the answer')
+      await new Promise((resolve) => setTimeout(resolve, 300))
+    })
+  assert.equal(asked.filter((entry) => entry.endsWith('/answer')).join(), 'POST /answer,POST /answer,POST /answer')
+
+  // A page and the tab it opened stay while they can reach each other, as a sign-in and the page it is for.
+  const opens = async (path: string, features: string) => {
+    const from = await open(path)
+    await tabs.contents(from).executeJavaScript(`window.open('/opened', '_blank'${features}); true`, true)
+    const to = popups.at(-1)!
+    await until(() => tabs.info(to).title === '/opened' && !tabs.info(to).loading, 'the opened page')
+    await later()
+    return [from, to]
+  }
+  const [from, to] = await opens('/signs-in', '')
+  assert.deepEqual([tabs.unloaded(from!), tabs.unloaded(to!)], [false, false], 'pages that can reach each other')
+  tabs.close(from!)
+  await until(async () => (await later(), tabs.unloaded(to!)), 'the opened page to go once the one that opened it is closed')
+  const [apart, other] = await opens('/links', ", 'noopener'")
+  assert.deepEqual([tabs.unloaded(apart!), tabs.unloaded(other!)], [true, true], 'pages that never could')
   const given = await open('/prefilled')
   await tabs.input(given, tabs.documentVersion(given), { kind: 'click', x: 0.9, y: 0.9 })
   await later()

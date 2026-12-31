@@ -382,8 +382,8 @@ export type BrowserHostRequestMessage = {
 /**
  * Who controls a live tab, as main is told: nobody (`idle`), an agent's run, the agent waiting on a person to act
  * (`asked`, with `asks`), a person (`person`; `lease` names the desktop surface of this host session that holds it,
- * absent for a person on another device), `paused` after the person who interrupted a run left, or `closed`. Never
- * names a run or a remote connection.
+ * absent for a person on another device; `interrupted` when a run waits for them to give it back), `paused` after the
+ * person who interrupted a run left, or `closed`. Never names a run or a remote connection.
  */
 export type BrowserTabHolder = 'idle' | 'agent' | 'asked' | 'person' | 'paused' | 'closed'
 
@@ -392,6 +392,7 @@ export interface BrowserHostTabControl {
   epoch: number
   holder: BrowserTabHolder
   lease?: string
+  interrupted?: true
   /** What the agent asked a person to do in this tab when `holder === 'asked'`. */
   asks?: string
 }
@@ -650,15 +651,17 @@ export function isValidBrowserLease(value: unknown): value is string {
 }
 
 export function parseBrowserHostTabControl(value: unknown): BrowserHostTabControl | null {
-  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['kind', 'hostSessionId', 'tabId', 'epoch', 'holder', 'lease', 'asks'])) return null
+  if (!isPlainRecord(value) || !hasOnlyKeys(value, ['kind', 'hostSessionId', 'tabId', 'epoch', 'holder', 'lease', 'interrupted', 'asks'])) return null
   if (!isValidBrowserTabId(value.tabId) || !isPositiveInt(value.epoch) || typeof value.holder !== 'string' || !HOLDERS.has(value.holder)) return null
   if (value.lease !== undefined && (value.holder !== 'person' || !isValidBrowserLease(value.lease))) return null
+  if (value.interrupted !== undefined && (value.holder !== 'person' || value.interrupted !== true)) return null
   if (value.asks !== undefined && (value.holder !== 'asked' || typeof value.asks !== 'string' || value.asks.length === 0 || value.asks.length > BROWSER_TAB_ASK_MAX_LENGTH)) return null
   return {
     tabId: value.tabId,
     epoch: value.epoch,
     holder: value.holder as BrowserTabHolder,
     ...(value.lease !== undefined ? { lease: value.lease } : {}),
+    ...(value.interrupted ? { interrupted: true as const } : {}),
     ...(value.asks !== undefined ? { asks: value.asks } : {})
   }
 }

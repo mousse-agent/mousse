@@ -199,7 +199,9 @@ export class NativeBrowserHost {
       mayOpenPage: (openerId) => this.mayOpenPage(openerId),
       mayUnload: (id) => {
         const control = this.controls.get(id)
-        return !control || (!control.asks && (control.holder === 'idle' || control.holder === 'person'))
+        if (!control || control.holder === 'idle') return true
+        // Theirs only because they used it here. One on another device, or whom a run waits for, still needs the page.
+        return control.holder === 'person' && control.lease !== undefined && !control.interrupted
       },
       changed: (id) => this.push(this.registry?.ownerOf(id)),
       pageRefused: (openerId) => this.notice(this.registry?.ownerOf(openerId), 'error', 'Too many tabs are open here. Close some to open more.'),

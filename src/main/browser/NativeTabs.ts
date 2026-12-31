@@ -324,14 +324,14 @@ const READING_KEYS: ReadonlySet<string> = new Set(['Shift', 'Control', 'Alt', 'M
  * Whether this document holds something that a reload could lose: words stand in a field, a file is chosen, or it objects
  * to being left (`beforeunload`, which editors and uploads use). `typed`: someone typed in the page, so any words count;
  * else only those the page did not come with. (Some pages, React's among them, make typed words the field's own default.)
- * A search box does not count: its words stay long after the search. Open shadow roots are looked into.
+ * A search field does not count: its words stay long after the search. Open shadow roots are looked into.
  */
 const holdsWorkScript = (typed: boolean): string => `((typed) => {
   const wordless = ['hidden', 'search', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color'];
   const held = (el) => {
-    if (/^(searchbox|combobox)$/.test(el.getAttribute('role') || '')) return false;
     if (el.tagName === 'INPUT' && el.type === 'file') return el.files.length > 0;
-    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !wordless.includes(el.type))) return el.value !== '' && (typed || el.value !== el.defaultValue);
+    if (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !wordless.includes(el.type)))
+      return el.value !== '' && (typed || el.value !== el.defaultValue) && !el.closest('search, [role="search"], [role="searchbox"]');
     return typed && el.isContentEditable && el.textContent.trim() !== '';
   };
   const holds = (root) => {
@@ -349,7 +349,7 @@ const holdsWorkScript = (typed: boolean): string => `((typed) => {
 /** Whether a history entry is the answer to a submitted form: loading it again asks for another page. */
 function answersForm(entry: NavigationEntry | undefined): boolean {
   const state = Buffer.from(entry?.pageState ?? '', 'base64')
-  return ['application/x-www-form-urlencoded', 'multipart/form-data'].some((type) => state.includes(Buffer.from(type, 'utf16le')))
+  return ['application/x-www-form-urlencoded', 'multipart/form-data', 'text/plain'].some((type) => state.includes(Buffer.from(type, 'utf16le')))
 }
 
 /** Focus changes counted within one document; the document version counts above them, so generations only rise. */
@@ -979,8 +979,8 @@ export class NativeTabs {
   /**
    * Unloads the pages nobody needed for `UNLOAD_AFTER_MS`, to free their memory. The tab stays, with its address, title,
    * icon and history; `awake` loads the page again, scrolled where it was. A page stays loaded while it is shown, held,
-   * watched, playing or downloading, while a sign-in window and its opener need each other, and when loading it again
-   * could lose something (`holdsWork`) or bring another page (`answersForm`).
+   * watched, playing or downloading, while it and a page it opened can reach each other (`linked`, as a sign-in and the
+   * page it is for), and when loading it again could lose something (`holdsWork`) or bring another page (`answersForm`).
    */
   async unloadIdle(now = Date.now()): Promise<void> {
     await Promise.all([...this.tabs].map(async ([id, tab]) => {
@@ -997,7 +997,8 @@ export class NativeTabs {
   private idle(id: string, tab: Tab, now: number): boolean {
     if (this.tabs.get(id) !== tab || tab.unloaded || now - tab.usedAt < UNLOAD_AFTER_MS) return false
     if (this.onScreen(id) || tab.pageSize || tab.pressed || tab.downloading || this.captures.has(tab) || this.inputs.has(tab) || this.hiddenSurfaces.has(tab)) return false
-    if (tab.tied || [...this.tabs.values()].some((other) => other.tied && other.openerId === id)) return false
+    const linked = (child: Tab) => !child.unloaded && (child.tied || !!child.view.webContents.opener)
+    if (linked(tab) || [...this.tabs.values()].some((other) => other.openerId === id && linked(other))) return false
     const page = tab.view.webContents
     return !page.isDestroyed() && !page.isLoading() && !page.isCurrentlyAudible() && !page.isDevToolsOpened() && this.events.mayUnload?.(id) !== false
   }
