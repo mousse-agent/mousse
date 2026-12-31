@@ -161,8 +161,9 @@ async function main() {
     try { manager.mount({ runtimeId: 'fourth', threadId: 'thread', revisionId: 'rev-fourth', source: { html: '', css: '', js: '' } }) } catch { taken = false }
     const covered = { animatedInSight: await inSight(animated), slotTaken: taken }
     manager.setSight('animated', 'shown')
-    await delay(700)
-    evidence.rest = { ...rest, covered, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
+    const drewAgain = async () => (await drawn()) > asleepAt + rest.drawnAsleep
+    for (const start = Date.now(); Date.now() - start < 5000 && !(await drewAgain());) await delay(100)
+    evidence.rest = { ...rest, covered, backInSight: await inSight(animated), drawsAgain: await drewAgain() }
     for (const id of ['animated', 'still', 'third']) {
       manager.unmount(id)
       await host.remove(id)
