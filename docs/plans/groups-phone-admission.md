@@ -39,6 +39,8 @@ A phone can crash after saving the ID but before sending the request. For an aut
 
 Before acknowledging a request, durably reserve its ID and exact intent digest in the owner journal with the caller binding and a fixed ten-minute deadline. Keep the filled sheet in memory. An identical retry returns current state without another prompt or extending the deadline. Changed intent conflicts. The list supplements recovery of unresolved requests. A disconnected phone queries status with the same ID.
 
+Adding the bot changes rights in the Group, which ends the session that adds it, often before its answer is read. The computer then looks for the bot in a new session with every check of its own, as it does after a start, and runs it. It does not wait for the phone to ask: the phone may be put away.
+
 Serialize confirmation, expiry, refusal and restart recovery with native admission. If the computer loses the unconfirmed sheet, close the reservation. On decline, failed system confirmation, stale choices or expiry, require durable terminal exclusion before reporting refusal. All entry points, including delayed local window retries, must honor that exclusion. Journal absence alone proves nothing. If submission may have started, reconcile the original operation under D7. While uncertain, keep the bot inactive and report unknown. Reconcile before accepting new work after restore. Preserve terminal evidence against rollback and replay. Require a new ID and fresh review for changed choices.
 
 ## Release evidence

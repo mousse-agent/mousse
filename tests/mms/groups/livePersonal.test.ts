@@ -48,11 +48,11 @@ async function fixture(rights: Record<string, unknown> = {}) {
       default: throw Error(op)
     }
   })
-  const admitted = vi.fn(async () => {})
+  const admitted = vi.fn(async () => {}), seek = vi.fn(), session = { current: true }
   const { phone, port } = await livePersonal({
     profileId: 'p', groupId, methods: [...admissionOps, ...phoneOps, 'groups.rights.read', 'groups.rights.save'],
-    lifetime: new AbortController().signal, send, current: () => true
-  }, { admitted, chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
+    lifetime: new AbortController().signal, send, current: () => session.current
+  }, { admitted, seek, chat: { list: () => ({ bots: [{ id: 'pip', name: 'Pip', look: { colour: 'teal', accessory: 'glasses' } }] }) },
     choices: async () => ({ skills: [skill], calendars: [], enabled: ['answer'] }) })
   const local = personalManagement('p', groupId, port, {})
   async function queue() {
@@ -65,7 +65,7 @@ async function fixture(rights: Record<string, unknown> = {}) {
     const { reviewId, digest } = requests[0]!
     return () => reviews.handlers['groups.phone.review.confirm']({ groupId, reviewId, digest })
   }
-  return { send, queue, skill, identity, period, local, reviews, admitted, port, commit: () => { committed = true } }
+  return { send, queue, skill, identity, period, local, reviews, admitted, seek, session, port, commit: () => { committed = true } }
 }
 
 it.each(['current', 'missing', 'other operation', 'other owner'])('recovers a lost add only with a matching owner projection (%s)', async when => {
@@ -98,6 +98,26 @@ it('keeps a committed desktop or phone admission when the responder has no model
     }
     expect(admitted).toHaveBeenCalledTimes(1)
   }
+})
+
+it('looks for a bot that a phone added when the add itself ended this session', async () => {
+  const { queue, send, session, admitted, seek } = await fixture()
+  const confirm = await queue()
+  const plain = send.getMockImplementation()!
+  // The Group tells of the new rights before it answers.
+  send.mockImplementation(async (op, params) => {
+    if (op === 'groups.personal.phone.confirm') session.current = false
+    return plain(op, params)
+  })
+  await expect(confirm()).rejects.toMatchObject({ code: 'not_available' })
+  expect(admitted).not.toHaveBeenCalled()
+  expect(seek).toHaveBeenCalledTimes(1)
+})
+
+it('looks for none when the bot was started here', async () => {
+  const { queue, admitted, seek } = await fixture()
+  expect(await (await queue())()).toEqual({ state: 'added', botId })
+  expect([admitted.mock.calls.length, seek.mock.calls.length]).toEqual([1, 0])
 })
 
 it('hides the committed result if the login changes while the responder starts', async () => {

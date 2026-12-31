@@ -21,6 +21,8 @@ export type PersonalProfile = Pick<PersonalManagementPort, 'chat'> & Pick<Native
   botAnswers?: BotAnswersLookup
   drafts?: ReturnType<typeof import('./approvalDraftWorker').profileDrafts>
   admitted?(binding: PersonalBinding): Promise<void>
+  /** Looks, in sessions of its own, for this person's bots that are in a Group and don't run here yet. */
+  seek?(): void
   calendarOwner?: CalendarOwner
 }
 export type PersonalBinding = {
@@ -310,16 +312,23 @@ export async function livePersonal(live: Live, profile: PersonalProfile) {
         check(hex(snapshot.nativeSnapshotId, 64))
         const add = { groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, digest,
           snapshotId: snapshot.nativeSnapshotId, rolesVersion: snapshot.rolesVersion, admission }
-        const result = await call('groups.personal.phone.confirm', {
-          groupId, opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
-        }, signal, authorized)
-        auth.check()
-        if (result.state === 'added' && hex(result.botId)) await startResponder({
-          groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, admission,
-          botId: result.botId, memberId, epoch: initial.epoch, owner: initial.owner
-        }, signal)
-        auth.check()
-        return phoneOutcome(result)
+        try {
+          const result = await call('groups.personal.phone.confirm', {
+            groupId, opId, phoneIdentity: auth.deviceId, binding: auth.binding, add
+          }, signal, authorized)
+          auth.check()
+          if (result.state === 'added' && hex(result.botId)) await startResponder({
+            groupId, channelId: input.channelId, mousseBotId: input.mousseBotId, opId, admission,
+            botId: result.botId, memberId, epoch: initial.epoch, owner: initial.owner
+          }, signal)
+          auth.check()
+          return phoneOutcome(result)
+        } catch (error) {
+          // The add is a change of rights itself, and that ends this session. The bot can be in the Group by now, and
+          // nobody else starts it: the phone may be put away.
+          profile.seek?.()
+          throw error
+        }
       }
     }, method, raw)
   }
