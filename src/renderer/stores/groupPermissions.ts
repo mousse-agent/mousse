@@ -399,8 +399,8 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
 const never = () => () => {}
 /**
  * The messages come first. True once those of the Group on screen, as it is now, are there, or where none are shown:
- * in its settings. Until then nobody asks what works there, or in another Group (`groupId`). Another one does not wait
- * where none is open, or for one that can't be read now.
+ * in its settings. Until then nobody asks what works there, or in another Group (`groupId`, none for what is of all).
+ * Nobody waits where none is open, and the others not for one that can't be read now.
  */
 function useMessagesIn(groupId: string | undefined): boolean {
   const chat = useGroupsStore((s) => s.chat)
@@ -414,7 +414,7 @@ function useMessagesIn(groupId: string | undefined): boolean {
     const { read, told } = chat.store.getState()
     return !!read && read.group.groupId === open && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
   })
-  return there || settings || (open !== groupId && (open === undefined || unread || failed))
+  return there || settings || open === undefined || (open !== groupId && (unread || failed))
 }
 
 /** Reads that show nothing private and keep an open dialog, with what is being written in it, while the word on it is renewed. */

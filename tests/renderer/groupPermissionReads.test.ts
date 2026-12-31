@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from './testAct'
 
 const permissions = await import('../../src/renderer/stores/groupPermissions')
+const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root
 let asked: ((methods: string[]) => Promise<void>)[]
@@ -235,6 +236,30 @@ it('shows a revised card in place of the one it was made from, and leaves the ot
   // One that kept its ID is only brought up to date.
   await act(async () => permissions.showCard(card('b', 'b, newer')))
   expect(host.textContent).toBe('a2,b, newer')
+})
+
+it('asks for the approvals at once where no channel is open, and else after its messages', async () => {
+  let asked = 0
+  permissions.linkPermissions((async () => (asked++, { cards: [], agreements: [] })) as never, ['groups.approvals.list'])
+  const Cards = () => (permissions.useApprovals(), null)
+  const group = { groupId: 'atlas', revision: '1' }
+  let read: object | undefined
+  const told = new Set<() => void>()
+  const store = { getState: () => ({ read }), subscribe: (listener: () => void) => (told.add(listener), () => told.delete(listener)) }
+  const shown = (target?: object) => act(async () => useGroupsStore.setState({ chat: { store } as never, target: (target ?? null) as never, view: null }))
+  await shown({ groupId: 'atlas', channelId: 'design' })
+  await act(async () => root.render(createElement(Cards)))
+  expect(asked).toBe(0)
+  read = { group }
+  await act(async () => told.forEach((listener) => listener()))
+  expect(asked).toBe(1)
+  await act(async () => root.render(null))
+  read = undefined
+  permissions.resetPermissions()
+  await shown()
+  await act(async () => root.render(createElement(Cards)))
+  expect(asked).toBe(2)
+  useGroupsStore.setState({ chat: null })
 })
 
 it('keeps the ID of a change that may have gone through when the person does not confirm the next try', async () => {
