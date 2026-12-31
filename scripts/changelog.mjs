@@ -115,24 +115,51 @@ function releasedLines({ git, file, lines, listed }) {
       if (!/^0+$/.test(commit)) commitByLine.set(at, commit)
     }
   }
-  const byCommit = new Map()
+  const releaseOf = firstReleases(git, listed)
+  const dates = new Map()
   const result = new Map()
   for (const line of lines) {
-    const sha = commitByLine.get(line)
-    if (!sha) continue
-    if (!byCommit.has(sha)) {
-      const tags = git(['tag', '--list', 'v*', '--contains', sha])
-        .split('\n')
-        .map((tag) => tag.trim().replace(/^v/, ''))
-        .filter((version) => VERSION.test(version) && listed(version))
-        .sort(compareVersions)
-      const version = tags[0]
-      byCommit.set(sha, version ? { version, date: releaseDate(git, version) } : null)
-    }
-    const found = byCommit.get(sha)
-    if (found) result.set(line, found)
+    const version = releaseOf.get(commitByLine.get(line))
+    if (!version) continue
+    if (!dates.has(version)) dates.set(version, releaseDate(git, version))
+    result.set(line, { version, date: dates.get(version) })
   }
   return result
+}
+
+/**
+ * The oldest listed release that contains each commit. Reads the history once and walks it from each release, oldest
+ * first: asking git which tags contain a commit reads the history again for every commit.
+ * @param {(args: string[]) => string} git
+ * @param {(version: string) => boolean} listed
+ * @returns {Map<string, string>} version by commit; commits no listed release contains are absent
+ */
+function firstReleases(git, listed) {
+  const releases = []
+  for (const row of git(['for-each-ref', '--format=%(refname:lstrip=2) %(objectname) %(*objectname)', 'refs/tags/v*']).split('\n')) {
+    const [tag, object, tagged] = row.split(' ')
+    const version = tag.replace(/^v/, '')
+    // An annotated tag names its commit second.
+    if (VERSION.test(version) && listed(version)) releases.push({ version, commit: tagged || object })
+  }
+  const found = new Map()
+  if (!releases.length) return found
+  const parents = new Map()
+  for (const row of git(['rev-list', '--parents', '--tags=v*']).split('\n')) {
+    const [commit, ...rest] = row.split(' ')
+    if (commit) parents.set(commit, rest)
+  }
+  releases.sort((a, b) => compareVersions(a.version, b.version))
+  for (const { version, commit } of releases) {
+    const next = [commit]
+    while (next.length) {
+      const at = next.pop()
+      if (found.has(at)) continue
+      found.set(at, version)
+      next.push(...(parents.get(at) ?? []))
+    }
+  }
+  return found
 }
 
 /** A nightly's build day is in its version; a stable release's is its tagged commit's day. */
