@@ -206,8 +206,9 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
 ### Naming people, bots and everyone
 
 Type `@` in a message box for one list of the people who can read the channel and the bots in it. Whose name fits best comes
-first, then who wrote there last. You are not in it yourself. Enter, Tab or a click picks. The name is then marked in
-the box, as it will be in the message: with the face, in its colour. Change a letter of it and it is only a word.
+first, then who wrote there last. You are not in it yourself, and it shows the best 50. Typing goes on into a second
+name, as in "@anna b". Enter, Tab or a click picks. The name is then marked in the box, as it will be in the message: with
+the face, in its colour. Change a letter of it and it is only a word.
 
 - A person is also named when you type the whole name and go on, as long as nobody else there has that name. A bot is not:
   it starts to work when it is named, so only a pick asks it. A pasted name names nobody.

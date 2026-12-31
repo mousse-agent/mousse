@@ -74,6 +74,18 @@ it('keeps the list as it is while a message comes', async () => {
   expect(offered().slice(0, 2)).toEqual(['Sam', 'Lee'])
 })
 
+it('goes on through the words of a name', async () => {
+  await open({ bots: [{ ...OWL, name: 'Night Owl' }, { ...OWL, botId: 'day', name: 'Night Day' }], messages: TALK })
+  await write(box(), '@night ')
+  expect(offered()).toEqual(['Night DayYour bot', 'Night OwlYour bot'])
+  await write(box(), 'o')
+  expect(offered()).toEqual(['Night OwlYour bot'])
+  await key(box(), 'Enter')
+  expect([box().value, named()]).toEqual(['@Night Owl ', ['Night Owl']])
+  await write(box(), '@night is')
+  expect(offered()).toEqual([])
+})
+
 it('names a person whose whole name was typed, and never a bot', async () => {
   await open({ bots: [OWL], messages: TALK })
   await write(box(), '@sam, ask @Owl or @le ')

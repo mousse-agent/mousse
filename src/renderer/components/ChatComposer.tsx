@@ -751,6 +751,8 @@ export function ChatComposer({
   threadTagsOnRef.current = threadTagRefusal !== undefined
   const reviewOnRef = useRef(false)
   reviewOnRef.current = review !== undefined
+  const groupMentionsRef = useRef(groupMentions)
+  groupMentionsRef.current = groupMentions
   const setCaret = useCallback((next: number, value = inputValueRef.current) => {
     caretRef.current = next
     const inQuery = (at: number) =>
@@ -758,7 +760,8 @@ export function ChatComposer({
       findSlashQueryAtCaret(value, at) !== null ||
       findEmojiQueryAtCaret(value, at) !== null ||
       (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
-      (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null)
+      (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null) ||
+      !!groupMentionsRef.current?.further(value, at)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
     if (next === mentionCaretRef.current) return
     mentionCaretRef.current = next
@@ -933,7 +936,7 @@ export function ChatComposer({
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
   const mentionQuery = !disabled && !readOnly && skillsPickerQuery === null
-    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null)
+    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : groupMentions?.further(input, caret) ?? null)
     : null
   const mentionScopeKey = mentionScope?.scopeKey
   currentMentionRef.current = { scopeKey: mentionScopeKey ?? '', query: mentionQuery?.query ?? '' }

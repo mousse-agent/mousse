@@ -9,7 +9,12 @@ import { sameNames } from './sameNames'
 
 /** The rows a list shows: a Group has no limit on people, and typing on is quicker than scrolling. */
 const MOST_ROWS = 50
+/** Longer than anybody types to find a name. */
+const LONGEST_QUERY = 80
 const plain = (words: string) => words.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+
+/** Where a name may begin: as `@` does everywhere (`findMentionQueryAtCaret`). */
+const begins = (text: string, at: number) => !at || /[\s([{"']/u.test(text[at - 1]!)
 
 /** The messages a box is under, the nearest last: who wrote there last is likely meant. Asked for as the list opens. */
 type Said = () => readonly { memberId: string; botId?: string }[]
@@ -51,6 +56,13 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
     [draft, known, group]
   )
   const composer: ComposerNames = {
+    further(text, caret) {
+      const index = text.lastIndexOf('@', caret - 1)
+      if (index < 0 || caret - index > LONGEST_QUERY || !begins(text, index)) return null
+      const query = text.slice(index + 1, caret)
+      const wanted = plain(query)
+      return query.includes(' ') && offered.some((one) => plain(one.name).startsWith(wanted)) ? { index, query } : null
+    },
     offer: (query) => likeliest(offered, query, said).map((one): NameRow => {
       const id = namedId(one)
       return { id, name: one.name, description: [about(one, view), marks.get(id)].filter(Boolean).join(' · '), face: 'everyone' in one ? <Users size={14} /> : namedLook(id, group)?.face?.(18) }
@@ -61,7 +73,7 @@ export function useGroupMentions(view: GroupView, draft: GroupDraft, edit: (text
       const one = fits.sort((a, b) => b.name.length - a.name.length)[0]
       if (!one || marks.has(namedId(one))) return undefined
       const start = end - one.name.length - 1
-      return !start || /[\s([{"']/u.test(text[start - 1]!) ? { start, end, id: namedId(one), name: one.name } : undefined
+      return begins(text, start) ? { start, end, id: namedId(one), name: one.name } : undefined
     },
     picked,
     pick: (text, { start, end }, id) => edit(text, { ...known.get(id)!, start, end })
