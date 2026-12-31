@@ -83,19 +83,34 @@ it('knows nothing after a failed check, and never keeps the answer to an older o
   await first
   expect(offered()).toBe(true)
 
-  // Another account signed in while it was asked: it is asked again, not taken over.
-  hold.release = undefined
-  hold.method = 'groups.files.offered'
-  const second = files.ask('g')
-  await until(() => expect(hold.release).toBeDefined())
+})
+
+it('never shows what a Group answered the account before', async () => {
+  const answers: Array<{ resolve(value: { offered: boolean }): void; reject(error: Error): void }> = []
+  const files = createGroupFiles((() => new Promise((resolve, reject) => answers.push({ resolve, reject }))) as never)
+  const seen: unknown[] = []
+  files.store.subscribe((s) => seen.push(s.offered.get('g')))
+  const asked = files.ask('g')
   files.forget()
-  hold.method = undefined
-  fail.set('groups.files.offered', 'access_denied')
-  hold.release!()
-  await second
-  expect(offered()).toBe(true)
-  files.forget()
-  expect(offered()).toBeUndefined()
+  answers[0]!.resolve({ offered: true })
+  await until(() => expect(answers).toHaveLength(2))
+  answers[1]!.reject(coded('access_denied'))
+  await asked
+  expect(seen).not.toContain(true)
+})
+
+it('takes a good answer although messages keep coming, and asks once more only after a failed one', async () => {
+  const answers: Array<{ resolve(value: { offered: boolean }): void; reject(error: Error): void }> = []
+  const files = createGroupFiles((() => new Promise((resolve, reject) => answers.push({ resolve, reject }))) as never)
+  const asked = files.ask('g')
+  void files.ask('g', true)
+  answers[0]!.reject(coded('unavailable'))
+  await until(() => expect(answers).toHaveLength(2))
+  void files.ask('g', true)
+  answers[1]!.resolve({ offered: true })
+  await asked
+  expect(answers).toHaveLength(2)
+  expect(files.store.getState().offered.get('g')).toBe(true)
 })
 
 it('is ready only once every file is, and hands over exactly those', async () => {
