@@ -34,7 +34,8 @@ export type Origin = {
 }
 
 /**
- * The task that stands for the work among the shared ones: one for each, made under its ID by the same bot each time.
+ * The task that stands for the work among the shared ones: one for each, made under its ID by the same bot each time, and
+ * only once the Group has the message. Work that is dropped before then leaves no task, and no word anywhere.
  * `want`: what it should say by now. It is dropped here once it says how the work ended.
  */
 export type TaskLink = { id: string; by: string; to: HandoffSeat; title: string; want: 'working' | 'done' | 'blocked'; note?: string; itemId?: string; said?: 'working'; tries: number }
@@ -48,6 +49,8 @@ export type Item = {
   to: HandoffSeat
   /** Written for that channel alone (`ChannelHandoffs.write`). Absent until then, and gone once it is settled. */
   text?: string
+  /** What its task is called once the Group has the message. */
+  title?: string
   state: 'asking' | 'waiting' | 'sent' | 'settled'
   /** `to`: a manager by its bot ID, or the owner. It counts for this version of the reporting lines alone. */
   ask?: { to: string; version: number; digest: string; since: number }
