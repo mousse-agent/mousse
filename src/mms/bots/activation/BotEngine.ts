@@ -8679,7 +8679,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // A steer that carried none of the owner's messages (the pack again after a compaction, a subagent's end) asked
       // for no answer: its cut is not one.
       const steered = this.steeredChats.get(row.id) === main.n
-      const cut = Boolean(placeholder?.cut) || (steered && (this.cutReplies.get(row.id) === main.n || (text !== undefined && !text.trim() && !this.respondedSince(row, main.n))))
+      const cut = Boolean(placeholder?.cut) || (steered && (this.cutReplies.get(row.id) === main.n || (text !== undefined && !this.respondedSince(row, main.n, text))))
       const unanswered = cut && row.lane === 'chat' && !reload && run.status === 'completed' && memoryLaneOf(row) === 'chat'
       const retryUnanswered = unanswered && !this.store.dispatches(row.id).some((dispatch) => dispatch.send.unanswered)
       // A report on a saved owner request that is out of date already is held back, and the work goes on to write it again:
@@ -8855,12 +8855,15 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** Whether chat turn `row` showed its owner anything after the newest message of theirs it read, or is about to: a question, a card, work it started. */
-  private respondedSince(row: BotActivationRow, n: number): boolean {
+  private respondedSince(row: BotActivationRow, n: number, text: string): boolean {
     const read = this.readOwnerMessages(row.id)[0]
-    return !read || hasReplyCards(row.id) || this.store.activationQuestions(row.id).some((question) => question.status === 'open' && question.messageId === null) ||
+    if (!read) return true
+    const answers = (since?: string) => !since || this.answeredOwnerMessageOf(row.id, since) === read
+    return (Boolean(text.trim()) && answers(this.replyRows.get(`${row.id}:${n}`)?.since)) || hasReplyCards(row.id) ||
+      this.store.activationQuestions(row.id).some((question) => question.status === 'open' && question.messageId === null && answers(question.createdAt)) ||
       (this.drained.get(`${row.id}:${n}`) ?? []).some((chip) => WORK_STARTED_CHIPS.has(chip.text)) ||
       this.store.escalations({ activationId: row.id, status: 'open' }).length > 0 ||
-      this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND seq > (SELECT seq FROM bot_messages WHERE id = ?)", row.id, read) !== undefined
+      this.store.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' AND reply_to = ?", row.id, read) !== undefined
   }
 
   /**
@@ -9071,7 +9074,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const watcherRequest = requests.size === 1 ? wakes[0]?.replyTo : undefined
     // Work answers the owner's message that asked for it while the chat still has it (a /clear removes it).
     const workRequest = row.trigger.kind === 'work' && row.trigger.replyTo && this.store.message(row.trigger.replyTo) ? row.trigger.replyTo : undefined
-    const replyTo = row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id, replyRow?.since) ?? watcherRequest : workRequest
+    const since = replyRow?.since ?? (!body ? questions[0]?.createdAt : undefined)
+    const replyTo = row.lane === 'chat' ? this.answeredOwnerMessageOf(row.id, since) ?? watcherRequest : workRequest
     try {
       this.store.db.transaction(() => {
         const id = `bm_${row.id}_d${dispatch.n}`
@@ -9095,7 +9099,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           activationId: row.id,
           lane: row.lane,
           threadId: dispatch.threadId,
-          ...(replyRow ? { transcriptMessageId: replyRow.messageId, since: replyRow.since } : {})
+          ...(replyRow ? { transcriptMessageId: replyRow.messageId } : {}), ...(since ? { since } : {})
         })
         if (reopened.length) this.ownerAsks.reopen(this.host.ownerAskMemory!, row.botId, reopened)
         const outOfDate = notFinal !== undefined || body.startsWith(STALE_REPORT_LINE)
@@ -10955,7 +10959,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // Posted already, as a step began or the owner's next message came: only the applets the turn published as it ended are new in it.
     if (text !== undefined && lastId && this.wordsPosted(row.id, lastId)) text = extractAppletParts(text, true).map((part) => part.type === 'text' ? '' : part.source).join('')
     const since = written.find((words) => words.messageId === lastId)?.since
-    if (text !== undefined && lastId) this.replyRows.set(key, { messageId: lastId, text, ...(since ? { since } : {}) })
+    if (text?.trim() && lastId) this.replyRows.set(key, { messageId: lastId, text, ...(since ? { since } : {}) })
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or
       // it is still moving on (`advance` reads them as a late text).
@@ -15094,11 +15098,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     return row ? row.id as string : undefined
   }
 
-  /** The owner's messages a chat activation holds that its turn has read, newest first; `until`: those sent by then. */
+  /** The owner's messages a chat activation holds that its turn has read, newest first; `until`: those read by then. */
   private readOwnerMessages(activationId: string, until = '~'): string[] {
     return this.store.all(`SELECT m.id FROM bot_messages m WHERE m.activation_id = ? AND m.author = 'owner' AND m.at <= ?
-      AND NOT EXISTS (SELECT 1 FROM bot_work_notes n WHERE n.from_message = m.id AND n.activation_id = m.activation_id AND n.applied_at IS NULL)
-      ORDER BY m.seq DESC`, activationId, until).map((row) => row.id as string)
+      AND NOT EXISTS (SELECT 1 FROM bot_work_notes n WHERE n.from_message = m.id AND n.activation_id = m.activation_id AND (n.applied_at IS NULL OR n.applied_at > ?))
+      ORDER BY m.seq DESC`, activationId, until, until).map((row) => row.id as string)
   }
 
   /**

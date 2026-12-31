@@ -211,6 +211,21 @@ describe('every answer stays where it was read', () => {
     expect(chat()).toEqual([...before, 'B: The roof costs five. → And the roof?'])
   })
 
+  it.each(['question', 'text'] as const)('a %s begun before the turn read the follow-up cannot answer it', async (kind) => {
+    const running = await turn((await owner('Plan?')).activationId!)
+    await owner('Roof?')
+    const line = kind === 'text' ? running.begins('Ten.') : undefined
+    if (!line) f.bots.askOwner(botId, running.activationId, [{ spec: { question: 'Book?', choices: [{ label: 'Yes' }, { label: 'No' }], other: false } }])
+    running.reads()
+    line?.done()
+    await running.ends()
+    expect(chatOf(f, botId).at(-1)?.replyTo?.text).toBe('Plan?')
+    const next = await turn(running.activationId, 2)
+    next.says('Five.')
+    await next.ends()
+    expect(chat().at(-1)).toBe('B: Five. → Roof?')
+  })
+
   it('a turn that has nothing to add ends on what it said, and is not sent on', async () => {
     const running = await turn((await owner('What does the plan cost?')).activationId!)
     running.says('The plan costs ten.')
