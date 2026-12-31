@@ -16,6 +16,7 @@ import { useChatsStore } from '../../../src/renderer/stores/chatsStore'
 import { useGroupsStore, type Panel } from '../../../src/renderer/stores/groupsStore'
 import { useAppStore } from '../../../src/renderer/stores/appStore'
 import { useProfileGroups } from '../../../src/renderer/stores/profileGroups'
+import type { BotReads } from '../../../src/shared/groupAccess'
 import { atlas } from './atlas'
 import { responders } from './responders'
 import { schedules } from './schedules'
@@ -152,6 +153,11 @@ if (mode.startsWith('bot')) {
     for (let i = 0; i < 40; i++)
       api.group.members.push({ memberId: (i * 7919 + 4096).toString(16).padStart(8, 'a'), name: i % 9 ? 'Person ' + i : 'Sam', role: 'member' })
 }
+// `view=bots&reads=1`: a bot of this channel that reads another one, and one elsewhere that reads this one.
+let crossReads: BotReads[] | undefined = params.has('reads') ? [
+  { botId: 'bot-0', channelId: 'general', reads: [{ channelId: 'design', also: ['sam'] }] },
+  { botId: 'bot-1', channelId: 'design', reads: [{ channelId: 'general', also: [] }] }
+] : undefined
 Object.assign(window, {
   sampleChat: chat,
   samplePermissions: asked,
@@ -163,10 +169,18 @@ Object.assign(window, {
         if (asked && method === 'groups.capabilities') return { capabilities: ['groups.list', ...asked.offered] }
         if (asked?.offered.includes(method as never)) return asked.request(method, input)
         if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
+        if (method === 'groups.access.list' && crossReads) return structuredClone({ account: 'account-mina', bots: crossReads })
+        if (method === 'groups.access.revoke' && crossReads) {
+          const { botId, channelId } = input as { botId: string; channelId: string }
+          crossReads = crossReads.map((bot) => bot.botId === botId ? { ...bot, reads: bot.reads.filter((read) => read.channelId !== channelId) } : bot)
+          return {}
+        }
         if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
+        if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
+        if (method === 'groups.reporting.read') return {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }

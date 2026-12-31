@@ -25,8 +25,10 @@ import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
+import { GROUP_ACCESS_METHODS as CHANNEL_READ_METHODS } from '../../shared/groupAccess'
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
+import { GROUP_REPORTING_METHODS } from '../../shared/groupReporting'
 import { CHANNEL_TOOLS_METHODS } from '../../shared/groupTools'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
@@ -232,6 +234,7 @@ import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionW
 import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
 import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS, needsSystemConsent } from '../../shared/groupPermissions'
 import { confirmGroupChange } from './groupConsent'
+import { GROUP_SETUP_METHODS } from '../../shared/groupSetup'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -267,7 +270,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, ...CHANNEL_TOOLS_METHODS, 'groups.server.review', 'groups.server.trust'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS, ...CHANNEL_TOOLS_METHODS])
 
 
 export interface GuiIpcServices {
@@ -346,8 +349,10 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_BOT_NOTES_METHODS,
   ...GROUPS_COMPUTER_LOCAL_METHODS,
   ...RESPONDER_METHODS,
+  ...CHANNEL_READ_METHODS,
   ...ROLLUP_METHODS,
   ...CHANNEL_SCHEDULE_METHODS,
+  ...GROUP_REPORTING_METHODS,
   ...CHANNEL_TOOLS_METHODS,
   'groups.capabilities',
   // Bots in Group info; MMS still checks what the child advertised (Rule 7).
@@ -775,8 +780,8 @@ export function registerGuiIpc(
             review.candidate = undefined
           }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
-          // Which tools a bot has is kept by Mousse, not by the Groups client that tells what it can do.
-          if (method !== 'groups.channelTools.save' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          // Mousse keeps these itself: the Groups client, which tells what it can do, knows neither.
+          if (consentMethod !== 'groups.setup.approve' && consentMethod !== 'groups.channelTools.save' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
             (await confirmGroupChange(window, candidate) && window.isFocused()))
@@ -1769,6 +1774,10 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.bots') {
         const { groupId, node } = event.data as { groupId?: string; node?: string }
         target('groups:bots', { groupId, node })
+      }
+      if (change?.kind === 'groups.setup') {
+        const { mousseBotId } = event.data as { mousseBotId?: string }
+        target('groups:setup', { mousseBotId })
       }
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten

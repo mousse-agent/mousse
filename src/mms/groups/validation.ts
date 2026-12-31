@@ -1,7 +1,7 @@
 import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups'
 import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
-import type { RollupCalls, RollupRequest } from '../../shared/groupRollups'
-import type { ChannelScheduleCalls } from '../../shared/groupSchedules'
+import { ROLLUP_SOURCES, type RollupCalls, type RollupRequest } from '../../shared/groupRollups'
+import type { ChannelScheduleCalls, ScheduleTime } from '../../shared/groupSchedules'
 import { MAX_GROUP_TOOLS, type GroupToolsCalls } from '../../shared/groupTools'
 import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
@@ -669,7 +669,7 @@ const inputs: Record<GroupMethod, Rule> = {
   'groups.info': exact(group, { includeLook: (v) => v === true }),
   'groups.channels.info': exact(channel, { shown: (v) => v === true }),
   'groups.open': exact(channel, { after: count, includeMeta: (v) => v === true, ...askSent }),
-  'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written })
+  'groups.send': sendWith({}, (v) => Array.isArray(v) && v.length > 0 && v.every(uploadId), { createdAt: written, expectedRevision: count })
 }
 export const methods = Object.keys(inputs) as GroupMethod[]
 const outputs: Record<GroupMethod, Rule> = {
@@ -1030,6 +1030,7 @@ const scheduleTime = exact({
   time: (v) => typeof v === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v),
   timeZone: isTimeZone
 })
+export const validScheduleTime = (value: unknown): value is ScheduleTime => scheduleTime(value)
 const digest: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
 const toolPart: Rule = (v) => typeof v === 'string' && !!v && v.length <= 200 && !/[\p{Cc}\p{Cs}]/u.test(v)
 const groupTool = exact({ serverId: toolPart, tool: toolPart, digest })
@@ -1055,10 +1056,11 @@ const rollupScheduleInputs = {
   'groups.rollups.schedules': exact(responderPlace),
   'groups.rollups.schedule': exact(
     { ...responderPlace, account, opId: id, instanceId: modelPart, model: modelPart, when: scheduleTime },
-    { change: exact({ id: scheduleId, revision: id }) }
+    { change: exact({ id: scheduleId, revision: id }), from: (v) => list(id, undefined, ROLLUP_SOURCES)(v) && (v as string[]).length > 0 }
   )
 } satisfies Record<Exclude<keyof RollupCalls, 'groups.rollups.create'>, Rule>
 export const validRollupScheduleInput = <M extends keyof typeof rollupScheduleInputs>(method: M, value: unknown): value is RollupCalls[M][0] =>
-  rollupScheduleInputs[method](value)
+  rollupScheduleInputs[method](value) &&
+  (method !== 'groups.rollups.schedule' || !(value as RollupCalls['groups.rollups.schedule'][0]).from?.includes((value as RollupCalls['groups.rollups.schedule'][0]).channelId))
 export const validScheduleInput = <M extends keyof ChannelScheduleCalls>(method: M, value: unknown): value is ChannelScheduleCalls[M][0] =>
   scheduleInputs[method](value)

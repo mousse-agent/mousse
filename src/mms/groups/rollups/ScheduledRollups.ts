@@ -8,10 +8,10 @@ import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { ChannelRollups } from './ChannelRollups'
-import { scheduledSummary } from './summaryFormat'
+import { channelsText, scheduledSummary } from './summaryFormat'
 
 export interface ScheduledRollupsDeps {
-  rollups: Pick<ChannelRollups, 'create'>
+  rollups: Pick<ChannelRollups, 'create' | 'across'>
   /** The model's name for people, while it can be used here. */
   label: (route: ResponderModel) => string | undefined
   /** A folder of its own. */
@@ -20,12 +20,13 @@ export interface ScheduledRollupsDeps {
 }
 
 /**
- * How far a schedule's rollups have come. `through` moves only when the Group took the words that cover up to there.
+ * How far a schedule's rollups have come: of its own channel, or of each channel it reads for this one. `through` moves only when the Group took the words that cover up to there.
  * `last`: the words of the latest occurrence, saved before they are sent, so that every try of it sends the same ones.
  * They stay when they were posted, as Mousse can stop before the scheduler noted the run and then run it again. The next
  * occurrence replaces them, so one text is kept at most.
  */
-type Progress = { through?: string; last?: { at: string; text: string; through: string } }
+type Through = string | Record<string, string>
+type Progress = { through?: Through; last?: { at: string; text: string; through: Through } }
 
 export type RollupWords = { text: string } | { nothing: true }
 
@@ -38,7 +39,11 @@ export class ScheduledRollups {
   constructor(private readonly deps: ScheduledRollupsDeps) {}
 
   offers(route: ResponderModel): boolean {
-    return this.deps.label(route) !== undefined
+    return this.name(route) !== undefined
+  }
+
+  name(route: ResponderModel): string | undefined {
+    return this.deps.label(route)
   }
 
   /** Mousse is closing: no model is waited for. */
@@ -47,15 +52,21 @@ export class ScheduledRollups {
   }
 
   /** What the occurrence due at `at` posts. Asked again for the same one, it answers with the same words. */
-  async words(jobId: string, at: string, request: RollupRequest, names: { channel: string; owner: string }, still: () => boolean): Promise<RollupWords> {
+  async words(jobId: string, at: string, request: RollupRequest & { from?: readonly string[] }, names: { channel: string; owner: string }, still: () => boolean): Promise<RollupWords> {
     const progress = this.load(jobId)
     if (progress.last?.at === at) return { text: progress.last.text }
     const label = this.deps.label(request)
     if (label === undefined) throw refusal('model_unavailable')
-    const rollup = await this.deps.rollups.create(request, this.over.signal, { after: progress.through, still })
+    const { through: before } = progress
+    const { from, ...own } = request
+    // A schedule that began to read other channels, or its own again, starts over: how far the others came says nothing here.
+    const rollup = from
+      ? await this.deps.rollups.across({ ...own, from }, this.over.signal, { after: typeof before === 'object' ? before : {}, still })
+      : await this.deps.rollups.create(own, this.over.signal, { after: typeof before === 'string' ? before : undefined, still })
     if ('nothing' in rollup) return { nothing: true }
     const { messages, partial, through } = rollup
-    const text = scheduledSummary({ ...names, messages, partial, model: label, at: new Date(at) }, rollup.text)
+    const channel = 'channels' in rollup ? channelsText(rollup.channels) : names.channel
+    const text = scheduledSummary({ ...names, channel, messages, partial, model: label, at: new Date(at) }, rollup.text)
     this.save(jobId, { ...progress, last: { at, text, through } })
     return { text }
   }

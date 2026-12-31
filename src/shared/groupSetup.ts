@@ -1,5 +1,3 @@
-import type { ResponderModel } from './groupResponders'
-
 /**
  * One owner approval for a whole Group setup: a personal bot proposes a plan, its owner reads all of it on one card, and
  * Mousse then does exactly that plan as the owner. The bot never holds a right to change a Group: it can only propose.
@@ -14,8 +12,10 @@ export const isSetupKey = (value: unknown): value is SetupKey => typeof value ==
 
 export type SetupChannel = {
   key: SetupKey
-  /** An existing channel of an existing Group. Left out: a new one. */
+  /** An existing channel of an existing Group. Left out: a new one, which only the owner can read at first. */
   channelId?: string
+  /** The Group's own channel that everyone in it reads (`general`). It has no `channelId` here, also in an existing Group. */
+  general?: true
   name: string
 }
 export type SetupBot = {
@@ -26,8 +26,8 @@ export type SetupBot = {
   channel: SetupKey
   /** What it is for in this Group, as everyone there reads it. */
   about: string
-  /** Its model there. Left out: the model it already runs on. */
-  model?: ResponderModel
+  /** Who can ask it there. Everyone: whoever reads its channel, also who joins later. */
+  askedBy: 'owner' | 'everyone'
 }
 
 /** What a personal bot proposes. `sections`: the parts other than the Group, its channels and its bots, by section ID. */
@@ -69,14 +69,20 @@ export type GroupSetup = {
   steps: SetupStep[]
   createdAt: number
 }
+/** Refusals of a setup that a window has words for: what was shown is not what it is now. */
+export const SETUP_CHANGED = 'setup_changed'
 
 /** For a local window alone. A bot, an agent's thread and another device reach none of these. */
 export type GroupSetupCalls = {
-  'groups.setup.list': [{ mousseBotId?: string }, { setups: GroupSetup[] }]
+  /** Of one personal bot, newest first. */
+  'groups.setup.list': [{ mousseBotId: string }, { setups: GroupSetup[] }]
   /** The owner's yes to what `digest` covers. After `stopped` the same call goes on with what is left, never with more. */
   'groups.setup.approve': [{ setupId: string; digest: string }, GroupSetup]
   'groups.setup.end': [{ setupId: string }, GroupSetup]
 }
+/** The tools a personal bot reads the choices with and proposes a plan with. Neither changes a Group. */
+export const GROUP_SETUP_READ_TOOL = 'group_setup_read'
+export const GROUP_SETUP_PROPOSE_TOOL = 'group_setup_propose'
 export type GroupSetupMethod = keyof GroupSetupCalls
 export const GROUP_SETUP_METHODS = [
   'groups.setup.list', 'groups.setup.approve', 'groups.setup.end'

@@ -19,6 +19,8 @@ import { GroupBotNotes } from './GroupBotNotes'
 import { GroupDevices } from './GroupDevices'
 import { SearchField } from './GroupEditors'
 import { PersonFace, whoRow } from './GroupFace'
+import { GroupHandoffs } from './GroupHandoffs'
+import { GroupReporting } from './GroupReporting'
 import { GroupPendingBots } from './GroupPendingBots'
 import { GroupBots, useBotSetup } from './GroupResponders'
 import { GroupRoles } from './GroupRoles'
@@ -465,6 +467,8 @@ export function GroupSettings({ view }: { view: GroupView }) {
               onRemove={(b) => ask({ kind: 'bot.remove', botId: b.botId }, called(b.name, botMarks.get(b.botId)))}
             />
             <GroupPendingBots view={view} />
+            <GroupHandoffs groupId={group.groupId} bots={group.bots} />
+            <GroupReporting groupId={group.groupId} bots={group.bots} />
             <GroupBotNotes groupId={group.groupId} />
           </div>
           <div {...page('permissions')}>

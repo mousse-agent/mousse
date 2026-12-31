@@ -7,9 +7,15 @@ export type RollupRequest = ResponderPlace & ResponderModel & { account: string 
 export type Rollup =
   | { text: string; through: string; messages: number; partial?: true }
   | { nothing: true; through: string }
-/** A channel schedule that posts a rollup, as its owner's message, instead of asking a bot. */
-export type RollupSchedule = Omit<ChannelSchedule, 'botId' | 'text'> & ResponderModel
-export type RollupScheduleChange = Omit<ChannelScheduleChange, 'botId' | 'text'> & ResponderModel
+/** How many channels one schedule may sum up. */
+export const ROLLUP_SOURCES = 16
+/**
+ * A channel schedule that posts a rollup, as its owner's message, instead of asking a bot. `from`: it sums up these other
+ * channels of the Group, never its own, and only while everyone who reads this channel may read each of them.
+ */
+type RollupOf = ResponderModel & { from?: string[] }
+export type RollupSchedule = Omit<ChannelSchedule, 'botId' | 'text'> & RollupOf
+export type RollupScheduleChange = Omit<ChannelScheduleChange, 'botId' | 'text'> & RollupOf
 export type RollupCalls = {
   'groups.rollups.create': [RollupRequest, Rollup]
   /** Paused and deleted by ID with `groups.schedules.pause` and `groups.schedules.remove`. */

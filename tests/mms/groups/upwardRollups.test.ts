@@ -1,0 +1,295 @@
+/**
+ * A summary of other channels goes up to the one they report to, once, and never tells its readers what they may not read.
+ * Inputs: several channels with their own pace, a summary that came up from below, somebody who reads the upper channel
+ * and not a lower one (before the run, while it is written, as a member, as a bot's owner, with a right that says yes or
+ * can't be told), a Group that changes between two reads, a lost answer, no way to the Group, and schedules in a circle.
+ * Everything is made up: the Group is a class in this file, and no schedule or message is real.
+ */
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { MousseConfigStore } from '../../../src/mms/config/MousseConfigStore'
+import { ChannelRollups } from '../../../src/mms/groups/rollups/ChannelRollups'
+import type { RollupLine } from '../../../src/mms/groups/rollups/rollupModel'
+import { ScheduledRollups } from '../../../src/mms/groups/rollups/ScheduledRollups'
+import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
+import { ChannelSchedules, type ChannelSchedulesDeps } from '../../../src/mms/groups/schedules/ChannelSchedules'
+import { validRollupScheduleInput } from '../../../src/mms/groups/validation'
+import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
+import { ScheduledJobService } from '../../../src/mms/scheduled/ScheduledJobService'
+import { ScheduledJobStore } from '../../../src/mms/scheduled/ScheduledJobStore'
+import type { RollupScheduleChange } from '../../../src/shared/groupRollups'
+import { osVault } from './sealedFolder'
+
+const hex = (n: number) => n.toString(16).padStart(32, '0')
+const [GROUP, CEO, DESIGN, SITE, ME, ANN, BO, BOT, OP] = [1, 2, 3, 4, 10, 11, 12, 20, 30].map(hex) as string[] as [string, string, string, string, string, string, string, string, string]
+const DAY = 24 * 60 * 60_000
+const no = (code: string) => new DomainRpcError(code, code)
+type Said = { messageId: string; memberId: string; text: string }
+
+class FakeGroup {
+  revision = 5
+  channels: Record<string, { name: string; memberIds: string[]; botIds: string[]; log: Said[] }> = {
+    [CEO]: { name: 'ceo', memberIds: [ME, ANN], botIds: [], log: [] },
+    [DESIGN]: { name: 'design', memberIds: [ME, ANN], botIds: [], log: [] },
+    [SITE]: { name: 'site', memberIds: [ME, ANN, BO], botIds: [], log: [] }
+  }
+  before: (method: string, input: Record<string, any>) => unknown = () => undefined
+  /** After the Group did it: a throw here loses the answer. */
+  after: (method: string) => unknown = () => undefined
+
+  say(channelId: string, text: string, memberId = ANN) {
+    const { log } = this.channels[channelId]!
+    log.push({ messageId: hex(1000 * parseInt(channelId, 16) + log.length), memberId, text })
+  }
+  /** What the schedules posted in the upper channel. */
+  get posts() {
+    return this.channels[CEO]!.log.filter((one) => one.memberId === ME).map((one) => one.text)
+  }
+  async capabilities() {
+    return ['groups.send.recoverable' as const]
+  }
+  async call(method: string, input: Record<string, any>, _signal?: AbortSignal, _chat?: boolean, guard?: { still(): boolean }): Promise<any> {
+    await this.before(method, input)
+    if (guard && !guard.still()) throw no('withdrawn')
+    const answer = this.answer(method, input)
+    await this.after(method)
+    return answer
+  }
+  private answer(method: string, input: Record<string, any>) {
+    const revision = String(this.revision)
+    if (method === 'groups.list') return { groups: [] }
+    if (method === 'groups.info')
+      return {
+        groupId: GROUP, revision, myMemberId: ME, role: 'owner', bots: [{ botId: BOT, name: 'Helper', ownerMemberId: BO, online: true }],
+        members: [{ memberId: ME, name: 'Mina' }, { memberId: ANN, name: 'Ann' }, { memberId: BO, name: 'Bo' }]
+      }
+    const channel = this.channels[input.channelId]
+    if (!channel?.memberIds.includes(ME)) throw no('access_denied')
+    const { log, ...shown } = channel
+    if (method === 'groups.channels.info') return { groupId: GROUP, channelId: input.channelId, revision, isGeneral: false, adminsOnly: false, ...structuredClone(shown) }
+    if (method === 'groups.history') {
+      const end = Math.min(log.length, Number(BigInt(input.before) - 1n))
+      const start = Math.max(0, end - 12)
+      return { groupId: GROUP, channelId: input.channelId, head: String(log.length), messages: log.slice(start, end).map((one, i) => ({ ...one, sequence: String(start + i + 1) })) }
+    }
+    if (method !== 'groups.send') throw no('unsupported')
+    const { clientMessageId: messageId, text } = input
+    const kept = log.find((one) => one.messageId === messageId)
+    if (kept && kept.text !== text) throw no('id_conflict')
+    if (!kept) log.push({ messageId, memberId: ME, text })
+    return { clientMessageId: messageId }
+  }
+}
+
+let home: string, group: FakeGroup, now: number, mayRead: ChannelSchedulesDeps['mayRead']
+let read: [string | undefined, string][][], write: () => string
+let scheduler: ScheduledJobService, schedules: ChannelSchedules
+const vault = osVault()
+
+const change = (more: Partial<RollupScheduleChange> = {}): RollupScheduleChange => ({
+  groupId: GROUP, channelId: CEO, memberId: ME, account: 'local', opId: OP, instanceId: 'pi', model: 'chat', from: [DESIGN, SITE],
+  when: { days: [0, 1, 2, 3, 4, 5, 6], time: '09:00', timeZone: 'UTC' }, ...more
+})
+const only = async () => {
+  const { schedules: all } = await schedules.listRollups({ groupId: GROUP, channelId: CEO, memberId: ME })
+  expect(all).toHaveLength(1)
+  return all[0]!
+}
+/** A schedule, with the clock at its first time. */
+async function due() {
+  await schedules.saveRollup(change())
+  now = Date.parse((await only()).nextAt!) + 1_000
+}
+const nextDay = async () => {
+  now += DAY
+  await scheduler.tickNow()
+}
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'upward-rollups-'))
+  group = new FakeGroup()
+  group.say(DESIGN, 'The logo is done')
+  group.say(SITE, 'The page is live', BO)
+  now = Date.now()
+  mayRead = undefined
+  read = []
+  // No two answers are the same, as with a real model.
+  write = () => 'Summary ' + read.length
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  scheduler = new ScheduledJobService({ runIsolated: async () => { throw new Error('a channel schedule never starts an agent') } }, new ScheduledJobStore(MousseConfigStore.loadProfile(home)))
+  scheduler.setClock(() => new Date(now))
+  const rollups = new ChannelRollups({
+    groups: group as never,
+    owner: () => 'local',
+    models: {
+      list: () => [{ instanceId: 'pi', model: 'chat' }],
+      summarize: async (_route, lines: readonly RollupLine[]) => {
+        read.push(lines.map(({ channel, text }) => [channel, text]))
+        return write()
+      }
+    }
+  })
+  schedules = new ChannelSchedules({
+    groups: group as never,
+    jobs: scheduler.channels,
+    owner: () => 'local',
+    rights: async () => { throw new Error('a rollup asks no bot') },
+    mayRead: async (at) => (await mayRead?.(at)) ?? false,
+    rollups: new ScheduledRollups({ rollups, label: () => 'Chat model', root: join(home, 'rollups'), codec: () => vault }),
+    codec: () => vault
+  })
+  scheduler.setChannelRunner(schedules)
+})
+afterEach(() => {
+  schedules.stop()
+  scheduler.beginShutdown()
+  vi.restoreAllMocks()
+  rmSync(home, { recursive: true, force: true })
+})
+
+describe('what goes up', () => {
+  it('sums up every channel in the upper one alone, and goes on in each where it stopped', async () => {
+    await due()
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([expect.stringMatching(/^Scheduled summary of #design, #site for .*: 2 messages\./)])
+    expect(group.channels[DESIGN]!.log).toHaveLength(1)
+    group.say(SITE, 'A form is broken', BO)
+    await nextDay()
+    await nextDay()
+    expect(read).toEqual([[['design', 'The logo is done'], ['site', 'The page is live']], [['site', 'A form is broken']]])
+    expect(group.posts).toHaveLength(2)
+    expect(group.posts[1]).toMatch(/^Scheduled summary of #site for /)
+  })
+
+  it('passes on what came up from below, and leaves out what a channel said of itself', async () => {
+    const summary = (channel: string) => scheduledSummary({ channel, messages: 1, model: 'M', owner: 'Ann', at: new Date(now) }, 'All fine')
+    group.say(DESIGN, summary('app'))
+    group.say(DESIGN, summary('design'))
+    await due()
+    await scheduler.tickNow()
+    expect(read[0]!.map(([, text]) => text)).toEqual(['The logo is done', summary('app'), 'The page is live'])
+  })
+
+  it('refuses schedules in a circle, its own channel and none, and keeps none of them', async () => {
+    // Everyone reads everything, so only the circle can refuse it.
+    for (const one of Object.values(group.channels)) one.memberIds = [ME, ANN, BO]
+    await schedules.saveRollup(change({ channelId: DESIGN, from: [SITE] }))
+    await schedules.saveRollup(change({ from: [DESIGN] }))
+    await expect(schedules.saveRollup(change({ channelId: SITE, from: [CEO], opId: hex(31) }))).rejects.toThrow(/without end/)
+    expect(scheduler.channels.list()).toHaveLength(2)
+    for (const from of [[CEO], [], [DESIGN, DESIGN]]) expect(validRollupScheduleInput('groups.rollups.schedule', change({ from }))).toBe(false)
+    expect(validRollupScheduleInput('groups.rollups.schedule', change())).toBe(true)
+  })
+})
+
+describe('who may read it', () => {
+  const closed: [string, () => void][] = [
+    ['a reader is not in a channel below', () => { group.channels[DESIGN]!.memberIds = [ME] }],
+    ['a bot’s owner is not in a channel below', () => { group.channels[CEO]!.botIds = [BOT] }],
+    ['its owner lost a channel below', () => { group.channels[DESIGN]!.memberIds = [ANN] }]
+  ]
+  it.each(closed)('gives nothing to a model or the channel when %s, and pauses', async (_, close) => {
+    await due()
+    close()
+    await scheduler.tickNow()
+    expect(read).toEqual([])
+    expect(group.posts).toEqual([])
+    const { paused, pausedReason } = await only()
+    expect(paused).toBe(true)
+    // The scheduler's file is not sealed.
+    expect(pausedReason).not.toMatch(/design|site|ceo/)
+  })
+
+  it.each(closed)('posts nothing when %s while it is written', async (_, close) => {
+    await due()
+    write = () => {
+      close()
+      group.revision++
+      return 'Summary'
+    }
+    await scheduler.tickNow()
+    expect(read).toHaveLength(1)
+    expect(group.posts).toEqual([])
+    expect((await only()).paused || (await only()).skipped).toBeTruthy()
+  })
+
+  it('refuses to make one, and to resume one, that not everyone may read', async () => {
+    const { id } = await schedules.saveRollup(change())
+    const at = { groupId: GROUP, channelId: CEO, memberId: ME, account: 'local', id }
+    await schedules.pause({ ...at, paused: true })
+    group.channels[SITE]!.memberIds = [ME]
+    await expect(schedules.pause({ ...at, paused: false })).rejects.toMatchObject({ code: 'schedule_refused' })
+    await expect(schedules.saveRollup(change({ opId: hex(31) }))).rejects.toMatchObject({ code: 'schedule_refused' })
+    expect((await only()).paused).toBe(true)
+  })
+
+  it.each<[string, NonNullable<ChannelSchedulesDeps['mayRead']>, number]>([
+    ['a right that covers exactly them', async ({ channelId, memberId }) => channelId === DESIGN && memberId === ANN, 1],
+    ['a right to another channel', async ({ channelId }) => channelId === SITE, 0],
+    ['a right that can’t be checked', async () => { throw no('cannot_check') }, 0]
+  ])('somebody outside a channel: %s', async (_, right, posts) => {
+    await due()
+    group.channels[DESIGN]!.memberIds = [ME]
+    mayRead = right
+    await scheduler.tickNow()
+    expect(group.posts).toHaveLength(posts)
+  })
+
+  it('reads the Group again when it changed between two channels, instead of joining two states of it', async () => {
+    await due()
+    let changed = false
+    group.before = (method, { channelId }) => {
+      if (changed || method !== 'groups.channels.info' || channelId !== DESIGN) return
+      changed = true
+      group.channels[DESIGN]!.memberIds = [ME]
+      group.revision++
+    }
+    await scheduler.tickNow()
+    expect(changed).toBe(true)
+    expect(read).toEqual([])
+    expect((await only()).paused).toBe(true)
+  })
+})
+
+describe('posted once', () => {
+  it.each<[string, () => void]>([
+    ['arrived', () => { group.after = (method) => { if (method === 'groups.send') throw no('timeout') } }],
+    ['did not arrive', () => { group.before = (method) => { if (method === 'groups.send') throw no('unavailable') } }]
+  ])('a send without an answer that %s goes out again with the same words, without the model', async (_, lose) => {
+    await due()
+    lose()
+    await scheduler.tickNow()
+    group.before = group.after = () => undefined
+    group.say(SITE, 'Said meanwhile', BO)
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([expect.stringContaining('Summary 1')])
+    await nextDay()
+    expect(read.slice(1)).toEqual([[['site', 'Said meanwhile']]])
+  })
+
+  it('waits when one channel can’t be reached, and sums up all of them later', async () => {
+    await due()
+    group.before = (method, { channelId }) => { if (method === 'groups.history' && channelId === SITE) throw no('disconnected') }
+    await scheduler.tickNow()
+    expect(read).toEqual([])
+    expect((await only()).paused).toBe(false)
+    group.before = () => undefined
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(read[0]).toHaveLength(2)
+    expect(group.posts).toHaveLength(1)
+  })
+})
+
+it('keeps the channels it reads closed on disk', async () => {
+  await due()
+  await scheduler.tickNow()
+  const { from } = await only()
+  expect(from).toEqual([DESIGN, SITE])
+  const jobs = JSON.stringify(scheduler.channels.list()) + readFileSync(join(home, 'scheduled', 'jobs-runtime.json'), 'utf8')
+  expect(jobs).not.toContain(DESIGN)
+  expect(jobs).not.toContain('The logo')
+})

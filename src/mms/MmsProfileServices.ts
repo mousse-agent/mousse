@@ -189,11 +189,17 @@ import { groupMentionLimit } from '../shared/groups'
 import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderAnswerState, responderModels } from './groups/bots/responderModel'
+import { ChannelReads } from './groups/access/ChannelReads'
 import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
+import { ChannelHandoffs } from './groups/handoffs/ChannelHandoffs'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
+import { ReportingLines } from './groups/reporting/ReportingLines'
+import { GroupTargets } from './groups/targets/GroupTargets'
+import { GROUP_TARGET_TOOLS } from '../shared/groupTargets'
+import { createToolsSection } from './groups/tools/section'
 import { ChannelTools } from './groups/tools/ChannelTools'
 import { mcpGroupTools } from './groups/tools/mcpTools'
 import { GroupsMark } from './groups/groupsMark'
@@ -203,6 +209,13 @@ import { StagedFiles } from './groups/files/stagedFiles'
 import { UnsentMessages } from './groups/unsentMessages'
 import { ComputerPersonalClient, filePendingComputerAddStore } from './groups/computerPersonalClient'
 import { HostedGroups } from './groups/hosted/HostedGroups'
+import { groupPermissionSource } from './groups/runtime/source'
+import { GroupSetups } from './groups/setup/GroupSetups'
+import { setupSections } from './groups/setup/sections'
+import { createChannelAccessSection } from './groups/access/accessSection'
+import { createCheckinsSection } from './groups/checkins/section'
+import { createReportingSection } from './groups/reporting/reportingSection'
+import { createTargetsSection } from './groups/targets/section'
 import { engineSpacesTransport } from './groups/hosted/engineTransport'
 import { ManagedHosted, readIssuers } from './groups/hosted/ManagedHosted'
 import {
@@ -498,8 +511,14 @@ export class MmsProfileServices {
   readonly groups: GroupService
   readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
+  readonly channelReads: ChannelReads
+  readonly groupTargets: GroupTargets
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
+  /** Work that bots give to bots in other channels of a Group. */
+  readonly channelHandoffs: ChannelHandoffs
+  /** Who reports to whom among this person's bots in each Group. */
+  readonly reportingLines: ReportingLines
   readonly channelTools: ChannelTools
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
@@ -509,6 +528,8 @@ export class MmsProfileServices {
   private readonly groupBotReplies: ReturnType<typeof fileBridgeStore>
   /** Groups this profile created on Mousse Plus (issue #3287). */
   readonly hostedGroups: HostedGroups
+  /** Group setups that this profile's bots propose. Absent without personal bots. */
+  groupSetups?: GroupSetups
   /** Self-hosted account-devices join coordinator (stays inert while disabled). */
   readonly accountDevices: AccountDevicesService
   private managedHosted?: ManagedHosted
@@ -1568,7 +1589,9 @@ export class MmsProfileServices {
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
-        }
+        },
+        // Made further down, once there are Groups.
+        groupTargets: { turn: (threadId) => personalBots.groupTurn(threadId), targets: () => this.groupTargets }
       })
     }
     // Every bot run that ends is settled, whatever path its turn took (no activation stays running).
@@ -2046,6 +2069,7 @@ export class MmsProfileServices {
       if (reason === 'list' && this.started && !this.requests.stopping) {
         this.groupResponders.wake()
         this.scheduled.channels.ready()
+        this.groupSetups?.ready()
       }
       this.accountDevices?.handleGroupChanged(reason)
       this.events.emit({
@@ -2162,10 +2186,26 @@ export class MmsProfileServices {
       const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
       return current === owner ? owner : undefined
     }
+    this.channelReads = new ChannelReads({
+      groups: this.groups,
+      owner: groupsOwnerNow,
+      root: join(this.homeDir, 'groups', 'access'),
+      codec: createSecretCodec,
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+    })
     this.channelRollups = new ChannelRollups({
       groups: this.groups,
       owner: groupsOwnerNow,
       models: { list: () => rollupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
+    })
+    this.groupTargets = new GroupTargets({
+      groups: this.groups,
+      root: join(this.homeDir, 'groups', 'targets'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      codec: createSecretCodec,
+      home: (groupId, botId) => this.groupResponders.home(groupId, botId),
+      manages: (ask) => this.reportingLines.permit(ask)
     })
     this.channelSchedules = new ChannelSchedules({
       groups: this.groups,
@@ -2180,6 +2220,32 @@ export class MmsProfileServices {
       })
     })
     this.scheduled.setChannelRunner(this.channelSchedules)
+    this.channelHandoffs = new ChannelHandoffs({
+      groups: this.groups,
+      root: join(this.homeDir, 'groups', 'handoffs'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      // Nothing crosses a channel until the reporting lines and channel access say so. Off altogether for now (`HANDOFFS_ON`).
+      permit: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, version: 0, still: () => false }),
+      mayRead: async () => false,
+      runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
+      tasks: () => this.groupTargets,
+      decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),
+      changed: (groupId) => this.events.emit({
+        channel: 'protocol:event',
+        data: { type: 'ui.notify', data: { kind: 'groups.bots', groupId, profileId: this.profileId } }
+      }),
+      codec: createSecretCodec
+    })
+    this.reportingLines = new ReportingLines({
+      groups: this.groups,
+      root: join(this.homeDir, 'groups', 'reporting'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      codec: createSecretCodec,
+      here: (groupId) => this.groupResponders.here().flatMap((bot) => (bot.groupId === groupId ? [bot.botId] : [])),
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+    })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     const channelToolCatalogue = mcpGroupTools(() => this.orchestrator.botMcp())
@@ -2189,11 +2255,17 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       groups: this.groups,
       catalogue: channelToolCatalogue,
+      reporting: this.reportingLines,
       bot: (groupId, channelId, botId) => this.groupResponders.personalAt(groupId, channelId, botId)
     })
     this.groupResponders = new GroupResponders({
+      reads: this.channelReads,
       tools: this.channelTools,
+      // Its owner's targets there. They decide each call themselves, and need no grant.
+      ownTools: (groupId) => (this.groupTargets.has(groupId) ? GROUP_TARGET_TOOLS : []),
+      guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
+      reporting: (groupId) => this.reportingLines.bounds(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
@@ -2207,6 +2279,7 @@ export class MmsProfileServices {
         return listed.includes('groups.bots.asks')
       },
       mostAsked: (groupId) => groupMentionLimit(this.groups.limitsFor(groupId)),
+      handoffs: this.channelHandoffs,
       suggested: () => botModels.suggested(),
       changed: (groupId) => {
         this.events.emit({
@@ -2267,11 +2340,15 @@ export class MmsProfileServices {
     })
     const offLinkChange = this.netEngine.plus.onLinkChange((gen, linked, account) => {
       this.groupResponders.stop()
+      this.channelHandoffs.stop()
+      void this.groupSetups?.stop()
       groupMessages.setAccount(linked ? account : null)
       void managedHosted.onLinkChanged(gen, linked, account).then(() => {
         if (this.started && !this.requests.stopping && this.netEngine.plus.generation() === gen) {
           this.groupResponders.start()
+          this.channelHandoffs.start()
           this.scheduled.channels.ready()
+          this.groupSetups?.ready()
         }
       }).catch(() => console.warn('[groups] bot replies paused after an account change'))
     })
@@ -2290,6 +2367,38 @@ export class MmsProfileServices {
       () => this.ownerAddress.name() ?? 'Owner',
       managedHosted
     )
+    if (this.personalBots) {
+      const bots = this.personalBots
+      const permissions = groupPermissionSource(async () => this.groups)
+      const setups = this.groupSetups = new GroupSetups({
+        profileId: this.profileId,
+        root: join(this.homeDir, 'groups', 'setups'),
+        codec: createSecretCodec,
+        owner: groupsOwnerNow,
+        // Not one of another computer: that computer would have to run it.
+        bots: () => bots.service.list().bots.filter(({ id }) => this.isLocalBot(id)).map(({ id, name }) => ({ id, name })),
+        hosted: this.hostedGroups,
+        groups: this.groups,
+        permissions: (groupId, signal) => permissions.resolve(this.profileId, groupId, signal),
+        joined: (groupId, mousseBotId) => this.groupResponders.personalIn(groupId, mousseBotId),
+        sections: setupSections({
+          access: createChannelAccessSection({ groups: this.groups, reads: this.channelReads }),
+          reporting: createReportingSection({ reportingLines: this.reportingLines }),
+          targets: createTargetsSection({ targets: this.groupTargets }),
+          tools: createToolsSection({ tools: this.channelTools, catalogue: channelToolCatalogue }),
+          checkins: createCheckinsSection({ schedules: this.channelSchedules })
+        }),
+        changed: (mousseBotId) => this.events.emit({
+          channel: 'protocol:event',
+          data: { type: 'ui.notify', data: { kind: 'groups.setup', mousseBotId, profileId: this.profileId } }
+        })
+      })
+      bots.tools.groupSetups = {
+        read: (botId) => setups.forBot(botId),
+        propose: (botId, plan) => setups.propose(botId, plan)
+      }
+      this.platform.onDispose(() => setups.stop(true))
+    }
     // Asking-side coordinator for adding personal bots from other computers on the same Mousse ID.
     this.computerGroups = new ComputerPersonalClient({
       profileId: this.profileId,
@@ -3624,6 +3733,7 @@ export class MmsProfileServices {
     // the relay.
     this.speechRelay.shutdown()
     this.groupResponders?.stop()
+    this.channelHandoffs?.stop()
     this.channelSchedules?.stop()
     this.voiceLearning.stop()
     this.browserHostInstance?.shutdown()
@@ -4335,8 +4445,10 @@ export class MmsProfileServices {
     this.requests.assertAccepting()
     this.started = true
     this.groupResponders.start()
+    this.channelHandoffs.start()
     this.accountDevices.start()
     this.scheduled.channels.ready()
+    this.groupSetups?.ready()
     // Threads that expired, also while the daemon was not running, are deleted once the start's own request
     // ended (a delete waits for the profile to be idle). Until then no turn starts in them: the orchestrator refuses.
     this.threadExpiry.start()
@@ -4593,7 +4705,12 @@ export class MmsProfileServices {
   /** This profile deleted or left that Group. */
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
+    this.channelHandoffs.left(groupId)
     this.channelSchedules.left(groupId)
+    this.groupSetups?.left(groupId)
+    this.reportingLines.left(groupId)
+    this.channelReads.left(groupId)
+    this.groupTargets.left(groupId)
     this.channelTools.deleteGroup(groupId)
     this.managedHosted?.left(groupId)
   }
