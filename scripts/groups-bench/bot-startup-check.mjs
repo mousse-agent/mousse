@@ -91,9 +91,21 @@ const CODE_QUESTION = 'Which delivery code did I write?'
 /** Jo's bots, which nothing runs: more than one message could ask at first (32). */
 const crowd = []
 const SETUP_TRIGGER = 'BENCH_SETUP'
+/** What the schedule asks at its three times, and what the model answers to each: a bot's turn has more in it than its question. */
+const SCHEDULED = ['Which ovens are free this morning?', 'What came in while we were closed?', 'This one is never asked.']
+const answerTo = (words) => `My answer to: ${words}`
+/** The scheduled question in each request of the model. */
+const askedModel = []
 /** What the bot's tool answered the model, for a run that fails there. */
 let setupSaid = 'nothing'
-const model = new ModelStandin(option['group-setup'] ? {
+const model = new ModelStandin(option.schedules ? {
+  // `text` is the question without the channel's earlier messages. With none of these in it, or several, the answer counts for none.
+  oneShotReply: (text) => {
+    const found = SCHEDULED.filter((words) => text.includes(words))
+    askedModel.push(...found)
+    return found.length === 1 ? answerTo(found[0]) : `No single scheduled question: ${found.length}`
+  }
+} : option['group-setup'] ? {
   // The model of a chat on Pi reaches a tool of the catalogue through this one (`botCatalogue.ts`). Its arguments are the
   // plan, which has IDs that are only known later.
   toolName: 'use_tool',
@@ -1046,7 +1058,7 @@ async function runGroupSetupScenario() {
 async function runSchedulesScenario() {
   const GROUP = 'Harbour Bakery'
   const BOT = 'Travel planner'
-  const [FIRES, CLOSED, PAUSED] = ['Which ovens are free this morning?', 'What came in while we were closed?', 'This one is never asked.']
+  const [FIRES, CLOSED, PAUSED] = SCHEDULED
   /** How often the app looks for what is due (`TICKER_INTERVAL_MS`), and time to post it. */
   const LOOKS_MS = 60_000 + 30_000
   const OPENS_MS = 60_000
@@ -1086,12 +1098,19 @@ async function runSchedulesScenario() {
     }
     return { myMemberId, all }
   })
-  /** What people posted with these words, and what the bot said after it. */
+  /** What people posted with these words, and the bot's answers to exactly that question. */
   const about = async (words) => {
     const { myMemberId, all } = await onServer()
     const posts = all.filter((m) => !m.botId && m.text.includes(words))
-    const answers = all.filter((m) => m.botId === botId && m.text.includes(words))
+    const answers = all.filter((m) => m.botId === botId && m.text === answerTo(words))
     return { myMemberId, posts, answers }
+  }
+  /** Answered once, after it was posted, and the model asked it once. */
+  const answeredOnce = ({ answers }, post, words) => {
+    must(answers.length === 1, `the bot answered ${answers.length} times`)
+    must(BigInt(answers[0].sequence) > BigInt(post.sequence), 'the answer is older than the question')
+    const times = askedModel.filter((one) => one === words).length
+    must(times === 1, `the model was asked this ${times} times`)
   }
   /** It is there once, as the owner's own message, marked, and with the time it was due as the time it was written. */
   const once = ({ myMemberId, posts }, words, due) => {
@@ -1148,7 +1167,7 @@ async function runSchedulesScenario() {
     await sleep(2 * 60_000 + 5000)
     const now = await about(FIRES)
     const post = once(now, FIRES, due)
-    must(now.answers.length === 1, `the bot answered ${now.answers.length} times`)
+    answeredOnce(now, post, FIRES)
     must(model.stats.total === 1, `the model was asked ${model.stats.total} times`)
     const one = await listed()
     must(one.lastAt === iso(due) && !one.skipped && !one.paused, `the app lists ${JSON.stringify(one)}`)
@@ -1174,7 +1193,7 @@ async function runSchedulesScenario() {
     const now = await about(CLOSED)
     const post = once(now, CLOSED, due)
     must(post.committed >= start, 'it was posted before the app was opened again')
-    must(now.answers.length === 1, `the bot answered ${now.answers.length} times`)
+    answeredOnce(now, post, CLOSED)
     const one = await listed()
     must(one.lastAt === iso(due) && !one.skipped && !one.lastUnsure, `the app lists ${JSON.stringify(one)}`)
     return `closed ${due - closed} ms before it was due, posted ${post.committed - start} ms after the app was started, and answered once`
@@ -1192,7 +1211,9 @@ async function runSchedulesScenario() {
     must(!(await about(PAUSED)).posts.length, 'it was posted though it was paused')
     must((await listed()).paused, 'it is not paused any more')
     await desktop.openChannel(GROUP, 'general')
-    if (!(await desktop.has('Resume schedule: ' + PAUSED))) await desktop.click('Channel info')
+    // Read anew: a panel that is open already may show it as it was before.
+    if (await desktop.has('Close Channel info')) await desktop.click('Close Channel info')
+    await desktop.click('Channel info')
     await until('the window lists it as paused', 15_000, async () => (await desktop.has('Resume schedule: ' + PAUSED)) || undefined)
     await desktop.js(`document.querySelector('[aria-label="Resume schedule: ${PAUSED}"]').scrollIntoView({ block: 'center' })`)
     await picture('schedule-2-paused')
@@ -1201,9 +1222,11 @@ async function runSchedulesScenario() {
   await check('with the app closed, another device of the owner reads all of it from the server', async () => {
     await desktop.stop()
     const { myMemberId, all } = await onServer()
-    const posts = all.filter((m) => m.text.endsWith('(Scheduled message)')).map((m) => [m.memberId === myMemberId && !m.botId, m.text])
-    const wanted = [FIRES, CLOSED].map((words) => [true, `@${BOT} ${words}\n\n(Scheduled message)`])
-    must(JSON.stringify(posts) === JSON.stringify(wanted), `the server has ${JSON.stringify(posts)}`)
+    // Everything the bot said is in it, so an answer to something else, or one too many, shows here too.
+    const said = all.filter((m) => m.botId || m.text.endsWith('(Scheduled message)')).map((m) => [m.botId === botId ? 'bot' : !m.botId && m.memberId === myMemberId ? 'owner' : 'somebody else', m.text])
+    const wanted = [FIRES, CLOSED].flatMap((words) => [['owner', `@${BOT} ${words}\n\n(Scheduled message)`], ['bot', answerTo(words)]])
+    must(JSON.stringify(said) === JSON.stringify(wanted), `the server has ${JSON.stringify(said)}`)
+    must(!askedModel.includes(PAUSED), 'the model was asked the paused question')
     return `${all.length} messages in the channel`
   })
 

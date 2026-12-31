@@ -281,6 +281,8 @@ describe("a run whose bot's rights can't be read", () => {
   })
 
   it.each(['cannot_check', 'withdrawn'])('waits for word of that Group while it stays so (%s), says the code alone, and posts once after it', async (code) => {
+    // As the app has it. Before that a word starts nothing.
+    scheduler.start()
     await due()
     failing(code)
     await scheduler.tickNow()
@@ -308,6 +310,7 @@ describe("a run whose bot's rights can't be read", () => {
   })
 
   it('goes on at once after a word that came while it ran, without another look of the scheduler', async () => {
+    scheduler.start()
     await due()
     let reads = 0
     group.readRights = () => {
