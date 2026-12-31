@@ -256,7 +256,10 @@ only when the server refuses that many (`update_required`) and the client keeps 
 #### Work between channels
 
 This is off (`HANDOFFS_ON` in `src/mms/groups/handoffs/ChannelHandoffs.ts`) until its hosted security tests pass. While it
-is off no setup offers it and nothing is posted, also of what was kept.
+is off no setup offers it and nothing is posted, also of what was kept. Two things have to be right before it is turned on:
+
+- A try after a passing failure runs on a timer (`ChannelHandoffs.wake`). It should follow word that the Group works again.
+- `ChannelReads.mayCarry` knows which channels' messages a bot was let read, and not whose targets and tasks it was shown.
 
 A bot can give work to a bot in another channel, on the routes its owner agreed to in a Group setup. Its answer
 only names the bot. Mousse posts the work in the other channel and brings the answer back. Both messages go
