@@ -139,7 +139,11 @@ export class ReportingLines implements ReportingAuthority {
     try {
       const lines = this.of(groupId)
       const held = this.kept(account, groupId)?.held ?? []
-      return { account, ...(lines ? { lines } : {}), ...(held.length ? { held: [...held] } : {}), ...(Object.values(this.copied(account, groupId)?.copies ?? {}).some((copy) => copy.seats.length || copy.held.length) ? { elsewhere: true } : {}) }
+      const copies = Object.values(this.copied(account, groupId)?.copies ?? {})
+      return {
+        account, ...(lines ? { lines } : {}), ...(held.length ? { held: [...held] } : {}),
+        ...(copies.some((copy) => copy.seats.length || copy.held.length) ? { elsewhere: true } : {})
+      }
     } catch {
       return { account, unreadable: true }
     }
