@@ -2,7 +2,7 @@ import { app, session, webFrameMain, type BrowserWindow, type Session, type WebC
 import { randomUUID } from 'node:crypto'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 import type { AppletAppearance } from '../../shared/appletAppearance'
-import { appletFrameHeight } from '../../shared/appletRuntime'
+import { appletFrameHeight, type AppletSight } from '../../shared/appletRuntime'
 import { readAppletPictures, type AppletPicture } from '../../shared/appletPictures'
 import { webImageAddress } from '../../shared/replyImages'
 import { appletToRelease } from './slots'
@@ -100,8 +100,9 @@ interface Runtime {
   presses: number
   /** The press the page last handed back text for, and when. */
   added: { press: number; at: number }
-  /** False while the applet's card is out of sight; such an applet is not watched and may be released for a new one. */
+  /** The applet's card is on screen in a window that is seen; any other applet is not watched. */
   visible: boolean
+  /** When its card scrolled away; such an applet may be released for a new one. */
   parkedAt?: number
   /** Its pictures from the web, by address; each settles once read. */
   pictures: ReadonlyMap<string, Promise<AppletPicture | undefined>>
@@ -304,21 +305,16 @@ export class AppletRuntimeManager {
     return true
   }
 
-  /** The applet's card left the screen (it may be released for a newer one) or came back. */
-  setVisible(runtimeId: string, visible: boolean): void {
+  /** The applet's card came on screen or left it. */
+  setSight(runtimeId: string, sight: AppletSight): void {
     const runtime = this.runtimes.get(runtimeId)
     if (!runtime) return
-    runtime.visible = visible
+    runtime.visible = sight === 'shown'
+    runtime.parkedAt = sight === 'away' ? (runtime.parkedAt ?? Date.now()) : undefined
     runtime.heartbeat = Date.now()
     runtime.cpu = undefined
-    if (visible) {
-      runtime.parkedAt = undefined
-      this.sleep(runtime, false)
-    } else {
-      if (runtime.busy) this.sleep(runtime, true)
-      runtime.parkedAt ??= Date.now()
-      this.refreshScroll(runtime)
-    }
+    if (runtime.visible || runtime.busy) this.sleep(runtime, !runtime.visible)
+    if (!runtime.visible) this.refreshScroll(runtime)
   }
 
   async appearance(runtimeId: string, appearance: AppletAppearance): Promise<void> {

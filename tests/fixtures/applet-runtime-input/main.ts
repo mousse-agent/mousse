@@ -143,20 +143,38 @@ async function main() {
     const still = await mount('still', '<p>Still</p>', '', '', { x: 0, y: 420, width: 400, height: 200 })
     await delay(500)
     const inSight = (page: WebContents) => page.executeJavaScript("document.querySelector('iframe').getBoundingClientRect().top<innerHeight") as Promise<boolean>
-    for (const id of ['animated', 'still']) manager.setVisible(id, false)
+    for (const id of ['animated', 'still']) manager.setSight(id, 'away')
     for (const start = Date.now(); Date.now() - start < 12000 && (await inSight(animated));) await delay(100)
     await delay(500)
     const drawn = () => inApplet(animated, 'frames_') as Promise<number>
     const asleepAt = await drawn()
     await delay(700)
     const rest = { animatedInSight: await inSight(animated), stillInSight: await inSight(still), drawnAsleep: (await drawn()) - asleepAt }
-    manager.setVisible('animated', true)
+    manager.setSight('animated', 'shown')
     await delay(700)
-    evidence.rest = { ...rest, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
-    for (const id of ['animated', 'still']) {
+    // A window nobody sees: its applets rest, and a new one may not take their slots.
+    for (const id of ['animated', 'still']) manager.setSight(id, 'covered')
+    await mount('third', '<p>Third</p>')
+    manager.setSight('third', 'covered')
+    let taken = true
+    try { manager.mount({ runtimeId: 'fourth', threadId: 'thread', revisionId: 'rev-fourth', source: { html: '', css: '', js: '' } }) } catch { taken = false }
+    const covered = { animatedInSight: await inSight(animated), slotTaken: taken }
+    manager.setSight('animated', 'shown')
+    await delay(700)
+    evidence.rest = { ...rest, covered, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
+    for (const id of ['animated', 'still', 'third']) {
       manager.unmount(id)
       await host.remove(id)
     }
+
+    // Drawings shown a few at a time: the applet hides one of them and copies another while they wait.
+    const drawing = (id: string) => `<svg id="${id}" width="20" height="20"><clipPath id="clip-${id}"><rect width="20" height="20"/></clipPath><rect width="20" height="20" clip-path="url(#clip-${id})"/></svg>`
+    const staged = await mount('staged', Array.from({ length: 12 }, (_, index) => drawing(`d${index}`)).join(''), '',
+      "addEventListener('DOMContentLoaded',()=>{window.atStart=[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').length;document.getElementById('d11').style.visibility='hidden';const copy=document.getElementById('d10').cloneNode(true);copy.id='copy';document.body.append(copy)})")
+    await delay(1500)
+    evidence.staged = await inApplet(staged, "({atStart,hidden:[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').map(node=>node.id),drawings:document.querySelectorAll('svg').length})")
+    manager.unmount('staged')
+    await host.remove('staged')
 
     // Watchdog: a page whose timers never fire (as in a covered window) beside a page stuck in a loop.
     const paused = await mount('paused', '<p>Idle</p>', '', 'window.ticks=0;setInterval(()=>window.ticks++,100)', { x: 0, y: 0, width: 400, height: 200 })

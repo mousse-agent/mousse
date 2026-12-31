@@ -19,9 +19,10 @@ export const APPLET_EVENT_PREFIX = '__MOUSSE_APPLET_EVENT__'
 const STAY = ` addEventListener('click',event=>{const link=event.composedPath().find(node=>node instanceof Element&&node.matches('a,area'));if(link&&!(link.getAttribute('href')??link.getAttribute('xlink:href')??'#').startsWith('#'))event.preventDefault()},true);\n`
 const HEAVY = 'filter, clipPath, [filter], [clip-path]'
 const HEAVY_DRAWING_STYLES = `:where(svg:not(svg svg):has(${HEAVY})){will-change:transform}`
-/** One every second frame, and all within about a second however many there are. */
-const STAGE_HEAVY_DRAWINGS = `  const heavy=[...document.querySelectorAll('svg')].filter(node=>!node.parentElement?.closest('svg')&&node.querySelector('${HEAVY}')).map(node=>{const kept=[node.style.getPropertyValue('visibility'),node.style.getPropertyPriority('visibility')];node.style.setProperty('visibility','hidden','important');return()=>{node.style.removeProperty('visibility');if(kept[0])node.style.setProperty('visibility',...kept)}});
-  const step=Math.ceil(heavy.length/30),nextFrame=requestAnimationFrame.bind(window);let turn=0;const reveal=()=>{if(!heavy.length)return;if(turn++%2===0)for(const show of heavy.splice(0,step))show();nextFrame(reveal)};if(heavy.length)nextFrame(reveal);`
+/** One every second frame, and all within about a second however many there are. The rule that hides them goes with the last. */
+const STAGE_HEAVY_DRAWINGS = `  const heavy=[...document.querySelectorAll('svg')].filter(node=>!node.parentElement?.closest('svg')&&node.querySelector('${HEAVY}'));
+  if(heavy.length){const step=Math.ceil(heavy.length/30),nextFrame=requestAnimationFrame.bind(window),mark='data-mousse-drawn-later',sheet=new CSSStyleSheet();sheet.replaceSync('['+mark+']{visibility:hidden!important}');document.adoptedStyleSheets.push(sheet);for(const node of heavy)node.setAttribute(mark,'');
+  let turn=0;const reveal=()=>{if(turn++%2===0)for(const node of heavy.splice(0,step))node.removeAttribute(mark);if(heavy.length)nextFrame(reveal);else document.adoptedStyleSheets=document.adoptedStyleSheets.filter(item=>item!==sheet)};nextFrame(reveal)}`
 
 /**
  * The document has no privileged preload. Its public bridge only reports untrusted data.

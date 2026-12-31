@@ -23,7 +23,9 @@ interface Evidence {
   /** What each page's text brought to the app: one that asks unpressed, one that asks when pressed. */
   handed: { unasked: string[]; asked: string[] }
   /** Two applets out of sight: one that animates, one that does nothing. */
-  rest: { animatedInSight: boolean; stillInSight: boolean; drawnAsleep: number; backInSight: boolean; drawsAgain: boolean }
+  rest: { animatedInSight: boolean; stillInSight: boolean; drawnAsleep: number; covered: { animatedInSight: boolean; slotTaken: boolean }; backInSight: boolean; drawsAgain: boolean }
+  /** Detailed drawings, one of which the applet itself hides and one it copies as the page starts. */
+  staged: { atStart: number; hidden: string[]; drawings: number }
   watchdog: { timersPaused: boolean; pausedErrors: string[]; pausedAlive: boolean; loopStoppedAfterMs: number | null; loopError: string | null }
 }
 
@@ -132,7 +134,18 @@ describe('text an applet hands back', () => {
 
 describe('an applet out of sight', () => {
   it('sleeps when it animates and wakes when it comes back; one that does nothing stays drawn', () => {
-    expect(evidence.rest).toEqual({ animatedInSight: false, stillInSight: true, drawnAsleep: 0, backInSight: true, drawsAgain: true })
+    const { covered: _covered, ...rest } = evidence.rest
+    expect(rest).toEqual({ animatedInSight: false, stillInSight: true, drawnAsleep: 0, backInSight: true, drawsAgain: true })
+  })
+
+  it('sleeps in a window nobody sees too, where a new applet does not take its slot', () => {
+    expect(evidence.rest.covered).toEqual({ animatedInSight: false, slotTaken: false })
+  })
+})
+
+describe('detailed drawings shown a few at a time', () => {
+  it('are all shown in the end, except one the applet hid itself', () => {
+    expect(evidence.staged).toEqual({ atStart: 12, hidden: ['d11'], drawings: 13 })
   })
 })
 

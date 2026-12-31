@@ -6,7 +6,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
-- Scrolling past applets with detailed drawings no longer freezes the window. They stay drawn while you scroll, and animated ones rest while out of sight.
+- Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
+- In a small window, a chat with many applets no longer keeps restarting them, which used a lot of processor time.
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.

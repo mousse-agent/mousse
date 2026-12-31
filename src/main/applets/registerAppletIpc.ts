@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import type { GuiMmsController } from '../mms/GuiMmsController'
 import type { AppletBundle } from '../../shared/applets'
-import type { AppletBotRef, AppletIdentity, AppletUiEvent } from '../../shared/appletRuntime'
+import { APPLET_SIGHTS, type AppletBotRef, type AppletIdentity, type AppletUiEvent } from '../../shared/appletRuntime'
 import { parseQualifiedId } from '../../shared/threadRef'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { readAssetInPieces, type AssetPiece } from '../ipc/assetPieces'
@@ -144,11 +144,12 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     await own.manager.appearance(runtimeId,validateAppletAppearance(raw.appearance))
     if(owners.get(event.sender.id)!==own)throw new Error('Profile changed while updating appearance.')
   })
-  register('applets:visible',(event,input)=>{
+  register('applets:sight',(event,input)=>{
     const own=owner(event),raw=object(input),runtimeId=string(raw.runtimeId)
     if(!own.entries.has(runtimeId))throw new Error('Applet runtime is not owned by this window.')
-    if(typeof raw.visible!=='boolean')throw new Error('Invalid applet request.')
-    own.manager.setVisible(runtimeId,raw.visible)
+    const sight=APPLET_SIGHTS.find(value=>value===raw.sight)
+    if(!sight)throw new Error('Invalid applet request.')
+    own.manager.setSight(runtimeId,sight)
   })
   register('applets:unmount',(event,input)=>{
     const own=owner(event),runtimeId=string(object(input).runtimeId)
