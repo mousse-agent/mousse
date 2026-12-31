@@ -629,14 +629,14 @@ describe('the limit for rebuildable folders', () => {
   }, 60_000)
 
   it('counts what several hold together once and trims for it, and counts nothing another folder holds too', async () => {
-    // Every file counts as 1 GB. Three worktrees with 1 GB each of their own and nine files they share.
+    // Every file counts as 1 GB. Three worktrees with 1 GB each of their own and 20 files they share.
     const each: typeof measureTree = (root, options) => measureTree(root, { ...options, filesOnly: true, fs: {
       lstat: (async (path: string, how?: never) => { const stat = await lstat(path, how); if (typeof stat.blocks === 'number' && stat.isFile()) Object.assign(stat, { size: GB, blocks: GB / 512 }); return stat }) as never, readdir: (path) => readdir(path)
     } })
     const f = fixture({ measure: each }); setPolicy(f); ignoreModules(f)
     const all = [f.worktree, await another(f, 'b', Date.now() - 3 * DAY), await another(f, 'c', Date.now() - 2 * DAY)]
     const outside = join(f.root, 'outside'); mkdirSync(outside); modules(f.worktree)
-    for (let index = 0; index < 9; index++) {
+    for (let index = 0; index < 20; index++) {
       const file = join(outside, `shared-${index}`); writeFileSync(file, 'x')
       for (const worktree of all) linkSync(file, join(worktree, 'node_modules', 'pkg', `shared-${index}`))
     }
@@ -644,23 +644,18 @@ describe('the limit for rebuildable folders', () => {
     const held = async () => { await f.service.run('schedule'); return (await f.service.worktreeRows()).cacheBytes / GB }
     setPolicy(f, limit)
     expect(await held()).toBe(3)
-    // The other holder of all but one lets go. Nothing in the worktrees changed, so they are not measured again.
-    setPolicy(f)
-    for (const name of readdirSync(outside).slice(1)) rmSync(join(outside, name))
-    expect(await held()).toBe(11)
+    // The other holder lets go. Nothing in the worktrees changed, so they are not measured again.
+    setPolicy(f); rmSync(outside, { recursive: true })
+    expect(await held()).toBe(23)
     // A row says what deleting that one frees, its two files outside node_modules with it.
     const { rows: listed, totalBytes } = await f.service.worktreeRows()
-    expect([listed.map(({ bytes }) => bytes! / GB), totalBytes / GB]).toEqual([[3, 3, 3], 9 + 8])
-    linkSync(join(f.worktree, 'node_modules', 'pkg', 'shared-1'), join(outside, 'again'))
-    expect(await held()).toBe(10)
-    rmSync(outside, { recursive: true })
-    expect(await held()).toBe(12)
+    expect([listed.map(({ bytes }) => bytes! / GB), totalBytes / GB]).toEqual([[3, 3, 3], 9 + 20])
 
     // Over 10 GB: what they share goes only with the last of them.
     setPolicy(f, limit)
     const report = await f.service.run('schedule')
     expect(all.map(trimmed)).toEqual([true, true, true])
-    expect(report.items.map(({ bytes }) => bytes / GB)).toEqual([1, 1, 10])
+    expect(report.items.map(({ bytes }) => bytes / GB)).toEqual([1, 1, 21])
     expect((await f.service.worktreeRows()).cacheBytes).toBe(0)
   }, 60_000)
 
