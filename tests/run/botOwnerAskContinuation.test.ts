@@ -120,7 +120,8 @@ async function world() {
     let call = 0
     return async (tool: string, args: Record<string, unknown>) => {
       const result = await registry.call(tool, args, request({ threadId: payload.threadId, runId: payload.runId, toolCallId: `${payload.runId}:${++call}` }))
-      return { ...result, data: result.isError ? undefined : JSON.parse(result.text) as Record<string, unknown> }
+      // A thread's answer comes framed as data from that thread, not as JSON.
+      return { ...result, data: result.isError || result.text.startsWith('[What thread') ? undefined : JSON.parse(result.text) as Record<string, unknown> }
     }
   }
   /** A turn of the owner's message (from device `from`, when given), its words journaled as the chat does. */
@@ -398,6 +399,51 @@ describe('continuing an owner ask (issue #2541)', () => {
     // An older wake whose ask was not replaced since still carries it on.
     const turn = await w.wakeFires(kept.dueAt)
     expect((await turn.call('thread_send', { threadId: auth.threadId, content: 'How is the rename going?' })).data).toMatchObject({ ask: auth.ask, continued: true })
+  })
+
+  it.each([
+    ['while its subagent works', 'in the same turn', true],
+    ['while its subagent works', 'after that turn failed', true],
+    ['with nothing more to come', 'in the same turn', false]
+  ] as const)('a reply the bot reads with thread_wait %s, the end %s', async (_name, when, goesOn) => {
+    const w = await world()
+    const { ask, threadId, firstRun, jobId } = await launched(w)
+    const { runs } = w.f
+    const jobThread = w.f.host.jobThread!
+    let task: string | undefined
+    // As in production (`jobThreadIn`): the turn ended, and a subagent of the thread still works.
+    w.f.host.jobThread = (id, run) => {
+      const seen = jobThread(id, run)
+      return seen?.status === 'done' && task && runs.delegations.get(task)?.status === 'running' ? { ...seen, status: 'subagents' } : seen
+    }
+    const reader = await w.ownerTurn('How is it going?')
+    if (goesOn) {
+      const child = await runs.dispatch({ kind: 'send', starter: 'local', threadId: 'child', clientRequestId: 'child-1', source: 'delegation' })
+      if (child.status !== 'accepted') throw new Error('child refused')
+      runs.delegations.createLineage({ threadId: 'child', parentThreadId: threadId, parentRunId: firstRun, relationship: 'subagent' })
+      task = runs.delegations.create({ parentRunId: firstRun, parentThreadId: threadId, childThreadId: 'child', childRunId: child.runId, prompt: 'Review it', wake: 'settled_only' }).delegationId
+    }
+    w.end(firstRun, 'completed')
+    const read = await reader.call('thread_wait', { threadId, runId: firstRun, timeoutMs: 1 })
+    expect(read.text).toContain('finished')
+    expect.soft(read.text.includes('not finished')).toBe(goesOn)
+    await w.jobEnded(threadId)
+    const notices = () => w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith(`job:${jobId}:`))
+    expect(notices()).toHaveLength(1)
+    await finish(w.f, reader.turn.payload, when === 'after that turn failed' ? 'failed' : 'completed', { text: 'A reviewer looks at it.' })
+    await flush()
+    // The reply it read is told again only when the turn that read it came to nothing.
+    expect(notices()[0]!.status === 'cancelled').toBe(when === 'in the same turn')
+    if (goesOn) {
+      expect(w.f.store.job(jobId)?.state).toBe('running')
+      // The subagent ends, and the thread has nothing to add.
+      runs.delegations.publish(runs.delegations.get(task!)!, { runStatus: 'completed', text: 'Fine.' } as never)
+      await w.jobEnded(threadId)
+      const end = notices().filter((row) => (row.trigger as { input: string }).input.includes('nothing it started still works'))
+      expect(end).toHaveLength(1)
+      expect(end[0]!.status).not.toBe('cancelled')
+    }
+    expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)[0]!.state).toBe('done')
   })
 
   it('a notice of a run that finished never recovers a later run of its ask that a restart cut off', async () => {

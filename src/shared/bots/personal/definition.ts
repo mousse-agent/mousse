@@ -310,6 +310,8 @@ export interface BotIssuedFor {
   attempt?: string
   run?: string
   recover?: true
+  /** It tells what `run` replied while the thread's work goes on, not that the work ended. */
+  goesOn?: true
 }
 
 /** `starter`: the devices it came from. `nextStarter`: those its next turn comes from, once an answer from another device waits for that turn. */
