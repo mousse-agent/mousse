@@ -83,7 +83,7 @@ export type Kept = Omit<ResponderChange, 'botId' | 'look'> & {
   /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
   cursor?: string
   /** The mention being answered. */
-  pending?: { cursor: string; messageId: string; memberId: string; botId?: string; askerId?: string; /** A bot's words, whoever's name they came under. */ delegated?: true; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string
+  pending?: { cursor: string; messageId: string; memberId: string; botId?: string; askerId?: string; /** A bot's words, whoever's name they came under. */ delegated?: true; /** Its first answer was refused for what it told of other channels: this question gets nothing of them. */ apart?: true; asks: number; proof?: { grant: string; textDigest: string; filesDigest?: string }; reply?: string
     /** By message of `reply`: which of the many bots it tags are asked, once that was chosen (`Asked`). */
     asked?: Record<string, Asked> }
 }
@@ -97,6 +97,7 @@ const pending: Rule = (v) =>
     botId: id,
     askerId: id,
     delegated: (d) => d === true,
+    apart: (a) => a === true,
     reply: (r) => typeof r === 'string',
     asked: (a) => !!a && typeof a === 'object' && !Array.isArray(a) && Object.entries(a).every(([n, which]) => /^[0-9]$/.test(n) && ASKED.some((one) => one === which)),
     proof: (p) => shape(p, { grant: (g) => typeof g === 'string' && !!g, textDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) }, { filesDigest: (d) => typeof d === 'string' && /^[0-9a-f]{64}$/.test(d) })

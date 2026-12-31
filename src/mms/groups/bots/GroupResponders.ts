@@ -1522,6 +1522,8 @@ export class GroupResponders {
     // Once known not to be the owner's own, a question stays that: also after a restart, whatever is still kept of it.
     const by = mine && this.askedBy(mine, mention, permit.info)
     const delegated = by !== 'owner' || (pending?.messageId === messageId && pending.delegated === true)
+    // A question whose first answer could not be held to its readers stays without other channels, whatever is known by now.
+    const apart = pending?.messageId === messageId && pending.apart === true
     // The bot whose words they are, when that is proven. Without it, no tool.
     const byBot = delegated && by !== 'owner' ? by : undefined
     // A try that was cut off may have acted: the second one can only read the web.
@@ -1533,7 +1535,7 @@ export class GroupResponders {
     // Work from another channel gets nothing it reads elsewhere: its result is shown where the owner never agreed to that.
     const passedOn = this.passedOn(run, mention)
     // What it read elsewhere holds for this check of the question only: any change since has both done again.
-    const elsewhere = botId || (!goesOn && (passedOn || (mine && delegated))) || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit), run.over.signal)
+    const elsewhere = botId || (!goesOn && (passedOn || (mine && delegated))) || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit, apart), run.over.signal)
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false
     const lent = !!mine && !asks && (!delegated || !!byBot)
@@ -1542,7 +1544,7 @@ export class GroupResponders {
     const ownTools = mine && (lent || (goesOn && !asks)) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
     // The result of work from another channel is shown there, to readers that nobody checked for this.
-    const guards = !!turn && !(passedOn && !goesOn) && !this.unguarded.has(run.kept.groupId) && (await untilStopped(this.deps.guarded?.().catch(() => false) ?? Promise.resolve(false), run.over.signal))
+    const guards = !!turn && !apart && !(passedOn && !goesOn) && !this.unguarded.has(run.kept.groupId) && (await untilStopped(this.deps.guarded?.().catch(() => false) ?? Promise.resolve(false), run.over.signal))
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
     const own = !!turn && (alone || !!granted || ownTools.length > 0)
@@ -1557,7 +1559,7 @@ export class GroupResponders {
     }
     const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
-    let current: Pending = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), ...((mine && delegated) || passedOn ? { delegated: true as const } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
+    let current: Pending = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), ...((mine && delegated) || passedOn ? { delegated: true as const } : {}), ...(apart ? { apart } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
     this.commit(run, { pending: current })
 
     const { personal, groupId, name } = run.kept
@@ -1654,13 +1656,13 @@ export class GroupResponders {
   }
 
   /** What it may read in other channels, as its owner reads them. As with `earlier`, a failed read never costs the answer. */
-  private async elsewhere(run: Run, { messageId }: Mention, permit: { still(): boolean; info: GroupInfo; creator?: ReadAsCreator }): Promise<ReadWords | undefined> {
+  private async elsewhere(run: Run, { messageId }: Mention, permit: { still(): boolean; info: GroupInfo; creator?: ReadAsCreator }, apart: boolean): Promise<ReadWords | undefined> {
     const { reads } = this.deps
     const { groupId, botId } = run.kept
     if (!reads || (!permit.creator && !reads.pin(groupId, botId))) return undefined
     if (run.unread === messageId) return ELSEWHERE_UNREAD
     try {
-      if (this.unguarded.has(groupId) || !(await this.deps.guarded?.())) return ELSEWHERE_UNREAD
+      if (apart || this.unguarded.has(groupId) || !(await this.deps.guarded?.())) return ELSEWHERE_UNREAD
       return await reads.words(groupId, botId, permit.info.revision, permit.still, permit.creator)
     } catch (error) {
       if (codeOf(error) === 'withdrawn' || !permit.still()) throw refusal('withdrawn')
@@ -1801,7 +1803,7 @@ export class GroupResponders {
         if (code === 'unsupported' && permit.guarded && !n) {
           this.unguarded.add(groupId)
           const { reply: _reply, asked: _asked, ...question } = run.kept.pending!
-          this.commit(run, { pending: question })
+          this.commit(run, { pending: { ...question, apart: true } })
           run.again = true
           throw refusal('withdrawn')
         }
