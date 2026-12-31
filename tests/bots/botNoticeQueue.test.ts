@@ -272,6 +272,17 @@ describe('a thread that replies while its subagents still work', () => {
     await finish(f, payload, 'completed', { text: '[SILENT]' })
   })
 
+  it('an end that came while the bot read that reply still brings it when that turn fails', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Page A is fixed.')
+    const { payload } = await start(f, noticesOf(jobId!)[0]!.id)
+    await replies('r1', 'Page A is fixed.', 'done')
+    await finish(f, payload, 'failed')
+    const text = prompt(running()[0]!.id)
+    expect(text.split('Page A is fixed.')).toHaveLength(2)
+    expect(text).toContain('nothing it started still works')
+  })
+
   it('a reply is told while a subagent waits for a person, beside what waits and once', async () => {
     const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
     await replies('r1', 'Half of page A is fixed.', 'needs_input')
