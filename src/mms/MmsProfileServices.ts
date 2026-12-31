@@ -2271,6 +2271,10 @@ export class MmsProfileServices {
       runsHere: (groupId, seat) => this.groupResponders.listensAt(groupId, seat),
       creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
       schedules: () => this.channelSchedules,
+      limitReached: ({ groupId, botId, id, group }) => {
+        const mousseBotId = this.groupResponders.personalOf(groupId, botId)
+        if (mousseBotId) this.personalBots?.groupWaits(mousseBotId, id, group)
+      },
       bots: (groupId) => this.groupResponders.here().filter((bot) => bot.groupId === groupId),
       tasks: () => this.groupTargets,
       decide: (groupId, botId, question, signal) => this.groupResponders.decide(groupId, botId, question, signal),

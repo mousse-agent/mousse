@@ -74,6 +74,11 @@ export interface ChannelHandoffsDeps {
     asking(at: { groupId: string; channelId: string; botId: string; text: string }): AskedBy | 'unknown' | undefined
     stands(groupId: string, by: AskedBy): boolean
   }
+  /**
+   * That bot went on by itself for as long as it may: tells its owner in their private chat. `id`: the same for the same
+   * end, so that a repeat says nothing more.
+   */
+  limitReached?: (at: { groupId: string; botId: string; id: string; group: string }) => void
   /** The owner's bots that this computer runs in that Group. */
   bots?: (groupId: string) => HandoffSeat[]
   /** The routes or what waits for the owner are not as they were. */
@@ -335,9 +340,36 @@ export class ChannelHandoffs {
   }
 
   /** Whether what began it still stands, for whoever is signed in now. */
-  private live(groupId: string, account: string, { by, at, ended }: Chain): boolean {
-    return this.on() && !ended && this.owner() === account && this.now() - at < CHAIN_MS &&
+  private live(groupId: string, account: string, chain: Chain): boolean {
+    return this.now() - chain.at < CHAIN_MS && this.stands(groupId, account, chain)
+  }
+
+  /** The same without the time. */
+  private stands(groupId: string, account: string, { by, ended }: Chain): boolean {
+    return this.on() && !ended && this.owner() === account &&
       (by === 'owner' || this.deps.schedules?.().stands(groupId, by) === true)
+  }
+
+  /** Whether only the bound ends what this bot goes on with: its owner took nothing back, and hears of it. */
+  private async atLimit({ account, groupId }: KeptHandoffs, { chain, from, items }: Hand): Promise<boolean> {
+    if (!chain || !CONTINUES_ON || (chain.round < ROUNDS && this.now() - chain.at < CHAIN_MS)) return false
+    try {
+      const proof = await this.deps.creator?.(groupId, from.botId)
+      return proof?.version === items[0]!.creator && proof?.still() === true && this.stands(groupId, account, chain)
+    } catch (error) {
+      console.warn('[groups] whether a bot is at its limit can not be told', { code: codeOf(error) })
+      return false
+    }
+  }
+
+  /** Never in the way of the work: a notice that can't be written is let go. */
+  private tellLimit(groupId: string, { from, back }: Pick<Hand, 'from' | 'back'>): void {
+    if (back?.limit === undefined) return
+    try {
+      this.deps.limitReached?.({ groupId, botId: from.botId, id: back.id, group: back.limit })
+    } catch (error) {
+      console.warn('[groups] an owner could not be told that a bot waits', { code: codeOf(error) })
+    }
   }
 
   /** Whose word a question is, noted before the bot answers it. Undefined: that can't be told, so nothing goes on from it. */
@@ -486,6 +518,7 @@ export class ChannelHandoffs {
     if (account) this.endOthers(account)
     if (!this.on() || !account) return
     for (const { groupId } of this.store.all(account)) {
+      const told: Hand[] = []
       try {
         this.edit(groupId, (kept) => {
           // Without a receipt it is checked and sent once more under its ID: the Group takes it once, or says that it has it.
@@ -498,13 +531,14 @@ export class ChannelHandoffs {
             }
           }
           for (const hand of kept.hands.filter((one) => one.state === 'returned')) {
-            if (arrived(hand.back!.id)) this.close(kept, hand, { why: 'Mousse was restarted' })
+            if (arrived(hand.back!.id)) told.push(hand), this.close(kept, hand, { why: 'Mousse was restarted' })
             else hand.state = 'returning'
           }
         })
       } catch {
         continue
       }
+      for (const hand of told) this.tellLimit(groupId, hand)
       void this.kick(groupId)
       void this.reconcile(groupId)
     }
@@ -873,9 +907,12 @@ export class ChannelHandoffs {
     permits.push(permitted)
     // All of it goes to the people who were there at one moment.
     if (revisions.add(info.revision).size > 1) throw refusal('withdrawn')
+    const limit = await this.atLimit(kept, hand)
     this.edit(kept.groupId, (now) => {
       const one = now.hands.find(({ id }) => id === hand.id)
       if (one?.state !== 'returning') return
+      if (limit) one.back!.limit = info.name
+      else delete one.back!.limit
       // Gone for good, so a repeat neither shows it nor stops at it.
       for (const item of one.items) if (withheld.has(item.id)) item.result = undefined, item.why = withheld.get(item.id)
       one.back!.post ??= resultMessage(info, kept.memberId, hand.from.botId, one.items.map((item) => ({ botId: item.to.botId, text: item.result, why: item.why })), back.id)
@@ -899,8 +936,10 @@ export class ChannelHandoffs {
         if (one?.state === 'returned' && !one.back!.messageId) one.state = 'returning'
       })
       if (after?.hands.some(({ id, state }) => id === hand.id && state === 'returning')) throw error
+      this.tellLimit(kept.groupId, saved)
       return
     }
+    this.tellLimit(kept.groupId, saved)
     // Nobody waits for what the bot makes of it.
     if (!hand.parent) this.edit(kept.groupId, (now) => void (now.hands = now.hands.filter(({ id }) => id !== hand.id)))
   }

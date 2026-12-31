@@ -35,7 +35,7 @@ class FakeGroup {
   ids: string[] = []
   before: (method: string) => unknown = () => undefined
   after: (method: string) => unknown = () => undefined
-  info = () => ({ channels: [...this.places.keys()].map((channelId) => ({ channelId })), groupId: GROUP, revision: this.revision, myMemberId: ME, members: [{ memberId: ME, name: 'Me', role: 'owner' as const }], bots: this.bots })
+  info = () => ({ channels: [...this.places.keys()].map((channelId) => ({ channelId })), groupId: GROUP, name: 'Launch team', revision: this.revision, myMemberId: ME, members: [{ memberId: ME, name: 'Me', role: 'owner' as const }], bots: this.bots })
   /** What was written in a channel before. */
   history = new Map<string, string[]>()
   offers = ['groups.send.recoverable', 'groups.send.guarded']
@@ -74,6 +74,8 @@ let mayRead: () => Promise<boolean>
 let creator: { botId: string; version: number } | undefined, creatorAsked: string[]
 /** The owner's one schedule, while it runs. */
 let schedule: { id: string; revision: string } | undefined
+/** What the owner was told of a bot that waits, by its ID. */
+let told: { id: string; botId: string; group: string }[]
 let on: boolean, here: 'yes' | 'no' | 'later'
 let decide: ChannelHandoffsDeps['decide']
 let targets: GroupTargets | undefined
@@ -90,6 +92,7 @@ const open = () => new ChannelHandoffs({
     const now = creator
     return now?.botId === botId ? { version: now.version, still: () => creator === now } : undefined
   },
+  limitReached: ({ id, botId, group: name }) => void told.push({ id, botId, group: name }),
   bots: () => [CEO, DESIGN, SITE],
   schedules: () => ({
     asking: ({ text }) => (text.endsWith('(Scheduled message)') ? schedule ?? 'unknown' : undefined),
@@ -141,6 +144,7 @@ beforeEach(async () => {
   creator = undefined
   creatorAsked = []
   schedule = { id: 'daily', revision: '1' }
+  told = []
   on = true
   here = 'yes'
   decide = async () => undefined
@@ -1112,6 +1116,9 @@ describe('going on with results, without another word of the owner', () => {
     }
     expect(pins.size).toBe(5)
     expect(may()).toBeUndefined()
+    expect(told).toEqual([{ id: expect.any(String), botId: CEO.botId, group: 'Launch team' }])
+    await restart()
+    expect(told).toHaveLength(1)
     const { note, said } = await answer(q, block(SITE, 'One more'))
     expect(note).toContain('wait for your owner')
     expect(said).toContain('Not given to Site')
@@ -1164,6 +1171,41 @@ describe('going on with results, without another word of the owner', () => {
     store.save(kept)
     expect(may({ messageId: q.messageId, text: q.text })).toBeDefined()
     expect(sentTo(SITE)).toBe(0)
+  })
+
+  /** The result comes back after its day. */
+  const late = async (change: () => void = () => undefined) => {
+    await answer(question(CEO, { text: CHECK_IN }), block(DESIGN, 'Make a page'))
+    const q = asQuestion(DESIGN)
+    now += 24 * 60 * 60_000 - 1
+    await handoffs.note(q, group.info())
+    now += 1
+    change()
+    handoffs.done(q, ['Done'])
+    await idle()
+  }
+
+  it('tells its owner when the day is over, also when the word of the send was lost or Mousse ended before it', async () => {
+    await late()
+    expect(told).toHaveLength(1)
+    let lost = false
+    await late(() => { group.after = (method) => { if (method === 'groups.send' && !lost) { lost = true; throw no('timeout') } } })
+    await handoffs.kick(GROUP)
+    expect(new Set(told.map(({ id }) => id)).size).toBe(2)
+    // The notice fails: the result is there, and is not sent again.
+    const before = sentTo(CEO)
+    const push = vi.spyOn(told, 'push').mockImplementation(() => { throw new Error('no chat') })
+    await late()
+    push.mockRestore()
+    expect(sentTo(CEO)).toBe(before + 1)
+  })
+
+  it.each<[string, () => void]>([
+    ['its owner ended its say', () => { creator = undefined }],
+    ['the schedule was paused', () => { schedule = undefined }]
+  ])('tells nothing of a limit when %s', async (_, change) => {
+    await late(change)
+    expect(told).toEqual([])
   })
 
   it('gives one follow-up for a result that is read twice', async () => {

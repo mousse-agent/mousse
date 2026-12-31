@@ -50,8 +50,8 @@ export const creatorNote = (targets: readonly { botId: string; name: string }[],
   ...listed(targets)
 ].join('\n')
 
-/** For the same bot once it went on as often, or as long, as it may. */
-export const WAIT_NOTE = 'The message you answer is what another bot says of work you gave. You went on by yourself for as long as you may. Say what is done and what is still open, and wait for your owner.'
+/** For the same bot where it may not go on by itself, or not any more. */
+export const WAIT_NOTE = 'The message you answer is what another bot says of work you gave. You can give no more work for it without a new word from your owner. Say what is done and what is still open, and wait for your owner.'
 
 export function handoffNote(targets: readonly { botId: string; name: string }[]): string {
   if (!targets.length) return ''

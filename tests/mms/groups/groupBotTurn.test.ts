@@ -45,6 +45,17 @@ it('answers with several messages and keeps all of it out of the private chat', 
   expect(JSON.stringify([chatOf(f, bot), f.bots.service.chatList(bot), f.bots.searchBotChats('GROUPWORD', 10)])).not.toContain('GROUPWORD')
 })
 
+it('tells its owner once in the private chat that it waits in a Group, with nothing of the Group but its name', () => {
+  const waits = () => chatOf(f, bot).filter((message) => JSON.stringify(message).includes('I wait there for a word from you'))
+  f.bots.groupWaits(bot, 'one', 'Launch\n“team”')
+  f.bots.groupWaits(bot, 'one', 'Another name')
+  expect(waits()).toHaveLength(1)
+  expect(JSON.stringify(waits()[0])).toContain('in the Group “Launch team” for as long as I may')
+  f.bots.groupWaits(bot, 'two', 'Launch team')
+  expect(waits()).toHaveLength(2)
+  expect(() => f.bots.groupWaits('no-such-bot', 'one', 'Launch team')).not.toThrow()
+})
+
 it('gives the run what is attached to the question, and keeps none of it', async () => {
   const images = [{ name: 'shot.png', mimeType: 'image/png', data: 'UElYRUxT' }]
   const { answer, payload, prepared } = await ask(new AbortController().signal, { given: { text: 'GROUPWORD please\n\nFILEWORD', images } })
