@@ -2,7 +2,7 @@ import { createStore } from 'zustand/vanilla'
 import type { GroupCopy } from '../../shared/groupCopy'
 import type { GroupChange, GroupChangeCalls, GroupChangeRequest } from '../../shared/groupChanges'
 import type { GroupMessageFile } from '../../shared/groupFiles'
-import type { GroupMessage } from '../../shared/groupMessages'
+import type { GroupAnswer, GroupAnswerInput, GroupMessage, GroupMessageCalls } from '../../shared/groupMessages'
 import {
   canSendText, channelBots, joinDrafts, selectedIds, sentText, draftText, wordsDraft, type GroupDraft
 } from '../components/groups/groupMentions'
@@ -17,8 +17,9 @@ const EDIT = 'edit:'
 const editBox = (messageId: string) => EDIT + messageId
 export const isEditBox = (place: string | undefined) => !!place?.startsWith(EDIT)
 
-/** A message as this person sees it. `waits`: what they did with it is not at the server yet. */
-export type SeenMessage = GroupMessage & { waits?: true }
+/** A message as this person sees it. `waits`: what they did with it, or the answer they chose, is not at the server yet. */
+export type SeenMessage = GroupMessage & { waits?: true; answer?: SeenAnswer }
+export type SeenAnswer = GroupAnswer & { waits?: true }
 type Words = Pick<GroupMessage, 'text' | 'mentions' | 'parentId'>
 /** A message whose words are being changed. */
 export type Editing = {
@@ -38,11 +39,15 @@ export type Editing = {
 }
 /** What a message removed here said. Nobody else has it any more. */
 type Removed = { words: Words; files: Promise<File[]>; named: number }
+/** Why a reply this person chose is not the answer: it was edited first, or they chose another one on another device. */
+export type Missed = { questionId: string; why: 'edited' | 'other' }
 type State = {
   /** What this person did and the server does not have yet, by channel (`placeOf`) and in its order. */
   waiting: ReadonlyMap<string, readonly GroupChange[]>
   editing: ReadonlyMap<string, Editing>
   removed: ReadonlyMap<string, Removed>
+  /** By the reply. */
+  missed: ReadonlyMap<string, Missed>
 }
 
 const placeOf = ({ groupId, channelId }: { groupId: string; channelId: string }) => groupId + '/' + channelId
@@ -52,33 +57,52 @@ const TOO_SOON_MS = 700
 const newId = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 const codeOf = (error: unknown) => (error as { code?: string } | null)?.code ?? 'unavailable'
 
+/** What a message answers: the one it replies to, or for a bot's among the channel's messages the one it was asked with. */
+export const questionOf = ({ parentId, question }: Pick<GroupMessage, 'parentId' | 'question'>) => parentId ?? question?.messageId
+
 /** The messages of a channel with what this person did to them, which stands there before the server has it. */
 export function withChanges(copy: GroupCopy, changes: readonly GroupChange[] | undefined, me: string): GroupCopy {
   if (!changes?.length) return copy
   const messages = new Map<string, SeenMessage>(copy.messages)
+  /** Where this message is the answer, that says so too. */
+  const answers = (reply: GroupMessage, state: 'changed' | 'removed') => {
+    const question = messages.get(questionOf(reply) ?? '')
+    if (question?.answer?.message?.messageId !== reply.messageId) return
+    const { message: _, ...answer } = question.answer
+    messages.set(question.messageId, { ...question, answer: { ...answer, state, ...(state === 'changed' ? { message: reply } : {}) } })
+  }
   for (const { kind, input } of changes) {
     const message = messages.get(input.messageId)
     if (!message || message.removed) continue
     if (kind === 'edit') {
       const { fallback: _, ...rest } = message
-      messages.set(input.messageId, { ...rest, text: input.text, mentions: input.mentions, people: input.people, everyone: input.everyone, edited: input.createdAt, waits: true })
+      const now = { ...rest, text: input.text, mentions: input.mentions, people: input.people, everyone: input.everyone, edited: input.createdAt, waits: true } as const
+      messages.set(input.messageId, now)
+      answers(now, 'changed')
+    } else if (kind === 'answer') {
+      const version = message.answer?.version ?? '0'
+      const answer = input.answer ? { version, state: 'chosen', by: me, at: input.createdAt, message: messages.get(input.answer.messageId) } as const : { version, state: 'none' } as const
+      messages.set(input.messageId, { ...message, answer: { ...answer, waits: true } })
     } else {
       const { edited: _edited, mentions: _mentions, people: _people, everyone: _everyone, files: _files, fallback: _fallback, reactions: _reactions, answer: _answer, ...rest } = message
       messages.set(input.messageId, { ...rest, text: '', removed: { by: me, at: input.createdAt }, waits: true })
+      answers(message, 'removed')
     }
   }
   return { ...copy, messages }
 }
 
+type Calls = GroupChangeCalls & Pick<GroupMessageCalls, 'groups.messages.get'>
+
 /**
- * Edits and removals of messages that stand in a channel: at once on screen, then with MMS, which keeps and delivers them
- * (`MessageChanges`). What the server does not take comes back to the person who wrote it.
+ * Edits and removals of messages that stand in a channel, and the answers this person chooses: at once on screen, then
+ * with MMS, which keeps and delivers them (`MessageChanges`). What the server does not take comes back to the person.
  */
 export function createGroupChanges(port: {
-  call<M extends keyof GroupChangeCalls>(method: M, input: GroupChangeCalls[M][0]): Promise<GroupChangeCalls[M][1]>
+  call<M extends keyof Calls>(method: M, input: Calls[M][0]): Promise<Calls[M][1]>
   /** Whose Groups these are, while that is known. */
   owner(): string | undefined
-  history(): Pick<GroupHistory, 'put' | 'store'>
+  history(): Pick<GroupHistory, 'put' | 'store' | 'take'>
   files: Pick<GroupFiles, 'keep' | 'add'>
   key(view: GroupView, place?: string): string
   draft(id: string): GroupDraft | undefined
@@ -86,7 +110,7 @@ export function createGroupChanges(port: {
   /** Whether the channel is on screen, where a message says itself what became of its change. */
   onScreen(at: { groupId: string; channelId: string }): boolean
 }) {
-  const store = createStore<State>(() => ({ waiting: new Map(), editing: new Map(), removed: new Map() }))
+  const store = createStore<State>(() => ({ waiting: new Map(), editing: new Map(), removed: new Map(), missed: new Map() }))
   /** Handed over from here and not in MMS's list yet. `made`: it has it. */
   const making = new Map<string, { change: GroupChange; made?: true }>()
   let listed: readonly GroupChange[] = []
@@ -116,8 +140,34 @@ export function createGroupChanges(port: {
   }
   const shownOf = (view: GroupView, messageId: string) => port.history().store.getState().channels.get(port.key(view))?.copy.messages.get(messageId)
 
+  /** The reply says why it is not the answer, where it can. Nothing of the person's is lost with a choice. */
+  function notChosen(input: GroupAnswerInput, message: GroupMessage | undefined, why: string) {
+    const { groupId, channelId, answer, seen } = input
+    const other = why === 'changed' && (message?.answer?.version ?? '0') !== seen
+    if (answer && why === 'changed' && port.onScreen(input)) {
+      store.setState(({ missed }) => ({ missed: new Map(missed).set(answer.messageId, { questionId: input.messageId, why: other ? 'other' : 'edited' }) }))
+      // Its new words can still be on their way here.
+      if (!other) void port.history().take(groupId, channelId, () => port.call('groups.messages.get', { groupId, channelId, messageIds: [answer.messageId] }).then(({ messages }) => messages)).catch(() => undefined)
+      return
+    }
+    showToast({
+      key: 'groups.answer',
+      tone: 'attention',
+      message: other ? 'You chose another answer on another device meanwhile.'
+        : why === 'changed' ? 'A reply you chose in a Group was edited first, so it is not the answer yet.'
+        : why === 'removed' || why === 'expired' ? 'That message is gone, so there is no answer to choose.'
+        : why === 'update_required' ? 'Update Mousse to choose answers in this Group.'
+        : answer ? 'The answer was not chosen. Try again in a moment.'
+        : 'The answer was not taken back. Try again in a moment.'
+    })
+  }
+
   /** The server did not take it. */
   function refused({ kind, input, message }: GroupChange, why: string, kept?: string) {
+    if (kind === 'answer') {
+      if (kept) void drop(kept)
+      return notChosen(input, message, why)
+    }
     if (kind === 'remove') {
       setRemoved(input.messageId, undefined)
       if (kept) void drop(kept)
@@ -280,6 +330,23 @@ export function createGroupChanges(port: {
       const owner = port.owner()
       if (owner !== undefined) await port.call('groups.changes.make', { ...request, owner }).catch(() => undefined)
     },
+    /** The person who asked chooses the answer, or takes it back (`null`). */
+    choose(view: GroupView, questionId: string, reply: Pick<GroupMessage, 'messageId' | 'version'> | null) {
+      const question = shownOf(view, questionId)
+      if (!question) return
+      store.setState(({ missed }) => ({ missed: new Map([...missed].filter(([, one]) => one.questionId !== questionId)) }))
+      void make({
+        kind: 'answer',
+        input: {
+          groupId: view.group.groupId, channelId: view.channel.channelId, messageId: questionId, opId: newId(), createdAt: Date.now(),
+          seen: question.answer?.version ?? '0', answer: reply && { messageId: reply.messageId, version: reply.version }
+        }
+      }, false)
+    },
+    /** The person left the channel, whose replies said why they are not the answer. */
+    left() {
+      if (store.getState().missed.size) store.setState({ missed: new Map() })
+    },
     /** Puts what a removed message said back into its box: of the channel, or of the replies it was among. */
     writeAgain(view: GroupView, messageId: string) {
       const one = store.getState().removed.get(messageId)
@@ -307,7 +374,7 @@ export function createGroupChanges(port: {
         taken.clear()
         publish()
       }
-      store.setState((s) => ({ editing: new Map([...s.editing].filter(([, one]) => !gone(one))), ...(groupId === undefined ? { removed: new Map() } : {}) }))
+      store.setState((s) => ({ editing: new Map([...s.editing].filter(([, one]) => !gone(one))), ...(groupId === undefined ? { removed: new Map(), missed: new Map() } : {}) }))
     },
     /** Whether closing the window or Mousse now loses a change. */
     losing: () => [...making.values()].some((one) => !one.made) || listed.some((one) => one.state === 'waiting' && one.unkept)

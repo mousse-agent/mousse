@@ -12,6 +12,7 @@ import type { GroupView } from '../../stores/groupsStore'
 import { SendingIcon } from '../bots/BotBubbleParts'
 import { MenuButton, type MenuItem } from '../changes/MenuButton'
 import { ComposerNotice } from '../ComposerNotice'
+import { answerItems, type RowAnswers } from './ChosenAnswer'
 import { GroupChatComposer, isTransferControlMessage, type GroupDisplayMessage } from './GroupConversation'
 import { draftText, type GroupEdit } from './groupMentions'
 
@@ -102,9 +103,10 @@ function lead({ group, channel }: GroupView, parentId: string | undefined, from:
 }
 
 /** The other things to do with a message, behind one button of its row. */
-export function RowMenu({ message, changes, row }: { message: GroupDisplayMessage; changes: RowChanges; row(): HTMLElement | null }) {
+export function RowMenu({ message, changes, answers, row }: { message: GroupDisplayMessage; changes: RowChanges; answers?: RowAnswers; row(): HTMLElement | null }) {
   const may = changes.may(message)
   const items: MenuItem[] = [
+    ...answerItems(message, answers),
     ...(may.edit ? [{ label: 'Edit', icon: Pencil, hint: 'E', onSelect: () => changes.edit(message.messageId) }] : []),
     ...(may.remove ? [{ label: 'Delete for everyone', icon: Trash2, danger: true, onSelect: () => changes.remove(message, row()) }] : [])
   ]

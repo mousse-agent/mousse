@@ -57,6 +57,14 @@ export function createGroupEarlier(port: {
         set(id, failed ? { view, state: 'failed' } : undefined)
       }
     },
+    /** Reads on until this one is `there`, or there are none before it. */
+    async upTo(view: GroupView, list: string, there: () => boolean): Promise<void> {
+      let last: string | undefined
+      for (let from = port.oldest(view, list); from !== undefined && from !== last && !there(); from = port.oldest(view, list)) {
+        last = from
+        await this.load(view, list, true)
+      }
+    },
     /** Access was lost: what failed before says nothing about it any more. One on its way still ends by itself. */
     forget(about: (id: string) => boolean) {
       const { lists } = store.getState()

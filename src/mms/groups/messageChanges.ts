@@ -15,17 +15,24 @@ const LONGEST_MS = 5 * 60_000
 const SHORTEST_MS = 1000
 /** How long windows are told of a change that the server has. */
 const TOLD_MS = 60_000
+/** Whether a message has what a change was to bring. */
+const brings = (change: GroupChangeRequest, { text, answer }: GroupMessage): boolean =>
+  change.kind === 'edit' ? text === change.input.text
+  : change.kind === 'answer' && (change.input.answer
+    ? answer?.state === 'chosen' && answer.message?.messageId === change.input.answer.messageId
+    : answer?.state === 'none')
 /** The Group's own server is behind, which its owner can change at any time. */
 const passes = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'server_update_required'
 
 /**
- * Edits and removals of messages, from the moment a person asks for one until the Group's server answered.
+ * Edits and removals of messages, and the answers people choose, from the moment a person asks for one until the
+ * Group's server answered.
  *
  * - Each is on this disk before its first try (`SealedFolder`) and is repeated unchanged, so the server answers it with
  *   its first receipt and never does it again over something newer. Where the disk or the vault does not take it, it is
  *   sent all the same, and says so (`unkept`): a removal must not wait for that.
  * - The changes of one message go out one after the other. An edit made while another one waits builds on its words, so
- *   it goes out only once the server has those, naming them as the ones it changes.
+ *   it goes out only once the server has those, naming them as the ones it changes. So does a choice after another one.
  * - It waits as long as it takes. A refusal is final and stays until the person decides: the words are nowhere else.
  */
 export class MessageChanges {
@@ -65,15 +72,16 @@ export class MessageChanges {
       return
     }
     const older = this.of(messageId, owner)
-    if (request.kind === 'edit') {
-      // The words on screen were those of the edit before it, which stand on what that one had in front of it.
-      const last = older.filter((one) => one.kind === 'edit' && one.state === 'waiting').at(-1)
-      if (last?.kind === 'edit') request.input = { ...request.input, seen: last.input.seen }
+    if (request.kind !== 'remove') {
+      // What was on screen came from the one before it, which stands on what that one had in front of it.
+      const last = older.filter((one) => one.kind === request.kind && one.state === 'waiting').at(-1)
+      if (last && last.kind !== 'remove') Object.assign(request, { input: { ...request.input, seen: last.input.seen } })
     }
     this.untried.add(opId)
     this.keep({ ...request, v: 1, profile: this.profile, owner, order: nextOrder(entries.values(), Date.now()), state: 'waiting' })
     for (const one of older) {
-      if (one.kind === 'edit' && (one.state === 'refused' || this.untried.has(one.input.opId) || (request.kind === 'remove' && !this.trying.has(messageId)))) this.forget(one)
+      if (one.kind === 'remove' || (request.kind !== 'remove' && request.kind !== one.kind)) continue
+      if (one.state === 'refused' || this.untried.has(one.input.opId) || (request.kind === 'remove' && !this.trying.has(messageId))) this.forget(one)
     }
     if (hold) this.held.set(opId, setTimeout(() => this.release(opId), GROUP_CHANGE_HOLD_MS))
     this.changed()
@@ -151,14 +159,15 @@ export class MessageChanges {
       this.trying.delete(messageId)
     }
     const message = result.state === 'gone' ? undefined : result.message
-    const next = this.of(messageId, entry.owner).find((one) => one.order > entry.order && one.state === 'waiting')
-    // Refused with the very words that it brings: the same was written elsewhere, so nothing is lost.
-    if (result.state === 'saved' || entry.kind === 'remove' || message?.text === entry.input.text) {
+    const next = this.of(messageId, entry.owner).find((one) => one.order > entry.order && one.state === 'waiting' && (one.kind === entry.kind || one.kind === 'remove'))
+    // Refused with the very thing that it brings: the same was done elsewhere, so nothing is lost.
+    if (result.state === 'saved' || entry.kind === 'remove' || (message && brings(entry, message))) {
       if (entry.kind === 'edit' && next?.kind === 'edit') {
         if (message?.text === entry.input.text) this.keep({ ...next, input: { ...next.input, seen: message.version } })
         // Somebody changed them again since, and the next edit was not written on those.
         else this.refuse(next, 'changed', message)
       }
+      if (next?.kind === 'answer' && message?.answer) this.keep({ ...next, input: { ...next.input, seen: message.answer.version } })
       this.settle(entry, message)
       return true
     }

@@ -10,6 +10,9 @@ export function senderName({ botId, memberId }: Sender, group: GroupPeople): str
     : (group.members.find((m) => m.memberId === memberId)?.name ?? 'Former member')
 }
 
+/** The same, as the rows call who is reading. */
+export const nameOrYou = (sender: Sender, group: GroupPeople & { myMemberId: string }) => (!sender.botId && sender.memberId === group.myMemberId ? 'You' : senderName(sender, group))
+
 const MOST_FACES = 3
 /** A few people and bots, each once, one face over the other. `more`: how many there are beside those shown. */
 export function GroupFaces({ of, group, more = true }: { of: readonly Sender[]; group: GroupPeople; more?: boolean }) {

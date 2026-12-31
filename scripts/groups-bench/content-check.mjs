@@ -1,6 +1,6 @@
-// What people put into a Group channel, on the real programs together: reactions, files and replies. The built desktop
-// app is Jo, an ordinary member, so that losing access can be seen in a window. Mina, who owns the Group, and Sam, who
-// is not in the channel, are native clients. One private Spaces server, no keeper.
+// What people put into a Group channel, on the real programs together: reactions, files, replies, changes and chosen
+// answers. The built desktop app is Jo, an ordinary member, so that losing access can be seen in a window. Mina, who owns
+// the Group, and Sam, who is not in the channel, are native clients. One private Spaces server, no keeper.
 //
 //   node scripts/groups-bench/content-check.mjs --server <mousse-spaces> --out <folder>
 //
@@ -325,6 +325,61 @@ try {
       await until('the reply is taken back', 5000, async () => !(await pill()) || undefined)
       must(bot?.id, 'the bot was not made')
       await desktop.openChannel(GROUP, 'design')
+    })
+
+    await check('Jo changes a question, chooses its answer and deletes it, and each is so for both people', async () => {
+      const read = async (messageId) => (await ask('groups.messages.get', { channelId, messageIds: [messageId] })).messages[0]
+      const minaReads = (what, messageId, is) => until('Mina reads ' + what, 20_000, async () => is(await read(messageId)) || undefined)
+      const change = async (op, messageId, more) => ask(op, { channelId, messageId, opId: id(), createdAt: Date.now(), ...more })
+      const panel = '.group-replies-panel '
+      const under = (messageId, wanted) => until(`the app shows "${wanted}"`, 20_000, async () => (await desktop.js(`document.querySelector('.group-conversation ${row(messageId)} .group-answer')?.innerText.includes(${JSON.stringify(wanted)})`)) || undefined)
+      const useIt = async (messageId) => {
+        await mouse('mouseMoved', await spotOf(panel + row(messageId) + ' .group-message-text'))
+        await desktop.click('Use this answer', 10_000, panel + row(messageId))
+      }
+      await desktop.write('design', 'Who brings the bread')
+      const asked = (await until('Mina has it', 20_000, async () => (await ask('groups.open', { channelId })).messages.find((m) => m.text === 'Who brings the bread'))).messageId
+      await desktop.js(`document.querySelector('${row(asked)}').focus()`)
+      await desktop.press('e', 69)
+      await until('the box is open', 5000, async () => (await desktop.js(`!!document.activeElement?.closest('.group-row-editor')`)) || undefined)
+      await desktop.send('Input.insertText', { text: ' on Friday?' })
+      await desktop.press('Enter', 13)
+      await minaReads('the new words', asked, (m) => m.text === 'Who brings the bread on Friday?' && m.edited)
+
+      const reply = (await say('I do', { parentId: asked, ...(files ? { files: [await upload(image, 'bread.png', 'image/png')] } : {}) })).messageId
+      const seen = (await read(reply)).version
+      must((await refusal(change('groups.messages.answer', asked, { seen: '0', answer: { messageId: reply, version: seen } }))) === 'access_denied', 'Mina can choose the answer to a question of Jo')
+      await until('the reply is counted', 20_000, async () => (await desktop.js(`!!document.querySelector('${row(asked)} .group-replies-line')`)) || undefined)
+      await desktop.js(`document.querySelector('${row(asked)} .group-replies-line').click()`)
+      await until('the reply is there', 20_000, async () => (await desktop.js(`!!document.querySelector('${panel}${row(reply)}')`)) || undefined)
+      await useIt(reply)
+      await under(asked, 'Mina, chosen by you')
+      await minaReads('who chose what', asked, (m) => m.answer?.state === 'chosen' && m.answer.by === JO && m.answer.message.messageId === reply && m.answer.message.text === 'I do')
+      await picture('content-13-answer')
+      await change('groups.messages.edit', reply, { seen, text: 'Sam does', mentions: [] })
+      await under(asked, 'Answer changed')
+      await picture('content-14-answer-changed')
+      await useIt(reply)
+      await minaReads('the answer as it is now', asked, (m) => m.answer?.state === 'chosen' && m.answer.message.text === 'Sam does')
+      // A reply that was edited since somebody read it is not chosen.
+      const own = (await say('And who the jam?')).messageId
+      const jam = (await say('Me too', { parentId: own })).messageId
+      const old = (await read(jam)).version
+      await change('groups.messages.edit', jam, { seen: old, text: 'Not me', mentions: [] })
+      must((await change('groups.messages.answer', own, { seen: '0', answer: { messageId: jam, version: old } })).state === 'changed' && !(await read(own)).answer, 'words nobody saw were chosen')
+
+      await change('groups.messages.remove', reply, {})
+      await under(asked, 'The answer was removed')
+      if (files) {
+        await until('its picture leaves the app', 10_000, async () => (await desktop.js(`!document.querySelector('${panel}.group-picture')`)) || undefined)
+        const bytes = await refusal(ask('groups.files.read', { channelId, messageId: reply, index: 0, offset: '0' }))
+        must(bytes !== 'answered', 'the picture of a removed message can still be read')
+      }
+      await desktop.click('Close replies')
+      await mouse('mouseMoved', await spotOf(row(asked) + ' .group-message-text'))
+      await desktop.click('More', 10_000, row(asked))
+      await desktop.click('Delete for everyone')
+      await minaReads('that it is gone', asked, (m) => m.removed?.by === JO && !m.text && !m.answer)
     })
 
     /** What the channel holds, asked for by somebody who may not have it: every one of these is refused. */

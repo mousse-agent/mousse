@@ -6,34 +6,12 @@
  * Inputs: my message, somebody else's, my bot's; as a member and as the owner; with and without replies, in the channel
  * and among replies; saved, waiting, refused; changed or removed elsewhere before, while and after the box is open.
  */
-import { createElement, Fragment } from 'react'
-import { createRoot, type Root } from 'react-dom/client'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { GroupMessage } from '../../src/shared/groupMessages'
-import { atlas } from '../fixtures/groups/atlas'
-import { atlasChat, type SampleMessage } from '../fixtures/groups/chat'
-import { fakeBots, installPreload } from './fakeBotsClient'
+import { expect, it } from 'vitest'
+import { wordsDraft } from '../../src/renderer/components/groups/groupMentions'
+import { useGroupsStore } from '../../src/renderer/stores/groupsStore'
+import type { SampleMessage } from '../fixtures/groups/chat'
+import { box, channel, choose, click, close, control, editElsewhere, editor, elsewhere, host, key, offers, open, panel, row, sample, save, says, settle, start, there, type, until, words } from './groupWindow'
 import { act } from './testAct'
-
-vi.mock('../../src/renderer/dictation/microphone', () => ({}))
-vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
-vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
-const { ChatWorkspace } = await import('../../src/renderer/components/chats/ChatWorkspace')
-const { ChatsSidebar } = await import('../../src/renderer/components/chats/ChatsSidebar')
-const { ToastHost } = await import('../../src/renderer/components/ui/Toast')
-const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
-const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
-const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
-const { openReplies } = await import('../../src/renderer/stores/groupReplies')
-const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
-const { wordsDraft } = await import('../../src/renderer/components/groups/groupMentions')
-
-;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
-let host: HTMLElement, root: Root, sample: ReturnType<typeof atlasChat>
-let profile = 0
-const until = (check: () => void) => act(() => vi.waitFor(check, { timeout: 3000, interval: 10 }))
-const settle = (ms = 30) => act(() => new Promise((resolve) => setTimeout(resolve, ms)))
-const words = (element: Element | null | undefined) => element?.textContent?.replace(/\s+/g, ' ').trim()
 
 /** Jo wrote `mine`, and `asked`, which Lee replied to. */
 const TALK: SampleMessage[] = [
@@ -43,83 +21,9 @@ const TALK: SampleMessage[] = [
   { messageId: 'reply', memberId: 'lee', text: 'I do', parentId: 'asked' },
   { messageId: 'last', memberId: 'lee', text: 'See you' }
 ]
-async function open({ messages = TALK, role, bots = [] }: { messages?: SampleMessage[]; role?: 'member'; bots?: { botId: string; name: string; ownerMemberId: string }[] } = {}) {
-  const api = atlas()
-  sample = atlasChat(api, { messages })
-  sample.keeping = 'ok'
-  if (role) Object.assign(api.group, { role, members: api.group.members.map((one) => ({ ...one, role: one.memberId === 'lee' ? 'owner' : 'member' })) })
-  api.group.bots = bots as never
-  for (const channel of api.group.channels) channel.botIds = bots.map((bot) => bot.botId)
-  const fake = fakeBots()
-  installPreload(fake, { platformRequest: { request: (method: string, input: never) => sample.request(method, input) }, chats: sample.chats } as never)
-  setBotsClient(fake.client)
-  await start()
-}
-/** The app with a window of its own, over what this computer keeps. */
-async function start() {
-  const id = (sample.profileId = `changes-${++profile}`)
-  const Window = () => (useProfileGroups(id, true), createElement(Fragment, null, createElement(ChatsSidebar), createElement(ChatWorkspace), createElement(ToastHost)))
-  await act(async () => {
-    useChatsStore.getState().activate(id)
-    root.render(createElement(Window))
-  })
-  await until(() => expect(useGroupsStore.getState().groups.length).toBeGreaterThan(0))
-  await act(() => useGroupsStore.getState().open('atlas', 'design'))
-  await until(() => expect(says().length).toBeGreaterThan(0))
-  await settle()
-}
-const panel = () => host.querySelector<HTMLElement>('.group-replies-panel')
-const channel = () => host.querySelector<HTMLElement>('.group-workspace > .group-conversation')!
-/** What each row says: a message, its words with "(edited)", or that one was removed. */
-const says = (place: Element | null = channel()) => [...(place?.querySelectorAll('.group-transcript > .group-row :is(.group-message-text, .group-removed)') ?? [])].map((text) => words(text))
-const row = (id: string, place: Element | null = channel()) => place!.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
-const click = (element: Element | null | undefined) => act(async () => (element as HTMLElement).click())
-const control = (label: string, place: Element | null = document.body) => [...(place?.querySelectorAll('button') ?? [])].find((b) => (b.getAttribute('aria-label') ?? words(b)) === label)
-/** What the button of a row offers. Nothing without one. */
-const offers = async (id: string, place?: Element | null) => {
-  const more = control('More', row(id, place))
-  if (!more) return []
-  await click(more)
-  return [...document.querySelectorAll('[role="menuitem"]')].map((item) => words(item))
-}
-const choose = async (id: string, what: string, place?: Element | null) => {
-  await offers(id, place)
-  await click([...document.querySelectorAll('[role="menuitem"]')].find((item) => words(item)!.startsWith(what)))
-}
-const key = (on: Element, name: string) => act(async () => void on.dispatchEvent(new KeyboardEvent('keydown', { key: name, bubbles: true, cancelable: true })))
-const editor = (id = 'mine', place?: Element | null) => row(id, place).querySelector<HTMLTextAreaElement>('.group-row-editor textarea')
-const box = (place: Element | null = channel()) => place!.querySelector<HTMLTextAreaElement>(':scope > .group-input-area textarea, :scope > section > .group-input-area textarea')!
-const type = (field: HTMLTextAreaElement | null, value: string) =>
-  act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
-    field!.dispatchEvent(new Event('input', { bubbles: true }))
-  })
-const save = async (value: string, id = 'mine', place?: Element | null) => {
-  await choose(id, 'Edit', place)
-  await type(editor(id, place), value)
-  await key(editor(id, place)!, 'Enter')
-}
-/** What the Group's server has. */
-const there = (messageId: string) => (sample.world.ask('jo', 'groups.messages.get', { groupId: 'atlas', channelId: 'design', messageIds: [messageId] }) as { messages: GroupMessage[] }).messages[0]!
-const elsewhere = (method: string, messageId: string, more: object = {}, who = 'jo') =>
-  act(async () => void sample.world.ask(who, method, { groupId: 'atlas', channelId: 'design', messageId, opId: Math.random().toString(16).slice(2).padStart(32, '0'), createdAt: Date.now(), ...more }))
-const editElsewhere = (messageId: string, text: string) => elsewhere('groups.messages.edit', messageId, { seen: there(messageId).version, text, mentions: [] }, there(messageId).memberId)
-
-beforeEach(() => {
-  host = document.body.appendChild(document.createElement('div'))
-  root = createRoot(host)
-})
-afterEach(async () => {
-  await act(async () => root.unmount())
-  sample.changes.close()
-  openReplies(undefined)
-  host.remove()
-  document.body.replaceChildren()
-  vi.restoreAllMocks()
-})
 
 it('changes my message where it stands, at once and by the keyboard', async () => {
-  await open()
+  await open({ messages: TALK })
   sample.changing = 'waits'
   row('mine').focus()
   await key(row('mine'), 'e')
@@ -139,7 +43,7 @@ it('changes my message where it stands, at once and by the keyboard', async () =
 })
 
 it('leaves a message as it was on Escape, and sends nothing when nothing was changed', async () => {
-  await open()
+  await open({ messages: TALK })
   await choose('mine', 'Edit')
   await type(editor(), 'Meet at one')
   await key(editor()!, 'Escape')
@@ -164,7 +68,7 @@ it.each<[string, string, 'member' | undefined, string[]]>([
 })
 
 it('shows what another device wrote while the box is open, and puts nothing over it before I saw it', async () => {
-  await open()
+  await open({ messages: TALK })
   await choose('mine', 'Edit')
   await type(editor(), 'Meet at one')
   await editElsewhere('mine', 'Meet at two')
@@ -181,7 +85,7 @@ it('shows what another device wrote while the box is open, and puts nothing over
 })
 
 it('gives my words back when another device was faster, and leaves the keyboard where it is', async () => {
-  await open()
+  await open({ messages: TALK })
   sample.changing = 'waits'
   await save('Meet at one')
   await editElsewhere('mine', 'Meet at two')
@@ -198,7 +102,7 @@ it('gives my words back when another device was faster, and leaves the keyboard 
 })
 
 it('says at a message that a change was not saved, with my words, and saves it when asked again', async () => {
-  await open()
+  await open({ messages: TALK })
   sample.changing = 'invalid_request'
   await save('Meet at one')
   await until(() => expect(words(row('mine'))).toContain('This change was not saved.'))
@@ -209,7 +113,7 @@ it('says at a message that a change was not saved, with my words, and saves it w
 })
 
 it('keeps what I was writing when the message goes meanwhile, and puts it into the box', async () => {
-  await open()
+  await open({ messages: TALK })
   await choose('mine', 'Edit')
   await type(editor(), 'Meet at one')
   await elsewhere('groups.messages.remove', 'mine')
@@ -236,7 +140,7 @@ it('removes my message for everyone at once, and gives me its words back', async
 })
 
 it('shows nothing of a removed message but its place, where others replied', async () => {
-  await open()
+  await open({ messages: TALK })
   await elsewhere('groups.messages.remove', 'theirs', {}, 'sam')
   await elsewhere('groups.messages.remove', 'asked')
   await until(() => expect(says()).toEqual(['Meet at noon', 'You removed a message', 'See you']))
@@ -245,12 +149,11 @@ it('shows nothing of a removed message but its place, where others replied', asy
 })
 
 it('goes on showing a message as removed after a restart, while the server still has it', async () => {
-  await open()
+  await open({ messages: TALK })
   sample.changing = 'waits'
   await choose('mine', 'Delete')
   await settle()
-  await act(async () => root.unmount())
-  root = createRoot(host)
+  await close()
   await start()
   // Its words are not kept anywhere, so there is nothing to write again.
   await until(() => expect(says()[0]).toBe('You removed a message'))
@@ -272,7 +175,7 @@ it('says that a bot named in a change is not asked', async () => {
 })
 
 it('brings a message back that could not be removed, and says so', async () => {
-  await open()
+  await open({ messages: TALK })
   sample.changing = 'access_denied'
   await choose('mine', 'Delete')
   await until(() => expect(says()[0]).toBe('Meet at noon'))
@@ -291,7 +194,7 @@ it('puts a reply that was removed back into the box of its replies', async () =>
 })
 
 it('opens my last message with Up in an empty box, and never the one before one on its way', async () => {
-  await open()
+  await open({ messages: TALK })
   box().focus()
   await key(box(), 'ArrowUp')
   await until(() => expect(document.activeElement).toBe(editor('asked')))
