@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- A bot now hears when work it started on another of your computers ends, with what was replied there.
 - A bot no longer loses a wake-up, or what a thread told it, when its model fails just then: it gets it once more. After a usage limit, Resume answers your last message again even when such an update waits.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
