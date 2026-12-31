@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { GroupSetups, type GroupSetupsDeps } from '../../../src/mms/groups/setup/GroupSetups'
 import { registerSetups } from '../../../src/mms/groups/setup/registerSetups'
 import { LargeReplies } from '../../../src/mms/groups/largeReplies'
@@ -354,6 +354,62 @@ describe('what goes wrong on the way', () => {
     }
     expect(asked).toBe(5)
     expect(one().state).toBe('stopped')
+  })
+
+  it('goes on after word that came while it was still running, and is not told again', async () => {
+    await setups.propose('ceo', plan())
+    let fail = true
+    world.before = (m) => { if (m === 'groups.personal.add' && fail) { fail = false; setups.ready(); throw no('unavailable') } }
+    await agree()
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+    expect(world.bots.map((b) => b.mousseBotId)).toEqual(['ceo', 'design'])
+  })
+
+  it('goes on without any word when the Group only changed meanwhile, and adds no bot twice', async () => {
+    await setups.propose('ceo', plan())
+    let lose = true
+    world.after = (m) => { if (m === 'groups.personal.add' && lose) { lose = false; throw no('cannot_check') } }
+    await agree()
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+    expect(world.bots.map((b) => b.mousseBotId)).toEqual(['ceo', 'design'])
+  })
+
+  it('stops, and says so, when that never ends', async () => {
+    await setups.propose('ceo', plan())
+    let asked = 0
+    world.before = (m) => { if (m === 'groups.personal.add') { asked++; throw no('cannot_check') } }
+    await agree()
+    await vi.waitFor(() => expect(one().state).toBe('stopped'))
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(asked).toBe(5)
+    expect(one().steps.find((step) => step.id === 'bot:ceo')).toMatchObject({ state: 'uncertain', reason: 'cannot_check' })
+    expect(world.bots).toEqual([])
+  })
+
+  it('waits for the owner’s rights to be told anew, and sends no write before', async () => {
+    const real = world.permissions
+    const renewed: string[] = []
+    let ended = true
+    world.permissions = (async () => {
+      if (!ended) return real()
+      return { still: () => false, readRenewal: { ended: () => true, renew: async (method: string) => { renewed.push(method); ended = false; return real() } } }
+    }) as typeof real
+    start()
+    await setups.propose('ceo', plan())
+    expect((await agree()).state).toBe('done')
+    expect(renewed).toEqual(['groups.personal.list'])
+    expect(world.writes.filter((m) => m === 'groups.personal.add')).toHaveLength(2)
+  })
+
+  it('does not wait when its owner may not add bots there', async () => {
+    const real = world.permissions
+    world.permissions = (async () => {
+      const { 'groups.personal.list': _, ...rest } = await real()
+      return { ...rest, still: () => true }
+    }) as typeof real
+    start()
+    await setups.propose('ceo', plan())
+    expect((await agree()).steps.find((step) => step.id === 'bot:ceo')).toMatchObject({ state: 'refused', reason: 'not_available' })
   })
 
   it.each([['another sign-in', () => { world.account = 'other' }], ['its owner’s no', () => { setups.end(one().setupId) }]])('does nothing more after %s', async (_what, happen) => {
