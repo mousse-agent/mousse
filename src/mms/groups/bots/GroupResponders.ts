@@ -1185,10 +1185,8 @@ export class GroupResponders {
           if (!still()) continue
           if (from && !caller) return this.passed('no proof for the asking bot')
           if (!route()) throw new NoModel()
-          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reporting: ruled.join(' ') }
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...ruled)
-          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '' }
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(reads ? [`reads:${reads}`] : []))
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', reporting: ruled.join(' ') }
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(reads ? [`reads:${reads}`] : []), ...ruled)
           if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
           if (run.doubt?.messageId === messageId) {
             // A yes that came with an edit made after the question is none for it.
@@ -1210,10 +1208,8 @@ export class GroupResponders {
             typeof rights.set !== 'boolean' || !Number.isSafeInteger(rights.version) ||
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
         if (!rights.set) return this.passed('no rights set')
-        const facts = { revision: access.info.revision, reporting: ruled.join(' ') }
-        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []), ...ruled)
-        const facts = { revision: access.info.revision, reads: reads ?? '' }
-        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []), ...(reads ? [`reads:${reads}`] : []))
+        const facts = { revision: access.info.revision, reads: reads ?? '', reporting: ruled.join(' ') }
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []), ...(reads ? [`reads:${reads}`] : []), ...ruled)
         if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {
