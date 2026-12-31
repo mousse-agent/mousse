@@ -68,20 +68,6 @@
       "expiresAt": "2026-12-31T06:13:23.553Z"
     },
     {
-      "task": "groups-attach-picker-paste",
-      "session": "pc-edd4ed-9df231",
-      "machine": "pc-edd4ed",
-      "branch": "groups-attach-picker-paste",
-      "paths": [
-        "src/renderer/stores/groupFiles.ts",
-        "src/renderer/components/groups/GroupMessageFiles.tsx",
-        "src/renderer/components/groups/GroupConversation.tsx",
-        "src/renderer/components/ChatComposer.tsx"
-      ],
-      "claimedAt": "2026-12-31T04:13:09.661Z",
-      "expiresAt": "2026-12-31T06:13:09.661Z"
-    },
-    {
       "task": "groups-kept-connection",
       "session": "pc-0db3bc-c543ba",
       "machine": "pc-0db3bc",
