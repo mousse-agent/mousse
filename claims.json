@@ -14,21 +14,6 @@
       "expiresAt": "2026-12-31T06:56:43.059Z"
     },
     {
-      "task": "bot-replies-stay",
-      "session": "pc-0db3bc-f3c5ae",
-      "machine": "pc-0db3bc",
-      "branch": "bot-replies-stay",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat",
-        "src/mms/bots/store/BotStore.ts",
-        "src/renderer/stores/botLiveReplies.ts",
-        "src/renderer/components/bots/BotChatView.tsx"
-      ],
-      "claimedAt": "2026-12-31T02:44:17.155Z",
-      "expiresAt": "2026-12-31T08:34:02.374Z"
-    },
-    {
       "task": "first-voice-only",
       "session": "pc-edd4ed-b10fcc",
       "machine": "pc-edd4ed",
