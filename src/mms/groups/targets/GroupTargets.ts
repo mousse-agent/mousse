@@ -60,7 +60,6 @@ const ID = /^[a-f0-9]{32}$/
  * - The bot that made the Group for its owner (`creator`) reads, adds and changes those of all their bots there, without a
  *   view or a reporting line, but only in a turn that the owner's own words began, or that is proven to go on with the
  *   result of work it gave for them. What another bot asks it gives nothing. It does all this as itself, never as them.
- *   With a result, which is another bot's words, it does only what can be set right again (`ownersOwn`).
  * - Its place in the Group is read again for each call. Everything that decides is looked at once more in the same step
  *   that writes, so nothing goes on under an account, a line or an item that changed meanwhile.
  */
@@ -100,7 +99,6 @@ export class GroupTargets implements GroupTargetsPort {
     }
     if (already(reader.kept())) return { itemId }
     let still = () => true
-    if (kind === 'target') ownersOwn(turn)
     if (reader.says()) {
       await this.theirs(groupId, reader.memberId, { botId, channelId: this.deps.home(groupId, botId) })
       still = reader.says
@@ -134,7 +132,6 @@ export class GroupTargets implements GroupTargetsPort {
     const reader = await this.reader(by, groupId, turn)
     const first = reader.find(reader.kept(), itemId)
     let still = () => true
-    if (state === 'dropped' || title !== undefined || due !== undefined) ownersOwn(turn)
     if (reader.says()) {
       await this.theirs(groupId, reader.memberId, first)
       still = reader.says
@@ -374,10 +371,5 @@ export class GroupTargets implements GroupTargetsPort {
 
 /** Whether the turn is the owner's, or goes on with what they began. A new way for one to begin gives nothing until it is named here. */
 const forOwner = (turn?: GroupItemTurn) => (turn?.begun?.by === 'owner' || turn?.begun?.by === 'continued') && turn.begun.still() === true
-/**
- * For what can't be undone, as only the latest state of an item is kept, and for a new target. A turn that brings a result
- * never does these, also when its chain is over by now and the bot has only what every bot has.
- */
-const ownersOwn = (turn?: GroupItemTurn) => { if (turn?.begun?.by === 'continued') throw refusal('owners_words') }
 const isBot = (actor: GroupItemActor, botId: string) => actor !== 'owner' && actor.botId === botId
 const validMeasure = ({ goal, now, unit }: GroupItemMeasure) => isGroupItemNumber(goal) && isGroupItemNumber(now) && isGroupItemUnit(unit)
