@@ -190,6 +190,7 @@ function conversation(
       showToast({ key: 'groups.unmarked', tone: 'attention', message: 'Mousse couldn’t save that a Group message was not sent. It may be sent by itself after a restart. Remove it if it should not be.' })
     },
     remove: (clientMessageId) => call('groups.unsent.remove', { clientMessageId }),
+    behind: (groupId) => isBehind(state().behind.get(groupId) ?? state().groups.find((g) => g.groupId === groupId)?.unreachable),
     sent: (id) => {
       // With live updates it comes by itself.
       const { view } = state()

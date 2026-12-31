@@ -149,6 +149,8 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
   A message given up in a channel that is not open shows a notice.
 - A message refused because the Group's server needs an update is not given up, nor are those written after it in its
   channel, however long that and the update take.
+- The same holds when this Mousse is too old for the Group (`update_required` from its live updates). The open channel and
+  the Group's row say which side needs the update.
 - The server's copy replaces a pending message by its message ID. If the receipt is lost,
   the Groups client checks the messages it reads against the IDs it saved before sending.
   A match confirms delivery even if the original send later times out. The same words

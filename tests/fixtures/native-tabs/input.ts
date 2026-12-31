@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { app, BrowserWindow } from 'electron'
 import { NativeBrowserHost } from '../../../src/main/browser/NativeBrowserHost'
-import { NativeTabs } from '../../../src/main/browser/NativeTabs'
+import { NativeTabs, UNLOAD_AFTER_MS } from '../../../src/main/browser/NativeTabs'
 import { BrowserHostClient } from '../../../src/main/browser/BrowserHostClient'
 import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 
@@ -48,7 +48,11 @@ app.whenReady().then(async () => {
     ownerToken: process.env.TEST_OWNER!,
     handler: host.background
   })
-  const done = once(process.stdin, 'data')
+  // `unload`: ten minutes in which nobody needed a tab went by.
+  const done = new Promise<void>((resolve) => process.stdin.on('data', (said) => {
+    if (String(said) === 'unload') void tabs.unloadIdle(Date.now() + UNLOAD_AFTER_MS)
+    else resolve()
+  }))
   await client.connect()
   await done
 

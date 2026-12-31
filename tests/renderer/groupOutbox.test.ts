@@ -14,6 +14,7 @@ const history = (sequence: number, text: string, messageId = 'other-' + sequence
 const refuse = (code: string) => Object.assign(new Error(), { code })
 
 let online: boolean
+let behind: boolean
 /** The server: it answers a repeated ID with the first receipt, as the Group's client does. */
 let accepted: Map<string, GroupReceipt>
 let deliver: (sent: GroupSend) => Promise<GroupReceipt>
@@ -35,12 +36,13 @@ const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
 beforeEach(() => {
   vi.useFakeTimers()
   online = true
+  behind = false
   accepted = new Map()
   deliver = async (sent) => accept(sent)
   send.mockClear()
   denied.mockClear()
   failedIn.mockClear()
-  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn })
+  outbox = createGroupOutbox({ online: () => online, send, sent: () => {}, denied, failed: failedIn, behind: () => behind })
   outbox.read('c', '10')
 })
 afterEach(() => {
@@ -135,6 +137,26 @@ it('keeps a message as long as its Group’s server needs an update, and sends i
   outbox.add('c', input(4))
   await pass(2 * GIVE_UP_MS)
   expect(states().at(-1)).toBe('failed')
+})
+
+it('keeps a message as long as Mousse is too old for its Group, and gives up in time one that only its server is too old for', async () => {
+  deliver = async () => {
+    throw refuse('update_required')
+  }
+  outbox.add('c', input(1))
+  await pass(2000)
+  // The live updates say it a moment later.
+  behind = true
+  outbox.add('c', input(2))
+  await pass(20 * GIVE_UP_MS)
+  expect(queue()).toMatchObject([{ state: 'queued', maybe: undefined }, { state: 'queued' }])
+  expect(failedIn).not.toHaveBeenCalled()
+  // It can take days: it asks ever more rarely.
+  expect(send.mock.calls.length).toBeLessThan(10)
+  behind = false
+  outbox.add('other', input(3))
+  await pass(2 * GIVE_UP_MS)
+  expect(outbox.store.getState().channels.get('other')).toMatchObject([{ state: 'failed', maybe: undefined }])
 })
 
 it('holds messages while offline, and fails them visibly when it stays offline', async () => {

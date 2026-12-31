@@ -150,7 +150,8 @@ export class MessageChanges {
       result = await this.send(entry, () => !this.closed && this.owner() === entry.owner)
     } catch (error) {
       const code = (error as { code?: string } | null)?.code
-      if (code === 'withdrawn' || GROUP_SEND_PASSING.has(code)) return false
+      // `update_required` is final here: only the person can decide, after the update of Mousse.
+      if (code === 'withdrawn' || (GROUP_SEND_PASSING.has(code) && code !== 'update_required')) return false
       this.refuse(entry, code!)
       return true
     } finally {
