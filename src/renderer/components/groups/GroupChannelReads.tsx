@@ -1,18 +1,24 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { BotReads, GroupAccessCalls } from '../../../shared/groupAccess'
+import type { GroupCreatorCalls } from '../../../shared/groupCreator'
 import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { SettingsGroup, SettingsRow } from '../settings/SettingsRow'
 import { whoRow } from './GroupFace'
+import { openInGroup } from './groupSection'
 
-const request = <M extends keyof GroupAccessCalls>(method: M, input: GroupAccessCalls[M][0]) =>
-  window.mousse.platformRequest.request(method as never, input as never) as Promise<GroupAccessCalls[M][1]>
+type Calls = GroupAccessCalls & GroupCreatorCalls
+const request = <M extends keyof Calls>(method: M, input: Calls[M][0]) =>
+  window.mousse.platformRequest.request(method as never, input as never) as Promise<Calls[M][1]>
 
-/** The person's own bots that read other channels: those that answer here, and those that read this one. Only they see it. */
+/**
+ * The person's own bots that read other channels: those that answer here, those that read this one, and the one that made
+ * the Group for them, which reads all they can. Only they see it.
+ */
 export function GroupChannelReads({ view: { group, channel } }: { view: GroupView }) {
   const { groupId, revision } = group
   const { channelId } = channel
   const online = useGroupsStore((s) => s.online)
-  const [read, setRead] = useState<{ groupId: string; account: string; bots: BotReads[] }>()
+  const [read, setRead] = useState<{ groupId: string; account: string; bots: BotReads[]; creator?: string }>()
   const [busy, setBusy] = useState(false)
   /** The one whose Stop holds but could not be saved: its row is gone already, and it would come back with a restart. */
   const [failed, setFailed] = useState<{ botId: string; from: string } | null>(null)
@@ -23,8 +29,12 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
     // An answer for another Group, or one that a later read has overtaken, is not shown.
     const latest = () => shown.current === groupId && ask === asks.current
     try {
-      const listed = await request('groups.access.list', { groupId })
-      if (latest()) setRead({ groupId, ...listed })
+      const [listed, made] = await Promise.all([
+        request('groups.access.list', { groupId }),
+        // A service from before this, or what can't be read: no bot has it then.
+        request('groups.creator.read', { groupId }).catch(() => undefined)
+      ])
+      if (latest()) setRead({ groupId, ...listed, creator: made?.account === listed.account ? made.creator?.botId : undefined })
     } catch {
       // Not known: nothing is said rather than that there are none.
       if (latest()) setRead(undefined)
@@ -43,7 +53,8 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
   const rows = read.bots.flatMap((bot) => bot.reads
     .filter((one) => bot.channelId === channelId || one.channelId === channelId)
     .map((one) => ({ bot, ...one })))
-  if (!rows.length && !failed) return null
+  const maker = group.bots.find((one) => one.botId === read.creator)
+  if (!rows.length && !failed && !maker) return null
   const nameOf = (id: string) => '#' + (group.channels.find((one) => one.channelId === id)?.name ?? 'former channel')
 
   async function stop(botId: string, from: string) {
@@ -61,6 +72,17 @@ export function GroupChannelReads({ view: { group, channel } }: { view: GroupVie
 
   return (
     <SettingsGroup title="Reads across channels">
+      {maker && (
+        <SettingsRow
+          {...whoRow(group, maker)}
+          description="Reads every channel you can, when you ask it something"
+          control={
+            <button type="button" className="settings-btn" aria-label={`Manage what ${maker.name} can do in this Group`} onClick={() => void openInGroup(groupId, 'group', 'bots')}>
+              Manage
+            </button>
+          }
+        />
+      )}
       {rows.map(({ bot, channelId: from, also }) => {
         const who = group.bots.find((one) => one.botId === bot.botId)
         const told = group.members.filter((one) => also.includes(one.memberId)).map((one) => one.name)
