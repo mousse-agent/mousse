@@ -18,7 +18,7 @@ const STEERS = ".steer-group-item";
 
 /** Pops one sent message in, from its bubble's corner, and fades in the "Steer" label that came with it. */
 function pop(item: Element, at: CSSNumberish | null): Animation[] {
-  const message = item.querySelector(".chat-user-bubble")?.parentElement ?? item.firstElementChild;
+  const message = item.querySelector(".chat-user-message") ?? item.firstElementChild;
   if (!(message instanceof HTMLElement) || typeof message.animate !== "function") return [];
   const animations = POP.map(({ frames, ms, easing }) => message.animate(frames, { duration: scaleMotionMs(ms), easing }));
   const group = item.closest(".steer-group");

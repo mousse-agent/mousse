@@ -609,19 +609,19 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 /* A picture that can't be read: its file's chip under the words. */
 .bot-picture-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
 .bot-picture.is-single.is-empty { width: min(320px, 100%); height: 220px; }
-.bot-carousel .bot-picture { height: 220px; scroll-snap-align: start; }
-.bot-carousel .bot-picture > img { height: 100%; width: auto; max-width: 340px; min-width: 120px; object-fit: cover; }
-.bot-carousel .bot-picture.is-empty { width: 220px; }
+.picture-carousel .bot-picture { height: 220px; scroll-snap-align: start; }
+.picture-carousel .bot-picture > img { height: 100%; width: auto; max-width: 340px; min-width: 120px; object-fit: cover; }
+.picture-carousel .bot-picture.is-empty { width: 220px; }
 .bot-picture:focus-visible > img { opacity: 0.82; }
 /* A picture whose message gave its size (pictureBoxStyle): the box is the picture's own shape, before and after its
    bytes come, so nothing moves. */
 .bot-picture.is-single.is-sized { max-width: 100%; height: auto; }
-.bot-picture.is-sized > img, .bot-carousel .bot-picture.is-sized > img { width: 100%; height: 100%; min-width: 0; max-width: none; max-height: none; object-fit: contain; }
+.bot-picture.is-sized > img, .picture-carousel .bot-picture.is-sized > img { width: 100%; height: 100%; min-width: 0; max-width: none; max-height: none; object-fit: contain; }
 /* Its size not known (an older computer, or not read yet): a fixed box the picture is fitted into, so it never moves either. */
 .bot-picture.is-single.is-unsized { width: min(320px, 100%); height: 220px; }
 .bot-picture.is-single.is-unsized > img { width: 100%; height: 100%; max-width: none; max-height: none; object-fit: contain; }
-.bot-carousel .bot-picture.is-unsized { width: 220px; }
-.bot-carousel .bot-picture.is-unsized > img { width: 100%; min-width: 0; max-width: none; }
+.picture-carousel .bot-picture.is-unsized { width: 220px; }
+.picture-carousel .bot-picture.is-unsized > img { width: 100%; min-width: 0; max-width: none; }
 /* Can't be shown: its name and why, in the picture's own box. */
 .bot-picture.is-failed { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; padding: 8px; font-size: var(--bot-meta, 12.5px); color: var(--text-secondary); text-align: center; cursor: default; }
 .bot-picture.is-failed > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -631,23 +631,7 @@ button.bot-image:focus-visible > img { opacity: 0.82; }
 /* Retry in the box of a picture of another computer that could not be read. */
 .bot-picture-retry { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 7px; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .bot-picture-retry:hover { background: var(--ui-hover); color: var(--text-primary); }
-.bot-carousel { max-width: 100%; border-radius: 12px; outline: none; }
-.bot-carousel-strip { position: relative; }
-.bot-carousel-strip.fades-after .bot-carousel-track { -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 40px), transparent); }
-.bot-carousel-strip.fades-before .bot-carousel-track { -webkit-mask-image: linear-gradient(to right, transparent, #000 40px); mask-image: linear-gradient(to right, transparent, #000 40px); }
-.bot-carousel-strip.fades-before.fades-after .bot-carousel-track { -webkit-mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); mask-image: linear-gradient(to right, transparent, #000 40px, #000 calc(100% - 40px), transparent); }
-.bot-carousel:focus-visible .bot-picture > img { opacity: 0.82; }
-.bot-carousel-track { position: relative; display: flex; gap: 6px; overflow-x: auto; scroll-snap-type: x mandatory; scroll-behavior: smooth; scrollbar-width: none; overscroll-behavior-x: contain; }
-.bot-carousel-track::-webkit-scrollbar { display: none; }
-.bot-carousel-arrow { position: absolute; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: #fff; background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .15s; }
-.bot-carousel-arrow.is-previous { left: 8px; }
-.bot-carousel-arrow.is-next { right: 8px; }
-.bot-carousel:hover .bot-carousel-arrow, .bot-carousel:focus-within .bot-carousel-arrow { opacity: 1; }
-/* While a picture's menu is open, the menu is what the owner looks at: no arrow beside it. */
-.bot-carousel.is-menu-open .bot-carousel-arrow { opacity: 0; pointer-events: none; }
-.bot-carousel-arrow:hover { background: rgba(0, 0, 0, .7); }
-.bot-carousel-count { display: block; margin-top: 6px; text-align: right; font-size: 11.5px; line-height: 16px; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
-@media (prefers-reduced-motion: reduce) { .bot-carousel-track { scroll-behavior: auto; } .bot-carousel-arrow { transition: none; } }
+.picture-carousel:focus-visible .bot-picture > img { opacity: 0.82; }
 .bot-picture-menu { min-width: 170px; }
 /* A facts card (`show_card`): keys and their values. */
 .bot-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 14px; row-gap: 3px; margin: 8px 0; padding: 9px 12px; border-radius: 10px; font-size: var(--bot-meta); line-height: 1.5; background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
