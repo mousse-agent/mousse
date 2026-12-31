@@ -13,6 +13,12 @@ const DOES: Record<ReportingPower, string> = {
   delegate: 'gives tasks', targets: 'sets targets', handoff: 'hands work on', schedule: 'plans check-ins', tools: 'starts its tools'
 }
 
+/** This computer holds its bots to it in any case. */
+const SERVER = {
+  waiting: 'Kept on this computer. The Group’s server doesn’t have it yet.',
+  older: 'The Group’s server needs an update to also hold your bots on computers that don’t know this.'
+}
+
 /** Each bot right after the one it reports to. */
 function inOrder({ seats }: ReportingLines): ReportingSeat[] {
   const below = (botId?: string): ReportingSeat[] =>
@@ -77,7 +83,7 @@ export function GroupReporting({ groupId, bots }: { groupId: string; bots: Group
     }
   }
 
-  const { lines, held, elsewhere, unreadable } = shown
+  const { lines, held, elsewhere, server, unreadable } = shown
   if (!lines && !held && !elsewhere && !unreadable && !alert) return null
   const name = (botId: string) => bots.find((bot) => bot.botId === botId)?.name ?? 'A bot that left'
   const about = ({ botId, reportsTo }: ReportingSeat) => {
@@ -95,7 +101,9 @@ export function GroupReporting({ groupId, bots }: { groupId: string; bots: Group
             ? 'Can’t be read right now. Your bots here don’t answer until it can, or until you remove it.'
             : elsewhere
               ? 'Your bots here also keep to what you set on another of your computers. Change that there.'
-              : undefined
+              : server
+                ? SERVER[server]
+                : undefined
       }
       action={
         (lines || unreadable) &&

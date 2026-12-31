@@ -74,6 +74,15 @@ it('removes nothing that changed since it was shown, and shows what is there now
   expect(host.textContent).toBe('')
 })
 
+it.each(['waiting', 'older'] as const)('says when the server does not hold them too: %s', async (server) => {
+  await mount()
+  const before = host.textContent!.length
+  kept[GROUP] = { account: 'mine', lines: lines(1), server }
+  await mount(OTHER)
+  await mount()
+  expect(host.textContent!.length).toBeGreaterThan(before)
+})
+
 it('says which bots are held back once their place is gone, with nothing left to remove', async () => {
   kept[GROUP] = { account: 'mine', held: [DESIGN] }
   await mount()

@@ -260,6 +260,25 @@ describe('the owner’s window', () => {
   })
 })
 
+it('is narrowed by what the server holds a bot to, and never widened by it', async () => {
+  let limits: Record<string, string[]> = { [CEO]: [DESIGN, SITE], [SALES]: [CEO, SHOP] }
+  const lines = new ReportingLines({
+    groups: group as never, root, profileId: 'p1', owner: () => account, codec: () => vault, here: () => [],
+    server: { limits: () => limits, state: () => 'waiting', reset: () => undefined }
+  })
+  // Before any line was set here: another of the owner's computers did.
+  expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([DESIGN, SITE])
+  await lines.save(change(), yes)
+  expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([DESIGN])
+  expect([...lines.bounds(GROUP)!.mayAsk(SALES)!]).toEqual([CEO])
+  expect([...lines.bounds(GROUP)!.mayAsk(DESIGN)!]).toEqual([CEO, SITE, SHOP])
+  const { version } = lines.bounds(GROUP)!
+  limits = { ...limits, [CEO]: [] }
+  expect([...lines.bounds(GROUP)!.mayAsk(CEO)!]).toEqual([])
+  expect(lines.bounds(GROUP)!.version).not.toBe(version)
+  expect((await lines.permit({ groupId: GROUP, by: SALES, power: 'delegate', to: SHOP })).decision).toMatchObject({ do: 'refuse' })
+})
+
 it('gives a bot its place back, and holds one that a change leaves out', async () => {
   const lines = start()
   await lines.save(change(), yes)

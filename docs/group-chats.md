@@ -450,8 +450,13 @@ remove them there, also offline.
 - **Other computers** of the same Mousse ID read them over the calls that set up bots there, which need Full
   (`groups.computer.responders.reporting`), when something changed and when they can be reached again. They keep a copy that
   only holds back: a bot with a place there can go to its manager and to nobody else, and has no power. A power counts only on
-  the computer where the owner approved it. So an old copy, or a computer that is off, gives nothing. Not covered: a bot
-  on a computer that never could read them, when it asks a bot that runs on yet another such one; and Groups on your own server.
+  the computer where the owner approved it. So an old copy, or a computer that is off, gives nothing. It needs a
+  Mousse ID, so it does not reach Groups on your own server.
+- **On the Group's server**, also your own: for each bot that got or lost a place it keeps which other bots that bot may
+  start (`groups.bots.limits.*`, `ReportingOnServer.ts`). It holds every version of Mousse to that, posts the answer all
+  the same, and starts no other bot. It knows no lines, names or powers, gives none, and tells only the owner's devices.
+  A change is sent until the server confirmed it. One that comes from an old state can only narrow. The page says while
+  the server doesn't have it yet, or is too old for it: then bots on computers that never read the lines are not held.
 - A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
 
 ### Bots that read other channels
