@@ -535,6 +535,10 @@ computers don't have them. People in a channel read only what a bot says there. 
 | Those of a bot that reports to it | Add tasks and targets, as far as the reporting lines you approved let it. To change one it must be able to read it |
 
 - No bot can let itself or another one read more: only your approved card does.
+- **The bot that made the Group for you** reads, adds and changes the targets and tasks of all your bots there, without a line
+  on the card, but only when you ask it something yourself. When somebody else asks, when another bot does, or when the result
+  of its work comes back, it has what any other bot has. It is checked at each call and once more right before a change is
+  kept, so **End** in Group settings also stops one under way. The list shows that bot as the one who changed it, never you.
 - The bot's place, yours in each channel and the account are read again at each call, and the reporting line once more right
   before a change is kept. A target the bot may not read sounds the same as one that is not there.
 - A change names the revision it was made for. An older one is refused, so two bots never overwrite each other, and the same

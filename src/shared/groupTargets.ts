@@ -77,17 +77,24 @@ export type GroupItemEdit = {
 export type GroupItemAsk = { ask: string | 'owner' }
 
 /**
+ * What a call comes from: how the running turn began, taken from that turn and never from a model, and whether that still
+ * holds. Only in one that the owner's own words began (`owner`) has the bot that made the Group its owner's say here
+ * (`GroupCreators`). In one that goes on with the result of work it gave (`continued`), or when this is left out, it has not.
+ */
+export type GroupItemTurn = { begun?: { by: 'owner' | 'continued'; still(): boolean } }
+
+/**
  * For the other parts of a Group setup. `by` is the bot that asks, by its ID in the Group: each call reads again whether
  * it still has its place, so none of them may be given a bot that a model named. Throws `DomainRpcError`: `not_found` (also
  * for what `by` may not read), `access_denied`, `stale_revision`, `id_conflict`, `invalid_params`, `limit`, or one that
  * says it can't be told now (`unavailable`, `cannot_check`, `storage_unavailable`, `unprotected`).
  */
 export interface GroupTargetsPort {
-  read(by: string, at: { groupId: string; itemId: string }): Promise<GroupItem>
-  list(by: string, query: GroupItemQuery): Promise<GroupItemPage>
+  read(by: string, at: { groupId: string; itemId: string }, turn?: GroupItemTurn): Promise<GroupItem>
+  list(by: string, query: GroupItemQuery, turn?: GroupItemTurn): Promise<GroupItemPage>
   /** The ID alone: a bot may give work to one whose items it may not read. */
-  create(by: string, item: GroupItemNew): Promise<{ itemId: string } | GroupItemAsk>
-  change(by: string, edit: GroupItemEdit): Promise<{ item: GroupItem } | GroupItemAsk>
+  create(by: string, item: GroupItemNew, turn?: GroupItemTurn): Promise<{ itemId: string } | GroupItemAsk>
+  change(by: string, edit: GroupItemEdit, turn?: GroupItemTurn): Promise<{ item: GroupItem } | GroupItemAsk>
   /** Returns how to stop listening. */
   onChange(listener: (change: GroupItemChange) => void): () => void
 }
