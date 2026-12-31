@@ -189,6 +189,7 @@ import { groupMentionLimit } from '../shared/groups'
 import { ComputerResponders, ServedResponders } from './groups/bots/computerResponders'
 import { GroupResponders } from './groups/bots/GroupResponders'
 import { responderAnswerState, responderModels } from './groups/bots/responderModel'
+import { ChannelReads } from './groups/access/ChannelReads'
 import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
@@ -496,6 +497,7 @@ export class MmsProfileServices {
   readonly groups: GroupService
   readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
+  readonly channelReads: ChannelReads
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
@@ -2159,6 +2161,13 @@ export class MmsProfileServices {
       const current = spacesTransport.linked() ? spacesTransport.account() : 'local'
       return current === owner ? owner : undefined
     }
+    this.channelReads = new ChannelReads({
+      groups: this.groups,
+      owner: groupsOwnerNow,
+      root: join(this.homeDir, 'groups', 'access'),
+      codec: createSecretCodec,
+      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+    })
     this.channelRollups = new ChannelRollups({
       groups: this.groups,
       owner: groupsOwnerNow,
@@ -2180,6 +2189,7 @@ export class MmsProfileServices {
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
+      reads: this.channelReads,
       rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
@@ -4581,6 +4591,7 @@ export class MmsProfileServices {
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
     this.channelSchedules.left(groupId)
+    this.channelReads.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
