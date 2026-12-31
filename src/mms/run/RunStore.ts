@@ -492,6 +492,14 @@ export class RunStore {
       .map(toRun)
   }
 
+  /** The thread's runs after `ordinal` that `sources` started, oldest first, without those whose message joined another run. */
+  runsAfter(threadId: string, ordinal: number, sources: readonly string[]): RunRecord[] {
+    return this.db
+      .statement(`SELECT * FROM runs WHERE thread_id = ? AND ordinal > ? AND source IN (SELECT value FROM json_each(?)) AND (outcome IS NULL OR json_extract(outcome, '$.joinedRunId') IS NULL) ORDER BY ordinal`)
+      .all(threadId, ordinal, JSON.stringify(sources))
+      .map(toRun)
+  }
+
   /**
    * The thread's newest run, leaving out one made for a message that joined another run (`RunOutcome.joinedRunId`): it
    * never started, and says nothing about how the thread's last work ended.
