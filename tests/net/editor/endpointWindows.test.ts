@@ -423,12 +423,18 @@ describe.skipIf(!windows)('the sweep on a Windows owner', () => {
     const { client } = await b.connect()
     const name = jobName(b.endpoint.scopeOf(NODE_A))
     const script =
-      "const r=require('child_process').spawnSync(process.argv[1],['end',String(process.pid),process.argv[2]],{encoding:'utf8'});console.log(r.status+' '+r.stdout.trim())"
+      "const r=require('child_process').spawnSync(process.argv[1],['end',String(process.pid),process.argv[2]],{encoding:'utf8'});console.log(r.error?String(r.error):r.status+' '+r.stdout.trim())"
     const inside = await run(
       client,
       `"${process.execPath}" -e "${script}" "${sshdHelper}" "${name}"`
     )
-    expect(inside.stdout.toString()).toMatch(/^4 0 [1-9]\d*\s*$/u)
+    // Compared whole: a failure then shows the exit code and what the program or the helper complained about.
+    expect({ ...inside, stdout: inside.stdout.toString() }).toEqual({
+      code: 0,
+      signal: null,
+      stdout: expect.stringMatching(/^4 0 [1-9]\d*\s*$/u),
+      stderr: ''
+    })
   })
 })
 
