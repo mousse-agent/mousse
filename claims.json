@@ -2,21 +2,6 @@
   "version": 1,
   "claims": [
     {
-      "task": "bot-messages-never-lost",
-      "session": "pc-0db3bc-26a0a8",
-      "machine": "pc-0db3bc",
-      "branch": "bot-messages-never-lost",
-      "paths": [
-        "src/mms/bots/activation/BotEngine.ts",
-        "src/mms/bots/chat",
-        "src/mms/bots/store/BotStore.ts",
-        "src/renderer/components/bots",
-        "src/renderer/stores/botsStore.ts"
-      ],
-      "claimedAt": "2026-12-31T06:31:22.018Z",
-      "expiresAt": "2027-01-01T07:16:04.032Z"
-    },
-    {
       "task": "fix/phone-voice-waiting-sound",
       "session": "pc-edd4ed-eaa1c4",
       "machine": "pc-edd4ed",
