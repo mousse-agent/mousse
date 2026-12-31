@@ -99,11 +99,12 @@ let desktop, groupId, botId, botChannel
 /** Whether the Groups client the app ships can carry files. If it can, a step that finds none has failed. */
 let clientFiles
 /** The same for bots that ask each other. `other`: the bot that is asked. */
-const asking = { offered: false, other: '' }
+const asking = { offered: false, limited: false, other: '' }
 const reads = async (device) => {
   const { capabilities } = await device.ready
   clientFiles = capabilities.includes('groups.files.begin')
   asking.offered = capabilities.includes('groups.bots.asks')
+  asking.limited = capabilities.includes('groups.bots.limits.set')
 }
 // Only with `includeMeta` does the client say which messages a bot wrote.
 const botSaid = async () => (await desktop.request('groups.open', { groupId, channelId: botChannel, includeMeta: true })).messages.filter((m) => m.botId === botId).map((m) => m.text)
@@ -533,6 +534,69 @@ async function runDefaultScenario() {
     same(answers((await desktop.request('groups.open', { groupId, channelId: designId, includeMeta: true })).messages), expected, "the owner's app")
     await picture('bot-asks-40')
     return `the model was asked ${model.stats.total} time(s)`
+  })
+
+  // Jo's own bot is answered for by Jo's plain client, which has no rule of who reports to whom: as an older app, or one
+  // that never heard of it, on a server of the Group's own. So only the server can hold it back here.
+  if (!asking.offered || !asking.limited) console.log('skipped  a bot held back by the server alone: the Groups client keeps no limits yet')
+  else await check('the server starts no bot outside the limit its owner set, for an app that knows nothing of it', async () => {
+    let plain
+    await as(GROUP, 'jo', async ({ ask }) => {
+      plain = (await ask('groups.bots.register', { opId: id(), expectedRevision: (await ask('groups.info')).revision, name: 'Plain helper' })).botId
+    })
+    await as(GROUP, 'mina-2', async ({ ask }) => {
+      const { revision, members } = await ask('groups.info')
+      const { botIds } = await ask('groups.channels.info', { channelId: designId })
+      await ask('groups.channels.update', { channelId: designId, opId: id(), expectedRevision: revision, name: 'design', memberIds: members.map((m) => m.memberId), botIds: [...botIds, plain] })
+      const { version } = await ask('groups.rights.read', { botId: plain })
+      await ask('groups.rights.save', { botId: plain, opId: id(), expectedVersion: version, abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' }] }] })
+    })
+    const limits = () => as(GROUP, 'jo', ({ ask }) => ask('groups.bots.limits.read', {}))
+    const limit = async (mayAsk) => {
+      const { version } = await limits()
+      const input = { opId: id(), expectedVersion: version, bots: [{ botId: plain, mayAsk }] }
+      // The second is the same request after a lost answer.
+      const [first, again] = await as(GROUP, 'jo', async ({ ask }) => [await ask('groups.bots.limits.set', input), await ask('groups.bots.limits.set', input)])
+      must(first.version === again.version, `the same request made versions ${first.version} and ${again.version}`)
+      const kept = (await limits()).bots.find((bot) => bot.botId === plain)
+      must(JSON.stringify(kept?.mayAsk) === JSON.stringify(mayAsk), `the server keeps ${JSON.stringify(kept)}`)
+      return version
+    }
+    const fromOther = () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.filter((m) => m.botId === asking.other).length)
+    let after = (await as(GROUP, 'jo', ({ ask }) => ask('groups.bots.mentions', { botId: plain, bots: true }))).head
+    /** Jo asks the plain bot, which tags the other one in its answer. How often that one was started. */
+    const round = async (words) => {
+      model.resetStats()
+      const before = await fromOther()
+      await as(GROUP, 'jo', ({ ask }) => ask('groups.send', { channelId: designId, clientMessageId: id(), text: `@Plain helper ${words}`, mentions: [plain] }))
+      const row = await until('the plain bot has the question', 20_000, () => as(GROUP, 'jo', async ({ ask }) => (await ask('groups.bots.mentions', { botId: plain, after, bots: true })).mentions.at(-1)))
+      after = row.cursor
+      await as(GROUP, 'jo', ({ ask }) => ask('groups.bots.reply', { botId: plain, opId: id(), channelId: designId, text: `Please help: ${words}`, replyTo: row.messageId, mentions: [asking.other] }))
+      const posted = await as(GROUP, 'jo', async ({ ask }) => (await ask('groups.open', { channelId: designId, includeMeta: true })).messages.some((m) => m.botId === plain && m.text === `Please help: ${words}`))
+      must(posted, 'the answer that tags another bot is not in the channel')
+      await sleep(8000)
+      return { started: (await fromOther()) - before, asked: model.stats.total }
+    }
+    const expects = async (words, times) => {
+      const { started, asked } = await round(words)
+      must(started === times && asked === times, `${words}: the other bot answered ${started} time(s) and asked its model ${asked} time(s), expected ${times}`)
+    }
+    // Without a limit it works, or the next step would prove nothing.
+    await expects('without a limit', 1)
+    const old = await limit([])
+    await expects('with nobody to ask', 0)
+    // An old version changes nothing, nobody else can, and none of it is told to them.
+    const refused = async (who, input) => as(GROUP, who, ({ ask }) => ask('groups.bots.limits.set', { opId: id(), bots: [{ botId: plain, mayAsk: [asking.other] }], ...input }).then(() => 'done', (error) => error.code))
+    must((await refused('jo', { expectedVersion: old })) === 'stale_revision', 'an old version was taken')
+    must((await refused('mina-2', { expectedVersion: '0' })) !== 'done', "the Group's owner changed the limit of somebody else's bot")
+    const seen = await as(GROUP, 'mina-2', ({ ask }) => ask('groups.bots.limits.read', {}))
+    must(!seen.bots.some((bot) => bot.botId === plain), "the Group's owner is told of the limit of somebody else's bot")
+    await server.stop()
+    await server.start()
+    await expects('after the server started again', 0)
+    await limit([asking.other])
+    await expects('once its owner allows it', 1)
+    await picture('bot-held-by-server')
   })
 
   if (!clientFiles) return console.log('skipped  files that people send with a question: the Groups client carries none yet')
