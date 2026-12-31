@@ -326,7 +326,6 @@ jobs:
               tests/threadDbWorker.test.ts
               tests/threadSqliteStorage.test.ts
           - part: helpers
-            helpers: true
             tests: >-
               tests/bots/sandbox/commandRunner.test.ts
               tests/net/editor/endpointWindows.test.ts
@@ -334,7 +333,6 @@ jobs:
               tests/threadWorkspace.test.ts
               tests/threadWorktreeToggle.test.ts
           - part: files
-            typecheck: true
             tests: >-
               tests/bots/botWatchers.test.ts
               tests/cliWindowsConsoleTty.test.ts
@@ -347,32 +345,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/install
-      - if: matrix.typecheck
-        run: npm run typecheck
+      - uses: ./.github/actions/install-windows-tests
       # Test fixtures create their own repositories and compare checked-out bytes;
       # the runner's default core.autocrlf=true would rewrite LF to CRLF.
       - run: git config --global core.autocrlf false
-      # The SSH endpoint's helper (native/sshd-helper), which its Windows tests run.
-      - name: Install the Rust toolchain for the SSH helper
-        if: matrix.helpers
-        run: |
-          rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
-          rustup default 1.96.0
-      - if: matrix.helpers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            native/sshd-helper/target
-          key: sshd-helper-${{ runner.os }}-rust-1.96.0-${{ hashFiles('native/sshd-helper/Cargo.lock', 'native/sshd-helper/Cargo.toml', 'native/sshd-helper/src/**') }}
-          restore-keys: sshd-helper-${{ runner.os }}-rust-1.96.0-
-      - if: matrix.helpers
-        run: node scripts/build-sshd-helper.mjs --require
-      # Bots' command runner's helper (native/bot-runner), which its Windows tests run.
-      - if: matrix.helpers
-        run: node scripts/build-bot-runner.mjs --require
       # The real clipboard tests, one at a time (tests/test-lanes.json).
       - if: matrix.clipboard
         run: npx vitest run --project clipboard
@@ -384,6 +360,19 @@ jobs:
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: npx vitest run ${{ matrix.tests }}
+
+  windows-typecheck:
+    # Beside the tests, which run without the packages only a typecheck reads.
+    name: Windows typecheck
+    if: ${{ !inputs.platform || inputs.platform == 'windows' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/install
+      - run: npm run typecheck
 
   windows-voice-engine:
     # Read aloud's voice engine (native/voice-engine): its build, and its own tests. As on Linux, only when it changed.

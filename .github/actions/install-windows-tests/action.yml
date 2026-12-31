@@ -1,0 +1,43 @@
+name: Install for the Windows tests
+description: Node, the packages the Windows tests load and the two Rust helpers they run
+
+# Unpacking takes most of a Windows test job's setup, and the tests load a third of node_modules, so master saves a
+# copy with only what paths.txt names. A test that needs a package left out fails with "Cannot find package": take
+# that package's line out of paths.txt.
+runs:
+  using: composite
+  steps:
+    - id: paths
+      shell: bash
+      run: |
+        {
+          echo 'list<<END'
+          cat .github/actions/install-windows-tests/paths.txt
+          cygpath -m "$RUNNER_TOOL_CACHE/node/24.20.0"
+          echo END
+        } >> "$GITHUB_OUTPUT"
+    # Exact key only, as in ../install.
+    - id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.list }}
+        key: windows-tests-node-24.20.0-rust-1.96.0-${{ hashFiles('package-lock.json', 'scripts/ensure-*.mjs', 'scripts/build-sshd-helper.mjs', 'scripts/build-bot-runner.mjs', 'native/sshd-helper/**', 'native/bot-runner/**') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      uses: ./.github/actions/install
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
+        rustup default 1.96.0
+        node scripts/build-sshd-helper.mjs --require
+        node scripts/build-bot-runner.mjs --require
+    - if: github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.paths.outputs.list }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+    # Node came with the copy: this puts it on the PATH.
+    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      with:
+        node-version: '24.20.0'
+        package-manager-cache: false
