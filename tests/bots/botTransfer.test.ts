@@ -235,6 +235,26 @@ describe('personal bot transfer engine', () => {
     expect(there.bots.chat.summary(there.bots.published(botId)).retry).toBeUndefined()
   })
 
+  it('offers Retry there for a message whose answer the move stopped, also one Retry had asked for again', async () => {
+    const src = makeProfile()
+    const dst = makeProfile()
+    const { botId } = await createBot(src.fixture, { name: 'Moved', reply: 'Hello.' })
+    src.fixture.clock.now += 1_000
+    const { message } = await src.fixture.bots.service.chatSend({ botId, text: 'Plan the trip', clientRequestId: 'plan' })
+    await flush()
+    await runDispatch(src.fixture, message.activationId!, 1, { status: 'failed', outcome: { error: 'boom' } })
+    await src.fixture.bots.service.chatRetry(botId)
+    await flush()
+    await transferDirect(src.fixture, dst.fixture, botId, 'trf_retriedmoved1')
+    const there = dst.fixture
+    const line = chatOf(there, botId).at(-1)!
+    expect(line.error?.text).toBe('I stopped to move to another computer before I could answer.')
+    expect(there.bots.chat.summary(there.bots.published(botId)).retry).toEqual({ messageId: line.id })
+    await there.bots.service.chatRetry(botId)
+    await flush()
+    expect(there.store.laneActivations(botId, 'chat', ['running'])[0]?.trigger).toMatchObject({ input: 'Plan the trip' })
+  })
+
   it('shows the pictures of its messages there once their files are gone', async () => {
     const src = makeProfile()
     const dst = makeProfile()

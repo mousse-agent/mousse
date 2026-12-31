@@ -46,7 +46,7 @@ import { copyBotAttachments, removeBotAttachments, type BotChatFile, type SavedB
 import { BotCreateModelRefused, BotEngineError, memoryLaneOf, newActivationId, starterOfOwner, type BotEngine } from '../activation/BotEngine'
 import { maskMemoryCredentials } from '../memory/guard'
 import type { BotMemoryAdmin } from '../seams'
-import { outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
+import { isEmptied, outOfSightRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import type { BotPrivacyStore, BotSwitchStore } from '../definitions/BotSwitchStore'
 import type { BotTransferPart } from '../../../shared/bots/personal/transfer'
 import { answeredTogetherLines, cardAnswersOf, cardAnswerText, lateAnsweringLine, type BotCardAnswer, type BotCardPartAnswer, type BotQuestionLateAnswer } from '../../../shared/bots/personal/questions'
@@ -1455,9 +1455,10 @@ export class BotChatService {
     // open for the owner's Allow or Not now, and this turn waits its turn behind the one at the wall.
     const ownTurn = newActivationId()
     const saved = workSaved ?? (await copyFiles())
-    // A reply names a message of this bot's chat; any other id is dropped, never shown or sent.
+    // A reply names a message of this bot's chat; any other id is dropped, never shown or sent, and so is that of words
+    // Retry took away meanwhile.
     const quoted = input.replyTo ? this.store.message(input.replyTo) : undefined
-    const replyTo = quoted && quoted.botId === input.botId ? quoted : undefined
+    const replyTo = quoted && quoted.botId === input.botId && !isEmptied(quoted) ? quoted : undefined
     const quotes = this.quotesHere(input.botId, input.quotes ?? [])
     // A tap is the owner's reply too, but not their own words: its turn can't act on their threads or models.
     const key = `${tap ? 'answer' : 'chat'}:${input.clientRequestId}`

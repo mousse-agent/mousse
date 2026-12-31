@@ -27,7 +27,7 @@ import { normalizeBotLook } from '../../../shared/bots/personal/look'
 import { workModelDetail } from '../../../shared/bots/personal/chips'
 import type { BotJournal } from '../seams'
 import { installationOf, type BotMcpWhere } from '../mcp/BotMcp'
-import { outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
+import { isEmptied, outOfSightRow, workWaits, type BotActivationRow, type BotEscalationRow, type BotMessageRow, type BotQuestionRow, type BotStore } from '../store/BotStore'
 import { cardViewOf, plainCard, plainChoices, threadOptionsOf, type BotChatQuestion } from '../../../shared/bots/personal/questions'
 import { cardFileName, galleryPictureName, plainCards, withoutSettingsUndo, type BotCard, type BotChatCard, type BotSettingsUndo, type BotWatcherCard } from '../../../shared/bots/personal/cards'
 import { webImageAddress } from '../../../shared/replyImages'
@@ -751,7 +751,7 @@ export class BotChatProjection {
       ...(expiredRun?.trigger.kind === 'schedule' ? { expiredActionSchedule: expiredRun.trigger.scheduleId } : {}),
       ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
       ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
-      ...(row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
+      ...(row.text && row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
       ...(row.streamedAs ? { streamedAs: row.streamedAs } : {}),
       seq: row.seq,
       id: row.id,
@@ -844,7 +844,7 @@ export class BotChatProjection {
   /** What a reply shows of the message it answers: who wrote it and its first line. A message that is gone shows as such. */
   private quoteOf(messageId: string): BotChatQuote {
     const quoted = this.store.message(messageId)
-    if (!quoted) return { id: messageId, author: 'owner', text: '', gone: true }
+    if (!quoted || isEmptied(quoted)) return { id: messageId, author: 'owner', text: '', gone: true }
     // Its applets by name first, then its words, or with none its files' names.
     const files = filesOf(quoted)
     const line = oneLine(wordsOf(quoted) || quoted.error?.text || plainCards(quoted.cards) || files.map((file) => file.name).join(', '), 160)

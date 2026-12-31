@@ -1434,6 +1434,10 @@ const SHOWN_MESSAGE = String.raw`NOT (kind = 'notice' AND id LIKE 'bm\_wake\_%' 
 /** The chat rows with nothing in them (`BotStore.emptyStoppedShort`): the chat has them, and draws none. */
 const EMPTIED_MESSAGE = "(author = 'bot' AND kind = 'text' AND text = '' AND chips_json = '[]' AND cards_json IS NULL AND attachments_json IS NULL AND ask_id IS NULL)"
 
+/** Whether a chat row has nothing in it (`EMPTIED_MESSAGE`). */
+export const isEmptied = (row: BotMessageRow): boolean =>
+  row.author === 'bot' && row.kind === 'text' && !row.text && !row.chips.length && !row.cards && !row.attachments && !row.askId
+
 /** Whether a chat row is one the owner never sees (`SHOWN_MESSAGE`): a notice whose id starts `bm_wake_`. */
 export function outOfSightRow(kind: string, id: string): boolean {
   return kind === 'notice' && id.startsWith(WAKE_LINE_PREFIX)
@@ -2184,13 +2188,15 @@ export class BotStore {
 
   /**
    * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
-   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`).
+   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`). Nor one a usage limit stopped that comes
+   * again another way: a notice (`noticeAgain`), the owner's messages (`BotEngine.answerAfterLimitInTx`).
    */
   newestOwnChatTurn(botId: string): BotActivationRow | undefined {
     const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
       AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
-      AND NOT ((idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*')
-        AND ((status = 'failed' AND end_reason = 'usage_limit') OR (status = 'queued' AND (json_extract(trigger_json, '$.noticeAgain') IS NOT NULL OR idempotency_key GLOB 'job:*:again[0-9]*'))))
+      AND NOT (status = 'failed' AND end_reason = 'usage_limit' AND (idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*'
+        OR idempotency_key GLOB 'chat:*' OR idempotency_key GLOB 'answer:*'))
+      AND NOT (status = 'queued' AND (json_extract(trigger_json, '$.noticeAgain') IS NOT NULL OR idempotency_key GLOB 'job:*:again[0-9]*'))
       ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
@@ -2243,6 +2249,11 @@ export class BotStore {
     return Boolean(at && this.get("SELECT 1 FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND at <= ? LIMIT 1", botId, at))
   }
 
+  /** Whether the chat has a message that turn `activationId` wrote. */
+  botWrote(activationId: string): boolean {
+    return this.get("SELECT 1 FROM bot_messages WHERE activation_id = ? AND author = 'bot' LIMIT 1", activationId) !== undefined
+  }
+
   /** The newest message of chat turn `activationId` that says it stopped short: its error line, or words it was cut off in. */
   stoppedShort(botId: string, activationId: string): BotMessageRow | undefined {
     const cut = `bm_${activationId}${CUT_WORDS_MARK}`
@@ -2251,13 +2262,14 @@ export class BotStore {
   }
 
   /**
-   * What chat turn `activationId` stopped short on (`stoppedShort`) makes room for the answer that takes its place. Each
-   * row stays with nothing in it, which no chat draws, so every copy of the chat lets go of it too. Their ids.
+   * What chat turn `activationId` stopped short on (`stoppedShort`) makes room for the answer that takes its place: its
+   * words go, a file it had handed over stays. Each row stays, with nothing in it when it had no file, which no chat
+   * draws, so every copy of the chat lets go of the words too. Their ids.
    */
   emptyStoppedShort(botId: string, activationId: string): string[] {
     const ids: string[] = []
     for (let row = this.stoppedShort(botId, activationId); row; row = this.stoppedShort(botId, activationId)) {
-      this.run("UPDATE bot_messages SET kind = 'text', text = '', error_json = NULL, attachments_json = NULL, owner_reaction = NULL, owner_reaction_at = NULL WHERE id = ?", row.id)
+      this.run("UPDATE bot_messages SET kind = 'text', text = '', error_json = NULL, owner_reaction = NULL, owner_reaction_at = NULL WHERE id = ?", row.id)
       ids.push(row.id)
     }
     return ids

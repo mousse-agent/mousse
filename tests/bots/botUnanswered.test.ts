@@ -7,8 +7,13 @@
  * was sent), what waited with it (nothing; a message it had not read; another device's turn; one only said), whether it had
  * written or done something, and what comes first after that (the limit's end, Resume, another message, Retry, twice).
  */
+import { writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { NOT_DELIVERED_TEXT } from '../../src/mms/bots/chat/BotChatService'
+import { botTools } from '../../src/mms/run/mcp/appTools/bots'
+import type { ToolCallContext } from '../../src/mms/run/mcp/appTools/types'
 import type { BotOwnerTurn } from '../../src/shared/bots/personal/definition'
 import { chatRows } from '../../src/renderer/components/bots/botChatShape'
 import { botFixture, chatOf, createBot, finish, flush, PI, runDispatch, start, type BotFixture } from './botFixture'
@@ -228,9 +233,29 @@ describe('a usage limit', () => {
     expect(going()).toEqual([])
     await f.bots.service.transferFinalize(botId, 'trf_unanswered02', 'abort', 'local')
     await flush()
-    expect(summary().retry).toEqual({})
+    expect(errors()).toMatchObject([{ id: summary().retry!.messageId, error: { text: 'I stopped to move to another computer before I could answer.' } }])
     await retry()
     expect(count(prompt(only().id), 'Plan the trip')).toBe(1)
+    expect(shown().at(-1)).toBe('Plan the trip')
+  })
+
+  it.each(['before', 'after'])('another bot\'s message is answered once too, when the owner\'s met the limit %s it', async (order) => {
+    const until = at(HOUR)
+    const alpha = (await createBot(f, { name: 'Alpha', reply: 'Hello.' })).botId
+    await f.bots.service.chatSend({ botId: alpha, text: 'Tell Penny.', clientRequestId: 'a1' })
+    const sender = await start(f, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id)
+    const theirs = async () => { await f.bots.sendBotMessage(alpha, sender.payload.activationId, { to: 'Penny', message: 'The login page is down.' }); await flush() }
+    if (order === 'after') await theirs()
+    for (const row of going()) await limitedOut(row.id, until)
+    const message = await owner('What is on today?')
+    if (order === 'before') await theirs()
+    for (let rows = going(); rows.length; rows = going()) for (const row of rows) await limitedOut(row.id, until)
+    expect(f.store.activation(message.activationId!)?.endReason).toBe('usage_limit')
+    f.limited.clear()
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    const asked: string[] = []
+    for (let rows = going(); rows.length; rows = going()) for (const row of rows) { asked.push(prompt(row.id)); await runDispatch(f, row.id, 1, { text: 'Done.' }) }
+    for (const text of ['What is on today?', 'The login page is down.']) expect(asked.filter((each) => each.includes(text))).toHaveLength(1)
   })
 
   it('takes nothing up while the bot moves to another computer', async () => {
@@ -372,7 +397,7 @@ describe('Retry', () => {
   it('says what it had begun, and keeps what the owner replied to', async () => {
     const reply = chatOf(f, botId)[0]!
     f.clock.now += 1_000
-    const { message } = await f.bots.service.chatSend({ botId, text: 'Why?', clientRequestId: 'quoted', replyToId: reply.id })
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Why?', clientRequestId: 'quoted', replyTo: reply.id })
     await flush()
     const before = f.store.activation(message.activationId!)!.trigger as { input: string }
     await runDispatch(f, message.activationId!, 1, failed)
@@ -434,12 +459,71 @@ describe('Stop', () => {
       }
       expect(summary().retry).toBeUndefined()
       const turn = only()
-      if (!late) expect(prompt(turn.id)).toContain('gone from the chat: write that answer whole')
+      if (!late) expect(prompt(turn.id)).toMatch(/gone from the chat.*: write that answer whole/)
       // What it had finished writing stays.
       expect(shown().slice(-2)).toEqual([`Plan ${late}`, 'Let me look.'])
       expect(summary().last).toMatchObject({ text: 'Let me look.' })
       await runDispatch(f, turn.id, 1, { text: 'Day one, the park.' })
       expect(shown().slice(-3)).toEqual([`Plan ${late}`, 'Let me look.', 'Day one, the park.'])
     }
+  })
+
+  /** The owner writes `text`, and stops the reply after `words`; `late`: they reach the chat only when it is called. */
+  async function cutOff(text: string, words: string) {
+    const message = await owner(text)
+    const { payload } = await start(f, message.activationId!)
+    const since = at(0)
+    await f.bots.service.chatStop(botId, undefined, 'local')
+    f.runs.markTerminal(payload.runId, 'interrupted', { interruptedBy: 'user' })
+    f.bots.settle(payload, { text: words, written: [{ messageId: `w-${message.id}`, text: words, since, cut: true }] })
+    await flush()
+    return chatOf(f, botId).at(-1)!
+  }
+
+  it('an answer with nothing in it says so, as Retry took the old words away', async () => {
+    await cutOff('Plan the trip', 'Day one')
+    await retry()
+    await runDispatch(f, only().id, 1, { text: '' })
+    expect(shown().slice(-2)).toEqual(['Plan the trip', NO_ANSWER_REPLY])
+  })
+
+  it('a file it had linked stays, without the words around it', async () => {
+    writeFileSync(join(f.bots.filesFolder(botId), 'plan.md'), 'Day 1')
+    const cut = await cutOff('Write a plan', 'Here: [plan.md](plan.md), and for day two')
+    expect(cut).toMatchObject({ cut: true, attachments: [{ name: 'plan.md' }] })
+    await retry()
+    const left = chatOf(f, botId).at(-1)!
+    expect(left).toMatchObject({ id: cut.id, text: '', attachments: [{ name: 'plan.md' }] })
+    expect(left.cut).toBeUndefined()
+    expect(shown().slice(-2)).toEqual(['Write a plan', ''])
+  })
+
+  it('a reply to words that Retry took away meanwhile goes without them', async () => {
+    const cut = await cutOff('Plan the trip', 'Day one')
+    await retry()
+    const { message } = await f.bots.service.chatSend({ botId, text: 'Why the park?', clientRequestId: 'late-quote', replyTo: cut.id })
+    expect(message.replyTo).toBeUndefined()
+  })
+
+  it('a tapped answer\'s late words stay away after Retry too', async () => {
+    const asking = await start(f, (await owner('Find me a flat')).activationId!)
+    const { threadId } = asking.payload
+    const ask = botTools(() => ({ host: f.bots.tools })).find((tool) => tool.name === 'question_ask')!
+    await ask.handler({ question: 'Which one?', choices: ['Flat A', 'Flat B'] }, {
+      caller: { threadId, runId: 'r', provider: 'pi', accessLevel: 'lineage' }, turn: { threadId, bot: asking.prepared.authority }, toolCallId: 'ask-1', signal: new AbortController().signal, transport: 'mcp'
+    } as unknown as ToolCallContext)
+    await finish(f, asking.payload, 'completed', { text: 'Two left.' })
+    const { questionId } = chatOf(f, botId).find((row) => row.question)!.question!
+    await f.bots.service.answerQuestion({ botId, questionId, choice: 'Flat A', clientRequestId: 'tap-1' })
+    await flush()
+    const { payload } = await start(f, only().id)
+    const since = at(0)
+    await f.bots.service.chatStop(botId, undefined, 'local')
+    await retry()
+    f.runs.markTerminal(payload.runId, 'interrupted', { interruptedBy: 'user' })
+    f.bots.settle(payload, { text: 'Flat A has', written: [{ messageId: 'w-tap', text: 'Flat A has', since, cut: true }] })
+    await flush()
+    expect(shown().at(-1)).toBe('You answered “Flat A”')
+    expect(only().idempotencyKey).toMatch(/^answer:resume:/)
   })
 })
