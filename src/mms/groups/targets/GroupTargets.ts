@@ -239,9 +239,9 @@ export class GroupTargets implements GroupTargetsPort {
     const home = this.deps.home(groupId, by)
     if (!home) throw refusal('access_denied')
     const { memberId, views, items } = kept()
-    const proof = turn?.ownerBegan() === true ? await this.creatorOf(groupId, by) : undefined
+    const proof = ownersWords(turn) ? await this.creatorOf(groupId, by) : undefined
     // Read at each use: the turn and the proof can end while a call runs.
-    const says = () => proof?.still() === true && turn?.ownerBegan() === true
+    const says = () => proof?.still() === true && ownersWords(turn)
     const viewed = [...views.filter(({ botId }) => botId === by), ...(proof ? items : [])].map(({ channelId }) => channelId)
     const { bots, channels } = await this.working(groupId, memberId, [{ botId: by, channelId: home }], viewed)
     if (!bots.has(by)) throw refusal('access_denied')
@@ -368,5 +368,7 @@ export class GroupTargets implements GroupTargetsPort {
   }
 }
 
+/** That a result came back is another bot's word and not the owner's. */
+const ownersWords = (turn?: GroupItemTurn) => turn?.begun?.by === 'owner' && turn.begun.still() === true
 const isBot = (actor: GroupItemActor, botId: string) => actor !== 'owner' && actor.botId === botId
 const validMeasure = ({ goal, now, unit }: GroupItemMeasure) => isGroupItemNumber(goal) && isGroupItemNumber(now) && isGroupItemUnit(unit)
