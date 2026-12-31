@@ -203,12 +203,13 @@ export class GroupSetups {
       const { groupName, names, there } = await this.existing(plan, plan.group.groupId).catch((error: unknown) => {
         throw error instanceof SetupPlanError ? refusal(SETUP_CHANGED) : error
       })
+      // Said no to, or taken by another plan, while the Group was read: nothing of it is kept again.
+      if (this.find(this.mine(), setupId).state !== kept.state) throw refusal('stale_revision')
       if (groupName !== kept.groupName || there.join() !== kept.there.join() || Object.entries(names).some(([key, name]) => kept.names[key] !== name)) {
         this.keep({ ...kept, groupName, names, there })
         throw refusal(SETUP_CHANGED)
       }
     }
-    // Said no to, or taken by another plan, while the Group was read.
     const current = this.find(this.mine(), setupId)
     if (current.state !== kept.state || this.mine() !== account) throw refusal('stale_revision')
     const next: KeptSetup = { ...current, state: 'running', approved: digest, tries: 0 }
