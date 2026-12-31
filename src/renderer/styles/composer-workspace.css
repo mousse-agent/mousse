@@ -136,6 +136,8 @@ button.new-thread-chip:hover:not(:disabled),
   outline: none;
 }
 .new-thread-branch-search input:focus { border: 0; background: transparent; box-shadow: none; outline: none; }
+/* The filter sits straight on the menu: the light and acrylic themes paint every input. */
+html[data-theme] body .new-thread-branch-search input { background: transparent; }
 .new-thread-branch-list { max-height: 162px; overflow-y: auto; }
 .composer-workspace-menu .new-thread-branch-option { height: 32px; padding-block: 0; }
 .new-thread-branch-option span { flex: 1 1 auto; }

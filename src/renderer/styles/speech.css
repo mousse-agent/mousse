@@ -215,6 +215,117 @@
   color: var(--settings-page-hue);
 }
 
+/* Another computer's settings come in as a whole. */
+.sp-page {
+  animation: sp-page 160ms cubic-bezier(0.5, 1, 0.89, 1);
+}
+
+@keyframes sp-page {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sp-page {
+    animation: none;
+  }
+}
+
+/* Speech providers: a logo keeps its own colour, and each row sits in a fold, so the hairline is drawn between folds. */
+#speech .sp-providers .settings-item-lead {
+  color: var(--text-primary);
+}
+
+.sp-providers .ui-collapse .settings-item {
+  border-top: 0;
+}
+
+.sp-providers .ui-collapse + .ui-collapse .settings-item {
+  border-top: 1px solid var(--ui-line);
+}
+
+.sp-providers .settings-item-control {
+  min-height: var(--settings-control-h);
+}
+
+/* Connect provider: the choices of Add provider (providers.css), three in a row. */
+.modal-overlay.sp-connect {
+  z-index: 1150;
+}
+
+.modal-overlay.sp-connect .modal {
+  width: 600px;
+}
+
+.sp-connect .prov-choice-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.sp-connect .prov-choice {
+  height: 42px;
+  padding: 0 12px;
+  gap: 10px;
+}
+
+.sp-connect .prov-choice-label {
+  font-size: 13px;
+}
+
+.sp-connect .prov-choice-check {
+  width: 18px;
+  height: 18px;
+}
+
+.sp-connect-use {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.sp-connect-key {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 16px;
+}
+
+.sp-connect-key :is(label, p) {
+  font-size: 12.5px;
+}
+
+.sp-connect-key label {
+  color: var(--text-secondary);
+}
+
+.sp-connect-key .settings-input {
+  width: 100%;
+  max-width: none;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ui-line-strong);
+  border-radius: var(--ui-control-radius);
+  background: transparent;
+  font-size: 13px;
+}
+
+.sp-connect .btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+@media (max-width: 600px) {
+  .sp-connect .prov-choice-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sp-connect-use {
+    display: none;
+  }
+}
+
 /* The model in use, then where it runs. A long name gives way first; only a very long computer name is cut too. */
 .sp-chosen {
   display: flex;
@@ -334,12 +445,6 @@
   flex: 1;
 }
 
-.sp-connections,
-.sp-key {
-  overflow-y: auto;
-}
-
-.sp-connect,
 .sp-key-line {
   display: flex;
   align-items: center;
@@ -347,54 +452,9 @@
   gap: var(--space-8);
 }
 
-.sp-connect {
-  flex: none;
-  padding: var(--space-8);
-  min-height: 36px;
-  color: var(--text-primary);
-  font-size: 13px;
-  border-radius: var(--ui-row-radius);
-}
-
-.sp-connect:hover {
-  background: var(--ui-hover);
-}
-
-.sp-connect-name,
-.sp-sent,
-.sp-key strong {
+.sp-sent {
   flex: 1;
   min-width: 0;
-}
-
-.sp-connect-name {
-  text-align: left;
-}
-
-.sp-connect > svg:last-child,
-.sp-key {
-  color: var(--text-secondary);
-}
-
-.sp-key {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-12);
-  padding: 0 var(--space-8);
-  font-size: 13px;
-}
-
-.sp-key strong {
-  color: var(--text-primary);
-  font-weight: 600;
-}
-
-.sp-key .settings-input {
-  flex: 1;
-  min-width: 0;
-  max-width: none;
-  height: 28px;
-  font-size: 13px;
 }
 
 .sp-search {
@@ -420,6 +480,8 @@
   font-size: 13px;
   color: var(--text-primary);
 }
+/* The window shows through the field: focus and the light and acrylic themes paint every input. */
+html[data-theme] body .sp-search input { background: transparent; }
 
 .sp-note {
   flex: none;

@@ -42,7 +42,7 @@ import { listsItsVoiceModels, voiceOf } from '../../shared/voiceModels'
 import type { LiveWords } from '../dictation/liveWords'
 import { markdownToSpeechText, speechCapabilitiesFor, splitSpeechChunks } from '../readAloud/speechText'
 import { forOlderComputer, notReadyText, RemoteSpeechError } from '../speech/olderComputer'
-import type { RemoteSpeechModel, SpeechPreferences } from '../speech/speechPreferences'
+import { DICTATION_LANGUAGES, supportsDictationLanguage, type RemoteSpeechModel, type SpeechPreferences } from '../speech/speechPreferences'
 import { goneText, speechNode, speechRoute } from '../speech/speechRoute'
 import { voiceAbility } from '../speechModels/voiceAbility'
 import { ipcErrorMessage } from '../utils/voiceErrors'
@@ -74,6 +74,7 @@ export interface PhoneSpeechDeps {
   setSpeed?(speed: number): void
   setVoice?(selection: ReadAloudSelection, voice: string): void
   setReduceNoise?(reduceNoise: boolean): void
+  setDictationLanguage?(language: string): void
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
   listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void): Promise<ListeningDictation>
@@ -219,6 +220,7 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
   // Only dictation has a first model a phone picks by itself; for reading aloud it asks the person.
   // After the chosen one was deleted, or the computer it is on was unpaired, it picks no online model by itself either (dictation/firstModel.ts).
   const apart = kind === 'dictation' && !selection ? offered.filter((model) => preferences.gone.dictation || deps.dictationWasChosen?.() || listsItsVoiceModels(model.providerId)) : []
+  const picked = (preferences.pickedOnline[kind] ?? []).flatMap(({ node, providerId, modelId }) => (node ? [] : [{ providerId, modelId }]))
   const answer: PhoneSpeechOptions = {
     ok: true,
     takesModel: true,
@@ -228,7 +230,8 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     ...(voice ? { voice } : {}),
     ...(kind === 'readAloud'
       ? { speed: preferences.speed, voices: { ...preferences.voices } }
-      : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const }),
+      : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const, ...(supportsDictationLanguage(selection) ? { language: preferences.dictationLanguage } : {}) }),
+    ...(picked.length > 0 ? { picked } : {}),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
     providers: offered.filter((model) => !apart.includes(model)),
     ...(apart.length > 0 ? { onlyWhenPicked: apart } : {}),
@@ -393,6 +396,10 @@ function configure(
   if (params.reduceNoise !== undefined) {
     if (typeof params.reduceNoise !== 'boolean') return refuse('invalid', 'Invalid noise reduction value.')
     deps.setReduceNoise?.(params.reduceNoise)
+  }
+  if (params.language !== undefined) {
+    if (params.language !== 'auto' && !DICTATION_LANGUAGES.includes(params.language as string)) return refuse('invalid', 'Unsupported language.')
+    deps.setDictationLanguage?.(params.language as string)
   }
   return { ok: true }
 }

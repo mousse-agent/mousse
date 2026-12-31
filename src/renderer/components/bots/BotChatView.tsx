@@ -33,6 +33,7 @@ import type { VoiceSessionState } from '../../voice/VoiceSession'
 import { BubbleTime, clampBotTools, DayLine, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
+import { BotStepsFold } from './BotStepsFold'
 import { BotFilesProvider, BotMarkdown, BotPathChip, OwnerMarkdown, chatBotId, chatThreadId, fileActions, useChatBotId } from './BotFiles'
 import { BotMessageFold } from './BotMessageFold'
 import { useLinkCard } from '../LinkPreview'
@@ -686,7 +687,9 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
   // the bubble's new height is read: a time still on a line of its own counts as 18 px the bubble then loses again.
   useBubbleTime(bubble, tools)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
-  useLayoutEffect(() => { if (wasLive.current) resize() })
+  // Not while its steps open or close, which move it themselves: it only learns the height they leave it.
+  const stepsMoving = useRef(false)
+  useLayoutEffect(() => { if (wasLive.current) resize(stepsMoving.current) })
   const picked = () => {
     setReacted(true)
     bubble.current?.focus({ preventScroll: true })
@@ -695,6 +698,11 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
   // While a picture's menu is open, the tools beside the bubble step aside for it.
   const [menuOpen, setMenuOpen] = useState(false)
   const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
+  const stepsMove = (moving: boolean) => {
+    stepsMoving.current = moving
+    clampTools()
+    if (!moving) resize(true)
+  }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
   const words = from ? from.message : media.text
   // Copy takes its cards too, as text.
@@ -728,12 +736,12 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
       {shownFiles.length > 0 && <BotFilePreviews files={shownFiles} messageId={message.id} />}
       {/* A bot of another computer's action acts there (`act`); while that computer is away there is nothing to act on. */}
       {message.error && <BotErrorLine error={errorActionShown(bot, message.error.action) ? message.error : { ...message.error, action: undefined }} onAction={onAction} settled={settled} onRetry={away ? undefined : onRetry} />}
-      {stepsOpen && <BotSteps botId={bot.id} chips={steps} commands={commands} />}
       {(hasSteps || time && (!message.action || message.action.status === 'open')) && <div className="bot-bubble-foot">
         {/* The steps behind one quiet word: "32s" when the bot's computer knows how long it worked, else "Steps". */}
         {hasSteps && <WorkedToggle brief ms={message.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />}
         {time && (!message.action || message.action.status === 'open') && <BubbleTime at={message.action?.askedAt ?? message.at} label={message.action?.status === 'open' ? 'Asked · ' : undefined} />}
       </div>}
+      {hasSteps && <BotStepsFold open={stepsOpen} bubble={bubble} onMove={stepsMove}><BotSteps rail botId={bot.id} chips={steps} commands={commands} /></BotStepsFold>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
     </div>
     {/* As beside a thread's reply: read it aloud, copy it as written, reply to it. Anchored to the bubble's lower
@@ -864,9 +872,9 @@ function naturalHeight(bubble: HTMLElement): number {
  * (`follow`, which leaves a reader who scrolled up where they are). The returned `resize` is called after each change of
  * its contents (in a layout effect, before the frame is drawn): the bubble holds the height it showed and moves from
  * there each frame (`stepSpring`); a change while it moves only gives it a new target. Off (`on` false, Animation speed
- * Off or reduced motion), it only notes the height.
+ * Off or reduced motion), or asked to (`still`), it only notes the height.
  */
-function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?: () => void): () => void {
+function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?: () => void): (still?: boolean) => void {
   const scale = useMotionScale()
   // A spring already moving takes a new speed at once; with motion off it stops where its target is.
   const scaleRef = useRef(scale)
@@ -884,15 +892,15 @@ function useEasedHeight(ref: RefObject<HTMLElement | null>, on: boolean, follow?
     ref.current?.classList.remove('is-easing')
   }, [ref])
   useEffect(() => stop, [stop])
-  return useCallback(() => {
+  return useCallback((still = false) => {
     const element = ref.current
     const s = state.current
     if (!element || !on) return
-    if (scale === 0) stop()
+    if (scale === 0 || still) stop()
     const height = naturalHeight(element)
     const shown = s.spring ? s.spring.x : s.target
     s.target = height
-    if (s.spring || scale === 0 || shown === undefined || Math.abs(shown - height) < 0.5) return
+    if (s.spring || scale === 0 || still || shown === undefined || Math.abs(shown - height) < 0.5) return
     const spring: Spring = { x: shown, v: 0, last: performance.now() }
     s.spring = spring
     element.classList.add('is-easing')
