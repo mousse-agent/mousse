@@ -309,6 +309,8 @@ export interface BotIssuedFor {
   ask?: string
   attempt?: string
   run?: string
+  /** The run that ended for `run`, when a pause or restart had handed that on. */
+  endedRun?: string
   recover?: true
   /** It tells what `run` replied while the thread's work goes on, not that the work ended. */
   goesOn?: true

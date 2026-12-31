@@ -40,11 +40,13 @@ it('returns a complete phone list without private skill text, account labels or 
   const reply = await read()
   expect(reply.pending).toEqual([])
   expect(reply.bots[0]?.name).toBe('Pip')
-  expect(reply.roles).toEqual({ groupId: 'group', version: 7, canEdit: false,
+  expect(reply.memberId).toBe('member')
+  expect(reply.roles).toEqual({ version: 7, canEdit: false,
     roles: [{ roleId: 'design', name: 'Design', memberIds: ['member'] }] })
   expect(reply.template.groupOwner).toBe('chief')
   expect(JSON.stringify(reply)).not.toContain('b'.repeat(64))
   expect(JSON.stringify(reply)).not.toContain('PRIVATE')
+  expect(JSON.stringify(reply)).not.toContain('groupId')
   const join = snapshot.roles[0].joins[0]
   for (const joinId of ['', 'missing', 'b'.repeat(32)]) {
     const incomplete = { ...snapshot, roles: [{ id: 'design', joins: [{ ...join, joinId }] }] }

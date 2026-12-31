@@ -84,6 +84,7 @@ import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
 import { pullRequestStateOf, wakeThreadState, type WakeThreadDeps } from './bots/wakeSources'
 import { RemoteWakeThreads } from './bots/remoteWakeThreads'
+import { RemoteWorkRuns } from './bots/remoteWorkRuns'
 import { isQualifiedId } from '../shared/threadRef'
 import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
@@ -153,6 +154,7 @@ import { allowedAccounts, ExtensionStateStore, withAccountChoice, withoutAccount
 import { ExtensionCatalogService } from './extensions/ExtensionCatalogService'
 import { ExtensionInstallerService } from './extensions/ExtensionInstallerService'
 import { ExtensionIntegrationBridge } from './extensions/ExtensionIntegrationBridge'
+import { ExtensionSearchService } from './extensions/ExtensionSearchService'
 import { ExtensionSecrets } from './extensions/extensionSecrets'
 import { ExtensionAccounts } from './extensions/extensionAccounts'
 import type { ExtensionDomainServices } from './extensions/registerMethods'
@@ -649,7 +651,7 @@ export class MmsProfileServices {
   readonly mcpManager: McpManager
   readonly skillsRegistry: SkillsRegistry
   /** Installed extensions, their registries and connections (`extensions.*`). */
-  readonly extensions: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> }
+  readonly extensions: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; search: ExtensionSearchService; ready: Promise<unknown> }
   /** Extension side panel sessions and media leases (`extensions.panel.*`); set with `extensions`. */
   extensionPanels!: ExtensionPanelDomainServices
   readonly fileService: FileService
@@ -679,6 +681,14 @@ export class MmsProfileServices {
       return starters.find((starter) => this.net.access.mayLeave(starter)) ?? starters[0]
     },
     ended: (threadId, ended) => this.personalBots?.threadRunEnded(threadId, ended)
+  })
+
+  /** Follows the runs of bots' work on other computers, so each end reaches its bot (`RemoteWorkRuns`). */
+  private readonly remoteBotWork = new RemoteWorkRuns({
+    reads: () => this.orchestrator.remoteWakeSource().reads(),
+    computer: (node, remoteThreadId) => this.orchestrator.remoteWakeSource().describe(node, remoteThreadId).computer,
+    open: (jobId, runId) => this.personalBots?.openRemoteWork(jobId, runId),
+    ended: (work, end) => this.personalBots?.remoteWorkEnded(work, end)
   })
 
   threadAnswerBot(botId: string) {
@@ -940,6 +950,11 @@ export class MmsProfileServices {
     // Extensions (Mousse Extensions Rule 7): discovery lists every active extension; an ordinary thread gets one only
     // under its thread policy, project override and mute, read here, at listing and at dispatch (relay, Pi, skills).
     this.orchestrator.setThreadExtensionChecker((extensionId, subject) => this.extensions.bridge.isEnabledForNow(extensionId, subject))
+    this.orchestrator.setExtensionSearchRoute({
+      // Provider selection stays inactive until Slices 3–4 ship key pools, fallback routing and Search settings.
+      selectedProvider: () => undefined,
+      search: (input, caller, signal) => this.extensions.search.search(input, caller, signal)
+    })
     this.mcpCredentials = new McpCredentials(this.runEngine.store)
     this.mcpServer = new MousseMcpServer({
       credentials: this.mcpCredentials,
@@ -1131,6 +1146,7 @@ export class MmsProfileServices {
       // One on another computer is followed there (`remoteBotWakes`) and answered from what was last seen there.
       wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
       remoteWakeThread: (threadId, starter) => this.remoteBotWakes.prime(threadId, starter),
+      followRemoteWork: (work) => this.remoteBotWork.follow(work),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started (`startedByBotHere`: from its threads now, or naming it), hidden ones too, and how each
       // stands: the bot is busy while any of them works. Of those done, only the ones not archived and updated in the last
@@ -2065,6 +2081,7 @@ export class MmsProfileServices {
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
       admitted: binding => this.groupResponders.admitted(binding),
+      seek: () => this.groupResponders.wake(),
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {
@@ -3635,6 +3652,7 @@ export class MmsProfileServices {
     this.monitors.close()
     this.threadWakes.close()
     this.remoteBotWakes.stop()
+    this.remoteBotWork.stop()
     this.webhooksClosed = true
     if (this.webhookRetryTimer) clearTimeout(this.webhookRetryTimer)
     this.webhookRetryTimer = null
@@ -4032,7 +4050,7 @@ export class MmsProfileServices {
    * Extensions of this profile under `<profile>/extensions/`: the installer fences and verifies packages, the bridge
    * projects active ones into skills and MCP servers (launched only through the restricted extension transport).
    */
-  private createExtensions(homeDir: string): ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } {
+  private createExtensions(homeDir: string): ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; search: ExtensionSearchService; ready: Promise<unknown> } {
     const store = new ExtensionStateStore(join(homeDir, 'extensions'))
     const secrets = new ExtensionSecrets(homeDir)
     // What another computer's page compares to know it should read again (`extensions.changes`).
@@ -4047,6 +4065,7 @@ export class MmsProfileServices {
     const bridge = new ExtensionIntegrationBridge({
       store,
       isGenerationActive: (extensionId, generation) => installer?.isGenerationActive(extensionId, generation) ?? false,
+      generationLifetime: (extensionId, generation) => installer?.generationLifetime(extensionId, generation),
       resolveProjectId: (projectPath) => this.projects?.listProjects().find((project) => project.path === projectPath)?.id,
       readSecret: (name) => secrets.read(name),
       invalidateSkills: () => this.skillsRegistry.invalidateDiscoveryCache(),
@@ -4106,10 +4125,27 @@ export class MmsProfileServices {
       (error: unknown) => console.warn('extensions could not be loaded', error instanceof Error ? error.message : String(error))
     )
     this.extensionPanels = this.createExtensionPanels(homeDir, store, bridge, installer)
+    const search = new ExtensionSearchService({
+      bridge,
+      mcp: this.mcpManager,
+      resolveThreadProject: (threadId) => {
+        const thread = this.threads?.getThread(threadId)
+        if (!thread) return { found: false }
+        return {
+          found: true,
+          projectId: thread.projectId ?? null,
+          ...(thread.projectId
+            ? { projectPath: this.projects?.listProjects().find((project) => project.id === thread.projectId)?.path }
+            : {})
+        }
+      },
+      lineageBotOf: (threadId) => this.orchestrator?.lineageBotOf(threadId)
+    })
     const stopChecking = catalog.keepFresh()
     this.platform.onDispose(() => {
       stopChecking()
       accounts.dispose()
+      this.orchestrator?.setExtensionSearchRoute(undefined)
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
@@ -4119,13 +4155,14 @@ export class MmsProfileServices {
       this.mcpManager.setExtensionCallerResolver(undefined)
       void this.extensionPanels.panels.dispose().catch(() => undefined)
     })
-    const services: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; ready: Promise<unknown> } = {
+    const services: ExtensionDomainServices & { bridge: ExtensionIntegrationBridge; search: ExtensionSearchService; ready: Promise<unknown> } = {
       store,
       catalog,
       installer,
       secrets,
       accounts,
       bridge,
+      search,
       ready,
       revisions: () => ({ revision: `${run}:${changes.all}`, catalog: `${run}:${changes.catalog}` }),
       changed: (reason, extensionIds) => bridge.reconcile(reason, extensionIds),

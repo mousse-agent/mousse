@@ -414,6 +414,12 @@ export class OwnerAsks {
     return row?.thread_id === threadId && row.run_id === runId
   }
 
+  /** The run the newest attempt of the ask works in on `threadId`, when that is where it works. */
+  runOn(ask: string, threadId: string): string | undefined {
+    const row = this.store.get('SELECT thread_id, run_id FROM bot_owner_ask_launches WHERE ask_id = ? ORDER BY attempt DESC LIMIT 1', ask)
+    return row?.thread_id === threadId && typeof row.run_id === 'string' ? row.run_id : undefined
+  }
+
   forThread(botId: string, threadId: string): string | undefined {
     const id = this.store.get(
       'SELECT ask_id FROM bot_owner_ask_launches WHERE bot_id = ? AND thread_id = ? ORDER BY rowid DESC LIMIT 1', botId, threadId
