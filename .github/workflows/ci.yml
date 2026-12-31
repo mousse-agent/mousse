@@ -89,10 +89,30 @@ jobs:
     # Two computers that pair, remove and find each other through the real network helper (mousse-net at
     # native/net-helper/ENGINE_COMMIT). Every other job uses the fake one of tests/netEngine/fakeHelper.ts. A pull
     # request or push runs it only when it changes files that networking uses.
-    name: Devices with the real network helper
+    name: Devices with the real network helper (${{ matrix.part }})
     if: ${{ !inputs.platform || inputs.platform == 'linux' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      # Let both halves finish so one run reports all failing tests.
+      fail-fast: false
+      matrix:
+        include:
+          # sshAddApp takes as long as half of the others together.
+          - part: adding
+            tests: >-
+              tests/netEngine/checks/sshAddApp.test.ts
+              tests/netEngine/confirmedLink.test.ts
+              tests/netEngine/deviceNames.test.ts
+              tests/netEngine/deviceOffOn.test.ts
+              tests/netEngine/grantRoles.test.ts
+              tests/netEngine/letInAgain.test.ts
+              tests/netEngine/linkEnds.test.ts
+              tests/netEngine/linkTries.test.ts
+              tests/netEngine/startOverRoutes.test.ts
+              tests/net/bridge/routed/connectWait.test.ts
+          - part: using
+            tests: $(ls tests/netEngine/checks/*.test.ts | grep -v /sshAddApp)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,18 +173,7 @@ jobs:
           MOUSSE_CHECK_SSH_ROUTES: ${{ github.workspace }}/native/net-helper/source/tools/app-check/ssh-routes.mjs
           # As in the full suite below.
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
-        run: >-
-          npx vitest run --maxWorkers=2 $RETRY
-          tests/netEngine/checks
-          tests/netEngine/confirmedLink.test.ts
-          tests/netEngine/deviceNames.test.ts
-          tests/netEngine/deviceOffOn.test.ts
-          tests/netEngine/grantRoles.test.ts
-          tests/netEngine/letInAgain.test.ts
-          tests/netEngine/linkEnds.test.ts
-          tests/netEngine/linkTries.test.ts
-          tests/netEngine/startOverRoutes.test.ts
-          tests/net/bridge/routed/connectWait.test.ts
+        run: npx vitest run --maxWorkers=2 $RETRY ${{ matrix.tests }}
 
   # PRs are gated on the relevant tests run locally (docs/team-workflow.md,
   # "Testing scope"). This job runs the full suite on a hosted runner, started by hand
