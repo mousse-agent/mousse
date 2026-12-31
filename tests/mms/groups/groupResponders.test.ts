@@ -1858,6 +1858,33 @@ describe('the bot that made the Group', () => {
     expect(group.texts()).toEqual(['hello'])
   })
 
+  it.each<[string, (botId: string, end: () => void) => void, boolean]>([
+    ['its owner asks it', (botId) => group.mention(botId, ME, 'q'), true],
+    ['somebody else asks it', (botId) => group.mention(botId, ANN, 'q'), false],
+    ['its owner ended that', (botId, end) => {
+      end()
+      group.mention(botId, ME, 'q')
+    }, false]
+  ])('asks past its reporting lines only when its owner asks it: %s', async (_, happens, may) => {
+    let target = ''
+    const { botId, end } = await maker(async () => `<@${target}>`)
+    group.asks = true
+    const made = [] as string[]
+    for (const name of ['Lead', 'Target']) made.push((await running.at(-1)!.save(change({ opId: name, name }))).botId)
+    target = made[1]!
+    think = async () => (['Lead', 'Target'].includes(requests.at(-1)!.settings.name) ? `done <@${made[0]}> <@${botId}>` : `<@${target}>`)
+    // Both report to Lead, so neither has a line to the other.
+    reporting = linesOf([made[0]!, botId, target], ['delegate'])
+    happens(botId, end)
+    await settled()
+    await settled()
+    const answers = replies()
+    expect(answers[0]).toMatchObject({ botId })
+    expect(answers[0]!.mentions ?? []).toEqual(may ? [target] : [])
+    // The bot that is asked gains nothing: it still reaches its manager alone.
+    expect(answers.filter((one) => one.botId === target).map(({ mentions }) => mentions)).toEqual(may ? [[made[0]]] : [])
+  })
+
   it('drops the answer it writes when its owner ends that, and answers the next question without it', async () => {
     let first = true
     const { botId, asked, end } = await maker(async ({ given }, signal) => {
