@@ -80,6 +80,9 @@ export type GroupSetupCalls = {
   'groups.setup.approve': [{ setupId: string; digest: string }, GroupSetup]
   'groups.setup.end': [{ setupId: string }, GroupSetup]
 }
+/** The tools a personal bot reads the choices with and proposes a plan with. Neither changes a Group. */
+export const GROUP_SETUP_READ_TOOL = 'group_setup_read'
+export const GROUP_SETUP_PROPOSE_TOOL = 'group_setup_propose'
 export type GroupSetupMethod = keyof GroupSetupCalls
 export const GROUP_SETUP_METHODS = [
   'groups.setup.list', 'groups.setup.approve', 'groups.setup.end'

@@ -231,6 +231,7 @@ import { RepeatedFailures, WindowConnectionWait } from '../mms/windowConnectionW
 import { GROUP_REPLY_PART, wholeGroupReply } from '../../shared/groupLargeReplies'
 import { GROUP_PERMISSION_METHODS, GROUP_CONSENT_METHODS, needsSystemConsent } from '../../shared/groupPermissions'
 import { confirmGroupChange } from './groupConsent'
+import { GROUP_SETUP_METHODS } from '../../shared/groupSetup'
 import { waitsForComputer, type LocalOnlyRefusal } from '../../shared/bridge/computerErrors'
 import { createDevTurnEndDropper } from '../mms/devTurnEndDropper'
 import { isQualifiedId, parseQualifiedId, unqualifyId } from '../../shared/threadRef'
@@ -266,7 +267,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust'])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS])
 
 
 export interface GuiIpcServices {
@@ -773,7 +774,8 @@ export function registerGuiIpc(
             review.candidate = undefined
           }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
-          if (!capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          // A setup is Mousse's own: each of its steps asks the Groups client what it offers.
+          if (consentMethod !== 'groups.setup.approve' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
             (await confirmGroupChange(window, candidate) && window.isFocused()))
@@ -1766,6 +1768,10 @@ export function registerGuiIpc(
       if (change?.kind === 'groups.bots') {
         const { groupId, node } = event.data as { groupId?: string; node?: string }
         target('groups:bots', { groupId, node })
+      }
+      if (change?.kind === 'groups.setup') {
+        const { mousseBotId } = event.data as { mousseBotId?: string }
+        target('groups:setup', { mousseBotId })
       }
       if (change?.kind === 'groups.forgotten') {
         const { groupId, channelId, before } = event.data as GroupForgotten

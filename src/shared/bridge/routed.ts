@@ -1859,6 +1859,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'A summary of a Group channel is made, and posted on a schedule, by the computer that reads the channel for its own person; only a local window may ask for it.'
   },
   {
+    methods: ['groups.setup.list', 'groups.setup.approve', 'groups.setup.end'],
+    reason: 'A Group setup that a bot proposed is agreed to on the computer that runs the bot and makes the changes as its person; only a local window may see or answer it.'
+  },
+  {
     methods: ['groups.schedules.list', 'groups.schedules.save', 'groups.schedules.pause', 'groups.schedules.remove'],
     reason: 'A schedule posts in a Group channel as the person at this computer, through its own Groups client; only a local window may see or change it.'
   },
