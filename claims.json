@@ -17,6 +17,17 @@
       "expiresAt": "2026-12-31T10:31:22.018Z"
     },
     {
+      "task": "feat/hello-names-its-computer",
+      "session": "pc-0db3bc-4396d8",
+      "machine": "pc-0db3bc",
+      "branch": "feat/hello-names-its-computer",
+      "paths": [
+        "src/mms/netEngine/session/host.ts"
+      ],
+      "claimedAt": "2026-12-31T06:35:09.370Z",
+      "expiresAt": "2026-12-31T08:35:09.370Z"
+    },
+    {
       "task": "first-voice-only",
       "session": "pc-edd4ed-b10fcc",
       "machine": "pc-edd4ed",
