@@ -758,7 +758,11 @@ export class VoiceSession {
       case 'short':
         // A short sound is transcribed without showing as hearing; one made during playback is dropped.
         // Confirmed speech (`interruptCandidate`) is sent if playback already stopped before it ended.
-        if (this.turn.hearing || (event === 'ended' && this.interruptCandidate && !this.playing) || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
+        if (event === 'ended' && this.interruptCandidate && !this.playing && !this.turn.hearing) {
+          // Confirmed speech that began over a reply which stopped before it was heard: sent, and a bare stop only stops.
+          this.overReply = true
+          this.sendTurn()
+        } else if (this.turn.hearing || (event === 'short' && !this.turnBeganWhilePlaying)) this.sendTurn()
         else {
           if (!this.cutting) this.input.drop()
           this.unhear()
@@ -995,6 +999,8 @@ export class VoiceSession {
     if (this.closed || !this.input || this.muted || this.endAfterReply || this.playing || !this.interruptCandidate) return
     this.interruptCandidate = false
     this.hear()
+    // It began over the reply: a bare stop phrase in it only stops the reply.
+    this.overReply = true
   }
 
   /** `speaker` makes no sound now: it is over, or its next words are still to come. */
