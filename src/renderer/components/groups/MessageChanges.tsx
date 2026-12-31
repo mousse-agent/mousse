@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useEffect, useState, type ReactNode } from 'react'
 import { useStore } from 'zustand'
 import { groupList, isInList, MAIN_LIST, type GroupCopy } from '../../../shared/groupCopy'
+import { groupLine } from '../../../shared/groupWords'
 import { replyOpening } from '../../lib/composerReply'
 import { MoreHorizontal, Pencil, Trash2 } from '../../lib/icons'
 import type { Editing, SeenMessage } from '../../stores/groupChanges'
@@ -225,7 +226,7 @@ function LostEdit({ chat, view, messageId, editing }: { chat: ProfileChat; view:
       tone="warning"
       wrap
       title={removed}
-      detail={replyOpening(words)}
+      detail={replyOpening(groupLine(words))}
       actions={[
         { label: 'Write it again', primary: true, onClick: () => {
           changes.moveOn(view, messageId)

@@ -3,6 +3,7 @@ import { useStore } from 'zustand'
 import { groupList } from '../../../shared/groupCopy'
 import type { GroupMessage } from '../../../shared/groupMessages'
 import type { GroupSend } from '../../../shared/groups'
+import { groupLine } from '../../../shared/groupWords'
 import { X } from '../../lib/icons'
 import { openReplies, repliesBox, useReplies, type RepliesAt } from '../../stores/groupReplies'
 import type { ProfileChat } from '../../stores/profileGroups'
@@ -210,7 +211,7 @@ function ParentStrip({ log, parent, view }: { log: HTMLElement | null; parent?: 
   return (
     <button type="button" className="group-parent-strip" title="Go to the message" onClick={show}>
       <strong>{senderName(parent, view.group)}</strong>
-      <span dir="auto">{ownWords(parent)}</span>
+      <span dir="auto">{groupLine(ownWords(parent))}</span>
     </button>
   )
 }

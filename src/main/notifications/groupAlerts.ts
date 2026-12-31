@@ -1,5 +1,6 @@
 import { isInList, MAIN_LIST } from '../../shared/groupCopy'
 import type { GroupMessage, GroupMessageCalls } from '../../shared/groupMessages'
+import { groupLine } from '../../shared/groupWords'
 import type { ChannelInfo, GroupCapabilities, GroupInfo, GroupWatchEvent } from '../../shared/groups'
 
 /** A new Group message, as the system notification says it. */
@@ -171,7 +172,7 @@ export class GroupAlerts<Window> {
       channelId,
       ...(list === MAIN_LIST ? {} : { parentId: list }),
       title: `${line(group.name, MAX_NAME)} · ${line(channel.name, MAX_NAME)}`,
-      body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(message.text, MAX_TEXT)}`
+      body: `${line(author ?? '', MAX_NAME) || 'Someone'}: ${line(groupLine(message.text), MAX_TEXT)}`
     }
   }
 }

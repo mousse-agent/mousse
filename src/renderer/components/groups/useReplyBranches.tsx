@@ -2,6 +2,7 @@ import { useCallback, useMemo } from 'react'
 import { useStore } from 'zustand'
 import { isInList, MAIN_LIST, type GroupCopy } from '../../../shared/groupCopy'
 import type { GroupSend } from '../../../shared/groups'
+import { groupLine } from '../../../shared/groupWords'
 import type { Outgoing } from '../../stores/groupOutbox'
 import { openReplies, useReplies } from '../../stores/groupReplies'
 import type { ProfileChat } from '../../stores/profileGroups'
@@ -31,7 +32,7 @@ export function useReplyBranches(chat: ProfileChat, view: GroupView, copy: Group
     ({ messageId, parentId }) => {
       if (!parentId) return null
       const parent = messages?.get(parentId)
-      return <ReplyTo parent={parent} words={parent ? ownWords(parent) : ''} group={group} onOpen={() => show(parentId, messageId)} />
+      return <ReplyTo parent={parent} words={parent ? groupLine(ownWords(parent)) : ''} group={group} onOpen={() => show(parentId, messageId)} />
     },
     [messages, group, show]
   )

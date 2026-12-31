@@ -261,7 +261,7 @@ button.mail-tab { flex: none; gap: 7px; padding: 0 10px 0 8px; }
 .mail-file-text .an-markdown :is(h1, h2, h3, h4) { font-size: 13.5px; line-height: 1.4; }
 .mail-file-text .an-markdown > .space-y-4 > * { margin-top: 8px; margin-bottom: 0; }
 .mail-file-text .an-markdown > .space-y-4 > :first-child { margin-top: 0; }
-.mail-file-text .an-markdown > .space-y-4 > :is(h1, h2, h3, h4) + * { margin-top: 3px; }
+.mail-file-text .an-markdown > .space-y-4 > :is(.an-md-h1, .an-md-h2, .an-md-h3, .an-md-h4) + * { margin-top: 3px; }
 .mail-file-text .an-md-ul, .mail-file-text .an-md-ol, .mail-file-text .an-md-table { font-size: 13px; }
 .mail-file-text :is(.an-md-th, .an-md-td) { padding-block: 5px; }
 .mail-file-picture { display: block; max-width: 100%; max-height: 280px; border-radius: 8px; }

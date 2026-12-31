@@ -101,6 +101,78 @@
   -webkit-user-select: text;
 }
 
+/* A message's Markdown: a thread's, at the size of the row's words and close together. Line breaks and the room before a
+   line stay as they were typed. The colours are the theme's own, in every theme. */
+.group-message-text .an-markdown {
+  --an-foreground: var(--text-primary);
+  --an-foreground-muted: var(--text-secondary);
+  --an-foreground-subtle: var(--text-secondary);
+  --an-border-color: color-mix(in srgb, var(--text-primary) 14%, var(--surface-base));
+  --an-background-secondary: var(--surface-soft);
+  --an-tool-background: color-mix(in srgb, var(--text-primary) 5%, var(--surface-base));
+  --an-tool-color: var(--text-primary);
+  --an-tool-color-muted: var(--text-secondary);
+  white-space: normal;
+}
+.group-message-text .sent-quote-pill:not(:last-child) {
+  margin-block-end: 4px;
+}
+.group-message-text .an-markdown > .space-y-4 {
+  gap: 6px;
+}
+.group-message-text .an-markdown > .space-y-4 > .an-md-h1,
+.group-message-text .an-markdown > .space-y-4 > .an-md-h2,
+.group-message-text .an-markdown > .space-y-4 > .an-md-h3,
+.group-message-text .an-markdown > .space-y-4 > .an-md-h4 {
+  margin-block: 0 !important;
+}
+.group-message-text .an-markdown .an-md-p,
+.group-message-text .an-markdown .an-md-ul,
+.group-message-text .an-markdown .an-md-ol,
+.group-message-text .an-markdown .an-md-blockquote,
+.group-message-text .an-markdown .an-md-table,
+.group-message-text .an-markdown .an-md-h1,
+.group-message-text .an-markdown .an-md-h2,
+.group-message-text .an-markdown .an-md-h3,
+.group-message-text .an-markdown .an-md-h4 {
+  font-size: inherit;
+  line-height: inherit;
+  color: inherit;
+}
+.group-message-text .an-markdown .an-md-h1,
+.group-message-text .an-markdown .an-md-h2 {
+  font-size: 1.1em;
+}
+.group-message-text .an-markdown .an-md-p {
+  margin-block: 6px;
+  white-space: pre-wrap;
+}
+.group-message-text .an-markdown .an-md-p:first-child {
+  margin-block-start: 0;
+}
+.group-message-text .an-markdown .an-md-p:last-child {
+  margin-block-end: 0;
+}
+.group-message-text .an-markdown .an-md-li + .an-md-li {
+  margin-block-start: 2px;
+}
+.group-message-text .an-markdown .an-md-ol {
+  padding-left: 1.75rem;
+}
+/* Where a link goes, when its own words do not say it. It is no part of what was written, so it is not selected or read aloud. */
+.group-message-text .an-md-link {
+  unicode-bidi: isolate;
+}
+.group-message-text .an-md-link[data-site]::after {
+  content: attr(data-site);
+  display: inline-block;
+  margin-left: 0.35em;
+  font-size: 0.85em;
+  color: var(--text-secondary);
+  direction: ltr;
+  unicode-bidi: isolate;
+}
+
 /* What can be done with a message, over its top right corner. */
 .group-row-tools {
   position: absolute;
@@ -156,6 +228,16 @@
   color: var(--text-secondary);
   user-select: none;
   -webkit-user-select: none;
+}
+/* Right after the words, also where these are one paragraph with marks in it. After more than that it has a line of its own. */
+.group-message-text > .an-markdown:has(+ .group-edited):has(> .space-y-4 > .an-md-p:only-child),
+.group-message-text > .an-markdown:has(+ .group-edited) > .space-y-4:has(> .an-md-p:only-child),
+.group-message-text > .an-markdown:has(+ .group-edited) > .space-y-4 > .an-md-p:only-child {
+  display: inline;
+}
+.group-message-text > .an-markdown:not(:has(> .space-y-4 > .an-md-p:only-child)) + .group-edited {
+  display: block;
+  margin-left: 0;
 }
 .group-row:has(> .group-row-body .group-row-editor) {
   scroll-margin-block: 12px;

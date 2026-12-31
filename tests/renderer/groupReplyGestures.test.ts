@@ -41,9 +41,9 @@ function Window({ id }: { id: string }) {
     view && chat ? createElement('section', { className: 'chat-conversation' }, createElement(GroupConversation, { chat, view })) : null,
     createElement(SelectionReplyButton))
 }
-async function open() {
+async function open(...more: { messageId: string; memberId: string; text: string }[]) {
   const api = atlas()
-  const sample = atlasChat(api, { messages: [{ messageId: 'm1', memberId: 'sam', text: SAID }] })
+  const sample = atlasChat(api, { messages: [{ messageId: 'm1', memberId: 'sam', text: SAID }, ...more] })
   const bots = fakeBots()
   installPreload(bots, { platformRequest: { request: sample.request }, chats: sample.chats })
   setBotsClient(bots.client)
@@ -192,6 +192,24 @@ it.each<[string, () => Element, Parameters<typeof doubleClick>[1], boolean]>([
   expect(barButtons().length > 0).toBe(!replies)
 })
 
+it('a message with marks shows without them, is named without them, and is copied as written', async () => {
+  const written = 'Use **draft_v2_final**,\nnot `v1`'
+  const copied = vi.fn(async () => undefined)
+  vi.stubGlobal('navigator', Object.assign(Object.create(navigator), { clipboard: { writeText: copied } }))
+  try {
+    await open({ messageId: 'm2', memberId: 'sam', text: written })
+    const second = host.querySelector<HTMLElement>('[data-message-id="m2"]')!
+    expect(second.querySelector('.group-message-text')!.textContent).toBe('Use draft_v2_final,\nnot v1')
+    expect(second.getAttribute('aria-label')).toMatch(/^Sam, .*, Use draft_v2_final, not v1$/)
+    await act(async () => second.querySelector<HTMLElement>('[aria-label^="Copy"]')!.click())
+    expect(copied.mock.calls).toEqual([[written]])
+    await act(async () => second.querySelector<HTMLElement>('[aria-label^="Reply"]')!.click())
+    expect(replyingTo()).toBe('m2')
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
+
 it('a double-click keeps the word selected once only admins can post', async () => {
   await open()
   const { view } = useGroupsStore.getState()
@@ -262,13 +280,15 @@ it('disables Send as is and keeps the key hint when a locked Group draft has no 
 
 const people = { members: [{ memberId: 'sam', name: 'Sam', role: 'member' as const }, { memberId: 'lee', name: 'Lee', role: 'member' as const }], bots: [] }
 const said = (messageId: string, memberId: string, text: string) => ({ messageId, sequence: messageId.slice(1), memberId, text })
-const log = [said('m1', 'sam', 'Yes, the tall\none'), said('m2', 'lee', 'Yes, the tall one'), said('m3', 'sam', '> Lee: Yes, the tall one\n\nGood')]
+const log = [said('m1', 'sam', 'Yes, the tall\none'), said('m2', 'lee', 'Yes, the tall one'), said('m3', 'sam', '> Lee: Yes, the tall one\n\nGood'), said('m4', 'lee', 'The **red** one:\n\n- by _Friday_')]
 it.each<[string, string, string | undefined]>([
   ['the sender it names, not the nearest who said the same', 'Sam: Yes, the tall one', 'm1'],
   ['the nearest that has a selected part', 'the tall one', 'm2'],
   ['a long one by its opening', 'Lee: Yes, the…', 'm2'],
   ['a sender who has another name now', 'Leonie: Yes, the tall one', 'm2'],
   ['words of its own, not those it quotes itself', 'Good', 'm3'],
+  ['one with marks, quoted without them', 'Lee: The red one: by Friday', 'm4'],
+  ['one with marks, quoted with them by an older app', 'Lee: The **red** one: - by _Friday_', 'm4'],
   ['one that is gone', 'Sam: Which crane?', undefined]
 ])('a sent quote leads to %s', (_, quote, id) => {
   expect(quotedMessage(quote, log, people)?.messageId).toBe(id)
@@ -276,6 +296,6 @@ it.each<[string, string, string | undefined]>([
 
 it('Up brings back the person’s own last words, without a quote or what Mousse wrote for them', () => {
   const offer = `[mousse:transfer:offer:v1] ${JSON.stringify({ transferId: 'a'.repeat(32), successorId: 'b'.repeat(32), revision: '1', expires: 1 })}`
-  expect(lastOwnWords([...log, said('m4', 'sam', offer), said('m5', 'lee', 'Mine')], [], 'sam')).toBe('Good')
+  expect(lastOwnWords([...log, said('m5', 'sam', offer), said('m6', 'lee', 'Mine')], [], 'sam')).toBe('Good')
   expect(lastOwnWords(log, [], 'jo')).toBeUndefined()
 })

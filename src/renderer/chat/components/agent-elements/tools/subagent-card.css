@@ -178,7 +178,7 @@
   align-items: center;
 }
 
-.subagent-group-stack > * + * {
+.subagent-group-stack > :where(:not(:first-child)) {
   margin-left: -6px;
 }
 
