@@ -61,13 +61,20 @@ jobs:
           node-version: '24.20.0'
           cache: npm
       - run: npm ci
-      - run: npx vitest run tests/netEngine/appSessionVectors.test.ts tests/noMousseIdLeftovers.test.ts tests/electronFixturesWithoutGpu.test.ts tests/harness/boundary.test.ts
-      - run: npm run typecheck
-      - run: npm run lint
-        env:
-          # Type-aware ESLint loads both tsconfig.node.json and tsconfig.web.json in one process,
-          # which exceeds Node's default 4 GB heap ceiling on ubuntu-24.04 runners.
-          NODE_OPTIONS: --max-old-space-size=8192
+      - name: Typecheck, lint and source tests
+        run: |
+          # Side by side, each to its end, so one run lists every failure.
+          declare -A checks
+          check() { "${@:2}" > "$RUNNER_TEMP/$1.log" 2>&1 & checks[$1]=$!; }
+          check typecheck npm run typecheck
+          check lint npm run lint
+          check sources npx vitest run tests/netEngine/appSessionVectors.test.ts tests/noMousseIdLeftovers.test.ts tests/electronFixturesWithoutGpu.test.ts tests/harness/boundary.test.ts
+          failed=0
+          for name in "${!checks[@]}"; do
+            wait "${checks[$name]}" || { failed=1; echo "::error::$name failed"; }
+            echo "::group::$name"; cat "$RUNNER_TEMP/$name.log"; echo "::endgroup::"
+          done
+          exit "$failed"
 
   build:
     name: Build
