@@ -329,8 +329,13 @@ export function chatRows(messages: readonly BotChatMessage[], botName: string, a
  * writes these from the calls it allowed (shared/bots/personal/chips.ts), never from model text.
  */
 export function stepText(chip: BotChip): string {
-  const text = chip.text.charAt(0).toUpperCase() + chip.text.slice(1)
-  return chip.highlight ? `${text}${chip.thread ? ': ' : ' · '}${chip.highlight}` : text
+  const { text, highlight } = stepWords(chip)
+  return highlight ? `${text}${chip.thread ? ': ' : ' · '}${highlight}` : text
+}
+
+/** The two parts of a step's line: what it did, and what with. */
+export function stepWords(chip: BotChip): { text: string; highlight?: string } {
+  return { text: chip.text.charAt(0).toUpperCase() + chip.text.slice(1), ...(chip.highlight ? { highlight: chip.highlight } : {}) }
 }
 
 /**
