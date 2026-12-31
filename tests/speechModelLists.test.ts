@@ -197,15 +197,22 @@ describe('a model Mousse has never heard of', () => {
     }
   })
 
-  it('is still asked for once its provider lists it no more, so a choice never turns into another model', async () => {
+  it.each([
+    [undefined, 'JBFqnCBsd6RMkjVDRZzb'],
+    ['my_clone', 'my_clone']
+  ])('retries a removed ElevenLabs model after restart with the saved voice %s', async (voice, expected) => {
     await connect()
     answers[ELEVEN] = eleven(talks('eleven_v9_dream'))
     await service.refreshSpeechModels('speech-elevenlabs')
     answers[ELEVEN] = eleven(talks('eleven_v10'))
     await service.refreshSpeechModels('speech-elevenlabs')
-    expect(ids()).not.toContain('eleven_v9_dream')
+    service.stop()
+    offline()
+    service = reopen()
+    expect(ids()).not.toContain(choice.modelId)
     let body: unknown
-    await service.synthesizeSpeech({ providerId: choice.providerId, modelId: choice.modelId, voice: 'my_clone', text: 'Hi' }, async (_url, init) => {
+    await service.synthesizeSpeech({ providerId: choice.providerId, modelId: choice.modelId, voice, text: 'Hi' }, async (url, init) => {
+      expect(String(url)).toBe(`https://api.elevenlabs.io/v1/text-to-speech/${expected}`)
       body = JSON.parse(String(init?.body))
       return new Response(new Uint8Array([1]))
     })
