@@ -947,7 +947,6 @@ export const Markdown = memo(function Markdown({ content: written, className, st
       className={cn(
         "an-markdown",
         "overflow-hidden wrap-break-word",
-        "[&_li>p]:inline [&_li>p]:mb-0",
         className,
       )}
       onCopy={math ? copyMathAsTex : undefined}
