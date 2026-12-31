@@ -215,17 +215,21 @@ function MessageEditor({ chat, view, message, editing }: { chat: ProfileChat; vi
   )
 }
 
-const GONE: Record<string, string> = { expired: 'The message you were changing is no longer kept.' }
+/** Why the words of a box have no message to stand in, and the same for a narrow window. */
+const lostWhy = (why: string | undefined): [string, string] =>
+  why === 'changed' ? ['Your change to a message was not saved.', 'Change not saved']
+  : why === 'expired' ? ['The message you were changing is no longer kept.', 'Message no longer kept']
+  : ['The message you were changing was removed.', 'Message removed']
 /** Over the box of the channel: words that were to change a message which is not there any more. */
 function LostEdit({ chat, view, messageId, editing }: { chat: ProfileChat; view: GroupView; messageId: string; editing: Editing }) {
   const { changes } = chat
   const words = useStore(chat.store, (s) => draftText(s.drafts.get(changes.boxOf(view, messageId)) ?? ''))
-  const removed = editing.why === 'changed' ? 'Your change to a message was not saved.' : (GONE[editing.why ?? ''] ?? 'The message you were changing was removed.')
+  const [title, shortTitle] = lostWhy(editing.why)
   return (
     <ComposerNotice
       tone="warning"
-      wrap
-      title={removed}
+      title={title}
+      shortTitle={shortTitle}
       detail={replyOpening(groupLine(words))}
       actions={[
         { label: 'Write it again', primary: true, onClick: () => {
