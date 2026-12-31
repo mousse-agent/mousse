@@ -116,6 +116,8 @@ export async function waitOnRun(
   const timeoutMs = Math.max(0, Math.min(request.timeoutMs, ROUTED_RUN_WAIT_MAX_MS))
   let target = request.runId
   let continuedFrom: string | undefined
+  /** Every run that handed on to the one that answers: none of them comes after it. */
+  const handedOn = new Map<string, RunRecord>()
 
   /** The run that answers for `run`: itself, or the run a pause or a restart handed it on to. */
   const followed = (run: RunRecord): RunRecord => {
@@ -125,6 +127,7 @@ export async function waitOnRun(
       const joined = current.outcome?.joinedRunId ? engine.getRun(current.outcome.joinedRunId) : null
       if (joined) {
         continuedFrom ??= current.runId
+        handedOn.set(current.runId, current)
         current = joined
         continue
       }
@@ -134,6 +137,7 @@ export async function waitOnRun(
       const next = engine.listRuns(threadId, { limit: 20 }).find((entry) => entry.outcome?.continuationOf === from && carriesOn(handOff, entry))
       if (!next) break
       continuedFrom ??= current.runId
+      handedOn.set(current.runId, current)
       current = next
     }
     return current
@@ -152,10 +156,9 @@ export async function waitOnRun(
     }
   }
 
-  /** What comes of the work of `run` after it ended (`workAfter`), and of the run it was asked as. */
+  /** What comes of the work of `run` after it ended (`workAfter`), and of the runs that handed it on. */
   const after = (run: RunRecord): Pick<RunWaitReply, 'more' | 'nextRunIds'> => {
-    const asked = continuedFrom ? engine.getRun(continuedFrom) : null
-    const { later, more } = workAfter(engine, asked ? [run, asked] : [run])
+    const { later, more } = workAfter(engine, [run, ...handedOn.values()])
     return { more, ...(later.length ? { nextRunIds: later.slice(-NEXT_RUNS_MAX).map((next) => next.runId) } : {}) }
   }
 

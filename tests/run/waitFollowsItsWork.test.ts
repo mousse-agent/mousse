@@ -27,6 +27,25 @@ describe('a wait on a run says what still comes of its work', () => {
     return f.engine.markRunning(run!.runId)
   }
 
+  /** Run `runId` pauses for a usage limit, and the turn that carries it on runs. */
+  const pausedAndResumed = async (runId: string) => {
+    const until = new Date(Date.parse(f.now()) + 60_000).toISOString()
+    f.engine.pauseRun({ runId, pause: { reason: 'usage_limit', until, estimated: false, provider: 'claude', limitKind: 'five_hour', count: 1, autoResume: true }, resumeAt: until })
+    const resumed = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'parent', clientRequestId: `resume:${runId}`, source: 'resume_now', continuationOfRunId: runId })
+    if (resumed.status !== 'accepted') throw new Error('resume refused')
+    f.engine.markStarting(resumed.runId)
+    return f.engine.markRunning(resumed.runId)
+  }
+
+  it('work paused and resumed twice ends once: no run it passed through comes after it', async () => {
+    const work = await f.runningRun('parent', 'send-1', 'mcp')
+    const last = await pausedAndResumed((await pausedAndResumed(work.runId)).runId)
+    f.finish(last.runId, 'the answer')
+    const reply = await read(work.runId)
+    expect(reply).toMatchObject({ status: 'finished', run: { runId: last.runId }, continuedFrom: work.runId, resultText: 'the answer', more: false })
+    expect(reply.nextRunIds).toBeUndefined()
+  })
+
   it('its own subagent: more until the turn that answers it ended, then nothing', async () => {
     const work = await f.runningRun('parent', 'send-1', 'mcp')
     const task = await f.delegate(work.runId, 'a')
@@ -112,12 +131,7 @@ describe('a wait on a run says what still comes of its work', () => {
     f.finish(work.runId)
     f.finish(task.childRunId)
     const answer = wake()
-    const until = new Date(Date.parse(f.now()) + 60_000).toISOString()
-    f.engine.pauseRun({ runId: answer.runId, pause: { reason: 'usage_limit', until, estimated: false, provider: 'claude', limitKind: 'five_hour', count: 1, autoResume: true }, resumeAt: until })
-    const resumed = await f.engine.dispatch({ kind: 'send', starter: 'local', threadId: 'parent', clientRequestId: 'resume-1', source: 'resume_now', continuationOfRunId: answer.runId })
-    if (resumed.status !== 'accepted') throw new Error('resume refused')
-    f.engine.markStarting(resumed.runId)
-    f.engine.markRunning(resumed.runId)
+    const resumed = await pausedAndResumed(answer.runId)
     // The turn that carries on takes over what the paused one delivered (`OrchestratorService`), and has read it by its end.
     const rows = f.engine.inbox.releaseRunDeliveries(answer.runId)
     expect(rows).toHaveLength(1)

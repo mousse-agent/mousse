@@ -23,7 +23,7 @@ function causesOf(engine: RunEngine, run: RunRecord): string[] {
 }
 
 /**
- * What still comes of the work `runs` did in their thread (a run, and the one that carried it on), by recorded causes
+ * What still comes of the work `runs` did in their thread (a run, and those that carried it on), by recorded causes
  * alone: another person's or agent's turns there, with their subagents and background work, are none of it. `later`: the
  * turns it went on with so far, oldest first. `more`: another is to come, as a subagent of the work still works or its
  * result waits to start a turn. The work is everything from its first turn on. One turn may answer the subagents of two
