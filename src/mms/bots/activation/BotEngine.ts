@@ -3204,10 +3204,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /** The Group and the bot's ID there, while the thread's turn answers in it, and whose words began it. Undefined for any other turn. */
-  groupTurn(threadId: string): { groupId: string; by: string; activationId: string; begun?: GroupTurnBegun } | undefined {
+  groupTurn(threadId: string): { groupId: string; by: string; activationId: string; begun?: GroupTurnBegun; carries?: () => boolean } | undefined {
     const at = this.activationOf(threadId)
     const question = at && at.role !== 'subagent' && at.role !== 'context' ? this.groupQuestions.get(at.activationId) : undefined
-    return at && question && { groupId: question.groupId, by: question.groupBotId, activationId: at.activationId, ...(question.begun ? { begun: question.begun } : {}) }
+    return at && question && { groupId: question.groupId, by: question.groupBotId, activationId: at.activationId, ...(question.begun ? { begun: question.begun } : {}), ...(question.carries ? { carries: question.carries } : {}) }
   }
 
   /** What a Group turn answered, until `answerInGroup` takes it. */
