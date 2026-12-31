@@ -3,6 +3,7 @@ import type { GroupHandoffCalls, HandoffRoute, HandoffSeat } from '../../../shar
 import { GROUP_SEND_PASSING, isGroupMessageText, type ChannelInfo, type GroupInfo } from '../../../shared/groups'
 import { createSecretCodec, type SecretCodec } from '../../providers/secretCodec'
 import { earlierMessages } from '../bots/earlierMessages'
+import { messagesOf } from '../bots/replyMessages'
 import { refusal } from '../bots/responderWire'
 import type { CreatorProof } from '../creator/GroupCreators'
 import type { GroupService } from '../GroupService'
@@ -137,6 +138,7 @@ const READS = 3
 const digest = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 32)
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const wordsOf = (text: string) => createHash('sha256').update(text).digest('hex')
+const answerOf = (messages: readonly string[]) => wordsOf(JSON.stringify(messages))
 const passes = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'peer_offline' || code === 'outcome_uncertain' || code === 'cannot_check' || code === 'stale_generation' || code === 'stale_revision' || code === 'withdrawn'
 const handOf = ({ groupId, botId, messageId }: Pick<HandoffQuestion, 'groupId' | 'botId' | 'messageId'>) => digest('handoff', groupId, botId, messageId)
 const same = (a: HandoffSeat, b: HandoffSeat) => a.botId === b.botId && a.channelId === b.channelId
@@ -191,8 +193,6 @@ export class ChannelHandoffs {
   private readonly tried = new Map<string, number>()
   /** By `Hand.id`, the question that work is still to be written from. */
   private readonly questions = new Map<string, { groupId: string; text: string }>()
-  /** By `Hand.id`, work of an earlier answer that could not be dropped when a later one came. It never opens. */
-  private readonly outdated = new Set<string>()
   /** By `Hand.id`, what an answer that is being written may rest on. */
   private readonly creators = new Map<string, { proof: CreatorProof; chain?: Chain }>()
 
@@ -457,7 +457,7 @@ export class ChannelHandoffs {
         if (now.hands.some((hand) => hand.id === id && hand.state !== 'held')) return
         now.hands = now.hands.filter((hand) => hand.id !== id)
         now.hands.push({
-          id, from: { botId: question.botId, channelId: question.channelId }, messageId: question.messageId,
+          id, from: { botId: question.botId, channelId: question.channelId }, messageId: question.messageId, answer: answerOf(messagesOf(said)),
           path, began, ...(chain ? { chain } : {}), ...(parent ? { parent } : {}), state: 'held', items, createdAt: this.now()
         })
         for (const item of items) {
@@ -468,7 +468,6 @@ export class ChannelHandoffs {
           })
         }
       })
-      this.outdated.delete(id)
       return said
     } catch (error) {
       console.warn('[groups] work for another channel could not be kept', { code: codeOf(error) })
@@ -478,7 +477,8 @@ export class ChannelHandoffs {
 
   /**
    * Only the latest answer to a question gives work away. An earlier one that was cut off before anybody saw it may have
-   * been made with more than this one, so what it gave goes, and nothing is reported of the question itself.
+   * been made with more than this one, so what it gave goes, and nothing is reported of the question itself. Where that
+   * fails, `done` still opens nothing but what the posted answer gave.
    */
   private dropHeld(groupId: string, id: string): void {
     try {
@@ -489,9 +489,7 @@ export class ChannelHandoffs {
         kept.hands = kept.hands.filter((hand) => hand !== held)
         this.questions.delete(id)
       })
-      this.outdated.delete(id)
     } catch (error) {
-      this.outdated.add(id)
       console.warn('[groups] work of an earlier answer could not be dropped', { code: codeOf(error) })
     }
   }
@@ -509,7 +507,7 @@ export class ChannelHandoffs {
       this.edit(groupId, (kept) => {
         const now = this.now()
         const held = kept.hands.find((hand) => hand.state === 'held' && hand.messageId === messageId && hand.from.botId === botId)
-        if (held && whole && !this.outdated.has(held.id)) held.state = 'open'
+        if (held && whole && held.answer === answerOf(posted)) held.state = 'open', delete held.answer
         else if (held) kept.hands = kept.hands.filter((hand) => hand !== held)
         const result = posted.length ? { text: posted.join('\n\n') } : { why: 'it did not answer' }
         for (const hand of kept.hands) {
