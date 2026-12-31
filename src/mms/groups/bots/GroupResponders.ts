@@ -119,6 +119,8 @@ class Gone extends Error {}
 class NoModel extends Error {}
 /** The bot read other words than there are now: its draft is thrown away, and it reads the question again. */
 class Changed extends Error {}
+/** Whether the bot may still answer could not be told while it did: it asks its model again once that can be told. */
+class Untold extends Error {}
 
 const RETRY_MS = 3_000
 const LONGEST_RETRY_MS = 5 * 60_000
@@ -1050,9 +1052,8 @@ export class GroupResponders {
         run.watching = false
         run.trouble ??= 'connecting'
         this.tell()
-        if (run.kept.enrolled || event.error === 'access_denied') {
-          run.asking?.stop.abort()
-        }
+        if (event.error === 'access_denied') run.asking?.stop.abort()
+        else if (run.kept.enrolled) run.asking?.stop.abort(new Untold())
         this.later(run)
     }
   }
@@ -1070,7 +1071,7 @@ export class GroupResponders {
       if (error instanceof Changed) asking.stop.abort(error)
       else if (!words && (run.kept.enrolled || error instanceof Lost || error instanceof Gone)) {
         console.warn('[groups] a bot stops answering', { code: codeOf(error) ?? (error as Error)?.name })
-        asking.stop.abort()
+        asking.stop.abort(error instanceof Lost || error instanceof Gone ? undefined : new Untold())
       }
     }
   }
@@ -1395,7 +1396,7 @@ export class GroupResponders {
     } finally {
       run.asking = undefined
     }
-    if (stop.signal.reason instanceof Changed) throw stop.signal.reason
+    if (stop.signal.reason instanceof Changed || stop.signal.reason instanceof Untold) throw stop.signal.reason
     if (!messagesOf(reply).length) {
       run.failed = !stop.signal.aborted
       this.tell()

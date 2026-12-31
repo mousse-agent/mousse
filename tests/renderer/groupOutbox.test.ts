@@ -105,6 +105,32 @@ it('says a message was not sent only after its quiet retries, and never claims d
   expect(queue().map((m) => [m.input.clientMessageId, m.state])).toEqual([['id-2', 'failed'], ['id-1', 'sent']])
 })
 
+it('keeps a message as long as its Group’s server needs an update, and sends it and those after it by itself then', async () => {
+  let code = 'server_update_required'
+  deliver = async () => {
+    throw refuse(code)
+  }
+  outbox.add('c', input(1))
+  outbox.add('c', input(2))
+  await pass(10 * GIVE_UP_MS)
+  expect(queue()).toMatchObject([{ state: 'queued', maybe: undefined }, { state: 'queued' }])
+  // The server is replaced now, which takes longer than any other message waits.
+  code = 'unavailable'
+  outbox.add('c', input(3))
+  await pass(2 * GIVE_UP_MS)
+  expect(states()).toEqual(['queued', 'queued', 'queued'])
+  expect(failedIn).not.toHaveBeenCalled()
+  deliver = async (sent) => accept(sent)
+  await pass(8000)
+  expect([...accepted.keys()]).toEqual(['id-1', 'id-2', 'id-3'])
+  expect(states()).toEqual(['sent', 'sent', 'sent'])
+  // The next one is like any other again.
+  online = false
+  outbox.add('c', input(4))
+  await pass(2 * GIVE_UP_MS)
+  expect(states().at(-1)).toBe('failed')
+})
+
 it('holds messages while offline, and fails them visibly when it stays offline', async () => {
   online = false
   outbox.add('c', input(1))

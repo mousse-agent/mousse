@@ -207,10 +207,12 @@ export const GROUP_SEND_PASSING: ReadonlySet<unknown> = new Set([
   'storage_unavailable',
   'pass_required',
   'pass_expired',
-  'pass_invalid'
+  'pass_invalid',
+  // Its owner can update it at any time.
+  'server_update_required'
 ])
 /** Refused before the message was handed on: it cannot have arrived. */
-export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited'])
+export const GROUP_SEND_NOT_TAKEN: ReadonlySet<unknown> = new Set(['busy', 'rate_limited', 'server_update_required'])
 export const GROUP_UNSENT_METHODS = [
   'groups.unsent.save',
   'groups.unsent.list',

@@ -18,7 +18,7 @@ import { groupTimeline, type Outgoing, type TimelineRow } from '../../stores/gro
 import { pageHidden, type ShownChannel } from '../../stores/groupHistory'
 import type { NotKept, ProfileChat, ReadingPlace } from '../../stores/profileGroups'
 import type { SeenAnswer } from '../../stores/groupChanges'
-import { GROUPS_BUSY, useGroupsStore, type GroupView } from '../../stores/groupsStore'
+import { BEHIND, GROUPS_BUSY, isBehind, useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import { BubbleTime, DayLine, ReplyButton, SendingIcon, WorkedToggle } from '../bots/BotBubbleParts'
 import { BotComposer } from '../bots/BotComposer'
 import { BotSteps } from '../bots/BotSteps'
@@ -398,7 +398,9 @@ const TRANSIENT_OPEN_ERRORS = new Set([
   'pass_expired',
   'pass_invalid',
   'storage_unavailable',
-  'trust_failed'
+  'trust_failed',
+  'update_required',
+  'server_update_required'
 ])
 
 function openErrorMessage(code?: string): string {
@@ -409,6 +411,7 @@ function openErrorMessage(code?: string): string {
   if (code === 'offline' || code === 'disconnected') return 'You are offline. Reconnect to load messages.'
   if (code === 'pass_required' || code === 'pass_expired' || code === 'pass_invalid')
     return 'Could not confirm access to this Group right now.'
+  if (isBehind(code)) return BEHIND[code]
   return 'Could not load messages.'
 }
 
@@ -1158,6 +1161,7 @@ export function GroupConversation({
   const id = chat.key(view)
   const canPost = !channel.adminsOnly || group.role !== 'member'
   const live = useStore(chat.store, (s) => s.live)
+  const behind = useGroupsStore((s) => s.behind.get(group.groupId))
   const shown = useShownChannel(chat, view)
   const { members, bots } = group
   const history = useMemo(() => shown && transcriptOf({ ...shown, members, bots }), [shown, members, bots])
@@ -1317,7 +1321,7 @@ export function GroupConversation({
             </button>
           )}
           {status === 'loading' && <span role="status">Loading messages…</span>}
-          {live === 'reconnecting' && status === 'ready' && <span role="status">Reconnecting…</span>}
+          {live === 'reconnecting' && status === 'ready' && <span role="status">{behind ? BEHIND[behind] : 'Reconnecting…'}</span>}
           {live === 'full' && status === 'ready' && (
             <span role="status">Too many Groups open for live updates. New messages show when you come back to this window.</span>
           )}

@@ -1044,6 +1044,47 @@ it('watches again with backoff after a watch drops, reads nothing until it is ba
   }
 })
 
+it.each([
+  ['server_update_required', "This Group's server needs an update.", 'Needs an update'],
+  ['update_required', 'This Group needs a newer version of Mousse.', 'Update Mousse']
+])('says by itself which side needs an update (%s) in the channel and on the row, keeps what is there, and goes on after it', async (code, words, short) => {
+  vi.useFakeTimers()
+  try {
+    const { request, open, push } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    await wait(20)
+    const row = () => host.querySelector('section[aria-label="Atlas"] .group-off')?.textContent
+    const base = request.getMockImplementation()!
+    const opening = open.getMockImplementation()!
+    const old = async () => {
+      throw Object.assign(new Error(), { code })
+    }
+    request.mockImplementation((async (...call: Parameters<typeof base>) => ((call[0] as string) === 'groups.watch' ? old() : base(...call))) as typeof base)
+    open.mockImplementation(old)
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    expect([host.querySelector('.group-history-actions')?.textContent, row()]).toEqual(['Reconnecting…', undefined])
+    await wait(2100)
+    expect([host.querySelector('.group-history-actions')?.textContent, row()]).toEqual([words, short])
+    expect(host.textContent).toContain('Notes for design')
+    // Another channel can't be read, and says the same. The list is read again meanwhile, and says nothing of it.
+    await act(async () => void (await useGroupsStore.getState().refresh()))
+    await click('Open #general')
+    await wait(100)
+    expect(host.querySelector('.group-history-actions [role="alert"]')?.textContent).toBe(words)
+    expect(row()).toBe(short)
+    request.mockImplementation(base)
+    open.mockImplementation(opening)
+    await wait(31_000)
+    expect([host.querySelector('.group-history-actions'), row()]).toEqual([null, undefined])
+    expect(host.textContent).toContain('Notes for general')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('pauses watch retries while hidden and resumes immediately when visible again', async () => {
   vi.useFakeTimers()
   const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')

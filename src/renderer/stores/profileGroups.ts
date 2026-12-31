@@ -34,7 +34,7 @@ import type { GroupFileCalls } from '../../shared/groupFiles'
 import type { GroupChangeCalls } from '../../shared/groupChanges'
 import { createGroupChanges, isEditBox } from './groupChanges'
 import { createGroupFiles } from './groupFiles'
-import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './groupsStore'
+import { isBehind, useGroupsStore, type Behind, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes } from './groupReads'
 import {
@@ -713,6 +713,28 @@ export function profileGroups(profile: string) {
     else next.delete(groupId)
     useGroupsStore.setState({ uncapped: next })
   }
+  /** Its row says so, and the channel on screen. Only a watch that starts says that it is over. */
+  function noteBehind(groupId: string, code?: Behind) {
+    const before = state().behind
+    if (before.get(groupId) === code) return
+    const next = new Map(before)
+    if (code) next.set(groupId, code)
+    else next.delete(groupId)
+    useGroupsStore.setState({ behind: next })
+  }
+  /** Starts the live updates of a Group. */
+  async function watch(groupId: string, channelIds: string[]) {
+    const token = generation
+    try {
+      const reply = (await request('groups.watch', { groupId, channelIds })) as Partial<GroupWatchReply> | null
+      if (token === generation) noteBehind(groupId)
+      return reply
+    } catch (error) {
+      const code = (error as { code?: unknown } | null)?.code
+      if (token === generation && isBehind(code)) noteBehind(groupId, code)
+      throw error
+    }
+  }
   // How far each channel of a Group had come when the server last said so, by a message or as its watch started.
   const heads = new Map<string, Map<string, string>>()
   const noteHeads = (groupId: string, channels: unknown) => {
@@ -722,7 +744,7 @@ export function profileGroups(profile: string) {
   const others = otherGroups({
     async watch(groupId, channelIds) {
       const token = generation
-      const reply = (await request('groups.watch', { groupId, channelIds })) as Partial<GroupWatchReply> | null
+      const reply = await watch(groupId, channelIds)
       if (token === generation) noteHeads(groupId, reply?.channels)
     },
     unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
@@ -830,7 +852,7 @@ export function profileGroups(profile: string) {
     const token = generation
     const ask = ++watchAsks
     const outdated = () => token !== generation || ask !== watchAsks || watching !== target
-    request('groups.watch', { groupId: target, channelIds }).then(
+    watch(target, channelIds).then(
       (reply) => {
         if (outdated()) return
         watchInFlight = false
@@ -839,7 +861,7 @@ export function profileGroups(profile: string) {
         // One refused lately starts from where its waits were: it may only be ended again.
         if (Date.now() - watchRefusedAt >= 60_000) watchRetryAttempt = 0
         clearWatchRetry()
-        const { channels: listed, revision, limits, uncapped } = (reply ?? {}) as Partial<GroupWatchReply>
+        const { channels: listed, revision, limits, uncapped } = reply ?? {}
         const channels = Array.isArray(listed) ? listed : []
         cover(target, channels)
         asked = new Set(channelIds)
@@ -1065,6 +1087,7 @@ export function profileGroups(profile: string) {
     if (event.reason === 'ended') {
       noteLimits(event.groupId)
       noteUncapped(event.groupId)
+      if (isBehind(event.error)) noteBehind(event.groupId, event.error)
       chat.history.ended(event.groupId)
     }
     if (event.reason === 'messages' || event.reason === 'reset' || event.reason === 'read') chat.history.heard(event)
