@@ -18,10 +18,10 @@ import { creatorNote, HANDOFFS_AT_ONCE, handoffNote, isNothing, markOf, nameOf, 
  */
 export const HANDOFFS_ON: boolean = false
 /**
- * Whether the bot that made a Group goes on by itself with a result of work it gave (`continues`). A switch of its own, off
- * until the owner decided it: turning on work between channels does not turn this on.
+ * Whether the bot that made a Group goes on by itself with a result of work it gave (`continues`). The owner decided that it
+ * does, with its whole say there. It takes work between channels, so nothing goes on while `HANDOFFS_ON` is off.
  */
-export const CONTINUES_ON: boolean = false
+export const CONTINUES_ON: boolean = true
 
 /** What Reporting says of it (`ReportingLines.permit`). It only narrows what the owner allowed here. */
 export type HandoffPermit = { decision: { do: 'go' } | { do: 'escalate'; to: string } | { do: 'refuse'; code: string }; version: number; still(): boolean }
@@ -307,7 +307,7 @@ export class ChannelHandoffs {
    * while it can't be told.
    */
   continues(at: { groupId: string; messageId: string; text: string; botId: string }): { began: { messageId: string }; pin: string; still(): boolean } | undefined {
-    if (!(this.deps.on ?? CONTINUES_ON)) return undefined
+    if (!this.on() || !CONTINUES_ON) return undefined
     const record = this.resultFor(at)
     if (!record?.chain) return undefined
     const { chain } = record

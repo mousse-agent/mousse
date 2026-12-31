@@ -53,6 +53,10 @@ on:
         description: With bot_startup, also run a whole Group setup from a bot's proposal to its removal, with pictures
         type: boolean
         default: false
+      schedules:
+        description: With bot_startup, also run a channel's schedule on the app's own scheduler, across a restart and a pause (10 to 17 minutes)
+        type: boolean
+        default: false
       account_devices:
         description: Run the opt-in self-hosted account-devices off/activation/removal check (uses a test-double Plus signer)
         type: boolean
@@ -214,7 +218,7 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.bot_startup
     name: Personal bot startup, reply and recovery
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -290,11 +294,17 @@ jobs:
             timeout --kill-after=30s 12m node scripts/groups-bench/bot-startup-check.mjs --server "$server" --out "$base/group-setup" --group-setup 2>&1 |
               tee -a "$base/group-setup/output.txt" || failed=1
           fi
+          if [ "${{ inputs.schedules }}" = "true" ]; then
+            mkdir -p "$base/schedules"
+            echo "=== schedules scenario ===" | tee "$base/schedules/output.txt"
+            timeout --kill-after=30s 20m node scripts/groups-bench/bot-startup-check.mjs --server "$server" --out "$base/schedules" --schedules 2>&1 |
+              tee -a "$base/schedules/output.txt" || failed=1
+          fi
           exit "$failed"
       - name: Say what held
         if: always()
         run: |
-          { echo '```'; cat "$RUNNER_TEMP/groups-bot-startup/keyring.txt" "$RUNNER_TEMP/groups-bot-startup/default/output.txt" "$RUNNER_TEMP/groups-bot-startup/split-reply/output.txt" "$RUNNER_TEMP/groups-bot-startup/group-setup/output.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat "$RUNNER_TEMP/groups-bot-startup/keyring.txt" "$RUNNER_TEMP/groups-bot-startup/default/output.txt" "$RUNNER_TEMP/groups-bot-startup/split-reply/output.txt" "$RUNNER_TEMP/groups-bot-startup/group-setup/output.txt" "$RUNNER_TEMP/groups-bot-startup/schedules/output.txt" 2>/dev/null || echo 'It did not get to the check.'; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
