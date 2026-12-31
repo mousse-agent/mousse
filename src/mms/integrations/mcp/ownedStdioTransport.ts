@@ -199,11 +199,12 @@ export class OwnedStdioClientTransport implements Transport {
       this.onclose?.()
       return
     }
-    try {
-      child.stdin?.end()
-    } catch {
-      /* ignore */
-    }
-    await terminateOwnedStdioTree(child, this.closeTimeoutMs)
+    await terminateOwnedStdioTree(child, this.closeTimeoutMs, () => {
+      try {
+        child.stdin?.end()
+      } catch {
+        /* ignore */
+      }
+    })
   }
 }

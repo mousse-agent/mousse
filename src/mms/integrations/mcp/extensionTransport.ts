@@ -21,6 +21,7 @@ export type ExtensionTransportErrorCode =
   | 'cross_origin_redirect'
   | 'command_outside_package'
   | 'extension_inactive'
+  | 'crash_loop'
 
 export class ExtensionTransportError extends Error {
   constructor(readonly code: ExtensionTransportErrorCode, message: string) {
@@ -172,6 +173,38 @@ export function assertCommandInsidePackage(command: string, extensionRoot: strin
     throw new ExtensionTransportError('command_outside_package', 'An extension command must be a file inside its package.')
   }
   return absolute
+}
+
+const JS_EXTENSION_COMMAND = /\.(?:mjs|cjs|js)$/i
+
+export interface ExtensionStdioRuntime {
+  execPath?: string
+  electron?: boolean
+}
+
+/**
+ * Resolves how Mousse spawns a verified package-internal stdio command.
+ * JavaScript entrypoints (`.mjs`, `.cjs`, `.js`) run through Mousse's own Node/Electron runtime so universal
+ * extensions work across Windows, macOS and Linux without a system Node install or executable shebang.
+ */
+export function resolveExtensionStdioCommand(
+  command: string,
+  args: readonly string[],
+  env: Record<string, string>,
+  extensionRoot: string,
+  runtime: ExtensionStdioRuntime = {}
+): { command: string; args: string[]; env: Record<string, string> } {
+  const inside = assertCommandInsidePackage(command, extensionRoot)
+  if (!JS_EXTENSION_COMMAND.test(inside)) {
+    return { command: inside, args: [...args], env }
+  }
+  const execPath = runtime.execPath ?? process.execPath
+  const isElectron = runtime.electron ?? Boolean(process.versions.electron)
+  return {
+    command: execPath,
+    args: [inside, ...args],
+    env: isElectron ? { ...env, ELECTRON_RUN_AS_NODE: '1' } : env
+  }
 }
 
 /** Parses `url` and throws unless it is `https:` to a host in `allowedHosts` (exact, case-insensitive). */
