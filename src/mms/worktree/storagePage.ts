@@ -1,6 +1,6 @@
-import { lstat, readdir, rename, rm } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, sep } from 'node:path'
+import { plainFsPromises } from '../data/plainFs'
 import { lifecycleGitAsync } from '../lifecycle/lifecycleGit'
 import { canonicalPathAsync, pathsOverlap } from '../lifecycle/canonicalPath'
 import { runReadOnlyGitAsync } from '../git/readOnlyGit'
@@ -8,6 +8,8 @@ import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIgnoredListing } from './ignoredContent'
 import { MOUSSE_CONTROL_FILE_PATHS } from './controlFiles'
 import { isReservedInRepositoryFolder, worktreeContainers, worktreeRegistrationOf } from './worktreeLayout'
+
+const { lstat, readdir, rename, rm } = plainFsPromises
 
 /**
  * What the Storage page needs beyond the worktree list: the folders in Mousse's worktree folders that no record names,

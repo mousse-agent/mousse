@@ -1,12 +1,14 @@
-import { readFileSync, unlinkSync } from 'node:fs'
-import { lstat, readdir, readFile, realpath, rename, rm, rmdir, unlink } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { atomicWriteJsonSync } from '../data/AtomicFs'
+import { plainFs, plainFsPromises } from '../data/plainFs'
 import { readOnlyGitAsync } from '../git/readOnlyGit'
 import { LISTING_MAX_BUFFER } from '../git/runGitProcess'
 import { assertLifecyclePathAsync } from '../lifecycle/ResourceLifecycleStore'
 import { IGNORED_LISTING_ARGS, parseIgnoredListing } from './ignoredContent'
+
+const { lstat, readdir, readFile, realpath, rename, rm, rmdir, unlink } = plainFsPromises
+const { readFileSync, unlinkSync } = plainFs
 
 /**
  * Trimming an unused worktree: deleting the dependency and build folders a build makes again, while the worktree stays

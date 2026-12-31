@@ -375,3 +375,12 @@ test('a worktree with more changed bytes than a bring back can write is not save
   expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
   expect(statSync(join(f.path, 'big.bin')).size).toBe(2 * 1024 * 1024)
 })
+
+test('names the ignored folder that is more than a save holds, not one that fits', async () => {
+  const f = await fixture()
+  writeFileSync(join(f.path, '.env'), 'SECRET=1\n')
+  writeFileSync(join(f.repo, '.git', 'info', 'exclude'), 'assets-raw/\n')
+  mkdirSync(join(f.path, 'assets-raw')); writeFileSync(join(f.path, 'assets-raw', 'photo.raw'), Buffer.alloc(17 * 1024 * 1024))
+  expect(await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined })).toEqual({ cannot: 'Has more ignored files than can be saved (assets-raw/; at most 1000 files and 16 MB)' })
+  expect(statSync(f.path).isDirectory()).toBe(true)
+})

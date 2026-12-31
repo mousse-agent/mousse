@@ -1,11 +1,14 @@
 import { createHash } from 'node:crypto'
-import { closeSync, lstatSync, openSync, readlinkSync, readSync, rmdirSync, unlinkSync, type BigIntStats, type Stats } from 'node:fs'
-import { lstat, open, readdir, readlink, rm, rmdir } from 'node:fs/promises'
+import type { BigIntStats, Stats } from 'node:fs'
 import { basename, dirname, join, relative, resolve } from 'node:path'
+import { plainFs, plainFsPromises } from '../data/plainFs'
 import { assertLifecyclePathAsync } from './ResourceLifecycleStore'
 import { lifecycleGitAsync } from './lifecycleGit'
 import { findListedWorktreeAsync } from './worktreeRegistry'
 import { worktreeRegistrationOf } from '../worktree/worktreeLayout'
+
+const { lstat, open, readdir, readlink, rm, rmdir } = plainFsPromises
+const { closeSync, lstatSync, openSync, readlinkSync, readSync, rmdirSync, unlinkSync } = plainFs
 
 /**
  * A verified delete: a folder Mousse removes is removed only as far as it is still exactly what a proof recorded.

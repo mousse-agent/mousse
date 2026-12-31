@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
-import { access, chmod, copyFile, lstat, mkdir, readFile, readlink, rename, rm, rmdir, symlink, unlink, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
+import { plainFsPromises } from '../data/plainFs'
 import { mousseCommitEnvNow, operationInProgressAsync } from '../actions/git'
 import { gitDirectoryEnvAsync, withDrivers } from '../git/gitEnv'
 import { readOnlyGitAsync, runReadOnlyGitAsync } from '../git/readOnlyGit'
@@ -16,6 +16,8 @@ import { IGNORED_COPY_LIMITS, IGNORED_LISTING_ARGS, measureIgnoredAsync, parseIg
 import { settledCommitAsync, syncFilesAsync, syncFolderAsync, syncObjectsAsync, syncRefAsync } from './saveOnDisk'
 import { chosenFolderHolding, driveNotConnectedText, folderConnectedReadOnly, worktreeRegistrationOf } from './worktreeLayout'
 import type { WorktreeList, WorktreeRecord, WorktreeSave } from './WorktreeList'
+
+const { access, chmod, copyFile, lstat, mkdir, readFile, readlink, rename, rm, rmdir, symlink, unlink, writeFile } = plainFsPromises
 
 /**
  * Save, then delete, and bring back: how an unused worktree leaves the disk without losing anything, and comes back on use.
@@ -243,7 +245,7 @@ export async function saveProblemAsync(path: string, trimmed: readonly string[] 
   if (!ignored.length) return undefined
   const measured = await measureIgnoredAsync(path, ignored)
   if ('refused' in measured) return `Has ignored files that cannot be saved (${measured.refused})`
-  if ('tooLarge' in measured) return `Has more ignored files than can be saved (${ignored[0]}; at most ${IGNORED_COPY_LIMITS.files} files and ${sizeText(IGNORED_COPY_LIMITS.bytes)})`
+  if ('tooLarge' in measured) return `Has more ignored files than can be saved (${ignored.find((entry) => entry === measured.at || entry.endsWith('/') && measured.at.startsWith(entry))}; at most ${IGNORED_COPY_LIMITS.files} files and ${sizeText(IGNORED_COPY_LIMITS.bytes)})`
   return undefined
 }
 

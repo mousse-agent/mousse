@@ -1,6 +1,8 @@
 import type { BigIntStats, Stats } from 'node:fs'
-import { lstat, readdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
+import { plainFsPromises } from '../data/plainFs'
+
+const { lstat, readdir } = plainFsPromises
 
 export interface MeasureOptions {
   /**

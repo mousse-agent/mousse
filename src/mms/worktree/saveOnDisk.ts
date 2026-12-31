@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto'
-import { lstat, open, readdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { createInflate } from 'node:zlib'
+import { plainFsPromises } from '../data/plainFs'
+
+const { lstat, open, readdir } = plainFsPromises
 
 /**
  * Makes sure a save is on the disk, for the delete that follows it. Git does not: by default it syncs neither the loose
