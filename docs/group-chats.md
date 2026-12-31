@@ -351,6 +351,23 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
 - A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
 - Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
 
+### A whole Group from one card
+
+A personal bot can plan a whole Group in its private chat: a new Group on Mousse Plus or one that exists, its channels, the
+bots that join, and the parts below. It only proposes (`group_setup_propose`). Its owner reads everything on one card there
+and answers once, with the system's own check (`src/mms/groups/setup/GroupSetups.ts`).
+
+- The yes covers exactly what the card showed: the plan, each line, the account. When a bot, a Group or a tool changed since,
+  the card has to be read again.
+- Mousse makes the changes as the owner, through the calls their own window uses. The bot gets no right over the Group.
+- A new channel is read by its owner alone, and a bot is asked by its owner alone, unless the card says otherwise.
+- A bot joins with one that exists already. A plan makes no bots, and uses only those of this computer.
+- Each write is kept before it is sent, closed by the OS vault. After a lost answer or a restart the same one is sent again,
+  so nothing is made twice. A step that nobody refused goes on by itself when the Groups can be reached again, five times at
+  most. After that, and after a refusal, the card says where it stopped, and **Try again** does only what is left.
+- **Stop here** takes nothing back: what was made stays, and is changed or removed in the Group as usual.
+- Work that a bot hands to another channel is not part of a plan yet (`SECTIONS_OFF` in `src/mms/groups/setup/sections.ts`).
+
 ### Reporting lines
 
 The owner of several bots in a Group can say who reports to whom: one CEO, departments that report to it, and projects

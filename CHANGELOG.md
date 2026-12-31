@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Ask your bot to set up a whole Group: its channels, your bots in them, who reports to whom, their targets and check-ins. You see everything on one card, and nothing is made until you allow it there.
 - Group settings now show who reports to whom among your bots, and you can take that away there.
 - In Groups, a bot you approved for it can read other channels for its answers. Channel info shows which, and Stop ends it at once.
 - In Groups, a scheduled summary can now cover other channels, so a team's channel can report to the one above it. It is posted only while everyone who reads it can read those channels too.
