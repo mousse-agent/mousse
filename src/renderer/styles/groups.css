@@ -66,12 +66,6 @@
   color: var(--text-secondary);
   font-size: 11px;
 }
-.group-link > .group-not-live {
-  display: inline-flex;
-  flex: none;
-  margin-left: auto;
-  color: var(--text-secondary);
-}
 .group-link > .group-unread-private {
   display: inline-flex;
   font-weight: 600;
@@ -80,8 +74,7 @@
   align-items: center;
   gap: 2px;
 }
-.group-link > .group-unread-private + small,
-.group-link > .group-not-live ~ small {
+.group-link > .group-unread-private + small {
   margin-left: 0;
 }
 .group-link > .group-pending {

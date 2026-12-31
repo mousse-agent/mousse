@@ -1,4 +1,4 @@
-import type { GroupInfo, GroupNotLive, GroupWatchEvent, GroupWatchReply } from '../../shared/groups'
+import type { GroupInfo, GroupWatchEvent } from '../../shared/groups'
 import { readRetry, type ReadRetry } from './groupReads'
 
 const RETRY_FIRST_MS = 2_000
@@ -19,9 +19,7 @@ export function afterRevision(channelIds: ReadonlySet<string>, event: Extract<Gr
  * While all is well nothing is on a timer. One request goes out at a time, and none while `held()`: the shown Group comes first.
  */
 export function otherGroups(deps: {
-  watch: (groupId: string, channelIds: string[]) => Promise<Partial<GroupWatchReply> | null>
-  /** What the server can't keep live, as the watch that counts now was answered. */
-  note: (groupId: string, notLive?: GroupNotLive) => void
+  watch: (groupId: string, channelIds: string[]) => Promise<unknown>
   unwatch: (groupId: string) => void
   read: (groupId: string) => Promise<GroupInfo>
   show: (info: GroupInfo) => void
@@ -99,9 +97,8 @@ export function otherGroups(deps: {
     // An end can arrive before this answer is handled here.
     watch.state = 'on'
     try {
-      const reply = await deps.watch(id, [...watch.channelIds])
+      await deps.watch(id, [...watch.channelIds])
       if (started !== era || watches.get(id) !== watch || watch.state !== 'on') return true
-      deps.note(id, reply?.notLive)
       attempt = 0
       want(id)
     } catch (error) {

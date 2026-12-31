@@ -141,8 +141,6 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     watchAfter?: Promise<unknown>
     full?: boolean
     covers?: string[]
-    /** A service from before `shown` and more than eight channels, which refuses both. */
-    old?: boolean
     /** What the watch says of the Group's revision; an older client says nothing. */
     revision?: () => string
     /** The newest number of each channel as its watch starts. */
@@ -197,8 +195,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
     if (live === 'groups.audience' && options.audience) return options.audience(input as never)
     if (live === 'groups.watch' && options.full) throw Object.assign(new Error(), { code: 'limit' })
     if (live === 'groups.watch') {
-      const watch = input as unknown as { groupId: string; channelIds: string[]; shown?: true }
-      if (options.old && (watch.shown || watch.channelIds.length > 8)) throw Object.assign(new Error(), { code: 'invalid_params' })
+      const watch = input as unknown as { groupId: string; channelIds: string[] }
       await (options.watchAfter ?? new Promise((resolve) => setTimeout(resolve, 5)))
       const ids = options.covers ?? watch.channelIds
       const head = options.head?.() ?? '2'
@@ -261,7 +258,7 @@ function profileClient(capabilities?: readonly string[], hostedIds: readonly str
       // As MMS tells it: what a watch covers comes with the changes, right after its answer.
       request: async (...call: Parameters<typeof request>) => {
         const reply = (await request(...call)) as GroupWatchReply
-        if ((call[0] as string) === 'groups.watch') queueMicrotask(() => pushed?.({ groupId: reply.groupId, reason: 'coverage', channels: reply.channels, ...(reply.notLive ? { notLive: reply.notLive } : {}) }))
+        if ((call[0] as string) === 'groups.watch') queueMicrotask(() => pushed?.({ groupId: reply.groupId, reason: 'coverage', channels: reply.channels }))
         return reply
       }
     },
@@ -358,7 +355,7 @@ it('watches the open Group and shows what comes without asking for it', async ()
   await click('Expand Atlas')
   await click('Open #design')
   await settle()
-  expect(watchCalls(request, 'groups.watch').at(-1)).toEqual({ groupId: 'atlas', channelIds: ['design', 'general'], shown: true })
+  expect(watchCalls(request, 'groups.watch').at(-1)).toEqual({ groupId: 'atlas', channelIds: ['design', 'general'] })
   // While the live watch is connected and healthy, the manual refresh button and bar stay hidden.
   expect(host.querySelector('.group-history-actions')).toBeNull()
   expect(host.textContent).not.toContain('Refresh messages')
@@ -770,68 +767,15 @@ it('asks what the client offers once, and again only when MMS says that it runs'
   }
 })
 
-it('marks the channels an older server cannot keep live, keeps the open one live, and forgets the mark once it was updated', async () => {
-  const { request, push } = profileClient(undefined, [], { watch: true })
-  const base = request.getMockImplementation()!
-  let updated = false
-  // A server that takes one channel in a watch, standing for one that takes 8.
-  request.mockImplementation(async (method: string, input: unknown) => {
-    const reply = await base(method as never, input as never)
-    if (method !== 'groups.watch' || updated) return reply
-    const { groupId, channelIds } = input as { groupId: string; channelIds: string[] }
-    const rest = channelIds.slice(1)
-    return { groupId, channels: [{ channelId: channelIds[0], head: '2', place: 'at-2' }], ...(rest.length ? { notLive: { channelIds: rest, reason: 'server_update' } } : {}) } as never
-  })
-  const live = () => useGroupsStore.getState().chat?.store.getState().live
-  const marked = () => [...host.querySelectorAll('.group-not-live')].map((mark) => mark.closest('button')!.getAttribute('aria-label'))
-  await mount('profile')
-  await click('Expand Atlas')
-  await settle()
-  await click('Open #design')
-  await settle()
-  expect(live()).toBe('on')
-  expect(marked()).toEqual(['Open #general'])
-  expect(host.querySelector('.group-not-live')!.getAttribute('title')).toContain('server is updated')
-  // Opening the other one makes it live, once.
-  await click('Open #general')
-  await settle()
-  expect(live()).toBe('on')
-  expect(marked()).toEqual(['Open #design'])
-  const watches = watchCalls(request, 'groups.watch').length
-  await settle()
-  expect(watchCalls(request, 'groups.watch')).toHaveLength(watches)
-  // Another window took its place: said in the channel, and not taken back, or the two would go on for ever.
-  await push({ groupId: 'atlas', reason: 'coverage', channels: [{ channelId: 'design', head: '2', place: 'at-2' }], notLive: { channelIds: ['general'], reason: 'server_update' } })
-  await settle()
-  expect(live()).toBe('off')
-  expect(host.textContent).toContain("Not live: this Group's server needs an update.")
-  expect(marked()).toEqual(['Open #general'])
-  expect(watchCalls(request, 'groups.watch')).toHaveLength(watches)
-  // The update restarts the server, which ends the watch.
-  vi.useFakeTimers()
-  try {
-    updated = true
-    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
-    expect(marked()).toEqual([])
-    expect(live()).toBe('reconnecting')
-    await act(async () => vi.advanceTimersByTimeAsync(2100))
-    expect(live()).toBe('on')
-    expect(marked()).toEqual([])
-    expect(host.textContent).not.toContain('Not live')
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
 it.each(['stale_revision', 'access_denied'])('watches the channels a Group has now when a watch is refused with %s, and never the old list again', async (code) => {
   const { request } = profileClient(undefined, [], { watch: true })
   const base = request.getMockImplementation()!
   let armed = false
   let taken = false
   request.mockImplementation(async (method: string, input: unknown) => {
-    const watch = input as { channelIds: string[]; shown?: true }
+    const watch = input as { groupId: string; channelIds: string[] }
     // Access to #design is taken away after the window read the Group, and before the server hears of the watch.
-    if (method === 'groups.watch' && armed && watch.shown) {
+    if (method === 'groups.watch' && armed && watch.groupId === 'atlas') {
       armed = false
       taken = true
       api.group.channels = api.group.channels.filter((c) => c.channelId !== 'design')
@@ -855,33 +799,6 @@ it.each(['stale_revision', 'access_denied'])('watches the channels a Group has n
     await act(async () => vi.advanceTimersByTimeAsync(3_600_000))
     expect(old()).toBe(before)
     expect(find('Open #design')).toBeUndefined()
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-it('watches with a service that was not restarted since the update, asking it once the new way and never again', async () => {
-  vi.useFakeTimers()
-  try {
-    const { request, push } = profileClient(undefined, [], { watch: true, old: true })
-    await mount('profile')
-    await act(async () => void (await vi.advanceTimersByTimeAsync(20)))
-    await click('Expand Atlas')
-    await click('Open #design')
-    await act(async () => void (await vi.advanceTimersByTimeAsync(20)))
-    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
-    const watches = () => request.mock.calls.filter(([m]) => (m as string) === 'groups.watch').map(([, input]) => input as { shown?: true })
-    expect(watches().filter((w) => w.shown)).toHaveLength(1)
-    const asked = request.mock.calls.length
-    await act(async () => void (await vi.advanceTimersByTimeAsync(2 * 3_600_000)))
-    expect(request.mock.calls).toHaveLength(asked)
-    // It is live, and after a break it is watched again the way that worked.
-    await push(message('3'))
-    expect(host.textContent).toContain('Message 3')
-    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
-    await act(async () => void (await vi.advanceTimersByTimeAsync(3_000)))
-    expect(useGroupsStore.getState().chat?.store.getState().live).toBe('on')
-    expect(watches().filter((w) => w.shown)).toHaveLength(1)
   } finally {
     vi.useRealTimers()
   }
@@ -1723,13 +1640,13 @@ it('takes no answer to a watch the window gave up', async () => {
     const [first, ...rest] = late.filter((w) => w.groupId === 'atlas')
     expect(rest.length).toBeGreaterThan(0)
     const live = () => useGroupsStore.getState().chat?.store.getState().live
-    const reply = { groupId: 'atlas', channels: [{ channelId: 'design', head: '1', place: 'at-1' }], notLive: { channelIds: ['general'], reason: 'server_update' } }
+    const reply = { groupId: 'atlas', channels: [{ channelId: 'design', head: '1', place: 'at-1' }] }
     await act(async () => first.answer(reply))
     // Also the one asked while the Group was not on screen for a moment.
     for (const watch of rest.slice(0, -1)) await act(async () => watch.answer(reply))
     expect(live()).toBe('off')
     await act(async () => rest.at(-1)!.answer({ groupId: 'atlas', channels: ['design', 'general'].map((channelId) => ({ channelId, head: '1', place: 'at-1' })) }))
-    expect([live(), useGroupsStore.getState().notLive.size]).toEqual(['on', 0])
+    expect(live()).toBe('on')
   } finally {
     vi.useRealTimers()
   }
@@ -7968,6 +7885,40 @@ it.each(['joined', 'only discovered'])('carries no text of a refused Group to an
   expect(host.textContent).toContain('Notes for general')
   expect(document.body.querySelector('textarea')?.value).toBe('')
   expect([...state().chat!.store.getState().drafts.values()]).toEqual([])
+})
+
+it('says that the server of a Group needs an update, and keeps its channels, what was being written and what was not sent', async () => {
+  const { send } = profileClient(undefined, [], { watch: true })
+  await openDesign()
+  await settle()
+  const works = send.getMockImplementation()!
+  send.mockRejectedValue(coded('invalid_request'))
+  await composeMessage('Not sent before')
+  await settle()
+  await typeMessage('Half a thought')
+  send.mockImplementation(works)
+  const list = api['groups.list'].bind(api), info = api['groups.info'].bind(api)
+  let old = true
+  vi.spyOn(api, 'groups.list').mockImplementation(async (input) => {
+    const { groups } = await list(input)
+    return { groups: groups.map((g) => (old && g.groupId === 'atlas' ? ({ groupId: 'atlas', name: 'Atlas', unreachable: 'server_update_required', channels: [] } as never) : g)) }
+  })
+  vi.spyOn(api, 'groups.info').mockImplementation(async (input) => {
+    if (old && input.groupId === 'atlas') throw coded('server_update_required')
+    return info(input)
+  })
+  await act(async () => useGroupsStore.getState().refresh())
+  // Its channels are still there to open, and nothing says that it can't be reached.
+  await click('Open #general')
+  await settle()
+  expect(find('Collapse Atlas, Needs an update')).toBeDefined()
+  expect(host.querySelector('.group-workspace')!.textContent).toContain("This Group's server needs an update.")
+  old = false
+  await click('Open #design')
+  await settle()
+  expect(host.textContent).not.toContain('eeds an update')
+  expect(said()).toEqual(['Not sent before: not sent'])
+  expect(document.body.querySelector('textarea')?.value).toBe('Half a thought')
 })
 
 it('does not bring back a Group whose access ended while an older list was on its way', async () => {

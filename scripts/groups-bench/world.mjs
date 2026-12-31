@@ -165,8 +165,10 @@ export class World {
         channels: g.channels.map((c) => ({ channelId: c.channelId, name: c.name, isGeneral: c.isGeneral, ...this.unread(c, me) }))
       }
     }
-    if (op === 'groups.list') return { groups: groupsOf.map(summary) }
+    if (op === 'groups.list')
+      return { groups: groupsOf.map((g) => (g.old ? { groupId: g.groupId, name: g.name, unreachable: 'server_update_required', channels: [] } : summary(g))) }
     if (input.groupId && !groupsOf.some((g) => g.groupId === input.groupId)) throw refuse('access_denied')
+    if (input.groupId && this.group(input.groupId).old) throw refuse('server_update_required')
     if (op === 'groups.info') {
       const g = this.group(input.groupId)
       return { ...summary(g), retentionDays: g.retentionDays, members: g.members, bots: g.bots }
@@ -308,6 +310,8 @@ export class World {
       const { text, at = this.now(), ...rest } = input
       return this.write(group, channel, { messageId: newId(), text, memberId: bot?.ownerMemberId ?? idOf(who), ...(bot ? { botId: bot.botId } : {}), created: at, committed: at, version: '0', ...rest })
     }
+    // Its server is too old for the app from here on, or was updated.
+    if (op === 'old') return void (group.old = input.old)
     const change = { opId: newId(), createdAt: this.now() }
     const record = input.messageId && this.find(channel, input.messageId)
     if (op === 'edit') return this.ask(idOf(who), 'groups.messages.edit', { ...place, ...change, seen: record.version, mentions: [], ...input })

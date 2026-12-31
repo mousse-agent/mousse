@@ -170,7 +170,7 @@ describe('Groups hello negotiation', () => {
     }
     const watch = groups.watch({ groupId, channelIds: [channelId] }, 'window', vi.fn())
     await reply('hello', { version: 2, capabilities: [
-      ...all, 'groups.watch', 'groups.watch.resume', 'groups.unwatch',
+      ...all, 'groups.watch', 'groups.unwatch',
       'groups.features', 'groups.rights.answer', 'groups.bots.reply.checked', read
     ] })
     await reply('groups.watch', { groupId, channels: [{ channelId, place: 'p', head: '1' }], revision: '7', watchId: '1' })

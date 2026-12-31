@@ -1,5 +1,5 @@
 import { useEffect, type KeyboardEvent } from 'react'
-import { ChevronRight, Hash, Info, Lock, Plus, User, WifiOff } from '../../lib/icons'
+import { ChevronRight, Hash, Info, Lock, Plus, User } from '../../lib/icons'
 import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
@@ -16,8 +16,6 @@ import { NeedsYourOk } from './NeedsYourOk'
 import { openInGroup } from './groupSection'
 import { UnsentGroupMessages } from './UnsentGroupMessages'
 import '../../styles/groups.css'
-
-const NOT_LIVE = "No live updates until this Group's server is updated"
 
 function navigate(event: KeyboardEvent<HTMLElement>) {
   const button = (event.target as HTMLElement).closest('button')
@@ -79,7 +77,6 @@ const unreadIn = (channel: { unread: number; unreadReplies: number }) => channel
 export function GroupsTree({ active, searchQuery = '' }: { active: boolean; searchQuery?: string }) {
   const {
     groups: listed,
-    notLive,
     expanded,
     toggle,
     target,
@@ -145,7 +142,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 aria-label={
                   (discovered ? 'Open ' : bare ? 'Group settings for ' : unfolded ? 'Collapse ' : 'Expand ') +
                   name +
-                  (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '')
+                  (unreachable ? (unreachable === 'server_update_required' ? ', ' : ', not reachable right now: ') + unreachableWords(unreachable) : '')
                 }
                 onClick={() => (bare ? void open(groupId, undefined, discovered ? undefined : 'group') : toggle(groupId))}
               >
@@ -191,11 +188,6 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                     >
                       <Icon size={14} />
                       <span>{c.name}</span>
-                      {notLive.get(groupId)?.has(c.channelId) && (
-                        <span className="group-not-live" role="img" aria-label="No live updates" title={NOT_LIVE}>
-                          <WifiOff size={12} />
-                        </span>
-                      )}
                       {answers && <PrivateUnread groupId={groupId} channelId={c.channelId} />}
                       {unread > 0 && (
                         <small className="bot-row-unread" aria-label={unread + ' unread'}>{unread}</small>
