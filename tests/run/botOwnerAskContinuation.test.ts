@@ -710,6 +710,26 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(w.f.store.job(jobId)?.state).toBe('done')
   })
 
+  it.each([
+    ['while its work goes on: that reply is not told again, and the end is', true],
+    ['with nothing more to come: neither is told', false]
+  ] as const)('a reply the bot read with thread_wait %s', async (_name, goesOn) => {
+    const { w, owner, notices, followed, jobId } = await onTheMac()
+    const [work] = followed()
+    w.f.bots.resultRead(w.botId, owner.id, { runId: work!.runId, ...(goesOn ? { goesOn } : {}) })
+    if (goesOn) w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: true })
+    await flush()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'It is on its way.' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Reply one.', more: false })
+    await flush()
+    const rows = w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith('job:'))
+    const told = rows.filter((row) => row.status !== 'cancelled').map((row) => (row.trigger as { input: string }).input)
+    expect(notices()).toHaveLength(goesOn ? 2 : 1)
+    expect(told).toHaveLength(goesOn ? 1 : 0)
+    if (goesOn) expect(told[0]).toContain('nothing it started still works')
+    expect(w.f.store.job(jobId)?.state).toBe('done')
+  })
+
   it('a computer that goes back to an older Mousse leaves in doubt whether its subagents still work', async () => {
     const { w, owner, notices, followed } = await onTheMac()
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })

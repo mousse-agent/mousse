@@ -293,6 +293,9 @@ function turnOwnerToSave(owner: BotOwnerTurn | undefined): BotOwnerTurn | undefi
 function heldMessageId(messageId: string): string {
   return `bhold_${messageId}`
 }
+/** How `resultsRead` keeps a run whose reply was read while its work went on. */
+const replyOnly = (runId: string): string => `reply:${runId}`
+
 /**
  * Another of the owner's bots as `bot_list` names it: one of this computer, or one of another computer (`elsewhere`:
  * where it lives, its id there, and whether that computer is offline now), named here by its qualified id.
@@ -3339,9 +3342,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * Turn `activationId` was given the result of something the bot waited for, over a tool: background command
    * `result.watcherId` ended, or run `result.runId` of a thread did. That turn answers it, so the notice of the same end
    * is taken in with it (`BotDispatchRow.prompt.merged`): it ends with the turn when that ends done, and runs after it
-   * when it fails or is stopped. The notice may come a moment after the read: `takeReadNotice` finds it then.
+   * when it fails or is stopped. The notice may come a moment after the read: `takeReadNotice` finds it then. A reply read
+   * while its work goes on (`goesOn`) takes in the notice of that reply only: the end of the work is news.
    */
-  resultRead(botId: string, activationId: string, result: { watcherId: string } | { runId: string }): void {
+  resultRead(botId: string, activationId: string, result: { watcherId: string } | { runId: string; goesOn?: true }): void {
     const reader = this.store.activation(activationId)
     if (!reader || reader.botId !== botId || reader.lane !== 'chat' || ENDED_ACTIVATION_STATUSES.has(reader.status)) return
     // Kept a minute past a turn's end, for a notice still on its way.
@@ -3350,7 +3354,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (endedAt && Date.parse(endedAt) < this.now() - 60_000) this.resultsRead.delete(id)
     }
     const read = this.resultsRead.get(activationId) ?? new Set<string>()
-    this.resultsRead.set(activationId, read.add('watcherId' in result ? result.watcherId : result.runId))
+    this.resultsRead.set(activationId, read.add('watcherId' in result ? result.watcherId : result.goesOn ? replyOnly(result.runId) : result.runId))
     for (const row of this.store.laneActivations(botId, 'chat', ['queued'])) this.takeReadNotice(row)
   }
 
@@ -3358,8 +3362,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private takeReadNotice(row: BotActivationRow | undefined): void {
     const result = row && row.status === 'queued' ? this.resultOf(row) : undefined
     if (!row || !result || this.noticesTaken(row.botId).has(row.id)) return
+    const goesOn = row.trigger.kind === 'manual' && row.trigger.issued?.goesOn === true
     for (const [readerId, read] of this.resultsRead) {
-      const reader = read.has(result) ? this.store.activation(readerId) : undefined
+      const reader = read.has(result) || (goesOn && read.has(replyOnly(result))) ? this.store.activation(readerId) : undefined
       if (!reader || reader.botId !== row.botId || reader.status === 'failed' || reader.status === 'cancelled') continue
       if (reader.status === 'done') this.store.moveActivation(row.id, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       else this.store.addMergedNotices(readerId, [row.id])
@@ -14399,7 +14404,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const attempt = job.ownerAsk ? this.ownerAsks.currentAttempt(job.ownerAsk) : undefined
     const restartCut = state === 'stopped' && seen.stoppedBy !== undefined && RESTART_STOP_CAUSES.has(seen.stoppedBy)
     const issued: BotIssuedFor | undefined = job.ownerAsk || seen.runId
-      ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}) }
+      ? { ...(job.ownerAsk ? { ask: job.ownerAsk, ...(attempt ? { attempt } : {}) } : {}), ...(seen.runId ? { run: seen.runId } : {}), ...(restartCut && seen.runId ? { recover: true as const } : {}), ...(state === 'running' ? { goesOn: true as const } : {}) }
       : undefined
     const queue = () => this.queueChatInTx(job.botId, `job:${job.id}:${activationId}`, input, activationId, undefined, { starter: this.threadStarter(seen.runId, job), ...this.threadWebhookMark(job.threadId, job, seen.runId), fast: state === 'needs_input', ...(issued ? { issued } : {}) })
     let refused: BotEngineError | undefined
