@@ -631,6 +631,7 @@ export function GroupChatComposer({
         placeholder={closed && privacy?.toggle ? 'Ask privately' : label}
         // Offered only where the Group's client and server both take files: anywhere else they would be lost.
         allowAttachments={!!files?.offered && !closed}
+        onFilesRefused={closed ? sayNoPrivateFiles : files?.refuse}
         attachedFiles={attachedFiles}
         onAttachedFilesChange={files?.set}
         attachmentStatus={attachmentStatus}
@@ -687,6 +688,7 @@ function showMessageIn(log: HTMLElement | null | undefined, messageId: string | 
   } else showToast({ key: 'groups.quote', message: 'That message isn’t loaded here.' })
 }
 const tagRefusal = (threadId: string) => botThreadRefusal(threadId)?.row ?? null
+const sayNoPrivateFiles = () => void showToast({ key: 'groups.files', tone: 'attention', message: 'Files can’t be sent privately yet.' })
 const sayRefused = (message: string) => void showToast({ key: 'groups.reference', tone: 'attention', message })
 
 const never = () => false

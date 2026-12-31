@@ -6,14 +6,17 @@ import { formatBytes } from '../../../shared/storage'
 import { useImageGallery } from '../../chat/components/agent-elements/image-gallery'
 import { Download, FileText, Loader2 } from '../../lib/icons'
 import { SHOWN_BY_ITSELF, type BoxFile, type FileWarning, type GroupFiles, type PictureOf } from '../../stores/groupFiles'
-import type { GroupView } from '../../stores/groupsStore'
+import { useGroupsStore, type GroupView } from '../../stores/groupsStore'
 import type { ProfileChat } from '../../stores/profileGroups'
 import type { AttachedFile } from '../ChatComposer'
+import { showToast } from '../ui/Toast'
 
 /** What a channel's message box does with files. */
 export type ComposerFiles = {
   /** This Group takes files now. */
   offered: boolean
+  /** Says why a file pasted or dropped here was not taken. */
+  refuse(): void
   held: readonly BoxFile[]
   set(next: AttachedFile[]): void
   retry(): void
@@ -28,12 +31,39 @@ export function useComposerFiles(chat: Pick<ProfileChat, 'store' | 'key' | 'file
   const live = useStore(store, (s) => s.live)
   // Asked when the channel opens, and again when the Group or its connection changed: its server may be another version.
   useEffect(() => void files.ask(groupId), [files, groupId, revision, live])
+  // While that is not known, it is asked again when something says that it may be answered now.
+  useEffect(() => {
+    const again = () => {
+      if (!files.store.getState().offered.has(groupId)) void files.ask(groupId)
+    }
+    const stop = store.subscribe((now, before) => {
+      if (now.revision !== before.revision) again()
+    })
+    const stopWords = useGroupsStore.subscribe((now, before) => {
+      if (now.words !== before.words || now.openings !== before.openings) again()
+    })
+    return () => {
+      stop()
+      stopWords()
+    }
+  }, [files, store, groupId])
   const offered = useStore(files.store, (s) => s.offered.get(groupId) === true)
   const held = useStore(files.store, (s) => s.boxes.get(box) ?? NONE)
   return useMemo(() => {
     const place = { groupId, channelId }
     const owner = () => store.getState().owner
-    return { offered, held, set: (next) => files.set(box, place, owner(), next), retry: () => files.retry(box, place, owner()) }
+    const refuse = () => {
+      const known = files.store.getState().offered.has(groupId)
+      if (!known) void files.ask(groupId)
+      showToast({
+        key: 'groups.files',
+        tone: 'attention',
+        message: known
+          ? 'This Group can’t take pictures or files yet. Its server needs an update.'
+          : 'Mousse is still checking whether this Group takes files. Try again in a moment.'
+      })
+    }
+    return { offered, refuse, held, set: (next) => files.set(box, place, owner(), next), retry: () => files.retry(box, place, owner()) }
   }, [files, store, box, groupId, channelId, offered, held])
 }
 
