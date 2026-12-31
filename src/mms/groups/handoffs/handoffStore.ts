@@ -8,6 +8,12 @@ import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 
 /**
+ * What a bot that made the Group goes on with by itself: whose word began it, noted then and never guessed later. `round`:
+ * how often it went on since. Work without one goes no further than its result.
+ */
+export type Chain = { by: 'owner' | { id: string; revision: string }; at: number; round: number }
+
+/**
  * Where a message that Mousse posts for a bot comes from. Written before the message is sent, and never changed after but
  * for what is only known later: the reporting lines it went out under and the ID the Group gave it.
  */
@@ -28,6 +34,8 @@ export type Origin = {
   routes: string[]
   /** The bot that made the Group wrote and sent it on its owner's say (`GroupCreators`), under this version of that. */
   creator?: number
+  /** Of results: that bot may go on with them. */
+  chain?: Chain
   /** The version of the reporting lines. */
   reporting?: number
   /** The digest of the exact words, once they are written. */
@@ -82,6 +90,7 @@ export type Hand = {
   /** The bots the work went through, this one last. */
   path: string[]
   began: { messageId: string }
+  chain?: Chain
   parent?: string
   state: 'held' | 'open' | 'returning' | 'returned'
   items: Item[]
