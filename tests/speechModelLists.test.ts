@@ -194,15 +194,30 @@ describe('a model Mousse has never heard of', () => {
     expect(body).toMatchObject({ model_id: 'eleven_v9_dream' })
   })
 
+  it.each(['eleven_v9_dream', 'never_seen'])('rejects transcription for unlisted %s', async (modelId) => {
+    await connect()
+    answers[ELEVEN] = eleven(talks(choice.modelId))
+    await service.refreshSpeechModels(choice.providerId)
+    expect(ids()).toContain(choice.modelId)
+    answers[ELEVEN] = eleven(talks('eleven_v10'))
+    await service.refreshSpeechModels(choice.providerId)
+    expect(ids()).not.toContain(modelId)
+    await expect(service.transcribeAudio({ providerId: choice.providerId, modelId, audio: new Uint8Array([1]), mimeType: 'audio/wav' })).rejects.toThrow(/no supported speech-to-text/)
+  })
+
   it('goes into a Deepgram address without changing the rest of it', async () => {
     await connect('speech-deepgram')
+    answers['https://api.deepgram.com/v1/models'] = () => Response.json({
+      stt: [{ canonical_name: 'nova-9+multi', batch: true, multilingual: true }], tts: []
+    })
+    await service.refreshSpeechModels('speech-deepgram')
     const urls: URL[] = []
     const send: typeof fetch = async (url) => {
       urls.push(new URL(String(url)))
       return Response.json({ results: { channels: [{ alternatives: [{ transcript: 'Hello' }] }] } })
     }
-    await service.transcribeAudio({ providerId: 'speech-deepgram', modelId: 'nova-9&callback=https://x', audio: new Uint8Array([1]), mimeType: 'audio/wav' }, send)
-    expect([...urls[0]!.searchParams]).toEqual([['model', 'nova-9&callback=https://x'], ['language', 'multi']])
+    await service.transcribeAudio({ providerId: 'speech-deepgram', modelId: 'nova-9+multi', audio: new Uint8Array([1]), mimeType: 'audio/wav' }, send)
+    expect([...urls[0]!.searchParams]).toEqual([['model', 'nova-9+multi'], ['language', 'multi']])
   })
 })
 

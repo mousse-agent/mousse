@@ -154,8 +154,8 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices, liste
   const live = id === 'speech-openrouter' ? router.models() : []
   const offered = [...live, ...models.filter(({ can }) => !live.some((row) => can.listen ? row.can.listen : row.can.speak))]
   const abilities = new Map(offered.map((model) => [model.id, model.can]))
-  // A model picked while its provider listed it is still tried once no list has it, so only the provider refuses it.
-  const unlisted: VoiceAbility = !listed ? {} : { ...(models.some((model) => model.can.listen) ? LISTENS : {}), ...(models.some((model) => model.can.speak) ? { speak: UNSAID_VOICE_ABILITY.speak } : {}) }
+  // Keep trying saved speaking choices. Send recordings only to models known to transcribe.
+  const unlisted: VoiceAbility = listed && models.some((model) => model.can.speak) ? { speak: UNSAID_VOICE_ABILITY.speak } : {}
   const can = (model: string) => abilities.get(model) ?? (id === 'speech-openrouter' ? router.can(model) : unlisted)
   const standard = openAiVoicePlug(can, () => offered)
   return {
