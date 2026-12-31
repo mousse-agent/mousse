@@ -1369,9 +1369,9 @@ export class GroupResponders {
     // A try that was cut off may have acted: the second one can only read the web.
     let alone = permit.alone === true && !asks
     const lone = alone
-    // What it read elsewhere holds for this check of the question only: any change since has both done again.
-    // Work from another channel gets none of it: its result is read where the owner never agreed to show that.
+    // Work from another channel gets nothing it reads elsewhere: its result is shown where the owner never agreed to that.
     const passedOn = !!this.deps.handoffs && this.deps.handoffs.originOf({ groupId: run.kept.groupId, messageId, text }).kind !== 'none'
+    // What it read elsewhere holds for this check of the question only: any change since has both done again.
     const elsewhere = botId || passedOn || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit), run.over.signal)
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false
