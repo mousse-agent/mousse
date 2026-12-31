@@ -3255,7 +3255,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private async pump(botId: string): Promise<void> {
     const started: Promise<void>[] = []
     // The owner's Pause holds every chat turn: what came in meanwhile waits in the queue, and Resume pumps it.
-    if (this.store.registry(botId)?.error?.code !== 'bot_journal_failed' && !this.pauseHolds(botId)) {
+    // While the bot moves to another computer too: what waits starts there, or here once the move is given up.
+    if (this.store.registry(botId)?.error?.code !== 'bot_journal_failed' && !this.pauseHolds(botId) && !this.transfer.isTransferring(botId)) {
       // What a Pause cut off goes on before anything that came in behind it, whenever its run has ended: after Resume,
       // or after a restart that came between (`continuePausedTurns`). Until then it keeps its side's slot (`holding`).
       if (this.store.activationsIn(botId, ['paused']).some((row) => row.endReason === OWNER_PAUSED)) await this.continuePausedTurns(botId)
@@ -4260,7 +4261,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private postLimit(row: BotActivationRow, error: BotError, said: boolean): void {
     const line = row.trigger.kind === 'manual' ? row.trigger.again?.limitLine : undefined
     if (line && this.store.message(line)) {
-      this.store.setMessageError(line, { ...error, lane: row.lane })
+      this.store.setMessageError(line, { ...error, lane: row.lane }, row.id)
       this.store.db.afterCommit(() => this.chat.republish(line))
     } else if (!said || ownerRequest(row)) this.chat.post({ botId: row.botId, author: 'bot', kind: 'error', text: '', error, activationId: row.id, lane: row.lane, id: limitLineId(row.id) })
   }
@@ -14685,8 +14686,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * The owner's messages their chat never answered, by the turn that held them, newest first. A turn that failed or was
-   * stopped answered none of its messages for certain. Counted are the newest turn and those before it that ended after
+   * The owner's messages their chat never answered, by the turn that held them, newest first (`leftBy`). Counted are the newest turn and those before it that ended after
    * the one that follows came: they waited side by side (two devices), whatever became of that one. One the owner wrote
    * on after counts no more: they moved on. Unless a usage limit stopped both.
    */
@@ -14709,10 +14709,19 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
       const limits = turn.endReason === 'usage_limit' && newer?.endReason === 'usage_limit'
       if (newer && !limits && turn.endedAt && turn.endedAt < newer.createdAt) break
-      if (turn.status === 'failed' || turn.status === 'cancelled') left.push({ id, turn, messages: this.unforgotten(botId, id) })
+      if (turn.status === 'failed' || turn.status === 'cancelled') left.push({ id, turn, messages: this.leftBy(turn) })
       newer = turn
     }
     return left.filter(({ messages }) => messages.length)
+  }
+
+  /**
+   * The owner's messages chat turn `row`, which failed or was stopped, left unanswered. What it wrote as it worked is no
+   * proof of an answer ("let me check"); a reply it ended on before it went on for a message that had joined it is.
+   */
+  private leftBy(row: BotActivationRow): BotMessageRow[] {
+    const answered = this.store.answeredUpTo(row.id)
+    return this.unforgotten(row.botId, row.id).filter((message) => message.seq > answered)
   }
 
   /** The owner's messages chat turn `activationId` holds, without those they had forgotten. */
@@ -14731,8 +14740,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!newest) return undefined
     const line = this.store.stoppedShort(botId, newest.id)
     const action = line?.error?.action?.kind
-    // Stopped before a word, or while a usage limit held it, whose line goes with the pause: no message has it.
-    if (action === 'resume' || (!line && newest.turn?.endReason === 'stopped')) return {}
+    // Stopped before a word (also by a move that was given up), or while a usage limit held it, whose line goes with the
+    // pause: no message has it.
+    if (action === 'resume' || (!line && (newest.turn?.endReason === 'stopped' || newest.turn?.endReason === 'bot_transferred'))) return {}
     // Its line has a way out of its own (sign in, pick a model), or nothing says that it ended.
     return line && !action ? { messageId: line.id } : undefined
   }
@@ -14886,7 +14896,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.entry(botId)
     if (activationId !== undefined) {
       const row = this.store.activation(activationId)
-      if (!row || row.botId !== botId || row.lane !== 'chat' || !chatTurnStoppable(row)) return
+      if (!row || row.botId !== botId || row.lane !== 'chat' || (!chatTurnStoppable(row) && row.endReason !== 'usage_limit')) return
       if (chatSideOf(row) === 'notices') return this.stopChatTurn(row.id, by)
     }
     const limited = this.turnsAtLimit(botId)
@@ -14906,7 +14916,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     this.store.run("UPDATE bot_activations SET end_reason = 'stopped' WHERE id = ?", row.id)
     const line = this.store.message(this.againOf(row, false).limitLine ?? '')
     if (!line?.error) return
-    this.store.setMessageError(line.id, { ...line.error, text: line.error.text.replace(ANSWER_THEN, '') })
+    this.store.setMessageError(line.id, { ...line.error, text: line.error.text.replace(TRIES_AGAIN, '') }, row.id)
     this.store.db.afterCommit(() => this.chat.republish(line.id))
   }
 
@@ -15517,7 +15527,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         const notes = this.store.pendingWorkNotes(row.id)
         this.store.applyWorkNotes(notes.map((note) => note.id))
         if (row.endReason === 'usage_limit' || row.endReason === 'stopped') return undefined
-        const messages = this.unforgotten(botId, row.id).filter((message) => row.status !== 'done' || notes.some((note) => note.fromMessage === message.id))
+        const messages = row.status === 'done' ? this.unforgotten(botId, row.id).filter((message) => notes.some((note) => note.fromMessage === message.id)) : this.leftBy(row)
         if (!messages.length) return undefined
         const again = this.answerAgainInTx(botId, [{ id: row.id, turn: row, messages }])
         if (!again.refused) return undefined
@@ -19484,6 +19494,8 @@ const limitLineId = (activationId: string): string => `bm_${activationId}_limit`
 
 /** What a usage limit's line says of a message of the owner's. */
 const ANSWER_THEN = '. I\'ll answer then.'
+/** How a usage limit's line ends when the bot goes on by itself. */
+const TRIES_AGAIN = /\. I'll (?:answer then|try again at [\d:]+)\.$/
 
 /** Messages of the owner's a chat turn ended without answering; no `turn`: it was refused, or is on the computer the bot moved from. */
 interface UnansweredTurn { id: string; turn?: BotActivationRow; messages: BotMessageRow[] }

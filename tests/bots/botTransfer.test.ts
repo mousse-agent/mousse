@@ -217,7 +217,14 @@ describe('personal bot transfer engine', () => {
       for (let n = 1; src.fixture.store.activation(message.activationId!)!.status === 'running'; n += 1) await runDispatch(src.fixture, message.activationId!, n, { status: 'failed', outcome })
     }
     await ask('An old one', { error: 'boom' })
-    await ask('What is on today?', { error: 'provider_usage_limit', usageLimitUntil: new Date(src.fixture.clock.now + 60 * 60_000).toISOString() })
+    const limit = { error: 'provider_usage_limit', usageLimitUntil: new Date(src.fixture.clock.now + 60 * 60_000).toISOString() }
+    await ask('What is on today?', limit)
+    // Tried again meanwhile, and at the limit again.
+    src.fixture.limited.clear()
+    await src.fixture.bots.service.resume(botId)
+    await flush()
+    const again = src.fixture.store.laneActivations(botId, 'chat', ['running'])[0]!.id
+    for (let n = 1; src.fixture.store.activation(again)!.status === 'running'; n += 1) await runDispatch(src.fixture, again, n, { status: 'failed', outcome: limit })
     await transferDirect(src.fixture, dst.fixture, botId, 'trf_unansweredhere')
     const there = dst.fixture
     expect(there.bots.chat.summary(there.bots.published(botId)).retry).toEqual({})

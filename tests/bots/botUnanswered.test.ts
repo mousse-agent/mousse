@@ -184,15 +184,20 @@ describe('a usage limit', () => {
     expect(prompt(only().id)).not.toContain('from the desk')
   })
 
-  it('stopped by the owner stays unanswered at its end, says so, and offers Retry', async () => {
-    const until = at(HOUR)
+  it.each([
+    ['its reply', true, /^Paused until \d\d:\d\d \(your Claude usage limit\)$/],
+    ['the chat', false, /^Paused \(your Claude usage limit, with no reset time given\)$/]
+  ])('Stop on %s ends the wait: it stays unanswered at the end, its line says so, and Retry is offered', async (_, named, says) => {
+    const until = at(named ? HOUR : -MINUTE)
     const first = await owner('What is on today?')
     await limitedOut(first.activationId!, until)
-    await f.bots.service.chatStop(botId, undefined, 'local')
-    expect(errors()).toMatchObject([{ error: { text: expect.stringMatching(/^Paused until \d\d:\d\d \(your Claude usage limit\)$/) } }])
+    // Pressed on the reply as it met the limit.
+    await f.bots.service.chatStop(botId, named ? first.activationId! : undefined, 'local')
+    expect(errors()).toMatchObject([{ error: { text: expect.stringMatching(says) } }])
     expect(summary().retry).toEqual({})
+    const end = Date.parse(f.store.registry(botId)!.pausedUntil!)
     f.limited.clear()
-    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    await f.tickSchedules(new Date(end + MINUTE))
     expect(going()).toEqual([])
     expect(summary().retry).toEqual({})
     await retry()
@@ -207,6 +212,22 @@ describe('a usage limit', () => {
     f.limited.clear()
     await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
     expect(only().trigger).toMatchObject({ spoken: true })
+  })
+
+  it('starts nothing while the bot moves to another computer, and offers Retry when the move is given up', async () => {
+    const first = await owner('Plan the trip')
+    const { payload } = await start(f, first.activationId!)
+    const moving = f.bots.service.transferPrepare(botId, 'trf_unanswered02', 'local')
+    await finish(f, payload, 'interrupted', { outcome: { interruptedBy: 'user' } })
+    await moving
+    await f.bots.service.resume(botId)
+    await flush()
+    expect(going()).toEqual([])
+    await f.bots.service.transferFinalize(botId, 'trf_unanswered02', 'abort', 'local')
+    await flush()
+    expect(summary().retry).toEqual({})
+    await retry()
+    expect(count(prompt(only().id), 'Plan the trip')).toBe(1)
   })
 
   it('takes nothing up while the bot moves to another computer', async () => {
@@ -266,6 +287,21 @@ describe('Retry', () => {
     expect(chatOf(f, botId).at(-1)).toMatchObject({ text: 'Ten.' })
     await retry()
     expect(going()).toEqual([])
+    expect(summary().retry).toBeUndefined()
+  })
+
+  it('leaves out what the turn had replied to before it went on for the message that failed', async () => {
+    const first = await owner('What does it cost?')
+    const { payload } = await start(f, first.activationId!)
+    const second = await owner('And how long is it?')
+    await finish(f, payload, 'completed', { text: 'Ten.' })
+    await runDispatch(f, first.activationId!, 2, failed)
+    await retry()
+    const turn = only()
+    expect(prompt(turn.id)).not.toContain('What does it cost?')
+    expect(count(prompt(turn.id), 'And how long is it?')).toBe(1)
+    expect(mine().map((row) => [row.id, row.activationId])).toEqual([[first.id, first.activationId], [second.id, turn.id]])
+    await runDispatch(f, turn.id, 1, { text: 'An hour.' })
     expect(summary().retry).toBeUndefined()
   })
 

@@ -2202,6 +2202,18 @@ export class BotStore {
     return this.all("SELECT * FROM bot_messages WHERE bot_id = ? AND activation_id = ? AND author = 'owner' ORDER BY seq", botId, activationId).map((row) => this.messageOf(row))
   }
 
+  /**
+   * The place (`seq`) of the newest owner's message chat turn `activationId` gave its reply to before it went on for one
+   * that had joined it unread: that one and those before it are answered, whatever became of the turn. 0: none.
+   */
+  answeredUpTo(activationId: string): number {
+    const reply = `bm_${activationId}_d`
+    return Number(this.get(`SELECT MAX(o.seq) AS seq FROM bot_messages r JOIN bot_messages o ON o.id = r.reply_to AND o.author = 'owner'
+      WHERE r.activation_id = ? AND substr(r.id, 1, ?) = ? AND r.ask_id IS NULL AND EXISTS (
+        SELECT 1 FROM bot_work_notes n JOIN bot_messages later ON later.id = n.from_message AND later.author = 'owner'
+        WHERE n.activation_id = r.activation_id AND later.seq > o.seq)`, activationId, reply.length, reply)?.seq ?? 0)
+  }
+
   /** Whether the owner's chat holds a message they sent by `at`: a cleared one holds none. */
   ownerWroteBy(botId: string, at: string | null | undefined): boolean {
     return Boolean(at && this.get("SELECT 1 FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND at <= ? LIMIT 1", botId, at))
@@ -3304,9 +3316,9 @@ export class BotStore {
     return this.run('UPDATE bot_messages SET cards_json = ? WHERE id = ?', cards.length ? JSON.stringify(cards) : null, messageId) > 0
   }
 
-  /** Replaces what an error line says (a usage limit met again: its new time). */
-  setMessageError(messageId: string, error: BotError): void {
-    this.run('UPDATE bot_messages SET error_json = ? WHERE id = ?', JSON.stringify(error), messageId)
+  /** Replaces what an error line says (a usage limit met again: its new time), which is turn `activationId`'s from now on. */
+  setMessageError(messageId: string, error: BotError, activationId: string): void {
+    this.run('UPDATE bot_messages SET error_json = ?, activation_id = ? WHERE id = ?', JSON.stringify(error), activationId, messageId)
   }
 
   /** Sets the owner's reaction on a message (one per message: a new one replaces it), or removes it (`null`). */
