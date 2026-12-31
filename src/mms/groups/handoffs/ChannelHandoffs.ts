@@ -372,12 +372,19 @@ export class ChannelHandoffs {
     for (const { groupId } of this.store.all(account)) {
       try {
         this.edit(groupId, (kept) => {
+          // Without a receipt it is checked and sent once more under its ID: the Group takes it once, or says that it has it.
+          const arrived = (id: string) => kept.origins.some((one) => one.id === id && one.messageId !== undefined)
           for (const hand of kept.hands) {
             for (const item of hand.items) {
-              if (item.state === 'sent' && !kept.hands.some((child) => child.parent === item.id && child.state !== 'held')) this.settle(kept, item, { why: 'Mousse was restarted' })
+              if (item.state !== 'sent') continue
+              if (!arrived(item.id)) item.state = 'waiting'
+              else if (!kept.hands.some((child) => child.parent === item.id && child.state !== 'held')) this.settle(kept, item, { why: 'Mousse was restarted' })
             }
           }
-          for (const hand of kept.hands.filter((one) => one.state === 'returned')) this.close(kept, hand, { why: 'Mousse was restarted' })
+          for (const hand of kept.hands.filter((one) => one.state === 'returned')) {
+            if (arrived(hand.back!.id)) this.close(kept, hand, { why: 'Mousse was restarted' })
+            else hand.state = 'returning'
+          }
         })
       } catch {
         continue
@@ -557,23 +564,6 @@ export class ChannelHandoffs {
     return again
   }
 
-  /** Before the work goes out. A bot that may not give the task gives no work either. A Group without tasks needs none. */
-  private async makeTask(groupId: string, id: string): Promise<void> {
-    const link = this.of(groupId)?.tasks.find((one) => one.id === id)
-    if (!link || link.itemId) return
-    const tasks = this.deps.tasks?.()
-    try {
-      if (!tasks) throw refusal('not_available')
-      await this.createTask(groupId, link, tasks)
-    } catch (error) {
-      const code = codeOf(error)
-      if (passes(code)) throw error
-      this.edit(groupId, (kept) => void (kept.tasks = kept.tasks.filter((one) => one.id !== id)))
-      if (code === 'access_denied') throw new Refused('it may not be given that task')
-      if (code !== 'not_available') console.warn('[groups] work between channels goes on without a task', { code })
-    }
-  }
-
   /** Always the same bot and ID, so a repeat finds the one that is there. */
   private async createTask(groupId: string, link: TaskLink, tasks: HandoffTasks): Promise<string> {
     const made = await tasks.create(link.by, { opId: link.id, groupId, kind: 'task', botId: link.to.botId, title: link.title })
@@ -610,16 +600,9 @@ export class ChannelHandoffs {
       one.postedAt ??= this.now()
       from.words = wordsOf(one.post)
       from.reporting ??= version
-      if (now.tasks.some(({ id }) => id === item.id)) return
       const title = [...withoutMentions(item.text!, info).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, ' ').trim()]
-      now.tasks.push({
-        // Of work that took a yes the other bot has a task of its own, as the first may not give it one.
-        id: item.id, by: !item.yes ? hand.from.botId : item.to.botId, to: item.to, want: 'working', tries: 0,
-        title: (title.length > TITLE / 2 ? `${title.slice(0, TITLE / 2 - 1).join('').trimEnd()}…` : title.join('')) || 'Work from another channel'
-      })
+      one.title = (title.length > TITLE / 2 ? `${title.slice(0, TITLE / 2 - 1).join('').trimEnd()}…` : title.join('')) || 'Work from another channel'
     })
-    await this.makeTask(kept.groupId, item.id)
-    if (!permitted()) throw refusal('withdrawn')
     const saved = itemOf(this.of(kept.groupId), item.id)
     if (!saved?.post) throw refusal('withdrawn')
     // It is awaited before it is sent: the bot can read it before the Group's answer is here.
@@ -791,13 +774,22 @@ export class ChannelHandoffs {
     const { messageId } = await groups.call('groups.send', {
       groupId, channelId, clientMessageId: id, text, mentions: [botId], expectedRevision: revision, ...(offered.includes('groups.send.recoverable') ? { createdAt } : {})
     }, signal, true, { still })
-    this.edit(groupId, (kept) => {
-      const from = kept.origins.find((one) => one.id === id)
-      if (from) from.messageId = messageId
-    })
+    this.edit(groupId, (kept) => this.delivered(kept, id, messageId))
   }
 
   // ---------- what is kept ----------
+
+  /** The Group has the message: its receipt came, or its bot read it. From here on, and once, a task stands for the work. */
+  private delivered(kept: KeptHandoffs, id: string, messageId: string): void {
+    const from = kept.origins.find((one) => one.id === id)
+    if (from) from.messageId = messageId
+    const hand = kept.hands.find((one) => one.items.some((item) => item.id === id))
+    const item = itemOf(kept, id)
+    if (!hand || item?.title === undefined) return
+    // Of work that took a yes the other bot has a task of its own, as the first may not give it one.
+    if (!kept.tasks.some((one) => one.id === id)) kept.tasks.push({ id, by: item.yes ? item.to.botId : hand.from.botId, to: item.to, title: item.title, want: 'working', tries: 0 })
+    delete item.title
+  }
 
   /** Notes which message in the channel is the work or the results this computer sent. Its words must be exactly those. */
   private arrived({ groupId, botId, messageId, memberId, ownerId, fromBot, text }: AnsweredQuestion): void {
@@ -806,7 +798,7 @@ export class ChannelHandoffs {
     this.edit(groupId, (kept) => {
       const from = kept.origins.find((one) => one.id === mark.id && one.kind === mark.kind)
       if (!from || from.to.botId !== botId || from.words !== wordsOf(text!) || (from.messageId ?? messageId) !== messageId) return
-      from.messageId = messageId
+      this.delivered(kept, mark.id, messageId)
       const now = this.now()
       const item = itemOf(kept, mark.id)
       // Its send may have seemed lost: here it is, so it is not sent again and its answer counts.
@@ -850,6 +842,7 @@ export class ChannelHandoffs {
     // Its words were for that channel then. Nothing sends them any more.
     delete item.ask
     delete item.text
+    delete item.title
     delete item.post
     delete item.result
     if ('text' in result) item.result = result.text

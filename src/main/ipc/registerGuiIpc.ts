@@ -1772,8 +1772,9 @@ export function registerGuiIpc(
         target('groups:changed', { profileId: binding.profileId, reason: change.reason })
       }
       if (change?.kind === 'groups.bots') {
-        const { groupId, node } = event.data as { groupId?: string; node?: string }
+        const { groupId, node, handoffs } = event.data as { groupId?: string; node?: string; handoffs?: boolean }
         target('groups:bots', { groupId, node })
+        if (handoffs && groupId) privateAlerts.handoffs(win, binding.profileId, groupId)
       }
       if (change?.kind === 'groups.setup') {
         const { mousseBotId } = event.data as { mousseBotId?: string }

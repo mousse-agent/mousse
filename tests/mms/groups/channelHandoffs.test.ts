@@ -482,7 +482,7 @@ describe('the task that stands for the work', () => {
     await targets.setUp({ account: 'acc', groupId: GROUP, memberId: ME, opId: 'setup', items: [], views: [] }, () => true)
   })
 
-  it('is one, there before the message, through lost answers and a restart, and done with the result', async () => {
+  it('is one, made only once the message is there, through failed sends and a restart, and done with the result', async () => {
     let sends = 0
     const seen: number[] = []
     group.before = async (method) => {
@@ -494,7 +494,7 @@ describe('the task that stands for the work', () => {
     await answer(question(CEO), block(DESIGN, 'x'))
     await handoffs.kick(GROUP)
     await restart()
-    expect(seen).toEqual([1, 1, 1])
+    expect(seen).toEqual([0, 0, 0])
     expect(await tasks()).toMatchObject([{ title: 'Draw a logo in red', botId: DESIGN.botId, madeBy: { botId: CEO.botId }, state: 'working' }])
     await answer(asQuestion(DESIGN, group.list()[0]), 'PRIVATE RESULT')
     const [task] = await tasks()
@@ -504,15 +504,66 @@ describe('the task that stands for the work', () => {
     expect(await tasks()).toEqual([task])
   })
 
-  it.each<[string, () => void]>([
-    ['refused', () => { manages = async () => refuse('not_in_line') }],
-    ['left to somebody else', () => { manages = async () => escalate('owner') }]
-  ])('stops the work when giving it is %s', async (_, change) => {
-    change()
+  it('is left out when it may not be given any more once the work is out, which is not sent again', async () => {
+    manages = async () => refuse('not_in_line')
     await answer(question(CEO), block(DESIGN, 'Draw'))
+    await handoffs.kick(GROUP)
     expect(await tasks()).toEqual([])
-    expect(group.list().map((one) => one.channelId)).toEqual([CEO.channelId])
-    expect(group.list()[0]!.text).toContain('it may not be given that task')
+    expect(group.list().map((one) => one.channelId)).toEqual([DESIGN.channelId])
+  })
+
+  /** Every item the shared tasks ever told of, which is all that a rollup or a check-in can hear. */
+  const told = () => {
+    const items: unknown[] = []
+    targets!.onChange(({ item }) => items.push(item))
+    return items
+  }
+
+  it.each<[string, () => void]>([
+    ['somebody joined', () => { group.places.get(DESIGN.channelId)!.memberIds = [ME, ANN, hex(12)], group.revision = '6' }],
+    ['reporting took the right away', () => { permit = async () => refuse('not_in_line') }],
+    ['the route was taken away', () => void takeAway(CEO, DESIGN)]
+  ])('leaves no word when %s before the Group took the message, also after tries and a restart', async (_, change) => {
+    const heard = told()
+    written = 'KEPT WORDS'
+    // The change comes right at the send, past every check but the Group's own.
+    let once = false
+    group.before = (method) => {
+      if (method !== 'groups.send') return
+      if (!once) once = true, change()
+      throw no('stale_revision')
+    }
+    await answer(question(CEO), block(DESIGN, 'x'))
+    await handoffs.kick(GROUP)
+    group.before = () => undefined
+    await restart()
+    await handoffs.kick(GROUP)
+    expect(group.list().some((one) => one.channelId === DESIGN.channelId)).toBe(false)
+    expect(heard).toEqual([])
+    expect(await tasks()).toEqual([])
+    expect(JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))).not.toContain('KEPT WORDS')
+  })
+
+  it('waits for the receipt, and is one when that was lost or never came before a restart', async () => {
+    const heard = told()
+    let sends = 0
+    group.after = (method) => { if (method === 'groups.send' && ++sends === 1) throw no('timeout') }
+    await answer(question(CEO), block(DESIGN, 'x'))
+    expect([group.list().length, heard.length]).toEqual([1, 0])
+    await handoffs.kick(GROUP)
+    expect([group.list().length, (await tasks()).length]).toEqual([1, 1])
+
+    // Mousse ends between the send and its receipt.
+    group.after = (method) => (method === 'groups.send' ? new Promise(() => undefined) : undefined)
+    const q = question(CEO)
+    handoffs.take(q, block(DESIGN, 'x'), group.info())
+    handoffs.done(q, ['x'])
+    await vi.waitFor(() => expect(group.list()).toHaveLength(2))
+    expect(await tasks()).toHaveLength(1)
+    group.after = () => undefined
+    await restart()
+    expect(group.list().filter((one) => one.channelId === DESIGN.channelId)).toHaveLength(2)
+    expect(await tasks()).toHaveLength(2)
   })
 
   it('is one for a peer too, and none at all where the owner approved no tasks', async () => {
