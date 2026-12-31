@@ -150,6 +150,19 @@ it('puts a tool that asks first on a card that names the bot, and checks that bo
   expect(t.sent).toEqual([])
 })
 
+it("has nothing that is only its owner's in the result of work it gave itself, and says whose words it holds", async () => {
+  const t = await setup()
+  const turn = await t.ask({ byBot: undefined, granted: undefined, ownTools: ['group_targets_read'], begun: { by: 'continued', still: () => t.question.stands } })
+  const { allow } = turn.prepared.policy.tools as { allow: string[] }
+  expect(allow.filter((name) => /^mcp__|^skill_|^web_/.test(name))).toEqual([])
+  expect(turn.prepared.instructions).not.toContain('Your owner wrote the message')
+  expect(f.bots.groupTurn(turn.row.threadId!)?.begun?.by).toBe('continued')
+  const own = { kind: 'app' as const, tool: 'group_targets_read', args: {} }
+  expect(turn.prepared.authority.check(own).ok).toBe(true)
+  t.question.stands = false
+  expect(turn.prepared.authority.check(own).ok).toBe(false)
+})
+
 it('makes no card while other people read the channel', async () => {
   const t = await setup()
   const turn = await t.ask({ alone: false })
@@ -160,7 +173,7 @@ it('makes no card while other people read the channel', async () => {
 
 it("says nothing of a bot to the check of the owner's own call", async () => {
   const t = await setup()
-  const turn = await t.ask({ byBot: undefined, stands: undefined, granted: undefined })
+  const turn = await t.ask({ byBot: undefined, stands: undefined, granted: undefined, begun: { by: 'owner', still: () => true } })
   expect(await turn.call('send')).toMatchObject({ text: BOT_GROUP_HELD_TEXT })
   await turn.end()
   await t.tap()
