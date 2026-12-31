@@ -21,9 +21,9 @@ function problemText(problem: NonNullable<SpeechConnectionsRead['problem']>, nam
 /**
  * Settings, Speech: the providers this computer, or `computer`, can use for speech. Those with a key of their own for
  * speech are connected, changed and disconnected here; those of Settings, Providers are only named. `inUse` says what
- * uses one now.
+ * uses one now; `readUse` asks another computer for it again, before a disconnect is asked about.
  */
-export function SpeechProviders({ computer, read, inUse }: { computer?: { node: string; name: string }; read: SpeechConnectionsRead; inUse(id: string): string | undefined }) {
+export function SpeechProviders({ computer, read, inUse, readUse }: { computer?: { node: string; name: string }; read: SpeechConnectionsRead; inUse(id: string): string | undefined; readUse?(): Promise<unknown> }) {
   const { connections, problem, fresh } = read
   const [connecting, setConnecting] = useState(false)
   const { leaving, leave } = useLeaving()
@@ -50,7 +50,7 @@ export function SpeechProviders({ computer, read, inUse }: { computer?: { node: 
             <Collapse open={connections.length === 0}><SettingsRow description="None connected. Downloaded models work without one." /></Collapse>
             {shown.map((entry) => (
               <Fold key={entry.id} open={connections.some(({ id }) => id === entry.id)} enter={entry.id === fresh}>
-                {entry.own ? <OwnProvider computer={computer} connection={entry} fresh={entry.id === fresh} inUse={inUse(entry.id)} /> : <SharedProvider connection={entry} />}
+                {entry.own ? <OwnProvider computer={computer} connection={entry} fresh={entry.id === fresh} inUse={inUse(entry.id)} readUse={readUse} /> : <SharedProvider connection={entry} />}
               </Fold>
             ))}
           </>
@@ -74,9 +74,10 @@ function SharedProvider({ connection: { id, label } }: { connection: SpeechConne
   return <SettingsRow title={label} leading={logo(id)} description={id.startsWith('local-') ? 'Set up in Settings, Providers' : 'Uses your key from Settings, Providers'} />
 }
 
-function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse }: { computer?: { node: string; name: string }; connection: SpeechConnection; fresh: boolean; inUse: string | undefined }) {
+function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse, readUse }: { computer?: { node: string; name: string }; connection: SpeechConnection; fresh: boolean; inUse: string | undefined; readUse?(): Promise<unknown> }) {
   const inputId = useId()
   const [asking, setAsking] = useState(false)
+  const [checking, setChecking] = useState(false)
   const [removing, setRemoving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const disconnect = useRef<HTMLButtonElement>(null)
@@ -86,6 +87,15 @@ function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse }:
     } catch (problem) {
       throw new Error(speechKeyProblem(problem, computer?.name))
     }
+  }
+  const ask = async (): Promise<void> => {
+    setError(null)
+    if (readUse) {
+      setChecking(true)
+      await readUse()
+      setChecking(false)
+    }
+    setAsking(true)
   }
   const remove = async (): Promise<void> => {
     setRemoving(true)
@@ -112,10 +122,12 @@ function OwnProvider({ computer, connection: { id, label, use }, fresh, inUse }:
       replaceLabel={`Replace the ${label} key`}
       configured
       description={<span role="status">{said}</span>}
-      busy={removing}
+      busy={checking || removing}
       onSave={save}
       actions={
-        <button ref={disconnect} type="button" className="settings-icon-btn danger" title={`Disconnect ${label}`} aria-label={`Disconnect ${label}`} onClick={() => { setError(null); setAsking(true) }}><Trash2 size={14} /></button>
+        <button ref={disconnect} type="button" className="settings-icon-btn danger" title={`Disconnect ${label}`} aria-label={`Disconnect ${label}`} disabled={checking} onClick={() => void ask()}>
+          {checking ? <Loader2 size={14} className="icon-spin" /> : <Trash2 size={14} />}
+        </button>
       }
       question={asking ? (
         <>

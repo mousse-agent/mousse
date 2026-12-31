@@ -72,6 +72,14 @@ export function readComputerAgain(node: string): void {
   useModelStates.setState(({ again }) => ({ again: { ...again, [node]: (again[node] ?? 0) + 1 } }))
 }
 
+/** What `node` uses and has right now, also when that changed there since it was last read; undefined when it does not answer. */
+export async function readComputerNow(kind: PhoneSpeechKind, node: string): Promise<PhoneSpeechOptions | undefined> {
+  const offer = await fetchRemoteSpeechOptions(node, kind).catch(() => undefined)
+  // An answer about the model this computer asks for has that model's voices: it is left as it is.
+  if (offer && !useModelStates.getState().computers[placeKey(kind, node)]?.model) setComputer(kind, node, { offer, failed: undefined })
+  return offer
+}
+
 /** Waits before each new try to list the models of a computer that is online but did not answer. */
 const RETRY_DELAYS_MS = [3_000, 6_000, 12_000, 30_000]
 /** How often a download that computer started by itself is looked at again. */

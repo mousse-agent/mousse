@@ -193,6 +193,36 @@ describe('the speech providers and models of another computer', () => {
     expect(fakes.download).not.toHaveBeenCalled()
   })
 
+  it('warns about what was chosen on that computer after its page was read here', async () => {
+    fakes.connections[STUDIO] = connected('speech-elevenlabs')
+    studio.providers = [TTS]
+    await openThere()
+    studio.readAloud = { source: 'provider', providerId: 'speech-elevenlabs', modelId: 'eleven_v3', label: 'ElevenLabs · Eleven v3' }
+    await click(button('Disconnect ElevenLabs'))
+    expect(said('ElevenLabs')).toBe('Speaking uses it now')
+  })
+
+  it('leaves a model chosen on that computer while its first download ran', async () => {
+    const downloaded = Promise.withResolvers<unknown>()
+    const answer = fakes.studio
+    fakes.studio = (call) => (call.method === 'speech.download' ? downloaded.promise : answer(call))
+    await openThere()
+    await pick('Listening', 'Browse all models')
+    await pickModel('Moonshine Base')
+    studio.dictation = { source: 'local', modelId: 'whisper-small', label: 'Whisper Small' }
+    await act(async () => downloaded.resolve({ ok: true, state: { status: 'downloaded' } }))
+    expect(studio.calls.filter(({ method }) => method === 'speech.choose')).toEqual([])
+    expect(studio.dictation).toMatchObject({ modelId: 'whisper-small' })
+  })
+
+  it('shows its providers also when each answer takes longer than the time between two looks', async () => {
+    fakes.connections[STUDIO] = connected('speech-groq')
+    fakes.providers = () => new Promise((resolve) => setTimeout(resolve, 6_000))
+    await openThere()
+    await act(async () => vi.advanceTimersByTimeAsync(6_100))
+    expect(row('Groq')).toBeDefined()
+  })
+
   it('shows a provider connected or taken away on that computer by itself', async () => {
     await openThere()
     expect(row('Groq')).toBeUndefined()

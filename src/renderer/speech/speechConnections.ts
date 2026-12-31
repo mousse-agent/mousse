@@ -55,10 +55,19 @@ const NOTHING: SpeechConnectionsRead = {}
 export function useSpeechConnections(node?: string): SpeechConnectionsRead {
   const profileId = useAppStore((state) => state.profileId)
   useEffect(() => {
-    void readSpeechConnections(node)
-    if (!node) return onProviderListingsChanged(() => void readSpeechConnections())
-    const timer = setInterval(() => void readSpeechConnections(node), WATCH_MS)
-    return () => clearInterval(timer)
+    if (!node) {
+      void readSpeechConnections()
+      return onProviderListingsChanged(() => void readSpeechConnections())
+    }
+    let timer = 0
+    let shown = true
+    // The next look waits for this answer, however slow the way there is.
+    const look = (): void => void readSpeechConnections(node).then(() => { if (shown) timer = window.setTimeout(look, WATCH_MS) })
+    look()
+    return () => {
+      shown = false
+      window.clearTimeout(timer)
+    }
   }, [node, profileId])
   return useReads((state) => state[keyOf(profileId, node)]) ?? NOTHING
 }

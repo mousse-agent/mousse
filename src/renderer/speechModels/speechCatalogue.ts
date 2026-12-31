@@ -468,12 +468,14 @@ export async function switchLanguage(kind: PhoneSpeechKind, row: ModelRow, pack:
   if (await packReady(kind, row, pack, () => choiceNow(kind))) saveChoice(kind, { node: row.node, model: { source: 'local', modelId: pack.id }, label: pack.label })
 }
 
-/** Downloads a language when it is not there; whether it can be used now. Another model chosen meanwhile (`chosen`) stays chosen. */
-export async function packReady(kind: PhoneSpeechKind, row: ModelRow, pack: LanguagePack, chosen: () => string): Promise<boolean> {
+/** Downloads a language when it is not there; whether it can be used now. Another model chosen meanwhile (`chosen`; undefined when that is not known) stays chosen. */
+export async function packReady(kind: PhoneSpeechKind, row: ModelRow, pack: LanguagePack, chosen: () => string | Promise<string | undefined>): Promise<boolean> {
   if (pack.state.status === 'downloaded') return true
   const before = chosen()
   const state = await downloadModel(kind, row.node, pack.id, row.bytes ?? 0)
-  return state.status === 'downloaded' && chosen() === before
+  if (state.status !== 'downloaded') return false
+  const now = await chosen()
+  return now !== undefined && now === (await before)
 }
 
 function choiceNow(kind: PhoneSpeechKind): string {

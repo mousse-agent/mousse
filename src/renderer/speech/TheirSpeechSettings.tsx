@@ -8,7 +8,7 @@ import { Select } from '../components/ui/Select'
 import { errorText } from '../lib/errorText'
 import { Mic, VolumeHigh } from '../lib/icons'
 import { FILTER_AFTER, ModelSelect } from '../speechModels/ModelSelect'
-import { downloadModel, modelKey, placeKey, theirsNow, useComputerModels, useModelStates, type ComputerAnswer } from '../speechModels/modelStates'
+import { downloadModel, modelKey, placeKey, readComputerNow, theirsNow, useComputerModels, useModelStates, type ComputerAnswer } from '../speechModels/modelStates'
 import { ModelBrowser } from '../speechModels/ModelWindow'
 import { buildTheirCatalogue, choiceOf, packReady, voicesThere, type Catalogue, type ModelRow, type SpeechComputer } from '../speechModels/speechCatalogue'
 import type { SpeechSelection } from '../speechModels/speechKinds'
@@ -67,20 +67,18 @@ function choose(kind: PhoneSpeechKind, computer: SpeechComputer, model: PhoneSpe
   }))
 }
 
-const offerNow = (kind: PhoneSpeechKind, node: string): PhoneSpeechOptions | undefined => useModelStates.getState().computers[placeKey(kind, node)]?.offer
-
-/** What `node` uses itself now, to tell whether something else was chosen meanwhile. */
-const chosenNow = (kind: PhoneSpeechKind, node: string): string => {
-  const { selection, runsElsewhere } = offerNow(kind, node) ?? {}
-  return selection && !runsElsewhere ? modelKey(choiceOf(selection as SpeechSelection)) : ''
+/** What `node` uses itself now, asked there: something else may have been chosen on it meanwhile. */
+async function chosenNow(kind: PhoneSpeechKind, node: string): Promise<string | undefined> {
+  const offer = await readComputerNow(kind, node)
+  if (!offer) return undefined
+  return offer.selection && !offer.runsElsewhere ? modelKey(choiceOf(offer.selection as SpeechSelection)) : ''
 }
 
 /** Downloads a model onto `computer`; the first model it ever has is then used, as on this computer. */
 async function download(kind: PhoneSpeechKind, computer: SpeechComputer, row: ModelRow): Promise<void> {
   if (!row.state || row.state.status === 'downloading' || row.state.status === 'downloaded') return
   const state = await downloadModel(kind, computer.node, row.model.modelId, row.bytes ?? 0)
-  const offer = offerNow(kind, computer.node)
-  if (state.status === 'downloaded' && offer && !offer.selection && !offer.runsElsewhere) await choose(kind, computer, row.model)
+  if (state.status === 'downloaded' && (await chosenNow(kind, computer.node)) === '') await choose(kind, computer, row.model)
 }
 
 /**
@@ -127,7 +125,7 @@ function TheirPage({ computer, listening, speaking }: { computer: SpeechComputer
         {/* An answer about the model this computer asks for has that model's voices, not those of its own choice. */}
         {selection && <TheirVoice computer={computer} offer={speaking.offer} selection={selection} voicesRead={!speaking.answer?.model && !speaking.offer.runsElsewhere} saving={speaking.saving} />}
       </SettingsGroup>
-      <SpeechProviders computer={computer} read={read} inUse={inUse} />
+      <SpeechProviders computer={computer} read={read} inUse={inUse} readUse={() => Promise.all([readComputerNow('dictation', node), readComputerNow('readAloud', node)])} />
       {browsing && (
         <ModelBrowser
           key={browsing}
