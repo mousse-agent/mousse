@@ -54,10 +54,10 @@ import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
 type Calls = GroupCalls & GroupChangeCalls & GroupFileCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
-/** Where a scrolled-up reader is: the first message in sight and its distance from the top. */
-export type ReadingPlace = { messageId: string; offset: number }
+/** Where a scrolled-up reader is: the first message in sight, its number and its distance from the top. */
+export type ReadingPlace = { messageId: string; offset: number; sequence?: string }
 // Each profile attachment owns its own store. Display names and revisions can change.
-const channelKey = (group: GroupSummary, channelId: string) =>
+const channelKey = (group: Pick<GroupSummary, 'groupId' | 'myMemberId'>, channelId: string) =>
   JSON.stringify([group.groupId, channelId, group.myMemberId])
 const key = (view: GroupView) => channelKey(view.group, view.channel.channelId)
 /** The box of a private conversation in that channel, of a new one under a message, of replies or of a message being changed: a draft of its own. */
@@ -147,6 +147,7 @@ function conversation(
     shows: shown,
     read: (view) => store.setState({ read: view }),
     isRead: (view) => store.getState().read === view,
+    reading: () => (place && place.target === state().target ? place.at.sequence : undefined),
     outbox: () => outbox,
     lost: forgetPermissions,
     forgetFiles: (groupId, channelId) => files.forget(groupId, channelId)
@@ -726,7 +727,10 @@ export function profileGroups(profile: string) {
     },
     unwatch: (groupId) => void request('groups.unwatch', { groupId }).catch(() => {}),
     read: (groupId) => call('groups.info', { groupId }),
-    held: () => watchInFlight,
+    held: () => {
+      const { refreshing, target, view, channelError } = state()
+      return watchInFlight || refreshing || (!!target && !view && !channelError)
+    },
     show(info) {
       if (!current() || state().chat !== chat) return
       const { groups, view } = state()
@@ -928,7 +932,8 @@ export function profileGroups(profile: string) {
       return void (watching && unwatch())
     }
     followShown()
-    followOthers()
+    // What the shown Group is asked for now goes first.
+    queueMicrotask(followOthersNow)
   }
   function followShown() {
     const target = state().target?.groupId ?? null

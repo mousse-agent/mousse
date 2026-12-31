@@ -2,7 +2,7 @@ import { createStore } from 'zustand/vanilla'
 import {
   cutBefore, emptyCopy, groupList, isBehind, MAIN_LIST, raised, trimmed, unpackCopy, withEvent, withMessages, withPage, withRead, type GroupCopy
 } from '../../shared/groupCopy'
-import { GROUP_MESSAGE_IDS, GROUP_SENT_IDS, type GroupMessage, type GroupMessageCalls, type GroupMessagePage } from '../../shared/groupMessages'
+import { GROUP_MESSAGE_IDS, GROUP_SENT_IDS, isExpired, type GroupMessage, type GroupMessageCalls, type GroupMessagePage } from '../../shared/groupMessages'
 import { GROUP_CACHED, type GroupCachedInput, type GroupCachedReply, type GroupForgotten, type GroupInfo, type GroupSummary, type GroupWatched, type GroupWatchEvent } from '../../shared/groups'
 import { createGroupEarlier } from './groupEarlier'
 import type { GroupOutbox } from './groupOutbox'
@@ -11,8 +11,14 @@ import { useGroupsStore, type GroupView } from './groupsStore'
 
 type Calls = GroupMessageCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] }
 type MessagesEvent = Extract<GroupWatchEvent, { reason: 'messages' | 'reset' | 'read' }>
+type People = Pick<GroupInfo, 'members' | 'bots'>
 /** A channel as this window holds it, with the people and bots that wrote in it. `stale`: changes of it may have been missed, so its next page takes its place. */
-export type ShownChannel = Pick<GroupInfo, 'members' | 'bots'> & { copy: GroupCopy; stale?: true }
+export type ShownChannel = People & { copy: GroupCopy; stale?: true }
+
+/** What a channel is read by: its view, or its row in the list before that. */
+type Place = { group: Pick<GroupInfo, 'groupId' | 'myMemberId'>; channel: Pick<GroupView['channel'], 'channelId'> }
+/** A page asked for before the channel had a view. `done`: it was answered, so a change that was missed says no more. */
+type FirstPage = { page: Promise<GroupMessagePage>; since: string; done?: true }
 
 /** Channels whose messages a window keeps, so switching back shows them at once. */
 const SHOWN_CHANNELS = 20
@@ -20,6 +26,8 @@ const SHOWN_CHANNELS = 20
 const OFF_SCREEN = { messages: 240, replies: 8 }
 /** A page that is older than what came live meanwhile is asked for again this often, then after a pause like one that failed. */
 const TRIES = 3
+/** From so many numbers before the message somebody reads their channel is read again, so there is some of it above. */
+const ABOVE = 20n
 /** How long a message of ours that came live waits for the receipt of its send, before the server is asked which it is. */
 const RECEIPT_MS = 1_500
 
@@ -38,12 +46,14 @@ export const pageHidden = () => typeof document !== 'undefined' && document.visi
 export function createGroupHistory(port: {
   call<M extends keyof Calls>(method: M, input: Calls[M][0]): Promise<Calls[M][1]>
   key(view: GroupView): string
-  channelKey(group: GroupSummary, channelId: string): string
+  channelKey(group: Place['group'], channelId: string): string
   /** The view is on screen, and this window may still ask for it. */
   current(view: GroupView): boolean
   /** Until MMS knows that the window shows again: it would refuse what is asked before. */
   shows(): Promise<unknown> | undefined
   outbox(): GroupOutbox
+  /** The number of the message a reader who scrolled up is at, in the channel on screen. */
+  reading(): string | undefined
   /** The view whose messages its server gave last: `read` says so, `isRead` asks. */
   read(view: GroupView): void
   isRead(view: GroupView): boolean
@@ -55,7 +65,9 @@ export function createGroupHistory(port: {
 }) {
   const store = createStore(() => ({
     /** Least recently shown first. */
-    channels: new Map<string, ShownChannel>()
+    channels: new Map<string, ShownChannel>(),
+    /** The channel being opened, and how many of its messages were unread before that. `read`: its newest ones are here. */
+    opened: undefined as { target: object | null; unread: number; read: boolean } | undefined
   }))
   const at = (id: string) => scopeOf(...(JSON.parse(id) as [string, string]))
   const onScreen = () => {
@@ -104,7 +116,7 @@ export function createGroupHistory(port: {
   /** Changes when this channel is lost, so nothing asked for before that is shown. Losing another one changes nothing. */
   const holds = (groupId: string, channelId: string) =>
     [scopeOf(), scopeOf(groupId), scopeOf(groupId, channelId)].map((scope) => losses.get(scope) ?? 0).join()
-  const holdsView = ({ group, channel }: GroupView) => holds(group.groupId, channel.channelId)
+  const holdsView = ({ group, channel }: Place) => holds(group.groupId, channel.channelId)
   function forget(about: (id: string) => boolean) {
     store.setState((s) => ({ channels: new Map([...s.channels].filter(([id]) => !about(id))) }))
   }
@@ -235,6 +247,8 @@ export function createGroupHistory(port: {
     const shown = store.getState().channels.get(id)
     const stretch = shown?.copy.lists.get(list)
     const newest = shown && groupList(shown.copy, list).filter((m) => m.botId || m.memberId !== myMemberId).at(-1)?.sequence
+    // Opening it says so itself, once.
+    if (list === MAIN_LIST && store.getState().opened) return
     if (marking.has(id + list) || pageHidden() || !port.current(view) || !stretch?.live || shown?.stale || newest === undefined || BigInt(newest) <= BigInt(stretch.maxRead ?? '0')) return
     const since = holdsView(view)
     marking.add(id + list)
@@ -275,6 +289,12 @@ export function createGroupHistory(port: {
   const put = (groupId: string, channelId: string, messages: readonly GroupMessage[]) =>
     each(groupId, channelId, (shown) => ({ ...shown, copy: withMessages(shown.copy, messages) }))
 
+  /** The number a reader who scrolled up is at, when that is among the older messages that this lacks. */
+  function above(copy: GroupCopy): bigint | undefined {
+    const at = port.reading()
+    const part = copy.lists.get(MAIN_LIST)
+    return at !== undefined && part?.older && BigInt(at) < BigInt(part.from) ? BigInt(at) : undefined
+  }
   const restoring = new Map<string, Promise<void>>()
   /** Shows what this computer kept of a listed channel while its details and new messages are read. */
   function restore(group: GroupSummary, channelId: string): Promise<void> {
@@ -310,6 +330,8 @@ export function createGroupHistory(port: {
     const [first] = doubtful(id, groupList(kept))
     const copy = first ? cutBefore(kept, first.sequence) : kept
     if (!groupList(copy).length && first) return
+    // Who reads further up is not taken to the newest messages for a moment.
+    if (above(copy) !== undefined) return
     const line = lines.get(scopeOf(groupId, channelId))
     set(id, { copy, members, bots, ...(line && line.place !== copy.place ? { stale: true } : {}) }, true)
     port.outbox().read(id, copy.head)
@@ -322,15 +344,15 @@ export function createGroupHistory(port: {
    * The Group's client is asked which messages are sends of ours that got no answer. Those are confirmed before the page
    * is given back, so none is shown beside itself, and what it said goes no further.
    */
-  async function ask<M extends 'groups.open' | 'groups.history'>(view: GroupView, method: M, input: Calls[M][0], since: string): Promise<GroupMessagePage> {
+  async function ask<M extends 'groups.open' | 'groups.history'>(view: Place, method: M, input: Calls[M][0], since: string, wanted: () => boolean): Promise<GroupMessagePage> {
     const { groupId } = view.group
     const { channelId } = view.channel
-    const id = port.key(view)
+    const id = port.channelKey(view.group, channelId)
     const outbox = port.outbox()
     const asked = new Set<string>()
     const unasked = () => outbox.unsure(id).filter((one) => !asked.has(one)).slice(0, GROUP_SENT_IDS)
     async function once(method: 'groups.open' | 'groups.history', input: Calls['groups.history'][0], clientMessageIds: string[]) {
-      const stopped = () => !port.current(view) || since !== holdsView(view)
+      const stopped = () => !wanted() || since !== holdsView(view)
       if (stopped()) throw failed('offline')
       for (const one of clientMessageIds) asked.add(one)
       const page = await port.call(method, clientMessageIds.length ? { ...input, clientMessageIds } : input)
@@ -353,31 +375,47 @@ export function createGroupHistory(port: {
     }
     return { ...page, messages: page.messages.map(({ clientMessageId: _, ...message }) => message) }
   }
-  /** Reads a page of a list and shows it with the rest of its channel. */
-  async function add(view: GroupView, method: 'groups.open' | 'groups.history', list: string, asked: { before?: string }, since: string): Promise<GroupMessagePage> {
+  /**
+   * Reads a page of a list and shows it with the rest of its channel, and with the `people` and bots of the Group.
+   * `anew`: in place of what is shown of the channel.
+   */
+  async function add(
+    view: Place, method: 'groups.open' | 'groups.history', list: string, { anew, ...asked }: { before?: string; after?: string; anew?: true }, since: string,
+    wanted: () => boolean, people: (page: GroupMessagePage) => People | Promise<People>
+  ): Promise<GroupMessagePage> {
     const told = port.shows()
     if (told) await told
     // Opening marks as read, and nobody can see it: MMS answers the same for one that was on its way.
     if (method === 'groups.open' && pageHidden()) throw failed('withdrawn')
     const { group, channel } = view
-    const id = port.key(view)
+    const id = port.channelKey(group, channel.channelId)
     const scope = at(id)
     for (let tries = 0; tries < TRIES; tries++) {
       const line = lines.get(scope)
-      const read = await ask(view, method, { groupId: group.groupId, channelId: channel.channelId, ...inList(list), ...asked }, since)
+      const read = await ask(view, method, { groupId: group.groupId, channelId: channel.channelId, ...inList(list), ...asked }, since, wanted)
+      const { members, bots } = await people(read)
+      if (!wanted() || since !== holdsView(view)) throw failed('offline')
       // The page a channel opens with names every message with unread replies, or there is none.
       const page = method === 'groups.open' && list === MAIN_LIST ? { ...read, repliesTo: read.repliesTo ?? [] } : read
       const shown = store.getState().channels.get(id)
-      const newest = list === MAIN_LIST && asked.before === undefined
+      const newest = anew || (list === MAIN_LIST && asked.before === undefined && asked.after === undefined)
       // While nothing is told live, only a page can say that the server went back to an earlier state.
-      const known = shown && !shown.stale && (line || !newest || !isBehind(shown.copy, page)) ? shown.copy : undefined
+      const known = !anew && shown && !shown.stale && (line || !newest || !isBehind(shown.copy, page)) ? shown.copy : undefined
       // The channel starts over meanwhile, with its own newest page. This one belongs to what was there.
       if (!known && !newest && (shown || asked.before !== undefined)) return page
       // Its updates began while it was read: what changed between the two was not told.
       const missed = !known && line !== lines.get(scope)
       const copy = withPage(known ?? emptyCopy(missed ? {} : line), page, asked)
       if (!copy) continue
-      set(id, { copy, members: group.members, bots: group.bots, ...(missed ? { stale: true } : {}) }, asked.before === undefined)
+      // The reader is further up than this reaches: from there on all of it is read first, and nothing moves for them.
+      const reading = newest && !anew ? above(copy) : undefined
+      if (reading !== undefined) {
+        const start = { after: String(reading > ABOVE ? reading - ABOVE : 0n), anew: true as const }
+        for (let next = await add(view, 'groups.history', list, start, since, wanted, people); next.newer; )
+          next = await add(view, 'groups.history', list, { after: next.to }, since, wanted, people)
+        continue
+      }
+      set(id, { copy, members, bots, ...(missed ? { stale: true } : {}) }, asked.before === undefined)
       settle(id, true)
       if (missed) port.invalidate()
       return page
@@ -387,6 +425,65 @@ export function createGroupHistory(port: {
 
   // The list that could not be read, a channel's own and one of replies, until it is or another one is opened.
   const failing = new Map<'channel' | 'replies', { id: string; error: unknown; retry: ReadRetry }>()
+  // The pages that were asked for before the views they are for.
+  const firsts = new WeakMap<GroupView, FirstPage>()
+  /**
+   * Asks for the newest messages of the channel that is being opened, before anything else is asked about it, and shows
+   * them once everybody who wrote them has a name: from what is shown of the Group, or from its `details`. `wanted`:
+   * this opening goes on. Gives back what hands the page to the view it leads to, whose `open` says that it was read.
+   */
+  function first(group: GroupSummary, channelId: string, details: () => Promise<GroupInfo>, wanted: () => boolean): ((view: GroupView) => void) | undefined {
+    const id = port.channelKey(group, channelId)
+    const { target, view: on } = state()
+    // It is on screen, and only read again.
+    if (on && port.key(on) === id && store.getState().channels.has(id)) return undefined
+    if (store.getState().opened?.target !== target)
+      store.setState({ opened: { target, unread: group.channels.find((c) => c.channelId === channelId)?.unread ?? 0, read: false } })
+    const last = failing.get('channel')
+    // Nobody can see it, or its server asked to wait: `open` sees to that.
+    if (pageHidden() || (last?.id === id + MAIN_LIST && last.retry.held())) return undefined
+    const place = { group, channel: { channelId } }
+    let view: GroupView | undefined
+    const asked: FirstPage = {
+      since: holdsView(place),
+      page: add(place, 'groups.open', MAIN_LIST, {}, holdsView(place), () => (view ? port.current(view) : wanted()), async (page) => {
+        await restore(group, channelId)
+        return known(group.groupId, page) ?? details()
+      })
+    }
+    asked.page.then(
+      () => {
+        asked.done = true
+        store.setState(({ opened }) => (opened?.target === target ? { opened: { ...opened!, read: true } } : {}))
+      },
+      // The view it is for says so, or the Group's details do.
+      () => undefined
+    )
+    return (its) => void firsts.set((view = its), asked)
+  }
+  /** The people and bots of a Group as they were shown last, when everybody who wrote a message of this page is among them. */
+  function known(groupId: string, { messages, parents = [] }: GroupMessagePage) {
+    const { view } = state()
+    const shown = [...store.getState().channels].filter(([id]) => (JSON.parse(id) as string[])[0] === groupId).map(([, one]) => one)
+    return [...(view?.group.groupId === groupId ? [view.group] : []), ...shown.reverse()].find(({ members, bots }) =>
+      [...messages, ...parents].every((m) => isExpired(m) || (m.botId ? bots.some((b) => b.botId === m.botId) : members.some((one) => one.memberId === m.memberId)))
+    )
+  }
+  const reads = (view: GroupView, method: 'groups.open' | 'groups.history', list: string, asked: { before?: string }, since: string) =>
+    add(view, method, list, asked, since, () => port.current(view), () => view.group)
+  /** The newest page of a list: the one this opening asked for first, or a new one. */
+  async function newest(view: GroupView, list: string, since: string): Promise<GroupMessagePage> {
+    const asked = list === MAIN_LIST ? firsts.get(view) : undefined
+    if (asked) firsts.delete(view)
+    const shown = () => store.getState().channels.get(port.key(view))
+    // Only a new one has what was missed since it came.
+    if (asked?.since !== since || (asked.done && (!shown() || shown()!.stale))) return reads(view, 'groups.open', list, {}, since)
+    const page = await asked.page
+    const { members, bots } = view.group
+    const now = shown()
+    if (now) set(port.key(view), { ...now, members, bots })
+    return page
+  }
   const earlier = createGroupEarlier({
     key: port.key,
     oldest(view, list) {
@@ -395,7 +492,7 @@ export function createGroupHistory(port: {
     },
     current: port.current,
     holds: holdsView,
-    read: (view, list, before, since) => add(view, 'groups.history', list, { before }, since),
+    read: (view, list, before, since) => reads(view, 'groups.history', list, { before }, since),
     refused(view) {
       // As for any refusal: nothing of it stays, and the channel's own read says what became of the access.
       port.forgetFiles(view.group.groupId, view.channel.channelId)
@@ -407,6 +504,7 @@ export function createGroupHistory(port: {
     store,
     earlier,
     restore,
+    first,
     covered,
     ended,
     heard,
@@ -444,11 +542,13 @@ export function createGroupHistory(port: {
       try {
         const since = holdsView(view)
         await restore(group, channel.channelId)
-        page = await add(view, 'groups.open', list, {}, since)
+        page = await newest(view, list, since)
         port.outbox().read(port.key(view), page.head)
         const told = page.maxRead ?? '0'
         read(view, list, { maxRead: page.messages.at(-1)?.sequence ?? told, unread: 0 }, told)
         if (list === MAIN_LIST && port.current(view) && !port.isRead(view)) port.read(view)
+        if (list === MAIN_LIST) store.setState({ opened: undefined })
+        void seen(view)
         void complete(view)
       } catch (error) {
         if (!port.current(view)) throw error
