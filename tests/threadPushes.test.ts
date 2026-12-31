@@ -187,9 +187,10 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     expect(await pushed('git push -q origin HEAD')).toEqual(mine)
   }, 60_000)
 
-  it('knows what was checked out when that changed around the push, and says nothing where Git’s whole seconds leave it open', async () => {
+  const branches = async () => (await seen()).map(({ threadId, branch }) => [threadId, branch])
+
+  it('knows what was checked out when that changed right after the push', async () => {
     const folder = await worktree('previous')
-    const branches = async () => (await seen()).map(({ threadId, branch }) => [threadId, branch])
     await commit('t1', folder, 'one')
     await nextSecond()
     // One after the other, each with a push of its own.
@@ -201,14 +202,38 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     // A rebase that stopped has no branch checked out.
     await inThread('t1', folder, "GIT_SEQUENCE_EDITOR='echo break >' git rebase -q -i HEAD~1")
     expect(await branches()).toEqual([['t1', 'fifth'], ['t1', 'fourth']])
-    await inThread('t1', folder, 'git rebase --quit && git checkout -q later')
-    told.length = 0
-    await nextSecond()
-    // Someone else pushes the branch that was checked out until then, in the second it changed.
-    await inThread('t1', folder, 'export GIT_COMMITTER_DATE="$(date +%s) +0000"; git checkout -q -b alternate && git commit -q --allow-empty -m six && git push -q -u origin HEAD')
-    const date = await inThread(null, folder, 'git log -g -1 --date=raw --format=%gd origin/alternate')
-    await run('git', ['push', '-q', 'origin', 'later'], { cwd: folder, env: { ...base, GIT_COMMITTER_DATE: /\{(.*)\}/.exec(date)![1] } })
-    expect(await branches()).toEqual([])
+  })
+
+  it('tells every branch of a stack, and none where Git’s whole seconds leave open whether someone else pushed one', async () => {
+    const folder = await worktree('tip')
+    // In one command, or in two.
+    let stacks = 0
+    for (const command of ['git push -q -u origin BASE HEAD', 'git push -q -u origin HEAD BASE', 'git push -q --all origin', 'git push -q origin BASE && git checkout -q -b BASE-top && git commit -q --allow-empty -m top && git push -q origin HEAD']) {
+      const stack = `stack${++stacks}`
+      told.length = 0
+      await nextSecond()
+      await inThread('t1', folder, `git checkout -q -b ${stack} && git commit -q --allow-empty -m base && git checkout -q -b ${stack}-tip && git commit -q --allow-empty -m tip && ${command.replaceAll('BASE', stack)}`)
+      expect(await branches(), command).toEqual([['t1', stack], ['t1', command.includes('top') ? `${stack}-top` : `${stack}-tip`]])
+    }
+    // Pushes that take about as long as they do to a real host, looked into once the next ones ended too.
+    const again = () => {
+      stop()
+      pushes = new ThreadPushes(undefined, join(root, 'temp'), 1_500)
+      stop = pushes.onPush((news) => { told.push(...news) })
+      told.length = 0
+      return nextSecond()
+    }
+    const slowly = (seconds: number) => `git push -q --receive-pack='sleep ${seconds}; git-receive-pack' origin HEAD`
+    await again()
+    await inThread('t1', folder, `for branch in a b c d e; do git checkout -q -b $branch && git commit -q --allow-empty -m $branch && ${slowly(0.9)}; done`)
+    expect(await branches()).toEqual(['a', 'b', 'c', 'd', 'e'].map((branch) => ['t1', branch]))
+    // Someone else pushes the branch that was checked out until then, in the second it changed: also when the thread goes on to another.
+    const outside = 'env -u GIT_TRACE2_EVENT -u GIT_TRACE2_PARENT_SID git push -q origin HEAD'
+    for (const [branch, next] of [['alternate', 'true'], ['other', `git checkout -q -b another && git commit -q --allow-empty -m next && unset GIT_COMMITTER_DATE && ${slowly(1.1)}`]]) {
+      await again()
+      await inThread('t1', folder, `export GIT_COMMITTER_DATE="$(date +%s) +0000"; git commit -q --allow-empty -m last && ${outside} && git checkout -q -b ${branch} && git commit -q --allow-empty -m six && git push -q -u origin HEAD && ${next}`)
+      expect(await branches(), branch).toEqual([])
+    }
     // A branch the command names is no question.
     await inThread('t1', folder, 'git checkout -q -b named && git commit -q --allow-empty -m seven && git push -q origin named')
     await run('git', ['push', '-q', 'origin', 'alternate:theirs'], { cwd: folder, env: base })
@@ -357,8 +382,9 @@ it('keeps of a command line only the branches it names', () => {
   expect(JSON.stringify(command)).not.toContain('hunter2')
   // The branch that is checked out, under its own name or where its settings say.
   for (const refspec of ['HEAD', '@', '+HEAD']) expect(gitCommandOf(events('push', '-u', 'origin', refspec))).toMatchObject({ push: { sends: { to: [null], from: [] } } })
-  for (const args of [[], ['origin'], ['origin', ':'], ['--all', 'origin'], ['origin', 'refs/heads/*:refs/heads/*']]) {
-    expect(gitCommandOf(events('push', ...args)), args.join(' ')).toMatchObject({ push: { sends: { to: [], from: [null] } } })
+  for (const args of [[], ['origin'], ['--tags', 'origin']]) expect(gitCommandOf(events('push', ...args)), args.join(' ')).toMatchObject({ push: { sends: { to: [], from: [null] } } })
+  for (const args of [['origin', ':'], ['--all', 'origin'], ['--mirror'], ['origin', 'refs/heads/*:refs/heads/*']]) {
+    expect(gitCommandOf(events('push', ...args)), args.join(' ')).toMatchObject({ push: { sends: { to: [], from: ['*'] } } })
   }
 })
 
