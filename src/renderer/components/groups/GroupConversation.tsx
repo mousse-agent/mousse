@@ -236,12 +236,7 @@ function GroupMessageRow({
 
   const reacted = outgoing ? undefined : reactions?.of(message)
   const mine = reacted?.filter((r) => r.memberIds.includes(group.myMemberId)).map((r) => r.emoji) ?? []
-  // The one just picked here pops in; those that were there do not.
-  const [picked, setPicked] = useState<string | null>(null)
-  const react = (emoji: string, on: boolean) => {
-    setPicked(on ? emoji : null)
-    reactions?.react(message.messageId, emoji, on)
-  }
+  const react = (emoji: string, on: boolean) => reactions?.react(message.messageId, emoji, on)
 
   const at = sentAt(message)
   const said = useMemo(() => at && botGroupTime(at), [at])
@@ -310,9 +305,7 @@ function GroupMessageRow({
             <WorkedToggle ms={runMeta?.workedMs} open={stepsOpen} onToggle={() => setStepsOpen((open) => !open)} />
           )}
         </div>
-        {!!reacted?.length && (
-          <GroupReactionBadges reactions={reacted} me={group.myMemberId} picked={picked} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} />
-        )}
+        {reacted && <GroupReactionBadges reactions={reacted} me={group.myMemberId} nameOf={(memberId) => senderName({ memberId }, group)} onReact={react} focusRow={focusRow} />}
         {answers && <AnswerMark message={message} answers={answers} group={group} focusRow={focusRow} />}
         {answers && <ChosenAnswer message={message} group={group} files={files} at={{ groupId, channelId }} answers={answers} onSize={onSize} />}
         {branches && <div className="group-branches-off">{branches}</div>}

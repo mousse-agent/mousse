@@ -2,7 +2,8 @@
 /**
  * Reactions to a Group's messages. What goes wrong silently: a pick that shows but was not kept, picks that arrive in
  * another order than they were made, or a pick that takes another one with it.
- * Inputs: a pick that works, fails, or is changed while it is on its way; two on one message; a change of others, live.
+ * Inputs: a pick that works, fails, or is changed while it is on its way; two on one message; a change of others, live; one,
+ * a few and very many people on one emoji; the second click of two.
  */
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -16,6 +17,7 @@ vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
 vi.mock('../../src/renderer/components/ComposerQuestionModal', () => ({ ComposerQuestionModal: () => null }))
 const { createGroupReactions, shownReactions } = await import('../../src/renderer/stores/groupReactions')
+const { whoReacted } = await import('../../src/renderer/components/groups/GroupReactions')
 const { GroupConversation } = await import('../../src/renderer/components/groups/GroupConversation')
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
@@ -127,23 +129,48 @@ it('follows the reactions of others in the open channel, sets one from the picke
   })
   await until(() => expect(useGroupsStore.getState().groups.length).toBeGreaterThan(0))
   await act(() => useGroupsStore.getState().open('atlas', 'design'))
-  await until(() => expect(badges()).toEqual([['👍 1', 'false']]))
+  await until(() => expect(badges()).toEqual([['👍 1, Lee', 'false']]))
   await until(() => expect(useGroupsStore.getState().chat!.store.getState().live).toBe('on'))
 
   // They take room under the last message, which stays in sight.
   const log = host.querySelector('[role="log"]')!
   Object.defineProperty(log, 'scrollHeight', { value: 1234 })
   await act(async () => sample.react('m1', 'sam', '👍'))
-  await until(() => expect(badges()).toEqual([['👍 2', 'false']]))
+  await until(() => expect(badges()).toEqual([['👍 2, Lee and Sam', 'false']]))
   expect(log.scrollTop).toBe(1234)
 
   await press('Add reaction')
   await press('React 👍')
-  await until(() => expect(badges()).toEqual([['👍 3', 'true']]))
+  await until(() => expect(badges()).toEqual([['👍 3, You, Lee and Sam', 'true']]))
   expect(host.querySelector('[data-message-id="m1"] [data-reply-action]')).not.toBeNull()
 
   fails = true
-  await press('👍 3')
-  await until(() => expect(badges()).toEqual([['👍 3', 'true']]))
+  await press('👍 3, You, Lee and Sam')
+  await until(() => expect(badges()).toEqual([['👍 3, You, Lee and Sam', 'true']]))
   expect(sample.messages('atlas', 'design')[0].reactions).toEqual([{ emoji: '👍', memberIds: ['lee', 'sam', 'jo'] }])
+  fails = false
+
+  // A second one from beside the first, and mine alone: it goes with a press, and the keyboard stays at the message.
+  await press('Add another reaction')
+  await press('React ❤️')
+  await act(async () => sample.react('m1', 'sam', '🎉'))
+  await until(() => expect(badges().map(([label]) => label)).toEqual(['👍 3, You, Lee and Sam', '❤️ 1, You', '🎉 1, Sam']))
+  await press('❤️ 1, You')
+  expect(document.activeElement?.getAttribute('data-message-id')).toBe('m1')
+  // The next emoji is where that one was, and the second click of two lands on it.
+  const next = [...host.querySelectorAll<HTMLElement>('[data-message-id="m1"] .group-reaction')].at(-1)!
+  expect(next.getAttribute('aria-label')).toBe('🎉 1, Sam')
+  await act(async () => void next.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 })))
+  await until(() => expect(sample.messages('atlas', 'design')[0].reactions).toEqual([{ emoji: '👍', memberIds: ['lee', 'sam', 'jo'] }, { emoji: '🎉', memberIds: ['sam'] }]))
+  expect(badges().at(-1)).toEqual(['🎉 1, Sam', 'false'])
+})
+
+it('names who reacted, me first, and counts the rest where the names have an end', () => {
+  const people = Array.from({ length: 400 }, (_, i) => `p${i}`)
+  expect(whoReacted(['p1'], 'me', (id) => id)).toBe('p1')
+  expect(whoReacted(['p1', 'me', 'p2'], 'me', (id) => id)).toBe('You, p1 and p2')
+  expect(whoReacted([...people, 'me'], 'me', (id) => id)).toMatch(/^You, p0, p1, .*, p398 and p399$/)
+  expect(whoReacted([...people, 'me'], 'me', (id) => id, 3)).toBe('You, p0, p1 and 398 more')
+  // One more than fit is named, not counted.
+  expect(whoReacted(people.slice(0, 4), 'me', (id) => id, 3)).toBe('p0, p1, p2 and p3')
 })

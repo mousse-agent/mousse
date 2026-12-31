@@ -37,7 +37,8 @@ export function MenuReactions({ current, onPick }: { current: readonly string[];
 }
 
 /** "Add reaction" on a Group's row, on hover or focus; it opens the quick reactions, and their "+" every emoji. */
-export function BotReactionBar({ current, onPick, onPicked }: {
+export function BotReactionBar({ label = 'Add reaction', current, onPick, onPicked }: {
+  label?: string
   /** This person's reactions there. */
   current: readonly string[]
   onPick(emoji: string): void
@@ -51,15 +52,17 @@ export function BotReactionBar({ current, onPick, onPicked }: {
   const close = useCallback(() => setOpen(false), [])
   const refocus = useCallback(() => add.current?.focus(), [])
   useDismiss(open !== false, close, root, refocus)
-  // Opened (or widened to every emoji): it moves left as far as needed to stay inside the transcript, and the focus goes
-  // to the reaction there now, else the first, so arrows and Enter work.
+  // Opened (or widened to every emoji): it moves left as far as needed to stay inside the transcript, goes over the
+  // button where there is no room under it, and the focus goes to the reaction there now, else the first, so arrows and
+  // Enter work.
   useLayoutEffect(() => {
     const menu = open ? root.current?.querySelector<HTMLElement>('[role="menu"]') : null
     if (!menu) return
     const lane = menu.closest('.chat-transcript')
     if (lane?.clientWidth) {
       const box = menu.getBoundingClientRect()
-      const left = lane.getBoundingClientRect().left
+      const { left, top, bottom } = lane.getBoundingClientRect()
+      menu.dataset.side = box.bottom > bottom && root.current!.getBoundingClientRect().top - box.height - 8 > top ? 'top' : 'bottom'
       const over = box.right - (left + lane.clientWidth - 8)
       if (over > 0) menu.style.translate = `${-Math.ceil(Math.min(over, Math.max(0, box.left - left - 8)))}px 0`
     }
@@ -71,7 +74,7 @@ export function BotReactionBar({ current, onPick, onPicked }: {
     onPicked?.()
   }
   return <div className={`bot-react-bar${open ? ' is-open' : ''}`} ref={root} role="toolbar" aria-label="React to this message">
-    <button ref={add} type="button" className="bot-react-add" aria-label="Add reaction" title="Add reaction" aria-haspopup="menu" aria-expanded={open !== false}
+    <button ref={add} type="button" className="bot-react-add" aria-label={label} title={label} aria-haspopup="menu" aria-expanded={open !== false}
       onClick={() => setOpen((was) => (was ? false : 'quick'))}>
       <Smile size={14} aria-hidden />
     </button>

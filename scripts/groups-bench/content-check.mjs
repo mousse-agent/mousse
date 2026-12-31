@@ -157,43 +157,43 @@ try {
 
     if (reacts) await check('Mina reacts twice and takes both back, and Jo sees each without a reload', async () => {
       await react('👍')
-      await shows(question, ['👍 1'])
+      await shows(question, ['👍 1, Mina'])
       await picture('content-1-existing-reaction')
       await react('🎉')
-      await shows(question, ['👍 1', '🎉 1'])
+      await shows(question, ['👍 1, Mina', '🎉 1, Mina'])
       await react('👍', false)
-      await shows(question, ['🎉 1'])
+      await shows(question, ['🎉 1, Mina'])
       await react('🎉', false)
       await shows(question, [])
       must(await desktop.js('window.sameWindow === true'), 'the window was loaded again')
     })
 
     if (reacts) await check('Jo reacts from the picker twice and takes both back, and Mina is told of each', async () => {
-      const pick = async (name) => {
+      const pick = async (name, from = 'Add reaction') => {
         await mouse('mouseMoved', await spotOf(row(question) + ' .group-row-content'))
-        await desktop.click('Add reaction', 10_000, row(question))
+        await desktop.click(from, 10_000, row(question))
         if (name === 'React 👍') await picture('content-2-picker')
         await desktop.click(name, 10_000, row(question))
       }
       await minaSees([{ emoji: '👍', memberIds: [JO] }], () => pick('React 👍'))
-      await shows(question, ['👍 1 mine'])
-      await minaSees([{ emoji: '👍', memberIds: [JO] }, { emoji: '❤️', memberIds: [JO] }], () => pick('React ❤️'))
-      await minaSees([{ emoji: '❤️', memberIds: [JO] }], () => desktop.click('👍 1', 10_000, row(question)))
-      await minaSees([], () => desktop.click('❤️ 1', 10_000, row(question)))
+      await shows(question, ['👍 1, You mine'])
+      await minaSees([{ emoji: '👍', memberIds: [JO] }, { emoji: '❤️', memberIds: [JO] }], () => pick('React ❤️', 'Add another reaction'))
+      await minaSees([{ emoji: '❤️', memberIds: [JO] }], () => desktop.click('👍 1, You', 10_000, row(question)))
+      await minaSees([], () => desktop.click('❤️ 1, You', 10_000, row(question)))
       await shows(question, [])
     })
 
     if (reacts) await check('reactions are there again when the app is opened anew', async () => {
       await react('👍')
-      await shows(question, ['👍 1'])
-      await minaSees([{ emoji: '👍', memberIds: [MINA, JO] }], () => desktop.click('👍 1', 10_000, row(question)))
-      await shows(question, ['👍 2 mine'])
+      await shows(question, ['👍 1, Mina'])
+      await minaSees([{ emoji: '👍', memberIds: [MINA, JO] }], () => desktop.click('👍 1, Mina', 10_000, row(question)))
+      await shows(question, ['👍 2, You and Mina mine'])
       await desktop.send('Page.reload')
       await sleep(1500)
       await desktop.enterAgain()
       await desktop.openChannel(GROUP, 'design')
       must(await desktop.js('window.sameWindow !== true'), 'the window was not loaded again')
-      await shows(question, ['👍 2 mine'])
+      await shows(question, ['👍 2, You and Mina mine'])
       await picture('content-3-both-reacted')
     })
 

@@ -59,7 +59,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Reply to a message in a Group and your reply now stands under that message, in a panel beside the channel. The message shows who replied and how many replies are new. Tick "Also in" to show your reply in the channel too.
 - A Group whose server is too old for this version of Mousse now says "Needs an update" instead of "Not reachable".
 - A channel in a Group keeps itself up to date while you look at another one, so it is current the moment you open it again.
-- You can now put more than one reaction on a message in a Group.
+- You can now put more than one reaction on a message in a Group. Point at one to see who it was, or add another one right beside them.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.

@@ -91,6 +91,7 @@ export function placeTooltip(
 
 const SHOW_DELAY_MS = 380
 const LEAVE_DELAY_MS = 450
+const ON_FOCUS = '[data-tooltip-on-focus]:focus-visible'
 
 /**
  * Replaces the native title tooltip. The title is lifted off the element
@@ -101,6 +102,7 @@ const LEAVE_DELAY_MS = 450
  * Once shown, it stays open long enough to move onto it and select its text.
  * An outside click, Escape, or a key press over the trigger closes it until
  * the pointer leaves, even if the trigger's title changes in the meantime.
+ * An element marked `data-tooltip-on-focus` shows it to the keyboard too.
  */
 export function AppTooltip() {
   const tipRef = useRef<HTMLDivElement>(null)
@@ -123,6 +125,11 @@ export function AppTooltip() {
     const box = tip.getBoundingClientRect()
     setPlace(placeTooltip(anchor, box, { width: window.innerWidth, height: window.innerHeight }))
   }, [anchor, text])
+
+  // The next one begins at its first line, however far the one before was read.
+  useLayoutEffect(() => {
+    if (tipRef.current) tipRef.current.scrollTop = 0
+  }, [anchor])
 
   useEffect(() => {
     let overTip = false
@@ -289,6 +296,14 @@ export function AppTooltip() {
       if (!overTip || event.key === 'Escape') dismiss()
     }
 
+    const onFocusIn = ({ target }: FocusEvent) => {
+      if (target instanceof HTMLElement && target.matches(ON_FOCUS)) arm(target, true)
+    }
+
+    const onFocusOut = ({ target }: FocusEvent) => {
+      if (target === hostRef.current && !hostRef.current?.matches(':hover')) hide()
+    }
+
     const onBlur = () => {
       selectingPointer = null
       // A screenshot tool or the system context menu can temporarily take focus.
@@ -316,10 +331,14 @@ export function AppTooltip() {
       attributeFilter: ['title']
     })
 
-    const onScroll = () => {
+    const onScroll = (event: Event) => {
+      // A long one scrolls itself.
+      if (event.target === tipRef.current) return
       const current = hostRef.current ?? pendingRef.current
       hide()
       if (current?.matches(':hover')) arm(current)
+      // The keyboard went to something out of sight, which scrolled to it.
+      else if (current?.matches(ON_FOCUS)) arm(current, true)
     }
 
     document.addEventListener('pointerover', onOver)
@@ -328,6 +347,8 @@ export function AppTooltip() {
     document.addEventListener('pointerup', onPointerUp, true)
     document.addEventListener('pointercancel', onPointerCancel, true)
     document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('focusout', onFocusOut)
     window.addEventListener('scroll', onScroll, true)
     window.addEventListener('blur', onBlur)
     return () => {
@@ -339,6 +360,8 @@ export function AppTooltip() {
       document.removeEventListener('pointerup', onPointerUp, true)
       document.removeEventListener('pointercancel', onPointerCancel, true)
       document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusout', onFocusOut)
       window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('blur', onBlur)
     }
