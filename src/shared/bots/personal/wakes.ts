@@ -251,11 +251,11 @@ export function readSilentReply(text: string): { text: string; marked: boolean; 
 
 /**
  * A reply as it is written, for the chat to show live: without the marker, and without its first characters at the end
- * (`[SIL`). A marked reply that will be silent (`readSilentReply`) shows nothing.
+ * (`[SIL`). `mayBeSilent`: a turn that may stay quiet, whose marked reply shows nothing when it will be (`readSilentReply`).
  */
-export function liveSilentText(text: string): string {
+export function liveSilentText(text: string, mayBeSilent: boolean): string {
   const read = readSilentReply(text)
-  if (read.marked && read.silent) return ''
+  if (mayBeSilent && read.marked && read.silent) return ''
   const partial = read.text.match(/[ \t]*\[[a-z]{0,6}$/i)
   return partial && SILENT_REPLY.toLowerCase().startsWith(partial[0].trim().toLowerCase()) ? read.text.slice(0, partial.index) : read.text
 }

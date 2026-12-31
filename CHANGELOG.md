@@ -29,8 +29,10 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
 - In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
+- A bot's answer no longer disappears when you write again while it replies. Every answer stays where you read it.
+- Updates from a bot's other work now wait until it has answered you, instead of landing before the answer.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
-- A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
+- Type your own answer right under a bot's question. One reply to its message now answers all its questions.
 - The search box in Chats no longer shows a lighter square behind its text.
 - The search boxes for fonts, branches, review models, speech models and Groups no longer show that lighter square either.
 - Under a bot's reply you now see just the time it worked, like "47s". Click it and the steps open below it, one after the other on a small timeline.

@@ -94,6 +94,7 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
   const replies = new Set<(value: VoiceReply) => void>()
   const ends = new Set<(turnId: string, error?: string, attachments?: SpeechAttachments) => void>()
   const statuses = new Set<() => void>()
+  const finals = new Set<(rowId: string, final: true | 'end') => void>()
   let status: VoiceTargetStatus = { card: false, awaiting: false }
   const setStatus = (next: Partial<VoiceTargetStatus>): void => {
     status = { ...status, ...next }
@@ -103,6 +104,7 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     send: vi.fn(async () => { status = { ...status, awaiting: true } }),
     noteHeard: vi.fn(async () => {}),
     onReply: (listener) => { replies.add(listener); return () => { replies.delete(listener) } },
+    onRowFinal: (listener) => { finals.add(listener); return () => { finals.delete(listener) } },
     onTurnEnd: (listener) => { ends.add(listener); return () => { ends.delete(listener) } },
     status: () => status,
     onStatus: (listener) => { statuses.add(listener); return () => { statuses.delete(listener) } },
@@ -113,6 +115,11 @@ function fakeTarget(conversation: () => ReturnType<VoiceTarget['conversation']> 
     setStatus,
     reply: (text: string, turnId = 'reply', rowId = turnId) => {
       for (const listener of replies) listener({ turnId, rowId, text, threadId: 'thread' })
+    },
+    /** The row as it was posted: nothing more of it comes. */
+    posted: (text: string, turnId = 'reply', rowId = turnId) => {
+      for (const listener of replies) listener({ turnId, rowId, text, final: 'end', threadId: 'thread' })
+      for (const listener of finals) listener(rowId, 'end')
     },
     tool: (turnId = 'reply', rowId = `${turnId}:tool`) => {
       for (const listener of replies) listener({ turnId, rowId, text: '', kind: 'tool', threadId: 'thread' })
@@ -604,6 +611,17 @@ it('never gives the voice a chat-only block, wherever the reply is cut or a tool
   expect(mocks.startStreamingSpeaker).not.toHaveBeenCalled()
 })
 
+it('a message posted otherwise than it was written: what was not said of it is said, and its last sentence needs no more to come', async () => {
+  await start()
+  chat.reply('Two flats fit. The first is', 't1', 'r1')
+  chat.tool('t1')
+  heardAudio = [{ text: 'Two flats fit.', heard: 'whole' }]
+  chat.posted('Two flats fit.\n\nWhich one do you want', 't1', 'r1')
+  expect(appendAudio.mock.calls.flat().join(' ')).toContain('Which one do you want')
+  expect(appendAudio.mock.calls.flat().join(' ')).not.toContain('Two flats fit')
+  expect(finishAudio).toHaveBeenCalled()
+})
+
 it('switches highlight key when a new row initially arrives empty and later receives text', async () => {
   await start()
   chat.reply('First row.', 't1', 'r1')
@@ -665,6 +683,19 @@ describe('what is said over a reply', () => {
     expect(abortAudio).not.toHaveBeenCalled()
     expect(sentWords()).toEqual([])
     expect(session!.snapshot.state).toBe('speaking')
+  })
+
+  it('a reply whose next words are still to come is not being said, until they are', async () => {
+    const session = await start()
+    chat.setStatus({ awaiting: true })
+    await playing('Let me look.')
+    audio.onIdle?.()
+    // The usual gap between two pieces of its audio.
+    expect(session.snapshot.state).toBe('speaking')
+    await vi.waitFor(() => expect(session.snapshot.state).toBe('thinking'))
+    audio.onPlaying?.()
+    expect(session.snapshot.state).toBe('speaking')
+    expect(abortAudio).not.toHaveBeenCalled()
   })
 
   it('noise that stops it again and again, also before its first sound, never costs it or the rest that is still being written', async () => {
@@ -1178,6 +1209,16 @@ describe('what was not heard of a reply', () => {
     expect(told()).toEqual([[{ heard: 'One.', missed: 'Two.' }]])
   })
 
+  it('says so too when the turn is over and its words are still on their way', async () => {
+    await begin()
+    say('What is on?')
+    await vi.waitFor(() => expect(sentWords()).toEqual(['What is on?']))
+    chat.setStatus({ awaiting: false })
+    say('And tomorrow?')
+    await vi.waitFor(() => expect(sentWords()).toHaveLength(2))
+    expect(told()).toEqual([[{ more: true }]])
+  })
+
   it('says that whatever the agent wrote before reading the words went unheard, when no reply was read yet', async () => {
     await begin()
     chat.setStatus({ awaiting: true })
@@ -1410,6 +1451,18 @@ describe('the waiting sound', () => {
     expect(mocks.waits).toEqual({ begun: 3, on: true })
     session!.end()
     expect(mocks.waits.on).toBe(false)
+  })
+
+  it('is quiet while a reply waits under what was said over it', async () => {
+    await start()
+    await playing()
+    const words = Promise.withResolvers<string>()
+    say(words.promise)
+    await turned()
+    expect(session!.snapshot.state).toBe('thinking')
+    expect(mocks.waits.on).toBe(false)
+    words.resolve('Okay.')
+    await vi.waitFor(() => expect(session!.snapshot.state).toBe('speaking'))
   })
 
   it.each([

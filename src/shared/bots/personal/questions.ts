@@ -167,7 +167,7 @@ export function plainCard(spec: Pick<BotQuestionSpec, 'relay'>): string {
   return (cardViewOf(spec) ?? []).map((part, index) => `${index + 1}. ${(part.choices.length ? part.choices : part.options ?? []).join(' · ')}`).join('\n')
 }
 
-/** One answer of a card, as the owner's window sends it, in the card's order: a button's label, or their own words. */
+/** An answer to a question (of a card's, in the card's order), as the owner's window sends it: a button's label, or their own words. */
 export type BotCardAnswer = { choice: string } | { text: string }
 
 /** One answer of a card as kept with the question (`BotQuestionAnswer.card`): the label tapped, or the owner's words exactly as typed. */
@@ -501,9 +501,22 @@ export function workAnswerLine(question: string, answer: string, by: BotQuestion
   return `Your owner answered your question "${quoteOf(question, 200)}"${by === 'chat' ? ' in the chat' : ''}: ${answer.trim()}`
 }
 
-/** The answer to a question work asked without waiting, delivered as a note while the work runs: tagged with the question. */
-export function openQuestionAnswerNote(questionId: string, line: string): string {
-  return `[${questionId}] ${line} Carry on with the part that needed it.`
+/** One of several questions of a message that one reply answers: its number there, its words, and what else to say of it. */
+export interface QuestionAnsweredTogether { number: number; question: string; note?: string }
+
+/** How a bot is told which of its questions one reply answers: it reads the reply itself, which Mousse never splits up. */
+export function answeredTogetherLines(asked: readonly QuestionAnsweredTogether[], max: number): string {
+  return `your questions with one reply. Read which words answer which, and ask again only what it leaves unanswered.\n${asked.map(({ number, question, note }) => `${number}. "${quoteOf(question, max)}"${note ? ` ${note}` : ''}`).join('\n')}`
+}
+
+/** How work hears the one reply that answers several of its questions. */
+export function workAnswersLine(asked: readonly QuestionAnsweredTogether[], answer: string): string {
+  return `Your owner answered ${answeredTogetherLines(asked, 200)}\nTheir reply: ${answer.trim()}`
+}
+
+/** The answer to what work asked without waiting, delivered as a note while the work runs: tagged with what it answers. */
+export function openQuestionAnswerNote(questionIds: readonly string[], line: string): string {
+  return `[${questionIds.join(', ')}] ${line} Carry on with the part that needed it.`
 }
 
 /** The line work posts when it ends because the question it waited on is gone (forgotten, or withdrawn). */

@@ -59,8 +59,9 @@ The message box stays free. Typed text goes straight to a job only when exactly 
 
 The window and the phone report whether the owner is here and reading, typing, or away. Reading is already tracked (`bots.chat.markRead`); typing is new.
 
-- While the owner types, no update they haven't seen posts: job reports, notices and wake-ups wait. The reply to their own message, which they watched stream, posts at once, and so does anything that needs them. The hold ends 10 seconds after the last typing signal, so a closed laptop never holds a bot forever. Held messages post right after the owner's message lands.
-- What the bot says or asks of its own accord follows [`bot-asks-one-thing.md`](bot-asks-one-thing.md): updates are quiet lines, and questions wait above the message box and come up one at a time. Output of schedules is never folded: the owner asked for it.
+- While the owner types, and until their message has its answer, no update they haven't seen posts: job reports, notices and wake-ups wait. The reply to their own message, which they watched stream, posts at once, and so does anything that needs them. The hold ends 10 seconds after the last typing signal when no message comes, and after two minutes at most, so a closed laptop or a long answer never holds a bot forever. Held messages post right after the answer.
+- What the owner read stays. Every finished text of the bot's turn is a message, in the place it was read, also when the owner writes meanwhile; the next answer follows it and never replaces it.
+- What the bot says or asks of its own accord follows [`bot-asks-one-thing.md`](bot-asks-one-thing.md): updates are messages like any other, and questions wait above the message box and come up one at a time.
 
 ### One honest internet monitor
 
@@ -93,7 +94,7 @@ Each slice merges on its own and leaves the app working. Slices 1 and 2 share no
 
 - Two jobs that both need the owner: one live bubble, and one item in the slot at a time. Answering leaves no buttons in the history.
 - Writing about something else while a chat question is open closes it, with no options left on screen.
-- Typing while a job is about to post holds it until the message is sent. A typed answer to the one waiting question moves the job on within a second, with no "Got it".
+- Typing while a job is about to post holds it until the message is answered. A typed answer to the one waiting question moves the job on within a second, with no "Got it".
 - Away while three jobs finish, then back: one grouped view and one notification. A scheduled digest still arrives as its own message.
 - 15 or more turns at once with the internet up: no "Waiting for internet". With the network off: one line, and work carries on when it is back.
 

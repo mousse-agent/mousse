@@ -185,6 +185,7 @@ import type { BotThreads, OwnerReplyState } from '../../shared/bots/personal/aut
 import { ownerRelayLine, type OwnerRelayPart, type OwnerRelayRow } from '../../shared/ownerRelay'
 import { MAX_RELAY_CARD_QUESTIONS, type ThreadRelayQuestions } from '../../shared/bots/personal/questions'
 import { BOT_COMPACTION_HOLD_MS, isBotRoomAbort, isBotWallAbort, type BotTurnDispatcher, type BotTurnSteer, type PreparedBotTurn } from '../bots/activation/dispatcher'
+import { turnWords } from '../bots/activity/statusLine'
 import { harnessAppError, isProviderTurnCap, isRetriesExhausted, PROVIDER_TURN_CAP, providerFailureText, type BindPolicy, type ExecutionBinding, type HarnessCaps, type HarnessDriverKind, type ProviderScope, type ProviderSelection, type RunPolicy, type TurnOrigin } from '../../shared/harness/types'
 import type { McpAttachmentProvider, McpToolBoundary } from '../run/mcp/MousseMcpServer'
 import { planWakeNotice, type NoticeContext } from '../run/delegation/notice'
@@ -3438,8 +3439,7 @@ export class OrchestratorService extends EventEmitter {
         return taken
       },
       accepted: (token) => {
-        const reply = assembler.replyBeforeSteer()
-        bot.accepted(token, reply?.content.trim() ? { messageId: reply.id, text: stripActionBlocks(reply.content) } : undefined)
+        bot.accepted(token, turnWords(this.liveMessagesForSave(threadId), runId))
         const spoken = spokenBotSteers.get(token)
         if (spoken) this.appToolTurns.update(runId, { spoken })
         spokenBotSteers.delete(token)
@@ -9607,7 +9607,7 @@ export class OrchestratorService extends EventEmitter {
       const settled = engine.getRun(payload.runId)
       if (!settled || (!TERMINAL_RUN_STATUSES.has(settled.status) && settled.status !== 'queued')) throw error
     } finally {
-      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}) })
+      dispatcher.settle(payload, { ...(text !== undefined ? { text } : {}), ...(messageId ? { messageId } : {}), ...(unanswered ? { unanswered: true } : {}), written: turnWords(this.liveMessagesForSave(payload.threadId), payload.runId) })
     }
   }
 
@@ -19436,6 +19436,7 @@ export class OrchestratorService extends EventEmitter {
       const deliveryPort = this.inTurn<TurnDeliveryPort>(session, turn, turnId, 'control', {
         register: (adapterDelivery) => delivery.register(adapterDelivery),
         atBoundary: () => delivery.atBoundary(),
+        writingReply: (writing) => delivery.writingReply(writing),
         providerOwned: (token, opts) => delivery.providerOwned(token, opts),
         taken: (token) => delivery.taken(token),
         consumed: (token) => delivery.consumed(token),

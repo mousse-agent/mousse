@@ -1,8 +1,10 @@
 import type { ChatMessage } from '../../../shared/types'
+import { stripActionBlocks } from '../../orchestrator/actions'
+import type { BotTurnWords } from '../activation/dispatcher'
 
 /**
  * What a bot says before a step of its turn ("Checking prices at Indian stores now"). In its owner's chat it is a message
- * of its own (`BotEngine.stepStarted`). Work's is its status line, beside the typing dots in its bubble until its report
+ * of its own (`turnWords`, `BotEngine.stepStarted`). Work's is its status line, beside the typing dots in its bubble until its report
  * comes. Its reply is written after its last step, so it is never either.
  */
 
@@ -34,6 +36,28 @@ export function wordsBeforeStep(messages: readonly ChatMessage[], posted: (messa
     return posted(message.id) ? undefined : message
   }
   return undefined
+}
+
+/** A row of a bot's thread as words its owner could read there; undefined for any other row, or one still being written. */
+function writtenWords(message: ChatMessage): BotTurnWords | undefined {
+  if (message.role !== 'assistant' || (message.kind !== undefined && message.kind !== 'message') || message.streaming || message.hidden) return undefined
+  const text = stripActionBlocks(message.content).trim()
+  return text ? { messageId: message.id, text, since: message.timestamp, ...(message.incomplete ? { cut: true as const } : {}) } : undefined
+}
+
+/** What the bot wrote in turn `turnId` (default: the newest one), oldest first. */
+export function turnWords(messages: readonly ChatMessage[], turnId = messages.at(-1)?.turnId): BotTurnWords[] {
+  const written: BotTurnWords[] = []
+  let reached = false
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]!
+    if (message.turnId === turnId) reached = true
+    // The turn began here: anything older is an earlier turn's.
+    else if (reached && message.turnId) break
+    const words = message.turnId === turnId ? writtenWords(message) : undefined
+    if (words) written.unshift(words)
+  }
+  return written
 }
 
 /** `words` as a status line: one line (whitespace folded), at most `BOT_STATUS_MAX_CHARS`. */

@@ -1,3 +1,4 @@
+import { assistantDisplayText } from '../../../shared/stoppedReply'
 import { streamingAppletPresentation } from '../../components/applets/streamPresentation'
 import type { ChatMessage, TurnEnd } from '../../../shared/types'
 import type { ThreadSenders } from '../../../shared/access'
@@ -420,11 +421,6 @@ export type TurnSenders = Readonly<ThreadSenders['senders']>
 /** `message` says who sent it (`user-message.tsx` shows it). */
 export const withSender = (message: UIMessage, sender: TurnSenders[string] | undefined): UIMessage =>
   sender ? { ...message, metadata: { ...(message.metadata as object | undefined), sentFrom: sender } } : message
-
-/** A reply's text as the transcript shows it: without the "(Stopped)" line a stopped reply ends with. */
-export function assistantDisplayText(content: string): string {
-  return content.replace(/(?:[ \t]*\r?\n)*[ \t]*\(Stopped\)\s*$/u, '')
-}
 
 /**
  * Why a Mousse line says its turn was cut off, or undefined when it says nothing of the kind. Lines written before

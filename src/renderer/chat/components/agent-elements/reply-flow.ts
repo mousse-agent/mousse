@@ -117,12 +117,13 @@ export function nextFlowStep(text: string, shown: number, target: number, size: 
  * `FLOW_IDLE_MS`, a last word that ends a sentence shows too (`quietEnd`). With Animation speed Off
  * or reduced motion the words show as they come, with no flow. Not flowing, it is the whole text.
  * A new `key` (another reply in the same place) starts the flow again from nothing, without remounting the caller.
+ * `arrived`: what is there on the first draw was there before it, and shows at once.
  */
-export function useFlowingText(text: string, flowing: boolean, key = ''): string {
+export function useFlowingText(text: string, flowing: boolean, key = '', arrived = false): string {
   const still = useMotionScale() === 0;
   const [, setStep] = useState(0);
   const state = useRef<{ key: string; shown: number; text: string; tick: number; idle: number; size: number; quiet: boolean } | null>(null);
-  state.current ??= { key, shown: 0, text, tick: 0, idle: 0, size: 0, quiet: false };
+  state.current ??= { key, shown: arrived ? flowEnd(text) : 0, text, tick: 0, idle: 0, size: 0, quiet: false };
   const s = state.current;
   if (s.key !== key) {
     window.clearTimeout(s.tick);

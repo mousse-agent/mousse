@@ -241,7 +241,7 @@ const personalBot = async () => {
 it('admits and runs a second saved ask through the bot, journal, orchestrator and gateway together', async () => {
   const { f, botId, chat, worked, workTurns } = await personalBot()
   try {
-    await chat('Compare drills and check the top choice.', async ({ save, create }) => {
+    const second = await chat('Compare drills and check the top choice.', async ({ save, create }) => {
       const [first, second] = save('Compare drills.', 'Check the top choice.')
       const a = await create({ ask: first, title: 'Compare drills', brief: 'Compare drills.' })
       const { threadId } = await worked(a.workId)
@@ -252,8 +252,11 @@ it('admits and runs a second saved ask through the bot, journal, orchestrator an
       expect(workTurns()[1]?.cwd).not.toBe(workTurns()[0]?.cwd)
       // It kept the whole of it: no child, and one report of its own.
       expect(d.engine.delegations.listForRootActivation(b.workId)).toEqual([])
-      expect(chatOf(f, botId).filter((message) => message.activationId === b.workId)).toHaveLength(1)
+      return b.workId
     })
+    // It shows once the chat turn that asked for it has answered.
+    await waitFor(() => chatOf(f, botId).some((message) => message.activationId === second), 'the second report')
+    expect(chatOf(f, botId).filter((message) => message.activationId === second)).toHaveLength(1)
   } finally {
     f.close()
   }

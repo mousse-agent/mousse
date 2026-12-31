@@ -28,7 +28,7 @@ import { expandComposerThreadChips } from '../lib/composerThreadChips'
 import { expandComposerBotChips, tagTypedBots } from '../lib/composerBotChips'
 import { expandComposerAttachmentChips } from '../lib/composerAttachmentChips'
 import { formatSentChip } from '../../shared/inlineAttachments'
-import { clearBotLiveReplies, noteBotReply, noteBots, noteBotStopAsked, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
+import { clearBotLiveReplies, dropEndedReplies, noteBotRead, noteBotReply, noteBots, noteThreadMessage, setBotLiveReplySources } from './botLiveReplies'
 import { adoptFilePreview } from '../components/bots/fileImageCache'
 import { copyRemotePictures, filesToSend, forgetFailedRemoteFiles, forgetRemoteBot, holdRemotePreview, isRemoteBot, onRemoteFileCopied, placeRemoteFiles, readRemoteCopy, recheckRemoteCopies, remoteBotPicturesOf, remoteWebPictureHash, resetRemoteBotFiles, setRemoteBotLookup, type RemoteFileRead } from './remoteBotFiles'
 import { againPictures, resetRemotePictures } from '../lib/remotePictures'
@@ -358,7 +358,7 @@ interface BotsState {
   answerAction(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotActionRefusal | null>
   /** The owner's Continue or Stop on what the bot holds for them (`BotSummary.chainHold`). Rejects with why it did nothing. */
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
-  answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[]): Promise<boolean>
+  answerQuestion(botId: string, questionId: string, answer: BotCardAnswer | BotCardAnswer[]): Promise<boolean>
   /** Skip in the needs-you slot: the question closes with no answer; true once it went through. */
   skipQuestion(botId: string, questionId: string): Promise<boolean>
   /**
@@ -942,8 +942,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
     // The thread serving the chat streams the reply as it is written (botLiveReplies.ts).
     const orchestrator = (window.mousse as Partial<typeof window.mousse> | undefined)?.orchestrator
     unsubscribe = [
-      orchestrator?.onThreadMessage?.(({ threadId, message }) => noteThreadMessage(threadId, message, true)),
-      orchestrator?.onThreadMessageUpdated?.(({ threadId, message }) => noteThreadMessage(threadId, message, false)),
+      orchestrator?.onThreadMessage?.(({ threadId, message }) => noteThreadMessage(threadId, message)),
+      orchestrator?.onThreadMessageUpdated?.(({ threadId, message }) => noteThreadMessage(threadId, message)),
       events.onChanged?.((event) => {
         // Only this computer's marks changed (from this window or another here): the list itself did not.
         if (event?.marks) {
@@ -957,12 +957,13 @@ export const useBotsStore = create<BotsState>((set, get) => {
           if (event.botId && reachAsked.has(event.botId)) void get().loadReach(event.botId)
           return
         }
-        void get().refresh()
+        const listed = get().refresh()
         // About, and a chat card that shows one of the bot's automations (`watchBotDetail`), read its runs again.
         if (event?.botId && (get().aboutOpen || detailWatchers.has(event.botId)) && get().details[event.botId]) void get().loadDetail(event.botId)
         // The window's service connection was opened again: a chat it holds reads its newest rows, which also fills
         // any it missed (#1042). With a bot named, only that bot's chat stream opened again (a bot of another computer).
-        if (event?.reread) for (const botId of event.botId ? [event.botId] : Object.keys(get().chats)) if (get().chats[botId]) void get().loadChat(botId)
+        // Then only what running turns still write is live there: what ended meanwhile is in those rows.
+        if (event?.reread) for (const botId of event.botId ? [event.botId] : Object.keys(get().chats)) if (get().chats[botId]) void Promise.all([listed, get().loadChat(botId)]).then(() => dropEndedReplies(botId))
         // A connection opened again let go of the other computers' chats this window showed: it holds them again.
         if (event?.reread && !event.botId) for (const botId of focusedRemote.keys()) void bots().focus(botId, true).catch(() => undefined)
         // What a chat here may tag on other computers (`reach`) is read again too, after a reconnect: every chat this
@@ -981,6 +982,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       events.onMessage?.((event) => { if (event?.botId && event.message) putMessages(event.botId, [event.message]) }),
       events.onActivity?.((event) => {
         if (!event?.botId) return
+        if (event.answers) noteBotRead(event.botId, event.activationId, event.answers)
         set((state) => ({
           live: { ...state.live, [event.botId]: { activationId: event.activationId, ...(event.chip ? { chip: event.chip } : {}) } },
           activity: event.chip ? { ...state.activity, [event.activationId]: event.chip } : withoutKey(state.activity, event.activationId),
@@ -1441,8 +1443,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       let attempt: (() => Promise<BotChatMessage>) | undefined
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        // "Other…" under one of the questions a message asked together says which one the words answer.
-        const sendOptions = { ...(options?.spoken ? { spoken: true as const } : {}), ...(replyTo?.questionId ? { questionId: replyTo.questionId } : {}), ...(admission.quotes ? { quotes: admission.quotes } : {}) }
+        const sendOptions = { ...(options?.spoken ? { spoken: true as const } : {}), ...(admission.quotes ? { quotes: admission.quotes } : {}) }
         attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(Object.keys(sendOptions).length ? [sendOptions] as const : []))
         // Sent again with the same request id while no answer comes, and ended in a bounded time (`botSendRetry.ts`).
         // A message with files is sent again only after an attempt failed, never beside one still going up.
@@ -1526,7 +1527,6 @@ export const useBotsStore = create<BotsState>((set, get) => {
 
     async stop(botId, activationId) {
       const owner = epoch
-      noteBotStopAsked(botId)
       try { await bots().stop(botId, activationId); if (owner === epoch) void get().refresh() } catch (cause) { fail(owner, cause, botId) }
     },
 
@@ -1593,12 +1593,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner === epoch) { void get().loadChat(botId); void get().refresh() }
       }
     },
-    async answerQuestion(botId, questionId, choice) {
+    async answerQuestion(botId, questionId, answer) {
       const owner = epoch
       set({ error: null })
       try {
-        // A tap is sent once: a second tap while it is on its way is the component's to hold off.
-        const { message, question } = await bots().answerQuestion(botId, questionId, choice, crypto.randomUUID())
+        // An answer is sent once: a second one while it is on its way is the component's to hold off.
+        const { message, question } = await bots().answerQuestion(botId, questionId, answer, crypto.randomUUID())
         if (owner !== epoch) return false
         putMessages(botId, question ? [question, message] : [message])
         void get().refresh()
@@ -1724,7 +1724,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return { memoryOpen: null, drafts: { ...state.drafts, [botId]: insertQuoteToken(draft, draft.length, draft.length, token).value } }
       })
       window.requestAnimationFrame(() => {
-        const field = document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')
+        const field = document.querySelector<HTMLTextAreaElement>('.bot-input-area .composer-input')
         field?.focus()
         field?.setSelectionRange(field.value.length, field.value.length)
       })
@@ -1958,8 +1958,8 @@ export const useBotsStore = create<BotsState>((set, get) => {
   }
 })
 
-// A live reply follows its bot's chat turn and its chat's messages: it goes once its message is posted.
-setBotLiveReplySources({ bots: () => useBotsStore.getState().bots, messages: (botId) => useBotsStore.getState().chats[botId]?.messages ?? [], sending: (botId) => useBotsStore.getState().pending[botId] ?? [] })
+// A live reply follows its bot's chat turn and its messages: its message takes its place.
+setBotLiveReplySources({ bots: () => useBotsStore.getState().bots, messages: (botId) => { const chat = useBotsStore.getState().chats[botId]; return chat ? [...chat.messages, ...chat.open] : [] } })
 useBotsStore.subscribe((state, previous) => { if (state.bots !== previous.bots || state.chats !== previous.chats) noteBots() })
 // A bot of another computer that leaves the list takes what this window kept of its files with it.
 useBotsStore.subscribe((state, previous) => {

@@ -143,7 +143,7 @@ describe('a prepared bot turn', () => {
     const [, input, , , opts] = runTurn.mock.calls[0] as [unknown, { content: string }, boolean, boolean, { source: string; runId: string; bot: { prompt: string } }]
     expect(input).toMatchObject({ content: 'Fix the footer', mode: 'agent' })
     expect(opts).toMatchObject({ source: 'bot', runId: effect.runId, bot: { prompt: 'Fix the footer' } })
-    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Footer fixed.' } }])
+    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Footer fixed.', written: [] } }])
   })
 
   it("the turn's own steer source is the engine's: the turn's delivery takes its notes, never the thread's queue", async () => {
@@ -168,7 +168,7 @@ describe('a prepared bot turn', () => {
     await execute(await queuedBotRun('bot-a'))
     runTurn.mockImplementationOnce(async () => ({ message: '[provider_turn_cap] Claude Code reached the most steps one turn may take.', actions: [], error: { code: 'provider_turn_cap', message: 'Claude Code reached the most steps one turn may take.' }, partial: 'Two picks so far.' }))
     await execute(await queuedBotRun('bot-b'))
-    expect(settled.map((entry) => entry.outcome)).toEqual([{}, { text: 'Two picks so far.' }])
+    expect(settled.map((entry) => entry.outcome)).toEqual([{ written: [] }, { text: 'Two picks so far.', written: [] }])
   })
 
   it("an owner's chat turn logs its wait from the owner's message, not from its run's request", async () => {
@@ -204,7 +204,7 @@ describe('a prepared bot turn', () => {
     )
     await execute(effect)
     expect(runTurn).toHaveBeenCalledTimes(1)
-    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Hello again.' } }])
+    expect(settled).toEqual([{ payload: expect.objectContaining({ runId: effect.runId }), outcome: { text: 'Hello again.', written: [] } }])
   })
 
   it('a "cleared" turn whose home context still holds history is refused before anything is sent', async () => {

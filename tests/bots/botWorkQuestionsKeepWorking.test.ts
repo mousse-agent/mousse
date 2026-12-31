@@ -120,6 +120,20 @@ describe('work that asks without waiting', () => {
   })
 })
 
+it('one reply to several it asked goes into the running turn as one note naming them all', async () => {
+  const { workId } = await handOff('Flat hunt', 'w1')
+  const work = await start(f, workId)
+  work.prepared.steer!.attached()
+  const { wait, ...flats } = FLATS
+  const { questionIds } = JSON.parse((await tool('question_ask', work.prepared, work.payload.threadId, { questions: [flats, { question: 'Which day?', choices: ['Saturday', 'Sunday'] }], wait })).text) as { questionIds: string[] }
+  const bubble = chatOf(f, botId).find((message) => message.questions && message.activationId === workId)!
+  await f.bots.service.chatSend({ botId, text: 'Flat B on Sunday', clientRequestId: 'both', replyTo: bubble.id })
+  const note = work.prepared.steer!.peek()!
+  expect(note).toContain(`[${questionIds.join(', ')}] Your owner answered your questions`)
+  expect(note.split('Flat B on Sunday')).toHaveLength(2)
+  for (const id of questionIds) expect(f.store.question(id)?.readAt).not.toBeNull()
+})
+
 describe('another device and work that runs', () => {
   const LAPTOP = `nod_${'8'.repeat(26)}` as NodeId
   const from = { node: LAPTOP }
