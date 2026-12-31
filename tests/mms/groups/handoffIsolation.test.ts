@@ -8,7 +8,6 @@ import { ChannelHandoffs } from '../../../src/mms/groups/handoffs/ChannelHandoff
 import { HandoffStore } from '../../../src/mms/groups/handoffs/handoffStore'
 import { WRITING } from '../../../src/mms/groups/handoffs/words'
 import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
-import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
 import { osVault } from './sealedFolder'
@@ -127,12 +126,11 @@ class FakeGroup {
 }
 
 let home: string, group: FakeGroup
-let responders: GroupResponders, handoffs: ChannelHandoffs, reads: ChannelReads, targets: GroupTargets, creators: GroupCreators
+let responders: GroupResponders, handoffs: ChannelHandoffs, reads: ChannelReads, creators: GroupCreators
 const vault = osVault()
 /** Every request to a model: whose, and all it was given. */
 let model: { name: string; given: string; writing: boolean }[]
 const ledger = () => new HandoffStore(join(home, 'handoffs'), 'p1', () => vault).load('acc', GROUP)
-const tasks = async () => (await targets.list(GROWTH.botId, { groupId: GROUP })).items
 
 /** What the CEO answers to a result, where that is not the end. */
 let next: string | undefined
@@ -153,10 +151,6 @@ async function start() {
   const owner = () => 'acc'
   const codec = () => vault
   reads = new ChannelReads({ groups: service, owner, root: join(home, 'access'), codec, changed: (groupId) => responders.permissionsChanged(groupId) })
-  targets = new GroupTargets({
-    groups: service, root: join(home, 'targets'), profileId: 'p1', owner, codec, home: (groupId, botId) => responders.home(groupId, botId),
-    manages: async () => ({ decision: { do: 'go' }, still: () => true })
-  })
   creators = new GroupCreators({
     profileId: 'p1', root: join(home, 'creators'), codec, owner, groups: service, changed: () => undefined,
     personal: (_groupId, botId) => names.get(botId)
@@ -173,8 +167,7 @@ async function start() {
     mayRead: ({ groupId, botId, channelId }) => reads.mayRead(groupId, botId, channelId),
     mayCarry: ({ groupId, botId, channelId }) => reads.mayCarry(groupId, botId, channelId),
     runsHere: (groupId, seat) => responders.listensAt(groupId, seat),
-    write: (groupId, botId, prompt, signal) => responders.write(groupId, botId, prompt, signal),
-    tasks: () => targets
+    write: (groupId, botId, prompt, signal) => responders.write(groupId, botId, prompt, signal)
   })
   const session = { mode: 'checked' as const, still: () => true, call: async () => ({}) }
   const deps: GroupRespondersDeps = {
@@ -221,13 +214,13 @@ const ask = async (text = 'Have Growth plan the spring campaign') => {
   await handoffs.kick(GROUP)
   await settled()
 }
-/** All that #growth, its bot, its tasks, the ledger and the isolated run ever got. */
+/** All that #growth, its bot, the ledger and the isolated run ever got. */
 const reached = async () => {
   // Looking must work while the Group is made to fail for the bots.
   const { before } = group
   group.before = () => undefined
   try {
-    return JSON.stringify([group.in(GROWTH.channelId), await tasks(), ledger(), model.filter((one) => one.writing || one.name === 'Growth')])
+    return JSON.stringify([group.in(GROWTH.channelId), ledger(), model.filter((one) => one.writing || one.name === 'Growth')])
   } finally {
     group.before = before
   }
@@ -243,7 +236,6 @@ beforeEach(async () => {
   group.write(DESIGN.channelId, `The new look is ${MARKER}`)
   group.write(GROWTH.channelId, 'Last spring we sent mails')
   await start()
-  await targets.setUp({ account: 'acc', groupId: GROUP, memberId: ME, opId: 'setup', items: [], views: [] }, () => true)
 })
 afterEach(() => {
   stop()
@@ -263,7 +255,6 @@ it('gives #growth its work, and nothing of what the CEO read in #design', async 
   expect(writing!.given).toContain('Last spring we sent mails')
   expect(writing!.given).not.toContain('Sealed words')
   expect(group.in(GROWTH.channelId).join()).toContain('Plan the spring campaign')
-  expect(await tasks()).toMatchObject([{ title: 'Plan the spring campaign', state: 'done' }])
   const back = group.in(CEO.channelId).filter((text) => text.includes('Handoff result'))
   expect(back).toEqual([expect.stringContaining('The campaign is planned')])
   expect(back.join()).not.toContain(MARKER)
@@ -300,7 +291,6 @@ it('refuses while somebody in #growth may not learn what the CEO reads', async (
   await route()
   await ask()
   await refused('not everyone there may read all that the bot reads')
-  expect(await tasks()).toEqual([])
 })
 
 it('leaves no trace of a private question, also after a retry and a restart', async () => {
@@ -333,7 +323,6 @@ it('leaves no trace of a private question, also after a retry and a restart', as
   await handoffs.kick(GROUP)
   await settled()
   expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
-  expect(await tasks()).toEqual([])
   expect(await reached()).not.toContain(PRIVATE)
   expect(model.some((one) => one.writing)).toBe(false)
 })
@@ -354,7 +343,6 @@ it.each<[string, () => unknown]>([
   await settled()
   expect(group.in(GROWTH.channelId)).toEqual(['Last spring we sent mails'])
   expect(JSON.stringify(ledger())).not.toContain('Plan the spring campaign')
-  expect(await tasks()).toEqual([])
 })
 
 /** An approved setup made this Group, and the CEO proposed it. */
@@ -371,7 +359,6 @@ it('lets the bot that made the Group tell #growth what it chose to, and nothing 
   expect(work).toContain(`Use ${MARKER}`)
   expect(work).not.toMatch(/I know|Have Growth plan/)
   expect(model.some((one) => one.writing)).toBe(false)
-  expect(await tasks()).toMatchObject([{ title: `Use ${MARKER}`, state: 'done' }])
   const back = group.in(CEO.channelId).filter((text) => text.includes('Handoff result'))
   expect(back).toEqual([expect.stringContaining('The campaign is planned')])
   expect(JSON.stringify([await reached(), back])).not.toContain(UNTOLD)
@@ -393,7 +380,6 @@ it.each<[string, () => void]>([
   await handoffs.kick(GROUP)
   await settled()
   await refused('no longer its owner’s say')
-  expect(await tasks()).toEqual([])
 })
 
 it.each([true, false])('goes from a check-in over a result to a second bot with no word of the owner in between (schedule still runs: %s)', async (still) => {

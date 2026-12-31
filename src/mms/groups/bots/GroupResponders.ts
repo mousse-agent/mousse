@@ -447,12 +447,6 @@ export class GroupResponders {
     return kept?.groupId === groupId ? kept.channelId : undefined
   }
 
-  /** The bots this computer runs that answer in that channel. Throws while they are not read yet. */
-  homes(groupId: string, channelId: string): string[] {
-    if (!this.account || this.account !== this.owner()) throw refusal('unavailable')
-    return [...this.runs].filter(([, { kept }]) => kept.groupId === groupId && kept.channelId === channelId).map(([botId]) => botId)
-  }
-
   /** Whether bots can be set up here now. */
   available(): boolean {
     try {

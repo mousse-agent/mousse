@@ -47,14 +47,6 @@ export type Origin = {
 }
 
 /**
- * The task that stands for the work among the shared ones: one for each, made under its ID by the same bot each time, and
- * only once the Group has the message. Work that is dropped before then leaves no task, and no word anywhere.
- * `want`: what it should say by now, and `said` what it says. It is dropped here once it says how the work ended, and
- * kept till then: `missing` has the code that the last try ended with.
- */
-export type TaskLink = { id: string; title: string; want: 'working' | 'done' | 'blocked'; note?: string; itemId?: string; said?: 'working'; missing?: string }
-
-/**
  * Work for one bot. `asking`: whoever may allow it is asked. `waiting`: to be posted. `sent`: its answer is awaited.
  * `settled`: it has a result or a reason.
  */
@@ -63,8 +55,6 @@ export type Item = {
   to: HandoffSeat
   /** Written for that channel alone (`ChannelHandoffs.write`). Absent until then, and gone once it is settled. */
   text?: string
-  /** What its task is called once the Group has the message. */
-  title?: string
   state: 'asking' | 'waiting' | 'sent' | 'settled'
   /** `to`: a manager by its bot ID, or the owner. It counts for this version of the reporting lines alone. */
   ask?: { to: string; version: number; digest: string; since: number }
@@ -109,8 +99,7 @@ export type KeptHandoffs = { v: 1; profile: string; account: string; groupId: st
   /** The setup steps that allowed a route. One that runs again brings back nothing its owner took away since. */
   allowed: string[]
   /** The newest ones. A message with a mark and no origin here is nobody's. */
-  origins: Origin[]
-  tasks: TaskLink[] }
+  origins: Origin[] }
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const FILE = /^[0-9a-f]{32}\.sealed$/
@@ -175,7 +164,7 @@ export class HandoffStore {
   }
 
   empty(account: string, groupId: string, memberId: string): KeptHandoffs {
-    return { v: 1, profile: this.profile, account, groupId, memberId, routes: [], allowed: [], hands: [], origins: [], tasks: [] }
+    return { v: 1, profile: this.profile, account, groupId, memberId, routes: [], allowed: [], hands: [], origins: [] }
   }
 
   private nameOf(account: string, groupId: string): string {
@@ -188,7 +177,7 @@ export class HandoffStore {
       if (typeof text !== 'string' || digest(text) !== sum) return undefined
       const kept = JSON.parse(text) as KeptHandoffs
       return kept.v === 1 && kept.profile === this.profile &&
-        [kept.routes, kept.allowed, kept.hands, kept.origins, kept.tasks].every(Array.isArray) ? kept : undefined
+        [kept.routes, kept.allowed, kept.hands, kept.origins].every(Array.isArray) ? kept : undefined
     } catch {
       return undefined
     }

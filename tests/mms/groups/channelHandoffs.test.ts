@@ -6,7 +6,6 @@ import { ChannelHandoffs, CONTINUES_ON, HANDOFFS_ON, type ChannelHandoffsDeps, t
 import { HandoffStore } from '../../../src/mms/groups/handoffs/handoffStore'
 import { createHandoffsSection } from '../../../src/mms/groups/handoffs/section'
 import { registerHandoffs } from '../../../src/mms/groups/handoffs/registerHandoffs'
-import { GroupTargets } from '../../../src/mms/groups/targets/GroupTargets'
 import type { HandlerContext } from '../../../src/mms/protocol/handlers'
 import { CHAT_CAPABILITY } from '../../../src/shared/chats'
 import { DomainHandlerRegistry, DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
@@ -78,7 +77,6 @@ let schedule: { id: string; revision: string } | undefined
 let told: { id: string; botId: string; group: string }[]
 let on: boolean, here: 'yes' | 'no' | 'later'
 let decide: ChannelHandoffsDeps['decide']
-let targets: GroupTargets | undefined
 let mayCarry: ChannelHandoffsDeps['mayCarry']
 /** What the isolated run writes, and all that it was given. */
 let written: string | undefined, prompts: string[]
@@ -98,7 +96,7 @@ const open = () => new ChannelHandoffs({
     asking: ({ text }) => (text.endsWith('(Scheduled message)') ? schedule ?? 'unknown' : undefined),
     stands: (_group, by) => by.id === schedule?.id && by.revision === schedule.revision
   }),
-  on, runsHere: () => here, decide: (...asked) => decide!(...asked), tasks: () => targets, codec: () => vault, now: () => now
+  on, runsHere: () => here, decide: (...asked) => decide!(...asked), codec: () => vault, now: () => now
 })
 const routeId = (from: Seat, to: Seat) => from.botId.slice(-16) + to.botId.slice(-16)
 const allow = (from: Seat, to: Seat) => handoffs.allow({ account: 'acc', groupId: GROUP, memberId: ME, opId: routeId(from, to) }, { from, to }, () => true)
@@ -148,7 +146,6 @@ beforeEach(async () => {
   on = true
   here = 'yes'
   decide = async () => undefined
-  targets = undefined
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
   handoffs = open()
   handoffs.start()
@@ -611,103 +608,7 @@ describe('a yes where the reporting lines want one', () => {
   })
 })
 
-describe('the task that stands for the work', () => {
-  let manages: (ask: { power: string }) => Promise<HandoffPermit>
-  const tasks = async () => (await targets!.list(DESIGN.botId, { groupId: GROUP })).items
-  beforeEach(async () => {
-    manages = async () => GO
-    targets = new GroupTargets({
-      groups: group as never, root: join(root, '..', 'targets'), profileId: 'p1', owner: () => account, codec: () => vault,
-      home: (_group, botId) => [CEO, DESIGN, SITE].find((seat) => seat.botId === botId)?.channelId, manages: (ask) => manages(ask), now: () => now,
-      creator: async (_group, botId) => {
-        const say = creator
-        return say?.botId === botId ? { version: say.version, still: () => creator === say } : undefined
-      }
-    })
-    await targets.setUp({ account: 'acc', groupId: GROUP, memberId: ME, opId: 'setup', items: [], views: [] }, () => true)
-  })
-
-  it('is one, made only once the message is there, through failed sends and a restart, and done with the result', async () => {
-    let sends = 0
-    const seen: number[] = []
-    group.before = async (method) => {
-      if (method !== 'groups.send') return
-      seen.push((await tasks()).length)
-      if (sends++ < 2) throw no('timeout')
-    }
-    written = 'Draw a logo\nin red'
-    await answer(question(CEO), block(DESIGN, 'x'))
-    await handoffs.kick(GROUP)
-    await restart()
-    expect(seen).toEqual([0, 0, 0])
-    expect(await tasks()).toMatchObject([{ title: 'Draw a logo in red', botId: DESIGN.botId, madeBy: { botId: CEO.botId }, state: 'working' }])
-    await answer(asQuestion(DESIGN, group.list()[0]), 'PRIVATE RESULT')
-    const [task] = await tasks()
-    expect(task).toMatchObject({ state: 'done' })
-    expect(task!.note).not.toContain('PRIVATE')
-    await restart()
-    expect(await tasks()).toEqual([task])
-  })
-
-  const missing = () => handoffs.missingIn(GROUP, [SITE.channelId, DESIGN.channelId, DESIGN.channelId])
-  const posts = () => group.list().filter((one) => one.channelId === DESIGN.channelId).length
-
-  it.each<[string, () => () => void]>([
-    ['refused', () => (manages = async () => refuse('not_in_line'), () => { manages = async () => GO })],
-    ['left to somebody else', () => (manages = async () => escalate('owner'), () => { manages = async () => GO })],
-    ['away at each try', () => {
-      const spy = vi.spyOn(targets!, 'create').mockRejectedValue(no('outcome_uncertain'))
-      return () => spy.mockRestore()
-    }]
-  ])('is known to be missing while making it is %s, also after a restart, and is one once that is over', async (_, fail) => {
-    const mend = fail()
-    const create = vi.spyOn(targets!, 'create')
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    expect([missing(), await tasks()]).toEqual([[DESIGN.channelId], []])
-    const tried = create.mock.calls.length
-    expect(tried).toBeLessThanOrEqual(3)
-    // No other work and no time tries it again, only word that something changed.
-    await handoffs.kick(GROUP)
-    expect(create).toHaveBeenCalledTimes(tried)
-    await handoffs.reconcile(GROUP)
-    expect(create.mock.calls.length).toBeGreaterThan(tried)
-    await restart()
-    await handoffs.reconcile(GROUP)
-    expect(missing()).toEqual([DESIGN.channelId])
-    create.mockRestore()
-    mend()
-    handoffs.recheck(GROUP)
-    await handoffs.kick(GROUP)
-    expect(await tasks()).toHaveLength(1)
-    expect((await tasks())[0]!.madeBy).toEqual({ botId: CEO.botId })
-    expect([missing(), posts()]).toEqual([[], 1])
-  })
-
-  it('needs no reporting line for the bot that made the Group, and stays missing once its owner ended that', async () => {
-    creator = { botId: CEO.botId, version: 1 }
-    permit = manages = async () => refuse('no_seat')
-    const create = vi.spyOn(targets!, 'create')
-    await answer(question(CEO), block(DESIGN, 'Draw a poster'))
-    expect(await tasks()).toMatchObject([{ title: 'Draw a poster', madeBy: { botId: CEO.botId }, state: 'working' }])
-    expect([missing(), create.mock.calls[0]![2]?.begun?.by]).toEqual([[], 'owner'])
-    await answer(asQuestion(DESIGN), 'Done')
-    // The follow-up is known for what it is, from the record and not from the turn that runs now.
-    await answer(asQuestion(CEO), block(DESIGN, 'Print it'))
-    expect(create.mock.lastCall![2]?.begun?.by).toBe('continued')
-    const before = [posts(), (await tasks()).length]
-
-    // It ends between the message and its task.
-    group.after = (method) => { if (method === 'groups.send') creator = undefined }
-    await answer(question(CEO), block(DESIGN, 'Hang it up'))
-    group.after = () => undefined
-    await handoffs.reconcile(GROUP)
-    await restart()
-    await handoffs.reconcile(GROUP)
-    expect(missing()).toEqual([DESIGN.channelId])
-    expect(create.mock.lastCall![2]).toBeUndefined()
-    expect([posts(), (await tasks()).length]).toEqual([before[0]! + 1, before[1]])
-  })
-
+describe('who the work is for, up to the moment the Group takes it', () => {
   /** The bot that made the Group gave Design work, and reads the result now. */
   const goingOn = async () => {
     creator = { botId: CEO.botId, version: 1 }
@@ -719,14 +620,12 @@ describe('the task that stands for the work', () => {
 
   it('is never for a bot of somebody else, which a follow-up is not offered and can not name', async () => {
     const q = await goingOn()
-    const heard = told()
     sites().ownerMemberId = ANN
     const { note, said } = await answer(q, block(SITE, 'Put it online'))
     expect(note).toContain(DESIGN.botId)
     expect(note).not.toContain(SITE.botId)
     expect(said).toContain('Not given to Site')
     expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
-    expect(heard).toEqual([])
   })
 
   const losses: [string, () => void][] = [
@@ -737,7 +636,6 @@ describe('the task that stands for the work', () => {
   it.each(losses.flatMap(([what, lose]) => (['the answer and the post', 'a failed send and its retry'] as const).map((when) => [what, when, lose] as const)))(
     'is not made, and nothing is sent, when the bot of a follow-up %s between %s', async (_what, when, lose) => {
       const q = await goingOn()
-      const heard = told()
       if (when === 'the answer and the post') {
         expect(await handoffs.note(q, group.info())).toContain(SITE.botId)
         const said = handoffs.take(q, block(SITE, 'KEPT WORDS'), group.info())
@@ -753,98 +651,14 @@ describe('the task that stands for the work', () => {
       }
       await restart()
       expect(group.list().some((one) => one.channelId === SITE.channelId)).toBe(false)
-      expect(heard).toEqual([])
       expect(JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))).not.toContain('KEPT WORDS')
     })
-
-  it('goes with the whole say over targets while its bot goes on with a real result, and with none after End', async () => {
-    const q = await goingOn()
-    manages = async () => refuse('no_seat')
-    const goesOn = handoffs.continues({ groupId: GROUP, messageId: q.messageId, text: q.text, botId: CEO.botId })!
-    // As `GroupResponders` gives it: its answer is held to the readers who were checked.
-    const turn = { begun: { by: 'continued' as const, still: goesOn.still }, carries: () => true }
-    const made = await targets!.create(CEO.botId, { opId: 'aim', groupId: GROUP, kind: 'target', botId: SITE.botId, title: 'Ten pages' }, turn)
-    if (!('itemId' in made)) throw new Error('not made')
-    const edit = async (more: { title?: string; due?: string; state?: 'dropped' }, expectedRevision: number) =>
-      targets!.change(CEO.botId, { opId: `edit-${expectedRevision}`, groupId: GROUP, itemId: made.itemId, expectedRevision, ...more }, turn)
-    await edit({ title: 'Twenty pages', due: '2027-03-31' }, 1)
-    expect(await edit({ state: 'dropped' }, 2)).toMatchObject({ item: { title: 'Twenty pages', due: '2027-03-31', state: 'dropped', botId: SITE.botId } })
-    // The same turn, once its owner ended that say.
-    creator = undefined
-    await expect(edit({ title: 'Mine' }, 3)).rejects.toThrow()
-    await expect(targets!.create(CEO.botId, { opId: 'more', groupId: GROUP, kind: 'target', botId: SITE.botId, title: 'More' }, turn)).rejects.toThrow()
-  })
-
-  it('of a question that is asked again stays as it is until the answer that is posted', async () => {
-    await answer(question(CEO), block(DESIGN, 'Make a page'))
-    const [before] = await tasks()
-    expect(before).toMatchObject({ state: 'working' })
-    const q = asQuestion(DESIGN)
-    await handoffs.note(q, group.info())
-    handoffs.take(q, block(SITE, 'x'), group.info())
-    handoffs.take(q, 'Nothing to pass on', group.info())
-    await handoffs.reconcile(GROUP)
-    expect(await tasks()).toEqual([before])
-    await answer(q, 'The page is made')
-    expect(await tasks()).toMatchObject([{ itemId: before!.itemId, state: 'done' }])
-  })
-
-  it('stays missing when its giver may never give it, and is made for it by nobody else', async () => {
-    manages = async () => refuse('not_in_line')
-    const create = vi.spyOn(targets!, 'create')
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    await answer(asQuestion(DESIGN), 'Done')
-    await handoffs.reconcile(GROUP)
-    expect(missing()).toEqual([DESIGN.channelId])
-    expect(new Set(create.mock.calls.map(([by]) => by))).toEqual(new Set([CEO.botId]))
-    expect(posts()).toBe(1)
-    // Its channel is gone, and with it every summary it could be missing from.
-    group.places.delete(DESIGN.channelId)
-    await handoffs.reconcile(GROUP)
-    expect(missing()).toEqual([])
-  })
-
-  it('is one when it was made and the answer was lost, and says how the work ended', async () => {
-    const real = targets!.create.bind(targets!)
-    const spy = vi.spyOn(targets!, 'create').mockImplementation(async (by, item) => {
-      await real(by, item)
-      throw no('unavailable')
-    })
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    expect([missing(), (await tasks()).length]).toEqual([[DESIGN.channelId], 1])
-    spy.mockRestore()
-    await answer(asQuestion(DESIGN), 'Done')
-    await handoffs.reconcile(GROUP)
-    expect(await tasks()).toMatchObject([{ state: 'done' }])
-    expect([missing(), posts()]).toEqual([[], 1])
-  })
-
-  it('is missing in no channel before the Group has the message, and can not be told while the ledger is closed', async () => {
-    expect(missing()).toEqual([])
-    group.before = (method) => { if (method === 'groups.send') throw no('offline') }
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    expect(missing()).toEqual([])
-    const locked = new ChannelHandoffs({
-      groups: group as never, root, profileId: 'p1', owner: () => account, permit: async () => GO, mayRead: async () => true, mayCarry: async () => true, write: async () => undefined, on: true, runsHere: () => 'yes', codec: () => osVault('someone else')
-    })
-    expect(() => locked.missingIn(GROUP, [DESIGN.channelId])).toThrow()
-    account = undefined
-    expect(missing).toThrow()
-  })
-
-  /** Every item the shared tasks ever told of, which is all that a rollup or a check-in can hear. */
-  const told = () => {
-    const items: unknown[] = []
-    targets!.onChange(({ item }) => items.push(item))
-    return items
-  }
 
   it.each<[string, () => void]>([
     ['somebody joined', () => { group.places.get(DESIGN.channelId)!.memberIds = [ME, ANN, hex(12)], group.revision = '6' }],
     ['reporting took the right away', () => { permit = async () => refuse('not_in_line') }],
     ['the route was taken away', () => void takeAway(CEO, DESIGN)]
   ])('leaves no word when %s before the Group took the message, also after tries and a restart', async (_, change) => {
-    const heard = told()
     written = 'KEPT WORDS'
     // The change comes right at the send, past every check but the Group's own.
     let once = false
@@ -859,86 +673,7 @@ describe('the task that stands for the work', () => {
     await restart()
     await handoffs.kick(GROUP)
     expect(group.list().some((one) => one.channelId === DESIGN.channelId)).toBe(false)
-    expect(heard).toEqual([])
-    expect(await tasks()).toEqual([])
     expect(JSON.stringify(new HandoffStore(root, 'p1', () => vault).load('acc', GROUP))).not.toContain('KEPT WORDS')
-  })
-
-  it('waits for the receipt, and is one when that was lost or never came before a restart', async () => {
-    const heard = told()
-    let sends = 0
-    group.after = (method) => { if (method === 'groups.send' && ++sends === 1) throw no('timeout') }
-    await answer(question(CEO), block(DESIGN, 'x'))
-    expect([group.list().length, heard.length]).toEqual([1, 0])
-    await handoffs.kick(GROUP)
-    expect([group.list().length, (await tasks()).length]).toEqual([1, 1])
-
-    // Mousse ends between the send and its receipt.
-    group.after = (method) => (method === 'groups.send' ? new Promise(() => undefined) : undefined)
-    const q = question(CEO)
-    handoffs.done(q, [handoffs.take(q, block(DESIGN, 'x'), group.info())])
-    await vi.waitFor(() => expect(group.list()).toHaveLength(2))
-    expect(await tasks()).toHaveLength(1)
-    group.after = () => undefined
-    await restart()
-    expect(group.list().filter((one) => one.channelId === DESIGN.channelId)).toHaveLength(2)
-    expect(await tasks()).toHaveLength(2)
-  })
-
-  it('is one for a peer too, and none at all where the owner approved no tasks', async () => {
-    permit = async ({ power }) => (power === 'handoff' ? GO : refuse('not_in_line'))
-    manages = async ({ power }) => (power === 'handoff' ? GO : refuse('not_in_line'))
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    expect(await tasks()).toMatchObject([{ madeBy: { botId: CEO.botId }, botId: DESIGN.botId }])
-    targets!.left(GROUP)
-    await answer(question(CEO), block(DESIGN, 'Draw more'))
-    expect(group.list()).toHaveLength(2)
-  })
-
-  it('is blocked when no answer comes, and what its bot said of it stands', async () => {
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    now += 60 * 60_000
-    await handoffs.kick(GROUP)
-    expect(await tasks()).toMatchObject([{ state: 'blocked', note: 'Not answered: it did not answer in time.' }])
-    await answer(question(CEO), block(DESIGN, 'Draw more'))
-    const more = (await tasks())[1]!
-    await targets!.change(DESIGN.botId, { opId: 'own', groupId: GROUP, itemId: more.itemId, expectedRevision: more.revision, state: 'dropped' })
-    await answer(asQuestion(DESIGN), 'Not worth it')
-    expect((await tasks())[1]).toMatchObject({ state: 'dropped' })
-  })
-
-  it('is written anew after it changed meanwhile, and once when the answer was lost', async () => {
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    const real = targets!
-    const change = real.change.bind(real)
-    let calls = 0
-    vi.spyOn(real, 'change').mockImplementation(async (by, edit) => {
-      calls++
-      if (calls === 1) await change(by, { opId: 'note', groupId: GROUP, itemId: edit.itemId, expectedRevision: edit.expectedRevision, note: 'Half done' })
-      const made = await change(by, edit)
-      if (calls === 2) throw no('unavailable')
-      return made
-    })
-    await answer(asQuestion(DESIGN), 'Done')
-    // Written once, though the word of it was lost: so it is not known to be up to date yet.
-    const [done] = await tasks()
-    expect(done).toMatchObject({ state: 'done', note: expect.stringContaining('Answered') })
-    expect(missing()).toEqual([DESIGN.channelId])
-    await handoffs.reconcile(GROUP)
-    expect(calls).toBe(2)
-    expect(await tasks()).toEqual([done])
-    expect(missing()).toEqual([])
-    // Trouble with the task posted nothing again.
-    expect(group.list()).toHaveLength(2)
-  })
-
-  it('stops being kept up once its bot lost its place, and holds no result back that may be shown', async () => {
-    await answer(question(CEO), block(DESIGN, 'Draw'))
-    vi.spyOn(targets!, 'read').mockRejectedValue(no('access_denied'))
-    const change = vi.spyOn(targets!, 'change')
-    await answer(asQuestion(DESIGN), 'Done')
-    expect(change).not.toHaveBeenCalled()
-    expect(group.list()[1]!.text).toContain('Done')
   })
 })
 
