@@ -31,15 +31,12 @@ describe('placement in a 1200 x 800 window', () => {
 
   // A web page is drawn over everything of the app's, so a toast under it can't be seen.
   const page = (left: number) => ({ top: 124, right: 1192, bottom: 792, left })
-  const floating = { top: 52, right: 1184, bottom: 284, left: 864 }
   it.each([
     ['left of a page in the panel', [composer(760, 350, 480)], [page(768)], 444, 12, 296, 740],
     ['left of it and above the message box', [composer(760)], [page(768)], 444, 108, 296, 644],
     ['beside a page in the widest panel', [composer(332)], [page(332)], 880, 108, 296, 644],
     ['with its narrowest room left of a page', [], [page(296)], 916, 12, 272, 740],
-    ['above a page with too little room to its left', [composer(94)], [page(102)], 12, 684, 296, 68],
-    ['under the floating browser', [], [floating], 12, 12, 296, 496],
-    ['left of the floating browser when a tall message box takes the room under it', [composer(1180, 350)], [floating], 348, 458, 296, 294]
+    ['above a page with too little room to its left', [composer(94)], [page(102)], 12, 684, 296, 68]
   ] as const)('%s', (_name, boxes, pages, right, bottom, width, maxHeight) => {
     expect(placeToasts(window, boxes, pages)).toMatchObject({ right, bottom, width, maxHeight })
   })

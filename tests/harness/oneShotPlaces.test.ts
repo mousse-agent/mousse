@@ -331,7 +331,8 @@ describe('releasePlace', () => {
     mkdirSync(outside)
     writeFileSync(join(outside, 'keep.txt'), 'keep')
     const place = reservePlace(profile, META)
-    rmSync(place.dir, { recursive: true })
+    // Moved, not removed: Linux can give the next folder the inode of a removed one, and then it is the same folder.
+    renameSync(place.dir, join(tempDir(), 'moved'))
     swap(place.dir, outside)
     writeFileSync(join(place.dir, 'other.txt'), 'other')
     expect(await releasePlace(place, undefined)).toMatchObject({ reaped: true, removed: false })

@@ -105,6 +105,42 @@ export function isReadGroupMessageText(value: unknown): value is string {
   return typeof value === 'string' && /\P{White_Space}/u.test(value) && !/\p{Cs}/u.test(value)
 }
 
+/**
+ * mousse-spaces#152 (docs/groups-wire-caps.md): what a Group's server takes past the old limits. `unbounded`: more mentions (and other
+ * counts); `longBody`: messages over 16K.
+ */
+export type GroupLimits = { unbounded: boolean; longBody: boolean }
+/**
+ * Owner device abilities desktop's readers accept past the old caps (mousse-spaces#243, #259). Sorted to match the client's reply.
+ */
+export const GROUP_DEVICE_ABILITIES = ['approvals-uncapped', 'bot-text-uncapped', 'receipts-uncapped'] as const
+export type GroupDeviceAbility = typeof GROUP_DEVICE_ABILITIES[number]
+/**
+ * Whether every enrolled device of this owner announced it reads approval cards or personal-bot text past the old caps.
+ */
+export type GroupUncapped = { approvals: boolean; botText: boolean }
+/** Mentions one message may hold where its Group does not take more (`GroupLimits.unbounded`). */
+export const GROUP_SEND_MENTIONS = 32
+/**
+ * Send mentions past `GROUP_SEND_MENTIONS` where the Group's live watch reports `limits.unbounded: true`.
+ * `mousse-spaces` writes and merges `mousse-spaces-message-mentions-v1` (pinned `stdio.rs` / `unbounded.rs` tests);
+ * desktop guards retries and downgrades in `GroupService` and `groupOutbox`.
+ */
+export const SEND_EXTRA_MENTIONS: boolean = true
+/**
+ * Mention limit for a message to a Group: `undefined` (no limit) when its live watch reports `limits.unbounded: true`
+ * and this build sends them (`extra`), otherwise `GROUP_SEND_MENTIONS`. Its text is checked as before: long bodies are a later stage.
+ */
+export const groupMentionLimit = (limits?: GroupLimits, extra: boolean = SEND_EXTRA_MENTIONS): number | undefined =>
+  extra && limits?.unbounded ? undefined : GROUP_SEND_MENTIONS
+/**
+ * Whether a message's mentions can be sent to its Group: checked against `groupMentionLimit`.
+ */
+export const groupMentionsFit = (mentions: number, limits?: GroupLimits, extra: boolean = SEND_EXTRA_MENTIONS) => {
+  const limit = groupMentionLimit(limits, extra)
+  return limit === undefined || mentions <= limit
+}
+
 // Rust str::trim uses Unicode White_Space. JS trim drops U+FEFF and misses
 // U+0085. Check the original scalar values without changing the signed text.
 export function isGroupMessageText(value: unknown): value is string {
@@ -429,6 +465,14 @@ export type GroupNotLive = { channelIds: string[]; reason: 'server_update' }
  */
 export type GroupWatchReply = Group & {
   revision?: string
+  /**
+   * mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits, on this watch, as
+   * the client heard it (`groupMentionsFit`). A hint for what is shown: the client checks every send itself. Absent: the old
+   * limits hold.
+   */
+  limits?: GroupLimits
+  /** Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps on this watch. */
+  uncapped?: GroupUncapped
   /** Absent when every channel asked for is covered. */
   notLive?: GroupNotLive
   channels: { channelId: string; head: string; maxRead?: string }[]
@@ -444,6 +488,10 @@ export type GroupWatchEvent =
   | (Group & { reason: 'revision'; revision: string; channelsAdded?: string[]; channelsRemoved?: string[] })
   // Another window's channel took a place: which channels are covered now, and which are not.
   | (Group & { reason: 'coverage'; channelIds: string[]; notLive?: GroupNotLive })
+  // mousse-spaces#152 (docs/groups-wire-caps.md): what this Group's server takes past the old limits changed. Absent: the old limits.
+  | (Group & { reason: 'limits'; limits?: GroupLimits })
+  // Owner device abilities changed on this Group's live watch. Absent: the old caps hold.
+  | (Group & { reason: 'uncapped'; uncapped?: GroupUncapped })
   // The watch stopped (`access_denied` after a removal, `unavailable` when the client or its connection went away).
   | (Group & { reason: 'ended'; error: string })
   // Who can read or ask, or a request, changed for this person: what to read again.

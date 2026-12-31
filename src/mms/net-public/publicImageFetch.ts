@@ -10,6 +10,9 @@ import { imageTypeOfBytes } from '../../shared/replyImages'
  * DNS answer must be public, and the connection is pinned to the address that was checked, so a rebinding answer finds
  * nothing. A redirect is a new hop with the same checks, a few at most, under one deadline for the whole read. The
  * body is read up to a cap and kept only when its first bytes are a PNG, JPEG, GIF or WebP (never SVG).
+ *
+ * A link's preview (`linkPreviews/`) is read by the same rules and, besides, only from the hosts it names
+ * (`publicSiteRead`, and `publicImageFetch` with `allow`): a redirect anywhere else is refused.
  */
 
 /** The largest picture kept from the web, the same cap as a picture in a bot's files folder. */
@@ -46,11 +49,63 @@ export function webPictureUrl(value: string, base?: URL): URL {
 }
 
 class ConnectionFailure extends Error {}
-type Hop = { kind: 'redirect'; location: string } | { kind: 'picture'; picture: WebPicture }
+type Hop = { kind: 'redirect'; location: string } | { kind: 'body'; bytes: Buffer }
 
-/** Reads `value` as a picture, or throws a `WebPictureError`. */
-export async function publicImageFetch(value: string, options: { signal?: AbortSignal; maxBytes?: number } = {}): Promise<WebPicture> {
-  const maxBytes = options.maxBytes ?? WEB_PICTURE_MAX_BYTES
+interface ReadRules {
+  accept: string
+  maxBytes: number
+  signal?: AbortSignal
+  /** The hosts every hop must be on; absent, any public one. */
+  allow?: (host: string) => boolean
+  /** Told each piece as it comes (`size`: all so far): why to stop, or that what came is enough. */
+  judge?: (piece: Buffer, size: number, soFar: () => Buffer) => WebPictureError | 'enough' | undefined
+}
+
+/** An AVIF picture by its first bytes. Only a link's preview takes one, and draws it again as WebP. */
+const isAvif = (bytes: Buffer): boolean => /^ftypavi[fs]$/.test(bytes.toString('latin1', 4, 12))
+
+/** Reads `value` as a picture, or throws a `WebPictureError`. `avif`: takes that type too. */
+export async function publicImageFetch(value: string, options: { signal?: AbortSignal; maxBytes?: number; allow?: (host: string) => boolean; avif?: true } = {}): Promise<WebPicture> {
+  const typeOf = (bytes: Buffer) => imageTypeOfBytes(bytes) ?? (options.avif && isAvif(bytes) ? 'image/avif' : undefined)
+  const notPicture = () => new WebPictureError('not_picture', 'That address is not a PNG, JPEG, GIF or WebP picture.')
+  let checked = false
+  const { bytes } = await publicRead(value, {
+    accept: 'image/png, image/jpeg, image/gif, image/webp',
+    maxBytes: options.maxBytes ?? WEB_PICTURE_MAX_BYTES,
+    ...(options.signal ? { signal: options.signal } : {}),
+    ...(options.allow ? { allow: options.allow } : {}),
+    judge: (_piece, size, soFar) => {
+      // Stop as soon as the first bytes say this is no picture a chat shows.
+      if (checked || size < 12) return undefined
+      checked = true
+      return typeOf(soFar()) ? undefined : notPicture()
+    }
+  })
+  const mimeType = typeOf(bytes)
+  if (!mimeType) throw notPicture()
+  return { bytes, mimeType }
+}
+
+/**
+ * The start of a page or answer of one of the sites `allow` names, read until `enough` says its text has what is
+ * wanted, or to its end; and the address it came from, after redirects. Throws a `WebPictureError`.
+ */
+export async function publicSiteRead(value: string, options: { allow: (host: string) => boolean; accept: string; maxBytes: number; enough?: (text: string) => boolean; signal?: AbortSignal }): Promise<{ text: string; url: string }> {
+  const { enough } = options
+  // What is looked for may lie across two pieces: each is read with the end of the one before.
+  let tail = ''
+  const { bytes, url } = await publicRead(value, {
+    accept: options.accept, maxBytes: options.maxBytes, allow: options.allow, ...(options.signal ? { signal: options.signal } : {}),
+    ...(enough ? { judge: (piece: Buffer) => {
+      const text = tail + piece.toString('latin1')
+      tail = text.slice(-256)
+      return enough(text) ? 'enough' as const : undefined
+    } } : {})
+  })
+  return { text: bytes.toString('utf8'), url }
+}
+
+async function publicRead(value: string, options: ReadRules): Promise<{ bytes: Buffer; url: string }> {
   const controller = new AbortController()
   const abort = () => controller.abort(new WebPictureError('unreachable', 'The read stopped.'))
   options.signal?.addEventListener('abort', abort, { once: true })
@@ -61,8 +116,9 @@ export async function publicImageFetch(value: string, options: { signal?: AbortS
   try {
     let url = webPictureUrl(value)
     for (let hop = 0; ; hop++) {
-      const result = await Promise.race([readHop(url, controller.signal, maxBytes), aborted])
-      if (result.kind === 'picture') return result.picture
+      if (options.allow && !options.allow(url.hostname)) throw new WebPictureError('blocked_address', 'That address is on a site this is not read from.')
+      const result = await Promise.race([readHop(url, controller.signal, options), aborted])
+      if (result.kind === 'body') return { bytes: result.bytes, url: url.href }
       if (hop >= WEB_PICTURE_MAX_REDIRECTS) throw new WebPictureError('refused', 'The picture moved too many times.')
       url = webPictureUrl(result.location, url)
     }
@@ -86,14 +142,14 @@ async function publicAddresses(hostname: string): Promise<Array<{ address: strin
   return addresses
 }
 
-async function readHop(url: URL, signal: AbortSignal, maxBytes: number): Promise<Hop> {
+async function readHop(url: URL, signal: AbortSignal, rules: ReadRules): Promise<Hop> {
   const hostname = url.hostname.replace(/^\[|\]$/g, '')
   const addresses = await publicAddresses(hostname)
   let lastError: unknown
   for (const pinned of addresses) {
     if (signal.aborted) throw signal.reason
     try {
-      return await requestPinned(url, hostname, pinned, signal, maxBytes)
+      return await requestPinned(url, hostname, pinned, signal, rules)
     } catch (error) {
       if (!(error instanceof ConnectionFailure)) throw error
       lastError = error
@@ -102,7 +158,7 @@ async function readHop(url: URL, signal: AbortSignal, maxBytes: number): Promise
   throw lastError instanceof Error ? new WebPictureError('unreachable', 'The picture could not be reached.') : lastError
 }
 
-function requestPinned(url: URL, hostname: string, pinned: { address: string; family: number }, signal: AbortSignal, maxBytes: number): Promise<Hop> {
+function requestPinned(url: URL, hostname: string, pinned: { address: string; family: number }, signal: AbortSignal, { accept, maxBytes, judge }: ReadRules): Promise<Hop> {
   return new Promise<Hop>((resolve, reject) => {
     let responded = false
     const req = https.request(
@@ -115,7 +171,7 @@ function requestPinned(url: URL, hostname: string, pinned: { address: string; fa
         agent: false,
         family: pinned.family,
         servername: isIP(hostname) ? undefined : hostname,
-        headers: { host: url.host, 'user-agent': 'Mousse', accept: 'image/png, image/jpeg, image/gif, image/webp' },
+        headers: { host: url.host, 'user-agent': 'Mousse', accept },
         signal,
         lookup: (_host, _options, callback) => callback(null, pinned.address, pinned.family)
       },
@@ -140,7 +196,6 @@ function requestPinned(url: URL, hostname: string, pinned: { address: string; fa
         }
         const chunks: Buffer[] = []
         let size = 0
-        let checked = false
         // Why it stopped is settled first: closing the response emits its own abort, which must not win.
         const fail = (error: WebPictureError) => {
           reject(error)
@@ -151,20 +206,15 @@ function requestPinned(url: URL, hostname: string, pinned: { address: string; fa
           size += chunk.length
           if (size > maxBytes) return fail(new WebPictureError('too_large', 'The picture is too large.'))
           chunks.push(chunk)
-          // Stop as soon as the first bytes say this is no picture a chat shows.
-          if (!checked && size >= 12) {
-            checked = true
-            if (!imageTypeOfBytes(Buffer.concat(chunks))) fail(new WebPictureError('not_picture', 'That address is not a PNG, JPEG, GIF or WebP picture.'))
-          }
+          const verdict = judge?.(chunk, size, () => Buffer.concat(chunks))
+          if (verdict === 'enough') {
+            resolve({ kind: 'body', bytes: Buffer.concat(chunks) })
+            res.destroy()
+          } else if (verdict) fail(verdict)
         })
         res.on('error', (error) => reject(signal.aborted ? signal.reason : error))
         res.on('aborted', () => reject(signal.aborted ? signal.reason : new WebPictureError('unreachable', 'The picture was cut off.')))
-        res.on('end', () => {
-          const bytes = Buffer.concat(chunks)
-          const mimeType = imageTypeOfBytes(bytes)
-          if (!mimeType) reject(new WebPictureError('not_picture', 'That address is not a PNG, JPEG, GIF or WebP picture.'))
-          else resolve({ kind: 'picture', picture: { bytes, mimeType } })
-        })
+        res.on('end', () => resolve({ kind: 'body', bytes: Buffer.concat(chunks) }))
       }
     )
     req.on('error', (error) => reject(signal.aborted ? signal.reason : !responded ? new ConnectionFailure(error.message, { cause: error }) : error))

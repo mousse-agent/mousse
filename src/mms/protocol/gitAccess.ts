@@ -243,6 +243,7 @@ export const GIT_ACCESS = {
   'providers.limitTrends': 'none',
   'providers.watchUsage': 'none',
   'usage.history': 'none',
+  'links.preview': 'none',
   'providers.getUsageFor': 'none',
   'providers.useLimitReset': 'none',
   'providers.setUsageProxyKey': 'none',

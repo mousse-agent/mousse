@@ -231,7 +231,10 @@ that tag in its answer asks that bot (`botAsks.ts`); people see `@` and the name
 bot gets only that answer, and answers only if both the person whose message began it and the owner of the bot that
 asks may ask it, checked again before it posts. The Group's server starts each bot at most once for one person's
 message, so bots can pass a question on (A to B to C) but never in a circle. This needs a Groups client that offers
-`groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before.
+`groups.bots.asks` and a server that has it too; without them a bot's mention asks nobody, as before. One message can
+ask any number of bots where the Group takes that, and 32 elsewhere. The bot is told so beforehand, and a message that
+tags more ends with how many were not asked. Which bots it asks is kept with the answer, so a retry never sends another list;
+only when the server refuses that many (`update_required`) and the client keeps nothing of it does the message go again with the first 32.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
@@ -239,6 +242,10 @@ The bot can catch up on mentions made while Mousse was closed. A personal bot ca
 login of its owner, so it goes on from the latest message and drops an answer that was not finished. Saving new settings or resuming starts
 from the latest message and skips older unanswered mentions. If a pause cannot be saved, retry it before
 quitting or the bot may run again at startup.
+
+While a Group changes, it can be impossible to tell for a moment whether somebody may ask a personal bot. Such a question
+is asked about again for up to 30 seconds. It is answered only with a clear yes now, and only when the bot's permissions are
+still the version that an earlier answer rested on, so an edit made after the question never lets it in. A no ends it at once.
 
 ### Tools of a personal bot
 

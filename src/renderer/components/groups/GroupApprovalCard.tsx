@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import type { ApprovalCard, ApprovalDecision } from '../../../shared/groupPermissions'
 import { AlertTriangle, FileText, X } from '../../lib/icons'
 import { changePermissions, permissionsChanged, showCard } from '../../stores/groupPermissions'
+import { useGroupsStore } from '../../stores/groupsStore'
 import { useServerAway } from './GroupAudience'
 import { willRead } from './readerWords'
 import { CANT_CONFIRM, readAtEnd, refusedWords } from './groupNotices'
@@ -33,6 +34,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
   const title = useId()
   const away = useServerAway()
   const { approvalId, digest, audience, groupId, state } = card
+  const approvalsUncapped = useGroupsStore((s) => s.uncapped.get(groupId)?.approvals === true)
   const ends = state === 'today' ? card.until : state === 'open' || state === 'nothing' ? card.expires : undefined
   useEffect(() => readAtEnd(groupId, 'approvals', ends), [groupId, ends])
   const settled = (answer: Awaited<ReturnType<typeof changePermissions<'groups.approvals.decide' | 'groups.approvals.revise' | 'groups.approvals.end'>>>, what: typeof waiting) => {
@@ -164,7 +166,7 @@ export function GroupApprovalCard({ card, me, botName }: { card: ApprovalCard; m
               {card.text}
             </div>
           ) : (
-            <textarea aria-label="Answer" value={editing} maxLength={4000} disabled={busy} onChange={(e) => setEditing(e.target.value)} />
+            <textarea aria-label="Answer" value={editing} maxLength={approvalsUncapped ? undefined : 4000} disabled={busy} onChange={(e) => setEditing(e.target.value)} />
           )}
           {!!card.files.length && (
             <ul className="group-approval-files" aria-label="Files">

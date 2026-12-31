@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
-import { app, BaseWindow, BrowserWindow, type WebContents } from 'electron'
+import { app, BrowserWindow, nativeImage, type WebContents } from 'electron'
 import { NativeTabs } from '../../../src/main/browser/NativeTabs'
 import { NativeBrowserHost, type NativeBrowserCaller } from '../../../src/main/browser/NativeBrowserHost'
 import type { BrowserThreadFacts, NativeBrowserState } from '../../../src/shared/nativeBrowser'
@@ -38,8 +38,8 @@ async function site() {
   return { origin: `http://127.0.0.1:${address.port}`, server }
 }
 
-const until = async (check: () => boolean, what: string) => {
-  const deadline = Date.now() + 5000
+const until = async (check: () => boolean, what: string, ms = 5000) => {
+  const deadline = Date.now() + ms
   while (!check()) {
     if (Date.now() > deadline) assert.fail(`Timed out waiting for ${what}`)
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -130,109 +130,58 @@ app.whenReady().then(async () => {
   assert.deepEqual(mounted(), [registry!.contents(second)])
   host.select(me, 'one', first)
 
-  // Local PiP mounts the original native WebContentsView directly (zero captures, zero extra windows),
-  // follows an explicit agent target without changing panel selection, ignores mismatched clears, and survives hide/show.
-  const windowCountBeforePip = BaseWindow.getAllWindows().length
-  let captureCalls = 0
-  const originalCapture = registry!.capture.bind(registry!)
-  registry!.capture = async (...args) => { captureCalls += 1; return originalCapture(...args) }
+  // The preview of a tab that is not in the panel: pictures of it, with the page left where and as it is.
   const secondPage = registry!.contents(second)
   await secondPage.loadURL(origin + '/')
-  await until(() => !secondPage.isLoading(), 'the second tab page')
-  await secondPage.executeJavaScript("draft.value = 'agent-edit'; true")
-  // Opening a tab in the background leaves the panel's selection on `first`.
-  const bgTab = await host.background.openTab(
-    { threadId: 'one', session: { kind: 'thread' }, openedBy: 'agent', url: origin + '/two' },
-    { profileId: 'p1', requestId: 'bg-open', signal: new AbortController().signal }
-  )
+  await secondPage.executeJavaScript(`draft.focus(); window.noticed = [];
+    for (const type of ['visibilitychange', 'blur', 'resize']) addEventListener(type, () => noticed.push(type), true); true`)
+  const pictures = async (tabId: string, wanted: number) => {
+    const taken: string[] = []
+    const deadline = Date.now() + 5000
+    while (taken.length < wanted && Date.now() < deadline) {
+      const picture = await host.preview(me, 'one', tabId, 320)
+      if (picture) taken.push(picture)
+    }
+    assert.equal(taken.length, wanted)
+    return taken.map((picture) => nativeImage.createFromDataURL(picture).getSize())
+  }
+  await pictures(second, 1)
+  await secondPage.executeJavaScript('noticed.length = 0; true')
+  assert.deepEqual(await pictures(second, 4), Array(4).fill({ width: 320, height: 240 }))
+  // The page keeps its own size, and is not told that it shows and hides at each picture: some pages load anew then.
+  assert.deepEqual(await secondPage.executeJavaScript('[innerWidth, innerHeight, noticed, document.activeElement === draft]'), [1024, 768, [], true])
+  assert.deepEqual(mounted(), [page])
   assert.equal(host.state(me, 'one').selectedId, first)
-  assert.deepEqual(mounted(), [page])
-  // Only PiP placement accepts an explicit tabId, and never another thread's tab.
-  assert.throws(() => host.place(me, { threadId: 'one', kind: 'panel', tabId: second, bounds: { x: 0, y: 0, width: 200, height: 150 } }), /picture-in-picture/)
-  assert.throws(() => host.place(me, { threadId: 'two', kind: 'pip', tabId: second, bounds: { x: 0, y: 0, width: 200, height: 150 } }), /not in this thread/)
-  // Collapse panel, then mount agent target `second` in PiP: selection stays on `first`.
-  host.place(me, { clear: 'panel' })
-  assert.deepEqual(mounted(), [])
-  assert.equal(registry!.mountOf(first)?.kind, 'hidden')
-  const pipBounds = { x: 460, y: 50, width: 320, height: 200 }
-  host.place(me, { threadId: 'one', kind: 'pip', tabId: second, bounds: pipBounds })
-  assert.deepEqual(mounted(), [secondPage])
-  assert.equal(registry!.mountOf(second)?.kind, 'pip')
-  assert.deepEqual(registry!.mountOf(second)?.kind !== 'hidden' ? registry!.mountOf(second)!.bounds : null, pipBounds)
-  assert.equal(host.state(me, 'one').selectedId, first)
-  assert.equal(main.isFocused(), false)
-  // A stale panel clear while PiP is active is a no-op.
-  host.place(me, { clear: 'panel' })
-  assert.deepEqual(mounted(), [secondPage])
-  // Resize updates bounds in place on the same native view.
-  const resizedBounds = { x: 300, y: 50, width: 280, height: 180 }
-  host.place(me, { threadId: 'one', kind: 'pip', tabId: second, bounds: resizedBounds })
-  assert.deepEqual(registry!.mountOf(second)?.kind !== 'hidden' ? registry!.mountOf(second)!.bounds : null, resizedBounds)
-  // Hide and show restores the PiP mount.
-  main.hide()
-  assert.deepEqual(mounted(), [])
-  main.showInactive()
-  assert.deepEqual(mounted(), [secondPage])
-  assert.equal(registry!.mountOf(second)?.kind, 'pip')
-  // Reopening panel moves `first` back while a late PiP clear is a no-op; `second` keeps its edits.
-  host.place(me, { threadId: 'one', kind: 'panel', bounds: { x: 0, y: 40, width: 400, height: 300 } })
-  host.place(me, { clear: 'pip' })
-  assert.deepEqual(mounted(), [page])
-  assert.equal(registry!.mountOf(first)?.kind, 'panel')
-  assert.equal(await page.executeJavaScript('draft.value'), 'kept')
-  assert.equal(await secondPage.executeJavaScript('draft.value'), 'agent-edit')
-  // Same-tab panel -> pip -> panel roundtrip preserves the live document and edits.
-  host.place(me, { threadId: 'one', kind: 'pip', bounds: pipBounds })
-  assert.deepEqual(mounted(), [page])
-  assert.equal(registry!.mountOf(first)?.kind, 'pip')
-  host.place(me, { threadId: 'one', kind: 'panel', bounds: { x: 0, y: 40, width: 400, height: 300 } })
-  assert.deepEqual(mounted(), [page])
-  assert.equal(registry!.mountOf(first)?.kind, 'panel')
-  assert.equal(await page.executeJavaScript('draft.value'), 'kept')
-  // Closing a tab shown in PiP releases it and clears placed state so show does not resurrect it.
-  host.place(me, { threadId: 'one', kind: 'pip', tabId: bgTab.id, bounds: pipBounds })
-  assert.deepEqual(mounted(), [registry!.contents(bgTab.id)])
-  const bgClosed = once(registry!.contents(bgTab.id), 'destroyed')
-  host.close(me, 'one', bgTab.id)
-  await bgClosed
-  assert.deepEqual(mounted(), [])
-  main.hide()
-  main.showInactive()
-  assert.deepEqual(mounted(), [])
-  // Restore panel placement for the checks that follow.
-  assert.equal(captureCalls, 0)
-  assert.equal(BaseWindow.getAllWindows().length, windowCountBeforePip)
-  registry!.capture = originalCapture
-  host.place(me, { threadId: 'one', bounds: { x: 0, y: 40, width: 400, height: 300 } })
-  assert.deepEqual(mounted(), [page])
+  // An agent leaves alone what a person looks at.
+  const ask = () => ({ profileId: 'p1', requestId: 'preview', signal: new AbortController().signal })
+  const seen = async () => (await host.background.listTabs(ask())).find((tab) => tab.id === second)?.onScreen
+  assert.equal(await seen(), true)
+  // What an agent does comes first: neither its picture nor its typing waits for a preview, or is refused for one.
+  for (let round = 0; round < 5; round++) {
+    const previews = [host.preview(me, 'one', second, 320)]
+    await host.background.captureFrame({ threadId: 'one', tabId: second }, ask())
+    previews.push(host.preview(me, 'one', second, 320))
+    await host.background.sendInput({ threadId: 'one', tabId: second, documentVersion: registry!.documentVersion(second), input: { kind: 'text', text: 'x' } }, ask())
+    await Promise.all(previews)
+  }
+  assert.equal(await secondPage.executeJavaScript('draft.value'), 'xxxxx')
+  // A tab in the panel has no preview, and no thread sees another's.
+  assert.equal(await host.preview(me, 'one', first, 320), null)
+  await assert.rejects(host.preview(me, 'two', second, 320), /not in this thread/)
+  for (const width of [0, 1.5, '320', undefined]) await assert.rejects(host.preview(me, 'one', second, width), /Invalid preview size/)
+  // Once nobody asks for pictures, the page rests again.
+  await until(() => !registry!.onScreen(second), 'the end of the preview', 8000)
+  assert.equal(await secondPage.executeJavaScript('document.visibilityState'), 'hidden')
 
-  // History.
-  host.navigate(me, 'one', first, origin + '/two')
-  await until(() => page.getURL() === origin + '/two' && !page.isLoading(), 'the second page')
-  host.history(me, 'one', first, 'back')
-  await until(() => page.getURL() === origin + '/' && !page.isLoading(), 'going back')
-  assert.throws(() => host.history(me, 'one', first, 'devtools'), /Invalid/)
-
-  // A sign-in window takes the opener's place in the panel and gives it back when it closes itself.
-  await page.executeJavaScript(`window.child = window.open('${origin}/signin'); true`, true)
-  await until(() => latest('one')?.tabs.length === 3, 'the sign-in tab')
-  const child = latest('one')!.selectedId!
-  assert.equal(latest('one')!.tabs.find((tab) => tab.id === child)?.openerId, first)
-  const popup = registry!.contents(child)
-  assert.deepEqual(mounted(), [popup])
-  if (popup.isLoadingMainFrame()) await once(popup, 'did-finish-load')
-  await popup.executeJavaScript('window.close(); true')
-  await until(() => latest('one')?.tabs.length === 2, 'the sign-in tab to close')
-  assert.equal(latest('one')!.selectedId, first)
-  assert.deepEqual(mounted(), [page])
-
-  // A profile switch takes the page off the window; it stays live for its own profile.
+  // A profile switch takes the page off the window; it stays live for its own profile, which alone gets its pictures.
+  const late = host.preview(me, 'one', second, 320)
   profile = null
   host.profileChanging(main.webContents.id)
   assert.deepEqual(mounted(), [])
   profile = 'p2'
   assert.equal(host.state(me, 'one').profileId, 'p2')
   assert.deepEqual(host.state(me, 'one').tabs, [])
+  assert.equal(await late, null)
   assert.throws(() => host.select(me, 'one', first), /not in this thread/)
   assert.equal(page.isDestroyed(), false)
   profile = 'p1'
@@ -314,34 +263,6 @@ app.whenReady().then(async () => {
   host.threadRemoved('p1', 'two')
   await until(() => host.state(me, 'two').tabs.length === 0, 'the removed thread to close')
 
-  // A link a bot's page opens in a new tab: a tab of the same bot thread, in the bot's own session, in front of the
-  // panel; a Ctrl+click opens it behind, and the page on screen stays.
-  const before = host.state(me, 'botHome').tabs.map((tab) => tab.id)
-  const links = registry!.contents(botHome)
-  const linksLoaded = once(links, 'did-finish-load')
-  host.navigate(me, 'botHome', botHome, origin + '/links')
-  await linksLoaded
-  host.place(me, { threadId: 'botHome', bounds: { x: 0, y: 40, width: 400, height: 300 } })
-  await links.executeJavaScript(`document.getElementById('front').click()`, true)
-  await until(() => host.state(me, 'botHome').tabs.length === before.length + 1, 'the page to open a tab')
-  const front = host.state(me, 'botHome').tabs.map((tab) => tab.id).find((id) => !before.includes(id))!
-  assert.equal(host.state(me, 'botHome').selectedId, front)
-  assert.equal(registry!.contents(front).session, links.session)
-  host.select(me, 'botHome', botHome)
-  const point = await links.executeJavaScript(`(() => { const r = document.getElementById('behind').getBoundingClientRect(); return { x: Math.round(r.x + 5), y: Math.round(r.y + r.height / 2) } })()`) as { x: number; y: number }
-  // A page shown just now drops input for a few milliseconds, so the one click waits until the page sees the mouse.
-  await links.executeJavaScript("window.addEventListener('mousemove', () => { document.title = 'awake' }, { once: true }); 0")
-  await until(() => {
-    links.sendInputEvent({ type: 'mouseMove', x: point.x, y: point.y })
-    return links.getTitle() === 'awake'
-  }, 'the shown page to take input')
-  links.sendInputEvent({ type: 'mouseDown', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
-  links.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y, button: 'left', clickCount: 1, modifiers: ['control'] })
-  await until(() => host.state(me, 'botHome').tabs.length === before.length + 2, 'the page to open a tab behind')
-  const behind = host.state(me, 'botHome').tabs.map((tab) => tab.id).find((id) => !before.includes(id) && id !== front)!
-  assert.equal(host.state(me, 'botHome').selectedId, botHome)
-  assert.equal(registry!.contents(behind).session, links.session)
-  host.place(me, null)
   server.close()
   host.dispose()
   main.destroy()

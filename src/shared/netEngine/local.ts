@@ -640,9 +640,19 @@ export const ENGINE_FEATURES = [
   // One Allow for chosen computers (account trust §16): `approval.answer {computers}`, `account.devices` labels,
   // `account.label`, `account.accept_shared`, and `approval.ended {by}` for a phone another computer allowed.
   'account-shared-allow',
-  'account-computers'
+  'account-computers',
+  // Groups across the account's computers; announced only while account trust is on.
+  'groups-slots'
 ] as const
 export type EngineFeature = (typeof ENGINE_FEATURES)[number]
+
+/** Keeps only the helper `hello` feature names known to this desktop build (`HelperConnection.features()`). */
+export function filterEngineFeatures(features: unknown): EngineFeature[] {
+  if (!Array.isArray(features)) return []
+  return features.filter((item): item is EngineFeature =>
+    (ENGINE_FEATURES as readonly unknown[]).includes(item)
+  )
+}
 
 /** How a connection carries its bytes, by the kind of its route. */
 export type NetEngineTransport = 'tcp' | 'ws' | 'ssh' | 'relay' | 'quic'

@@ -26,7 +26,7 @@ export type PlatformRequestMethod = keyof import('./groupResponders').ResponderC
   | 'devices.read' | 'devices.way' | 'devices.answer' | 'devices.ask' | 'devices.update' | 'devices.updateStatus'
   | SecretMethod
   | ComputerUseMethod
-  | SourceControlMethod | 'projects.setSettings' | 'projects.quickActions' | 'projects.open' | 'quickActions.get' | 'quickActions.change'
+  | SourceControlMethod | 'projects.setSettings' | 'links.preview' | 'projects.quickActions' | 'projects.open' | 'quickActions.get' | 'quickActions.change'
   | BugReportMethod
   | VoiceLearningMethod
   | 'workflows.list' | 'workflows.get' | 'workflows.getRevision' | 'workflows.create'

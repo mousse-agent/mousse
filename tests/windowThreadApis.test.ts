@@ -108,6 +108,7 @@ const WINDOW_LOCAL: Readonly<Record<string, string>> = {
   'nativeBrowser.control': 'Only a tab in this window can be taken over here.',
   'nativeBrowser.pick': 'Picks an element of a page in this window.',
   'nativeBrowser.place': 'Mounts a local view in this window.',
+  'nativeBrowser.preview': 'Pictures a tab in this Electron process.',
   'fileDrag.start': 'Drags a file of this computer out of the window.',
   'fileDrag.startComposerFile': 'Drags a file of this computer, attached in the composer, out of the window.',
   'pill.openThread': 'The pill asks the main window to show the thread; that window then reads it.',
@@ -124,7 +125,7 @@ const NOT_DRIVEN: Readonly<Record<string, string>> = {
   'applets.get': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.mount': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
   'applets.export': 'Needs the window that owns the applet host; reads applets.get with the thread (tests/appletPageGoneBackstop.test.ts).',
-  'extensions.setConnection': 'Registered via registerExtensionIpc; extensions stay on this computer (src/shared/bridge/routed.ts, tests/extensions/panelRuntimeSecurity.test.ts).'
+  'extensions.setConnection': 'Registered via registerExtensionIpc; another computer’s go through extensions:remote (tests/extensions/panelRuntimeSecurity.test.ts, tests/net/bridge/routed/remoteExtensions.test.ts).'
 }
 
 /** Gaps this check found that are not fixed yet: each is a follow-up of #2202 or names its own. Remove an entry once its API routes. */

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-/** How long the pointer rests on the rail before the closed sidebar peeks, so passing over it to click an icon doesn't. */
-export const RAIL_PEEK_INTENT_MS = 200
-/** Grace period so moving between the rail, the edge strip and the panel doesn't flicker. */
+/** How long the pointer rests on the rail or the window's right edge before it peeks, so passing over to click doesn't. */
+export const PEEK_INTENT_MS = 200
+/** Grace period so moving between the edge and the panel doesn't flicker. */
 export const PEEK_CLOSE_GRACE_MS = 150
 /** The slide-out runs before unmounting, so close animates like open does. */
 const PEEK_SLIDE_OUT_MS = 200
@@ -10,11 +10,11 @@ const PEEK_SLIDE_OUT_MS = 200
 type Timer = 'intent' | 'close' | 'unmount'
 
 /**
- * Hover-to-reveal for the closed threads sidebar. The edge strip and the panel open it at once; the rail opens it
- * after a short rest. It closes once the pointer has left all of them. `enabled` is false while the sidebar is
- * expanded or a rail page replaces the workspace.
+ * Hover-to-reveal for a closed panel at the window's edge: the threads sidebar and the thread's info card. `show` opens
+ * it at once (the sidebar's edge strip, the panel itself), `rest` after a short rest (the rail, the right edge). It
+ * closes once the pointer has left all of them. `enabled` is false while the panel is open, or has no place on screen.
  */
-export function useThreadsPeek(enabled: boolean) {
+export function useHoverPeek(enabled: boolean) {
   const [shown, setShown] = useState(false)
   const [closing, setClosing] = useState(false)
   const shownRef = useRef(false)
@@ -53,18 +53,18 @@ export function useThreadsPeek(enabled: boolean) {
     }, PEEK_CLOSE_GRACE_MS)
   }, [clear])
 
-  /** Pointer entered the rail: keep an open peek open, otherwise open after the intent delay. */
-  const enterRail = useCallback(() => {
+  /** The pointer came to a place that opens after a rest: keep an open peek open, otherwise open after the intent delay. */
+  const rest = useCallback(() => {
     if (!enabledRef.current) return
     if (shownRef.current) return show()
     clear('intent')
     timers.current.intent = window.setTimeout(() => {
       timers.current.intent = null
       show()
-    }, RAIL_PEEK_INTENT_MS)
+    }, PEEK_INTENT_MS)
   }, [clear, show])
 
-  /** A press on the rail is a click on an icon, not a request to peek. */
+  /** A press there is a click, not a request to peek. */
   const cancelIntent = useCallback(() => clear('intent'), [clear])
 
   useEffect(() => {
@@ -77,5 +77,5 @@ export function useThreadsPeek(enabled: boolean) {
 
   useEffect(() => () => clear('intent', 'close', 'unmount'), [clear])
 
-  return { open: shown && !closing, show, scheduleClose, enterRail, leaveRail: scheduleClose, cancelIntent }
+  return { open: shown && !closing, show, scheduleClose, rest, cancelIntent }
 }

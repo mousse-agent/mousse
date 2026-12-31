@@ -106,8 +106,9 @@ function card(value: unknown): ApprovalCard {
     typeof c.digest === 'string' && /^[a-f0-9]{64}$/.test(c.digest) && count(c.expires) && c.expires > 0 &&
     typeof c.canToday === 'boolean' && (!c.canToday || c.state === 'open'))
   approvalAudience(c)
+  // What is read back is taken at any size: a newer writer may send more than this one does (`prepareAnswer`, `revise` and `validation.ts` keep their limits).
   list(c.files)
-  requireValid(c.files.length <= 10 && visibleAnswer(c.text) && [...c.text].length <= 4000)
+  requireValid(visibleAnswer(c.text))
   for (const f of c.files) file(f)
   if (c.nothing !== undefined) {
     requireValid(['nothing', 'rejected'].includes(c.state) && ['not_found', 'failed', 'too_long', 'others_source'].includes(c.nothing) &&
@@ -148,7 +149,7 @@ function pending(value: unknown) {
 
 /** Profile-scoped, already verified by GroupService. No read-before-write:
  * an exact opId retry must still work after the card disappears from the list. */
-export function approvalHandlers(session: Session): GroupPermissionHandlers {
+export function approvalHandlers(session: Session, uncapped?: () => boolean): GroupPermissionHandlers {
   const handlers: GroupPermissionHandlers = {}
   const { lifetime } = session
   if (lifetime.aborted || !Array.isArray(session.methods)) return handlers
@@ -159,7 +160,8 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
       const current = () => !active.aborted && session.lifetime === lifetime &&
         Array.isArray(session.methods) && session.methods.includes(method)
       try {
-        requireValid(current() && validPermissionInput(method, input))
+        const flags = method === 'groups.approvals.revise' ? { approvals: uncapped?.() === true } : undefined
+        requireValid(current() && validPermissionInput(method, input, flags))
         if ('approvalId' in input) requireValid(id(input.approvalId))
         if (method === 'groups.approvals.revise') {
           const edit = input as GroupPermissionCalls['groups.approvals.revise'][0]
@@ -175,7 +177,7 @@ export function approvalHandlers(session: Session): GroupPermissionHandlers {
         return reply
       } catch (error) {
         const code = current() && error instanceof DomainRpcError &&
-          ['approval_void', 'expired', 'id_conflict', 'stale_revision', 'not_available', 'readers_changed'].includes(error.code)
+          ['approval_void', 'expired', 'id_conflict', 'stale_revision', 'not_available', 'readers_changed', 'limit'].includes(error.code)
           ? error.code : 'cannot_check'
         throw new DomainRpcError(code, 'Group approval unavailable.')
       }

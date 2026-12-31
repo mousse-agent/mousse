@@ -18,8 +18,7 @@ const TRANSCRIPT = `(() => {
   const box = log.getBoundingClientRect()
   let sender
   return [...log.querySelectorAll('article[data-message-id]')].map((row) => {
-    const own = row.classList.contains('from-person')
-    sender = own ? 'You' : (row.querySelector('.bot-from-name strong')?.textContent ?? (sender === 'You' ? undefined : sender))
+    sender = row.querySelector('.group-row-by strong')?.textContent ?? sender
     const words = row.querySelector('.group-message-text')
     const at = words.getBoundingClientRect()
     return { id: row.dataset.messageId, row: row.dataset.row, says: row.querySelector('[role="alert"]')?.innerText.split(' ·')[0], sender: sender ?? 'nobody named', text: words.innerText, waiting: !!row.querySelector('[aria-label="Sending"], [role="alert"]'),
@@ -76,7 +75,13 @@ export class Desktop {
     cpSync(join(root, 'out'), join(copy, 'out'), { recursive: true })
     symlinkSync(join(root, 'node_modules'), join(copy, 'node_modules'))
     const clients = 'native/spaces-client/target/package/mousse-spaces-client'
-    for (const [name, from] of [['package.json', join(root, 'package.json')], [ENTRY, join(root, ENTRY)], [clients, this.managed.client]]) {
+    const stamp = 'native/spaces-client/target/package/SPACES_COMMIT'
+    for (const [name, from] of [
+      ['package.json', join(root, 'package.json')],
+      [ENTRY, join(root, ENTRY)],
+      [clients, this.managed.client],
+      [stamp, join(root, stamp)]
+    ]) {
       mkdirSync(dirname(join(copy, name)), { recursive: true })
       copyFileSync(from, join(copy, name))
     }

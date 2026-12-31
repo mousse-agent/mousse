@@ -1,10 +1,12 @@
 import { useEffect, type KeyboardEvent } from 'react'
-import { ChevronDown, ChevronRight, Hash, Info, Lock, Plus, User, WifiOff } from '../../lib/icons'
+import { ChevronRight, Hash, Info, Lock, Plus, User, WifiOff } from '../../lib/icons'
 import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
 import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/groupCreations'
 import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
+import { ChatAvatar } from '../chats/ChatAvatar'
+import { Collapse } from '../ui/Collapse'
 import { DelayedLoader } from '../ui/DelayedLoader'
 import { useGroupPermissions, useOffered, usePrivateList } from '../../stores/groupPermissions'
 import { useServerAway } from './GroupAudience'
@@ -126,7 +128,6 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
         // Only offered, or never read here: nothing to unfold.
         const bare = !group.channels.length
         const unfolded = !bare && (filtering || expanded.has(groupId))
-        const Toggle = unfolded ? ChevronDown : ChevronRight
         // Nothing private is asked of one that can't answer.
         const answers = !bare && !discovered && !unreachable
         const unread = group.channels.reduce((sum, c) => sum + c.unread, 0)
@@ -145,11 +146,12 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 }
                 onClick={() => (bare ? void open(groupId, undefined, discovered ? undefined : 'group') : toggle(groupId))}
               >
-                {bare ? <Hash size={14} /> : <Toggle size={14} />}
+                {!bare && <ChevronRight size={14} />}
+                <ChatAvatar name={name} />
                 <span className="chat-list-name">{name}</span>
                 {unreachable && <span className="group-off">{unreachableWords(unreachable)}</span>}
                 {!unfolded && answers && <PrivateUnread groupId={groupId} />}
-                {!unfolded && unread > 0 && <small aria-label={unread + ' unread'}>{unread}</small>}
+                {!unfolded && unread > 0 && <small className="bot-row-unread" aria-label={unread + ' unread'}>{unread}</small>}
               </button>
               {waiting > 0 && (
                 <button
@@ -164,60 +166,59 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
               )}
               {!bare && <GroupMenu group={group} waiting={waiting} />}
             </div>
-            {unfolded && (
-              <div className="group-branches">
-                {channels.map((c) => {
-                  const selected =
-                    active && target?.groupId === groupId && target.channelId === c.channelId
-                  const Icon = c.isGeneral ? Hash : Lock
-                  return (
-                    <div
-                      className="group-line"
-                      data-selected={selected || undefined}
-                      key={c.channelId}
-                    >
-                      <button
-                        data-channel=""
-                        className="group-link"
-                        aria-label={'Open #' + c.name}
-                        aria-current={selected || undefined}
-                        onClick={() => void open(groupId, c.channelId)}
-                      >
-                        <Icon size={14} />
-                        <span>{c.name}</span>
-                        {notLive.get(groupId)?.has(c.channelId) && (
-                          <span className="group-not-live" role="img" aria-label="No live updates" title={NOT_LIVE}>
-                            <WifiOff size={12} />
-                          </span>
-                        )}
-                        {answers && <PrivateUnread groupId={groupId} channelId={c.channelId} />}
-                        {c.unread > 0 && (
-                          <small aria-label={c.unread + ' unread'}>{c.unread}</small>
-                        )}
-                      </button>
-                      <button
-                        className="settings-icon-btn group-info-icon"
-                        title="Channel info"
-                        aria-label={'Channel info for ' + c.name}
-                        onClick={() => void open(groupId, c.channelId, 'channel')}
-                      >
-                        <Info size={14} />
-                      </button>
-                    </div>
-                  )
-                })}
-                {offers({ edits, groups: listed }, 'groups.channels.create', groupId) && canCreate(group) && (
-                  <button
-                    className="group-link"
-                    disabled={!online}
-                    onClick={() => void openInGroup(groupId, 'create')}
+            <Collapse open={unfolded} animate={!filtering} className="group-branches" itemCount={channels.length}>
+              {channels.map((c) => {
+                const selected =
+                  active && target?.groupId === groupId && target.channelId === c.channelId
+                const Icon = c.isGeneral ? Hash : Lock
+                return (
+                  <div
+                    className="group-line"
+                    data-selected={selected || undefined}
+                    key={c.channelId}
                   >
-                    <Plus size={14} />
-                    Add channel
-                  </button>
-                )}
-              </div>
-            )}
+                    <button
+                      data-channel=""
+                      className="group-link"
+                      data-unread={c.unread > 0 || undefined}
+                      aria-label={'Open #' + c.name}
+                      aria-current={selected || undefined}
+                      onClick={() => void open(groupId, c.channelId)}
+                    >
+                      <Icon size={14} />
+                      <span>{c.name}</span>
+                      {notLive.get(groupId)?.has(c.channelId) && (
+                        <span className="group-not-live" role="img" aria-label="No live updates" title={NOT_LIVE}>
+                          <WifiOff size={12} />
+                        </span>
+                      )}
+                      {answers && <PrivateUnread groupId={groupId} channelId={c.channelId} />}
+                      {c.unread > 0 && (
+                        <small className="bot-row-unread" aria-label={c.unread + ' unread'}>{c.unread}</small>
+                      )}
+                    </button>
+                    <button
+                      className="settings-icon-btn group-info-icon"
+                      title="Channel info"
+                      aria-label={'Channel info for ' + c.name}
+                      onClick={() => void open(groupId, c.channelId, 'channel')}
+                    >
+                      <Info size={14} />
+                    </button>
+                  </div>
+                )
+              })}
+              {offers({ edits, groups: listed }, 'groups.channels.create', groupId) && canCreate(group) && (
+                <button
+                  className="group-link"
+                  disabled={!online}
+                  onClick={() => void openInGroup(groupId, 'create')}
+                >
+                  <Plus size={14} />
+                  Add channel
+                </button>
+              )}
+            </Collapse>
           </section>
         )
       })}
@@ -235,7 +236,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 aria-current={(failed && selected) || undefined}
                 onClick={show}
               >
-                <Hash size={14} />
+                <ChatAvatar name={name} />
                 <span className="chat-list-name">{name}</span>
                 {failed ? (
                   <span className="group-off">{why}</span>

@@ -218,8 +218,9 @@ interface QueueDriver {
  * chat. Dispatches up to `lookahead` segments ahead of playback with zero artificial start delay:
  * the first chunk plays the instant it finishes synthesizing.
  */
-function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDriver): { done: Promise<void>; notifyDrain: () => void } {
+function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDriver): { done: Promise<void>; notifyDrain: () => void; fail: (error: Error) => void } {
   let notifyDrain = (): void => undefined
+  let fail: (error: Error) => void = () => undefined
   const done = new Promise<void>((resolve, reject) => {
     if (driver.signal.aborted) {
       driver.onDispose?.()
@@ -266,6 +267,7 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
       }
     }
     notifyDrain = checkFinished
+    fail = settle
 
     const dispatch = (): void => {
       if (settled || chunks.length === 0) return
@@ -355,7 +357,7 @@ function runLocalQueue(initialChunks: readonly SpeechChunk[], driver: QueueDrive
       dispatch()
     }
   })
-  return { done, notifyDrain }
+  return { done, notifyDrain, fail }
 }
 
 /** Speaks `text` with a local model. Starts on the first ready chunk with zero artificial holdback. */
@@ -370,7 +372,7 @@ export function speakWithLocalModel(
   if (!model) return Promise.reject(new Error('This voice model is not available'))
   const chunks = chunksFor(model, text, speechOptions)
   if (chunks.length === 0) return Promise.resolve()
-  const player = new AudioQueuePlayer(options)
+  const player = new AudioQueuePlayer(options, (error) => queue.fail(error))
   const queue = runLocalQueue(chunks, {
     model,
     signal: options.signal,
@@ -420,7 +422,7 @@ export function speakWithLocalStream(modelId: LocalTtsModelId, pieces: AsyncIter
   const model = findLocalTtsModel(modelId)
   if (!model) return Promise.reject(new Error('This voice model is not available'))
   const segment = createStreamSegmenter()
-  const player = new AudioQueuePlayer(options)
+  const player = new AudioQueuePlayer(options, (error) => queue.fail(error))
   const queue = runLocalQueue([], {
     model,
     signal: options.signal,

@@ -91,7 +91,7 @@ export interface RoutedRow {
    * A change kept nowhere and safe to send again as it is, so it stays out of the ledger like a read: a thread browser's
    * hold (renewed every few seconds and answered with where it is) and its input (each carries its own number, which the
    * browser applies once), as a bot's browser's are, and getting a thread's agent ready (`thread.prepare`), where each
-   * call starts the same time again.
+   * call starts the same time again; a Google sign-in's start, which starts over.
    */
   live?: true
   /** Only a call that names an absolute `path` of the owner (`projects.open`, a clone's folder, browsing folders) may. */
@@ -119,6 +119,8 @@ export const ROUTED_PARENT_MESSAGE_METHOD = 'threads.parentMessage'
 export const ROUTED_SETTLE_PARENT_MESSAGE_METHOD = 'threads.settleParentMessage'
 
 const FOLDER = ['threadId', 'projectId'] as const
+/** One extension's connections. */
+const EXTENSION_CONNECTIONS: MethodRefs = { keys: 'routed', result: { threads: ['mutedThreadIds[]'], projects: ['projectOverrides[].projectId'], bots: ['bots[].botId'] } }
 const GEN = 'expectedJournalGeneration'
 const GIT_READ = ['workspaceGeneration', 'attempt'] as const
 const gitReadV2 = { version: 2, since: { workspaceGeneration: 2, attempt: 2 } }
@@ -302,7 +304,10 @@ export const ROUTED_DISPLAY_ONLY_KEYS: Readonly<Record<string, readonly string[]
  */
 export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = Object.freeze({
   'secrets.share': ['values'],
-  'secrets.requests.answer': ['value']
+  'secrets.requests.answer': ['value'],
+  'extensions.setSecret': ['value'],
+  'extensions.accounts.connectAppPassword': ['appPassword'],
+  'extensions.accounts.answerGoogleSignIn': ['code']
 })
 
 /**
@@ -1087,6 +1092,8 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'usage.history': read('computer', ['range', 'timeZone', 'provider'], KEYS, { via: 'backend', required: ['range'] }),
   // The Usage page's current limits of another computer, by account, as `usage.limits` answers a phone.
   'usage.limits': read('computer', [], KEYS, { via: 'backend' }),
+  // What a link in a message shows, for a phone: this computer asks the site (`LinkPreviews`).
+  'links.preview': read('computer', ['url'], KEYS, { via: 'backend', required: ['url'] }),
   // The Usage page's Limit trends of another computer: the 5-hour and weekly readings it kept, as its own page draws them.
   'providers.limitTrends': read('computer', ['range'], KEYS, { required: ['range'] }),
   'projects.list': read('computer', [], { keys: 'routed', result: { projects: ['projects[].id'] } }),
@@ -1142,6 +1149,51 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.local.connect': write('computer', ['address', 'apiKey', 'allowCleartext', 'hosted'], KEYS, { required: ['address'], version: 2, since: { hosted: 2 } }),
   'providers.local.setModel': write('computer', ['providerId', 'modelId', 'window'], KEYS, { required: ['providerId', 'modelId', 'window'] }),
   'providers.local.checkTools': write('computer', ['providerId', 'modelId'], KEYS, { required: ['providerId', 'modelId'] }),
+
+  // ---------------------------------------------------------------- extensions of the computer
+  // The Extensions page of another computer: what is installed there, its marketplace, and each extension's accounts, bots
+  // and settings, kept and run there. Every one needs Full (`AccessGate`), the reads too. A key, an app password or a
+  // Google sign-in travels in its call only and is saved on the owner; answers never hold one. A package file is
+  // installed only at a window of the computer itself: a routed install names a marketplace listing.
+  // `extensions.changes` moves on whenever something of it changed there, so an open page knows to read again.
+  'extensions.changes': read('computer', [], 'none', { via: 'domain' }),
+  'extensions.list': read('computer', [], { keys: 'routed', result: { bots: ['extensions[].connectedBotIds[]'] } }, { via: 'domain' }),
+  'extensions.catalog': read('computer', ['registryId', 'query', 'cursor'], KEYS, { via: 'domain' }),
+  'extensions.media': read('computer', ['extensionId', 'registryId'], KEYS, { via: 'domain', required: ['extensionId'] }),
+  // Fetches the catalogs there again: it changes no setting and may be sent twice, so nothing of it is kept.
+  'extensions.syncCatalog': read('computer', ['registryId', 'due'], KEYS, { via: 'domain' }),
+  'extensions.install': write('computer', ['registryId', 'extensionId', 'version', 'approvedAuthority'], KEYS, { via: 'domain', required: ['registryId', 'extensionId', 'approvedAuthority'] }),
+  'extensions.update': write('computer', ['extensionId', 'expectedGeneration', 'approvedAuthority', 'expectedSha256'], KEYS, { via: 'domain', required: ['extensionId', 'expectedGeneration'] }),
+  'extensions.setEnabled': write('computer', ['extensionId', 'expectedGeneration', 'enabled'], KEYS, { via: 'domain', required: ['extensionId', 'expectedGeneration', 'enabled'] }),
+  'extensions.rollback': write('computer', ['extensionId', 'expectedGeneration'], KEYS, { via: 'domain', required: ['extensionId', 'expectedGeneration'] }),
+  'extensions.uninstall': write('computer', ['extensionId', 'expectedGeneration', 'removeData'], KEYS, { via: 'domain', required: ['extensionId', 'expectedGeneration', 'removeData'] }),
+  'extensions.addRegistry': write('computer', ['name', 'catalogUrl', 'signatureUrl', 'publicKeys'], KEYS, { via: 'domain', required: ['name', 'catalogUrl', 'publicKeys'] }),
+  'extensions.removeRegistry': write('computer', ['registryId'], KEYS, { via: 'domain', required: ['registryId'] }),
+  // One extension's connections: the projects it is turned on or off in, the threads it is muted in, the bots it serves.
+  'extensions.connections': read('computer', ['extensionId'], EXTENSION_CONNECTIONS, { via: 'domain', required: ['extensionId'] }),
+  'extensions.setConnection': write(
+    'computer',
+    ['extensionId', 'kind', 'threadPolicy', 'projectId', 'enabled', 'threadId', 'muted', 'botId', 'connected', 'accounts'],
+    { ...EXTENSION_CONNECTIONS, params: { threads: ['threadId'], projects: ['projectId'], bots: ['botId'] } },
+    { via: 'domain', required: ['extensionId', 'kind'] }
+  ),
+  // An extension names its own settings: one called `projectId` is its text, never a project of Mousse, so no key rule.
+  'extensions.settings': read('computer', ['extensionId'], 'none', { via: 'domain', required: ['extensionId'] }),
+  'extensions.updateSettings': write('computer', ['extensionId', 'values'], 'none', { via: 'domain', required: ['extensionId', 'values'] }),
+  'extensions.setSecret': write('computer', ['extensionId', 'slot', 'value'], KEYS, { via: 'domain', required: ['extensionId', 'slot', 'value'] }),
+  'extensions.deleteSecret': write('computer', ['extensionId', 'slot'], KEYS, { via: 'domain', required: ['extensionId', 'slot'] }),
+  'extensions.accounts.list': read('computer', ['extensionId', 'key'], 'none', { via: 'domain', required: ['extensionId', 'key'] }),
+  'extensions.accounts.checkStatus': read('computer', ['extensionId', 'key'], 'none', { via: 'domain', required: ['extensionId', 'key'] }),
+  // Sign in with Google for an account there, in the browser here: this computer listens for the browser (`callback`, its
+  // port and state) and the owner makes the consent address and keeps the PKCE verifier. The start is kept nowhere, since
+  // it carries the person's key: one sent twice only starts over. `answerGoogleSignIn` brings the browser's code, which
+  // the owner trades and saves the account.
+  'extensions.accounts.startGoogleSignIn': write('computer', ['extensionId', 'key', 'attemptId', 'keyJson', 'clientId', 'clientSecret', 'email', 'callback'], 'none', { via: 'domain', durable: false, live: true, required: ['extensionId', 'key', 'attemptId', 'callback'] }),
+  'extensions.accounts.answerGoogleSignIn': write('computer', ['extensionId', 'key', 'attemptId', 'code'], 'none', { via: 'domain', required: ['extensionId', 'key', 'attemptId', 'code'] }),
+  'extensions.accounts.connectAppPassword': write('computer', ['extensionId', 'key', 'attemptId', 'email', 'appPassword'], 'none', { via: 'domain', required: ['extensionId', 'key', 'attemptId', 'email', 'appPassword'] }),
+  'extensions.accounts.cancelConnect': write('computer', ['extensionId', 'attemptId'], 'none', { via: 'domain', required: ['extensionId', 'attemptId'] }),
+  'extensions.accounts.setDefault': write('computer', ['extensionId', 'key', 'email'], 'none', { via: 'domain', required: ['extensionId', 'key', 'email'] }),
+  'extensions.accounts.remove': write('computer', ['extensionId', 'key', 'email'], 'none', { via: 'domain', required: ['extensionId', 'key', 'email'] }),
   'skills.list': read('computer', [], KEYS),
   'skills.read': read('computer', ['skillId'], KEYS, { required: ['skillId'] }),
   'github.status': read('computer', [], KEYS),
@@ -1669,7 +1721,7 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
   },
   {
     prefixes: ['extensions.'],
-    reason: 'Extensions install and run code on the computer itself; only a person at a window of that computer installs, connects or configures one.'
+    reason: 'A package file and an extension’s side panels belong to a window of the computer itself; the rest of the Extensions page is routed.'
   },
   {
     prefixes: ['voiceLearning.'],

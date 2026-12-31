@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { readChannelAudience, validHostedInput, validInput, validPermissionInput, validPrivateOpenReply, validReply, validWatchAck, watchEvent } from '../../../src/mms/groups/validation'
-import { HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
+import { GROUP_SEND_MENTIONS, groupMentionLimit, groupMentionsFit, HOSTED_GROUP_METHODS, type GroupSend } from '../../../src/shared/groups'
 
 const groupId = 'a'.repeat(32)
 const memberId = 'b'.repeat(32)
@@ -83,11 +83,12 @@ describe('Groups v1 validation', () => {
     expect(validInput('groups.send', send)).toBe(true)
     const bots = Array.from({ length: 32 }, (_, n) => n.toString(16).padStart(32, '0'))
     expect(validInput('groups.send', { ...send, mentions: bots })).toBe(true)
+    // How many a Group takes is checked as it is sent (`groupMentionsFit`), not by the shape of the call.
+    expect(validInput('groups.send', { ...send, mentions: [...bots, botA] })).toBe(true)
     for (const patch of [
       { mentions: undefined },
       { mentions: ['@Helper'] },
       { mentions: [botA, botA] },
-      { mentions: [...bots, botA] },
       { mentions: new Array(1) },
       { mentions: Object.defineProperty([], 0, { enumerable: true, get: () => botA }) },
       { mentions: Object.assign([botA], { extra: true }) },
@@ -370,9 +371,23 @@ describe('what is read back, at any size', () => {
     const long = { ...message, text: 'x'.repeat(40_000), botId: botA, mentions: ids(40, 'f') }
     expect(validReply('groups.open', channel, { ...channel, head: message.sequence, messages: [long] })).toBe(true)
     expect(watchEvent({ ev: 'groups.changed', ...channel, reason: 'message', head: '9', mentions: ids(40, 'f') })).not.toBeNull()
-    // What this computer writes stays within what every reader takes until all of them read more.
+    // What this computer writes stays within what every reader takes: long bodies are a later stage.
     expect(validInput('groups.send', { ...send, text: long.text })).toBe(false)
-    expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(false)
+    // Mentions past 32 only where the Group takes them (`GroupService.call` checks), and when that stage is on.
+    expect(validInput('groups.send', { ...send, mentions: ids(33, 'f') })).toBe(true)
+    expect(groupMentionLimit()).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionLimit({ unbounded: true, longBody: true }, false)).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionLimit({ unbounded: true, longBody: false }, true)).toBeUndefined()
+    expect(groupMentionLimit({ unbounded: true, longBody: true })).toBeUndefined()
+    expect(groupMentionLimit({ unbounded: false, longBody: true }, true)).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionLimit(undefined, true)).toBe(GROUP_SEND_MENTIONS)
+    expect(groupMentionsFit(32)).toBe(true)
+    expect(groupMentionsFit(33)).toBe(false)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: true }, false)).toBe(false)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: true })).toBe(true)
+    expect(groupMentionsFit(40, { unbounded: true, longBody: false }, true)).toBe(true)
+    expect(groupMentionsFit(40, { unbounded: false, longBody: true }, true)).toBe(false)
+    expect(groupMentionsFit(40, undefined, true)).toBe(false)
   })
 
   it('takes a Group with more than 256 channels, and a watch of all of them', () => {
@@ -381,5 +396,23 @@ describe('what is read back, at any size', () => {
     const channelIds = channels.map((c) => c.channelId)
     const watch = { groupId, channels: channelIds.map((channelId) => ({ channelId, head: '1' })) }
     expect(validWatchAck({ groupId, channelIds }, watch)).toBe(true)
+  })
+
+  it('lifts about and revise text caps only when the matching uncapped flag is true', () => {
+    const baseRights = {
+      groupId, botId: botA, expectedVersion: 1, rolesVersion: 1, opId: 'save-1', skills: [],
+      abilities: [{ abilityId: 'answer', version: 1, to: [{ kind: 'everyone' as const }] }]
+    }
+    const longAbout = 'a'.repeat(2001)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout })).toBe(false)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout }, { botText: false })).toBe(false)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout }, { botText: true })).toBe(true)
+    expect(validPermissionInput('groups.rights.save', { ...baseRights, about: longAbout + '\u0000' }, { botText: true })).toBe(false)
+
+    const baseRevise = { approvalId: 'ap-1', opId: 'rev-1', digest: 'a'.repeat(64) }
+    const longText = 'x'.repeat(4001)
+    expect(validPermissionInput('groups.approvals.revise', { ...baseRevise, text: longText })).toBe(false)
+    expect(validPermissionInput('groups.approvals.revise', { ...baseRevise, text: longText }, { approvals: false })).toBe(false)
+    expect(validPermissionInput('groups.approvals.revise', { ...baseRevise, text: longText }, { approvals: true })).toBe(true)
   })
 })

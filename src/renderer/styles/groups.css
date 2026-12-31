@@ -55,6 +55,8 @@
 }
 .group-link small {
   margin-left: auto;
+}
+.group-link[data-unread] {
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -72,6 +74,8 @@
 }
 .group-link > .group-unread-private {
   display: inline-flex;
+  font-weight: 600;
+  color: var(--text-primary);
   flex: none;
   align-items: center;
   gap: 2px;
@@ -117,8 +121,6 @@
 }
 .group-branches {
   margin: 0 0 8px 22px;
-  padding-left: 12px;
-  border-left: 1px solid var(--ui-line);
   color: var(--text-secondary);
 }
 .group-branches > .group-link {
@@ -129,6 +131,7 @@
     opacity: 0;
   }
 }
+/* A role, as a circle beside people's. */
 .group-initial,
 .group-symbol {
   display: inline-flex;
@@ -139,11 +142,10 @@
   flex: none;
   background: color-mix(in srgb, var(--accent) 15%, transparent);
   color: var(--text-primary);
-  border-radius: var(--ui-control-radius);
+  border-radius: 50%;
 }
 .group-symbol {
   color: var(--accent);
-  box-shadow: var(--ui-specular);
 }
 .group-workspace.chat-workspace {
   flex-direction: row;
@@ -194,7 +196,6 @@
 .group-identity .group-symbol {
   width: 56px;
   height: 56px;
-  border-radius: 16px;
 }
 .group-identity p,
 .group-picker small,
@@ -585,52 +586,6 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 .group-bots .settings-group-rows > :first-child {
   border-top: 0;
 }
-/* Group channel messages reuse bot chat bubble and action bar styling (bots.css). */
-.group-transcript {
-  --bot-text: 1rem;
-  --bot-meta: 12.5px;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  width: 100%;
-  box-sizing: border-box;
-  overflow-x: hidden;
-}
-.group-transcript .chat-participant-message {
-  margin-block: 0;
-}
-.group-transcript .chat-participant-message.is-group-start {
-  margin-top: 16px;
-}
-.group-transcript .chat-participant-message:not(.is-group-start) {
-  margin-top: 3px;
-}
-.group-transcript .chat-participant-message:first-child {
-  margin-top: 0;
-}
-.group-transcript .chat-participant-message.bot-message > .bot-from-row {
-  max-width: 86%;
-}
-.group-transcript .bot-bubble,
-.group-transcript .bot-you-bubble {
-  font-size: var(--bot-text);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-/* In the bubble's own padding, so nothing moves when the message is confirmed and the clock goes. */
-.group-transcript .bot-you-bubble > .bot-bubble-sending {
-  position: absolute;
-  right: 2px;
-  bottom: 4px;
-  margin: 0;
-  color: var(--text-secondary);
-}
-.group-transcript .group-message-text,
-.group-unsent .group-message-text {
-  white-space: pre-wrap;
-  user-select: text;
-  -webkit-user-select: text;
-}
 /* A bot's question, in its message: its words and answers under what the bot said first. */
 .group-message-text:empty { display: none; }
 .group-question { display: flex; flex-direction: column; gap: 8px; margin: 8px 0 2px; }
@@ -638,22 +593,6 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
 .group-question > .bot-question-settled { padding: 0; }
 .group-question-choices { display: flex; flex-direction: column; gap: 4px; margin: 0; padding-left: 18px; list-style: disc; }
 .group-question-choices span { display: block; font-size: var(--bot-meta); color: var(--text-secondary); }
-.group-transcript .bot-from-face {
-  display: inline-flex;
-}
-.group-transcript .bot-from-face .chat-avatar {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  font-size: 13px;
-}
-.group-transcript .group-avatar-spacer {
-  flex: none;
-  width: 28px;
-}
-.group-transcript .group-person-name {
-  color: var(--text-secondary);
-}
 .group-workspace .chat-network-mentions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 6px; }
 /* Group channels reuse the bot chat's pill composer (BotComposer + bots.css), full channel width inside the padding. */
 .group-conversation .chat-input-area.group-input-area {
@@ -683,7 +622,7 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   }
 }
 /* The files of a message, above its words: pictures in place, any other file as one line. */
-.group-files { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.group-files, .group-files-portion { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 100%; }
 .group-files:has(+ .group-message-text:not(:empty)) { margin-bottom: 6px; }
 .group-picture { display: block; max-width: 100%; padding: 0; border-radius: 8px; overflow: hidden; }
 .group-picture:focus-visible { outline: none; background-image: var(--ui-focus-layer); }

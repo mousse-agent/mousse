@@ -55,7 +55,7 @@ async function open(rows: Row[]) {
   await act(() => vi.waitFor(() => expect(shown()).not.toEqual([])))
   return chat
 }
-/** The day lines and messages on screen; `>` opens a run, `@` shows a time, `…` is on its way. */
+/** The day lines and messages on screen; `>` opens a run, `@` has a time, `…` is on its way. */
 const shown = () =>
   [...host.querySelectorAll<HTMLElement>('.group-transcript > [role="separator"], .group-transcript > article')].map((row) =>
     row.matches('article')
@@ -93,7 +93,7 @@ it.each<[string, Row[], string[]]>([
   ['takes a time that cannot be read for none', [{ text: 'a', at: '' }, { text: 'b', at: 'soon' }, { text: 'c', at: '2026-13-45T99:00:00Z' }], ['>a', 'b', 'c']],
   ['never joins a person and a bot under one ID', [{ text: 'a' }, { text: 'b', botId: 'sam' }, { text: 'c' }], ['>a', '>b', '>c']],
   ['parts one sender at midnight, a minute apart', [{ text: 'a', at: at(23, 59, 30, 1) }, { text: 'b', at: at(0, 0, 30) }], ['[Yesterday]', '>a@', '[Today]', '>b@']],
-  ['shows one time for a run in one minute', [{ text: 'a', at: at(0, 5) }, { text: 'b', at: at(0, 5, 59) }, { text: 'c', at: at(0, 6) }], ['[Today]', '>a', 'b@', 'c@']],
+  ['gives each message of a run its own time', [{ text: 'a', at: at(0, 5) }, { text: 'b', at: at(0, 5, 59) }, { text: 'c', at: at(0, 6) }], ['[Today]', '>a@', 'b@', 'c@']],
   ['opens a new run after more than ten minutes', [{ text: 'a', at: at(0, 5) }, { text: 'b', at: at(0, 15) }, { text: 'c', at: at(0, 25, 1) }], ['[Today]', '>a@', 'b@', '>c@']],
   [
     'places only what shows',
@@ -103,7 +103,7 @@ it.each<[string, Row[], string[]]>([
       { text: `[mousse:transfer:offer:v1] ${JSON.stringify({ transferId: 'a'.repeat(32), successorId: 'b'.repeat(32), revision: '1', expires: 1 })}`, memberId: 'lee', at: at(0, 5) },
       { text: 'b', at: at(0, 5, 0, 1) }
     ],
-    ['[Yesterday]', '>a', 'b@']
+    ['[Yesterday]', '>a@', 'b@']
   ],
   [
     'joins what a question’s hidden answer line stood between',
@@ -129,6 +129,25 @@ it('gives a message on its way a clock and no time, then its own time and day on
   await act(async () => chat.release())
   await act(() => vi.waitFor(() => expect(shown()).toEqual(['[Yesterday]', '>a@', '[Today]', '>b@'])))
   expect(host.querySelector('article:last-of-type')).toBe(row)
+})
+
+it('slides in what comes while the channel is open, once, and nothing it opened with', async () => {
+  const moved: (string | null)[] = []
+  Element.prototype.animate = function (this: Element) {
+    moved.push(this.querySelector('.group-message-text')!.textContent)
+  } as never
+  try {
+    const chat = await open([{ text: 'a' }, { text: 'b' }])
+    expect(moved).toEqual([])
+    chat.sending = 'waits'
+    await send('c')
+    expect(moved).toEqual(['c'])
+    await act(async () => chat.release())
+    await act(() => vi.waitFor(() => expect(host.querySelector('[aria-label="Sending"]')).toBeNull()))
+    expect(moved).toEqual(['c'])
+  } finally {
+    delete (Element.prototype as Partial<Element>).animate
+  }
 })
 
 it('says that a refused message was not sent, without a time', async () => {

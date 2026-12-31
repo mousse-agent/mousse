@@ -519,28 +519,11 @@ html[data-theme='high-contrast'] {
   padding: 0 var(--ui-gutter) 8px;
 }
 
-.chat-avatar { color: var(--ui-on-accent); }
 .chat-color-0 { --chat-hue: var(--hue-1); }
 .chat-color-1 { --chat-hue: var(--hue-2); }
 .chat-color-2 { --chat-hue: var(--hue-3); }
 .chat-color-3 { --chat-hue: var(--hue-4); }
 .chat-color-4 { --chat-hue: var(--hue-5); }
-
-html .chat-avatar[class*='chat-color-'] {
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--chat-hue) 82%, #ffffff) 0%,
-    var(--chat-hue) 60%,
-    color-mix(in srgb, var(--chat-hue) 82%, #000000) 100%
-  );
-}
-
-.app .chats-sidebar-content .chat-avatar {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  font-size: 13px;
-}
 
 .app .chat-list-name {
   font-size: 13px;
@@ -1072,10 +1055,6 @@ html :is(
   color: var(--text-primary);
   opacity: 0.5;
   cursor: default;
-}
-
-html .chat-avatar[class*='chat-color-'] {
-  box-shadow: none;
 }
 
 /* Fade the transcript itself to transparency at its visible edges. */

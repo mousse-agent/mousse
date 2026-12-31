@@ -9,6 +9,8 @@ import type {
   GroupCreationAdapter,
   GroupJoinAdapter,
   GroupJoinRequest,
+  GroupLimits,
+  GroupUncapped,
   InviteRequest,
   InviteResult,
   PendingDecision,
@@ -516,6 +518,13 @@ export interface GroupsState {
   openings: number
   /** Channels without live updates until their Group's server is updated, by Group. */
   notLive: ReadonlyMap<string, ReadonlySet<string>>
+  /**
+   * mousse-spaces#152 (docs/groups-wire-caps.md): what a message may go past, by Group, as its live watch says
+   * (`groupMentionsFit`). Any other Group, or one whose watch ended, keeps the old limits.
+   */
+  limits: ReadonlyMap<string, GroupLimits>
+  /** Whether every enrolled device of this owner reads approval cards or personal-bot text past old caps, by Group. */
+  uncapped: ReadonlyMap<string, GroupUncapped>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -602,6 +611,8 @@ const initial = {
   words: 0,
   openings: 0,
   notLive: new Map(),
+  limits: new Map(),
+  uncapped: new Map(),
   creation: null,
   chat: null,
   edits: null,

@@ -14368,6 +14368,8 @@ export class OrchestratorService extends EventEmitter {
       /** Runs once the queue holding the item is saved, before the queue lock is released; the item is the saved one, an existing one included. */
       afterSave?: (item: QueuedMessage, saved: QueuedMessage[]) => void
       steerRunId?: string
+      /** Saved without telling anyone: the caller changes the item at once and announces the queue then. */
+      unannounced?: boolean
     }
   ): QueuedMessage {
     if (this.threadStore && !this.threadStore.getThread(threadId)) {
@@ -14428,7 +14430,7 @@ export class OrchestratorService extends EventEmitter {
         return result.items
       }, opts?.afterSave ? { afterSave: (saved) => opts.afterSave!(saved.find((entry) => entry.id === item!.id) ?? item!, saved) } : undefined)
       session.queue = next
-      this.emitQueueUpdated(threadId, session.queue)
+      if (!opts?.unannounced) this.emitQueueUpdated(threadId, session.queue)
       return item!
     }
     assertImagesFit(session.queue)
@@ -14460,7 +14462,7 @@ export class OrchestratorService extends EventEmitter {
     session.queue = result.items
     item = result.item
     opts?.afterSave?.(item, session.queue)
-    this.emitQueueUpdated(threadId, session.queue)
+    if (!opts?.unannounced) this.emitQueueUpdated(threadId, session.queue)
     return item
   }
 
@@ -16596,6 +16598,8 @@ export class OrchestratorService extends EventEmitter {
         ? { mode: normalizeChatMode(mode) }
         : {}),
     }
+    // The switch marker was made a moment before its message: by its own time a reader would sort it into the turn before.
+    if (ranOn?.marker) ranOn.marker.timestamp = addedMessage.timestamp
     // Queue provenance and the durable run link must become visible together.
     const workflowMessage: ChatMessage | undefined = workflowRun ? {
       id: uuidv4(), role: 'assistant', timestamp: new Date().toISOString(), workflowRun,
@@ -17216,13 +17220,16 @@ export class OrchestratorService extends EventEmitter {
         source: opts?.source ?? 'steer',
         starter: opts.starter,
         sentFrom: opts?.sentFrom,
-        localSender: opts?.localSender
+        localSender: opts?.localSender,
+        // Announced as the steer it becomes: shown as a queued message first, it would blink under the reply.
+        unannounced: true
       })
       try {
         if (this.promoteQueueItem(threadId, item.id).ok) return followUp ? { steered: false, queued: true, item } : { steered: true, queued: false, item }
       } catch (error) {
         console.warn('a steer could not join the running turn; it is queued at the end, as a message sent with Enter is', { threadId, error: error instanceof Error ? error.message : String(error) })
       }
+      this.emitQueueUpdated(threadId, session.queue)
       return { steered: false, queued: true, item }
     }
     if (this.steerThread(threadId, text, undefined, undefined, undefined, opts, opts?.spoken ? { spoken: true } : undefined)) {

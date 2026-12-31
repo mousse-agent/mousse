@@ -108,6 +108,8 @@ export interface BotTransferMessageRow {
   tell: 'now' | 'soon' | 'later' | null
   tellAt: string | null
   toldAt: string | null
+  /** The bot asks something of its own accord that its owner has not been to yet (`bot_messages.waiting`). */
+  waiting: boolean
 }
 
 export interface BotTransferJournalRow {

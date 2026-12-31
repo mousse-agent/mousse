@@ -87,7 +87,7 @@ export class GroupApprovals {
     if (c.release === 'others_source') return emptyAnswer('others_source')
     try {
       const result = await this.ports.isolatedDraft(structuredClone(c), structuredClone(selection))
-      return result === 'not_found' ? emptyAnswer(result) : await prepareAnswer(result.text, result.files)
+      return result === 'not_found' ? emptyAnswer(result) : await prepareAnswer(result.text, result.files, this.ports.uncapped?.(c.groupId) === true)
     } catch {
       return emptyAnswer('failed')
     }
@@ -182,7 +182,8 @@ export class GroupApprovals {
     if (!input.withoutOthersSource && changed.some(change => change !== 'readers')) fail('approval_void')
     const answer = input.withoutOthersSource ? await this.draft(c, selection) : row.answer
     if (input.text !== undefined) {
-      if (answer.nothing || !visibleAnswer(input.text) || [...input.text].length > 4000 || (!input.text.trim() && !answer.files.length)) fail('approval_void')
+      const allowLong = this.ports.uncapped?.(row.context.groupId) === true
+      if (answer.nothing || !visibleAnswer(input.text) || (!allowLong && [...input.text].length > 4000) || (!input.text.trim() && !answer.files.length)) fail('approval_void')
       answer.text = input.text
       changed.push('text')
     }

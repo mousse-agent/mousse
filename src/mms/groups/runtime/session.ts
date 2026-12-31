@@ -115,13 +115,14 @@ function filteredReply(op: FilteredOp, input: Record<string, unknown>, result: R
 }
 
 function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, dispatch: Dispatch,
-  revoke: () => void, groupId?: string) {
+  revoke: () => void, groupId?: string, approvalsUncapped?: () => boolean) {
   const granted = Object.freeze([...methods])
   return {
     lifetime, methods: granted,
     async call(method: string, input: unknown, signal: AbortSignal) {
       const op = granted.find(key => key === method)
-      if (!op || !validPermissionInput(op, input) ||
+      const uncapped = op === 'groups.approvals.revise' ? { approvals: approvalsUncapped?.() === true } : undefined
+      if (!op || !validPermissionInput(op, input, uncapped) ||
           (groupId !== undefined && (!('groupId' in input) || input.groupId !== groupId))) refuse('access_denied')
       const live = AbortSignal.any([lifetime, signal])
       if (live.aborted) refuse()
@@ -131,7 +132,7 @@ function filteredSession(methods: readonly FilteredOp[], lifetime: AbortSignal, 
         if (live.aborted || !filteredReply(op, copy, result)) refuse()
         return result
       } catch (error) {
-        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request', 'approval_void', 'expired'].includes(error.code)))
+        if (!live.aborted && !(error instanceof DomainRpcError && ['busy', 'id_conflict', 'invalid_request', 'approval_void', 'expired', 'limit'].includes(error.code)))
           revoke()
         throw error
       }
@@ -273,7 +274,7 @@ export class PrivateSessions {
     if (this.approvalReader) this.notify(groupId, undefined, undefined, 'approvals')
   }
 
-  owner(caps: readonly string[], signal: AbortSignal | undefined, dispatch: Dispatch) {
+  owner(caps: readonly string[], signal: AbortSignal | undefined, dispatch: Dispatch, approvalsUncapped?: () => boolean) {
     const methods = approvalOps.filter(key => caps.includes(key))
     if (!methods.length) return undefined
     this.approvalReader = methods.includes('groups.approvals.list')
@@ -281,7 +282,7 @@ export class PrivateSessions {
     const lifetime = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
     return filteredSession(methods, lifetime, dispatch, () => {
       if (this.approvals === controller) this.invalidateApprovals()
-    })
+    }, undefined, approvalsUncapped)
   }
 
   async requested(groupId: string, caps: readonly string[], signal: AbortSignal | undefined, dispatch: Dispatch) {

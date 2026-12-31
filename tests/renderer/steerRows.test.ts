@@ -317,8 +317,9 @@ describe("steers the live turn has not read", () => {
     await turnState({})
     await listQueue([steer])
     await settle()
-    // It waits: the live "Thinking" is above it, and a wait with no reason of its own says so (once it lasts).
-    expect(follows(live(), groups()[0])).toBe(true)
+    // Nothing runs that it waits for: it is where it stays once read, the live "Thinking" below it. The wait says so
+    // once it lasts.
+    expect(follows(groups()[0], live())).toBe(true)
     expect(groups()[0]!.querySelector('.steer-hold-wait.is-late')?.textContent).toBe('· Waiting for next step')
     expect(groups()[0]!.querySelector('[data-steer-pending]')).not.toBeNull()
 
@@ -332,9 +333,23 @@ describe("steers the live turn has not read", () => {
     expect(groups()[0]!.querySelector('.steer-hold-wait')).toBeNull()
     expect(groups()[0]!.querySelector('[data-steer-pending]')).toBeNull()
 
-    // Another sent after it waits: below what the agent does now, with its reason.
+    // The next one joins it at once, sending or queued: one block with the live row below, so nothing moves as it is read.
+    const next = queued('q-2', 'and lint', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })
+    const joined = () => {
+      expect(groups()).toHaveLength(1)
+      expect([...groups()[0]!.querySelectorAll('.chat-user-bubble')].map((bubble) => bubble.textContent)).toEqual(['use pnpm', 'and lint'])
+      expect(follows(groups()[0], live())).toBe(true)
+    }
+    await act(async () => { useAppStore.getState().addMessage({ id: 'optimistic:2', role: 'user', content: 'and lint', timestamp: new Date().toISOString(), steered: true } as never) })
+    await settle()
+    joined()
+    await act(async () => { useAppStore.getState().dropMessage('thread-a', 'optimistic:2') })
+    await listQueue([steer, next])
+    await settle()
+    joined()
+
+    // Held back for a reason, it waits below what the agent does now, with that reason.
     await turnState({ steersTaken: ['q-1'], steerWait: { ...wait({ kind: 'compaction', interruptible: false }), messageIds: ['q-2'] } })
-    await listQueue([steer, queued('q-2', 'and lint', { intent: 'steer', state: 'steering', steerRunId: 'run-4' })])
     await settle()
     expect(groups()).toHaveLength(2)
     expect(groups()[0]!.textContent).toContain('use pnpm')
@@ -342,6 +357,17 @@ describe("steers the live turn has not read", () => {
     expect(follows(groups()[0], live())).toBe(true)
     expect(follows(live(), groups()[1])).toBe(true)
     expect(waitLine()?.textContent).toBe('Waiting for compaction')
+
+    // Both read, and the provider names no step: the text above them is no longer being written, so the live row stays.
+    await act(async () => {
+      for (const item of [steer, next]) useAppStore.getState().addMessage({ id: item.id, role: 'user', content: item.content, timestamp: new Date().toISOString(), steered: true, turnId: 'run-4' } as never)
+    })
+    await listQueue([])
+    await turnState({ phase: 'streaming' })
+    await settle()
+    joined()
+    expect(live()!.hidden).toBe(false)
+    expect(live()!.textContent).toContain('Waiting…')
   })
 
   it('offer Send now only while the wait can be interrupted, and the click names the wait it was shown for', async () => {

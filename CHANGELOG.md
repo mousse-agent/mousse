@@ -8,17 +8,42 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 - New listening and speaking models from ElevenLabs, Cartesia, Deepgram, Mistral, Soniox, Together AI and Vercel now show up by themselves. Press Refresh beside a provider to check right away.
 - Listening and Speaking models now show each provider's own logo.
+- With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
+- In voice chat, a reply you spoke over no longer stays silent for minutes when speech to text is busy. After 10 seconds it plays on, and stops once your words arrive.
+- In voice chat, people talking in the background no longer keep a reply silent. If Mousse hears no words in the sound, the reply goes on where it stopped.
+- When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
+- Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
+- A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
+- Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
+- You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
+- "Model changed" now shows above "Working", right under your message, instead of below it.
+- A message you send now pops into the chat while the messages above it glide up to make room. It follows your Animation speed.
+- A message sent into a running reply lands in its place at once, instead of flickering and jumping.
+- With the info card closed, rest the pointer at the right edge of the window to see it.
+- Adding your bot to a Group now takes a few seconds less.
+- A new thread now keeps the info card closed when it was closed in the thread you came from.
+- In a bot's chat, clicking text you quoted in your message now takes you to those exact words and blinks them, even when the same words appear many times.
+- In a bot's chat, clicking a reply to an older message no longer leaves that message off the screen.
+- Opening something on another computer right after the two connect no longer fails once with "offline".
+- Agents now check your saved secrets when they need a service like PostHog, instead of stopping at its sign-in page.
+- When a bot in a Group names more bots than one message can ask, the message now says how many were not asked.
+- Your bot in a Group no longer skips a question now and then while people or bots are being added.
+- When an agent needs one of your saved secrets, it asks you once and then uses it. Before, it failed twice before asking, and a name in small letters didn't work.
 - Groups no longer stall on "server is busy" when you open many channels at once, and Add your bot no longer spins.
+- You can now untick “No project” in the sidebar filter to hide those threads from search and Archived.
 - When you are alone in a Group, your bot can use tools that ask first. You approve each one in your own chat with the bot, and the result stays there.
 - When a pairing code is wrong, Mousse now always says so and lets you type it again. Before, it could miss that and wait until the link expired.
 - Your own bot can use tools again when you ask it in a Group, and any bot there can answer in several messages. Other people never get your bot's tools.
 - Bots in a Group can now ask each other for help by mentioning one another. A bot answers only if you may ask it yourself.
 - In a Group you just made, you can add your bots right away. Before, Add bot could stay missing until you opened the Group again.
 - When a computer doesn't let your phone in over the relay, the phone now says so instead of Offline.
+- On Linux screens not at 100% scale, agents now see the whole page in the side panel's browser, open lists included, and their clicks land where they aim. Before, clicks and typing could miss.
 - "Worked for" in a thread on your phone now leaves out the time it waited for you.
 - A Read-only device keeps the projects you ticked when you change it to Full or Off and back, in Settings, Devices. Before, it went back to all projects.
 - "Interrupted" and "Stopped" now show on the answer that was cut off, with the time it really worked.
 - A thread's earlier answers stay in view when a finished task wakes it. Replies with pictures never fold away.
+- A workflow's agent now asks before it changes files or runs commands when the thread is set to Ask before changes. Before, it did not ask.
+- You can now answer a workflow that waits for you from the command line too, with `/approve`, `/deny` or `mousse-cli approvals`.
 - The Pull request tab is now called GitHub. It lists your project's pull requests, with the ones that wait on you first, and its issues. You can search or paste a link, and each one you open gets its own tab.
 - You can now comment, reply, react and send a review from Mousse, and change labels, reviewers, assignees, the title and the description of a pull request or issue.
 - The GitHub tab now shows every changed file and commit. Press the button beside a line to comment on it, and mark files as viewed.
@@ -28,6 +53,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - You can now have an agent write a guide to a pull request: the files in steps, in the order that is easiest to read.
 - The bell on a pull request now watches it for you. It can tell you about changes or wake the agent.
 - Descriptions and comments now look as they do on GitHub, with larger text, videos, pictures and diagrams, and comments load by themselves.
+- YouTube, Instagram and Facebook links you send now show a preview. Press × above the text box to send only the link.
 - A suggested change on your thread's own pull request can now be applied to the thread's folder.
 - GitHub issue links now open in Mousse, like pull requests. Hold Ctrl or Cmd to open one in your browser.
 - New local dictation model: TinyASR for English, Spanish, Italian and Portuguese, a 34 MB download with punctuation.
@@ -90,7 +116,6 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In voice chat on your phone, you hear your bot's reply while it is being written. Before, you waited until all of it was there.
 - While you wait for a reply, voice chat now sounds three soft falling notes instead of saying "One moment" and other phrases.
 - The voice can now laugh, sigh, or sound excited or sad where it fits. Pick ElevenLabs v4 Turbo, new in the list of voices, to hear it.
-- With ElevenLabs you can now pick any voice of your account, also ones you cloned. Until you pick one, you keep hearing George if your account has him.
 - The Supertonic voice no longer reads words like "yawn" or "scream" aloud when a reply has them as tags.
 - Your bot does longer jobs beside the chat, several at once if you ask for several, so it stays free to answer you.
 - When you send your bot several requests in a row, each finished file reaches you right away. Before, they all waited for the last one.
@@ -854,11 +879,21 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Select part of a message in a Group to have it read aloud or to reply to just that part, as in bot chats.
 - In a Group you can now tag a thread with #, press Up to bring back your last message, click a quote to see where it came from, and reply in private conversations.
 - In a Group you can add pictures and files with paste, drop or the attach button, see pictures in the chat and download the rest. Your Group's server needs an update first.
+- Voice chat keeps hearing you when your microphone drops out and comes back. If it stays away, voice chat ends and says why. Before, it went on listening to nothing.
+- In voice chat with headphones, your bot's first reply is easier to interrupt once it has been talking for about two seconds. Before, it often missed what you said over it.
 - In a Group you can react to a message with an emoji, as in bot chats. Your Group's server needs an update first.
 - A Group now warns you when your message looks like it holds a key, and can take it out for you.
 - Replying in a Group now shows the message you reply to above the text box, and quotes show as neat pills once sent.
 - Scroll up in a Group channel to read all its older messages. Before, only the newest 240 could show.
 - When a saved agent asks before it runs something, only you can allow it now. Before, another agent could.
+- The small browser preview now shows the whole page, not a page squeezed into a small box. Click it to open the panel.
+- In the project list, the spinner and the number of threads that need you no longer sit against the project's icon.
+- In a Group, you can mention more than 32 bots in one message where the Group takes it. If it stops taking that many, Mousse says why the message was not sent, and Retry sends it once the Group takes it again.
+- Removing a file from a Group warning or private message box now removes its chip from the message text, and Group file errors say when your account is not confirmed yet.
+- Once all of your devices in a Group can read them, your bot's approval answers and description can be longer than before, and your edits stay if the Group refuses one as too large.
+- In a private Group conversation, the message box now shows which bots you picked and lets you keep them as text.
+- When a Group message can't be saved, the message box now explains why and waits instead of skipping the save while your account is unknown.
+- Send as is on a pasted key warning is now disabled while the message can't be sent, and no longer hides the warning.
 
 ## 0.2.1-nightly.20261213.280 (2026-12-13)
 

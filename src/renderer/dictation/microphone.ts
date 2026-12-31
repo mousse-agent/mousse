@@ -2,6 +2,7 @@ import type { RnnoiseWorkletNode } from '@sapphi-red/web-noise-suppressor'
 import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url'
 import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url'
 import rnnoiseSimdWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url'
+import { keepSounding } from '../readAloud/playback'
 import { createLevelMeter, type AudioLevels } from '../speech/audioLevels'
 import primarySpeakerWorkletUrl from '../speech/primarySpeakerWorklet.ts?worker&url'
 
@@ -56,6 +57,39 @@ export interface MicrophoneOptions {
    * when the user asks for it. With `isolateVoice`, gain control stays off so bystanders are not boosted.
    */
   browserProcessing?: boolean
+  /**
+   * For a microphone that stays open as long as voice chat does. When the device goes away (unplugged, or its sound server
+   * restarted) it is opened again into the same stream, as muted as it was. This is told once when that cannot be done,
+   * such as when its permission was taken back.
+   */
+  onLost?: (error: unknown) => void
+}
+
+/** Waits before each try to open a microphone that went away. */
+const MICROPHONE_BACK_MS = [0, 500, 1_000, 2_000, 4_000]
+/** A try without an answer for this long has failed: a sound server that is gone may never answer. */
+const MICROPHONE_OPEN_MS = 3_000
+
+const isRefused = (error: unknown): boolean => ['NotAllowedError', 'SecurityError'].includes((error as Partial<Error> | null)?.name ?? '')
+
+/**
+ * Opens a microphone that went away, as `open` did, only when the browser says that it still may be used: nobody is asked
+ * for it here. One that is dead, or comes too late, is closed and counts as a failure. `wanted` turns false when voice
+ * chat ends, and then no device is touched.
+ */
+async function openAgain(open: () => Promise<MediaStream>, wanted: () => boolean): Promise<MediaStream> {
+  let waited = true
+  const opening = (async (): Promise<MediaStream | null> => {
+    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName }).catch(() => undefined)
+    if (!waited || !wanted()) return null
+    if (permission?.state !== 'granted') throw new DOMException('The microphone may no longer be used', 'NotAllowedError')
+    return open()
+  })()
+  const stream = await Promise.race([opening, delay(MICROPHONE_OPEN_MS).then(() => null)])
+  if (stream?.getAudioTracks()[0]?.readyState === 'live') return stream
+  waited = false
+  void opening.then((late) => { if (late) stopTracks(late) }, () => undefined)
+  throw new DOMException('The microphone did not open', 'NotReadableError')
 }
 
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -129,6 +163,12 @@ function loadRnnoiseBinary(): Promise<ArrayBuffer> {
 }
 
 const stopTracks = (stream: MediaStream): void => stream.getTracks().forEach((track) => track.stop())
+/** Told when the device goes away, also when it already has; a track that is stopped here does not tell. */
+function onEnded(stream: MediaStream, listener: () => void): void {
+  const track = stream.getAudioTracks()[0]
+  if (track?.readyState === 'ended') listener()
+  else track?.addEventListener('ended', listener, { once: true })
+}
 const enableTracks = (stream: MediaStream, enabled: boolean): void => stream.getTracks().forEach((track) => { track.enabled = enabled })
 
 /**
@@ -139,8 +179,8 @@ const enableTracks = (stream: MediaStream, enabled: boolean): void => stream.get
  * speaks first and turns other people's voices down. A stage that cannot start is left out, and the
  * audio is recorded without it.
  */
-export async function openMicrophone({ reduceNoise, isolateVoice = false, browserProcessing = false }: MicrophoneOptions): Promise<Microphone> {
-  const input = await navigator.mediaDevices.getUserMedia({
+export async function openMicrophone({ reduceNoise, isolateVoice = false, browserProcessing = false, onLost }: MicrophoneOptions): Promise<Microphone> {
+  const open = (): Promise<MediaStream> => navigator.mediaDevices.getUserMedia({
     audio: {
       echoCancellation: browserProcessing,
       noiseSuppression: browserProcessing,
@@ -149,7 +189,8 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
       channelCount: 1
     }
   })
-  if (!reduceNoise && !isolateVoice) return plainMicrophone(input)
+  let input = await open()
+  if (!reduceNoise && !isolateVoice) return plainMicrophone(input, onLost)
   let context: AudioContext | undefined
   try {
     context = reduceNoise ? new AudioContext({ sampleRate: RNNOISE_SAMPLE_RATE }) : new AudioContext()
@@ -157,9 +198,9 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
     const gate = isolateVoice ? await startPrimarySpeakerGate(context) : null
     if (!denoise && !gate) {
       void context.close().catch(() => undefined)
-      return plainMicrophone(input)
+      return plainMicrophone(input, onLost)
     }
-    const source = context.createMediaStreamSource(input)
+    let source = context.createMediaStreamSource(input)
     const output = context.createMediaStreamDestination()
     const meter = createLevelMeter(context)
     let last: AudioNode = source
@@ -171,6 +212,35 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
     await context.resume()
     if (context.state !== 'running') throw new Error(`The audio context is ${context.state}`)
     const graph = context
+    let enabled = true
+    let stopped = false
+    const reopen = async (): Promise<void> => {
+      let failure: unknown
+      for (const wait of MICROPHONE_BACK_MS) {
+        if (wait) await delay(wait)
+        if (stopped) return
+        try {
+          const next = await openAgain(open, () => !stopped)
+          if (stopped) return stopTracks(next)
+          enableTracks(next, enabled)
+          source.disconnect()
+          stopTracks(input)
+          input = next
+          source = graph.createMediaStreamSource(input)
+          source.connect(denoise ?? gate!.node)
+          onEnded(input, () => void reopen())
+          return
+        } catch (error) {
+          failure = error
+          if (isRefused(error)) break
+        }
+      }
+      if (!stopped) onLost?.(failure)
+    }
+    if (onLost) {
+      onEnded(input, () => void reopen())
+      keepSounding(graph, { onLost })
+    }
     return {
       stream: output.stream,
       levels: meter.levels,
@@ -179,11 +249,13 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
         if (denoise) await delay(RNNOISE_DRAIN_MS)
         await gate?.drain()
       },
-      setEnabled: (enabled) => {
+      setEnabled: (next) => {
+        enabled = next
         enableTracks(input, enabled)
         enableTracks(output.stream, enabled)
       },
       stop: () => {
+        stopped = true
         source.disconnect()
         denoise?.destroy()
         gate?.close()
@@ -195,7 +267,7 @@ export async function openMicrophone({ reduceNoise, isolateVoice = false, browse
   } catch (error) {
     void context?.close().catch(() => undefined)
     console.warn('Microphone audio processing is unavailable; recording without it.', error)
-    return plainMicrophone(input)
+    return plainMicrophone(input, onLost)
   }
 }
 
@@ -268,8 +340,9 @@ async function startPrimarySpeakerGate(context: AudioContext): Promise<PrimarySp
   }
 }
 
-/** The microphone with no processing of ours, metered in a context of its own. */
-function plainMicrophone(input: MediaStream): Microphone {
+/** The microphone with no processing of ours, metered in a context of its own. Lost, it cannot be opened into its stream again. */
+function plainMicrophone(input: MediaStream, onLost?: (error: unknown) => void): Microphone {
+  if (onLost) onEnded(input, () => onLost(new Error('The microphone went away')))
   const context = new AudioContext()
   const meter = createLevelMeter(context)
   const source = context.createMediaStreamSource(input)

@@ -280,8 +280,15 @@ function hasContent(messages: readonly UIMessage[]): boolean {
   );
 }
 
+/** Whether the last thing in the turn is a steer the agent has read: nothing has answered it yet. */
+function endsOnReadSteer(messages: readonly UIMessage[]): boolean {
+  const group = (messages[messages.length - 1]?.metadata as { steerGroup?: UIMessage[] } | undefined)?.steerGroup;
+  return Boolean(group?.some((message) => !message.id.startsWith("optimistic:") && !(message.metadata as { steerState?: string } | undefined)?.steerState));
+}
+
 /** Whether the turn's latest reply ends on text with words in it: the text being written is what shows. */
 function textOnScreen(messages: readonly UIMessage[]): boolean {
+  if (endsOnReadSteer(messages)) return false;
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]!;
     if (message.role !== "assistant") continue;
@@ -381,8 +388,9 @@ function describeProgress({ state, messages, stepSince, awaitingSubagents, spawn
   const content = hasContent(messages);
   switch (phase) {
     case "streaming":
-      // Text being written is on screen already (a steer may sit under it): nothing to add. Before its first words
-      // show, say so.
+      // Text being written is on screen already (an unread steer may sit under it): nothing to add. Before its first
+      // words show, say so. Under a steer it has read, it is the answer to that which is waited for.
+      if (endsOnReadSteer(messages)) return WAITING;
       return textOnScreen(messages) ? null : { kind: "writing", label: "Writing…" };
     case "tool_running":
       return { kind: "running-tool", label: "Running tools…" };

@@ -237,7 +237,7 @@ describe('a question in the bot chat', () => {
     expect(transcript().querySelector('[data-message-id="w1"]')).not.toBeNull()
     expect(slot().textContent).toContain('use the browser')
     expect(slot().textContent).not.toContain('Which flat?')
-    expect(slot().textContent).toContain('1 more after this')
+    expect(slot().textContent).toContain('1 more waiting for you')
     expect(answering()).toBeNull()
     // Once the ask is settled, the job's question is all that waits.
     fake.chats.flats = [{ ...rows[0]!, ask: { ...ask, status: 'allowed' as const } }, ...rows.slice(1)]

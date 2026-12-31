@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { ExtensionAccountsSpec, ExtensionConnectionsView, ExtensionSettingContribution, ExtensionSummary } from '../../../shared/extensions/types'
 import { ChevronDown, Plus } from '../../lib/icons'
-import { accountsKey, extensionErrorText, useExtensionsStore } from '../../stores/extensionsStore'
+import { accountsKey, extensionErrorText } from '../../stores/extensionsStore'
 import { BotFace } from '../bots/face/BotFace'
 import { MenuButton } from '../changes/MenuButton'
 import { RowMenu } from '../integrations/RowMenu'
@@ -13,6 +13,7 @@ import { Select } from '../ui/Select'
 import { Checkbox } from '../ui/Tick'
 import { ConnectDialog, ExtensionAccountsGroup } from './ExtensionAccountsGroup'
 import { missingSettingsOf, useExtensionBots } from './extensionUi'
+import { installedOn, useComputerExtensions, useShownBotId, useShownComputer } from './extensionComputers'
 
 type AccountsSetting = ExtensionSettingContribution & { accounts: ExtensionAccountsSpec }
 const isAccountsSetting = (setting: ExtensionSettingContribution | undefined): setting is AccountsSetting => setting?.kind === 'accounts' && Boolean(setting.accounts)
@@ -92,11 +93,12 @@ function AccountsChoice({ name, accounts, chosen, onChoose }: { name: string; ac
 /** The bots that have it, then threads, each with a switch. + gives it to another bot. */
 function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; accountsSetting: string | undefined }) {
   const { extensionId } = summary.record
-  const view = useExtensionsStore((s) => s.connections[extensionId])
-  const loadConnections = useExtensionsStore((s) => s.loadConnections)
-  const setConnection = useExtensionsStore((s) => s.setConnection)
-  const accounts = (useExtensionsStore((s) => (accountsSetting ? s.accounts[accountsKey(extensionId, accountsSetting)]?.accounts : undefined)) ?? summary.accounts).map((account) => account.email)
+  const view = useComputerExtensions((s) => s.connections[extensionId])
+  const loadConnections = useComputerExtensions((s) => s.loadConnections)
+  const setConnection = useComputerExtensions((s) => s.setConnection)
+  const accounts = (useComputerExtensions((s) => (accountsSetting ? s.accounts[accountsKey(extensionId, accountsSetting)]?.accounts : undefined)) ?? summary.accounts).map((account) => account.email)
   const known = useExtensionBots()
+  const botIdHere = useShownBotId()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState<string | null>(null)
   /** Bots switched off here stay in place until the page is left, so a slip is one click to undo. */
@@ -125,7 +127,7 @@ function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; 
   return <SettingsGroup title="Who can use it"
     action={more.length > 0 ? <RowMenu label="Add a bot" icon={Plus} disabled={pending !== null} items={more.map((bot) => ({ label: bot.name, action: `add-bot-${bot.botId}`, onSelect: () => connect(bot.botId, true) }))} /> : undefined}>
     {has.map((bot) => {
-      const look = known.find((row) => row.id === bot.botId)?.look
+      const look = known.find((row) => row.id === botIdHere(bot.botId))?.look
       return <SettingsRow key={bot.botId} className="extension-who" data-bot-id={bot.botId} title={bot.name}
         leading={look ? <BotFace look={look} state="idle" size={28} view="head" still /> : undefined}
         control={<>
@@ -143,11 +145,11 @@ function WhoCanUseIt({ summary, accountsSetting }: { summary: ExtensionSummary; 
 }
 
 function SettingsSection({ extensionId, spec }: { extensionId: string; spec: ExtensionSettingContribution[] }) {
-  const view = useExtensionsStore((s) => s.settings[extensionId])
-  const loadSettings = useExtensionsStore((s) => s.loadSettings)
-  const updateSettings = useExtensionsStore((s) => s.updateSettings)
-  const setSecret = useExtensionsStore((s) => s.setSecret)
-  const deleteSecret = useExtensionsStore((s) => s.deleteSecret)
+  const view = useComputerExtensions((s) => s.settings[extensionId])
+  const loadSettings = useComputerExtensions((s) => s.loadSettings)
+  const updateSettings = useComputerExtensions((s) => s.updateSettings)
+  const setSecret = useComputerExtensions((s) => s.setSecret)
+  const deleteSecret = useComputerExtensions((s) => s.deleteSecret)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => { loadSettings(extensionId).catch((cause) => setError(extensionErrorText(cause))) }, [extensionId, loadSettings])
 
@@ -201,8 +203,9 @@ function TextSetting({ id, number, value, disabled, min, max, onCommit }: {
     onKeyDown={(event) => { if (event.key === 'Enter') commit() }} />
 }
 
-export function ExtensionUninstallModal({ summary, onClose }: { summary: ExtensionSummary; onClose: () => void }) {
-  const uninstall = useExtensionsStore((s) => s.uninstall)
+export function ExtensionUninstallModal({ summary, onClose, onDone }: { summary: ExtensionSummary; onClose: () => void; onDone: () => void }) {
+  const { computer, computers, place, several } = useShownComputer()
+  const uninstall = useComputerExtensions((s) => s.uninstall)
   const [removeData, setRemoveData] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -212,13 +215,14 @@ export function ExtensionUninstallModal({ summary, onClose }: { summary: Extensi
     setError(null)
     try {
       await uninstall({ extensionId: record.extensionId, expectedGeneration: record.generation, removeData })
+      onDone()
       onClose()
     } catch (cause) {
       setError(extensionErrorText(cause))
       setBusy(false)
     }
   }
-  return <Modal open title={`Uninstall ${record.manifest.name}?`} onClose={onClose} closeDisabled={busy}
+  return <Modal open title={`Uninstall ${record.manifest.name}${several ? ` from ${place}` : ''}?`} onClose={onClose} closeDisabled={busy}
     footer={<>
       <button type="button" className="settings-btn" disabled={busy} onClick={onClose}>Cancel</button>
       <button type="button" className="settings-btn danger" data-action="confirm-uninstall" disabled={busy} onClick={() => void confirm()}>Uninstall</button>
@@ -227,6 +231,7 @@ export function ExtensionUninstallModal({ summary, onClose }: { summary: Extensi
       <Checkbox checked={removeData} disabled={busy} onChange={(event) => setRemoveData(event.target.checked)} />
       Also delete saved settings and data
     </label>
+    {computers.some((each) => each.node !== computer.node && installedOn(each, record.extensionId)) && <p className="settings-muted">Your other computers keep it.</p>}
     {error && <p className="settings-status-bad" role="alert">{error}</p>}
   </Modal>
 }

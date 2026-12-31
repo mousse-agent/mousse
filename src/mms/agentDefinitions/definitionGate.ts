@@ -139,16 +139,17 @@ export async function authorizeDefinitionCall(
 ): Promise<DefinitionDecision> {
   if (!definitionToolGranted(call.toolName, authority.grants, authority.mcpTools, call.args, authority.policy.threadId))
     return { allowed: false, message: `Tool "${call.toolName}" is not granted to this agent definition.` }
-  const isMcp = (authority.mcpTools ?? []).some((tool) => tool.providerName === call.toolName)
+  const mcp = authority.mcpTools?.find((tool) => tool.providerName === call.toolName)
   const base = {
     policy: authority.policy,
     grants: authority.grants,
     toolName: call.toolName,
     args: call.args,
-    isMcp,
+    isMcp: mcp !== undefined,
     ...(call.projectPath ? { projectPath: call.projectPath } : {})
   }
   const prepared = prepareTrustedToolDispatch({ ...base, ...(call.uncontainedShell ? { uncontainedShell: true } : {}) })
+  if (mcp && prepared.approvalRequest) prepared.approvalRequest.mcpTool = { serverName: mcp.serverName, toolName: mcp.toolName }
   const authorized = await authorizeTrustedToolDispatch({
     ...base,
     prepared,

@@ -476,6 +476,7 @@ export const PROTOCOL_METHODS = [
   'providers.limitTrends',
   'providers.watchUsage',
   'usage.history',
+  'links.preview',
   'providers.getUsageFor',
   'providers.useLimitReset',
   'providers.setUsageProxyKey',

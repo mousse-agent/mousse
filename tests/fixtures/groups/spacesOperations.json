@@ -1,5 +1,5 @@
 {
-  "commit": "50f9cd00d6f5f1ae3dc94ed7841d0254a066e0eca0723e0f896302ea39f65e22",
+  "commit": "1f599b99703f48eded984ceeb17975651a580a140b92984ffe9df3b5311856bb",
   "operations": [
     "groups.list",
     "groups.info",
@@ -105,6 +105,7 @@
     "groups.bots.mentions",
     "groups.bots.reply",
     "groups.bots.reply.status",
+    "groups.bots.asks",
     "groups.retention",
     "groups.channels.posting",
     "groups.channels.mute",
@@ -119,6 +120,8 @@
     "groups.reply.parts",
     "groups.limits",
     "groups.names",
+    "groups.abilities",
+    "groups.uncapped",
     "groups.request.parts",
     "groups.owner.publication.lookup",
     "groups.owner.publication.commit",

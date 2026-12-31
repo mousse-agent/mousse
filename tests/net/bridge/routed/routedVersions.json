@@ -254,6 +254,136 @@
     "digest": "2a27f073e7829290",
     "security": "04f7c680ffd36337"
   },
+  "extensions.accounts.answerGoogleSignIn": {
+    "version": 1,
+    "digest": "9dd4282961e6eabb",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.accounts.cancelConnect": {
+    "version": 1,
+    "digest": "675a5c5c28dd5728",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.accounts.checkStatus": {
+    "version": 1,
+    "digest": "93e219fcd6ddb50f",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.accounts.connectAppPassword": {
+    "version": 1,
+    "digest": "738e697567674e50",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.accounts.list": {
+    "version": 1,
+    "digest": "93e219fcd6ddb50f",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.accounts.remove": {
+    "version": 1,
+    "digest": "aaeb0eeb112f3107",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.accounts.setDefault": {
+    "version": 1,
+    "digest": "aaeb0eeb112f3107",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.accounts.startGoogleSignIn": {
+    "version": 1,
+    "digest": "3f74d9d11afaa868",
+    "security": "a26cfc6465bf84a9"
+  },
+  "extensions.addRegistry": {
+    "version": 1,
+    "digest": "af16fd6683d0a36d",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.catalog": {
+    "version": 1,
+    "digest": "8a7c68158b30574e",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.changes": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.connections": {
+    "version": 1,
+    "digest": "b2bcd96edb4d6fd5",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.deleteSecret": {
+    "version": 1,
+    "digest": "7552f59a8ad03b71",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.install": {
+    "version": 1,
+    "digest": "9ab694f5d1bf6fdc",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.list": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.media": {
+    "version": 1,
+    "digest": "068325e8aef21892",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.removeRegistry": {
+    "version": 1,
+    "digest": "f80428b6e130bea5",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.rollback": {
+    "version": 1,
+    "digest": "8185428b77bd03cf",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.setConnection": {
+    "version": 1,
+    "digest": "c02572855bbffb16",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.setEnabled": {
+    "version": 1,
+    "digest": "fd48e0de8a5939da",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.setSecret": {
+    "version": 1,
+    "digest": "ac037eb81fa0984e",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.settings": {
+    "version": 1,
+    "digest": "b2bcd96edb4d6fd5",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.syncCatalog": {
+    "version": 1,
+    "digest": "8a780faaa49c7abc",
+    "security": "412a1de3adf5afef"
+  },
+  "extensions.uninstall": {
+    "version": 1,
+    "digest": "011eab610791f019",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.update": {
+    "version": 1,
+    "digest": "03f4ea6e3ff9705a",
+    "security": "f6de1278fc74cc34"
+  },
+  "extensions.updateSettings": {
+    "version": 1,
+    "digest": "f4f382eccda30e4d",
+    "security": "f6de1278fc74cc34"
+  },
   "files.grep": {
     "version": 1,
     "digest": "0eb1d41a311a2b47",
@@ -443,6 +573,11 @@
     "version": 1,
     "digest": "7250765e1f6d52d3",
     "security": "04f7c680ffd36337"
+  },
+  "links.preview": {
+    "version": 1,
+    "digest": "07ef964b941ad1c0",
+    "security": "4f2aa5f92e3a87e6"
   },
   "operations.abort": {
     "version": 1,

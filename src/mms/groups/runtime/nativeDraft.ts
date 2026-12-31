@@ -44,7 +44,8 @@ function readContext(value: Row, groupId: string, jobId: string, stay: string) {
 
 export async function nativeDraft(groupId: string, jobId: string, run: Runner,
   owner: Awaited<ReturnType<typeof livePersonal>>, still: () => boolean,
-  call: (op: DraftOp, input: Row, guard: () => boolean) => Promise<Row>) {
+  call: (op: DraftOp, input: Row, guard: () => boolean) => Promise<Row>,
+  uncapped?: () => boolean) {
   const { lifetime } = owner.port
   let expires = Infinity
   let authorized = false
@@ -55,6 +56,7 @@ export async function nativeDraft(groupId: string, jobId: string, run: Runner,
   try {
     await run(jobId, {
       signal: AbortSignal.any([lifetime, expired.signal]),
+      uncapped,
       async verify(signal) {
         // A failed context read (including cannot_check) is native-owned.
         // Never turn it into a terminal model failure.
@@ -80,6 +82,11 @@ export async function nativeDraft(groupId: string, jobId: string, run: Runner,
         if (answer.nothing) {
           await call(draftOps[2], { jobId, reason: answer.nothing === 'not_found' ? 'not_found' : 'failed' }, allowed)
         } else {
+          // Recheck right before sending: a downgrade restores the 4,000-character cap before anything is written.
+          if ([...answer.text].length > 4000 && uncapped?.() !== true) {
+            await call(draftOps[2], { jobId, reason: 'failed' }, allowed)
+            return
+          }
           await call(draftOps[1], { jobId, text: answer.text, files: [] }, allowed)
         }
       }

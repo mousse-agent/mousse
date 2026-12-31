@@ -9,6 +9,8 @@ export type ApprovalDraftInput = {
   notes: readonly string[]
   /** Covers the exact question, owner, note selection, permission and bot model. */
   still: () => boolean
+  /** Whether every enrolled device of this owner reads approval cards past 4,000 characters. */
+  uncapped?: boolean
 }
 
 // Held proves one attempt without tools or user config. Additionally require a
@@ -59,10 +61,11 @@ export function approvalDraftModel(harness: Pick<Harness, 'titleListing' | 'oneS
         selection: { instanceId, model }, purpose: 'title', op: 'group_reply', signal,
         system, prompt: JSON.stringify({ question, notes: excerpts }),
         // Harness slices UTF-16. Keep one unit beyond 4,000 full Unicode scalars
-        // so an oversized answer is rejected instead of offering a partial draft.
-        maxChars: 8001
+        // (or past a 32 KiB owner entry when uncapped) so an oversized answer is
+        // rejected instead of offering a partial draft.
+        maxChars: input.uncapped === true ? 32_769 : 8001
       })
-      if (!current() || !isGroupMessageText(text) || [...text].length > 4000 ||
+      if (!current() || !isGroupMessageText(text) || (input.uncapped !== true && [...text].length > 4000) ||
           !visibleAnswer(text) || text.trim() === 'NOT_FOUND') return 'not_found'
       return { text, files: [] }
     } catch {

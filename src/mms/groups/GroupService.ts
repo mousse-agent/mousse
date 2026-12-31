@@ -1,9 +1,11 @@
 import {
+  GROUP_DEVICE_ABILITIES,
   GROUP_SEND_PASSING,
   GROUP_WATCH,
   type GroupCachedInput,
   type GroupCachedReply,
   type GroupCalls,
+  type GroupDeviceAbility,
   type GroupSummary,
   type GroupCapability,
   type GroupMethod,
@@ -11,7 +13,11 @@ import {
   type GroupReceipt,
   type GroupNotLive, type GroupWatchEvent,
   type GroupWatchInput,
-  type GroupWatchReply
+  type GroupWatchReply,
+  type GroupLimits,
+  type GroupUncapped,
+  groupMentionsFit,
+  SEND_EXTRA_MENTIONS
 } from '../../shared/groups'
 import { DomainRpcError } from '../protocol/domainRegistry'
 import { validComputerProposal, validPermissionInput, validPhoneProposal } from './validation'
@@ -27,7 +33,7 @@ import { revisionFromValue } from '../integrations/revision'
 import { personalMethods, type PersonalManagementPort } from './runtime/personalManagement'
 import { PhoneReviews } from './runtime/phoneReviews'
 import { PrivateSessions, approvalOps, privateCapabilities, publicationCapabilities, requestOps, verifiedPrivateOffer, type Dispatch, type PrivateOp, type PublicationOp } from './runtime/session'
-import { command, groupClientInstalled, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
+import { command, groupClientInstalled, groupClientSupportsUncapped, groupServerLocalOnly, groupProfileProvisioned, provisionEmptyProfile, Replies, spawnGroupClient, type GroupChild } from './pipe'
 import type { GroupMessageCache } from './messageCache'
 import type { UnsentMessages } from './unsentMessages'
 import type { StagedFiles } from './files/stagedFiles'
@@ -76,7 +82,17 @@ const errors = new Set([
   'pass_expired',
   'stale_generation',
   // A watch that asked to go on from more than the server holds.
-  'reset_required'
+  'reset_required',
+  // Self-hosted account-wide membership (mousse-spaces#156; access_denied is already listed above).
+  'issuer_suspended',
+  'ticket_unknown',
+  'current_list_needed',
+  'fresh_proof_invalid',
+  'tag_key_mismatch',
+  'handoff_needed',
+  'suspended',
+  'revoked',
+  'unreachable'
 ])
 /** What comes with messages is a field of open and history, never a callable method. */
 const forwarded: readonly GroupCapability[] = [
@@ -113,6 +129,7 @@ export type ManagedOp =
   | (typeof permissionOps)[number]
   | ResponderOp
   | (typeof MANAGED_OPS)[number]
+  | 'groups.account'
   | 'groups.issuers.set'
   | 'groups.hosted.sync'
   | 'groups.hosted.clear'
@@ -226,11 +243,14 @@ const REQUEST_PARTS = 'groups.request.parts'
 const calendarOperations = ['groups.wake.verified', 'groups.wake.open', 'groups.owner.receipts.record'] as const
 type CalendarOperation = typeof calendarOperations[number]
 
-function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[] } {
+function hello(
+  value: unknown,
+  declared: boolean
+): value is { version: typeof PIPE_VERSION; capabilities: GroupCapability[]; abilities?: GroupDeviceAbility[] } {
   if (
     !value ||
     typeof value !== 'object' ||
-    Object.keys(value).length !== 2 ||
+    Object.keys(value).length !== (declared ? 3 : 2) ||
     !('version' in value) ||
     value.version !== PIPE_VERSION ||
     !('capabilities' in value)
@@ -238,11 +258,19 @@ function hello(value: unknown): value is { version: typeof PIPE_VERSION; capabil
     return false
   const caps = value.capabilities
   // Keep unknown operation names in the child's list. Windows get only the operations they can use.
-  return (
+  const capsOk =
     Array.isArray(caps) &&
     // Any number of them: a client that offers more is not refused for it. The pipe's frame and its parts bound the reply.
     new Set(caps).size === caps.length &&
     caps.every((cap) => typeof cap === 'string' && cap.length <= 64 && /^groups(?:\.[a-z][a-z0-9_]*)+$/u.test(cap))
+  if (!capsOk) return false
+  if (!declared) return true
+  if (!('abilities' in value) || !Array.isArray(value.abilities)) return false
+  const known = new Set<string>(GROUP_DEVICE_ABILITIES)
+  const abilities = value.abilities
+  return (
+    abilities.every((a): a is GroupDeviceAbility => typeof a === 'string' && known.has(a)) &&
+    abilities.every((a, i) => i === 0 || abilities[i - 1]! < a)
   )
 }
 
@@ -270,17 +298,28 @@ type Pending = {
   hold?: () => DomainRpcError | undefined
 }
 
+type Reply<T> = { result: T; events: PassNeeded[] }
+/** Who asked `groups.features`. */
+type Asker = { valid: (value: unknown) => boolean; hold?: Pending['hold']; resolve: (reply: Reply<unknown>) => void; reject: (error: DomainRpcError) => void }
+type Offer = { pending?: Pending; askers: Asker[] }
+
 // All request IDs and callbacks belong to one process, including its handshake.
 class Session {
   private readonly replies = new Replies()
   // Every call waits here in order, however many there are; none is refused for their number.
   // Only the first queued call can have a live deadline and receive a reply.
   private readonly queue: Pending[] = []
+  /** The `groups.features` asked last, by its input (`offer`). */
+  private readonly offers = new Map<string, Offer>()
   private timer?: NodeJS.Timeout
   private next = 1
   private readonly ready: Promise<{ result: { capabilities: GroupCapability[] } }>
   private stopped = false
   offersInvites = false
+  /** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
+  offersLimits = false
+  /** Confirmed owner device abilities this client will announce in each Group. */
+  declaredAbilities: ReadonlySet<GroupDeviceAbility> = new Set()
   private inParts = false
   private asksInParts = false
   private finish!: () => void
@@ -298,7 +337,8 @@ class Session {
       linkGeneration(): number
       passNeeded(event: PassNeeded): void
       stopped(): void
-    }
+    },
+    private readonly offersUncapped = false
   ) {
     child.on('error', this.stop)
     child.stdin.on('error', this.stop)
@@ -319,11 +359,18 @@ class Session {
       this.finish()
       released()
     })
-    this.ready = this.exchange('hello', { version: PIPE_VERSION }, (value): value is { capabilities: GroupCapability[] } => {
-      if (!hello(value)) return false
+    const helloInput = this.offersUncapped
+      ? { version: PIPE_VERSION, abilities: [...GROUP_DEVICE_ABILITIES] }
+      : { version: PIPE_VERSION }
+    this.ready = this.exchange('hello', helloInput, (value): value is { capabilities: GroupCapability[] } => {
+      if (!hello(value, this.offersUncapped)) return false
       this.offersInvites = value.capabilities.includes('groups.invite')
+      this.offersLimits = (value.capabilities as string[]).includes(LIMITS)
       this.inParts = (value.capabilities as string[]).includes(REPLY_PARTS)
       this.asksInParts = (value.capabilities as string[]).includes(REQUEST_PARTS)
+      this.declaredAbilities = new Set(value.abilities ?? [])
+      if (this.offersUncapped) console.info('[groups] abilities declared', { taken: [...this.declaredAbilities] })
+      else console.info('[groups] abilities not declared (client does not support them)')
       return true
     })
   }
@@ -352,7 +399,8 @@ class Session {
     requireChat: boolean,
     valid: (value: unknown) => value is T,
     guard?: GroupSendGuard,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    beforeWrite?: () => DomainRpcError | undefined
   ): Promise<{ result: T; events: PassNeeded[] }> {
     let capabilities: GroupCapability[]
     try {
@@ -374,9 +422,84 @@ class Session {
       const { includeLook: _, ...plain } = input as GroupCalls['groups.info'][0]
       sent = plain
     }
-    const reply = await this.exchange(method, sent, valid, guard && (() => withdrawn(guard)), signal)
+    const hold = guard || beforeWrite
+      ? () => (guard ? withdrawn(guard) : undefined) ?? beforeWrite?.()
+      : undefined
+    const reply = await (method === 'groups.features' && !signal ? this.offer(sent, valid, hold) : this.exchange(method, sent, valid, hold, signal))
     if (this.stopped) throw failure()
     return reply
+  }
+
+  /**
+   * `groups.features`, which many parts of the app ask at once when a Group changes. Who asks while the very same question
+   * waits last in the queue gets that answer: it is asked only after that and with nothing in between, so it is what one of
+   * its own would say. Even a read in between could change it. A question already with the client is never shared.
+   *
+   * Each guard is asked right before the question is written. Who may not have it any more leaves then, for good, and it is
+   * not written when nobody is left. The first of the others has the reply as if it had asked alone, with an error or a pass
+   * in it. In that case the rest are next with a question of their own, before all that was asked later.
+   */
+  private offer<T>(input: unknown, valid: (value: unknown) => value is T, hold?: Pending['hold']): Promise<Reply<T>> {
+    const key = JSON.stringify(input)
+    return new Promise((resolve, reject) => {
+      const asker: Asker = { valid, hold, resolve: resolve as Asker['resolve'], reject }
+      const waiting = this.offers.get(key)
+      if (waiting?.pending && waiting.pending.written === undefined && this.queue.at(-1) === waiting.pending) waiting.askers.push(asker)
+      else this.askOffer(key, input, [asker])
+    })
+  }
+
+  /** `next`: right after what the client has now, not last. */
+  private askOffer(key: string, input: unknown, askers: Asker[], next = false) {
+    const offer: Offer = { askers }
+    const over = () => {
+      if (this.offers.get(key) === offer) this.offers.delete(key)
+    }
+    if (!next) this.offers.set(key, offer)
+    offer.pending = this.enqueue('groups.features', input, {
+      hold: () => {
+        let refused: DomainRpcError | undefined
+        offer.askers = offer.askers.filter((one) => {
+          const held = one.hold?.()
+          if (held) one.reject((refused = held))
+          return !held
+        })
+        return offer.askers.length ? undefined : refused
+      },
+      accept: (value, events) => {
+        const [first, ...rest] = offer.askers
+        if (!first?.valid(value)) throw failure()
+        over()
+        first.resolve({ result: value, events })
+        if (events.length) return void (rest.length && this.askOffer(key, input, rest, true))
+        for (const one of rest) {
+          const held = one.hold?.()
+          if (held) one.reject(held)
+          else one.resolve({ result: structuredClone(value), events: [] })
+        }
+      },
+      reject: (error) => {
+        over()
+        const [first, ...rest] = offer.askers
+        first?.reject(error)
+        if (this.stopped) for (const one of rest) one.reject(error)
+        else if (rest.length) this.askOffer(key, input, rest, true)
+      }
+    }, next)
+  }
+
+  /** What a Group's server takes, as far as this client offers to write it too. Neither: the old limits. */
+  heard(limits?: GroupLimits): GroupLimits | undefined {
+    const unbounded = this.offersLimits && !!limits?.unbounded
+    const longBody = this.offersLimits && !!limits?.longBody
+    return unbounded || longBody ? { unbounded, longBody } : undefined
+  }
+
+  /** Whether every enrolled device of this owner reads past old caps, as far as this client declared and supports it. */
+  heardUncapped(uncapped?: GroupUncapped): GroupUncapped | undefined {
+    const approvals = this.offersUncapped && this.declaredAbilities.has('approvals-uncapped') && !!uncapped?.approvals
+    const botText = this.offersUncapped && this.declaredAbilities.has('bot-text-uncapped') && !!uncapped?.botText
+    return approvals || botText ? { approvals, botText } : undefined
   }
 
   async watch(
@@ -407,6 +530,10 @@ class Session {
       ...(mentions ? { mentions: true } : {}),
       ...(readSync ? { readSync: true } : {}),
       ...(reactions ? { reactions: true } : {}),
+      // mousse-spaces#206: what the Group's server takes is said only to a watch that asks for it.
+      ...(this.offersLimits ? { limits: true } : {}),
+      // mousse-spaces#251: owner-device uncapped gates are said only to a watch that asks for them.
+      ...(this.offersUncapped ? { uncapped: true } : {}),
       ...(resumes
         ? {
             resume: true,
@@ -416,6 +543,9 @@ class Session {
           }
         : {})
     }
+    // `accept` below is a method of its own object: what this client takes is read from the session itself.
+    const heard = (limits?: GroupLimits) => this.heard(limits)
+    const heardUncapped = (uncapped?: GroupUncapped) => this.heardUncapped(uncapped)
     return new Promise((resolve, reject) => {
       this.enqueue(GROUP_WATCH, request, {
         hold: () => (signal.aborted ? failure() : undefined),
@@ -424,10 +554,14 @@ class Session {
           if (!validWatchAck(input, ack)) throw failure()
           // The next frame in this pipe read can already be a change or a revocation for this watch.
           // Install the reply while parsing it, before the caller's promise can resume.
+          const uncapped = heardUncapped(ack.uncapped)
           install({
             channels: ack.channels.map(({ floor: _floor, ...channel }) => channel),
             revision: ack.revision,
             notLive: ack.notLive,
+            // Only from a client that offers it: what this Group's server takes, as heard on this very watch.
+            ...(heard(ack.limits) ? { limits: heard(ack.limits) } : {}),
+            ...(uncapped ? { uncapped } : {}),
             watchId: ack.watchId,
             resumes,
             mentions,
@@ -496,7 +630,8 @@ class Session {
     this.dispatch()
   }
 
-  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>): Pending | undefined {
+  /** `next`: right after the request the client has now, before all others that wait. */
+  private enqueue(op: string, input: unknown, settle: Pick<Pending, 'accept' | 'reject' | 'hold'>, next = false): Pending | undefined {
     if (this.stopped || this.next > 0xffffffff) {
       this.stop()
       settle.reject(failure())
@@ -504,7 +639,7 @@ class Session {
     }
     const id = this.next++
     const pending: Pending = { id, op, queued: Date.now(), events: [], frame: () => command(id, op, input, { replyParts: this.inParts, requestParts: this.asksInParts }), ...settle }
-    this.queue.push(pending)
+    this.queue.splice(next ? (this.timer ? 1 : 0) : this.queue.length, 0, pending)
     this.dispatch()
     return pending
   }
@@ -682,6 +817,10 @@ type Watch = {
   readSync?: boolean
   // Set once the watch opted into `reactions: true`; those events on any other watch are dropped.
   reactions?: boolean
+  // What its server takes past the old limits, on this watch, from a client that offers it (`groupMentionsFit`).
+  limits?: GroupLimits
+  // Whether every enrolled device of this owner reads past old caps, on this watch.
+  uncapped?: GroupUncapped
   // Set while renewing a watch that ended with a pass error, and bounded to avoid retry loops.
   renewing?: boolean
   passRenewals?: number
@@ -709,6 +848,8 @@ const TERMINAL_DENIAL_CODES = new Set([
   'not_linked',
   'not_plus'
 ])
+/** mousse-spaces#152 (docs/groups-wire-caps.md): the client writes past the old limits where a Group's server takes it. */
+const LIMITS = 'groups.limits'
 /** Not advertised to windows: MMS ends a client watch nobody shows any more, when the client offers this. */
 const GROUP_UNWATCH = 'groups.unwatch'
 /** A client with this reads bots' looks in `groups.info`, and sets one for the bot's owner. */
@@ -902,7 +1043,9 @@ export class GroupService {
     private readonly invalidate: (reason: 'send' | 'open' | 'list' | 'disconnect') => void,
     private readonly start: (home: string) => GroupChild | undefined = spawnGroupClient,
     private readonly installed: () => boolean = groupClientInstalled,
-    private readonly provisioned: (home: string) => boolean = groupProfileProvisioned
+    private readonly provisioned: (home: string) => boolean = groupProfileProvisioned,
+    private readonly extraMentions: boolean = SEND_EXTRA_MENTIONS,
+    private readonly supportsUncapped: boolean = start === spawnGroupClient ? groupClientSupportsUncapped() : false
   ) {
     this.delegationWakes = new DelegationWakes(profileId)
   }
@@ -1023,7 +1166,8 @@ export class GroupService {
           linkGeneration: () => this.linkGeneration?.() ?? 0,
           passNeeded: (event) => this.handlePassNeeded(session, event),
           stopped: () => this.ended(session)
-        }
+        },
+        this.supportsUncapped
       )
       this.session = session
     }
@@ -1046,6 +1190,17 @@ export class GroupService {
     const input = structuredClone(params)
     for (let wait = this.gate?.(); wait; wait = this.gate?.()) await this.opened(wait, signal)
     if (method === 'groups.send' && this.era && (!signal || this.listedIn.get(signal) !== this.era)) throw failure()
+    const sendCheck =
+      method === 'groups.send'
+        ? () => {
+            const { groupId, mentions } = input as GroupCalls['groups.send'][0]
+            return groupMentionsFit(mentions.length, this.limitsFor(groupId), this.extraMentions)
+              ? undefined
+              : failure('invalid_params')
+          }
+        : undefined
+    const refused = sendCheck?.()
+    if (refused) throw refused
     let session: Session
     try {
       session = this.connect()
@@ -1065,7 +1220,7 @@ export class GroupService {
       validReply(method, input, value, allowEnrolledHandle)
     try {
       // A window that closes takes back what it asked: still waiting, it just leaves the queue (`Session.withdraw`).
-      const result = await this.passing(session, method, input, requireChat, valid, guard, signal)
+      const result = await this.passing(session, method, input, requireChat, valid, guard, signal, sendCheck)
       // The server has it, whoever still waits for this answer.
       this.settle(method, result)
       if (this.disposed || signal?.aborted || this.session !== session) throw failure()
@@ -1099,6 +1254,24 @@ export class GroupService {
     } finally {
       inFlight.active--
     }
+  }
+
+  /** What a message to this Group may go past now: what its live watch, on this client, says. The client checks again. Also read by bot replies (`botAsks`). */
+  limitsFor(groupId: string): GroupLimits | undefined {
+    const watch = this.watches.get(groupId)
+    return watch?.limits && watch.session === this.session && !watch.session.over && !watch.renewing ? watch.limits : undefined
+  }
+
+  /** Whether every enrolled device of this owner reads approval cards or personal-bot text past the old caps. Unknown while renewing or after restart. */
+  uncappedFor(groupId: string): GroupUncapped | undefined {
+    const watch = this.watches.get(groupId)
+    return watch?.uncapped && watch.session === this.session && !watch.session.over && !watch.renewing ? watch.uncapped : undefined
+  }
+
+  /** Whether any live watch on the current client reports `uncapped.approvals: true` (for requests carrying only `approvalId`). */
+  anyApprovalsUncapped(): boolean {
+    for (const groupId of this.watches.keys()) if (this.uncappedFor(groupId)?.approvals) return true
+    return false
   }
 
   /**
@@ -1192,7 +1365,9 @@ export class GroupService {
       groupId: input.groupId,
       channels: structuredClone(watch.channels),
       ...(watch.revision ? { revision: watch.revision } : {}),
-      ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {})
+      ...(watch.notLive ? { notLive: structuredClone(watch.notLive) } : {}),
+      ...(watch.limits ? { limits: { ...watch.limits } } : {}),
+      ...(watch.uncapped ? { uncapped: { ...watch.uncapped } } : {})
     }
   }
 
@@ -1313,7 +1488,7 @@ export class GroupService {
             (op === draftOps[0] || !Object.keys(v).length), { still: () => still() && guard() })
         if (!still() || reply.events.length) throw failure()
         return reply.result
-      })
+      }, () => this.uncappedFor(groupId)?.approvals === true)
     }).catch(() => {
       // No logs or retries of uncertain writes. Native retains unresolved jobs.
     }).finally(() => {
@@ -1431,8 +1606,24 @@ export class GroupService {
     const { event: pushed, watchId } = parsed
     const watch = this.watches.get(pushed.groupId)
     if (!watch || watch.session !== session) return true
-    // Taken, and not acted on yet: until desktop sends past the old limits, what a Group takes changes nothing here.
-    if (pushed.reason === 'capabilities') return true
+    // mousse-spaces#152 (docs/groups-wire-caps.md): its server takes more, or less, from now on. The windows show it; sends check it.
+    if (pushed.reason === 'capabilities') {
+      if (watchId && watch.watchId && watchId !== watch.watchId) return true
+      const limits = session.heard(pushed.limits)
+      if (JSON.stringify(watch.limits ?? null) === JSON.stringify(limits ?? null)) return true
+      watch.limits = limits
+      this.deliver(watch, { groupId: pushed.groupId, reason: 'limits', ...(limits ? { limits } : {}) })
+      return true
+    }
+    // mousse-spaces#251: owner-device uncapped gates changed on this Group's watch.
+    if (pushed.reason === 'uncapped') {
+      if (watchId && watch.watchId && watchId !== watch.watchId) return true
+      const uncapped = session.heardUncapped(pushed.uncapped)
+      if (JSON.stringify(watch.uncapped ?? null) === JSON.stringify(uncapped ?? null)) return true
+      watch.uncapped = uncapped
+      this.deliver(watch, { groupId: pushed.groupId, reason: 'uncapped', ...(uncapped ? { uncapped } : {}) })
+      return true
+    }
     // The replaced watch ended, as asked, or by itself just before: the one that follows it says how the Group stands.
     if (pushed.reason === 'ended' && watch.replacing && watchId === watch.replacing.watchId) return true
     // Messages expired unread: the window reads the channel, which says so.
@@ -1502,6 +1693,8 @@ export class GroupService {
     watch.channels = ack.channels
     watch.revision = ack.revision
     watch.notLive = ack.notLive
+    watch.limits = ack.limits
+    watch.uncapped = ack.uncapped
     watch.resumes = ack.resumes
     watch.watchId = ack.watchId
     watch.mentions = ack.mentions
@@ -1625,11 +1818,14 @@ export class GroupService {
           return
         const was = { channels: watch.channels, revision: watch.revision }
         const wasNotLive = watch.notLive
+        const wasLimits = JSON.stringify(watch.limits ?? null)
+        const wasUncapped = JSON.stringify(watch.uncapped ?? null)
         await this.startWatch(session, watch.input, watch.cancel.signal, (ack) => {
           if (this.disposed || this.session !== session || this.watches.get(groupId) !== watch) return
           this.acked(watch, ack)
           watch.passRenewals = 0
           // Every window of the Group hears which channels are covered now, also after the server was updated.
+          // So does what it takes: a server moved back to an older version takes only the old limits again.
           if (wasNotLive || ack.notLive)
             this.deliver(watch, {
               groupId,
@@ -1637,6 +1833,10 @@ export class GroupService {
               channelIds: ack.channels.map((c) => c.channelId),
               ...(ack.notLive ? { notLive: ack.notLive } : {})
             })
+          if (wasLimits !== JSON.stringify(ack.limits ?? null))
+            this.deliver(watch, { groupId, reason: 'limits', ...(ack.limits ? { limits: ack.limits } : {}) })
+          if (wasUncapped !== JSON.stringify(ack.uncapped ?? null))
+            this.deliver(watch, { groupId, reason: 'uncapped', ...(ack.uncapped ? { uncapped: ack.uncapped } : {}) })
           for (const { channelId, head, maxRead } of ack.channels) {
             const prev = was.channels.find((c) => c.channelId === channelId)
             if (!prev) this.deliver(watch, { groupId, channelId, reason: 'message', head, begins: true })
@@ -1711,7 +1911,8 @@ export class GroupService {
     requireChat: boolean,
     valid: (value: unknown) => value is T,
     guard?: GroupSendGuard,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    beforeWrite?: () => DomainRpcError | undefined
   ): Promise<T> {
     let renewed = false
     // Even a device with one private server may be adding a device that knows several.
@@ -1719,7 +1920,7 @@ export class GroupService {
     let sent = deviceList ? { ...(input as object), includeServer: true } : input
     for (;;) {
       try {
-        const { result, events } = await session.call(op, sent, requireChat, valid, guard, signal)
+        const { result, events } = await session.call(op, sent, requireChat, valid, guard, signal, beforeWrite)
         if (events.length && this.broker) void this.broker(events).catch(() => undefined)
         return result
       } catch (error) {
@@ -2318,7 +2519,7 @@ export class GroupService {
   async approvalSession(signal?: AbortSignal) {
     // This client's profile-local offer is independent of whichever Group a window shows.
     const scope = await this.readerScope(undefined, signal, () => true)
-    if (scope) return this.readers.owner(scope.caps, signal, scope.dispatch)
+    if (scope) return this.readers.owner(scope.caps, signal, scope.dispatch, () => this.anyApprovalsUncapped())
     return undefined
   }
 
@@ -2479,6 +2680,13 @@ export class GroupService {
 
   private async clientRequest(op: ManagedOp | 'groups.audience', input: Record<string, unknown>, guard?: GroupSendGuard): Promise<Record<string, unknown>> {
     if (this.disposed) throw failure()
+    if (
+      (op === 'groups.rights.save' || op === 'groups.personal.add') &&
+      typeof input.about === 'string' &&
+      input.about.length > 2000 &&
+      (typeof input.groupId !== 'string' || !this.uncappedFor(input.groupId)?.botText)
+    )
+      throw failure('invalid_params')
     // Supplying a pass or updating issuer keys is part of a call already counted, inside passing().
     // The clear of an account that left does not wait for the gate.
     const clear = op === 'groups.hosted.clear'

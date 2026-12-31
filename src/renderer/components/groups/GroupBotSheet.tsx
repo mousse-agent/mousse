@@ -390,6 +390,7 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
 }) {
   const { personal } = rights
   const { myMemberId, members } = view.group
+  const botTextUncapped = useGroupsStore((s) => s.uncapped.get(view.group.groupId)?.botText === true)
   const owner = rights.groupOwner !== myMemberId && members.find((m) => m.memberId === rights.groupOwner)?.name
   const ability = (id: string, next: Partial<AbilityRight>) =>
     onChange({ ...form, abilities: form.abilities.map((a) => (a.abilityId === id ? { ...a, ...next } : a)) })
@@ -397,7 +398,7 @@ function SheetForm({ view, form, rights, roles, disabled, onChange }: {
     <>
       {!personal ? form.about && <p className="group-sheet-about">{form.about}</p> : (
       <Question title="What can it help with?" note="The Group sees this. Its instructions, memory and files stay with you.">
-        <textarea aria-label="What can it help with?" rows={2} maxLength={ABOUT_MAX} placeholder="e.g. Finding a time with me" value={form.about} disabled={disabled} onChange={(e) => onChange({ ...form, about: e.target.value })} />
+        <textarea aria-label="What can it help with?" rows={2} maxLength={botTextUncapped ? undefined : ABOUT_MAX} placeholder="e.g. Finding a time with me" value={form.about} disabled={disabled} onChange={(e) => onChange({ ...form, about: e.target.value })} />
         {!!form.skills.length && (
           <div className="group-ticks" role="group" aria-label="Skills it brings along">
             {form.skills.map((skill) => (

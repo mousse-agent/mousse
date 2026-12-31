@@ -19,6 +19,7 @@ import {
 import {
   PHONE_SPEECH_AUDIO_PART_BYTES,
   PHONE_SPEECH_METHODS,
+  PHONE_SPEECH_PCM,
   SPEECH_HOST_MAX_MESSAGE_BYTES,
   SPEECH_SPEEDS,
   type LearnedWriting,
@@ -449,11 +450,14 @@ function withLearned<T extends object>(names: readonly DictationVocabularyTerm[]
 async function listen(
   io: PhoneSpeechIo,
   start: (onWords: (words: LiveWords | null) => void) => ListeningDictation | Promise<ListeningDictation>,
+  mimeType: string,
   /** Writes voice chat's names, for a recording of voice chat; absent for dictation. */
   names?: PhoneSpeechDeps['voiceNames']
 ): Promise<unknown> {
   const notify = latestOnly(io, (words) => ({ type: 'words', ...(names ? withLearned(names.learned(), (learned, used) => names.words(words as LiveWords, learned, used)) : (words as LiveWords)) }) satisfies PhoneSpeechWords)
-  const listening = await start((words) => { if (words) notify(words) })
+  // Another computer is also told that a sound held no words: a reply its voice chat paused for it plays on. A phone is not.
+  const nothing = mimeType === PHONE_SPEECH_PCM ? { settled: '', open: '' } : null
+  const listening = await start((words) => { if (words ?? nothing) notify(words ?? nothing) })
   const stop = (): void => listening.cancel()
   io.signal.addEventListener('abort', stop, { once: true })
   try {
@@ -481,7 +485,7 @@ async function listenHere(job: SpeechJobInput, deps: PhoneSpeechDeps, io: PhoneS
   if ('ok' in selection) return selection
   if (io.signal.aborted) return cancelled()
   try {
-    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords), job.params.voice === true ? deps.voiceNames : undefined)
+    return await listen(io, (onWords) => deps.listen(selection, String(job.params.mimeType), onWords), String(job.params.mimeType), job.params.voice === true ? deps.voiceNames : undefined)
   } catch (error) {
     return io.signal.aborted ? cancelled() : refuse('failed', ipcErrorMessage(error) || 'Dictation failed on the computer.')
   }
@@ -701,7 +705,7 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
         break
       case 'listen': {
         const about = { mimeType: String(job.params.mimeType), ...(named ? { model: named.model } : {}) }
-        return await listen(io, (onWords) => route.listen(node, about, onWords), job.params.voice === true ? deps.voiceNames : undefined)
+        return await listen(io, (onWords) => route.listen(node, about, onWords), about.mimeType, job.params.voice === true ? deps.voiceNames : undefined)
       }
       case 'warm':
         if (kind === 'dictation') {

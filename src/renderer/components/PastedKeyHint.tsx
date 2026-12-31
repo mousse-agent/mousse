@@ -30,13 +30,15 @@ export function keyHintSent(hint: ComposerKeyHint | undefined, input: string): v
   if (hint && pastedSecretShape(input)) silenceKeyHint(hint.chat)
 }
 
-export function PastedKeyHint({ hint, latest, value, onReplace, onSend }: {
+export function PastedKeyHint({ hint, latest, value, onReplace, onSend, sendDisabled }: {
   hint: ComposerKeyHint
   /** The draft as it is now: a save answers after the owner may have edited it. */
   latest: () => string
   value: string
   onReplace: (next: string) => void
   onSend: () => void
+  /** True while sending is blocked: Send as is stays disabled and never silences the hint. */
+  sendDisabled?: boolean
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
@@ -63,7 +65,7 @@ export function PastedKeyHint({ hint, latest, value, onReplace, onSend }: {
     <div className="composer-key-hint" role="status">
       <span className="composer-key-hint-text">{shownError ?? hint.text ?? 'Looks like a key.'}</span>
       <button type="button" className="composer-key-hint-btn" disabled={working} onClick={() => void save()}>{keep ? 'Save as secret' : 'Remove it'}</button>
-      <button type="button" className="composer-key-hint-btn" disabled={working} onClick={() => { silenceKeyHint(hint.chat); onSend() }}>Send as is</button>
+      <button type="button" className="composer-key-hint-btn" disabled={working || sendDisabled} onClick={onSend}>Send as is</button>
     </div>
   )
 }
