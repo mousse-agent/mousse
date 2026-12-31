@@ -59,13 +59,7 @@ describe('what a device may do here', () => {
     expect(await roleOf(host, laptop)).toBe('work')
 
     const client = () => laptop.mms.netEngine.client(there)
-    // Two computers that just paired may each have dialled the other: wait until the one connection kept is settled.
-    let { connection } = client()
-    await eventually(async () => {
-      connection = client().connection
-      await new Promise((resolve) => setTimeout(resolve, 1_000))
-      expect(client().connection === connection).toBe(true)
-    }, 30_000)
+    const connection = await fabric.settledConnection(laptop, there)
     const call = (method: string, params: Record<string, unknown> = {}) =>
       client().rpc(method, params, { id: newId('rpc'), deadlineMs: 10_000 }).then(
         () => 'answered',
