@@ -1,6 +1,6 @@
 # Applet runtime decision
 
-Each running applet is a `<webview>` in the window's own page, drawn where its card or panel is. Its page runs in its own renderer process and its own session, which the main process owns and can stop. A plain sandboxed iframe in the main renderer would share the window's process, so a loop in an applet would freeze the window and nothing could stop it alone.
+Each running applet is a `<webview>` in the window's own page, drawn where its card or panel is. The webview's page is Mousse's own and holds one sandboxed frame as big as itself, the applet ("Staying drawn" below). Its page runs in its own renderer process and its own session, which the main process owns and can stop. A plain sandboxed iframe in the main renderer would share the window's process, so a loop in an applet would freeze the window and nothing could stop it alone.
 
 ## Why a webview, not a native view
 
@@ -27,13 +27,23 @@ Text the page hands back (`requestConversationInput`) goes straight to the end o
 
 ## Stopping a page
 
-Removing the webview ends its page. A visible guest that loses its heartbeat for five seconds is reported as stopped and its renderer is ended; guests out of sight, and guests in a hidden or minimized window, are exempt. A crashed or hung page is reported to its card as an error.
+Removing the webview ends its page. A visible applet that loses its heartbeat for five seconds is reported as stopped and its renderer is ended; guests out of sight, and guests in a hidden or minimized window, are exempt. A crashed or hung page is reported to its card as an error.
 
 Three ephemeral partitions are reused per owning window across profile-manager recreation. At most three applets run per window. A card out of sight tells main (`applets:visible`), and a new mount may release the oldest of those; its card drops the webview and starts again from saved state when it comes back. When all three are on screen, the side panel takes the slot of a transcript card (the same applet's first, else the card that started first), and a new transcript card gets `busy` instead of an error: it stays in its loading state and tries again when a page of the window is unmounted or released, or a card leaves the screen (`src/main/applets/slots.ts`). Destroying a manager removes its document routes, guests, download and owner listeners, and owner-capturing request handlers. Stateless denial remains installed between managers. Old document URLs never become valid in a replacement manager.
 
+## Staying drawn
+
+One graphics thread draws for every page of the app, so a page that takes long to draw holds the whole window. Chromium hides a webview that leaves the screen, and a hidden page drops what it drew: an applet with detailed drawings was drawn again on every return, 100 to 400 ms each time. So the webview's page is never hidden (`backgroundThrottling: false`). That alone still redraws an applet taller than the window on the way up, because Chromium draws only the part of a webview's page near the screen; a frame that always lies fully inside the page is drawn whole and kept. That is why the applet is a frame in a page of ours.
+
+- **The page around it** has no script and names nothing. It has no `Connection-Allowlist`, which would stop it loading the frame; the applet's own document has it. The applet has an opaque origin, so it reaches nothing of that page. A link to another page does nothing; a script that goes to one ends the applet, and its card says so. Both run in one process, so stopping the applet ends both.
+- **Out of sight**, an applet that does nothing stays drawn and costs nothing. One that uses the processor (over 1% of a core for two seconds) is moved out of its page's sight, where Chromium stops its animation frames and slows its timers to one a second; it is drawn again when it returns. From then on it sleeps as soon as it leaves. The cards of a hidden or minimized window count as out of sight.
+- **Heavy drawings** (an SVG with a filter or a clip path) get a layer of their own and appear one every second frame as the page starts, all within about a second.
+
+The preview host draws an applet as the webview's own page (`direct`): it draws each once and never scrolls it.
+
 ## Scrolling and wheel
 
-A card scrolled away keeps its webview and its page, with all its in-memory state; nothing is captured or suspended. Chromium chains a wheel turn the page cannot use (nothing in it left to scroll that way) to the conversation, so the conversation scrolls under the pointer as it would over any other content. The conversation's own wheel listeners (following the end of a streaming turn) do not hear a chained turn, so the page reports each one it could not use (`wheel`, bounded and rate-limited) and the card replays it as a wheel event on the webview element, which bubbles to the conversation. The replay only informs listeners; it does not scroll anything.
+A card scrolled away keeps its webview and its page, with all its in-memory state. Chromium chains a wheel turn the page cannot use (nothing in it left to scroll that way) to the conversation, so the conversation scrolls under the pointer as it would over any other content. The conversation's own wheel listeners (following the end of a streaming turn) do not hear a chained turn, so the page reports each one it could not use (`wheel`, bounded and rate-limited) and the card replays it as a wheel event on the webview element, which bubbles to the conversation. The replay only informs listeners; it does not scroll anything.
 
 A long thread (over 40 turns) mounts only the turns near the screen. A turn it unmounts takes its card and page with it, and the page starts again from saved state when the turn comes back, as a released page does. Keeping such a turn mounted would mean splitting the transcript's spacers around it; since three running pages at most can be kept anyway, every applet must already come back well from saved state, so that restore is the one path.
 

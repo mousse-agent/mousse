@@ -1,4 +1,4 @@
-import { session, type BrowserWindow, type Session, type WebContents, type WebPreferences } from 'electron'
+import { app, session, webFrameMain, type BrowserWindow, type Session, type WebContents, type WebFrameMain, type WebPreferences } from 'electron'
 import { randomUUID } from 'node:crypto'
 import { markWebContentsRole } from '../diagnostics/webContentsRoles'
 import type { AppletAppearance } from '../../shared/appletAppearance'
@@ -18,6 +18,11 @@ const PRESSES: ReadonlySet<string> = new Set(['mouseDown', 'touchStart', 'rawKey
 const HOST_WORLD = 1002
 /** Every applet page address; the rest of the address is minted per mount and is valid for one page only. */
 export const APPLET_DOCUMENT_PREFIX = 'mousse-applet://runtime/'
+/** The applet itself, in the frame its page holds. */
+const APPLET_FRAME_PREFIX = 'mousse-applet://frame/'
+/** How often an applet out of sight is asked what it costs, and the share of a core past which it sleeps. */
+const REST_CHECK_MS = 2000
+const REST_CPU_SHARE = 0.01
 const WHEEL_PREFIX = `${APPLET_EVENT_PREFIX}{"type":"wheel"`
 
 /** A `<webview>` that asks for an applet page; such a webview never takes the browser's path. */
@@ -76,6 +81,15 @@ interface Runtime {
   epoch: number
   slot: number
   documentUrl: string
+  /** The address of the applet's own document, inside the page; the same as `documentUrl` where it is drawn directly. */
+  frameUrl: string
+  /** The page's frame asked for `frameUrl`; it never navigates again. */
+  framed: boolean
+  /** The applet's processor time when last read, while its card is out of sight. */
+  cpu?: { seconds: number; at: number }
+  /** It works while nobody sees it (an animation, a timer), so it sleeps whenever its card is out of sight. */
+  busy: boolean
+  asleep: boolean
   /** When the page last answered a liveness probe (or could not be expected to). */
   heartbeat: number
   /** A probe is waiting for the page's answer. */
@@ -113,12 +127,13 @@ export class AppletRuntimeManager {
   private readonly watchdog: ReturnType<typeof setInterval>
   /**
    * `watchUnshown`: watch the pages of an owner that is never shown (the preview host draws into an off-screen window
-   * nobody sees). In the app a hidden or minimized window's pages are exempt.
+   * nobody sees). In the app a hidden or minimized window's pages are exempt. `direct`: the applet is the webview's
+   * own page, with no page around it, for that host, which draws each one once and never scrolls it.
    */
   constructor(
     private readonly owner: BrowserWindow,
     private readonly emit: (event: AppletRuntimeEvent) => void,
-    options: { watchUnshown?: boolean } = {}
+    private readonly options: { watchUnshown?: boolean; direct?: boolean } = {}
   ) {
     this.partitionPrefix = `mousse-applet-owner-${owner.webContents.id}`
     owner.once('closed', this.onOwnerClosed)
@@ -127,6 +142,7 @@ export class AppletRuntimeManager {
     this.watchdog = setInterval(() => {
       const now = Date.now()
       for (const runtime of [...this.runtimes.values()]) {
+        if (runtime.guest && !runtime.visible && !runtime.asleep) this.restIfBusy(runtime, now)
         if (!runtime.guest || !runtime.visible || owner.isDestroyed() || (!options.watchUnshown && (!owner.isVisible() || owner.isMinimized()))) {
           runtime.heartbeat = now
           continue
@@ -160,7 +176,9 @@ export class AppletRuntimeManager {
     )!
     this.isolatedSession(slot)
     const documentUrl = `${APPLET_DOCUMENT_PREFIX}${randomUUID()}`
-    this.documents.set(documentUrl, this.document(input))
+    const frameUrl = this.options.direct ? documentUrl : `${APPLET_FRAME_PREFIX}${randomUUID()}`
+    if (!this.options.direct) this.documents.set(documentUrl, framePage(frameUrl, input.appearance))
+    this.documents.set(frameUrl, this.document(input))
     this.runtimes.set(input.runtimeId, {
       mount: input,
       guest: null,
@@ -169,6 +187,10 @@ export class AppletRuntimeManager {
       epoch: Date.now(),
       slot,
       documentUrl,
+      frameUrl,
+      framed: false,
+      busy: false,
+      asleep: false,
       heartbeat: Date.now(),
       probing: false,
       wheels: 0,
@@ -183,7 +205,7 @@ export class AppletRuntimeManager {
 
   private document(input: AppletMount): string {
     const scroll = this.scrollPositions.get(JSON.stringify([input.threadId, input.revisionId]))
-    return appletDocument(input.source, input.state, input.appearance, [...(scroll?.values() ?? [])], { transparent: true, webPictures: Boolean(input.pictures?.addresses.length) })
+    return appletDocument(input.source, input.state, input.appearance, [...(scroll?.values() ?? [])], { transparent: true, framed: !this.options.direct, webPictures: Boolean(input.pictures?.addresses.length) })
   }
 
   /**
@@ -218,7 +240,10 @@ export class AppletRuntimeManager {
       navigateOnDragDrop: false,
       autoplayPolicy: 'user-gesture-required',
       disableDialogs: true,
-      backgroundThrottling: true,
+      // Off for the page around the applet: a webview that leaves the screen would otherwise drop what it drew, and a
+      // detailed applet drawn again on every return freezes the window (one graphics thread draws for all pages). An
+      // applet that works out of sight is put to sleep instead (`restIfBusy`).
+      backgroundThrottling: Boolean(this.options.direct),
       transparent: true,
       disablePopups: true
     } as WebPreferences)
@@ -237,8 +262,20 @@ export class AppletRuntimeManager {
     markWebContentsRole(guest, 'applet')
     guest.setWindowOpenHandler(() => ({ action: 'deny' }))
     guest.on('will-navigate', (event) => event.preventDefault())
-    guest.on('will-frame-navigate', (event) => event.preventDefault())
+    guest.on('will-frame-navigate', (event) => {
+      if (!runtime.framed && event.url === runtime.frameUrl && event.frame?.parent === guest.mainFrame) runtime.framed = true
+      else event.preventDefault()
+    })
     guest.on('will-redirect', (event) => event.preventDefault())
+    const left = (processId: number, routingId: number): void => {
+      if (this.options.direct || webFrameMain.fromId(processId, routingId)?.parent !== guest.mainFrame) return
+      this.notify(runtime, 'error', 'The applet tried to open another page and was stopped. Restart it to try again.')
+      if (this.runtimes.get(runtimeId) === runtime) this.unmount(runtimeId)
+    }
+    guest.on('did-fail-load', (_event, _code, _reason, _url, _isMainFrame, processId, routingId) => left(processId, routingId))
+    guest.on('did-frame-navigate', (_event, url, _code, _status, _isMainFrame, processId, routingId) => {
+      if (url !== runtime.frameUrl) left(processId, routingId)
+    })
     guest.on('will-attach-webview', (event) => event.preventDefault())
     guest.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape' && !this.owner.isDestroyed()) {
@@ -273,8 +310,12 @@ export class AppletRuntimeManager {
     if (!runtime) return
     runtime.visible = visible
     runtime.heartbeat = Date.now()
-    if (visible) runtime.parkedAt = undefined
-    else {
+    runtime.cpu = undefined
+    if (visible) {
+      runtime.parkedAt = undefined
+      this.sleep(runtime, false)
+    } else {
+      if (runtime.busy) this.sleep(runtime, true)
       runtime.parkedAt ??= Date.now()
       this.refreshScroll(runtime)
     }
@@ -286,12 +327,16 @@ export class AppletRuntimeManager {
     runtime.mount.appearance = appearance
     // Before the page exists the next document would carry it; the page reads its first appearance from the document.
     if (!runtime.guest) {
-      if (!runtime.claimed)
-        this.documents.set(runtime.documentUrl, this.document(runtime.mount))
+      if (!runtime.claimed) {
+        if (!this.options.direct) this.documents.set(runtime.documentUrl, framePage(runtime.frameUrl, appearance))
+        this.documents.set(runtime.frameUrl, this.document(runtime.mount))
+      }
       return
     }
+    // The page around the applet has its colour scheme, or Chromium paints the applet's empty parts opaque.
+    if (!this.options.direct) await runtime.guest.executeJavaScript(`document.documentElement.style.colorScheme=${JSON.stringify(schemeOf(appearance))}`)
     const argument = JSON.stringify(appearance).replace(/</g, '\\u003c')
-    await runtime.guest.executeJavaScript(`window[${JSON.stringify(APPLET_APPLY_APPEARANCE)}](${argument})`)
+    await this.frame(runtime)?.executeJavaScript(`window[${JSON.stringify(APPLET_APPLY_APPEARANCE)}](${argument})`)
     if (this.runtimes.get(runtimeId) !== runtime) throw new Error('Applet is no longer running')
   }
 
@@ -300,6 +345,7 @@ export class AppletRuntimeManager {
     if (!runtime) return
     this.runtimes.delete(runtimeId)
     this.documents.delete(runtime.documentUrl)
+    this.documents.delete(runtime.frameUrl)
     const guest = runtime.guest
     if (guest && !guest.isDestroyed()) {
       // A page stuck in a loop never runs unload; ending its process is immediate. Otherwise close() skips any
@@ -346,7 +392,8 @@ export class AppletRuntimeManager {
     const existing = this.sessions.get(slot)
     if (existing) return existing
     const ownsDocument = (url: string) =>
-      [...this.runtimes.values()].some((runtime) => runtime.slot === slot && runtime.documentUrl === url)
+      [...this.runtimes.values()].some((runtime) => runtime.slot === slot && (runtime.documentUrl === url || runtime.frameUrl === url))
+    const ownsFrame = (url: string) => [...this.runtimes.values()].some((runtime) => runtime.frameUrl === url)
     const pictureOf = (url: string) =>
       [...this.runtimes.values()].find((runtime) => runtime.slot === slot)?.pictures.get(webImageAddress(url) ?? '')
     const isolated = session.fromPartition(this.partition(slot), { cache: false })
@@ -370,9 +417,10 @@ export class AppletRuntimeManager {
           status: ownsDocument(request.url) ? 200 : 403,
           headers: {
             'Content-Type': 'text/html; charset=utf-8',
-            // No connection of any kind, in the page and in every frame it makes: also none that is no request, and so
-            // passes no check on requests (a name looked up ahead, a call).
-            'Connection-Allowlist': '()',
+            // No connection of any kind, in the applet and in every frame it makes: also none that is no request, and
+            // so passes no check on requests (a name looked up ahead, a call). The page around it runs no script, and
+            // its one connection is the applet's own document.
+            ...(ownsFrame(request.url) ? { 'Connection-Allowlist': '()' } : {}),
             'Content-Security-Policy': 'sandbox allow-scripts'
           }
         })
@@ -389,24 +437,57 @@ export class AppletRuntimeManager {
         .get(JSON.stringify([runtime.mount.threadId, runtime.mount.revisionId]))
         ?.values() ?? [])
     ]
-    if (!positions.length || !runtime.guest || runtime.guest.isDestroyed()) return
-    void runtime.guest
+    const frame = this.frame(runtime)
+    if (!positions.length || !frame) return
+    void frame
       .executeJavaScript(
         `(${JSON.stringify(positions)}).map(position=>{let node=document.documentElement;for(const index of position.path)node=node?.children[index];return node?{path:position.path,top:node.scrollTop,left:node.scrollLeft}:null})`
       )
-      .then((values) => {
+      .then((values: unknown) => {
         if (this.runtimes.get(runtime.mount.runtimeId) !== runtime || !Array.isArray(values)) return
         for (const value of values.slice(0, 64)) this.rememberScroll(runtime, value)
       })
       .catch(() => {})
   }
 
+  /** The applet's own frame, once its page made it. */
+  private frame(runtime: Runtime): WebFrameMain | undefined {
+    const guest = runtime.guest
+    if (!guest || guest.isDestroyed()) return undefined
+    return this.options.direct ? guest.mainFrame : guest.mainFrame.frames[0]
+  }
+
+  /**
+   * An applet out of sight keeps what it drew, so its page is never hidden and its animations and timers would run on.
+   * One that uses the processor for two checks in a row sleeps; one that does nothing costs nothing and stays drawn.
+   */
+  private restIfBusy(runtime: Runtime, now: number): void {
+    if (this.options.direct || (runtime.cpu && now - runtime.cpu.at < REST_CHECK_MS)) return
+    const pid = this.frame(runtime)?.osProcessId
+    const seconds = pid ? app.getAppMetrics().find((metric) => metric.pid === pid)?.cpu.cumulativeCPUUsage : undefined
+    if (seconds === undefined) return
+    const before = runtime.cpu
+    runtime.cpu = { seconds, at: now }
+    if (!before || seconds - before.seconds <= ((now - before.at) / 1000) * REST_CPU_SHARE) return
+    runtime.busy = true
+    this.sleep(runtime, true)
+  }
+
+  /** Out of its page's sight, Chromium stops an applet's animation frames and slows its timers, as for any frame. */
+  private sleep(runtime: Runtime, asleep: boolean): void {
+    if (runtime.asleep === asleep || !runtime.guest || runtime.guest.isDestroyed()) return
+    runtime.asleep = asleep
+    void runtime.guest
+      .executeJavaScript(`document.querySelector('iframe').style.transform=${asleep ? "'translateY(100vh)'" : "''"}`)
+      .catch(() => {})
+  }
+
   /** One probe at a time; its answer, however late, counts as the page being alive at that moment. */
   private probe(runtime: Runtime): void {
-    const guest = runtime.guest
-    if (runtime.probing || !guest || guest.isDestroyed()) return
+    const frame = this.frame(runtime)
+    if (runtime.probing || !frame) return
     runtime.probing = true
-    guest
+    frame
       .executeJavaScript('0')
       .then(
         () => {
@@ -507,6 +588,13 @@ export class AppletRuntimeManager {
       /* Guest reports are untrusted; malformed messages are ignored. */
     }
   }
+}
+
+const schemeOf = (appearance: AppletAppearance | undefined): string => (appearance?.colorScheme === 'light' ? 'light' : 'dark')
+
+/** The page around an applet: only a frame as big as itself, so the applet always lies fully inside what is drawn. */
+function framePage(frameUrl: string, appearance: AppletAppearance | undefined): string {
+  return `<!doctype html><html style="color-scheme:${schemeOf(appearance)}"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="script-src 'none'"><style>html,body{margin:0;overflow:hidden;background:transparent}iframe{display:block;width:100%;height:100vh;border:0}</style><iframe sandbox="allow-scripts" referrerpolicy="no-referrer" src="${frameUrl}"></iframe></html>`
 }
 
 /** Preferences Electron derives for every webview that may stay as they are; everything else is set here. */

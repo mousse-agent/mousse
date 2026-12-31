@@ -5,7 +5,7 @@ import { runWithoutGpu } from '../electronWithoutGpu.mjs'
 import { exitWithParent, keepWindowsOffScreen } from '../fullShellWindow.mjs'
 import { AppletRuntimeManager } from '../../../src/main/applets/AppletRuntimeManager'
 import { appletWebPictures } from '../../../src/shared/appletPictures'
-import { hostAppletWebviews } from '../appletWebviews'
+import { hostAppletWebviews, inApplet } from '../appletWebviews'
 import { namesIn, tryEveryWay, tryWay, WAYS } from '../pageCalls'
 
 /**
@@ -54,7 +54,8 @@ async function main() {
 
   const window = new BrowserWindow({ show: false, width: 1000, height: 800, transparent: true, webPreferences: { offscreen: true, contextIsolation: true, nodeIntegration: false, sandbox: true, webviewTag: true } })
   await window.loadURL('data:text/html,<body></body>')
-  const manager = new AppletRuntimeManager(window, () => undefined, { watchUnshown: true })
+  const errors = new Map<string, string>()
+  const manager = new AppletRuntimeManager(window, (event) => { if (event.type === 'error') errors.set(event.runtimeId, String(event.payload)) }, { watchUnshown: true })
   const host = hostAppletWebviews(window, () => manager)
   const asked: string[] = []
   const read = async (address: string) => {
@@ -65,7 +66,7 @@ async function main() {
   }
   const mount = (id: string, addresses = appletWebPictures(SOURCE)) =>
     host.place(id, manager.mount({ runtimeId: id, threadId: 'thread', revisionId: `rev-${id}`, source: SOURCE, pictures: { addresses, read } }), { x: 0, y: 0, width: 600, height: 400 })
-  const ask = (guest: WebContents, code: string) => guest.executeJavaScript(code) as Promise<unknown>
+  const ask = (guest: WebContents, code: string) => inApplet(guest, code) as Promise<unknown>
   /** Each img's natural width once every one has loaded or failed. */
   const WIDTHS = `Promise.all([...document.images].map(el=>el.complete?0:new Promise(done=>{el.onload=el.onerror=done}))).then(()=>Object.fromEntries([...document.images].map(el=>[el.id,el.naturalWidth])))`
   const evidence: Record<string, unknown> = {}
@@ -78,12 +79,29 @@ async function main() {
     const [blue, green, red] = (await manager.capture('shows')).crop(box).toBitmap()
     evidence.css = [red, green, blue]
     evidence.leaked = await ask(page, LEAKS)
+    // The page around the applet is Mousse's own and has a way out the applet lacks; the applet can't reach into it.
+    evidence.around = await ask(page, `(()=>{const tries={document:()=>parent.document,script:()=>parent.RTCPeerConnection,open:()=>parent.open('https://around.invalid'),leave:()=>{top.location.href='https://around.invalid'}};return Object.fromEntries(Object.entries(tries).map(([name,reach])=>{try{reach();return [name,'reached']}catch(e){return [name,e.name]}}))})()`)
+    // A link elsewhere does nothing; one within the page works.
+    evidence.links = await ask(page, `(async()=>{window.stayed=1;const go=async href=>{const a=document.createElement('a');a.href=href;document.body.append(a);a.click();await new Promise(done=>setTimeout(done,200))};await go('https://leave.invalid');await go('#here');return [window.stayed,location.hash]})()`)
     // A look-up a page hints at starts a moment later: the control hints at one too, and both get the same time.
     await control.webContents.executeJavaScript(`(()=>{const l=document.createElement('link');l.rel='dns-prefetch';l.href='https://control-hint.invalid';document.head.append(l)})()`)
     await new Promise((done) => setTimeout(done, 1000))
     evidence.asked = [...asked]
     manager.unmount('shows')
     await host.remove('shows')
+    // Scripts that go elsewhere: nothing is asked for, and the applet ends with a word to its card.
+    const leaving = { address: "location.href='https://leave.invalid'", data: "location.href='data:text/html,gone'", blank: "location.href='about:blank'" }
+    const left: Record<string, unknown> = {}
+    for (const [way, code] of Object.entries(leaving)) {
+      const id = `leaves-${way}`
+      const guest = await mount(id, [])
+      await ask(guest, code + ';0').catch(() => undefined)
+      await new Promise((done) => setTimeout(done, 400))
+      left[way] = errors.get(id) ?? (guest.isDestroyed() ? 'gone' : guest.mainFrame.frames[0]?.url.startsWith('mousse-applet:') ? 'stayed' : 'elsewhere')
+      manager.unmount(id)
+      await host.remove(id)
+    }
+    evidence.left = left
     // The page's own source with no pictures listed: its https: images are refused by the page itself.
     const none = await mount('none', [])
     evidence.none = await ask(none, WIDTHS)
@@ -91,7 +109,8 @@ async function main() {
     await host.remove('none')
     const ways: Record<string, string> = {}
     for (const way of WAYS) {
-      ways[way] = await tryWay(await mount(way, []), way)
+      const guest = await mount(way, [])
+      ways[way] = await tryWay(guest, way, { run: (code) => inApplet(guest, code) })
       manager.unmount(way)
       await host.remove(way)
     }

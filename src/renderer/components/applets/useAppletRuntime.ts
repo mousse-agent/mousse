@@ -113,10 +113,12 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
     }
     const report = () => {
       const id = runtime.current
-      if (!id || shown === onScreen) return
-      shown = onScreen
-      const sent = api.visible({ runtimeId: id, visible: onScreen })
-      if (!onScreen) void sent.then(slotMayBeFree, () => {})
+      // A hidden window's cards are out of sight too, so an animated applet rests there.
+      const seen = onScreen && document.visibilityState === 'visible'
+      if (!id || shown === seen) return
+      shown = seen
+      const sent = api.visible({ runtimeId: id, visible: seen })
+      if (!seen) void sent.then(slotMayBeFree, () => {})
       else void sent.catch(() => {})
     }
     const retry = () => {
@@ -208,6 +210,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       { root: scroller }
     )
     sight.observe(node)
+    document.addEventListener('visibilitychange', report)
     const unsubscribeAppearance = subscribeAppletAppearance((value) => {
       appearance = value
       const id = runtime.current
@@ -254,6 +257,7 @@ export function useAppletRuntime(preview: RefObject<HTMLDivElement | null>, opti
       slotWaiters.delete(retry)
       intersection.disconnect()
       sight.disconnect()
+      document.removeEventListener('visibilitychange', report)
       unsubscribe()
       unsubscribeAppearance()
       unsubscribeComputer?.()

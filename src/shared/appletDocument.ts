@@ -16,6 +16,13 @@ export interface AppletSource {
 export const APPLET_APPLY_APPEARANCE = '__mousseApplyAppearance'
 export const APPLET_EVENT_PREFIX = '__MOUSSE_APPLET_EVENT__'
 
+const STAY = ` addEventListener('click',event=>{const link=event.composedPath().find(node=>node instanceof Element&&node.matches('a,area'));if(link&&!(link.getAttribute('href')??link.getAttribute('xlink:href')??'#').startsWith('#'))event.preventDefault()},true);\n`
+const HEAVY = 'filter, clipPath, [filter], [clip-path]'
+const HEAVY_DRAWING_STYLES = `:where(svg:not(svg svg):has(${HEAVY})){will-change:transform}`
+/** One every second frame, and all within about a second however many there are. */
+const STAGE_HEAVY_DRAWINGS = `  const heavy=[...document.querySelectorAll('svg')].filter(node=>!node.parentElement?.closest('svg')&&node.querySelector('${HEAVY}')).map(node=>{const kept=[node.style.getPropertyValue('visibility'),node.style.getPropertyPriority('visibility')];node.style.setProperty('visibility','hidden','important');return()=>{node.style.removeProperty('visibility');if(kept[0])node.style.setProperty('visibility',...kept)}});
+  const step=Math.ceil(heavy.length/30),nextFrame=requestAnimationFrame.bind(window);let turn=0;const reveal=()=>{if(!heavy.length)return;if(turn++%2===0)for(const show of heavy.splice(0,step))show();nextFrame(reveal)};if(heavy.length)nextFrame(reveal);`
+
 /**
  * The document has no privileged preload. Its public bridge only reports untrusted data.
  *
@@ -41,6 +48,14 @@ export const APPLET_EVENT_PREFIX = '__MOUSSE_APPLET_EVENT__'
  * Backdrop: `transparent` (the app) leaves the page itself unpainted, so the chat or panel behind it shows through,
  * its theme surface or the acrylic window, as behind a reply. A standalone export keeps the opaque theme surface.
  *
+ * Leaving: no page may go to another, and in a frame (`framed`, the app) Chromium answers a try with an error page in the
+ * applet's place. So a click on a link elsewhere does nothing; a script that goes there anyway ends the applet
+ * (`AppletRuntimeManager.adopt`). Links within the page work.
+ *
+ * Heavy drawings: `framed` gives each SVG with a filter or a clip path its own layer, so scrolling moves its
+ * picture, and shows them a few at a time as the page starts: drawn all at once they hold the graphics thread, and so
+ * the whole window, for up to a second.
+ *
  * Pictures: `webPictures` lets the page name `https:` pictures (`appletWebPictures`). The page's session answers those
  * itself with bytes Mousse read, and refuses any other address, so the page still has no way to the web.
  */
@@ -49,7 +64,7 @@ export function appletDocument(
   state?: unknown,
   appearance?: AppletAppearance,
   scrollPositions?: Array<{path:number[];top:number;left:number}>,
-  options: { transparent?: boolean; webPictures?: boolean } = {}
+  options: { transparent?: boolean; webPictures?: boolean; framed?: boolean } = {}
 ): string {
   const nonce = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(24)), (value) =>
     value.toString(16).padStart(2, '0')
@@ -59,7 +74,7 @@ export function appletDocument(
   const script = source.js.replace(/<\/script/gi, '<\\/script')
   const css = source.css.replace(/<\/style/gi, '<\\/style')
   const policy = `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src data:${options.webPictures ? ' https:' : ''}; font-src 'none'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; worker-src 'none'; base-uri 'none'; form-action 'none'`
-  return `<!doctype html><html${options.transparent ? ' data-mousse-backdrop="transparent"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>@layer mousse-applet-scrollbars;</style><style>${css}</style><style id="mousse-applet-host-style">${APPLET_HOST_STYLES}</style><script nonce="${nonce}">
+  return `<!doctype html><html${options.transparent ? ' data-mousse-backdrop="transparent"' : ''}><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width,initial-scale=1"><style>@layer mousse-applet-scrollbars;</style><style>${css}</style><style id="mousse-applet-host-style">${APPLET_HOST_STYLES}${options.framed ? HEAVY_DRAWING_STYLES : ''}</style><script nonce="${nonce}">
 (()=>{
  for(const key of ['RTCPeerConnection','webkitRTCPeerConnection','RTCDataChannel','WebTransport'])Object.defineProperty(window,key,{value:undefined,writable:false,configurable:false});
  for(const [key,value] of Object.entries({alert:()=>{},confirm:()=>false,prompt:()=>null,print:()=>{}}))Object.defineProperty(window,key,{value,writable:false,configurable:false});
@@ -100,10 +115,10 @@ export function appletDocument(
   for(const [tag,attributes] of canonical?iconGeometry[canonical]:missingIcon){const node=document.createElementNS(ns,tag);for(const [key,value] of Object.entries(attributes)){if(key==='key'||key==='strokeWidth')continue;const attr=key.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase());node.setAttribute(attr,String(value))}svg.appendChild(node)}return svg;
  };
  Object.defineProperty(window,'mousseApplet',{value:Object.freeze({get appearance(){return currentAppearance},icon:makeIcon,iconNames,data:${json(source.data)},state:${json(state)},saveState:value=>send('state',value),resize:height=>send('resize',height),reportError:message=>send('error',String(message).slice(0,2000)),requestConversationInput:text=>send('conversation-input',String(text).slice(0,4000))}),writable:false,configurable:false});
- addEventListener('error',event=>{event.preventDefault();const message=String(event.message);if(message.startsWith('ResizeObserver loop'))return;send('error',message.slice(0,2000))});
+${options.framed ? STAY : ''} addEventListener('error',event=>{event.preventDefault();const message=String(event.message);if(message.startsWith('ResizeObserver loop'))return;send('error',message.slice(0,2000))});
  addEventListener('unhandledrejection',event=>{event.preventDefault();send('error','An applet promise failed.')});
  addEventListener('DOMContentLoaded',()=>{
-
+${options.framed ? STAGE_HEAVY_DRAWINGS : ''}
   let scrollTimer;const scrollReports=new Map();const flushScroll=()=>{scrollTimer=undefined;if(!scrollReports.size)return;send('scroll-changed',[...scrollReports.values()]);scrollReports.clear()};
   const timers=new WeakMap();document.addEventListener('scroll',event=>{const node=event.target===document?document.documentElement:event.target;if(!(node instanceof Element))return;const path=[];let cursor=node;while(cursor&&cursor!==document.documentElement&&path.length<16){const parent=cursor.parentElement;if(!parent)break;path.unshift(Array.prototype.indexOf.call(parent.children,cursor));cursor=parent}if(cursor===document.documentElement){const key=JSON.stringify(path);if(scrollReports.size>=64&&!scrollReports.has(key))scrollReports.delete(scrollReports.keys().next().value);scrollReports.set(key,{path,top:node.scrollTop,left:node.scrollLeft});if(!scrollTimer)scrollTimer=setTimeout(flushScroll,100)}node.classList.add('mousse-scrolling');clearTimeout(timers.get(node));timers.set(node,setTimeout(()=>{node.classList.remove('mousse-scrolling');timers.delete(node)},900))},true);
   const decorate=root=>{if(!(root instanceof Element))return;const nodes=[...(root.matches('[data-mousse-icon]')?[root]:[]),...root.querySelectorAll('[data-mousse-icon]')].slice(0,256);for(const node of nodes){const name=node.getAttribute('data-mousse-icon'),key=JSON.stringify([name,node.getAttribute('data-icon-size'),node.getAttribute('data-icon-label')]);if(node.dataset.mousseIconRendered===key)continue;try{node.replaceChildren(makeIcon(name,{size:Number(node.getAttribute('data-icon-size'))||16,label:node.getAttribute('data-icon-label')||''}));node.dataset.mousseIconRendered=key}catch{}}};decorate(document.body);new MutationObserver(records=>{for(const record of records){if(record.type==='attributes')decorate(record.target);else for(const node of record.addedNodes)decorate(node)}}).observe(document.body,{subtree:true,childList:true,attributes:true,attributeFilter:['data-mousse-icon','data-icon-size','data-icon-label']});
