@@ -10,6 +10,7 @@ import type { ResolvedPermissions } from '../registerPermissions'
 import { planLines, readPlan, sectionSteps, setupDigest, setupOperation, SetupPlanError } from './plan'
 import type { GroupSetupSection, SetupNames, SetupStepRun } from './section'
 import { SetupStore, type KeptSetup } from './SetupStore'
+import type { GroupSetupPlace } from '../../bots/seams'
 import type { GroupCreators } from '../creator/GroupCreators'
 import type { GroupResponders } from '../bots/GroupResponders'
 
@@ -34,7 +35,7 @@ export interface GroupSetupsDeps {
   joined: (groupId: string, mousseBotId: string) => { botId: string; channelId: string } | undefined
   sections: readonly GroupSetupSection[]
   /** Keeps that a bot made a Group for its owner (`GroupCreators.give`). Absent: no bot gets their say. */
-  creators?: Pick<GroupCreators, 'give'>
+  creators?: Pick<GroupCreators, 'give' | 'check'>
   /** Who reports to whom there now, for a plan that changes it. Undefined: nobody. */
   reporting?: (groupId: string) => { mousseBotId: string; channelId: string; kind: string; reportsTo?: string; powers?: readonly string[] }[] | undefined
   /** A card or its progress changed. */
@@ -103,11 +104,15 @@ export class GroupSetups {
   }
 
   /** `group_setup_read`: the choices, how each part of a plan is written, and how far this bot's setups came. */
-  async forBot(mousseBotId: string) {
+  async forBot(mousseBotId: string, from?: GroupSetupPlace) {
+    if (from) await this.fromInside(from)
+    const all = await this.options()
     return {
-      ...await this.options(),
+      ...all,
+      // What a bot reads in a Group it may say there: nothing of the owner's other Groups.
+      ...(from ? { groups: all.groups.filter((group) => group.groupId === from.groupId) } : {}),
       sections: this.deps.sections.map(({ id, title, schema }) => ({ id, title, schema })),
-      setups: this.list(mousseBotId).map(({ setupId, state, groupName, groupId, steps }) => ({
+      setups: this.list(mousseBotId).filter((one) => !from || one.groupId === from.groupId).map(({ setupId, state, groupName, groupId, steps }) => ({
         setupId, state, groupName, ...(groupId ? { groupId } : {}),
         steps: steps.map(({ text, state, reason }) => ({ text, state, ...(reason ? { reason } : {}) }))
       })),
@@ -116,9 +121,13 @@ export class GroupSetups {
   }
 
   /** Puts a plan before the bot's owner. It takes the place of one of this bot's that still waits for an answer. */
-  async propose(mousseBotId: string, asked: unknown): Promise<GroupSetup> {
+  async propose(mousseBotId: string, asked: unknown, from?: GroupSetupPlace): Promise<GroupSetup> {
     const account = this.mine()
     const plan = readPlan(asked, this.deps.sections)
+    if (from) {
+      if (!('groupId' in plan.group) || plan.group.groupId !== from.groupId) throw new SetupPlanError('From inside a Group you can only propose changes to that Group. For another one, ask your owner in your private chat.')
+      await this.fromInside(from)
+    }
     const own = new Set(this.deps.bots().map((bot) => bot.id))
     const stranger = plan.bots.find((bot) => bot.mousseBotId !== undefined && !own.has(bot.mousseBotId))
     if (stranger) throw new SetupPlanError(`No bot of your owner on this computer has the ID ${stranger.mousseBotId}. group_setup_read lists them.`)
@@ -128,6 +137,7 @@ export class GroupSetups {
       v: 1, profile: this.deps.profileId, account, setupId: randomBytes(16).toString('hex'), mousseBotId, asked: structuredClone(asked), ...found,
       createdAt: this.deps.now?.() ?? Date.now(), state: 'proposed', made: { channels: {}, bots: {} }, done: [], sent: {}, tries: 0
     }
+    if (from && !from.still()) throw refusal('withdrawn')
     // A part that can't be written on the card is the bot's to fix.
     this.read(kept)
     const shown = this.show(kept)
@@ -137,6 +147,12 @@ export class GroupSetups {
     for (const one of [...before.filter((one) => one.state === 'proposed'), ...over]) this.store.delete(one.setupId)
     this.deps.changed(mousseBotId)
     return shown
+  }
+
+  /** Only the bot that made a Group for its owner speaks of its setup there. A card is all it can put up. */
+  private async fromInside({ groupId, by, still }: GroupSetupPlace): Promise<void> {
+    const proof = await this.deps.creators?.check(groupId, by)
+    if (!proof?.still() || !still()) throw new SetupPlanError('Only the bot that made this Group for its owner can propose changes from inside it.')
   }
 
   /** The Group's own names for what a plan says is there already: a bot's word for them could mislead its owner. */

@@ -2,17 +2,19 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'n
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { GroupCreators } from '../../../src/mms/groups/creator/GroupCreators'
 import { GroupTargets, type ManagesPort, type TargetsSetup } from '../../../src/mms/groups/targets/GroupTargets'
 import { createTargetsSection } from '../../../src/mms/groups/targets/section'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { groupTargetTools } from '../../../src/mms/run/mcp/appTools/groupTargets'
-import type { GroupItemChange } from '../../../src/shared/groupTargets'
+import type { GroupItemChange, GroupItemTurn } from '../../../src/shared/groupTargets'
 import { osVault } from './sealedFolder'
 
 /**
  * The bots of one person share targets and tasks across channels, and each reads and changes only what its place, its
  * owner's card and its reporting line allow. Inputs: a lost answer, a restart, a disk that fails, a read that is out of
- * date, and an account, place, view or reporting line that changes while a call runs. The Group is a class in this file.
+ * date, and an account, place, view or reporting line that changes while a call runs. For the bot that made the Group also:
+ * how its turn began, and an end of its owner's say before or during a call. The Group is a class in this file.
  */
 const hex = (n: number) => n.toString(16).padStart(32, '0')
 const [GROUP, CEO_ROOM, DESIGN_ROOM, SITE_ROOM, ME, ANN, CEO, DESIGN, SITE, STEP] = [1, 2, 3, 4, 10, 11, 20, 21, 22, 30].map(hex) as string[] as [string, string, string, string, string, string, string, string, string, string]
@@ -22,20 +24,21 @@ const refused = (code: string) => expect.objectContaining({ code })
 class FakeGroup {
   revision = '5'
   me = ME
+  role = 'owner'
   rooms = new Map([[CEO_ROOM, [CEO]], [DESIGN_ROOM, [DESIGN]], [SITE_ROOM, [SITE]]].map(([id, botIds]) => [id as string, { memberIds: [ME, ANN], botIds: botIds as string[] }]))
   bots = [CEO, DESIGN, SITE].map((botId) => ({ botId, name: botId.slice(-2), ownerMemberId: ME, online: true })) as { botId: string; name: string; ownerMemberId: string; online: boolean; inactive?: true }[]
   before: (method: string) => unknown = () => undefined
 
   async call(method: string, input: Record<string, any>): Promise<any> {
     await this.before(method)
-    if (method === 'groups.info') return { groupId: GROUP, revision: this.revision, myMemberId: this.me, members: [], bots: this.bots }
+    if (method === 'groups.info') return { groupId: GROUP, revision: this.revision, myMemberId: this.me, role: this.role, members: [], bots: this.bots }
     const room = this.rooms.get(input.channelId)
     if (!room) throw no('access_denied')
     return { groupId: GROUP, channelId: input.channelId, revision: this.revision, isGeneral: false, ...room }
   }
 }
 
-let root: string, group: FakeGroup, account: string | undefined, targets: GroupTargets, manages: ReturnType<typeof vi.fn<ManagesPort>>, lineHolds: boolean
+let root: string, group: FakeGroup, creators: GroupCreators, account: string | undefined, targets: GroupTargets, manages: ReturnType<typeof vi.fn<ManagesPort>>, lineHolds: boolean
 let changes: GroupItemChange[]
 const vault = osVault()
 const homes: Record<string, string> = { [CEO]: CEO_ROOM, [DESIGN]: DESIGN_ROOM, [SITE]: SITE_ROOM }
@@ -43,7 +46,11 @@ const REPORTS: Record<string, string> = { [DESIGN]: CEO, [SITE]: DESIGN }
 
 /** Mousse as it starts over what is on this disk. */
 function start() {
-  targets = new GroupTargets({ groups: group as never, root, profileId: 'default', owner: () => account, codec: () => vault, home: (_, botId) => homes[botId], manages: (ask) => manages(ask) })
+  creators = new GroupCreators({
+    profileId: 'default', root: join(root, 'creators'), codec: () => vault, owner: () => account, groups: { call: () => group.call('groups.info', {}) },
+    personal: (_, botId) => (homes[botId] ? `mousse-${botId}` : undefined), changed: () => undefined
+  })
+  targets = new GroupTargets({ groups: group as never, root: join(root, 'targets'), profileId: 'default', owner: () => account, codec: () => vault, home: (_, botId) => homes[botId], manages: (ask) => manages(ask), creator: (groupId, botId) => creators.check(groupId, botId) })
   changes = []
   targets.onChange((change) => changes.push(change))
 }
@@ -206,6 +213,107 @@ describe('work for another bot', () => {
   })
 })
 
+describe('the bot that made the Group', () => {
+  const owners: GroupItemTurn = { begun: { by: 'owner', still: () => true } }
+  const all = async (turn?: GroupItemTurn, by = CEO) => (await targets.list(by, { groupId: GROUP }, turn)).items.map(({ title }) => title)
+  const page = async () => named(SITE, 'Price page')
+  const end = () => creators.end({ groupId: GROUP, account: 'local', botId: CEO })
+  const drop = async (turn: GroupItemTurn | undefined, by = CEO) => {
+    const { itemId, revision } = await page()
+    return targets.change(by, { opId: `drop-${by}`, groupId: GROUP, itemId, expectedRevision: revision, state: 'dropped' }, turn)
+  }
+  const give = (turn: GroupItemTurn | undefined, by = CEO) => targets.create(by, { opId: 'give', groupId: GROUP, kind: 'target', botId: SITE, title: 'Ten pages' }, turn)
+  const EVERYTHING = ['100 customers', 'New site', 'Price page']
+  const AS_ANY = ['100 customers', 'New site']
+  beforeEach(() => {
+    creators.give({ account: 'local', groupId: GROUP, memberId: ME, botId: CEO, mousseBotId: `mousse-${CEO}`, opId: 'made' }, () => true)
+    // No line helps it: what it may do here comes from its owner's say alone.
+    manages.mockImplementation(async () => ({ decision: { do: 'refuse', code: 'not_in_line' }, still: () => true }))
+  })
+
+  it('reads, adds and changes in each channel when its owner asks it, and does it as itself', async () => {
+    expect(await all(owners)).toEqual(EVERYTHING)
+    expect(await drop(owners)).toMatchObject({ item: { state: 'dropped', changedBy: { botId: CEO } } })
+    const made = await give(owners) as { itemId: string }
+    expect(await targets.read(SITE, { groupId: GROUP, itemId: made.itemId })).toMatchObject({ kind: 'target', channelId: SITE_ROOM, madeBy: { botId: CEO } })
+    // Also what it was given itself.
+    const own = await named(CEO, '100 customers')
+    expect(await targets.change(CEO, { opId: 'own', groupId: GROUP, itemId: own.itemId, expectedRevision: 1, title: '200 customers' }, owners)).toMatchObject({ item: { title: '200 customers' } })
+    expect(manages).not.toHaveBeenCalled()
+  })
+
+  it('still makes a change once, and only to what it read', async () => {
+    const { itemId } = await page()
+    const edit = { opId: 'a', groupId: GROUP, itemId, expectedRevision: 1, state: 'done' as const }
+    await targets.change(CEO, edit, owners)
+    expect(await targets.change(CEO, edit, owners)).toMatchObject({ item: { revision: 2 } })
+    await expect(targets.change(CEO, { ...edit, opId: 'b', state: 'open' }, owners)).rejects.toEqual(refused('stale_revision'))
+    expect(await give(owners)).toEqual(await give(owners))
+  })
+
+  it.each<[string, GroupItemTurn | undefined, string]>([
+    ['somebody else asked, or nobody said who', undefined, CEO],
+    ['a turn says nothing of how it began', {}, CEO],
+    ['a result of its work came back', { begun: { by: 'continued', still: () => true } }, CEO],
+    ['the turn is no longer known to be the owner\'s', { begun: { by: 'owner', still: () => false } }, CEO],
+    ['the owner asked a bot that it gives work to', owners, DESIGN]
+  ])('has nothing more than any other bot when %s', async (_, turn, by) => {
+    expect(await all(turn, by)).toEqual(by === CEO ? AS_ANY : ['New site'])
+    await expect(drop(turn, by)).rejects.toEqual(refused('not_found'))
+    await expect(give(turn, by)).rejects.toEqual(refused('access_denied'))
+    expect((await page()).state).toBe('open')
+  })
+
+  it.each<[string, () => void]>([
+    ['its owner ended it', () => end()],
+    ['the Group has another owner', () => { group.role = 'member' }],
+    ['it can\'t be told', () => { vi.spyOn(creators, 'check').mockRejectedValue(no('storage_unavailable')) }]
+  ])('loses it when %s', async (_, over) => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    over()
+    expect(await all(owners)).toEqual(AS_ANY)
+    await expect(drop(owners)).rejects.toEqual(refused('not_found'))
+    await expect(give(owners)).rejects.toEqual(refused('access_denied'))
+  })
+
+  // The Group is read for the bot's say, for its place and, last, for the bot that the item is for.
+  it.each([1, 2, 3].flatMap((read) => ['change', 'create'].flatMap((what) => ['its owner ends it', 'the turn stops being the owner\'s'].map((why) => ({ read, what, why })))))(
+    'keeps no $what when $why during read $read of the call', async ({ read, what, why }) => {
+      const { itemId } = await page()
+      let on = true
+      let reads = 0
+      group.before = (method) => {
+        if (method !== 'groups.info' || ++reads !== read) return
+        if (why === 'its owner ends it') end()
+        else on = false
+      }
+      const turn: GroupItemTurn = { begun: { by: 'owner', still: () => on } }
+      await expect(what === 'create' ? give(turn)
+        : targets.change(CEO, { opId: 'x', groupId: GROUP, itemId, expectedRevision: 1, state: 'dropped' }, turn)).rejects.toBeInstanceOf(DomainRpcError)
+      expect(reads).toBeGreaterThanOrEqual(read)
+      group.before = () => undefined
+      expect((await seen(SITE)).map((item) => [item.itemId, item.state])).toEqual([[itemId, 'open']])
+    })
+
+  it('has it after a restart, and not again once it was ended', async () => {
+    start()
+    expect(await all(owners)).toEqual(EVERYTHING)
+    end()
+    start()
+    expect(await all(owners)).toEqual(AS_ANY)
+  })
+
+  it('reaches only its owner\'s bots that work there, in channels the owner is in', async () => {
+    group.bots[2]!.inactive = true
+    await expect(give(owners)).rejects.toEqual(refused('not_available'))
+    delete group.bots[2]!.inactive
+    group.bots[2]!.ownerMemberId = ANN
+    await expect(give(owners)).rejects.toEqual(refused('not_available'))
+    group.rooms.get(SITE_ROOM)!.memberIds = [ANN]
+    expect(await all(owners)).toEqual(AS_ANY)
+  })
+})
+
 describe('what the owner approved', () => {
   it('is kept once, and a repeat after bots went on undoes nothing', async () => {
     const { itemId } = await named(DESIGN, 'New site')
@@ -291,7 +399,7 @@ describe('the owner\'s card', () => {
 })
 
 describe('the tools', () => {
-  let turn: { groupId: string; by: string; activationId: string } | undefined
+  let turn: ({ groupId: string; by: string; activationId: string } & GroupItemTurn) | undefined
   const use = async (name: string, args: Record<string, unknown>) => {
     const tool = groupTargetTools(() => ({ turn: () => turn, targets: () => targets })).find((one) => one.name === name)!
     const { text, isError } = await tool.handler(args, { caller: { threadId: 't' } } as never)
@@ -309,6 +417,19 @@ describe('the tools', () => {
     expect((await use('group_targets_read', {})).items).toEqual([])
     turn = undefined
     expect((await use('group_targets_read', {})).error).toContain('no targets')
+  })
+
+  it('hand on how the turn began, and take it from no argument', async () => {
+    creators.give({ account: 'local', groupId: GROUP, memberId: ME, botId: CEO, mousseBotId: `mousse-${CEO}`, opId: 'made' }, () => true)
+    turn = { groupId: GROUP, by: CEO, activationId: 'act' }
+    const count = async () => (await use('group_targets_read', { begun: { by: 'owner' } })).items.length
+    expect(await count()).toBe(2)
+    turn = { ...turn, begun: { by: 'owner', still: () => true } }
+    expect(await count()).toBe(3)
+    const { itemId } = await named(SITE, 'Price page')
+    expect((await use('group_targets_save', { itemId, revision: 1, state: 'done' })).saved).toMatchObject({ state: 'done' })
+    expect((await use('group_targets_save', { kind: 'target', title: 'Ten pages', botId: SITE })).saved).toEqual(expect.any(String))
+    expect((await use('group_targets_read', { itemId })).item).toMatchObject({ itemId })
   })
 
   it('say that nothing was saved when it could not be', async () => {

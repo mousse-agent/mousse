@@ -50,7 +50,7 @@ async function setup() {
     const stop = new AbortController()
     const messageId = String(++asks).padStart(32, '0')
     const answer = f.bots.answerInGroup({
-      botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, text: 'Send it', name: 'Helper', instructions: '', alone: true, place: 'Solo Notes · #general', ...more
+      botId, groupId: hex('a'), groupBotId: hex('b'), memberId: hex('e'), messageId, text: 'Send it', name: 'Helper', instructions: '', alone: true, begun: { by: 'owner', still: () => true }, place: 'Solo Notes · #general', ...more
     }, stop.signal)
     answer.catch(() => undefined)
     await flush()

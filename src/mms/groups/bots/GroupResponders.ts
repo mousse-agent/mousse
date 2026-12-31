@@ -71,7 +71,13 @@ export interface GroupRespondersDeps {
    * Work that its bots give to bots of other channels, and what comes back. It alone tells the owner's own questions from
    * those a bot asks under the owner's name. Absent: none is known as the owner's own.
    */
-  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done' | 'originOf'> & Partial<Pick<ChannelHandoffs, 'recheck'>>
+  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done' | 'originOf'> & {
+    /**
+     * Whether a message is the result of work that this very bot gave, in a chain its owner's words or their approved schedule
+     * began. `pin`: the same for the same chain after a restart. Undefined: it is not. Throws while that can't be told.
+     */
+    continues?(result: { groupId: string; messageId: string; text: string; botId: string }): Continues | undefined
+  } & Partial<Pick<ChannelHandoffs, 'recheck'>>
   /** Who reports to whom among this person's bots there (`ReportingLines.bounds`). Throws while that can't be read. */
   reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
@@ -185,6 +191,10 @@ const mayAsk = ({ info, channel }: Access, memberId: string) =>
 /** Whether nobody else is in the Group. Anyone who joins changes its revision, which ends an answer under way. */
 const onlyReader = ({ info, channel }: Access, memberId: string) =>
   info.members.length === 1 && info.members[0]!.memberId === memberId && channel.memberIds.every((id) => id === memberId)
+
+type Continues = { pin: string; still(): boolean }
+/** Whose words began a question under the owner's name (`GroupTurnBegun`), as far as Mousse can prove it. */
+type Began = { by: 'owner' } | ({ by: 'continued' } & Continues)
 
 /** A bot of that person that is in the Group now. */
 function ownBot(info: GroupInfo, botId: string, memberId: string): { botId: string; name: string } | undefined {
@@ -1219,20 +1229,25 @@ export class GroupResponders {
         const passedOn = this.passedOn(run, row)
         const asks = !passedOn && (await this.asks())
         if (!still()) continue
-        // The say of the bot that made the Group is there for its owner's own words alone.
+        // The say of the bot that made the Group is there for its owner's own words, and for what comes back of work it gave
+        // for them. That it made the Group is what lets it go on with the latter at all.
         let creator: CreatorProof | undefined
+        let began: Began | undefined
         let untold = false
-        if (personal && !from && !passedOn && memberId === hostId && askerId === hostId && this.askedBy(this.toolsBot(run)!, row, access.info) === 'owner') {
+        if (personal && memberId === hostId && askerId === hostId) {
           try {
-            creator = await this.deps.creators?.check(groupId, botId)
+            began = this.begunBy(run, row)
+            if (began) creator = await this.deps.creators?.check(groupId, botId)
           } catch {
             // Never a yes. An answer that was made with it waits until it can be told.
             untold = true
           }
           if (!still()) continue
+          if (began?.by === 'continued' && !creator) began = undefined
         }
-        const live = () => still() && (!creator || creator.still())
-        const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version)) : undefined)
+        const chain = began?.by === 'continued' ? began : undefined
+        const live = () => still() && (!creator || creator.still()) && (!chain || chain.still())
+        const asCreator = (grant: string) => (creator ? operation('elsewhere', grant, 'creator', String(creator.version), ...(chain ? ['continued', chain.pin] : [])) : undefined)
         const checkedAs = (grant: string) => {
           const as = carries(grant) || (!!old && !!creator && old.proof?.grant === asCreator(grant))
           if (untold && old && !as && old.proof?.grant !== grant) throw refusal('cannot_check')
@@ -1277,7 +1292,7 @@ export class GroupResponders {
           if (!route()) throw new NoModel()
           // An answer made while the bot had other tools here is not posted.
           const tools = this.deps.tools?.version(this.toolsBot(run)!)
-          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', creator: String(creator?.version ?? ''), tools: tools ?? '', reporting: ruled.join(' ') }
+          const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '', creator: String(creator?.version ?? ''), chain: chain?.pin ?? '', tools: tools ?? '', reporting: ruled.join(' ') }
           const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(tools ? ['tools', tools] : []), ...ruled)
           guarded = checkedAs(grant)
           if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
@@ -1292,7 +1307,7 @@ export class GroupResponders {
           run.kept = { ...run.kept, instanceId, model }
           return {
             still: () => live() && route(), proof: proofOf(grant), carrying: asCreator(grant) ?? carryingOf(grant),
-            ...(creator ? { creator: { memberId: hostId, channelId, still: creator.still } } : {}), guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
+            began, ...(creator ? { creator: { memberId: hostId, channelId, still: creator.still } } : {}), guarded, instructions: proof.instructions, note, publish, info: access.info, channel: access.channel,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
@@ -1453,16 +1468,19 @@ export class GroupResponders {
     // A try that was cut off may have acted: the second one can only read the web.
     let alone = permit.alone === true && !asks
     const lone = alone
+    // The result of work this bot gave goes on for its owner, in another bot's words: only what is of the Group opens for it.
+    const began = permit.began?.by
+    const goesOn = began === 'continued'
     // Work from another channel gets nothing it reads elsewhere: its result is shown where the owner never agreed to that.
     const passedOn = this.passedOn(run, mention)
     // What it read elsewhere holds for this check of the question only: any change since has both done again.
-    const elsewhere = botId || passedOn || (mine && delegated) || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit), run.over.signal)
+    const elsewhere = botId || (!goesOn && (passedOn || (mine && delegated))) || !checked(run.authority) ? undefined : await untilStopped(this.elsewhere(run, mention, permit), run.over.signal)
     // The owner's private tools never run in a turn that others' words can steer.
     if (elsewhere?.others) alone = false
     const lent = !!mine && !asks && (!delegated || !!byBot)
     const granted = lent && !elsewhere?.others ? await untilStopped(this.deps.tools?.forTurn(mine, permit, delegated) ?? Promise.resolve(undefined), run.over.signal) : undefined
     // The owner's targets move on what their bots say, never on what other people wrote.
-    const ownTools = lent && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
+    const ownTools = mine && (lent || (goesOn && !asks)) && !elsewhere?.people ? this.deps.ownTools?.(mine.groupId, mine.botId) ?? [] : []
     const turn = mine && (!delegated || granted || ownTools.length) ? this.deps.turn : undefined
     // Read before the question counts as asked: when the connection ends meanwhile, it is asked again and not lost.
     // What one bot asks another is all that one gets. Nobody else's words come to a turn that has more than the web.
@@ -1474,7 +1492,7 @@ export class GroupResponders {
       permit = await this.permitted(run, mention, digest)
       if (!permit) return false
       // Which messages it may get depends on who reads the channel.
-      if (!permit.still() || (permit.alone === true && !asks) !== lone || granted?.fits(permit) === false) throw refusal('withdrawn')
+      if (!permit.still() || (permit.alone === true && !asks) !== lone || permit.began?.by !== began || granted?.fits(permit) === false) throw refusal('withdrawn')
     }
     const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
@@ -1486,6 +1504,14 @@ export class GroupResponders {
     const signal = AbortSignal.any([run.over.signal, stop.signal, AbortSignal.timeout(turn ? TURN_MS : ANSWER_MS)])
     run.asking = { pending: current, stop }
     const question = questionOf(run, mention)
+    const begins = (): boolean => {
+      try {
+        const now = allowed.still() ? this.begunBy(run, mention) : undefined
+        return now !== undefined && now.by === began && (now.by === 'owner' || now.still())
+      } catch {
+        return false
+      }
+    }
     let reply = ''
     try {
       const work = await this.deps.handoffs?.note(question, allowed.info)
@@ -1498,11 +1524,12 @@ export class GroupResponders {
         return turn({
           botId: personal!.mousseBotId, groupId, groupBotId: run.kept.botId, memberId, messageId, text, name, instructions: settings.instructions,
           ...(given ? { given } : {}),
-          alone, ...(byBot ? { byBot, stands: () => {
+          alone, ...(began ? { begun: { by: began, still: begins } } : {}),
+          ...(byBot ? { byBot, stands: () => {
             // Read again at each call: whose words they are, and all that let it be asked.
             const now = allowed.still() ? this.askedBy(mine!, mention, allowed.info) : undefined
             return now !== undefined && now !== 'owner' && now.botId === byBot.botId
-          } } : {}), ...(granted ? { granted } : {}), ...(ownTools.length ? { ownTools } : {}),
+          } } : goesOn ? { stands: begins } : {}), ...(granted ? { granted } : {}), ...(ownTools.length ? { ownTools } : {}),
           ...(allowed.place ? { place: byBot ? `${allowed.place} · asked by ${byBot.name}` : allowed.place } : {}), ...(asks ? { again: true as const } : {})
         }, signal)
       })(), signal)
@@ -1577,6 +1604,19 @@ export class GroupResponders {
       console.warn('[groups] a bot answers without its tools: whose words it was asked in is not known', { code: codeOf(error) ?? (error as Error)?.name })
       return undefined
     }
+  }
+
+  /**
+   * Whose words began a question, when it is proven to be the owner's own or the result of work this bot gave for them. One
+   * that was once taken for a bot's words is never the owner's again. Throws while the second can't be told.
+   */
+  private begunBy({ kept: { groupId, botId: self, pending } }: Run, { botId, messageId, text }: Mention): Began | undefined {
+    const { handoffs } = this.deps
+    if (botId || !handoffs) return undefined
+    if (handoffs.originOf({ groupId, messageId, text }).kind === 'none')
+      return pending?.messageId === messageId && pending.delegated ? undefined : { by: 'owner' }
+    const chain = handoffs.continues?.({ groupId, messageId, text, botId: self })
+    return chain?.still() === true ? { by: 'continued', pin: chain.pin, still: () => chain.still() } : undefined
   }
 
   /**
