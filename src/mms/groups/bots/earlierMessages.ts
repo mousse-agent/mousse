@@ -46,13 +46,14 @@ export async function earlierMessages(
     const { messages, floor } = await read({ groupId, channelId, before: next, includeMeta: true })
     if (!messages.length) break
     for (const message of [...messages].reverse()) {
-      if (CONTROL.test(message.text)) continue
       const line = lineOf(message, info, self)
       if (seen === MAX_MESSAGES || bytes + Buffer.byteLength(line) > MAX_BYTES) {
         older = true
         break
       }
+      // Each counts, also one that is left out, so the number of reads has an end.
       seen++
+      if (CONTROL.test(message.text)) continue
       if (only && !only(message)) {
         left = true
         continue
