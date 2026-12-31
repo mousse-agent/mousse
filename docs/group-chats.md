@@ -549,9 +549,8 @@ computers don't have them. People in a channel read only what a bot says there. 
 - **The bot that made the Group for you** reads, adds and changes the targets and tasks of all your bots there, without a line
   on the card, when you ask it something yourself, and when the result of work it gave for you comes back, within the limits
   of such a chain. When somebody else asks, or another bot does, it has what any other bot has. A result is another bot's
-  words, so with it the bot only adds tasks and changes state, note and progress. To drop an item, change its title or day,
-  or add a target, it needs your own message: only the latest state is kept, and an earlier one can't be brought back. The
-  bot's say is checked at each call and once more right before a change is
+  words: the bot is told to take it as information. Only the latest state of a target is kept, so an earlier one can't be
+  brought back. The bot's say is checked at each call and once more right before a change is
   kept, so **End** in Group settings also stops one under way. The list shows that bot as the one who changed it, never you.
 - The bot's place, yours in each channel and the account are read again at each call, and the reporting line once more right
   before a change is kept. A target the bot may not read sounds the same as one that is not there.

@@ -7,7 +7,7 @@ import { GroupTargets, type ManagesPort, type TargetsSetup } from '../../../src/
 import { createTargetsSection } from '../../../src/mms/groups/targets/section'
 import { DomainRpcError } from '../../../src/mms/protocol/domainRegistry'
 import { groupTargetTools } from '../../../src/mms/run/mcp/appTools/groupTargets'
-import type { GroupItemChange, GroupItemEdit, GroupItemTurn } from '../../../src/shared/groupTargets'
+import type { GroupItemChange, GroupItemTurn } from '../../../src/shared/groupTargets'
 import { osVault } from './sealedFolder'
 
 /**
@@ -262,7 +262,7 @@ describe('the bot that made the Group', () => {
   ])('has nothing more than any other bot when %s', async (_, turn, by) => {
     expect(await all(turn, by)).toEqual(by === CEO ? AS_ANY : ['New site'])
     await expect(drop(turn, by)).rejects.toEqual(refused('not_found'))
-    await expect(give(turn, by)).rejects.toEqual(refused(turn?.begun?.by === 'continued' ? 'owners_words' : 'access_denied'))
+    await expect(give(turn, by)).rejects.toEqual(refused('access_denied'))
     expect((await page()).state).toBe('open')
   })
 
@@ -282,8 +282,7 @@ describe('the bot that made the Group', () => {
     let on = true
     const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => on } }
     expect(await all(goesOn)).toEqual(EVERYTHING)
-    expect(await targets.change(CEO, { opId: 'first', groupId: GROUP, itemId: (await page()).itemId, expectedRevision: 1, state: 'blocked', note: 'Waits' }, goesOn)).toMatchObject({ item: { revision: 2, state: 'blocked', note: 'Waits', changedBy: { botId: CEO } } })
-    expect(await targets.create(CEO, { opId: 'more', groupId: GROUP, kind: 'task', botId: SITE, title: 'Contact page' }, goesOn)).toEqual({ itemId: expect.any(String) })
+    expect(await drop(goesOn)).toMatchObject({ item: { revision: 2, state: 'dropped', changedBy: { botId: CEO } } })
     const { itemId, revision } = await targets.read(CEO, { groupId: GROUP, itemId: (await page()).itemId }, goesOn)
     const change = (opId: string) => targets.change(CEO, { opId, groupId: GROUP, itemId, expectedRevision: revision, state: 'done' }, goesOn)
     // Its rounds or its day are over.
@@ -292,29 +291,16 @@ describe('the bot that made the Group', () => {
     on = true
     end()
     await expect(change('ended')).rejects.toEqual(refused('not_found'))
-    expect(await page()).toMatchObject({ revision: 2, state: 'blocked' })
+    await expect(give(goesOn)).rejects.toEqual(refused('access_denied'))
+    expect(await page()).toMatchObject({ revision: 2, state: 'dropped' })
   })
 
-  it.each<[string, Partial<GroupItemEdit>]>([
-    ['drops', { state: 'dropped' }], ['renames', { title: 'Old page' }], ['moves the day of', { due: '2027-03-31' }],
-    ['drops, among what it may do,', { state: 'dropped', note: 'As the result said', now: 1 }]
-  ])('never %s an item with the result of its work, its own neither, and does when its owner says so', async (_, edit) => {
-    let on = true
-    const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => on } }
-    const items = [await page(), await named(CEO, '100 customers')]
-    const refuses = (itemId: string) => expect(targets.change(CEO, { opId: 'x', groupId: GROUP, itemId, expectedRevision: 1, ...edit }, goesOn)).rejects.toEqual(refused('owners_words'))
-    for (const { itemId } of items) await refuses(itemId)
-    // Its chain is over: it has what any bot has, and this turn still brings a result.
-    on = false
-    await refuses(items[1]!.itemId)
-    expect([await page(), await named(CEO, '100 customers')]).toEqual(items)
-    // This one has a count.
-    await expect(targets.change(CEO, { opId: 'x', groupId: GROUP, itemId: items[1]!.itemId, expectedRevision: 1, ...edit }, owners)).resolves.toMatchObject({ item: { revision: 2 } })
-  })
-
-  it('adds no target with the result of its work', async () => {
-    await expect(give({ begun: { by: 'continued', still: () => true } })).rejects.toEqual(refused('owners_words'))
-    expect(await seen(SITE)).toHaveLength(1)
+  it('has the same say with a result as with its owner\'s own message: title, day, drop and a new target', async () => {
+    const goesOn: GroupItemTurn = { begun: { by: 'continued', still: () => true } }
+    const { itemId } = await page()
+    await expect(targets.change(CEO, { opId: 'a', groupId: GROUP, itemId, expectedRevision: 1, title: 'Prices', due: '2027-03-31' }, goesOn)).resolves.toMatchObject({ item: { title: 'Prices', due: '2027-03-31' } })
+    await expect(targets.change(CEO, { opId: 'b', groupId: GROUP, itemId, expectedRevision: 2, state: 'dropped' }, goesOn)).resolves.toMatchObject({ item: { state: 'dropped' } })
+    expect(await give(goesOn)).toEqual({ itemId: expect.any(String) })
   })
 
   // The Group is read for the bot's say, for its place and, last, for the bot that the item is for.
@@ -471,8 +457,6 @@ describe('the tools', () => {
     expect((await use('group_targets_save', { itemId, revision: 1, state: 'done' })).saved).toMatchObject({ state: 'done' })
     expect((await use('group_targets_save', { kind: 'target', title: 'Ten pages', botId: SITE })).saved).toEqual(expect.any(String))
     expect((await use('group_targets_read', { itemId })).item).toMatchObject({ itemId })
-    turn = { ...turn, begun: { by: 'continued', still: () => true } }
-    expect((await use('group_targets_save', { itemId, revision: 2, state: 'dropped' })).error).toMatch(/result of work.*still add tasks.*ask your owner/s)
   })
 
   it('say that nothing was saved when it could not be', async () => {
