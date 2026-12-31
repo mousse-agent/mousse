@@ -11,6 +11,7 @@ import { classifyLink } from '../../utils/chatLinks'
 import { WithSentQuotes } from '../QuotePill'
 import { ThreadChip } from '../ThreadChip'
 import { GroupChip } from './GroupFace'
+import type { GroupPeople } from './GroupWho'
 import { namesIn, type MessageNames } from './groupMentions'
 
 /**
@@ -102,8 +103,7 @@ function isAddress(text: string, { href, host, username }: URL): boolean {
   return !username && text.toLowerCase().includes(host) && same(text) === same(href)
 }
 
-type Group = Pick<GroupInfo, 'members' | 'bots'> & { myMemberId?: string }
-const NamesContext = createContext<{ names: GroupNames; group: Group } | undefined>(undefined)
+const NamesContext = createContext<{ names: GroupNames; group: GroupPeople } | undefined>(undefined)
 
 /** Words, with the chip of each bot and person that the message names in place of their `@name`. */
 function Names({ children }: { children?: ReactNode }) {
@@ -113,7 +113,7 @@ function Names({ children }: { children?: ReactNode }) {
 }
 
 /** A message's words with whom it names. One whose name is not in them comes after them. */
-function Named({ text, by, group: { members, bots, myMemberId }, children }: { text: string; by: MessageNames; group: Group; children: ReactNode }) {
+function Named({ text, by, group: { groupId, myMemberId, members, bots }, children }: { text: string; by: MessageNames; group: GroupPeople; children: ReactNode }) {
   const named = useMemo(() => {
     const { everyone } = by
     const names = groupNames(text, namesIn(by), [
@@ -121,8 +121,8 @@ function Named({ text, by, group: { members, bots, myMemberId }, children }: { t
       ...members.map((m) => ({ id: m.memberId, name: m.name })),
       ...(everyone ? [{ id: everyone, name: everyone }] : [])
     ])
-    return names && { names, group: { members, bots, myMemberId } }
-  }, [text, by, members, bots, myMemberId])
+    return names && { names, group: { groupId, myMemberId, members, bots } }
+  }, [text, by, groupId, myMemberId, members, bots])
   return (
     <NamesContext value={named}>
       {children}
@@ -194,7 +194,7 @@ function Said({ text, by, onShowQuote }: Said) {
  * What a message says, with whom it names (`named`) as chips. In a person's, each quote it answers
  * is a pill; `onShowQuote` shows where it is from.
  */
-export function GroupMessageText({ named, group, ...said }: Said & { named?: MessageNames; group: Group }) {
+export function GroupMessageText({ named, group, ...said }: Said & { named?: MessageNames; group: GroupPeople }) {
   const words = <Said {...said} />
   return named && namesIn(named).length ? <Named text={said.text} by={named} group={group}>{words}</Named> : words
 }

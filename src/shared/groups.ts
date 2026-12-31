@@ -38,7 +38,15 @@ export type GroupSummary = {
 }
 export type GroupInfo = GroupSummary & {
   retentionDays: number
-  members: { memberId: string; name: string; role: GroupSummary['role'] }[]
+  members: {
+    memberId: string
+    name: string
+    role: GroupSummary['role']
+    /** The fingerprint of their picture in this Group (`groupPictures`). Without one they show as their letter. */
+    picture?: string
+    /** In this person's own row: the Mousse ID whose picture that is. Without it they chose it for this Group. */
+    follows?: string
+  }[]
   bots: { botId: string; name: string; ownerMemberId: string; online: boolean; look?: string; inactive?: true }[]
 }
 export type ChannelInfo = ChannelSummary & {
@@ -56,11 +64,12 @@ type Channel = Group & { channelId: string }
 /** Reads the messages of a channel this computer kept from earlier reads (MMS only; the Group's client is not asked). */
 export const GROUP_CACHED = 'groups.cached'
 export type GroupCachedInput = Channel
-/** The kept messages, and the people and bots that wrote them. */
+/** The kept messages, the people and bots that wrote them, and the pictures of those people that are kept too, by fingerprint. */
 export type GroupCachedPage = Channel & PackedGroupCopy & {
   myMemberId: string
   members: GroupInfo['members']
   bots: GroupInfo['bots']
+  pictures?: Record<string, string>
 }
 /** `null` when nothing is kept, or this run of Mousse has not yet read that the Group and channel are still open to it. */
 export type GroupCachedReply = { page: GroupCachedPage | null }

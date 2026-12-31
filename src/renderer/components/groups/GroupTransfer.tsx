@@ -237,7 +237,7 @@ export function GroupTransfer({ view }: { view: GroupView }) {
                   {candidates.map((m) => (
                     <SettingsRow
                       key={m.memberId}
-                      leading={<PersonFace person={m} />}
+                      leading={<PersonFace person={m} group={group} />}
                       title={m.name}
                       description={m.role}
                       control={

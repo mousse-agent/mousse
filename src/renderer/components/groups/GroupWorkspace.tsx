@@ -396,7 +396,7 @@ function GroupWorkspaceContent({
       )}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
       <GroupBotSheet view={view} />
-      <GroupCard view={view} chat={chat} show={show} />
+      {chat && <GroupCard view={view} chat={chat} show={show} />}
       <GroupPhoneBot view={view} />
     </main>
   )

@@ -32,8 +32,10 @@ import { forgetAccount, forgetPermissions, goesFirst, linkPermissions, permissio
 import { privateDraftChanged } from './privateDrafts'
 import type { GroupFileCalls } from '../../shared/groupFiles'
 import type { GroupChangeCalls } from '../../shared/groupChanges'
+import type { GroupPictureCalls } from '../../shared/groupPictures'
 import { createGroupChanges, isEditBox } from './groupChanges'
 import { createGroupFiles } from './groupFiles'
+import { createGroupPictures } from './groupPictures'
 import { isBehind, useGroupsStore, type Behind, type GroupsState, type GroupView, summaryOf } from './groupsStore'
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes } from './groupReads'
@@ -52,7 +54,7 @@ import { offersServers, serverCreation } from './serverGroupCreation'
 import { hostedCreation } from './hostedGroupCreation'
 import { CHAT_JOIN_METHODS, chatGroupJoin } from './chatGroupJoin'
 
-type Calls = GroupCalls & GroupChangeCalls & GroupFileCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
+type Calls = GroupCalls & GroupChangeCalls & GroupFileCalls & GroupPictureCalls & HostedGroupCalls & GroupUnsentCalls & { [GROUP_CACHED]: [GroupCachedInput, GroupCachedReply] } & { 'groups.capabilities': [Record<string, never>, GroupCapabilities] }
 
 /** Where a scrolled-up reader is: the first message in sight, its number and its distance from the top. */
 export type ReadingPlace = { messageId: string; offset: number; sequence?: string }
@@ -96,7 +98,7 @@ const NOT_KEPT: Record<string, NotKept> = {
 }
 
 function conversation(
-  call: <M extends GroupMethod | keyof GroupChangeCalls | keyof GroupUnsentCalls | keyof GroupFileCalls | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
+  call: <M extends GroupMethod | keyof GroupChangeCalls | keyof GroupUnsentCalls | keyof GroupFileCalls | keyof GroupPictureCalls | typeof GROUP_CACHED>(method: M, input: Calls[M][0]) => Promise<Calls[M][1]>,
   online: () => boolean = () => true,
   parked?: ParkedMessages,
   /** Until MMS knows that the window shows again: it would refuse what is asked before. */
@@ -135,6 +137,7 @@ function conversation(
   // The reader's place in the channel last shown, kept while its view is read again.
   let place: { target: object; at: ReadingPlace } | undefined
   const files = createGroupFiles(call, recovers)
+  const pictures = createGroupPictures(call)
   function invalidate() {
     store.setState((s) => ({ revision: s.revision + 1 }))
   }
@@ -150,7 +153,8 @@ function conversation(
     reading: () => (place && place.target === state().target ? place.at.sequence : undefined),
     outbox: () => outbox,
     lost: forgetPermissions,
-    forgetFiles: (groupId, channelId) => files.forget(groupId, channelId)
+    forgetFiles: (groupId, channelId) => files.forget(groupId, channelId),
+    pictures
   })
   const reactions = createGroupReactions(call, () => history)
   const changes = createGroupChanges({
@@ -310,6 +314,7 @@ function conversation(
     reactions,
     changes,
     files,
+    pictures,
     outbox,
     key,
     channelKey,
@@ -425,6 +430,7 @@ function conversation(
     reconcile(groups: GroupSummary[]) {
       const allowed = channelsOf(groups)
       listedNow = allowed
+      pictures.again()
       void goOn()
       // As for text below: only a list that has the Group says that its channel is gone.
       const here = new Set(groups.filter((g) => g.channels.length).map((g) => g.groupId))
@@ -450,6 +456,7 @@ function conversation(
     /** A complete list that was read quietly. What waits goes on by it, also what a window that closed had not sent yet. */
     relisted(groups: GroupSummary[]) {
       listedNow = channelsOf(groups)
+      pictures.again()
       void goOn()
     },
     /** The connection, the Group's client or the account changed: nothing goes out before the Groups are listed again. */

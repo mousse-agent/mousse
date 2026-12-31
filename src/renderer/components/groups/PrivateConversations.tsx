@@ -327,7 +327,7 @@ export function useAskPrivately(chat: ProfileChat | null, view: GroupView): Aski
  * Goes to the private conversation with one person: the one there is with nobody else, or the channel's box with its lock
  * closed for them. Nothing where neither can be.
  */
-export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memberId: string): (() => void) | undefined {
+export function useMessagePerson(chat: ProfileChat, view: GroupView, memberId: string): (() => void) | undefined {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { channelId } = channel
@@ -336,7 +336,7 @@ export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memb
   const other = memberId !== myMemberId && here === 'yes'
   const { conversations } = usePrivateList(groupId, channelId, other)
   // Not before it is known whether there is one: a second would be begun.
-  if (!chat || !other || !conversations) return undefined
+  if (!other || !conversations) return undefined
   const there = conversations.find(({ under, audience: { readers, bots } }) => {
     // Who reads along because of an office was not chosen, and is there with anybody.
     const chosen = readers.filter((r) => !because(r, bots)).map((r) => r.memberId)

@@ -16,9 +16,9 @@ import { ownWords, showMessageIn, type GroupDisplayMessage } from './GroupConver
 import { senderName } from './GroupFaces'
 import { GroupMessageFiles } from './GroupMessageFiles'
 import { GroupMessageText } from './GroupMessageText'
+import type { GroupPeople } from './GroupWho'
 import '../../styles/group-answers.css'
 
-type People = Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
 type Messages = ReadonlyMap<string, GroupMessage>
 
 /** The answers people chose, for the rows of a list of messages. Without `actions` they are only shown. */
@@ -99,7 +99,7 @@ const MOST_FILES = 6
 /** Under a question: the reply that was chosen, in its own words and with its files, or in one line. */
 export function ChosenAnswer({ message, group, files, at, answers: { actions, brief }, onSize }: {
   message: GroupDisplayMessage
-  group: People
+  group: GroupPeople
   files?: GroupFiles
   at: { groupId: string; channelId: string }
   answers: RowAnswers
@@ -213,7 +213,7 @@ const SAYS = {
   other: () => 'You chose another answer on another device'
 }
 /** At a reply: that it is the answer, or why it is not. */
-export function AnswerMark({ message, answers: { at, actions }, group, focusRow }: { message: GroupDisplayMessage; answers: RowAnswers; group: People; focusRow(): void }) {
+export function AnswerMark({ message, answers: { at, actions }, group, focusRow }: { message: GroupDisplayMessage; answers: RowAnswers; group: GroupPeople; focusRow(): void }) {
   const { state, by } = at(message) ?? {}
   const [first] = useState(state)
   if (!state) return null
@@ -253,7 +253,7 @@ export function answerItems(message: GroupDisplayMessage, answers: RowAnswers | 
 }
 
 /** What a row says of its answer to who does not see it. */
-export function answerWords({ answer, question }: GroupDisplayMessage, group: People): string | undefined {
+export function answerWords({ answer, question }: GroupDisplayMessage, group: GroupPeople): string | undefined {
   if (question?.changed) return 'answered before the question was edited'
   if (answer?.state === 'changed') return 'answer changed'
   return answer?.state === 'chosen' && answer.message ? `answer from ${senderName(answer.message, group)}: ${groupLine(ownWords(answer.message))}` : undefined

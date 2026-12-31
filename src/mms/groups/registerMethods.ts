@@ -5,6 +5,7 @@ import { GROUP_REPLY_PART } from '../../shared/groupLargeReplies'
 import { GROUP_CHANGE_METHODS, type GroupChangeCalls, type GroupChangeMethod } from '../../shared/groupChanges'
 import { GROUP_FILE_METHODS, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
 import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
+import { GROUP_PICTURE_METHODS, type GroupPictureCalls, type GroupPictureMethod } from '../../shared/groupPictures'
 import { GROUP_UNSENT_METHODS, type GroupCachedInput, type GroupCalls, type GroupCapabilities, type GroupMethod, type GroupBotNotesCalls, type GroupUnsentCalls, type GroupUnsentMethod, type GroupWatchEvent, type GroupWatchInput, type HostedGroupMethod } from '../../shared/groups'
 import { DomainHandlerRegistry, DomainRpcError } from '../protocol/domainRegistry'
 import { connectionIsLocal } from '../protocol/threadVisibility'
@@ -12,8 +13,9 @@ import type { GroupSendGuard, GroupService } from './GroupService'
 import { LargeReplies } from './largeReplies'
 import type { HostedGroups } from './hosted/HostedGroups'
 import type { MessageChanges } from './messageChanges'
+import type { GroupPictures } from './pictures/groupPictures'
 import { hostedCall } from './hosted/methods'
-import { hostedMethods, validCachedInput, validChangeInput, validFileInput, validHostedInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
+import { hostedMethods, validCachedInput, validChangeInput, validFileInput, validHostedInput, validPictureInput, methods, validInput, validUnsentInput, validWatchInput } from './validation'
 
 const refs: Record<GroupMethod, MethodRefs> = {
   'groups.list': 'none',
@@ -463,6 +465,31 @@ export function registerGroupWatch(
       }
     })
   for (const method of GROUP_FILE_METHODS) registerFile(method)
+  const pictures: { [M in GroupPictureMethod]: (groups: GroupPictures, input: GroupPictureCalls[M][0]) => Promise<GroupPictureCalls[M][1]> } = {
+    'groups.pictures.read': (kept, input) => kept.read(input),
+    'groups.pictures.main': (kept) => kept.main(),
+    'groups.pictures.choose': (kept, input) => kept.choose(input)
+  }
+  const registerPicture = <M extends GroupPictureMethod>(method: M) =>
+    domains.register<GroupPictureCalls[M][0]>({
+      method,
+      refs: 'none',
+      scope: 'profile',
+      capability: CHAT_CAPABILITY,
+      requiredCapabilities: [CHAT_CAPABILITY],
+      validate(params) {
+        if (!validPictureInput(method, params)) throw new DomainRpcError('invalid_params', 'Invalid Group request')
+        return structuredClone(params)
+      },
+      async handle(context, params, binding) {
+        const { connection, groups } = await local(context, binding?.profileId)
+        if (!groups.pictures) throw new DomainRpcError('unavailable', 'Group request could not be completed')
+        const reply = await pictures[method](groups.pictures, params)
+        if (connection.lifetime?.aborted) throw new DomainRpcError('unavailable', 'Connection closed')
+        return reply
+      }
+    })
+  for (const method of GROUP_PICTURE_METHODS) registerPicture(method)
   domains.register<{ away: boolean }>({
     method: 'groups.away',
     refs: 'none',

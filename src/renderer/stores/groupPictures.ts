@@ -1,0 +1,122 @@
+import { createStore } from 'zustand/vanilla'
+import type { GroupPictureCalls, OwnGroupPicture } from '../../shared/groupPictures'
+
+type Call = <M extends keyof GroupPictureCalls>(method: M, input: GroupPictureCalls[M][0]) => Promise<GroupPictureCalls[M][1]>
+/** Whose picture, and which one they have. */
+export type PictureOf = GroupPictureCalls['groups.pictures.read'][0]
+/** This person's own picture as they just made it. `url`: null for none. `revision`: the Group's details say it from there on. */
+export type OwnPicture = { url: string | null; main: boolean; revision?: string }
+
+/** Asked for together. The service reads those it does not have one after the other. */
+const AT_ONCE = 4
+/** Those read last stay for as long as the window. */
+const KEPT = 1_000
+
+/** An address that is drawn in the same frame it is put on the page. */
+const urlOf = (data: string) => 'data:image/webp;base64,' + data
+
+/** The pictures of people in one profile's Groups, by their fingerprint, and what this person makes of their own. */
+export function createGroupPictures(call: Call) {
+  const store = createStore(() => ({
+    urls: new Map<string, string>(),
+    own: new Map<string, OwnPicture>(),
+    /** What this person's Mousse ID gives their pictures (`groups.pictures.main`). Undefined where nobody can have one. */
+    main: undefined as GroupPictureCalls['groups.pictures.main'][1] | undefined
+  }))
+  /** The faces on the page that wait for a picture. `turn`: those that came last are asked for first, from the top. */
+  const wanted = new Map<string, { of: PictureOf; faces: number; turn: number; state?: 'asked' | 'failed' }>()
+  let turn = 0
+  let turning = false
+  let asking = 0
+  let choices: Promise<unknown> = Promise.resolve()
+
+  function put(pictures: Record<string, string>) {
+    const urls = new Map(store.getState().urls)
+    for (const [picture, data] of Object.entries(pictures)) if (!urls.has(picture)) urls.set(picture, urlOf(data))
+    while (urls.size > KEPT) urls.delete(urls.keys().next().value!)
+    store.setState({ urls })
+  }
+  function own(groupId: string, picture: OwnPicture | undefined) {
+    const own = new Map(store.getState().own)
+    if (picture) own.set(groupId, picture)
+    else own.delete(groupId)
+    store.setState({ own })
+  }
+
+  function next() {
+    while (asking < AT_ONCE) {
+      const waiting = [...wanted.values()].filter((one) => !one.state)
+      const one = waiting.reduce((first, one) => (one.turn > first.turn ? one : first), waiting[0]!)
+      if (!one) return
+      const { of } = one
+      one.state = 'asked'
+      asking++
+      void call('groups.pictures.read', of)
+        .then(({ data }) => put({ [of.picture]: data }), () => (one.state = 'failed'))
+        .finally(() => {
+          asking--
+          next()
+        })
+    }
+  }
+
+  return {
+    store,
+    /** Pictures that came with something else. */
+    put,
+    /** A face on the page needs this picture. Returns what to call when it does not any more. */
+    want(of: PictureOf): () => void {
+      const { picture } = of
+      const one = wanted.get(picture) ?? { of, faces: 0, turn }
+      if (!turning) {
+        turning = true
+        turn++
+        queueMicrotask(() => {
+          turning = false
+          next()
+        })
+      }
+      one.faces++
+      one.turn = turn
+      wanted.set(picture, one)
+      return () => {
+        if (!--one.faces) wanted.delete(picture)
+      }
+    },
+    /** The Groups were listed again: what could not be read before may be there now. */
+    again() {
+      for (const one of wanted.values()) if (one.state === 'failed') delete one.state
+      next()
+    },
+    async readMain() {
+      const main = await call('groups.pictures.main', {}).catch(() => undefined)
+      store.setState({ main })
+    },
+    /** It shows at once wherever this person has a face there. If the Group does not take it, what was there is back. */
+    async choose(groupId: string, picture: OwnGroupPicture) {
+      const main = picture === 'main'
+      const data = main ? store.getState().main?.data : picture === 'none' ? undefined : picture.data
+      const chosen = { url: data === undefined ? null : urlOf(data), main }
+      own(groupId, chosen)
+      // Another one may be chosen meanwhile. They go out in their order, and the last one shows.
+      const end = (picture?: OwnPicture) => {
+        if (store.getState().own.get(groupId) === chosen) own(groupId, picture)
+      }
+      const set = choices.then(() => call('groups.pictures.choose', { groupId, picture }))
+      choices = set.catch(() => undefined)
+      try {
+        const { picture, revision } = await set
+        if (picture !== null && data !== undefined) put({ [picture]: data })
+        end({ url: picture === null ? null : chosen.url, main, revision })
+      } catch (error) {
+        end()
+        throw error
+      }
+    },
+    /** Another account signed in, or nobody can say whose Groups these are. */
+    forget() {
+      store.setState({ urls: new Map(), own: new Map(), main: undefined })
+    }
+  }
+}
+export type GroupPictures = ReturnType<typeof createGroupPictures>

@@ -1,9 +1,9 @@
 import { useMemo } from 'react'
-import type { GroupInfo } from '../../../shared/groups'
 import type { GroupView } from '../../stores/groupsStore'
 import { Users } from '../../lib/icons'
 import type { ComposerNames, NameRow } from '../../lib/composerNames'
 import { namedLook } from './GroupFace'
+import type { GroupPeople } from './GroupWho'
 import { channelNames, draftNames, namedId, standingPicks, type GroupDraft, type GroupEdit, type GroupName } from './groupMentions'
 import { sameNames } from './sameNames'
 
@@ -90,7 +90,7 @@ function about(one: GroupName, { group, channel }: GroupView): string | undefine
 }
 
 /** A picked name in the box, on the very letters typed there: the face lies over the `@`. */
-function BoxName({ id, group, words }: { id: string; group: Pick<GroupInfo, 'members' | 'bots'> & { myMemberId?: string }; words: string }) {
+function BoxName({ id, group, words }: { id: string; group: GroupPeople; words: string }) {
   const look = namedLook(id, group)
   return (
     <span className={`composer-name ${look?.className ?? ''}`} style={look?.style}>

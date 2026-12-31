@@ -6,6 +6,7 @@ import { GROUP_MESSAGE_IDS, GROUP_SENT_IDS, isExpired, type GroupMessage, type G
 import { GROUP_CACHED, type GroupCachedInput, type GroupCachedReply, type GroupForgotten, type GroupInfo, type GroupSummary, type GroupWatched, type GroupWatchEvent } from '../../shared/groups'
 import { createGroupEarlier } from './groupEarlier'
 import type { GroupOutbox } from './groupOutbox'
+import type { GroupPictures } from './groupPictures'
 import { readRetry, type ReadRetry } from './groupReads'
 import { useGroupsStore, type GroupView } from './groupsStore'
 
@@ -62,6 +63,7 @@ export function createGroupHistory(port: {
   /** Access to all Groups, to one or to a channel was lost: nothing else of it stays either. */
   lost(groupId?: string, channelId?: string): void
   forgetFiles(groupId?: string, channelId?: string): void
+  pictures: Pick<GroupPictures, 'put' | 'forget'>
 }) {
   const store = createStore(() => ({
     /** Least recently shown first. */
@@ -106,6 +108,7 @@ export function createGroupHistory(port: {
   function lose(groupId?: string, channelId?: string) {
     port.lost(groupId, channelId)
     port.forgetFiles(groupId, channelId)
+    if (groupId === undefined) port.pictures.forget()
     earlier.forget((id) => {
       const [group, channel] = JSON.parse(id) as string[]
       return (groupId ?? group) === group && (channelId ?? channel) === channel
@@ -323,7 +326,7 @@ export function createGroupHistory(port: {
       store.getState().channels.has(id)
     )
       return
-    const { groupId: _g, channelId: _c, myMemberId: _m, members, bots, ...packed } = page
+    const { groupId: _g, channelId: _c, myMemberId: _m, members, bots, pictures, ...packed } = page
     const kept = unpackCopy(packed)
     // A kept message is no proof that a send without an answer arrived, and beside that send it may be there twice. What
     // is kept is shown up to the first such message, and the server is asked for the rest.
@@ -333,6 +336,8 @@ export function createGroupHistory(port: {
     // Who reads further up is not taken to the newest messages for a moment.
     if (above(copy) !== undefined) return
     const line = lines.get(scopeOf(groupId, channelId))
+    // First, so the messages show with their faces at once.
+    if (pictures) port.pictures.put(pictures)
     set(id, { copy, members, bots, ...(line && line.place !== copy.place ? { stale: true } : {}) }, true)
     port.outbox().read(id, copy.head)
   }

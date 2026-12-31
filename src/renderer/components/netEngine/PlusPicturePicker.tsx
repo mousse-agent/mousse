@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import {
   PICTURE_NOT_OFFERED,
+  PLUS_PHOTO_SIDE,
   type NetEnginePlusPicture,
   type NetEnginePlusProfile
 } from '../../../shared/netEngine/local'
@@ -90,7 +91,7 @@ export function PlusPicturePicker({ profile, read }: { profile: NetEnginePlusPro
     setChoosing(PHOTO)
     setError('')
     try {
-      const data = await squarePhoto(photo).catch(() => {
+      const data = await squarePhoto(photo, PLUS_PHOTO_SIDE, 0.9).catch(() => {
         throw new Error('That file can’t be read as a picture. Choose a PNG, JPEG or WebP.')
       })
       await window.mousse.platformRequest.request('netEngine.plus.setPhoto', { data })

@@ -8,6 +8,7 @@ import { validDraftInput } from './private/drafts'
 import type { GroupChange, GroupChangeCalls, GroupChangeMethod } from '../../shared/groupChanges'
 import { GROUP_FILE_CHUNK, isGroupFileSize, type GroupFileCalls, type GroupFileMethod } from '../../shared/groupFiles'
 import type { GroupMessageMethod, GroupMessagesEvent } from '../../shared/groupMessages'
+import { GROUP_PICTURE_BYTES, type GroupPictureCalls, type GroupPictureMethod } from '../../shared/groupPictures'
 import {
   isGroupMessageBody,
   isGroupMessageText as text,
@@ -76,7 +77,6 @@ const unreachableSummary = exact({
   channels: (v) => Array.isArray(v) && v.length === 0
 })
 const fingerprint: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
-/** `picture`: which one they have. `follows`: on this person's own row, whose Mousse ID it is kept like. Nothing shows them yet. */
 const member = exact({ memberId: id, name, role }, { picture: fingerprint, follows: fingerprint })
 export const validAudienceInput = exact(channel)
 const channelAudience = exact({
@@ -528,7 +528,8 @@ export const validUnsentInput = <M extends GroupUnsentMethod>(method: M, value: 
   Object.hasOwn(unsentInputs, method) && unsentInputs[method](value)
 
 const uploadId: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{16,128}$/.test(v)
-const base64: Rule = (v) => typeof v === 'string' && v.length <= Math.ceil(GROUP_FILE_CHUNK / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)
+const base64Up = (bytes: number): Rule => (v) => typeof v === 'string' && v.length <= Math.ceil(bytes / 3) * 4 && /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(v)
+const base64 = base64Up(GROUP_FILE_CHUNK)
 const fileInputs: Record<GroupFileMethod, Rule> = {
   'groups.files.offered': exact(group),
   'groups.files.stage': exact({ ...channel, ...fileInfo, owner: ownerName }),
@@ -539,6 +540,18 @@ const fileInputs: Record<GroupFileMethod, Rule> = {
 }
 export const validFileInput = <M extends GroupFileMethod>(method: M, value: unknown): value is GroupFileCalls[M][0] =>
   Object.hasOwn(fileInputs, method) && fileInputs[method](value)
+
+const pictureBytes = base64Up(GROUP_PICTURE_BYTES)
+const pictureInputs: Record<GroupPictureMethod, Rule> = {
+  'groups.pictures.read': exact({ ...group, memberId: id, picture: fingerprint }),
+  'groups.pictures.main': exact({}),
+  'groups.pictures.choose': exact({ ...group, picture: (v) => v === 'main' || v === 'none' || exact({ data: (data) => !!data && pictureBytes(data) })(v) })
+}
+export const validPictureInput = <M extends GroupPictureMethod>(method: M, value: unknown): value is GroupPictureCalls[M][0] =>
+  Object.hasOwn(pictureInputs, method) && pictureInputs[method](value)
+/** The Group's client: somebody's picture, and what became of this person's own. */
+export const validPictureRead = exact({ ...group, memberId: id, picture: fingerprint, data: pictureBytes }) as (v: unknown) => v is { groupId: string; memberId: string; picture: string; data: string }
+export const validPictureSet = exact({ revision: count, picture: (v) => v === null || fingerprint(v) }) as (v: unknown) => v is { revision: string; picture: string | null }
 
 const uploadStart = exact({ uploadId, offset: isGroupFileSize }, { complete: flag })
 const uploadPart = exact({ uploadId, offset: isGroupFileSize, complete: flag })
