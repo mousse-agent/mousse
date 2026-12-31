@@ -1453,7 +1453,10 @@ describe('work from another channel, on its whole way to a turn', () => {
     groups: Object.assign(Object.create(group.service as object), { capabilities: async () => ['groups.send.recoverable', 'groups.send.guarded'] }) as never,
     permit: async () => ({ decision: { do: 'go' }, version: 1, still: () => true }), mayRead: async () => true, mayCarry: async () => true, runsHere: () => 'yes',
     // The isolated run writes the work. What the bot's own answer says of it never leaves its channel.
-    write: async () => 'Look into the prices'
+    write: async () => 'Look into the prices',
+    // The Helper made the Group. Whether it has that say in a turn is asked beside this (`creators`).
+    creator: async (_group, botId) => (botId === HELPER.botId ? { version: 1, still: () => true } : undefined),
+    bots: () => [CEO, HELPER], schedules: () => ({ asking: () => undefined, stands: () => true })
   })
   const member = { account: 'acc1', groupId: GROUP, memberId: ME }
   async function joined(answer: (question: GroupQuestion, signal: AbortSignal) => Promise<string>) {
@@ -1526,6 +1529,34 @@ describe('work from another channel, on its whole way to a turn', () => {
     expect(asked[0]!.byBot).toEqual({ botId: CEO.botId, name: 'CEO' })
     // The work once. The other one is its result, on its way back.
     expect([...group.sends.values()].map(({ text }) => /\((Handoff|Handoff result) [0-9a-f]{32}\)$/.exec(text)?.[1])).toEqual(['Handoff', 'Handoff result'])
+  })
+
+  it.each([['has', true], ['no longer has', false]] as const)("goes on with a real result only while the bot that gave the work %s its say, and with nothing that is only its owner's", async (_, say) => {
+    ownTools = ['group_targets_read']
+    let made = true
+    creators = { check: async (_group, id) => (made && id === HELPER.botId ? { version: 1, still: () => made } : undefined) }
+    let turns = 0
+    const { botId, asked } = await joined(() => turns++ ? new Promise(() => {}) : Promise.resolve(`On it.\n[HAND OFF <@${CEO.botId}>]\nFind the prices\n[END HAND OFF]`))
+    group.mention(botId, ME, 'Plan the launch')
+    await settled()
+    await real.kick(GROUP)
+    const work = group.feed.filter((row) => row.botId === CEO.botId).at(-1)!
+    expect(work).toMatchObject({ channelId: GENERAL, text: expect.stringContaining('Find the prices') })
+    made = say
+    real.done({ groupId: GROUP, ...CEO, ownerId: ME, memberId: ME, messageId: work.messageId, text: work.text }, ['4.20 a unit'])
+    await real.kick(GROUP)
+    await settled()
+    // It is a bot's answer either way, and never the owner's own question.
+    expect(asked.map(({ begun }) => begun?.by)).toEqual(['owner', say ? 'continued' : undefined])
+    const { text, byBot, granted, begun, stands } = asked[1]!
+    expect(text).toContain('4.20 a unit')
+    expect(byBot).toEqual({ botId: CEO.botId, name: 'CEO' })
+    expect([granted!.holds('mail', 'read'), granted!.holds('mail', 'secret')]).toEqual([true, false])
+    expect(stands!()).toBe(true)
+    if (!say) return
+    expect(begun!.still()).toBe(true)
+    real.stop()
+    expect(begun!.still()).toBe(false)
   })
 
   it.each<[string, () => unknown]>([
