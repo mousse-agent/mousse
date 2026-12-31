@@ -353,19 +353,21 @@ export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memb
   const { groupId, myMemberId } = group
   const { channelId } = channel
   const offers = useOffered(groupId)
-  const listed = offers('groups.private.list')
-  const { conversations, failed } = usePrivateList(groupId, channelId, listed)
-  if (!chat || memberId === myMemberId) return undefined
-  const there = conversations?.find(({ under, audience: { readers, bots } }) => {
+  const here = usePrivateHere(groupId)
+  const other = memberId !== myMemberId && here === 'yes'
+  const { conversations } = usePrivateList(groupId, channelId, other)
+  // Not before it is known whether there is one: a second would be begun.
+  if (!chat || !other || !conversations) return undefined
+  const there = conversations.find(({ under, audience: { readers, bots } }) => {
     // Who reads along because of an office was not chosen, and is there with anybody.
     const chosen = readers.filter((r) => !because(r, bots)).map((r) => r.memberId)
     return under === undefined && !bots.length && chosen.length === 2 && chosen.includes(myMemberId) && chosen.includes(memberId)
   })
   if (there) return () => openPrivate({ groupId, channelId, conversationId: there.conversationId })
   const canPost = !channel.adminsOnly || group.role !== 'member'
-  if (!canPost || !offers('groups.private.start') || !offers('groups.private.preview')) return undefined
-  // Not before it is known that there is none: this would begin a second one.
-  if (listed && !conversations && !failed) return undefined
+  // While it is asked again what works here, the box says so itself, and goes on after.
+  const refused = offers('groups.private.list') && !(offers('groups.private.start') && offers('groups.private.preview'))
+  if (!canPost || refused) return undefined
   return () => {
     const draft = chat.store.getState().drafts.get(chat.key(view))
     // Words that were begun privately go on, with this person too: the line above the box names every reader.

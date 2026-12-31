@@ -21,6 +21,7 @@ const { ChatWorkspace } = await import('../../src/renderer/components/chats/Chat
 const { useGroupsStore } = await import('../../src/renderer/stores/groupsStore')
 const { useChatsStore } = await import('../../src/renderer/stores/chatsStore')
 const { useProfileGroups } = await import('../../src/renderer/stores/profileGroups')
+const { permissionsChanged } = await import('../../src/renderer/stores/groupPermissions')
 const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -226,9 +227,29 @@ it('goes to the private conversation that is there with that person alone, and w
   expect(host.querySelector('textarea[aria-label="Message #design"]')).toBeTruthy()
 })
 
+it('keeps Message while the Group is asked again what works in it', async () => {
+  await start('priya')
+  await press(picture(LEO))
+  await until(() => expect(says()).toEqual(['Leo', 'Member', '[Message]']))
+  hold = (method) => (method === 'groups.features' ? new Promise(() => {}) : undefined)
+  await act(async () => permissionsChanged({ groupId: 'atlas', what: 'rights' }))
+  await until(() => expect(says()).toEqual(['Leo', 'Member', '[Message]']))
+  // The lock is closed at once. Nothing can be sent until it is known who would read it.
+  await press(named('Message', card()!))
+  expect(host.querySelector('textarea[aria-label="Ask privately"]')).toBeTruthy()
+  expect(host.textContent).toContain('Can’t check who would read this right now.')
+})
+
 it('has no Message where the Group has no private conversations, or this person can’t start one here', async () => {
   await start('priya', () => {
     service.offered = service.offered.filter((m) => !m.startsWith('groups.private.'))
+  })
+  await press(picture(LEO))
+  expect(says()).toEqual(['Leo', 'Member'])
+  await act(async () => root.unmount())
+  root = createRoot(host)
+  await start('priya', () => {
+    service.offered = service.offered.filter((m) => m !== 'groups.private.start')
   })
   await press(picture(LEO))
   expect(says()).toEqual(['Leo', 'Member'])
