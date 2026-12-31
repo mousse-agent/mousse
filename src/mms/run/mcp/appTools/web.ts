@@ -1,3 +1,4 @@
+import type { WebSearchCallerContext } from '../../../extensions/ExtensionSearchService'
 import { WebTools } from '../../../orchestrator/WebTools'
 import type { AppToolHost } from './host'
 import { disabledInSettings, plainSchema, type MousseTool } from './types'
@@ -21,7 +22,14 @@ export function webTools(host: AppToolHost): MousseTool[] {
       if (!web) throw new Error(`Unknown tool: ${tool.name}`)
       const event = { kind: 'build_tool_call' as const, title: `Web tool ${tool.name}`, summary: `Running ${tool.name}.`, details: [`Tool: ${tool.name}`] }
       ctx.timeline?.emit(event, 'start')
-      const result = await web.execute(tool.name, args, ctx.signal)
+      const caller: WebSearchCallerContext = {
+        threadId: ctx.caller.threadId,
+        webSearchEnabled: () => ctx.turn.settingsEnabled('web_search'),
+        ...(ctx.turn.projectPath ? { projectPath: ctx.turn.projectPath } : {}),
+        ...(ctx.turn.bot ? { bot: ctx.turn.bot } : {}),
+        ...(ctx.deadlineAt !== undefined ? { deadlineAt: ctx.deadlineAt } : {})
+      }
+      const result = await web.execute(tool.name, args, ctx.signal, caller)
       ctx.timeline?.emit({ ...event, summary: result.isError ? result.text : `Completed ${tool.name}.` }, 'complete')
       return result
     }

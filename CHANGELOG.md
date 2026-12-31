@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
 - On macOS, stopping an extension or MCP server now cleanly ends it and its child processes. Extensions now run without a separate Node install, and one that crashes repeatedly is paused and shown as failed until you turn it back on.
 - Questions from an agent or bot now keep their line breaks instead of running paragraphs and numbered points together on one line.
 - When a Group needs a newer version of Mousse, its row and the open channel now say so. A message you just sent waits for the update instead of being given up.
@@ -16,7 +17,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
 - In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
-- When Groups could not be refreshed, the refresh button turns into a warning that you press to try again, instead of a message and a box under your Groups. It also spins while it refreshes.
+- When Groups could not be refreshed, the refresh button turns into a warning that you press to try again, instead of a message and a box under your Groups. It spins while it refreshes, and Mousse also keeps trying by itself until your Groups are back.
 - Pictures you send in a thread now stand above your message instead of in a box inside it. Several are one row you scroll sideways, with arrows, and videos and files look the same way.
 - In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.

@@ -472,7 +472,8 @@ function sync() {
 useGroupsStore.subscribe((next, previous) => {
   // Connected again: its list is still to come.
   if (next.creation !== previous.creation && !next.groups.length) listedInFull = false
-  else if (previous.refreshing && !next.refreshing) listedInFull = !next.listError
+  // Also when a list that failed was read later by itself.
+  else if (!next.refreshing && (previous.refreshing || previous.listError)) listedInFull = !next.listError
   if (next.creation !== previous.creation || next.profile !== previous.profile) sync()
   if (next.words !== previous.words || (previous.refreshing && !next.refreshing) || (next.connected && !previous.connected) || (next.online && !previous.online)) word()
   // The list that was being read when it was started is here.
