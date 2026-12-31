@@ -160,7 +160,7 @@ jobs:
           # As in the full suite below.
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
         run: >-
-          npx vitest run --maxWorkers=2 $RETRY
+          npx vitest run $RETRY
           tests/netEngine/checks
           tests/netEngine/confirmedLink.test.ts
           tests/netEngine/deviceNames.test.ts
@@ -232,7 +232,7 @@ jobs:
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
           # The managed-Codex wire gate needs the pinned Codex download; it runs locally before merge.
           MOUSSE_CODEX_WIRE: skip
-        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --maxWorkers=2 --shard=${{ matrix.shard }}/5 $RETRY
+        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --shard=${{ matrix.shard }}/5 $RETRY
 
   voice-engine:
     # Read aloud's voice engine (native/voice-engine) ships in the Linux packages too;
