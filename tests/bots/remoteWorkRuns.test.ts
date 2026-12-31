@@ -30,7 +30,7 @@ it.each<[string, Array<RunWaitReply | Error>, unknown]>([
   ['a computer that was away', [refusal('computer_offline'), refusal('computer_offline'), finished('r1')], { status: 'done', result: 'Reply of r1.' }],
   ['a person asked there first', [{ status: 'needs_input', run: { runId: 'r1', status: 'running' }, needsInput: { requests: 1 } }, finished('r1', 'failed', { resultText: undefined })], { status: 'failed' }],
   ['a restart there', [finished('r1', 'interrupted', { run: { runId: 'r1', status: 'interrupted', interruptedBy: 'daemon_restart', restartCause: 'crash' }, resultText: undefined })], { status: 'stopped', stoppedBy: 'crash' }],
-  ['the run that carried it on after a pause', [finished('r2', 'completed', { continuedFrom: 'r1' })], { status: 'done', result: 'Reply of r2.' }],
+  ['the run that carried it on after a pause', [finished('r2', 'completed', { continuedFrom: 'r1' })], { status: 'done', result: 'Reply of r2.', endedRunId: 'r2' }],
   ['never the end of an earlier run', [finished('r0'), finished('r1')], { status: 'done', result: 'Reply of r1.' }],
   ['its thread gone', [refusal('remote_thread_gone')], { status: 'gone' }]
 ])('tells the end once: %s', async (_name, replies, end) => {
@@ -62,4 +62,15 @@ it('work that ended or moved on meanwhile is let go, with nothing told', async (
   runs.follow([work])
   await settled()
   expect(ended).not.toHaveBeenCalled()
+})
+
+it('older work is read two at a time for each computer, and one that refuses makes room', async () => {
+  const older = Array.from({ length: 4 }, (_, index): RemoteWork => ({ ...work, jobId: `old${index}`, older: true }))
+  const elsewhere: RemoteWork = { ...older[0]!, jobId: 'far', threadId: 'nod_22222222222222222222222222:t9' }
+  follower([refusal('computer_not_shared')], () => work)
+  runs.follow([...older, elsewhere, work])
+  expect(runs.following()).toEqual(['old0:r1', 'old1:r1', 'far:r1', 'j1:r1'])
+  await vi.waitFor(() => expect(runs.following()).not.toContain('old0:r1'))
+  runs.follow(older)
+  expect(runs.following()).toEqual(['old1:r1', 'far:r1', 'j1:r1', 'old2:r1'])
 })

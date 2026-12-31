@@ -2798,16 +2798,18 @@ export class BotStore {
   }
 
   /**
-   * What a wake of the bot has to do with the end of run `runId` of thread `threadId`, handed on at `since`: `waits`, one is
-   * still to tell of it; or what the wake that told of it said. Undefined: none does, as when it was cancelled or gave up.
+   * What a wake of the bot has to do with the end of a run of thread `threadId`, handed on at `since` (`runIds`: the run,
+   * and the one a pause or restart handed it on to): `waits`, one is still to tell of it, also while it fired and its turn
+   * is not queued yet; or what the wake that told of it said. Undefined: none does, as when it was cancelled or gave up.
    */
-  wakeOnRun(botId: string, threadId: string, runId: string, since: string): 'waits' | { told: string } | undefined {
+  wakeOnRun(botId: string, threadId: string, runIds: readonly string[], since: string): 'waits' | { told: string } | undefined {
     const wakes = this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status <> 'cancelled' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf)
-      .filter((wake) => wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || wake.event.runId === runId))
-    for (const { fired, dueAt } of wakes)
+      .filter((wake) => wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || runIds.includes(wake.event.runId)))
+    const tells = ({ fired, dueAt }: BotReminderRow) =>
       // By the run it saw end. One that names none (the thread was archived, or an older build fired it) counts by its time.
-      if (fired?.kind === 'thread' && (fired.runId ? fired.runId === runId : dueAt >= since)) return { told: fired.status }
-    return wakes.some((wake) => !wake.fired && wake.status === 'waiting') ? 'waits' : undefined
+      fired?.kind === 'thread' && (fired.runId ? runIds.includes(fired.runId) : dueAt >= since) ? { told: fired.status } : undefined
+    return wakes.filter((wake) => wake.status === 'delivered').map(tells).find(Boolean)
+      ?? (wakes.some((wake) => wake.status === 'waiting' && (!wake.fired || tells(wake))) ? 'waits' : undefined)
   }
 
   private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {

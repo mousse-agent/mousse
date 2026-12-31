@@ -406,9 +406,6 @@ export class BotFileAccessRefusal extends BotEngineError {
   }
 }
 
-/** Most runs of older work on one computer read at once (`BotEngine.remoteWork`). */
-const OLDER_REMOTE_WORK_AT_ONCE = 2
-
 export interface BotEngineHost {
   /** The chat's quick-call budgets (`BOT_CHAT_CALL_MS`, `BOT_CHAT_TOOL_MS`) when not the defaults: tests only. */
   chatCallLimits?: Pick<ChatQuickCallsOptions, 'callMs' | 'turnMs'> & { actionMs?: number }
@@ -14143,7 +14140,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       // ask that shares the thread has its own job there, ended by its own run.
       for (const job of this.store.openJobsOn(threadId)) {
         if (job.botId === botId && job.ownerAsk && this.ownerAsks.remoteRunMatches(botId, job.ownerAsk, threadId, runId))
-          this.stepJob(job, { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
+          this.stepJob(this.asSent(job), { status, title: job.title, runId, ...(status === 'stopped' && stoppedBy ? { stoppedBy } : {}) })
       }
     },
     reviewsChanged: () => this.store.db.afterCommit(() => { this.withdrawOutdated(); this.steerChanged() }),
@@ -14257,18 +14254,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
 
   /**
    * The bots' open work on other computers to follow now (`BotEngineHost.followRemoteWork`): none a wake of the bot still
-   * waits on, which tells of it. Work from before Mousse followed such runs goes a little at a time for each computer.
+   * waits on, which tells of it.
    */
   remoteWork(): RemoteWork[] {
-    const older = new Map<string, number>()
-    return this.store.openJobs().flatMap((job) => {
-      const work = isQualifiedId(job.threadId) ? this.openRemoteWork(job.id) : undefined
-      if (!work || this.store.remoteRunOf(job)) return work ?? []
-      const node = parseQualifiedId(job.threadId)!.node
-      const count = (older.get(node) ?? 0) + 1
-      older.set(node, count)
-      return count <= OLDER_REMOTE_WORK_AT_ONCE ? work : []
-    })
+    return this.store.openJobs().flatMap((job) => (isQualifiedId(job.threadId) ? this.openRemoteWork(job.id) : undefined) ?? [])
   }
 
   /** Work `jobId` as it is followed now, for run `runId` when given: open, and not a wake's to tell of. */
@@ -14277,19 +14266,25 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!job || job.endedAt || this.store.registry(job.botId)?.deletedAt) return undefined
     const sent = this.store.remoteRunOf(job)
     const run = sent?.run ?? (job.ownerAsk ? this.ownerAsks.runOn(job.ownerAsk, job.threadId) : undefined)
-    if (!run || (runId !== undefined && runId !== run) || (sent && this.store.wakeOnRun(job.botId, job.threadId, run, sent.at) === 'waits')) return undefined
+    if (!run || (runId !== undefined && runId !== run) || (sent && this.store.wakeOnRun(job.botId, job.threadId, [run], sent.at) === 'waits')) return undefined
     // Read as whoever had this run started: more work for the same ask may come from another of the owner's devices.
-    return { jobId: job.id, threadId: job.threadId, runId: run, starter: this.starterOfId(sent?.by ?? job.activationId) }
+    return { jobId: job.id, threadId: job.threadId, runId: run, starter: this.starterOfId(sent?.by ?? job.activationId), ...(sent ? {} : { older: true as const }) }
   }
 
   /** Follows the bots' work on other computers, and ends what a wake told of. */
   private syncRemoteWork(): void {
     for (const job of this.store.openJobs()) {
       const sent = isQualifiedId(job.threadId) ? this.store.remoteRunOf(job) : undefined
-      const wake = sent && this.store.wakeOnRun(job.botId, job.threadId, sent.run, sent.at)
+      const wake = sent && this.store.wakeOnRun(job.botId, job.threadId, [sent.run], sent.at)
       if (typeof wake === 'object') this.endQuietly(job, wake.told === 'failed' ? 'failed' : wake.told === 'completed' || wake.told === 'archived' ? 'done' : 'stopped')
     }
     this.host.followRemoteWork?.(this.remoteWork())
+  }
+
+  /** `job` as of the turn that started the run it follows elsewhere: its notice comes from that turn's devices, and is held as that turn was. */
+  private asSent(job: BotJob): BotJob {
+    const by = this.store.remoteRunOf(job)?.by
+    return by ? { ...job, activationId: by } : job
   }
 
   private endQuietly(job: BotJob, state: BotJobState, line?: string): void {
@@ -14306,9 +14301,11 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const job = this.store.job(work.jobId)
     if (!job || !this.openRemoteWork(work.jobId, work.runId)) return
     const sent = this.store.remoteRunOf(job)
-    const seen: JobThreadView = { ...end, title: job.title, runId: work.runId, elsewhere: true }
-    // The notice comes from whoever had this run started, and is held as their turn was.
-    if (sent && !this.store.wakeOnRun(job.botId, job.threadId, work.runId, sent.at)) return this.stepJob({ ...job, activationId: sent.by }, seen)
+    const { endedRunId, ...ended } = end
+    const seen: JobThreadView = { ...ended, title: job.title, runId: work.runId, elsewhere: true }
+    const wake = sent && this.store.wakeOnRun(job.botId, job.threadId, [work.runId, ...(endedRunId ? [endedRunId] : [])], sent.at)
+    if (wake === 'waits') return
+    if (sent && !wake) return this.stepJob(this.asSent(job), seen)
     this.endQuietly(job, end.status, endedLine(seen))
   }
 

@@ -561,6 +561,11 @@ describe('continuing an owner ask (issue #2541)', () => {
 
     it.each([
       ['was cancelled', (w: Awaited<ReturnType<typeof world>>) => { w.f.store.run("UPDATE bot_reminders SET status = 'cancelled' WHERE id = 'rem_w'") }],
+      ['fired, then was cancelled before its turn,', (w: Awaited<ReturnType<typeof world>>) => {
+        w.f.store.fireWake('rem_w', { kind: 'thread', threadId: `${REMOTE_NODE}:t1`, status: 'completed', settled: true, runId: 'remote-run-1' }, new Date(w.f.clock.now).toISOString())
+        for (const job of w.f.store.openJobs()) expect(w.f.bots.openRemoteWork(job.id)).toBeUndefined()
+        w.f.store.run("UPDATE bot_reminders SET status = 'cancelled' WHERE id = 'rem_w'")
+      }],
       ['gave up', (w: Awaited<ReturnType<typeof world>>) => fires(w, { kind: 'ended', reason: 'expired' })]
     ])('that %s after the run ended, the run is followed again and its end told', async (_name, ends) => {
       const { w, threadId, owner, notices, followed } = await onTheMac()
@@ -574,6 +579,18 @@ describe('continuing an owner ask (issue #2541)', () => {
       w.f.bots.remoteWorkEnded(work!, DONE)
       await flush()
       expect(notices()).toHaveLength(1)
+    })
+
+    it('that fired for the run which carried the work\'s own on after a pause, nothing is told twice', async () => {
+      const { w, threadId, owner, jobId, notices, followed } = await onTheMac()
+      const [work] = followed()
+      setWake(w, threadId)
+      await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+      fires(w, { kind: 'thread', threadId, status: 'completed', settled: true, runId: 'carried-on' })
+      w.f.bots.remoteWorkEnded(work!, { ...DONE, endedRunId: 'carried-on' })
+      await flush()
+      expect(notices()).toEqual([])
+      expect(w.f.store.job(jobId)?.state).toBe('done')
     })
 
     it.each([
@@ -597,7 +614,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     })
   })
 
-  it('more work sent from another of the owner\'s devices is read, and told, as that device', async () => {
+  it.each(['followed', 'read with thread_wait'] as const)('more work sent from another of the owner\'s devices is told as that device\'s, its end %s', async (how) => {
     const { w, owner, notices, followed, threadId, ask } = await onTheMac()
     await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
     expect(followed()[0]!.starter).toBe('local')
@@ -607,25 +624,11 @@ describe('continuing an owner ask (issue #2541)', () => {
     const starter = w.f.store.activation(more.id)!.trigger.starter
     expect(starter).not.toBe('local')
     expect(followed()[0]).toMatchObject({ runId: 'remote-run-2', starter })
-    w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Tested.' })
+    if (how === 'followed') w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Tested.' })
+    else w.f.bots.tools.ownerAsks!.remoteEnded(w.botId, threadId, 'remote-run-2', 'done')
     await flush()
     expect(notices()).toHaveLength(1)
     expect(w.f.store.listActivations(w.botId).find((row) => row.idempotencyKey.startsWith('job:'))!.trigger.starter).toEqual(starter)
-  })
-
-  it('older work is read two at a time for each computer', async () => {
-    const { w, owner } = await onTheMac()
-    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
-    w.f.store.run("DELETE FROM bot_memory_state WHERE key LIKE 'remote-work:%'")
-    const [work] = w.f.bots.remoteWork()
-    const open = w.f.store.openJobs()
-    const many = Array.from({ length: 5 }, (_, index) => ({ ...open[0]!, id: `${open[0]!.id}-${index}` }))
-    const jobs = vi.spyOn(w.f.store, 'openJobs').mockReturnValue(many)
-    const one = vi.spyOn(w.f.store, 'job').mockImplementation((id) => many.find((job) => job.id === id))
-    expect(w.f.bots.remoteWork()).toHaveLength(2)
-    jobs.mockRestore()
-    one.mockRestore()
-    expect(w.f.bots.remoteWork()).toEqual([work])
   })
 
   it('work from before Mousse followed it ends quietly; followed again after a restart, newer work is still told', async () => {
@@ -640,7 +643,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect(again).toEqual([work])
     // As an older build left it: no record of the run it follows but the ask's launch.
     w.f.store.run("DELETE FROM bot_memory_state WHERE key LIKE 'remote-work:%'")
-    expect(w.f.bots.remoteWork()).toEqual([work])
+    expect(w.f.bots.remoteWork()).toEqual([{ ...work, older: true }])
     w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Built weeks ago.' })
     await flush()
     expect(notices()).toEqual([])
