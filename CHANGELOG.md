@@ -6,6 +6,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 
 ## Unreleased
 
+- Type /archive or /settle in a thread to archive it.
 - Pull requests and issues now open about twice as fast.
 - Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.

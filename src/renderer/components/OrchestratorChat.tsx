@@ -119,7 +119,7 @@ import '../chat/components/agent-elements/agent-ui.css'
 import type { NodeId } from '../../shared/net'
 import { isQualifiedId, parseQualifiedId, qualifyId } from '../../shared/threadRef'
 import { composerCreatesThread, SetupRefusedError, threadOnModel } from '../lib/createComposerThread'
-import { saveThreadModel, showNoThread, startAnotherChat, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
+import { archiveThread, saveThreadModel, showNoThread, startAnotherChat, storeSavedModel, waitForThreadModelSave } from '../lib/threadActions'
 import { prepareRemoteChat, takeRemoteChat } from '../lib/remoteChatPreparation'
 import { boundSendRefusal, errorCodeOf, sameModel, sendIsFirst, setupRefusalCause, setupRefusalLine } from '../lib/threadSetup'
 import { openRemoteProject, referenceRefusal, remoteErrorMessage, remotePermissionMode, workspaceOnDevice } from '../lib/remoteComputers'
@@ -2050,6 +2050,11 @@ export function OrchestratorChat({ sideThreadId, fork = false, beforeTurns }: {
     rename: async (threadId, title) => { await window.mousse.threads.rename(threadId, title) },
     // The sidebar cancels the event when it opened the thread's rename box.
     openRename: (threadId) => !window.dispatchEvent(new CustomEvent('mousse:rename-thread', { detail: { threadId }, cancelable: true })),
+    archive: async (threadId) => {
+      if (sidePanel) return false
+      await archiveThread(threadId)
+      return true
+    },
     goal: (threadId, action, text) => window.mousse.platformRequest.request<{ text?: string }>('threads.goal', { threadId, action, ...(text !== undefined ? { text } : {}) }),
     openSecform: (threadId, spec) => setSecform({ threadId, fields: spec.fields })
   })
