@@ -75,6 +75,8 @@ export interface PhoneSpeechDeps {
   setVoice?(selection: ReadAloudSelection, voice: string): void
   setReduceNoise?(reduceNoise: boolean): void
   setDictationLanguage?(language: string): void
+  /** Whether voice chat here makes the quiet waiting sound (`pill.voice.processingCues`, else its default), read now. */
+  processingCues?(): Promise<boolean>
   onLocalStatus(kind: PhoneSpeechKind, listener: (status: LocalModelStatus) => void): () => void
   /** Turns a recording into cleaned-up text with the model in `selection` while it arrives. */
   listen(selection: DictationSelection, mimeType: string, onWords: (words: LiveWords | null) => void): Promise<ListeningDictation>
@@ -191,9 +193,16 @@ function publicSelection(selection: DictationSelection | ReadAloudSelection | nu
     : { source: 'local', modelId: selection.modelId, label: selection.label }
 }
 
+/** Read aloud only: this computer's waiting sound switch for a phone's voice chat; undefined when it cannot be read. */
+async function waitingSound(kind: PhoneSpeechKind, deps: PhoneSpeechDeps): Promise<boolean | undefined> {
+  if (kind !== 'readAloud' || !deps.processingCues) return undefined
+  const on = await deps.processingCues().catch(() => undefined)
+  return typeof on === 'boolean' ? on : undefined
+}
+
 async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<PhoneSpeechOptions> {
   const { kind } = job
-  const [online, states] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps)])
+  const [online, states, processingCues] = await Promise.all([deps.onlineModels(kind).catch(() => []), localStates(kind, deps), waitingSound(kind, deps)])
   const local: PhoneSpeechLocalModel[] = localManifests(kind).map((model) => ({
     id: model.id,
     label: model.label,
@@ -229,7 +238,7 @@ async function options(job: SpeechJobInput, deps: PhoneSpeechDeps): Promise<Phon
     ...(speechNode(kind, preferences, selection) ? { runsElsewhere: true as const } : {}),
     ...(voice ? { voice } : {}),
     ...(kind === 'readAloud'
-      ? { speed: preferences.speed, voices: { ...preferences.voices } }
+      ? { speed: preferences.speed, voices: { ...preferences.voices }, ...(processingCues === undefined ? {} : { processingCues }) }
       : { reduceNoise: false, warmKeepsListening: true as const, takesVoice: true as const, ...(supportsDictationLanguage(selection) ? { language: preferences.dictationLanguage } : {}) }),
     ...(picked.length > 0 ? { picked } : {}),
     serveRemoteSpeech: preferences.serveRemoteSpeech,
@@ -749,8 +758,9 @@ async function forward(job: SpeechJobInput, node: string, deps: PhoneSpeechDeps,
       const { serveRemoteSpeech, takesModel, providers = [], onlyWhenPicked = [] } = answer as Partial<PhoneSpeechOptions>
       // What runs is what this computer asks for there, not that computer's own choice.
       const used = mine && takesModel ? { providers: [...providers, ...onlyWhenPicked], onlyWhenPicked: undefined, selection: { ...mine.model, label: mine.label }, ...(mine.voice && !job.params.model ? { voice: mine.voice } : {}) } : {}
-      // Voice chat's names are written here, whichever computer listens.
-      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false, takesVoice: kind === 'dictation' ? true : undefined }
+      // Voice chat's names are written here, whichever computer listens; its waiting sound is this computer's, whichever reads.
+      const processingCues = await waitingSound(kind, deps)
+      return { ...answer, ...used, serveRemoteSpeech: serveRemoteSpeech !== false, takesVoice: kind === 'dictation' ? true : undefined, processingCues }
     }
     return answer
   } catch (error) {

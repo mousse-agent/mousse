@@ -86,6 +86,22 @@ describe('phone speech jobs', () => {
     expect(await runPhoneSpeechJob(job('options', 'dictation'), fake.deps, io().io)).toMatchObject({ ok: true, selection: null, providers: [], onlyWhenPicked: [{ providerId: 'openai' }] })
   })
 
+  it("tells a phone whether voice chat here makes the waiting sound, as switched at each answer, and only for read aloud", async () => {
+    let on = false
+    const fake = fakeDeps({ processingCues: async () => on })
+    const offer = (kind: PhoneSpeechKind) => runPhoneSpeechJob(job('options', kind), fake.deps, io().io) as Promise<PhoneSpeechOptions>
+    expect((await offer('readAloud')).processingCues).toBe(false)
+    on = true
+    expect((await offer('readAloud')).processingCues).toBe(true)
+    expect(await offer('dictation')).not.toHaveProperty('processingCues')
+  })
+
+  it('says nothing of the waiting sound when it cannot be read here, so a phone keeps its own', async () => {
+    const unreadable = fakeDeps({ processingCues: async () => { throw new Error('settings unavailable') } })
+    expect(await runPhoneSpeechJob(job('options', 'readAloud'), unreadable.deps, io().io)).not.toHaveProperty('processingCues')
+    expect(await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)).not.toHaveProperty('processingCues')
+  })
+
   it('tells a phone which online models there are, and nothing a phone does not read', async () => {
     const answer = await runPhoneSpeechJob(job('options', 'readAloud'), fakeDeps().deps, io().io)
     expect(answer).toMatchObject({ ok: true, providers: [{ providerId: 'openai', providerLabel: 'OpenAI', modelId: 'tts-1', label: 'TTS 1' }] })
@@ -478,6 +494,21 @@ describe('phone speech jobs', () => {
       const there = { ok: true, takesModel: true, kind: 'dictation', selection: null, providers: [], local: [] }
       expect(await safe(routed({ 'speech.options': { ...there, warmKeepsListening: true } }), 'dictation')).toBe(true)
       expect(await safe(routed({ 'speech.options': there }), 'dictation')).toBeUndefined()
+    })
+
+    it("tells a phone this computer's waiting sound, not the one of the computer that reads, and none when it cannot read its own", async () => {
+      const there = { ok: true, takesModel: true, kind: 'readAloud', selection: null, providers: [], local: [], processingCues: true }
+      const cues = async (fake: ReturnType<typeof routed>, kind: PhoneSpeechKind = 'readAloud') =>
+        JSON.parse(JSON.stringify(await runPhoneSpeechJob(fromPhone(job('options', kind)), fake.deps, io().io))) as PhoneSpeechOptions
+      let on = false
+      const fake = routed({ 'speech.options': there })
+      fake.deps.processingCues = async () => on
+      expect((await cues(fake)).processingCues).toBe(false)
+      on = true
+      expect((await cues(fake)).processingCues).toBe(true)
+      expect(fake.calls.map(({ node, method }) => [node, method])).toEqual([[MAC, 'speech.options'], [MAC, 'speech.options']])
+      expect(await cues(routed({ 'speech.options': there }))).not.toHaveProperty('processingCues')
+      expect(await cues(fake, 'dictation')).not.toHaveProperty('processingCues')
     })
 
     describe('a dictation warm-up passed on, which on an older computer could stop a dictation', () => {
