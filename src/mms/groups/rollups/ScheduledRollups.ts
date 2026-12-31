@@ -8,7 +8,7 @@ import { ensurePrivateDirectory } from '../../data/privateAcl'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
 import type { ChannelRollups } from './ChannelRollups'
-import { newItems, TASKS_UNREAD, tasksText, type RollupItems, type rollupTasks, type ToldItems } from './rollupTasks'
+import { gapText, newItems, readGap, TASKS_UNREAD, tasksText, type RollupItems, type rollupTasks, type ToldGap, type ToldItems } from './rollupTasks'
 import { channelsText, scheduledSummary } from './summaryFormat'
 
 export interface ScheduledRollupsDeps {
@@ -17,6 +17,8 @@ export interface ScheduledRollupsDeps {
   label: (route: ResponderModel) => string | undefined
   /** The targets and tasks of the channels a summary goes up from. Without it none are told. */
   tasks?: ReturnType<typeof rollupTasks>
+  /** Which of these channels have work that was handed over and has no up-to-date task. Throws while that can't be read. */
+  missing?: (groupId: string, channelIds: string[]) => string[]
   /** A folder of its own. */
   root: string
   codec: () => SecretCodec
@@ -29,13 +31,13 @@ export interface ScheduledRollupsDeps {
  * occurrence replaces them, so one text is kept at most.
  */
 type Through = string | Record<string, string>
-type Progress = { through?: Through; tasks?: ToldItems; last?: Last }
+type Progress = { through?: Through; tasks?: ToldItems; gap?: ToldGap; last?: Last }
 /**
  * A summary of other channels has a `draft` first: what the model wrote. Its `text` is made from that and the targets and
  * tasks right before it goes out, and is then the one that every try sends. `shown`: the items in it. `cut`: it is not
- * what an earlier try sent, as that one told of something that may not be told any more.
+ * what an earlier try sent, as that one told of something that may not be told any more. `from`: the channels it was made of.
  */
-type Last = { at: string; through: Through; text?: string; draft?: Draft; told?: ToldItems; shown?: string[]; cut?: true }
+type Last = { at: string; from?: readonly string[]; through: Through; text?: string; draft?: Draft; told?: ToldItems; gap?: ToldGap; shown?: string[]; cut?: true }
 type Draft = { channels: string[]; messages: number; partial?: true; model: string; body: string }
 
 export type RollupWords = { text: string } | { nothing: true }
@@ -74,7 +76,8 @@ export class ScheduledRollups {
    */
   async words(jobId: string, at: string, request: RollupRequest & { from?: readonly string[] }, names: Pick<RollupNames, 'channel' | 'owner'>, still: () => boolean): Promise<RollupWords | { drafted: true }> {
     const progress = this.load(jobId)
-    if (progress.last?.at === at) {
+    // Words of other channels than it reads now were checked for those, not for these: they are never sent again.
+    if (progress.last?.at === at && String(progress.last.from) === String(request.from)) {
       const { draft, text } = progress.last
       if (draft) return { drafted: true }
       if (text !== undefined) return { text }
@@ -91,7 +94,7 @@ export class ScheduledRollups {
       const draft: Draft = 'nothing' in rollup
         ? { channels: [], messages: 0, model: label, body: '' }
         : { channels: rollup.channels, messages: rollup.messages, model: label, body: rollup.text, ...(rollup.partial ? { partial: true as const } : {}) }
-      this.save(jobId, { ...progress, last: { at, through, draft } })
+      this.save(jobId, { ...progress, last: { at, from, through, draft } })
       return { drafted: true }
     }
     const rollup = await this.deps.rollups.create(own, this.over.signal, { after: typeof before === 'string' ? before : undefined, still })
@@ -105,14 +108,17 @@ export class ScheduledRollups {
   /**
    * The words of a drafted summary, asked for right before each try to send them. The targets and tasks are read then, with
    * the rights of that moment. Words that may have gone out already stay the same for as long as all they tell may be told;
-   * after that they are never sent again, and new ones are made from what may.
+   * after that they are never sent again, and new ones are made from what may. Every reader of the channel was found to
+   * read each of `from` just before, and the Group takes the words only as it was then.
    */
   async ready(jobId: string, at: string, { groupId, channelId, from }: { groupId: string; channelId: string; from: readonly string[] }, names: RollupNames): Promise<RollupWords> {
     const progress = this.load(jobId)
     const { last } = progress
-    if (last?.at !== at || !last.draft) throw refusal('storage_unavailable')
+    if (last?.at !== at || !last.draft || String(last.from) !== String(from)) throw refusal('storage_unavailable')
     const { draft, text: before, shown = [] } = last
     if (before !== undefined && !shown.length) return { text: before }
+    // Before the tasks: what gets its task in between is then told twice rather than not at all.
+    const gap = readGap(() => this.deps.missing?.(groupId, [...from]) ?? [], from, progress.gap)
     let now: RollupItems | undefined
     let unread = false
     try {
@@ -127,18 +133,19 @@ export class ScheduledRollups {
     if (before !== undefined && shown.every((itemId) => readable.has(itemId))) return { text: before }
     const room = Math.min(TASKS_BYTES, MOST_BYTES - Buffer.byteLength(draft.body))
     const tasks = unread ? TASKS_UNREAD : now ? names.quiet(tasksText(now, progress.tasks, names.sources, room)) : ''
+    // Missing work alone is no news.
     if (!draft.body && !tasks) return { nothing: true }
     const news = now && tasks ? newItems(now, progress.tasks) : []
     const channels = draft.channels.length ? draft.channels : [...new Set(news.map((item) => names.sources[item.channelId] ?? names.channel))]
     const { messages, partial } = draft
     const text = scheduledSummary(
       { owner: names.owner, channel: channelsText(channels), messages, partial, model: draft.body ? draft.model : 'Mousse', at: new Date(at) },
-      [draft.body, tasks].filter(Boolean).join('\n\n')
+      [draft.body, tasks, gapText(gap, progress.gap, names.sources)].filter(Boolean).join('\n\n')
     )
     this.save(jobId, {
       ...progress,
       last: {
-        at, through: last.through, draft, text,
+        at, from, through: last.through, draft, text, gap,
         // Every item that was read counts as shown: the count of those that did not fit tells of them too.
         ...(now && tasks ? { told: { version: now.version, channels: [...new Set(now.items.map((item) => item.channelId))] }, shown: now.items.map((item) => item.itemId) } : {}),
         ...(before === undefined ? {} : { cut: true as const })
@@ -152,10 +159,11 @@ export class ScheduledRollups {
    * try instead. They covered the same messages, but which tasks they told of is not known, so those come again.
    */
   sent(jobId: string, at: string, earlier = false): void {
-    const { last, tasks } = this.load(jobId)
+    const { last, tasks, gap: before } = this.load(jobId)
     if (last?.at !== at) return
     const told = earlier ? tasks : last.told ?? tasks
-    this.save(jobId, { through: last.through, ...(told ? { tasks: told } : {}), last })
+    const gap = earlier ? before : last.gap ?? before
+    this.save(jobId, { through: last.through, ...(told ? { tasks: told } : {}), ...(gap ? { gap } : {}), last })
   }
 
   /** Whether an earlier try of this occurrence sent other words of the same draft. */

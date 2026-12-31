@@ -269,12 +269,13 @@ export class ChannelSchedules implements ScheduledChannelRunner {
       const { signal } = new AbortController()
       await this.deps.groups.call('groups.list', {}, signal, true, { still: live })
       for (let left = READS; ; left--) {
-        const ready = 'text' in words ? words : await this.deps.rollups!.ready(jobId, at, { groupId, channelId, from: from! }, names)
+        // Writing a rollup takes a while: whether it may be posted is read again now that it is there. What is read of other
+        // channels after this goes out only if the Group is still as it was here (`expectedRevision`).
+        const now = kept.rollup ? await this.checked(place, live) : names
+        const ready = 'text' in words ? words : await this.deps.rollups!.ready(jobId, at, { groupId, channelId, from: from! }, now)
         if ('nothing' in ready) return this.done(jobId, { kind: 'nothing' })
         const { text } = ready
         if (!isGroupMessageText(text)) return this.done(jobId, { kind: 'ended', reason: 'Its message is too long now.' })
-        // Writing a rollup takes a while: whether it may be posted is read again now that it is there, right before it goes out.
-        const now = kept.rollup ? await this.checked(place, live) : names
         try {
           await this.deps.groups.call('groups.send', {
             groupId, channelId, clientMessageId: digest('channel-schedule', jobId, at).slice(0, 32), text, mentions: botId ? [botId] : [],
