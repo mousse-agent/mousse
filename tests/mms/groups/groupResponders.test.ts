@@ -68,6 +68,8 @@ class FakeGroup {
   posted = new Map<string, { channelId: string; text: string; mentions?: string[] }>()
   /** Replies the client keeps, as it can't tell whether they were posted. The same operation with anything else is refused. */
   kept = new Map<string, { text: string; mentions?: string[] }>()
+  /** Whether the server can take a message at one revision of the Group only. */
+  guards = true
   /** Whether the server takes more than 32 mentions in one message. */
   takesMany = true
   asked: { op: string; input: Record<string, unknown> }[] = []
@@ -199,6 +201,10 @@ class FakeGroup {
         const before = this.posted.get(input.opId) ?? this.kept.get(input.opId)
         if (before && (before.text !== input.text || JSON.stringify(before.mentions) !== JSON.stringify(input.mentions))) throw no('id_conflict')
         if (!before && !this.takesMany && input.mentions?.length > 32) throw no('update_required')
+        if (!before && input.expectedRevision !== undefined) {
+          if (!this.guards) throw no('unsupported')
+          if (input.expectedRevision !== String(this.revision)) throw no('stale_revision')
+        }
         if (!before && this.help.adminsOnly) throw no('access_denied')
         this.posted.set(input.opId, { channelId: input.channelId, text: input.text, mentions: input.mentions })
         if (!before) this.pass(input)
@@ -248,6 +254,7 @@ let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
 let mostAsked: number | undefined
 let reads: ChannelReads | undefined
+let guarded: boolean
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -264,6 +271,7 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
     recoverPersonal,
     turn,
     reads,
+    guarded: async () => guarded,
     turnPictures: (_settings, images) => images.every((image) => image.mimeType === 'image/png'),
     route: id => id === 'local' ? offers[0] : undefined,
     root,
@@ -309,6 +317,7 @@ beforeEach(() => {
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
   turn = undefined
   reads = undefined
+  guarded = true
   mostAsked = 32
   running = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
@@ -1176,6 +1185,105 @@ it.each<[string, (stop: () => void) => void]>([
   answer('it is secret')
   await settled()
   expect(group.texts()).toEqual([])
+})
+
+/** Kim joins just as the answer is taken, before this computer hears of it. */
+const joinAtPost = () => {
+  group.before = (op) => {
+    if (op !== 'groups.bots.reply') return
+    group.before = () => undefined
+    group.members.set(hex(13), 'Kim')
+    group.help.memberIds.push(hex(13))
+    group.revision++
+  }
+}
+
+it('posts no words of another channel to someone who joins as they are posted, and holds no other answer back', async () => {
+  const { botId, responders } = await withTools(async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello'))
+  const stop = await readsGeneral(botId, responders)
+  group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
+  joinAtPost()
+  group.mention(botId, ME, 'q')
+  await settled()
+  expect(group.count('groups.bots.reply')).toBe(1)
+  expect(group.texts()).toEqual([])
+  // Without words of another channel there is nothing Kim may not read there.
+  stop()
+  joinAtPost()
+  group.mention(botId, ME, 'q')
+  await settled()
+  expect(group.texts()).toEqual(['hello'])
+})
+
+/** An answer with words of #general that waits, as the Group could not be reached. */
+async function waitingPost() {
+  const made = await withTools(async () => 'it is secret')
+  const stop = await readsGeneral(made.botId, made.responders)
+  group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
+  group.before = (op) => { if (op === 'groups.bots.reply') throw no('offline') }
+  group.mention(made.botId, ME, 'q')
+  await settled()
+  expect(group.count('groups.bots.reply')).toBe(0)
+  const restart = async () => {
+    made.responders.stop()
+    reads = new ChannelReads({ groups: group.service, owner: () => account, root: join(root, '..', 'access'), codec: () => vault })
+    open(checked, async () => ({ pin: 'current', instructions: 'Public' }))
+    await settled()
+  }
+  const online = async () => {
+    group.before = () => undefined
+    for (const responders of running) responders.wake()
+    await settled()
+  }
+  return { ...made, stop, restart, online }
+}
+const again = (botId: string) =>
+  reads!.approve({ account: 'acc1', groupId: GROUP, memberId: ME, botId, channelId: HELP, channelIds: [GENERAL], also: [], opId: 'read-2' }, () => true)
+
+it.each([false, true])('posts a waiting answer once, at the revision it was checked at (restarted: %s)', async (restarted) => {
+  const { restart, online } = await waitingPost()
+  if (restarted) await restart()
+  await online()
+  await online()
+  expect(group.texts()).toEqual(['it is secret'])
+  expect(group.asked.filter(({ op }) => op === 'groups.bots.reply').map(({ input }) => input.expectedRevision)).toEqual([String(group.revision)])
+})
+
+describe.each([['', false], [' and after a restart', true]])('a waiting answer%s', (_, restarted) => it.each<[string, (stop: () => void, botId: string) => unknown]>([
+  ['the read was ended', (stop) => stop()],
+  ['the read was ended and approved again', (stop, botId) => (stop(), again(botId))],
+  ['someone joined', () => {
+    group.members.set(hex(13), 'Kim')
+    group.revision++
+  }]
+])('is never posted once %s', async (_, happens) => {
+  const { botId, stop, restart, online } = await waitingPost()
+  await happens(stop, botId)
+  if (restarted) await restart()
+  await online()
+  expect(group.texts()).toEqual([])
+}))
+
+it('gives a bot nothing of other channels while the client can’t guard a post, and never posts what the server can’t guard', async () => {
+  const { botId, asked, responders } = await withTools(async ({ given }) => (given?.text.includes('secret') ? 'it is secret' : 'hello'))
+  await readsGeneral(botId, responders)
+  group.history = [{ channelId: GENERAL, memberId: ANN, text: 'secret' }]
+  guarded = false
+  group.mention(botId, ME, 'one')
+  await settled()
+  expect(asked[0]!.given!.text).not.toContain('secret')
+  guarded = true
+  group.guards = false
+  group.mention(botId, ME, 'two')
+  await settled()
+  responders.wake()
+  await settled()
+  expect(group.count('groups.bots.reply')).toBe(2)
+  // Given up, so the next question is answered.
+  group.guards = true
+  group.mention(botId, ME, 'three')
+  await settled()
+  expect(group.texts()).toEqual(['hello', 'it is secret'])
 })
 
 it('answers without another channel that can’t be read, and says so to the model', async () => {

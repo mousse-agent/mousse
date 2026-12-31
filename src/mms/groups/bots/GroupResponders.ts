@@ -51,6 +51,8 @@ export interface GroupRespondersDeps {
   asks?: () => Promise<boolean>
   /** What its owner lets a bot read besides its own channel. */
   reads?: Pick<ChannelReads, 'pin' | 'words'>
+  /** Whether the client posts only at the revision an answer was checked at. Without that nothing of other channels is read. */
+  guarded?: () => Promise<boolean>
   /** As many bots as one message can ask in that Group now. Undefined: any number. */
   mostAsked?: (groupId: string) => number | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
@@ -142,7 +144,7 @@ const NO_LOOKS = new Set<unknown>(['unsupported', 'method_not_available', 'updat
 const REFUSED = new Set<unknown>(['access_denied', 'invalid_request', 'id_conflict', 'limit'])
 const UNREADABLE = new Set<unknown>(['storage_unavailable', 'unprotected'])
 
-const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false }
+const ELSEWHERE_UNREAD: ReadWords = { text: 'The other channels you can read could not be read this time. If they matter to the answer, say so.', others: false, carries: false }
 
 const codeOf = (error: unknown) => (error as { code?: unknown } | null)?.code
 const operation = (...parts: string[]) => createHash('sha256').update(JSON.stringify(parts)).digest('hex')
@@ -1104,6 +1106,10 @@ export class GroupResponders {
       const reads = this.deps.reads?.pin(groupId, botId)
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && (!checked(authority) || authority.still()) &&
         this.deps.reads?.pin(groupId, botId) === reads
+      // An answer that holds words of other channels keeps this one, so it is known as that after a restart too. It goes out
+      // only with the same approval, and only if the Group is at the same revision still when it takes the message.
+      const carryingOf = (grant: string) => (reads ? operation('elsewhere', grant, reads) : undefined)
+      const carries = (grant: string) => !!old && !!reads && old.proof?.grant === carryingOf(grant)
       if (!still()) continue
       if (!run.watching) throw refusal('cannot_check')
       if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return this.passed('another question')
@@ -1127,11 +1133,13 @@ export class GroupResponders {
         const { personal } = run.kept
         const asks = await this.asks()
         if (!still()) continue
+        let guarded = false
         const publish = (opId: string, reply: string, current: () => boolean, asked?: Asked) => {
           const { text, mentions, left } = written(reply, access, botId, asks, asked)
           if (left) console.warn('[groups] a bot answer names more bots than it can ask', { left })
           return this.deps.groups.managed('groups.bots.reply', {
-            groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {})
+            groupId, botId, opId, channelId, text: fitted(text, notAsked(left)), replyTo: messageId, ...(mentions.length ? { mentions } : {}),
+            ...(guarded ? { expectedRevision: access.info.revision } : {})
           }, { still: current })
         }
         const note = asks ? askNote(access, botId, from, this.deps.mostAsked ? this.deps.mostAsked(groupId) : GROUP_SEND_MENTIONS) : ''
@@ -1152,8 +1160,9 @@ export class GroupResponders {
           if (from && !caller) return this.passed('no proof for the asking bot')
           if (!route()) throw new NoModel()
           const facts = { revision: access.info.revision, proof: proof.pin, model: instanceId + ' ' + model, caller: caller?.pin ?? '', reads: reads ?? '' }
-          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []), ...(reads ? [`reads:${reads}`] : []))
-          if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+          const grant = operation('personal', groupId, channelId, botId, messageId, memberId, access.info.revision, proof.pin, instanceId, model, ...(from ? [from, askerId, caller!.pin] : []))
+          guarded = carries(grant)
+          if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
           if (run.doubt?.messageId === messageId) {
             // A yes that came with an edit made after the question is none for it.
             const same = old || (proof.version !== undefined && proof.version === run.since?.version)
@@ -1164,7 +1173,7 @@ export class GroupResponders {
           run.facts = facts
           run.kept = { ...run.kept, instanceId, model }
           return {
-            still: () => still() && route(), proof: proofOf(grant), instructions: proof.instructions, note, publish, info: access.info,
+            still: () => still() && route(), proof: proofOf(grant), carrying: carryingOf(grant), guarded, instructions: proof.instructions, note, publish, info: access.info,
             alone: onlyReader(access, hostId), place: [access.info.name, `#${access.channel.name}`].filter(Boolean).join(' · ')
           }
         }
@@ -1175,11 +1184,12 @@ export class GroupResponders {
             String(rights.version) !== access.info.revision) throw refusal('cannot_check')
         if (!rights.set) return this.passed('no rights set')
         const facts = { revision: access.info.revision, reads: reads ?? '' }
-        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []), ...(reads ? [`reads:${reads}`] : []))
-        if (old && old.proof?.grant !== grant) return this.passed(this.changedSince(run, facts))
+        const grant = operation('checked', groupId, channelId, botId, messageId, memberId, access.info.revision, String(rights.set), ...(from ? [from, askerId] : []))
+        guarded = carries(grant)
+        if (old && old.proof?.grant !== grant && !guarded) return this.passed(this.changedSince(run, facts))
         run.facts = facts
         return {
-          still, proof: proofOf(grant), note, publish, info: access.info
+          still, proof: proofOf(grant), carrying: carryingOf(grant), guarded, note, publish, info: access.info
         }
       }
       // That log says nothing of what one bot asks another.
@@ -1188,7 +1198,7 @@ export class GroupResponders {
       this.mustLive(run)
       if (!still()) continue
       if (!permit || (old && old.proof?.grant !== permit.grant)) return this.passed('no permit')
-      return { still, proof: proofOf(permit.grant), note: '', info: access.info, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
+      return { still, proof: proofOf(permit.grant), carrying: undefined, guarded: false, note: '', info: access.info, publish: (opId: string, text: string, current: () => boolean, _asked?: Asked) => permit.publish(opId, text, current) }
     }
     throw refusal('unavailable')
   }
@@ -1328,7 +1338,7 @@ export class GroupResponders {
     }
     const allowed = permit
     if (!this.offered(run.kept)) throw new NoModel()
-    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), asks: asks + 1, proof: allowed.proof }
+    const current = { cursor, messageId, memberId, ...(botId ? { botId, askerId } : {}), asks: asks + 1, proof: elsewhere?.carries && allowed.carrying ? { ...allowed.proof, grant: allowed.carrying } : allowed.proof }
     this.commit(run, { pending: current })
 
     const { personal, groupId, name } = run.kept
@@ -1396,6 +1406,7 @@ export class GroupResponders {
     if (!reads?.pin(groupId, botId)) return undefined
     if (run.unread === messageId) return ELSEWHERE_UNREAD
     try {
+      if (!(await this.deps.guarded?.())) return ELSEWHERE_UNREAD
       return await reads.words(groupId, botId, permit.info.revision, permit.still)
     } catch (error) {
       if (codeOf(error) === 'withdrawn' || !permit.still()) throw refusal('withdrawn')
@@ -1485,7 +1496,8 @@ export class GroupResponders {
           choose('none')
           continue
         }
-        if (!REFUSED.has(code)) throw error
+        // A Group whose server can't promise who reads the message: it is not posted, now or later.
+        if (!REFUSED.has(code) && !(code === 'unsupported' && permit.guarded)) throw error
         run.failed = true
         this.tell()
         console.warn('[groups] a bot answer was refused', { code })

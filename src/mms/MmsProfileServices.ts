@@ -2190,6 +2190,7 @@ export class MmsProfileServices {
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
     this.groupResponders = new GroupResponders({
       reads: this.channelReads,
+      guarded: async () => (await this.groups.listed()).includes('groups.send.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
