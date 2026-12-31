@@ -500,7 +500,11 @@ describe('the task that stands for the work', () => {
     manages = async () => GO
     targets = new GroupTargets({
       groups: group as never, root: join(root, '..', 'targets'), profileId: 'p1', owner: () => account, codec: () => vault,
-      home: (_group, botId) => [CEO, DESIGN, SITE].find((seat) => seat.botId === botId)?.channelId, manages: (ask) => manages(ask), now: () => now
+      home: (_group, botId) => [CEO, DESIGN, SITE].find((seat) => seat.botId === botId)?.channelId, manages: (ask) => manages(ask), now: () => now,
+      creator: async (_group, botId) => {
+        const say = creator
+        return say?.botId === botId ? { version: say.version, still: () => creator === say } : undefined
+      }
     })
     await targets.setUp({ account: 'acc', groupId: GROUP, memberId: ME, opId: 'setup', items: [], views: [] }, () => true)
   })
@@ -559,6 +563,31 @@ describe('the task that stands for the work', () => {
     expect(await tasks()).toHaveLength(1)
     expect((await tasks())[0]!.madeBy).toEqual({ botId: CEO.botId })
     expect([missing(), posts()]).toEqual([[], 1])
+  })
+
+  it('needs no reporting line for the bot that made the Group, and stays missing once its owner ended that', async () => {
+    creator = { botId: CEO.botId, version: 1 }
+    permit = manages = async () => refuse('no_seat')
+    const create = vi.spyOn(targets!, 'create')
+    await answer(question(CEO), block(DESIGN, 'Draw a poster'))
+    expect(await tasks()).toMatchObject([{ title: 'Draw a poster', madeBy: { botId: CEO.botId }, state: 'working' }])
+    expect([missing(), create.mock.calls[0]![2]?.begun?.by]).toEqual([[], 'owner'])
+    await answer(asQuestion(DESIGN), 'Done')
+    // The follow-up is known for what it is, from the record and not from the turn that runs now.
+    await answer(asQuestion(CEO), block(DESIGN, 'Print it'))
+    expect(create.mock.lastCall![2]?.begun?.by).toBe('continued')
+    const before = [posts(), (await tasks()).length]
+
+    // It ends between the message and its task.
+    group.after = (method) => { if (method === 'groups.send') creator = undefined }
+    await answer(question(CEO), block(DESIGN, 'Hang it up'))
+    group.after = () => undefined
+    await handoffs.reconcile(GROUP)
+    await restart()
+    await handoffs.reconcile(GROUP)
+    expect(missing()).toEqual([DESIGN.channelId])
+    expect(create.mock.lastCall![2]).toBeUndefined()
+    expect([posts(), (await tasks()).length]).toEqual([before[0]! + 1, before[1]])
   })
 
   it('stays missing when its giver may never give it, and is made for it by nobody else', async () => {
