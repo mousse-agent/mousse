@@ -22,6 +22,7 @@ A nightly publishes each platform on its own, Linux first, and never waits for o
 
 - **The Linux checks cover the code every platform shares.** If they fail or are cancelled, that run's prerelease and git tag are deleted and the run fails. Windows and macOS files are uploaded only after them, so there is nothing else to take back.
 - **Failed Windows or Mac checks, or a failed build, leave out only that platform** and fail the run. The others stay published.
+- **Nightlies reuse what has not changed:** the compiled network helper and Groups client, and, on Linux and Windows, the installed npm packages (`.github/actions/install`, `.github/actions/cache-rust-helper`). Each copy is kept for its exact sources, lockfile and runner image. A stable build compiles both and installs every package again.
 - **No machine is not a failure.** GitHub drops a job that waited about an hour for a Mac. macOS is then left out of that nightly. While the release exists, **Re-run failed jobs** on the run asks for the Mac again and adds macOS to the same release.
 - **Finalize release** lists each platform as published, left out or failed, with the reason. It fails the run only when a platform failed. GitHub itself may still show a run whose Mac job it dropped as cancelled.
 - **`SHA256SUMS-<version>.txt`** is updated with every upload, before the update feed that names the files.

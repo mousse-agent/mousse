@@ -76,7 +76,7 @@ if (!Number.isInteger(rendererPort) || rendererPort < 1024 || rendererPort > 655
   throw new Error('MOUSSE_RENDERER_PORT must be an integer between 1024 and 65535')
 }
 
-export default defineConfig({
+const config = defineConfig({
   main: {
     resolve: {
       alias: {
@@ -179,3 +179,9 @@ export default defineConfig({
     ]
   }
 })
+
+// `npm run build` (scripts/build-app.mjs) builds the renderer beside the rest, one process each.
+const part = process.env.MOUSSE_BUILD_PART
+export default part === 'renderer' ? { renderer: config.renderer }
+  : part === 'main' ? { main: config.main, preload: config.preload }
+  : config
