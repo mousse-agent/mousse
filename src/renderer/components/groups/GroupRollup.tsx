@@ -141,8 +141,11 @@ function Rollups({ view, listed, state, scheduled }: { view: GroupView; listed: 
 }
 
 /** The names of the channels a schedule sums up. One this person can't see any more has none. */
-const channelsOf = ({ group }: GroupView, from: readonly string[]) =>
-  from.map((id) => group.channels.find((one) => one.channelId === id)?.name).map((name) => (name === undefined ? 'a channel you can’t see' : '#' + name)).join(', ')
+function channelText({ group }: GroupView, channelId: string) {
+  const channel = group.channels.find((one) => one.channelId === channelId)
+  return channel ? '#' + channel.name : 'a channel you can’t see'
+}
+const channelsOf = (view: GroupView, from: readonly string[]) => from.map((id) => channelText(view, id)).join(', ')
 
 function RollupScheduleDialog({
   view,
@@ -160,11 +163,12 @@ function RollupScheduleDialog({
   onClose: () => void
 }) {
   const { group, channel } = view
-  const others = group.channels.filter((one) => one.channelId !== channel.channelId)
   const [picked, setPicked] = useState(schedule ? keyOf(schedule) : models.length === 1 ? keyOf(models[0]) : last)
   const [when, setWhen] = useState(() => schedule?.when ?? newScheduleTime())
   /** Other channels it sums up. None: this one. */
   const [from, setFrom] = useState<string[]>(schedule?.from ?? [])
+  // One that was chosen and can't be seen any more stays listed, so that it can be taken out.
+  const others = [...new Set([...group.channels.map((one) => one.channelId), ...(schedule?.from ?? [])])].filter((id) => id !== channel.channelId)
   /** Sent and never answered. It is finished exactly as it was sent, so it is never made twice. */
   const [sent, setSent] = useState<RollupScheduleChange>()
   const [saving, setSaving] = useState(false)
@@ -244,7 +248,7 @@ function RollupScheduleDialog({
             <ChipPicker
               label="Add a channel to sum up"
               disabled={locked}
-              items={others.map((one) => ({ id: one.channelId, name: '#' + one.name }))}
+              items={others.map((id) => ({ id, name: channelText(view, id) }))}
               chosen={from}
               onToggle={(id) => setFrom((now) => (now.includes(id) ? now.filter((one) => one !== id) : now.length < ROLLUP_SOURCES ? [...now, id] : now))}
             />
