@@ -75,12 +75,14 @@ it('discovers only chat models with the stored key and restores them offline aft
 it('passes a tool call and its result through the SDK, then streams the reply with disjoint usage', async () => {
   const model = await discover()
   http.mockResolvedValueOnce(reply(
-    { type: 'tool-call', toolCallId: 'a', toolName: 'read', input: '{"file":"one"}' },
+    { type: 'reasoning-start', id: 'r' }, { type: 'reasoning-delta', id: 'r', delta: 'check' },
+    { type: 'reasoning-end', id: 'r', providerMetadata: { anthropic: { signature: 'signed' } } },
+    { type: 'tool-call', toolCallId: 'a', toolName: 'read', providerMetadata: { google: { thoughtSignature: 'opaque' } }, input: '{"file":"one"}' },
     { ...finish, finishReason: 'tool-calls' }
   ))
   const call = await auth.models.streamSimple(model, context).result()
   expect(call.stopReason).toBe('toolUse')
-  expect(call.content).toEqual([{ type: 'toolCall', name: 'read', id: 'a', arguments: { file: 'one' } }])
+  expect(call.content).toMatchObject([{ type: 'thinking' }, { type: 'toolCall', name: 'read', id: 'a', arguments: { file: 'one' } }])
   http.mockResolvedValueOnce(reply(
     { type: 'reasoning-start', id: 'r' }, { type: 'reasoning-delta', id: 'r', delta: 'ok' }, { type: 'reasoning-end', id: 'r' },
     { type: 'text-start', id: 't' }, { type: 'text-delta', id: 't', delta: 'a' }, { type: 'text-delta', id: 't', delta: 'b' },
@@ -102,7 +104,10 @@ it('passes a tool call and its result through the SDK, then streams the reply wi
   expect(JSON.parse(String(init?.body))).toMatchObject({
     tools: [{ type: 'function', name: 'read' }],
     prompt: [{ role: 'system', content: 'Help' }, { role: 'user' },
-      { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'a' }] },
+      { role: 'assistant', content: [
+        { type: 'reasoning', text: 'check', providerOptions: { anthropic: { signature: 'signed' } } },
+        { type: 'tool-call', toolCallId: 'a', providerOptions: { google: { thoughtSignature: 'opaque' } } }
+      ] },
       { role: 'tool', content: [{ toolCallId: 'a', output: { type: 'text', value: 'result' } }] }]
   })
 })

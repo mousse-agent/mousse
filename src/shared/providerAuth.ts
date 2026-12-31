@@ -232,6 +232,8 @@ export interface ApiDay {
 
 /** What an API key used: by its provider (every app that shares the key) and by Mousse's own records. */
 export interface ApiUsage {
+  /** Random local preference ID shared by cards using the same key. */
+  limitId?: string
   unit: 'USD' | 'credits'
   readings: ApiReading[]
   /** The provider's running total. `reset` is when it starts over, for a total that does. */

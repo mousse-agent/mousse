@@ -1,6 +1,6 @@
 import { MIN_ANSWER_TOKENS, wirePlan } from '../harness/pi/reservation'
 import { createGateway } from '@ai-sdk/gateway'
-import type { LanguageModelV2CallOptions, LanguageModelV2Prompt, LanguageModelV2StreamPart } from '@ai-sdk/provider'
+import type { LanguageModelV2CallOptions, LanguageModelV2Prompt, LanguageModelV2StreamPart, SharedV2ProviderMetadata } from '@ai-sdk/provider'
 import {
   calculateCost, createAssistantMessageEventStream, getCurrentSystemPrompt, getCurrentTools,
   type Api, type AssistantMessage, type Model, type Provider, type SimpleStreamOptions, type StreamOptions, type TranscriptContext
@@ -54,7 +54,20 @@ export function installVercelGateway(provider: Provider | undefined): void {
   }
 }
 
-function gatewayPrompt({ messages }: TranscriptContext): LanguageModelV2Prompt {
+/** Pi persists signatures as strings. Only decode envelopes written by this adapter. */
+function gatewayMetadata(signature?: string): SharedV2ProviderMetadata | undefined {
+  if (!signature?.startsWith('gateway:')) return
+  try { return JSON.parse(signature.slice('gateway:'.length)) } catch { return }
+}
+
+function saveMetadata(block: AssistantMessage['content'][number], metadata: SharedV2ProviderMetadata): void {
+  const signature = 'gateway:' + JSON.stringify(metadata)
+  if (block.type === 'thinking') block.thinkingSignature = signature
+  else if (block.type === 'text') block.textSignature = signature
+  else block.thoughtSignature = signature
+}
+
+function gatewayPrompt({ messages }: TranscriptContext, model: Model<Api>): LanguageModelV2Prompt {
   const prompt: LanguageModelV2Prompt = []
   const system = getCurrentSystemPrompt(messages)
   if (system) prompt.push({ role: 'system', content: system })
@@ -66,9 +79,11 @@ function gatewayPrompt({ messages }: TranscriptContext): LanguageModelV2Prompt {
         : { type: 'file', mediaType: part.mimeType, data: Buffer.from(part.data, 'base64') }) })
     } else if (message.role === 'assistant') {
       const content: Extract<LanguageModelV2Prompt[number], { role: 'assistant' }>['content'] = []
+      const sameModel = message.provider === model.provider && message.model === model.id
       for (const part of message.content) {
-        if (part.type === 'text') content.push({ type: 'text', text: part.text })
-        if (part.type === 'toolCall') content.push({ type: 'tool-call', toolCallId: part.id, toolName: part.name, input: part.arguments })
+        if (part.type === 'text') content.push({ type: 'text', text: part.text, providerOptions: sameModel ? gatewayMetadata(part.textSignature) : undefined })
+        if (part.type === 'thinking' && sameModel) content.push({ type: 'reasoning', text: part.thinking, providerOptions: gatewayMetadata(part.thinkingSignature) })
+        if (part.type === 'toolCall') content.push({ type: 'tool-call', toolCallId: part.id, toolName: part.name, input: part.arguments, providerOptions: sameModel ? gatewayMetadata(part.thoughtSignature) : undefined })
       }
       if (content.length) prompt.push({ role: 'assistant', content })
     } else if (message.role === 'toolResult') {
@@ -149,7 +164,7 @@ function streamGateway(model: Model<Api>, context: TranscriptContext, options: S
     })
     const tools = getCurrentTools(context.messages)
     const request: LanguageModelV2CallOptions = {
-      prompt: gatewayPrompt(context), abortSignal: options.signal, temperature: options.temperature,
+      prompt: gatewayPrompt(context, model), abortSignal: options.signal, temperature: options.temperature,
       tools: tools.length ? tools.map(tool => ({
         type: 'function', name: tool.name, description: tool.description, inputSchema: tool.parameters
       })) : undefined
@@ -175,6 +190,7 @@ function streamGateway(model: Model<Api>, context: TranscriptContext, options: S
       if (part.type === 'text-start' || part.type === 'reasoning-start') {
         const thinking = part.type === 'reasoning-start'
         const contentIndex = partial.content.push(thinking ? { type: 'thinking', thinking: '' } : { type: 'text', text: '' }) - 1
+        if (part.providerMetadata) saveMetadata(partial.content[contentIndex]!, part.providerMetadata)
         indices.set((thinking ? 'r:' : 't:') + part.id, contentIndex)
         events.push({ type: thinking ? 'thinking_start' : 'text_start', contentIndex, partial })
       } else if (part.type === 'text-delta' || part.type === 'reasoning-delta' || part.type === 'text-end' || part.type === 'reasoning-end') {
@@ -183,6 +199,7 @@ function streamGateway(model: Model<Api>, context: TranscriptContext, options: S
         if (contentIndex === undefined) throw new Error('Missing stream block')
         const block = partial.content[contentIndex]!
         if (block.type === 'toolCall') throw new Error('Invalid stream')
+        if (part.providerMetadata) saveMetadata(block, part.providerMetadata)
         if ('delta' in part) {
           if (block.type === 'text') block.text += part.delta
           else block.thinking += part.delta
@@ -196,6 +213,7 @@ function streamGateway(model: Model<Api>, context: TranscriptContext, options: S
         const args = JSON.parse(part.input || '{}')
         if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid tool arguments')
         const toolCall = { type: 'toolCall' as const, id: part.toolCallId, name: part.toolName, arguments: args }
+        if (part.providerMetadata) saveMetadata(toolCall, part.providerMetadata)
         const contentIndex = partial.content.push(toolCall) - 1
         events.push({ type: 'toolcall_start', contentIndex, partial })
         events.push({ type: 'toolcall_delta', contentIndex, delta: part.input || '{}', partial })

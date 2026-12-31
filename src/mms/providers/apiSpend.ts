@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UsageDailyRollup } from '../../shared/lineEditStats'
@@ -31,19 +31,15 @@ interface Counted {
   partial?: true
   /** What Mousse had already used on the first day, before the first reading. */
   before: number
+  beforeCalls: number
 }
 
 interface Saved {
   /** A digest of the key, so another key starts its own history. The key itself is never written here. */
   key: string
   start: number
-  /** What the provider charged for each speech call Mousse made, per UTC day. */
-  calls: ApiDay[]
   /** Provider totals already present on the UTC day this key was connected. */
   chatBaseline?: UsageDailyRollup[]
-  /** Calls whose reply named no price. */
-  unpriced: number
-  counted?: Counted
 }
 
 const dayOf = (at: number): number => Math.floor(at / DAY)
@@ -55,13 +51,11 @@ function read(home: string, providerId: string, apiKey: string, now: number): Sa
   const key = createHash('sha256').update(apiKey).digest('hex')
   try {
     const saved = JSON.parse(readFileSync(pathOf(home, providerId), 'utf8')) as Saved
-    const { counted } = saved
-    if (saved.key === key && Number.isFinite(saved.start) && isDays(saved.calls) && Number.isFinite(saved.unpriced)
-      && (!counted || (isDays(counted.samples) && counted.samples.length > 0 && [counted.start, counted.last, counted.before].every(Number.isFinite)))) return saved
+    if (saved.key === key && Number.isFinite(saved.start) && Array.isArray(saved.chatBaseline)) return saved
   } catch {
     // The first reading, or a file that cannot be read: the history starts now.
   }
-  return { key, start: now, calls: [], unpriced: 0 }
+  return { key, start: now }
 }
 
 const write = (home: string, providerId: string, saved: Saved): void => atomicWriteJsonSync(pathOf(home, providerId), saved, { mode: 0o600 })
@@ -93,14 +87,39 @@ function currentChats(rows: readonly UsageDailyRollup[], saved: Saved): readonly
   })
 }
 
+/** Speech can stay on the original key when chat changes, or join a chat key later.
+ * Keep calls and the opaque preference ID independent of which card currently shows them. */
+interface KeyUsage {
+  limitId: string
+  start: number
+  calls: ApiDay[]
+  unpriced: number
+  counted?: Counted
+}
+
+function keyUsage(home: string, providerId: string, key: string, now: number): { path: string; data: KeyUsage } {
+  const provider = providerId === 'speech-vercel' ? 'vercel-ai-gateway' : providerId === 'speech-openrouter' ? 'openrouter' : providerId
+  const path = pathOf(home, `${provider}-${key}`)
+  try {
+    const data = JSON.parse(readFileSync(path, 'utf8')) as KeyUsage
+    const { counted } = data
+    if (typeof data.limitId === 'string' && Number.isFinite(data.start) && isDays(data.calls) && Number.isFinite(data.unpriced)
+      && (!counted || (isDays(counted.samples) && counted.samples.length > 0 && [counted.start, counted.last, counted.before, counted.beforeCalls].every(Number.isFinite)))) return { path, data }
+  } catch {
+    // First use of this key.
+  }
+  const data = { limitId: randomUUID(), start: now, calls: [], unpriced: 0 }
+  return { path, data }
+}
+
 /** Keeps what one of Mousse's own calls cost; `cost` is undefined when the reply did not say. */
 export function recordCall(home: string, providerId: string, apiKey: string, cost: number | undefined, now = Date.now()): void {
-  const saved = read(home, providerId, apiKey, now)
+  const { path, data: saved } = keyUsage(home, providerId, createHash('sha256').update(apiKey).digest('hex'), now)
   const today = saved.calls.at(-1)
   if (cost === undefined) saved.unpriced += 1
   else if (today && dayOf(today.at) === dayOf(now)) today.used += cost
   else saved.calls.push({ at: dayOf(now) * DAY, used: cost })
-  write(home, providerId, saved)
+  atomicWriteJsonSync(path, saved, { mode: 0o600 })
 }
 
 /** What Mousse's chats cost by list price, per UTC day. Tokens of a model without a price are left out, never guessed. */
@@ -135,31 +154,36 @@ function advance(last: Counted, counter: NonNullable<ApiUsage['counter']>, now: 
 /** Adds this reading to the key's history and tells `usage` what is known since then. */
 export function trackSpend(home: string, providerId: string, apiKey: string, usage: ApiUsage, source?: { rows: UsageDailyRollup[]; priceOf: Parameters<typeof chatSpend>[1] }, now = Date.now()): void {
   const saved = read(home, providerId, apiKey, now)
+  const { path, data: key } = keyUsage(home, providerId, saved.key, now)
   const chat = source ? chatSpend(currentChats(source.rows, saved), source.priceOf) : { days: [], unpriced: false }
   const own = new Map<number, number>()
-  for (const { at, used } of [...chat.days, ...saved.calls]) own.set(dayOf(at), (own.get(dayOf(at)) ?? 0) + used)
+  for (const { at, used } of [...chat.days, ...key.calls]) own.set(dayOf(at), (own.get(dayOf(at)) ?? 0) + used)
   const { counter } = usage
   if (counter) {
-    saved.counted = saved.counted?.scope === counter.scope
-      ? advance(saved.counted, counter, now)
-      : { scope: counter.scope, start: now, last: counter.used, ...(counter.reset ? { reset: counter.reset } : {}), samples: [{ at: now, used: 0 }], before: own.get(dayOf(now)) ?? 0 }
+    key.counted = key.counted?.scope === counter.scope
+      ? advance(key.counted, counter, now)
+      : { scope: counter.scope, start: now, last: counter.used, ...(counter.reset ? { reset: counter.reset } : {}), samples: [{ at: now, used: 0 }], before: own.get(dayOf(now)) ?? 0,
+          beforeCalls: key.calls.find(call => dayOf(call.at) === dayOf(now))?.used ?? 0 }
   }
   try {
-    write(home, providerId, saved)
+    atomicWriteJsonSync(path, key, { mode: 0o600 })
+    usage.limitId = key.limitId
   } catch {
     return // The provider's reading still shows, without a history.
   }
-  const { counted } = saved
+  const { counted } = key
   // Without a total this time, what was counted up to the last reading still stands.
   if (counted) usage.tracking = { start: counted.start, used: counted.samples.at(-1)!.used, samples: counted.samples, ...(counted.partial ? { partial: true } : {}) }
   const from = usage.tracking ? dayOf(usage.tracking.start) : -Infinity
-  const since = [...own].reduce((sum, [day, used]) => sum + (day >= from ? used : 0), 0) - (usage.tracking ? counted!.before : 0)
+  // A speech-only card no longer includes chat, including chat before the first reading.
+  const before = counted ? (providerId.startsWith('speech-') ? counted.beforeCalls : counted.before) : 0
+  const since = [...own].reduce((sum, [day, used]) => sum + (day >= from ? used : 0), 0) - before
   usage.mousse = {
-    start: Math.min(saved.start, ...chat.days.map((day) => day.at)),
+    start: Math.min(saved.start, key.start, ...chat.days.map((day) => day.at)),
     days: [...own].filter(([day]) => day > dayOf(now) - KEEP_DAYS).sort(([a], [b]) => a - b).map(([day, used]) => ({ at: day * DAY, used })),
     since: Math.max(0, since),
     ...(chat.days.length ? { estimate: true } : {}),
-    ...(chat.unpriced || saved.unpriced > 0 ? { unpriced: true } : {})
+    ...(chat.unpriced || key.unpriced > 0 ? { unpriced: true } : {})
   }
 }
 

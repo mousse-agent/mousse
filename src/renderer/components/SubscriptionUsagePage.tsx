@@ -141,8 +141,8 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
   const account = !local ? provider.signedInAs?.email ?? (provider as AccountUsage).accountLabel : undefined
   const stale = staleReasonLabel(provider.staleReason)
   const amounts = provider.apiUsage ?? (provider.credit && creditUsage(provider.credit))
-  const [virtualLimit, saveVirtualLimit] = useVirtualLimit(provider.id)
-  const canLimit = local && !!(provider.apiUsage?.counter ?? provider.apiUsage?.mousse)
+  const [virtualLimit, saveVirtualLimit] = useVirtualLimit(provider.apiUsage?.limitId ?? provider.id)
+  const canLimit = local && !!provider.apiUsage?.limitId && !!(provider.apiUsage?.counter ?? provider.apiUsage?.mousse)
   return <SettingsGroup
     // A proxy is named in the gear's tooltip, not in the title.
     title={provider.source && !provider.proxy ? `${usageProviderTitle(provider)} · ${provider.source}` : usageProviderTitle(provider)}
@@ -161,7 +161,7 @@ const UsageProviderCard = memo(function UsageProviderCard({ collapseAccounts = f
             onStart={() => onStartReset(provider.id)}
           />}
           {provider.proxy && onSaveProxyKey && onClearProxyKey && local && <UsageSettingsButton provider={provider} onSave={onSaveProxyKey} onClear={onClearProxyKey} onSaved={refreshThis} />}
-          {canLimit && <VirtualLimitButton label={provider.label} unit={provider.apiUsage!.unit} limit={virtualLimit} onSave={saveVirtualLimit} />}
+          {canLimit && <VirtualLimitButton key={provider.apiUsage!.limitId} label={provider.label} unit={provider.apiUsage!.unit} limit={virtualLimit} onSave={saveVirtualLimit} />}
         </>
       : undefined}
     className={`usage-provider usage-enter${hidden ? ' is-hidden' : ''}`}

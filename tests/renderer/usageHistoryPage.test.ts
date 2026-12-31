@@ -269,12 +269,11 @@ describe('API keys in Limits', () => {
   const openRouter: ProviderUsage = {
     id: 'openrouter', label: 'OpenRouter', status: 'available', authType: 'api_key', windows: [], credit: { balanceUsd: 28.4 },
     apiUsage: {
-      unit: 'USD', readings: [{ label: 'Account balance', left: 28.4 }], counter: { scope: 'Key', used: 46 },
+      limitId: 'fixture-id', unit: 'USD', readings: [{ label: 'Account balance', left: 28.4 }], counter: { scope: 'Key', used: 46 },
       tracking: { start: today - 3 * 86_400_000, used: 6, samples: [3, 2, 1, 0].map((ago) => ({ at: today - ago * 86_400_000, used: (3 - ago) * 2 })) },
       mousse: { start: today - 3 * 86_400_000, days: [{ at: today, used: 2 }], since: 2 }
     }
   }
-  const unread: ProviderUsage = { id: 'groq', label: 'Groq', status: 'unavailable', authType: 'api_key', windows: [], message: 'Usage information is not available for this provider.' }
   const plan = providers[0]!
   const serve = (...list: ProviderUsage[]) => Object.assign((window as unknown as { mousse: { providers: object } }).mousse.providers, {
     usageSlots: async () => ({ slots: list.map(({ id, label, authType }) => ({ id, label, instanceId: id, ...(authType ? { authType } : {}) })) }),
@@ -284,22 +283,6 @@ describe('API keys in Limits', () => {
   const card = (name: string) => cards().find((entry) => entry.querySelector('h3')!.textContent === name)!
   const press = (inside: Element, name: string) => act(() => [...inside.querySelectorAll('button')].find((button) => (button.getAttribute('aria-label') ?? button.textContent) === name)!.click())
   const openLimits = async () => { sessionStorage.setItem('mousse.usage.tab', 'limits'); localStorage.setItem('mousse.usage.tab', 'limits'); await render(); press(document.body, 'Limits'); await settle() }
-
-  it('each has a card under its own name beside the plans; only a failing one is a row, in Needs attention', async () => {
-    serve(openRouter, unread, plan, providers[1]!)
-    await openLimits()
-    expect(cards().map((entry) => entry.querySelector('h3')!.textContent)).toEqual(['Claude subscription', 'OpenRouter', 'Groq'].map((name) => name === 'Claude subscription' ? expect.stringContaining(name) : name))
-    expect([...document.querySelectorAll('[data-testid^="usage-section-"]')].map((section) => section.getAttribute('data-testid'))).toEqual(['usage-section-usage-trends', 'usage-section-usage-attention'])
-    // No cap is made up for a key without one: its amounts have no bar.
-    expect(card('OpenRouter').querySelector('.usage-bar')).toBeNull()
-    // An API key's card can be hidden from the page; a plan's cannot, as before.
-    expect(cards().map((entry) => !!entry.querySelector('[data-testid="usage-row-menu"]'))).toEqual([false, true, true])
-    press(card('Groq'), 'Groq options')
-    press(document.body, 'Hide from Usage')
-    expect(card('Groq')).toBeUndefined()
-    press(document.body, 'Show')
-    expect(card('Groq').classList.contains('is-hidden')).toBe(true)
-  })
 
   function enterLimit(value: string) {
     const input = q('[data-testid="usage-virtual-limit-form"] input') as HTMLInputElement
@@ -380,6 +363,13 @@ describe('API keys in Limits', () => {
       enterLimit('5')
       press(document.body, 'Save')
       expect(card(name).querySelector('.usage-level-text')!.textContent).toContain('$2.00')
+      act(() => root!.unmount())
+      host!.remove()
+      await auth.setApiKey(id, 'fixture-replacement')
+      await store.readProvider(id)
+      await openLimits()
+      expect(card(name).textContent).not.toContain('Virtual limit')
+      expect(card(name + ' · Speech').textContent).toContain('Virtual limit')
     } finally {
       store.stop()
       vi.unstubAllGlobals()

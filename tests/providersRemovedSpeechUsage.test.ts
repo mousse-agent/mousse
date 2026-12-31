@@ -197,21 +197,31 @@ it.each([
   ['speech-vercel', 'the charge in the gateway’s metadata', () => Response.json({ audio: 'AQ==', providerMetadata: { gateway: { cost: '0.002', gatewayCost: '0.003' } } }), { since: 0.003 }],
   ['speech-openrouter', 'nothing, and says so, when the reply is only sound', () => new Response(new Uint8Array([1]), { headers: { 'content-type': 'audio/mpeg' } }), { since: 0, unpriced: true }]
 ] as const)('%s: a spoken reply counts %s as Mousse’s own use', async (id, _what, reply, mousse) => {
+  const shared = id === 'speech-vercel'
+  auth.chatTokens = () => []
+  if (shared) await auth.setApiKey('vercel-ai-gateway', 'fixture-speech')
+  const card = shared ? 'vercel-ai-gateway' : id
   await auth.setSpeechKey(id, 'fixture-speech')
   const { access } = profileAccess([])
   const usageReply = async (url: unknown) => (/credits$/.test(String(url))
     ? Response.json(id === 'speech-vercel' ? { balance: '9', total_used: '1' } : { data: { total_credits: 10, total_usage: 1 } })
     : /key$/.test(String(url)) ? Response.json({ data: { usage: 1, limit: null } }) : Response.json({ character_count: 5, character_limit: 100 }))
   fetchSpy.mockImplementation(usageReply)
-  expect((await access.usageFor(id))?.apiUsage?.mousse?.since).toBe(0)
+  expect((await access.usageFor(card))?.apiUsage?.mousse?.since).toBe(0)
   fetchSpy.mockImplementation(async () => reply())
   const model = auth.voiceModels([]).find((entry) => entry.providerId === id && entry.can.speak)!
   expect((await access.synthesizeSpeech({ providerId: id, modelId: model.modelId, text: 'Hi' })).audio.byteLength).toBe(1)
   fetchSpy.mockImplementation(usageReply)
-  await vi.waitFor(async () => expect((await access.usageFor(id))?.apiUsage?.mousse).toMatchObject(mousse))
+  await vi.waitFor(async () => expect((await access.usageFor(card))?.apiUsage?.mousse).toMatchObject(mousse))
+  if (shared) {
+    await auth.setApiKey(card, 'fixture-replacement')
+    expect((await access.usageFor(id))?.apiUsage?.mousse).toMatchObject({ ...mousse, days: [{ used: 0.003 }] })
+    expect((await access.usageFor(card))?.apiUsage?.mousse?.days).toEqual([])
+  }
 })
 
 it('a speech key that is also the provider’s chat key is one entry, and its calls count there', async () => {
+  auth.chatTokens = () => []
   await auth.setApiKey('openrouter', 'fixture-same')
   await auth.setSpeechKey('speech-openrouter', 'fixture-same')
   const { access } = profileAccess([])
@@ -223,6 +233,9 @@ it('a speech key that is also the provider’s chat key is one entry, and its ca
   await access.synthesizeSpeech({ providerId: 'speech-openrouter', modelId: model.modelId, text: 'Hi' })
   fetchSpy.mockImplementation(usageReply)
   await vi.waitFor(async () => expect((await access.usageFor('openrouter'))?.apiUsage?.mousse?.unpriced).toBe(true))
+  await auth.setApiKey('openrouter', 'fixture-replacement')
+  expect((await access.usageFor('speech-openrouter'))?.apiUsage?.mousse?.unpriced).toBe(true)
+  expect((await access.usageFor('openrouter'))?.apiUsage?.mousse?.unpriced).toBeUndefined()
   // Another key is another count, so it is listed on its own.
   await auth.setSpeechKey('speech-openrouter', 'fixture-other', true)
   expect(ids()).toEqual(['openrouter', 'speech-openrouter'])

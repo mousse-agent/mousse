@@ -4,7 +4,7 @@
  * over (with and without the provider having rolled over yet), a total that drops, another key, use before the first
  * reading, and use without a price.
  */
-import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -46,9 +46,14 @@ describe('the provider’s total since the first reading', () => {
     reading('11T09:00', 50)
     const other = reading('12T09:00', 3, { key: 'sk-other' })
     expect(other.tracking).toMatchObject({ start: at('12T09:00'), used: 0 })
-    const path = join(home, 'api-usage', 'openrouter.json')
-    expect(readFileSync(path, 'utf8')).not.toMatch(/sk-fixture|sk-other/)
-    if (process.platform !== 'win32') expect(statSync(path).mode & 0o077).toBe(0)
+    const dir = join(home, 'api-usage')
+    const files = readdirSync(dir)
+    expect(files).toHaveLength(2)
+    for (const file of files) {
+      const path = join(dir, file)
+      expect(file + readFileSync(path, 'utf8')).not.toMatch(/sk-fixture|sk-other/)
+      if (process.platform !== 'win32') expect(statSync(path).mode & 0o077).toBe(0)
+    }
   })
 })
 
