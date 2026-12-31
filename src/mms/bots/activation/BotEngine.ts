@@ -3362,9 +3362,10 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   private takeReadNotice(row: BotActivationRow | undefined): void {
     const result = row && row.status === 'queued' ? this.resultOf(row) : undefined
     if (!row || !result || this.noticesTaken(row.botId).has(row.id)) return
-    const goesOn = row.trigger.kind === 'manual' && row.trigger.issued?.goesOn === true
+    // A job's notice may tell the end of the work; a wake tells only that this run ended, which that turn read.
+    const replies = !row.idempotencyKey.startsWith('job:') || (row.trigger.kind === 'manual' && row.trigger.issued?.goesOn === true)
     for (const [readerId, read] of this.resultsRead) {
-      const reader = read.has(result) || (goesOn && read.has(replyOnly(result))) ? this.store.activation(readerId) : undefined
+      const reader = read.has(result) || (replies && read.has(replyOnly(result))) ? this.store.activation(readerId) : undefined
       if (!reader || reader.botId !== row.botId || reader.status === 'failed' || reader.status === 'cancelled') continue
       if (reader.status === 'done') this.store.moveActivation(row.id, ['queued'], 'cancelled', { endReason: MERGED_END_REASON })
       else this.store.addMergedNotices(readerId, [row.id])
