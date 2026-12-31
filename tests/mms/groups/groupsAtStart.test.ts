@@ -37,11 +37,11 @@ client.start = () => {
     kill: () => child.emit('close'),
     stdin: new Writable({
       write(bytes: Buffer, _encoding, done) {
-        const { id, op, input } = JSON.parse(bytes.subarray(5).toString()) as { id: number; op: string; input: { version?: number } }
+        const { id, op, input } = JSON.parse(bytes.subarray(5).toString()) as { id: number; op: string; input: { version?: number; abilities?: string[] } }
         client.asked.push(op)
         done()
         const reply = op === 'hello'
-          ? { result: { version: input.version, capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.hosted.clear', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'] } }
+          ? { result: { version: input.version, ...(input.abilities ? { abilities: input.abilities } : {}), capabilities: ['groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.hosted.clear', 'groups.bots.mentions', 'groups.bots.reply', 'groups.bots.reply.status'] } }
           : op === 'groups.hosted.clear' ? { result: {} } : { error: 'unavailable' }
         queueMicrotask(() => child.stdout.emit('data', Buffer.from(jsonFrame({ re: id, ...reply }))))
       }
