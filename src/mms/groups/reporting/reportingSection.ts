@@ -97,7 +97,8 @@ export function createReportingSection({ reportingLines }: { reportingLines: Pic
         const { text, powers } = words(seats, seat, names)
         const was = before?.find(({ botId }) => botId === seat.botId)
         const old = was && words(before!, was, names)
-        const more = powers.some((power) => !old?.powers.includes(power)) || (!!was && was.reportsTo !== seat.reportsTo)
+        // Another manager can direct it then, also when it may do nothing by itself.
+        const more = powers.some((power) => !old?.powers.includes(power)) || (!!before && was?.reportsTo !== seat.reportsTo)
         return {
           text: !before ? text : !old ? `New: ${text}` : old.text === text ? `Stays: ${text}` : `Changes: ${text} Until now: ${old.text}`,
           ...(more ? { grants: true } : {})

@@ -2,6 +2,7 @@ import type { ComputerResponderMethod } from '../../shared/bridge/computerGroups
 import type { ResponderCalls, ResponderComputerCalls } from '../../shared/groupResponders'
 import { ROLLUP_SOURCES, type RollupCalls, type RollupRequest } from '../../shared/groupRollups'
 import type { ChannelScheduleCalls, ScheduleTime } from '../../shared/groupSchedules'
+import { MAX_GROUP_TOOLS, type GroupToolsCalls } from '../../shared/groupTools'
 import { isTimeZone } from '../scheduled/computeNextRun'
 import type { GroupAudience, GroupPermissionCalls, GroupPermissionMethod } from '../../shared/groupPermissions'
 import { validDraftInput } from './private/drafts'
@@ -1006,7 +1007,8 @@ const computerResponderInputs = {
     ...wirePlace, botId: id, opId: id, expectedRevision: count, instanceId: modelPart, model: modelPart,
     instructions: (v) => typeof v === 'string' && v.length <= 2000 && !/[\u0000\p{Cs}]/u.test(v)
   }, { look, resume: (v) => v === true }),
-  'groups.computer.responders.pause': exact({ ...wirePlace, botId: id })
+  'groups.computer.responders.pause': exact({ ...wirePlace, botId: id }),
+  'groups.computer.responders.reporting': exact({ spaceId: id })
 } satisfies Record<ComputerResponderMethod, Rule>
 
 export function validComputerResponder(method: string, value: unknown): boolean {
@@ -1030,6 +1032,18 @@ const scheduleTime = exact({
   timeZone: isTimeZone
 })
 export const validScheduleTime = (value: unknown): value is ScheduleTime => scheduleTime(value)
+const digest: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{64}$/.test(v)
+const toolPart: Rule = (v) => typeof v === 'string' && !!v && v.length <= 200 && !/[\p{Cc}\p{Cs}]/u.test(v)
+const groupTool = exact({ serverId: toolPart, tool: toolPart, digest })
+const toolsInputs = {
+  'groups.channelTools.list': exact({ ...responderPlace, botId: id }),
+  'groups.channelTools.save': exact({
+    ...responderPlace, account, botId: id, opId: id, expectedVersion: (v) => v === null || id(v), readers: digest,
+    tools: (v) => Array.isArray(v) && v.length <= MAX_GROUP_TOOLS && v.every(groupTool)
+  }, { removing: (v) => v === true })
+} satisfies Record<keyof GroupToolsCalls, Rule>
+export const validToolsInput = <M extends keyof GroupToolsCalls>(method: M, value: unknown): value is GroupToolsCalls[M][0] =>
+  toolsInputs[method](value)
 const scheduleInputs = {
   'groups.schedules.list': exact(responderPlace),
   'groups.schedules.save': exact(

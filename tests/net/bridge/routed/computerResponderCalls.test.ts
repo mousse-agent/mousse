@@ -76,7 +76,7 @@ it('sends no change once access was taken while the computers were connected, an
 })
 
 it('calls a change uncertain when a refusal came in place of its answer, and a read refused', async () => {
-  const reads = ['groups.computer.responders.choices', 'groups.computer.responders.read']
+  const reads = ['groups.computer.responders.choices', 'groups.computer.responders.read', 'groups.computer.responders.reporting']
   for (const method of COMPUTER_RESPONDER_METHODS) {
     const c = computer(COMPUTER_RESPONDER_VERSIONS)
     await expect(c.routed.callComputerGroup(c.node, method, {})).rejects.toMatchObject({

@@ -289,7 +289,8 @@ still the version that an earlier answer rested on, so an edit made after the qu
 
 When the owner of a personal bot asks it in a channel, the bot answers with a turn of its own runtime
 (`BotEngine.answerInGroup`) and can use tools. Nobody else's question gets there: other people get the same answer
-without tools as from any Group bot.
+without tools as from any Group bot. A question from another bot of the same owner gets there only with tools given for it,
+as below.
 
 | Who is in the Group | What the bot can use |
 |---|---|
@@ -315,6 +316,24 @@ without tools as from any Group bot.
   copy). Nothing of it is in the private chat.
 - **When an answer is cut off** within the same login, the question is asked once more with the web alone, as the first try
   may have acted already. After a restart of Mousse it is dropped.
+
+#### Tools for a channel
+
+The owner can give a bot single MCP tools for its channel (`ChannelTools`), in the bot's **Agent settings > Tools** or by
+approving a Group setup. It then has them when another of the owner's bots asks it for the owner, and while other people read
+the channel. Nothing is given by default, no bot can give one, and none is more than the bot has in the owner's own chat.
+
+- **What ends one:** the owner removes it, the tool is not the one the owner saw (its server's settings, its inputs or whether
+  it says that it only reads), or other people read the channel. This is read again before each call, and right before it leaves.
+- **When a bot asks**, the turn has only these tools: no web, skill or extension, and nothing else of the owner's. Who reports
+  to whom must allow it too (`permit` with `tools`). While that is missing or can't be read, it has none.
+- **Whose words it was asked in** decides, not whose account carried them. The Group says it of a bot's mention, and the ledger
+  of handoffs of a message under the owner's name (`originOf`). Only a message known as the owner's own gets the owner's turn.
+  One whose origin is not proven gets no tool at all. This is kept with the question, so it holds after a restart.
+- **A tool that asks first** names the asking bot on its card. **Send** checks that bot and the grant again.
+- Other people's earlier messages are left out of a turn that has such a tool. A second try after a cut-off has none.
+
+They are sealed by the OS vault in `groups/tools`. Leaving the Group deletes them.
 
 ### Several messages in one answer
 
@@ -344,6 +363,16 @@ projects can report to their department, and departments to the CEO's channel:
 - Mousse posts it only while everyone who reads this channel may read each of the others: its members, and the owners of
   bots in it. It reads that from the Group before the model gets a message and again right before the summary goes out.
   Otherwise nothing is posted and the schedule pauses until you resume it.
+- The Group's server takes the summary only while the Group is as it was at that last check (`expectedRevision`). When it
+  changed, nothing was posted, and Mousse checks again and sends the same words, a few times at once. After that the
+  summary waits like one whose Group can't be reached: until the list of Groups or the account changes, Mousse starts
+  again, or its next time comes. A change inside a Group alone does not wake it. Where the client or the server can't
+  promise this, no other channel is read and that time is skipped.
+- It also tells the targets and tasks of those channels: what changed since the last summary, and what is still blocked.
+  Mousse writes that part, not the model. It is read with the rights of your bots that answer in this channel, so it holds
+  only what a setup's card let them tell there. Without such a bot or view the summary has messages alone. It is read
+  right before each try to send. Words of an earlier try that tell of something the bot may not read any more are never
+  sent again. When the tasks can't be read, the summary says so (`rollupTasks.ts`).
 - Each channel has the same share of the limit, and its own place where the next summary goes on.
 - A channel's summary of itself is left out, as its messages are read anyway. One that came up from another channel is
   read, so what a project reports reaches those above its department. Schedules of yours that would sum each other up in
@@ -409,12 +438,22 @@ remove them there, also offline.
 - **Up:** what a bot may not do goes to the nearest working bot above it that may, else to the owner. A bot that is
   stuck can always go to the one above it.
 - In its channel, a bot with a place in the lines can ask only along them. An answer under way when they change is dropped.
+- **Taken away:** a bot that loses its place asks no other bot by itself, also not those it could ask before it had one.
+  Only a place that its owner approves again changes that. It still answers people.
+- **Changed:** a setup card can change lines that are there. It lists what stays, changes and ends, and does nothing when
+  they are not exactly those any more.
+- **At both ends:** the computer that has the lines also refuses a question from a bot that has no line to the one it asks.
+  So a bot on a computer that is older, or knows nothing of them, is held as well.
 - They give no right in the Group. Who can use a bot, its place in a channel and the owner's approvals are checked as before.
 - They are kept on this computer, for this account, closed by the OS vault. A file that does not open allows nothing, and
   this owner's bots in that Group answer nobody until it opens or is removed.
-- A bot of the same owner that runs on another computer is not held to them.
+- **Other computers** of the same Mousse ID read them over the calls that set up bots there, which need Full
+  (`groups.computer.responders.reporting`), when something changed and when they can be reached again. They keep a copy that
+  only holds back: a bot with a place there can go to its manager and to nobody else, and has no power. A power counts only on
+  the computer where the owner approved it. So an old copy, or a computer that is off, gives nothing. Not covered: a bot
+  on a computer that never could read them, when it asks a bot that runs on yet another such one; and Groups on your own server.
 - A check (`permit`) covers the lines and the sign-in up to the moment of the effect, not a Group that changes after it.
-- A second setup never replaces lines that are there. They have to be removed first.
+
 ### Bots that read other channels
 
 A bot answers in one channel, and the Group's server lets it read only that one. Its owner can let it read other channels

@@ -20,12 +20,16 @@ import type { BotReads } from '../../../src/shared/groupAccess'
 import { atlas } from './atlas'
 import { responders } from './responders'
 import { schedules } from './schedules'
+import { channelTools } from './channelTools'
+import { openBotSheet } from '../../../src/renderer/components/groups/GroupBotSheet'
 import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
 import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
 import { permissionLog, permissions, type Person } from './permissions'
 import { enableJoin, exampleInvite } from './join'
+import { sampleSetup } from './setup'
+import { BotGroupSetupCard } from '../../../src/renderer/components/bots/BotGroupSetupCard'
 
 const params = new URLSearchParams(location.search)
 const mode = params.get('view') ?? 'channel'
@@ -113,6 +117,20 @@ if (params.has('computers')) {
   sampleBots.state.computers = [{ node: 'nod_laptop', name: 'Laptop' }, { node: 'nod_studio', name: 'Studio', offline: true }]
   sampleBots.state.providers.set('nod_laptop', [{ id: 'claude', instanceId: 'claude', label: 'Claude Code', models: [{ id: 'opus', label: 'Claude Opus' }] }])
 }
+// `view=permissions&as=sam&tools=`: the Tools page of Sam's own bot. `on`: two are given. `empty`: none. `changed`: one is
+// another tool now, one is gone. `readers`: somebody else reads the channel since. `refused`: the system's check says no.
+const toolsShown = asked ? params.get('tools') : null
+const sampleTools = channelTools('sam', toolsShown === 'on' ? ['ana', 'sam'] : ['sam'])
+if (toolsShown) {
+  sampleBots.state.bots.set('design', [{ botId: 'scout', name: 'Scout', instanceId: 'claude', model: 'sonnet', instructions: '', allowed: ['sam'], state: 'ready' }])
+  if (toolsShown !== 'empty') sampleTools.give('search_mail', 'read_sheet')
+  if (toolsShown === 'changed') {
+    sampleTools.state.available = sampleTools.state.available.filter(({ tool }) => tool !== 'read_sheet')
+    sampleTools.state.available[0]!.digest = 'mail-search_mail-2'
+  }
+  if (toolsShown === 'readers') sampleTools.state.readerIds = ['ana', 'sam']
+  if (toolsShown === 'refused') sampleTools.state.confirms = false
+}
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
@@ -158,12 +176,14 @@ Object.assign(window, {
           crossReads = crossReads.map((bot) => bot.botId === botId ? { ...bot, reads: bot.reads.filter((read) => read.channelId !== channelId) } : bot)
           return {}
         }
+        if (method.startsWith('groups.channelTools.')) return sampleTools.request(method, input)
         if (method.startsWith('groups.schedules.') || method.startsWith('groups.rollups.schedule')) return sampleSchedules.request(method, input)
         if (method === 'groups.responders.list' && asked) return sampleBots.request(method, input)
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
         if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
-        if (method === 'groups.reporting.read') return {}
+        if (method === 'groups.setup.list') return { setups: mode === 'setup' ? [sampleSetup(params.get('state') === 'stopped' ? 'stopped' : 'ask')] : [] }
+        if (method === 'groups.reporting.read') return params.has('reporting') ? sampleReporting(params.get('reporting')) : {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
         if (method === 'bots.remote.list') return { bots: [], computers: [] }
@@ -173,6 +193,24 @@ Object.assign(window, {
     }
   }
 })
+
+/** With `reporting=lines`, or `removed`: who reports to whom among the bots of `bots-group`. */
+function sampleReporting(which: string | null) {
+  const [a, b, c, d] = api.group.bots.filter((bot) => bot.ownerMemberId === 'mina').map(({ botId }) => botId)
+  if (which === 'removed') return { account: 'sample', held: [a, b, c, d] }
+  return {
+    account: 'sample',
+    lines: {
+      groupId: 'atlas', memberId: 'mina', version: 1,
+      seats: [
+        { botId: a, channelId: 'general', kind: 'ceo', powers: ['delegate', 'targets', 'schedule'] },
+        { botId: b, channelId: 'design', kind: 'department', reportsTo: a, powers: 'inherit' },
+        { botId: c, channelId: 'general', kind: 'project', reportsTo: b, powers: ['schedule'] },
+        { botId: d, channelId: 'general', kind: 'department', reportsTo: a, powers: [] }
+      ]
+    }
+  }
+}
 
 const panels: Record<string, Panel> = {
   create: 'create',
@@ -273,7 +311,9 @@ createRoot(document.getElementById('root')!).render(
       <ChatsSidebar />
     </div>
     {chat && <SampleChat />}
-    {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
+    {/* `view=setup`: the card for a whole Group, alone. `state=stopped`: halfway, at a refusal. */}
+    {mode === 'setup' ? <main style={{ flex: 1, padding: 32, maxWidth: 760 }}><BotGroupSetupCard botId="atlas" botName="Atlas" /></main>
+      : replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
     <ChatDialogsHost />
   </div>
 )
@@ -282,6 +322,8 @@ if (chat) {
   while (!useGroupsStore.getState().connected) await new Promise((resolve) => setTimeout(resolve, 20))
   await open()
 }
+// `page=settings` stops at the bot's Agent settings, where Tools is a line.
+if (toolsShown) openBotSheet({ groupId: 'atlas', botId: 'scout', ...(params.get('page') === 'settings' ? {} : { page: 'tools' as const }) })
 
 if (mode === 'bot-add' || mode === 'bot-edit') {
   for (const wanted of mode === 'bot-add' ? ['Add a bot', 'Create group bot', ...(params.get('step') === 'about' ? ['Next'] : [])] : ['Agent settings of Release helper']) {

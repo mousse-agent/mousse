@@ -1,6 +1,7 @@
 import type { ComputerResponderMethod } from '../../../shared/bridge/computerGroups'
 import type { RoutedReply } from '../../../shared/bridge/routed'
 import type { Responder, ResponderCalls, ResponderChange, ResponderComputer, ResponderComputerCalls, ResponderModel, ResponderPlace } from '../../../shared/groupResponders'
+import type { ReportingCopy } from '../../../shared/groupReporting'
 import type { LlmProviderOption } from '../../../shared/settings'
 import type { ComputerGroupPeer, ComputerResponderService } from '../../bridge/routed/computerGroups'
 import { DomainRpcError } from '../../protocol/domainRegistry'
@@ -37,6 +38,8 @@ export class ServedResponders implements ComputerResponderService {
       joined(spaceId: string): { groupId?: string; joining: boolean }
       /** Whose bots this computer runs. */
       account(): string | undefined
+      /** Who reports to whom, as set on this computer (`ReportingLines.told`). */
+      reporting?(groupId: string): ReportingCopy
     }
   ) {}
 
@@ -52,6 +55,10 @@ export class ServedResponders implements ComputerResponderService {
     const { spaceId, ...asked } = structuredClone(raw) as WirePlace | WireSave | WireChange
     const { groupId, joining } = this.deps.joined(spaceId)
     if (!groupId) throw new DomainRpcError('not_in_group', 'This computer is not in this Group.', { joining })
+    if (method === 'groups.computer.responders.reporting') {
+      if (!this.deps.reporting) throw refusal('not_available')
+      return this.deps.reporting(groupId)
+    }
     const place = { groupId, channelId: asked.channelId, memberId: asked.memberId }
     if (method === 'groups.computer.responders.choices') {
       const choices = await this.deps.responders.choicesAt(place)

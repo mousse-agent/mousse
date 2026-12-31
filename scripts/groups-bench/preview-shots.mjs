@@ -14,7 +14,15 @@ import electron from 'electron'
 const SHOTS = [
   { name: 'channel-reads-dark', query: 'view=bots&reads=1&theme=dark', shows: 'Reads across channels' },
   { name: 'channel-reads-light', query: 'view=bots&reads=1&theme=light', shows: 'Reads across channels' },
-  { name: 'channel-reads-stopped', query: 'view=bots&reads=1&theme=dark', shows: 'Reads across channels', press: 'Stop Release helper reading #design', gone: 'Reads #design' }
+  { name: 'channel-reads-stopped', query: 'view=bots&reads=1&theme=dark', shows: 'Reads across channels', press: 'Stop Release helper reading #design', gone: 'Reads #design' },
+  { name: 'group-setup-dark', query: 'view=setup&theme=dark', shows: 'Atlas wants to set up Launch team' },
+  { name: 'group-setup-light', query: 'view=setup&theme=light', shows: 'Atlas wants to set up Launch team' },
+  { name: 'group-setup-stopped', query: 'view=setup&state=stopped&theme=dark', shows: 'Launch team isn’t finished' },
+  { name: 'reporting-dark', query: 'view=settings&part=bots&reporting=on&theme=dark', shows: 'Who reports to whom' },
+  { name: 'reporting-light', query: 'view=settings&part=bots&reporting=on&theme=light', shows: 'Who reports to whom' },
+  { name: 'reporting-removed', query: 'view=settings&part=bots&reporting=removed&theme=dark', shows: 'Who reports to whom' },
+  { name: 'bot-tools-dark', query: 'view=permissions&as=sam&tools=on&theme=dark', shows: 'search_mail' },
+  { name: 'bot-tools-light', query: 'view=permissions&as=sam&tools=on&theme=light', shows: 'search_mail' }
 ]
 
 const at = process.argv.indexOf('--out')

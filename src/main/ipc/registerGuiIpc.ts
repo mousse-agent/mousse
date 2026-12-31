@@ -29,6 +29,7 @@ import { GROUP_ACCESS_METHODS as CHANNEL_READ_METHODS } from '../../shared/group
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
 import { CHANNEL_SCHEDULE_METHODS } from '../../shared/groupSchedules'
 import { GROUP_REPORTING_METHODS } from '../../shared/groupReporting'
+import { CHANNEL_TOOLS_METHODS } from '../../shared/groupTools'
 import { GROUP_CHAT_METHODS, GROUP_EDIT_METHODS, GROUP_BOT_METHODS, GROUP_BOT_NOTES_METHODS, GROUP_REACTION_METHODS, GROUP_SERVER_METHODS, GROUP_TRANSFER_METHODS, GROUP_UNSENT_METHODS, HOSTED_GROUP_METHODS, type GroupForgotten, type GroupWatchEvent } from '../../shared/groups'
 import { GROUPS_COMPUTER_LOCAL_METHODS } from '../../shared/groupsComputerPersonal'
 import { NET_LOCAL_METHODS } from '../../shared/net/local'
@@ -269,7 +270,7 @@ import type {
 } from '../../shared/github'
 
 const GROUP_ACCESS_METHODS: ReadonlySet<string> = new Set(['groups.channels.create', 'groups.channels.update'])
-const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS])
+const GROUP_WINDOW_METHODS: ReadonlySet<string> = new Set([...GROUP_PERMISSION_METHODS, ...GROUPS_COMPUTER_LOCAL_METHODS, 'groups.server.review', 'groups.server.trust', ...GROUP_SETUP_METHODS, ...CHANNEL_TOOLS_METHODS])
 
 
 export interface GuiIpcServices {
@@ -352,6 +353,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...ROLLUP_METHODS,
   ...CHANNEL_SCHEDULE_METHODS,
   ...GROUP_REPORTING_METHODS,
+  ...CHANNEL_TOOLS_METHODS,
   'groups.capabilities',
   // Bots in Group info; MMS still checks what the child advertised (Rule 7).
   ...GROUP_BOT_METHODS,
@@ -778,8 +780,8 @@ export function registerGuiIpc(
             review.candidate = undefined
           }
           const { capabilities } = await guiMms.request<{ capabilities: string[] }>('groups.capabilities', {})
-          // A setup is Mousse's own: each of its steps asks the Groups client what it offers.
-          if (consentMethod !== 'groups.setup.approve' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
+          // Mousse keeps these itself: the Groups client, which tells what it can do, knows neither.
+          if (consentMethod !== 'groups.setup.approve' && consentMethod !== 'groups.channelTools.save' && !capabilities.includes(consentMethod)) throw new PlatformRequestError('not_available', 'Group request unavailable')
           if (!current() || (trust && !matches())) throw new PlatformRequestError('unavailable', 'Window changed')
           const confirmed = window.isFocused() && (!needsSystemConsent(consentMethod, params) ||
             (await confirmGroupChange(window, candidate) && window.isFocused()))

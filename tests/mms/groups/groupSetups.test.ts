@@ -206,6 +206,18 @@ describe('proposing', () => {
     expect(JSON.stringify(shown.lines)).not.toContain('harmless')
   })
 
+  it('says that a bot is there already, gives it nothing, and refuses to move it', async () => {
+    world.exists = true
+    world.bots.push({ botId: hex(300), mousseBotId: 'ceo', channelId: GENERAL, to: [] })
+    const there = { key: 'ceo', mousseBotId: 'ceo', channel: 'all', about: '' }
+    const channels = [{ key: 'all', name: 'general', general: true }, { key: 'exec', name: 'exec' }]
+    const shown = await setups.propose('ceo', plan({ group: { groupId: GROUP }, channels, bots: [there] }))
+    expect(shown.lines.find((part) => part.title === 'Bots')!.lines).toEqual([{ text: 'Atlas is in #general already, and stays as it is.' }])
+    expect((await agree()).state).toBe('done')
+    expect(world.writes).toEqual(['groups.channels.create'])
+    await expect(setups.propose('ceo', plan({ group: { groupId: GROUP }, channels: channels.slice(0, 1).concat({ key: 'new', name: 'new' }), bots: [{ ...there, channel: 'new' }] }))).rejects.toThrow('another channel')
+  })
+
   it('takes the place of the one that waits', async () => {
     await setups.propose('ceo', plan())
     const { setupId } = await setups.propose('ceo', plan({ group: { name: 'Other' } }))

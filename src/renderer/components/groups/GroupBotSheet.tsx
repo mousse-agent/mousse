@@ -25,7 +25,7 @@ import { abilityWords, CANT_CONFIRM, CHANGED_AT_ONCE, GROUP_CHANGED, refusedWord
 import { sameNames } from './sameNames'
 
 /** A page of a bot's Agent settings (`GroupBotSettings`), in place of its list. */
-export type BotPage = 'use' | 'prompt'
+export type BotPage = 'use' | 'prompt' | 'tools'
 /** The bot whose settings are open, or that one of this person's own is being added: here, or as asked for on their phone. */
 type SheetAt = { groupId: string; botId: string; page?: BotPage } | { groupId: string; add: true } | { groupId: string; reviewId: string }
 export const useBotSheet = create<{ at?: SheetAt; adding?: boolean; addingOn?: string }>(() => ({}))
