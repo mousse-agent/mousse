@@ -76,8 +76,11 @@ export function createGroupPictures(call: Call) {
       else near.delete(target)
     next()
   }
+  /** This Groups client is from before pictures: only a card that opens asks again. */
+  let without = false
   async function readMain() {
     const main = await call('groups.pictures.main', {}).catch(() => undefined)
+    without = !main
     store.setState({ main })
   }
 
@@ -106,7 +109,7 @@ export function createGroupPictures(call: Call) {
       for (const [picture, how] of asked) if (how === 'failed') asked.delete(picture)
       next()
       // Known before a card is opened, so that it opens with what can be done there.
-      if (!store.getState().main?.mark) void readMain()
+      if (!without && !store.getState().main?.mark) void readMain()
     },
     readMain,
     /** It shows at once wherever this person has a face there. If the Group does not take it, what was there is back. */
@@ -133,6 +136,7 @@ export function createGroupPictures(call: Call) {
     /** Another account signed in, or nobody can say whose Groups these are. */
     forget() {
       last.clear()
+      without = false
       store.setState({ urls: new Map(), own: new Map(), main: undefined })
     }
   }
