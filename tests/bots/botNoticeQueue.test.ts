@@ -390,12 +390,10 @@ describe('a wake-up or a thread\'s message whose turn fails', () => {
       return 'Which color?'
     }
   }
-  const fails = async (outcome?: Record<string, unknown>) => {
-    const turn = running()[0]!
-    const { payload } = await start(f, turn.id)
-    await finish(f, payload, 'failed', outcome ? { outcome } : {})
+  const fails = async () => {
+    const { payload } = await start(f, running()[0]!.id)
+    await finish(f, payload, 'failed')
     f.clock.now += 1_000
-    return turn
   }
   const kinds = Object.keys(starts) as Array<keyof typeof starts>
 
@@ -521,8 +519,30 @@ describe('a wake-up or a thread\'s message whose turn fails', () => {
 
   it.each(kinds)('%s the owner stopped is not given again', async (kind) => {
     await starts[kind]()
-    f.store.moveActivation(running()[0]!.id, ['running'], 'cancelled', { endReason: 'stopped' })
-    expect(queued()).toEqual([])
+    const turn = running()[0]!
+    await start(f, turn.id)
+    await f.bots.stopChat(botId, turn.id, 'local')
+    await flush()
+    expect(row(turn.id).status).toBe('cancelled')
+    expect([...running(), ...queued()]).toEqual([])
+  })
+
+  it('a retry an older build queued still leaves the owner\'s message to Resume', async () => {
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await threadEnds('t1', 'Page A is fixed.')
+    const limit = { outcome: { error: 'provider_usage_limit', usageLimitUntil: new Date(f.clock.now + 3_600_000).toISOString() } }
+    const notice = await start(f, running()[0]!.id)
+    await f.bots.service.chatSend({ botId, text: 'Are you there?', clientRequestId: 'o1' })
+    const owner = await start(f, f.store.activationByKey('chat:o1')!.id)
+    await finish(f, owner.payload, 'failed', limit)
+    await finish(f, notice.payload, 'failed', limit)
+    // As the build before saved it: marked in its key alone.
+    f.store.run("UPDATE bot_activations SET idempotency_key = ?, trigger_json = json_remove(trigger_json, '$.noticeAgain') WHERE id = ?", `job:${jobId}:act_old:again1`, queued()[0]!.id)
+    f.limited.clear()
+    await f.bots.resumeBot(botId)
+    await flush()
+    expect(running().map((turn) => prompt(turn.id).includes('Are you there?'))).toEqual(expect.arrayContaining([true, false]))
+    expect(running()).toHaveLength(2)
   })
 
   it.each(kinds.flatMap((kind) => [[kind, 'before'], [kind, 'after']] as const))('%s at a usage limit, the owner\'s message meeting it %s: Resume brings each once', async (kind, order) => {

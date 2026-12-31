@@ -681,9 +681,12 @@ const WAKE_SET_KEY = 'wake-set:'
 /** The turn a notice was first given to, which names the notice however often it is given again. */
 const firstTurnOf = (row: BotActivationRow): string => (row.trigger.kind === 'manual' ? row.trigger.noticeAgain?.of : undefined) ?? row.id
 
+/** How the build before `noticeAgain` marked one: a job's notice only, whose key is all Mousse's own. */
+const OLD_NOTICE_AGAIN = /^job:.*:again\d+$/
+
 /** Whether a turn is a notice given again: it waits out a usage limit, which would only fail it once more. */
-export function isNoticeAgain(row: Pick<BotActivationRow, 'trigger'>): boolean {
-  return row.trigger.kind === 'manual' && row.trigger.noticeAgain !== undefined
+export function isNoticeAgain(row: Pick<BotActivationRow, 'trigger' | 'idempotencyKey'>): boolean {
+  return (row.trigger.kind === 'manual' && row.trigger.noticeAgain !== undefined) || OLD_NOTICE_AGAIN.test(row.idempotencyKey)
 }
 
 /** The wake whose turn has key `key` (`wake:<id>`), also as it is given again; undefined for any other turn. */
@@ -2184,7 +2187,7 @@ export class BotStore {
     const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
       AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
       AND NOT ((idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*')
-        AND ((status = 'failed' AND end_reason = 'usage_limit') OR (status = 'queued' AND json_extract(trigger_json, '$.noticeAgain') IS NOT NULL)))
+        AND ((status = 'failed' AND end_reason = 'usage_limit') OR (status = 'queued' AND (json_extract(trigger_json, '$.noticeAgain') IS NOT NULL OR idempotency_key GLOB 'job:*:again[0-9]*'))))
       ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined
   }
