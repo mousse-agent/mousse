@@ -104,12 +104,17 @@ const kindOf = (message: { messageId: string; text: string }) => handoffs.origin
 let asked = 0
 const question = (at: Seat, more: Partial<HandoffQuestion> = {}): HandoffQuestion =>
   ({ groupId: GROUP, ...at, ownerId: ME, memberId: ME, messageId: hex(100 + ++asked), text: 'Plan the launch', ...more })
+/** Waits for what `done` began. A `kick` would be one more pass, which at once repeats a send whose answer was lost. */
+const idle = async () => {
+  const { pumping } = handoffs as unknown as { pumping: Map<string, Promise<void>> }
+  for (let pass = pumping.get(GROUP); pass; pass = pumping.get(GROUP)) await pass
+}
 /** A bot's answer from the question to its post, as `GroupResponders` goes about it. */
 async function answer(q: HandoffQuestion, reply: string) {
   const note = await handoffs.note(q, group.info())
   const said = handoffs.take(q, reply, group.info())
   handoffs.done(q, [said])
-  await handoffs.kick(GROUP)
+  await idle()
   return { note, said }
 }
 const asQuestion = (at: Seat, message = group.list().at(-1)!) => question(at, { messageId: message.messageId, text: message.text })
@@ -245,7 +250,8 @@ it('asks for the power of a peer when the bot is no direct report', async () => 
   const powers: string[] = []
   permit = async ({ power }) => (powers.push(power), power === 'handoff' ? GO : refuse('not_in_line'))
   await answer(question(CEO), block(DESIGN, 'Draw'))
-  expect(powers).toEqual(['delegate', 'handoff'])
+  // Once before the work is written, and once more before it goes out.
+  expect(powers).toEqual(['delegate', 'handoff', 'delegate', 'handoff'])
   expect(group.list()).toHaveLength(1)
 })
 
