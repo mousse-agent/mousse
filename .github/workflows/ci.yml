@@ -173,12 +173,12 @@ jobs:
           MOUSSE_CHECK_SSH_ROUTES: ${{ github.workspace }}/native/net-helper/source/tools/app-check/ssh-routes.mjs
           # As in the full suite below.
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
-        run: npx vitest run --maxWorkers=2 $RETRY ${{ matrix.tests }}
+        run: npx vitest run $RETRY ${{ matrix.tests }}
 
   # PRs are gated on the relevant tests run locally (docs/team-workflow.md,
   # "Testing scope"). This job runs the full suite on a hosted runner, started by hand
-  # or by the nightly and stable release workflows. The suite is split across five
-  # runners so it finishes in about a fifth of the time.
+  # or by the nightly and stable release workflows. The suite is split across eight
+  # runners, so no part takes longer than packaging does.
   application:
     name: Full test suite
     if: (github.event_name == 'workflow_dispatch' || inputs.full-suite) && (!inputs.platform || inputs.platform == 'linux')
@@ -188,7 +188,7 @@ jobs:
       # Let every part finish so one run reports all failing tests.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -231,7 +231,7 @@ jobs:
           RETRY: ${{ inputs.full-suite && '--retry=2' || '' }}
           # The managed-Codex wire gate needs the pinned Codex download; it runs locally before merge.
           MOUSSE_CODEX_WIRE: skip
-        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --maxWorkers=2 --shard=${{ matrix.shard }}/5 $RETRY
+        run: xvfb-run --auto-servernum --server-args='-screen 0 1280x900x24' dbus-run-session -- npm test -- --shard=${{ matrix.shard }}/8 $RETRY
 
   voice-engine:
     # Read aloud's voice engine (native/voice-engine) ships in the Linux packages too;
