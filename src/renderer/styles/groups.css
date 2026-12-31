@@ -119,10 +119,11 @@
 .group-branches > .group-link {
   border-radius: var(--ui-row-radius);
 }
-@media (hover: hover) {
-  .group-line:not(:hover, :focus-within, [data-selected]) .group-info-icon {
-    opacity: 0;
-  }
+/* Out of the way of the name, and still there for the keyboard. */
+.group-line:not(:hover, :focus-within, [data-selected]) > .group-info-icon {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
 }
 /* A role, as a circle beside people's. */
 .group-initial,
@@ -595,6 +596,11 @@ html .group-pane .modal-footer .ui-btn-primary:disabled {
   margin: 0;
   padding: 0 24px 18px;
   box-sizing: border-box;
+}
+/* A long name keeps to its line, so the box is as high before the first letter as after it. */
+.group-input-area .composer-input::placeholder {
+  white-space: nowrap;
+  mask-image: linear-gradient(90deg, #000 calc(100% - 32px), transparent);
 }
 .group-composer-notices {
   display: flex;

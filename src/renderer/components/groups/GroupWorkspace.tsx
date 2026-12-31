@@ -389,7 +389,7 @@ function GroupWorkspaceContent({
       <GroupBotSettings view={view} />
       {!botSettings && (panel === 'channel' || panel === 'access') && <InfoPanel view={view} />}
       {!settings && !botSettings && !panel && chat && <PrivatePanel chat={chat} view={view} message={message} />}
-      {!settings && !botSettings && !panel && chat && <RepliesPanel chat={chat} view={view} />}
+      {!settings && !botSettings && !panel && chat && <RepliesPanel chat={chat} view={view} over={narrow} />}
       {panel === 'create' && canCreate(group) && <ChannelEditor view={view} creating />}
       {panel === 'access' && channel.canManage && !channel.isGeneral && (
         <ChannelEditor view={view} creating={false} />
