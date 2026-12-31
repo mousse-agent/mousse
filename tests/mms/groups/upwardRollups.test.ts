@@ -5,7 +5,7 @@
  * can't be told), a Group that changes between two reads, a lost answer, no way to the Group, and schedules in a circle.
  * Everything is made up: the Group is a class in this file, and no schedule or message is real.
  */
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -235,6 +235,25 @@ describe('posted once', () => {
     expect(read).toEqual([[['design', 'The logo is done'], ['site', 'The page is live']], [['site', 'The page is live']]])
     expect(group.posts).toEqual([expect.stringMatching(/^Scheduled summary of #site for [^]*Summary 2/)])
     expect(group.posts.join()).not.toMatch(/design|logo|Summary 1/)
+  })
+
+  it('writes anew what an earlier build kept with a draft, and sends none of its words', async () => {
+    await due()
+    group.before = (method) => { if (method === 'groups.send') throw no('unavailable') }
+    await scheduler.tickNow()
+    group.before = () => undefined
+    const folder = join(home, 'rollups')
+    const [name] = readdirSync(folder).filter((one) => one.endsWith('.sealed'))
+    const kept = JSON.parse(vault.decrypt(readFileSync(join(folder, name!)))!)
+    Object.assign(kept.progress.last, { text: kept.progress.last.text.replace('Summary 1', 'Task: OLD WORDS'), draft: { body: 'Summary 1' } })
+    writeFileSync(join(folder, name!), vault.encrypt(JSON.stringify(kept))!)
+    schedules.stop()
+    scheduler.beginShutdown()
+    start()
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(group.posts).toEqual([expect.stringContaining('Summary 2')])
+    expect(group.posts.join()).not.toContain('OLD WORDS')
   })
 
   it('waits when one channel can’t be reached, and sums up all of them later', async () => {

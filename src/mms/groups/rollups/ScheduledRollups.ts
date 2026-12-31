@@ -60,8 +60,10 @@ export class ScheduledRollups {
    */
   async words(jobId: string, at: string, request: RollupRequest & { from?: readonly string[] }, names: RollupNames, still: () => boolean): Promise<RollupWords> {
     const progress = this.load(jobId)
-    // Words of other channels than it reads now were checked for those, not for these: they are never sent again.
-    if (progress.last?.at === at && progress.last.text !== undefined && String(progress.last.from) === String(request.from)) return { text: progress.last.text }
+    const { last } = progress
+    // Words of other channels than it reads now were checked for those, not for these: they are never sent again. Nor are those
+    // of an earlier build that has a `draft` beside them: they can tell more than what was said, and nothing checks that now.
+    if (last?.at === at && last.text !== undefined && !('draft' in last) && String(last.from) === String(request.from)) return { text: last.text }
     const label = this.deps.label(request)
     if (label === undefined) throw refusal('model_unavailable')
     const { through: before } = progress
