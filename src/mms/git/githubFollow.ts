@@ -91,10 +91,11 @@ export async function followGitHubPullRequests(
   }
   if (!answer) throw new Error('GitHub CLI returned an unexpected answer.')
   const { data, failed } = answer
-  // An answer with a part missing is none: checks that could not be read are not a pull request without checks.
+  // An answer with a part missing is none: checks that could not be read are not a pull request without checks. Only the
+  // repository a fork is of may be missing as a whole: GitHub does not show it to everyone.
   const found = pushes.map((push, index) => {
     const missing = failed.filter(([part]) => part === `p${index}`)
-    const pulls = missing.every(([, field]) => field === 'parent') ? pullRequestsOf(data[`p${index}`], push) : null
+    const pulls = missing.every(([, ...at]) => at.join() === 'parent') ? pullRequestsOf(data[`p${index}`], push) : null
     return pulls?.length || !missing.length ? pulls : null
   })
   const listed = urls.flatMap((_, index) => failed.some(([part]) => part === `l${index}`) ? [] : foundPullRequest(object(data[`l${index}`])))

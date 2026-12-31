@@ -187,6 +187,34 @@ describe.skipIf(process.platform === 'win32')('the pushes of threads', () => {
     expect(await pushed('git push -q origin HEAD')).toEqual(mine)
   }, 60_000)
 
+  it('knows what was checked out when that changed around the push, and says nothing where Git’s whole seconds leave it open', async () => {
+    const folder = await worktree('previous')
+    const branches = async () => (await seen()).map(({ threadId, branch }) => [threadId, branch])
+    await commit('t1', folder, 'one')
+    await nextSecond()
+    // One after the other, each with a push of its own.
+    await inThread('t1', folder, ['git push -q origin HEAD', 'git checkout -q -b second', 'git commit -q --allow-empty -m two', 'git push -q -u origin HEAD', 'git branch -m renamed', 'git commit -q --allow-empty -m three', 'git push -q origin HEAD', 'git branch -m later'].join(' && '))
+    expect(await branches()).toEqual([['t1', 'previous'], ['t1', 'renamed'], ['t1', 'second']])
+    told.length = 0
+    await nextSecond()
+    await inThread('t1', folder, 'git commit -q --allow-empty -m four && git push -q origin HEAD:fourth && git checkout -q -b fifth && git commit -q --allow-empty -m five && git push -q origin HEAD')
+    // A rebase that stopped has no branch checked out.
+    await inThread('t1', folder, "GIT_SEQUENCE_EDITOR='echo break >' git rebase -q -i HEAD~1")
+    expect(await branches()).toEqual([['t1', 'fifth'], ['t1', 'fourth']])
+    await inThread('t1', folder, 'git rebase --quit && git checkout -q later')
+    told.length = 0
+    await nextSecond()
+    // Someone else pushes the branch that was checked out until then, in the second it changed.
+    await inThread('t1', folder, 'export GIT_COMMITTER_DATE="$(date +%s) +0000"; git checkout -q -b alternate && git commit -q --allow-empty -m six && git push -q -u origin HEAD')
+    const date = await inThread(null, folder, 'git log -g -1 --date=raw --format=%gd origin/alternate')
+    await run('git', ['push', '-q', 'origin', 'later'], { cwd: folder, env: { ...base, GIT_COMMITTER_DATE: /\{(.*)\}/.exec(date)![1] } })
+    expect(await branches()).toEqual([])
+    // A branch the command names is no question.
+    await inThread('t1', folder, 'git checkout -q -b named && git commit -q --allow-empty -m seven && git push -q origin named')
+    await run('git', ['push', '-q', 'origin', 'alternate:theirs'], { cwd: folder, env: base })
+    expect(await branches()).toEqual([['t1', 'named']])
+  }, 60_000)
+
   it('tells apart two threads that push from one repository at once: by the branch and remote each sends to, else not at all', async () => {
     const [one, two] = [await worktree('one'), await worktree('two')]
     const [first, second] = [await commit('t1', one, 'one'), await commit('t2', two, 'two')]

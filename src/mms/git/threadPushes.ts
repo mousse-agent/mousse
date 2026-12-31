@@ -20,7 +20,8 @@ import { parsePushUrls, parseRemoteUrl } from './GitHubCodeHost'
  *   push that is up to date packs nothing, and publishes nothing of the thread's.
  * - What: a branch the server took moves `refs/remotes/<remote>/<branch>` in the repository, which Git logs as `update by
  *   push`. A refused push, a dry run or a fetch logs none. The log is the whole repository's, so a branch in it counts for
- *   a push only when that is where the command sends one: as it says itself, or as Git says for what was checked out.
+ *   a push only when that is where the command sends one: as it says itself, or as Git says for what was checked out. Git
+ *   says what the settings are, not what a command line sets for itself (`git -c push.default=…`).
  */
 
 /** A branch a thread pushed, and where to. `threadId` is null when its process serves several threads. */
@@ -56,8 +57,8 @@ interface Sends {
 interface RepositoryPush extends PushCommand {
   /** Its shared Git folder, the same for all its worktrees. */
   repository: string
-  /** The branches it sends to, as `<remote>/<branch>`. */
-  places: ReadonlySet<string>
+  /** For each branch it sends, where it goes, as `<remote>/<branch>`: one place, or several when Git cannot say what was checked out. */
+  places: ReadonlyArray<ReadonlySet<string>>
 }
 
 const HOUR = 60 * 60_000
@@ -315,11 +316,11 @@ export class ThreadPushes {
     return own || [...this.packed.keys()].some((packed) => packed.startsWith(`${sid}/`))
   }
 
-  /** The branches the server took from this command, oldest first. */
+  /** What the server took from this command; of one branch the oldest first. */
   private async pushed(push: RepositoryPush): Promise<ThreadPush[]> {
     if (!this.sent(push)) return []
     const logged = (await this.log(push.folder, '--remotes', '--grep-reflog=^update by push')).reverse()
-    return this.addressed(push, logged.filter((entry) => loggedBy(push, entry.at) && this.isOwn(push, entry)))
+    return this.addressed(push, [...new Set(push.places.flatMap((place) => this.moved(push, place, logged)))])
   }
 
   /** The pushes of these branches, to the addresses the checkout has for their remotes. */
@@ -347,41 +348,50 @@ export class ThreadPushes {
   }
 
   /**
-   * Whether a logged branch is of this push: it is where this one sends. Of nobody when another thread sent there at the
-   * same moment: a pull request that is missing can be linked, a wrong one misleads.
+   * What this push moved of one branch it sends. Nothing when another thread sent there at the same moment, or when more
+   * moved than was pushed, so that some of it is from elsewhere: a pull request that is missing can be linked, a wrong one
+   * misleads.
    */
-  private isOwn(push: RepositoryPush, { to, at }: LogEntry): boolean {
-    const owners = this.recent.filter((other) => other.repository === push.repository && other.places.has(to) && loggedBy(other, at) && this.sent(other))
-    // Two of one thread's are told once.
-    return owners[0] === push && owners.every((other) => pusherOf(other) === pusherOf(push))
+  private moved(push: RepositoryPush, place: ReadonlySet<string>, logged: readonly LogEntry[]): LogEntry[] {
+    const mayHave = (other: RepositoryPush, { to, at }: LogEntry) => other.repository === push.repository && loggedBy(other, at) && other.places.some((its) => its.has(to)) && this.sent(other)
+    const entries = logged.filter(({ to, at }) => place.has(to) && loggedBy(push, at))
+    const pushes = this.recent.filter((other) => entries.some((entry) => mayHave(other, entry)))
+    if (pushes.some((other) => pusherOf(other) !== pusherOf(push)) || (place.size > 1 && entries.length > pushes.length)) return []
+    // What two of one thread's may have moved is told once.
+    return entries.filter((entry) => pushes.find((other) => mayHave(other, entry)) === push)
   }
 
-  /** The branches a push sends to, as `<remote>/<branch>`. */
-  private async places(push: PushCommand): Promise<Set<string>> {
+  /** Where each branch goes that a push sends. */
+  private async places(push: PushCommand): Promise<Array<Set<string>>> {
     const { remote, to, from } = push.sends
     const here = [...to, ...from].includes(null) ? await this.checkedOut(push) : []
-    const all = (branches: Sends['to']) => branches.flatMap((branch) => branch ?? here)
-    const places = new Set(all(to).map((branch) => `${remote}/${branch}`))
-    const sent = all(from)
-    if (!sent.length) return places
-    const said = await this.git(push.folder, 'for-each-ref', '--format=%(refname:lstrip=2) %(push:lstrip=2) %(push:remotename)', ...sent.map((branch) => `refs/heads/${branch}`))
+    const sent = from.flatMap((branch) => branch ?? here)
+    const said = sent.length ? await this.git(push.folder, 'for-each-ref', '--format=%(refname:lstrip=2) %(push:lstrip=2) %(push:remotename)', ...sent.map((branch) => `refs/heads/${branch}`)) : undefined
     const configured = new Map((said ?? '').split('\n').map((line) => line.split(' ')).map(([branch, ...place]) => [branch, place]))
-    for (const branch of sent) {
+    const placeOf = (branch: string): string => {
       const [place, itsRemote] = configured.get(branch) ?? []
-      places.add(place && (!remote || place.startsWith(`${remote}/`)) ? place : `${remote ?? (itsRemote || 'origin')}/${branch}`)
+      return place && (!remote || place.startsWith(`${remote}/`)) ? place : `${remote ?? (itsRemote || 'origin')}/${branch}`
     }
-    return places
+    return [
+      ...to.map((branch) => new Set((branch ? [branch] : here).map((name) => `${remote}/${name}`))),
+      ...from.map((branch) => new Set((branch ? [branch] : here).map(placeOf)))
+    ]
   }
 
-  /** The branches that were checked out in its folder while the command ran; Git logs when that changed, in whole seconds. */
+  /**
+   * The branch that was checked out in its folder when the command read it. Several when that changed about then: Git logs
+   * changes in whole seconds.
+   */
   private async checkedOut({ folder, startedAt, endedAt }: PushCommand): Promise<string[]> {
     const branches = new Set<string>()
     let branch = (await this.git(folder, 'symbolic-ref', 'HEAD'))?.trim().replace(/^refs\/heads\//, '')
     for (const { at, what } of await this.log(folder, 'HEAD')) {
-      const before = /^checkout: moving from (\S+) to /.exec(what)?.[1]
+      const [, before, after] = /^(?:checkout: moving from|Branch: renamed) (?:refs\/heads\/)?(\S+) to (?:refs\/heads\/)?(\S+)$/.exec(what) ?? []
       if (!before) continue
+      // Nothing is checked out by name in the middle of a rebase.
+      branch ??= after
       if (at + 1000 <= startedAt) break
-      if (branch && at <= endedAt) branches.add(branch)
+      if (at <= endedAt) branches.add(branch)
       branch = before
     }
     return [...(branch ? branches.add(branch) : branches)]
