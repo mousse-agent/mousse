@@ -420,6 +420,8 @@
   font-size: 13px;
   color: var(--text-primary);
 }
+/* The field around it carries the fill: focus and the light and acrylic themes paint every input. */
+html[data-theme] body .sp-search input { background: transparent; }
 
 .sp-note {
   flex: none;
