@@ -12,6 +12,7 @@ import type { GroupMessageFile } from '../../../src/shared/groupFiles'
 import type { ChatImageAttachment } from '../../../src/shared/types'
 import type { ResponderChange, ResponderSettings } from '../../../src/shared/groupResponders'
 import type { GroupWatchEvent } from '../../../src/shared/groups'
+import type { ReportingLines, ReportingPower } from '../../../src/shared/groupReporting'
 import { osVault } from './sealedFolder'
 import { scheduledSummary } from '../../../src/mms/groups/rollups/summaryFormat'
 
@@ -246,6 +247,7 @@ let requests: { settings: ResponderSettings; text: string; signal: AbortSignal; 
 let think: (text: string, signal: AbortSignal) => Promise<string>
 let turn: GroupRespondersDeps['turn']
 let mostAsked: number | undefined
+let reporting: ReportingLines | undefined
 let offers: { instanceId: string; model: string; label: string }[]
 let running: GroupResponders[]
 
@@ -276,7 +278,8 @@ const open = (rights: GroupRespondersDeps['rights'] | null = checked, personal?:
       if (!group.asksKnown) throw no('unavailable')
       return group.asks
     },
-    mostAsked: () => mostAsked
+    mostAsked: () => mostAsked,
+    reporting: () => reporting
   })
   running.push(responders)
   responders.start()
@@ -306,6 +309,7 @@ beforeEach(() => {
   offers = [{ instanceId: 'claude', model: 'small', label: 'Small' }]
   turn = undefined
   mostAsked = 32
+  reporting = undefined
   running = []
   vi.spyOn(console, 'warn').mockImplementation(() => undefined)
 })
@@ -2406,6 +2410,56 @@ it('drops an answer to another bot when the person it began with loses the yes b
     return 'answer'
   }
   group.mention(b, ME, 'q', HELP, { from: a, askerId: ANN })
+  await settled()
+  expect(requests).toHaveLength(1)
+  expect(group.texts()).toEqual([])
+})
+
+/** Alpha leads Beta and Gamma. */
+const linesOf = ([a, b, c]: [string, string, string], powers: ReportingPower[], version = 1): ReportingLines => ({
+  groupId: GROUP, memberId: ME, version,
+  seats: [
+    { botId: a, channelId: HELP, kind: 'ceo', powers },
+    { botId: b, channelId: HELP, kind: 'department', reportsTo: a, powers: 'inherit' },
+    { botId: c, channelId: HELP, kind: 'department', reportsTo: a, powers: 'inherit' }
+  ]
+})
+
+it('gives work down and takes trouble up along the reporting lines, and asks no bot beside them', async () => {
+  const responders = open()
+  const bots = await three(responders)
+  const [a, b, c] = bots
+  reporting = linesOf(bots, ['delegate'])
+  think = async () => (requests.at(-1)!.settings.name === 'Alpha' ? `do it <@${b}>` : `blocked <@${a}> <@${c}>`)
+  group.mention(a, ANN, 'q')
+  await settled()
+  await settled()
+  expect(replies().map(({ botId, mentions }) => [botId, mentions])).toEqual([[a, [b]], [b, [a]]])
+  expect(askedBots()).toEqual(['Alpha', 'Beta'])
+})
+
+it('gives no work down without the power for it', async () => {
+  const responders = open()
+  const bots = await three(responders)
+  reporting = linesOf(bots, [])
+  think = async () => `do it <@${bots[1]}>`
+  group.mention(bots[0], ANN, 'q')
+  await settled()
+  expect(replies()).toHaveLength(1)
+  expect(replies()[0]).not.toHaveProperty('mentions')
+  expect(askedBots()).toEqual(['Alpha'])
+})
+
+it('drops an answer that was written under reporting lines the owner has changed since', async () => {
+  const responders = open()
+  const bots = await three(responders)
+  reporting = linesOf(bots, ['delegate'])
+  think = async () => {
+    reporting = linesOf(bots, [], 2)
+    responders.permissionsChanged(GROUP)
+    return `do it <@${bots[1]}>`
+  }
+  group.mention(bots[0], ANN, 'q')
   await settled()
   expect(requests).toHaveLength(1)
   expect(group.texts()).toEqual([])
