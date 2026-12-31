@@ -325,9 +325,9 @@ jobs:
               tests/threadDbStore.test.ts
               tests/threadDbWorker.test.ts
               tests/threadSqliteStorage.test.ts
-          - part: helpers
+          - part: processes
             tests: >-
-              tests/bots/sandbox/commandRunner.test.ts
+              tests/gitSpawnWorker.test.ts
               tests/net/editor/endpointWindows.test.ts
               tests/net/editor/windowsShell.test.ts
               tests/threadWorkspace.test.ts
@@ -335,8 +335,8 @@ jobs:
           - part: files
             tests: >-
               tests/bots/botWatchers.test.ts
+              tests/bots/sandbox/commandRunner.test.ts
               tests/cliWindowsConsoleTty.test.ts
-              tests/gitSpawnWorker.test.ts
               tests/net/bridge/remote/botFolderListing.test.ts
               tests/platformWindowsPackageQualification.test.ts
               tests/restoreCommands.test.ts
