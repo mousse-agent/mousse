@@ -1,4 +1,4 @@
-import { MIN_ANSWER_TOKENS, wirePlan } from '../harness/pi/reservation'
+import { MIN_ANSWER_TOKENS, wirePlan } from '../harness/piReservation'
 import { createGateway } from '@ai-sdk/gateway'
 import type { LanguageModelV2CallOptions, LanguageModelV2Prompt, LanguageModelV2StreamPart, SharedV2ProviderMetadata } from '@ai-sdk/provider'
 import {

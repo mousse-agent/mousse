@@ -24,7 +24,7 @@ import { guardProvider, guardStreams, isGuarded, type GuardObserver, type Reques
 import { BUDGET_EXHAUSTED, GATE_REFUSALS, GATE_UNAVAILABLE, REQUEST_REFUSED } from './messages'
 import { refusalText } from '../../../run/mcp/appTools/refusal'
 import { brokerOAuth, type PiCredentialPost } from './oauth'
-import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../reservation'
+import { inputBound, sizedMaxTokens, wirePlan, type PiReasoning, type ThinkingBudgets } from '../../piReservation'
 import { botBashOperations, botBashSpawn, containedBashOperations } from './shell'
 import { askingSmaller, pinnedStreams } from '../../../providers/local/http'
 import {
@@ -65,7 +65,7 @@ import {
  * - **Requests (PR 4 §5a).** Every model request the guard admits, compactions, summaries and Pi's
  *   own retries included, is charged first through `/pi/request`; a refusal or an unreachable
  *   endpoint ends it with a fixed text Pi does not retry, before any network I/O. The charge
- *   carries the request's input bound and final wire cap (`reservation.ts`); when the live turn
+ *   carries the request's input bound and final wire cap (`harness/piReservation.ts`); when the live turn
  *   has token or USD limits (PR 4 §5b) Mousse answers with a grant that sizes it (`guard.ts`), and
  *   `/pi/settle` ends it.
  */

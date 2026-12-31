@@ -336,7 +336,8 @@ describe('API keys in Limits', () => {
         usageSlots: async () => ({ slots: usageSlotList(profile as never) }),
         getUsageFor: async ({ providerId }: { providerId: string }) => ({ provider: await store.readProvider(providerId) })
       })
-      await auth.models.refresh({ providers: [id] })
+      // Saving a speech key starts catalog initialization. Queue this refresh behind it.
+      await auth.refreshDynamicModels()
       await store.readProvider(id)
       const model = auth.models.getModel(id, modelId)!
       const reply = await auth.models.streamSimple(model, { messages: [{ role: 'user', content: 'Hi', timestamp: 1 }] }).result()
