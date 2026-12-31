@@ -168,33 +168,6 @@ export class SearchAvailabilityStore {
   }
 
   /**
-   * Checks whether the provider is in an active provider-wide rate-limit cooldown.
-   * Returns `undefined` when searches may proceed (including when a key has an explicit **Check again** probe).
-   */
-  getProviderRateLimit(
-    providerKey: string,
-    hasProbeRequested = false
-  ): { until: string; reason: string } | undefined {
-    const provider = this.data.providers[providerKey]
-    if (!provider?.rateLimitUntil) return undefined
-    if (hasProbeRequested) return undefined
-    const untilMs = parseTimestamp(provider.rateLimitUntil)
-    if (untilMs === undefined || this.now() >= untilMs) return undefined
-    return {
-      until: provider.rateLimitUntil,
-      reason: provider.rateLimitReason ?? 'Rate limited by provider.'
-    }
-  }
-
-  /** Whether any key in `providerKey` currently has a user-requested **Check again** probe pending. */
-  hasProbeRequested(providerKey: string, eligibleKeyIds?: readonly string[]): boolean {
-    const provider = this.data.providers[providerKey]
-    if (!provider) return false
-    const ids = eligibleKeyIds ?? Object.keys(provider.keys)
-    return ids.some((keyId) => provider.keys[keyId]?.probeRequested === true)
-  }
-
-  /**
    * Decides whether a key `(providerKey, keyId, revision)` may be tried right now.
    * Acquires a single-flight in-memory probe lock when retrying an exhausted/rate-limited key or scope so concurrent
    * threads never fire duplicate probes (Rule 9). Callers MUST invoke `decision.release()` in a `finally` block.
@@ -208,6 +181,8 @@ export class SearchAvailabilityStore {
     const activeRecord = record && record.revision === revision ? record : undefined
     const verifiedScope = activeRecord?.scopeId ? provider?.scopes[activeRecord.scopeId] : undefined
     const probeRequested = activeRecord?.probeRequested === true
+    const withProviderRateLock = (keys: string[]) =>
+      provider?.rateLimitUntil ? ['provider:rate_limit', ...keys] : keys
 
     // Provider-level shared rate limit blocks all keys until retry window passes (Rule 6), unless explicitly probed
     // or the window has elapsed (where one shared probe checks recovery).
@@ -231,7 +206,11 @@ export class SearchAvailabilityStore {
           reason: activeRecord.reason ?? 'API key was rejected by the provider.'
         }
       }
-      return this.tryAcquireProbeLock(providerKey, [`key:${keyId}`], activeRecord.reason ?? 'API key check in progress.')
+      return this.tryAcquireProbeLock(
+        providerKey,
+        withProviderRateLock([`key:${keyId}`]),
+        activeRecord.reason ?? 'API key check in progress.'
+      )
     }
 
     // Verified shared scope exhaustion (Rule 5): only applies when this key has a verified matching `scopeId`.
@@ -248,7 +227,7 @@ export class SearchAvailabilityStore {
       }
       return this.tryAcquireProbeLock(
         providerKey,
-        [`scope:${activeRecord!.scopeId}`, `key:${keyId}`],
+        withProviderRateLock([`scope:${activeRecord!.scopeId}`, `key:${keyId}`]),
         verifiedScope.reason ?? 'Shared account budget check in progress.'
       )
     }
@@ -267,7 +246,7 @@ export class SearchAvailabilityStore {
       }
       return this.tryAcquireProbeLock(
         providerKey,
-        [`key:${keyId}`],
+        withProviderRateLock([`key:${keyId}`]),
         activeRecord.reason ?? 'Key availability check in progress.'
       )
     }
@@ -282,6 +261,32 @@ export class SearchAvailabilityStore {
     }
 
     return { action: 'use', isProbe: false, release: () => undefined }
+  }
+
+  /**
+   * Synchronous post-connect availability recheck immediately before sending (Rule 4).
+   * Probe attempts already hold the single-flight lock and skip this check so they do not trip on their own probe state.
+   */
+  isStillAvailable(providerKey: string, keyId: string, revision: number, isProbe: boolean): boolean {
+    if (isProbe) return true
+    const nowMs = this.now()
+    const provider = this.data.providers[providerKey]
+    if (!provider) return true
+    const providerRateUntil = parseTimestamp(provider.rateLimitUntil)
+    if (providerRateUntil !== undefined && nowMs < providerRateUntil) return false
+    const record = provider.keys[keyId]
+    if (!record || record.revision !== revision) return true
+    if (record.state === 'invalid') return false
+    if (record.state === 'exhausted' || record.state === 'rate_limited') {
+      const retryMs = parseTimestamp(record.retryAt)
+      if (retryMs === undefined || nowMs < retryMs) return false
+    }
+    const verifiedScope = record.scopeId ? provider.scopes[record.scopeId] : undefined
+    if (verifiedScope?.state === 'exhausted') {
+      const scopeRetryMs = parseTimestamp(verifiedScope.retryAt)
+      if (scopeRetryMs === undefined || nowMs < scopeRetryMs) return false
+    }
+    return true
   }
 
   private tryAcquireProbeLock(providerKey: string, subKeys: string[], busyReason: string): KeyAttemptDecision {
@@ -464,20 +469,6 @@ export class SearchAvailabilityStore {
       existing.probeRequested = true
       existing.updatedAt = nowIso
     }
-    await this.schedulePersist()
-  }
-
-  /** Resets availability for a replaced key (bumped revision), clearing stale errors and verified scope links. */
-  async resetKeyForRevision(providerKey: string, keyId: string, newRevision: number): Promise<void> {
-    const provider = this.providerOf(providerKey)
-    provider.keys[keyId] = {
-      revision: newRevision,
-      state: 'available',
-      updatedAt: new Date(this.now()).toISOString()
-    }
-    // Clear provider rate-limit block if it was held only by a prior bad/throttled key so the new key can try.
-    delete provider.rateLimitUntil
-    delete provider.rateLimitReason
     await this.schedulePersist()
   }
 

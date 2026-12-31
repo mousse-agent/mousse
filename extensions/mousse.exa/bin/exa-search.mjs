@@ -131,11 +131,11 @@ export function mapExaHttpError(status, bodyText, headers, nowMs = Date.now()) {
   }
 
   if (status === 403) {
-    if (tag === 'PROHIBITED_CONTENT' || tag === 'CONTENT_FILTER_ERROR') {
+    if (tag === 'PROHIBITED_CONTENT' || tag === 'CONTENT_FILTER_ERROR' || tag === 'FEATURE_DISABLED') {
       return {
         status: 'error',
         kind: 'invalid_request',
-        message: message || 'Search query was blocked by Exa content policy.'
+        message: message || 'Search request is not permitted by Exa.'
       }
     }
     return {

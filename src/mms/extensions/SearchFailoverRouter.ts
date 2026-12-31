@@ -54,12 +54,19 @@ export type FreeSearchRunner = (deadlineAt?: number) => Promise<WebSearchFreeRes
 const WEB_SEARCH_DISABLED_TEXT = 'Tool "web_search" is disabled in Settings → Skills & MCP.'
 
 function loadConfigSync(filePath: string): SearchProviderSelection {
+  let raw: string
   try {
-    const raw = readFileSync(filePath, 'utf8')
+    raw = readFileSync(filePath, 'utf8')
+  } catch (error) {
+    // Missing config means an unmigrated profile (`legacy`); an unreadable existing file fails safe to keyless `free`.
+    return (error as NodeJS.ErrnoException).code === 'ENOENT' ? { mode: 'legacy' } : { mode: 'free' }
+  }
+  try {
     const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { mode: 'legacy' }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { mode: 'free' }
     const sel = (parsed as Partial<SearchConfigFile>).selection
-    if (!sel || typeof sel !== 'object' || Array.isArray(sel)) return { mode: 'legacy' }
+    if (!sel || typeof sel !== 'object' || Array.isArray(sel)) return { mode: 'free' }
+    if (sel.mode === 'legacy') return { mode: 'legacy' }
     if (sel.mode === 'free') return { mode: 'free' }
     if (sel.mode === 'extension' && typeof sel.extensionId === 'string' && sel.extensionId && typeof sel.providerId === 'string' && sel.providerId) {
       return {
@@ -69,9 +76,9 @@ function loadConfigSync(filePath: string): SearchProviderSelection {
         ...(typeof sel.fallbackToFree === 'boolean' ? { fallbackToFree: sel.fallbackToFree } : {})
       }
     }
-    return { mode: 'legacy' }
+    return { mode: 'free' }
   } catch {
-    return { mode: 'legacy' }
+    return { mode: 'free' }
   }
 }
 
@@ -193,11 +200,13 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
       const refusal = caller?.bot?.stillHolds?.('web_search')
       if (refusal) return { text: refusal, isError: true }
       const free = await runFreeSearch(caller?.deadlineAt)
-      await this.options.availability.recordRouteStatus('free', {
-        activeRoute: 'free',
-        usingFreeFallback: false,
-        ...(free.engine ? { lastEngine: free.engine } : {})
-      })
+      await this.options.availability
+        .recordRouteStatus('free', {
+          activeRoute: 'free',
+          usingFreeFallback: false,
+          ...(free.engine ? { lastEngine: free.engine } : {})
+        })
+        .catch(() => undefined)
       return free.result
     }
 
@@ -221,16 +230,18 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
 
       const safeReason = scrubSearchSecrets(reason, secrets)
       const free = await runFreeSearch(deadlineAt)
-      await this.options.availability.recordRouteStatus(
-        pKey,
-        {
-          activeRoute: pKey,
-          usingFreeFallback: true,
-          reason: safeReason,
-          ...(free.engine ? { lastEngine: free.engine } : {})
-        },
-        secrets
-      )
+      await this.options.availability
+        .recordRouteStatus(
+          pKey,
+          {
+            activeRoute: pKey,
+            usingFreeFallback: true,
+            reason: safeReason,
+            ...(free.engine ? { lastEngine: free.engine } : {})
+          },
+          secrets
+        )
+        .catch(() => undefined)
       return free.result
     }
 
@@ -242,11 +253,13 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
       if (allowFreeFallback) {
         return finishWithFreeFallback(reason, caller?.deadlineAt)
       }
-      await this.options.availability.recordRouteStatus(pKey, {
-        activeRoute: pKey,
-        usingFreeFallback: false,
-        reason
-      })
+      await this.options.availability
+        .recordRouteStatus(pKey, {
+          activeRoute: pKey,
+          usingFreeFallback: false,
+          reason
+        })
+        .catch(() => undefined)
       return { text: `${reason} Fallback to free search is off.`, isError: true }
     }
 
@@ -305,11 +318,13 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
         return { text: dispatched.refusal ?? 'Search stopped because extension access changed.', isError: true }
       }
       if (dispatched.outcome.status === 'ok') {
-        await this.options.availability.recordRouteStatus(pKey, {
-          activeRoute: pKey,
-          usingFreeFallback: false,
-          lastEngine: dispatched.outcome.engine ?? providerId
-        })
+        await this.options.availability
+          .recordRouteStatus(pKey, {
+            activeRoute: pKey,
+            usingFreeFallback: false,
+            lastEngine: dispatched.outcome.engine ?? providerId
+          })
+          .catch(() => undefined)
         return { text: formatExtensionSearchResults(dispatched.outcome.results, input.maxChars) }
       }
       if (dispatched.outcome.kind === 'invalid_request') {
@@ -318,11 +333,13 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
       if (allowFreeFallback) {
         return finishWithFreeFallback(dispatched.outcome.message, caller?.deadlineAt)
       }
-      await this.options.availability.recordRouteStatus(pKey, {
-        activeRoute: pKey,
-        usingFreeFallback: false,
-        reason: dispatched.outcome.message
-      })
+      await this.options.availability
+        .recordRouteStatus(pKey, {
+          activeRoute: pKey,
+          usingFreeFallback: false,
+          reason: dispatched.outcome.message
+        })
+        .catch(() => undefined)
       return { text: dispatched.outcome.message, isError: true }
     }
 
@@ -334,11 +351,13 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
       if (allowFreeFallback) {
         return finishWithFreeFallback(reason, caller?.deadlineAt)
       }
-      await this.options.availability.recordRouteStatus(pKey, {
-        activeRoute: pKey,
-        usingFreeFallback: false,
-        reason
-      })
+      await this.options.availability
+        .recordRouteStatus(pKey, {
+          activeRoute: pKey,
+          usingFreeFallback: false,
+          reason
+        })
+        .catch(() => undefined)
       return { text: `${reason} Fallback to free search is off.`, isError: true }
     }
 
@@ -384,12 +403,26 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
             ...(input.type ? { type: input.type } : {}),
             ...(input.livecrawl ? { livecrawl: input.livecrawl } : {}),
             credential: { keyId: liveKey.id, secret: liveKey.secret },
+            assertKeyReady: () => {
+              const latest = this.options.store.getInstalled(extensionId)
+              if (!latest) return 'revoked'
+              const current = this.options.keyPool.getLiveKey(latest, keyPoolSlot, liveKey.id)
+              if (!current || current.revision !== liveKey.revision) return 'revoked'
+              if (!this.options.availability.isStillAvailable(pKey, liveKey.id, liveKey.revision, decision.isProbe)) {
+                return 'unavailable'
+              }
+              return 'ok'
+            },
             timeoutMs: paidRemainingMs
           },
           paidCaller,
           signal
         )
 
+        if (dispatched.status === 'revoked' && dispatched.reason === 'key_unavailable') {
+          firstSkipReason ??= dispatched.message
+          continue
+        }
         if (dispatched.status === 'cancelled' || dispatched.status === 'revoked') {
           return { text: dispatched.message, isError: true }
         }
@@ -404,25 +437,29 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
           ? this.options.keyPool.getKeyRevision(latestRecord, keyPoolSlot, liveKey.id)
           : undefined
 
-        await this.options.availability.recordOutcome({
-          providerKey: pKey,
-          keyId: liveKey.id,
-          attemptRevision: liveKey.revision,
-          currentRevision,
-          outcome: dispatched.outcome,
-          scrubSecrets: usedSecrets
-        })
+        await this.options.availability
+          .recordOutcome({
+            providerKey: pKey,
+            keyId: liveKey.id,
+            attemptRevision: liveKey.revision,
+            currentRevision,
+            outcome: dispatched.outcome,
+            scrubSecrets: usedSecrets
+          })
+          .catch(() => undefined)
 
         if (dispatched.outcome.status === 'ok') {
-          await this.options.availability.recordRouteStatus(
-            pKey,
-            {
-              activeRoute: pKey,
-              usingFreeFallback: false,
-              lastEngine: dispatched.outcome.engine ?? providerId
-            },
-            usedSecrets
-          )
+          await this.options.availability
+            .recordRouteStatus(
+              pKey,
+              {
+                activeRoute: pKey,
+                usingFreeFallback: false,
+                lastEngine: dispatched.outcome.engine ?? providerId
+              },
+              usedSecrets
+            )
+            .catch(() => undefined)
           return { text: formatExtensionSearchResults(dispatched.outcome.results, input.maxChars) }
         }
 
@@ -451,15 +488,17 @@ export class SearchFailoverRouter implements WebSearchExtensionRoute {
       return finishWithFreeFallback(fallbackReason, caller?.deadlineAt, usedSecrets)
     }
 
-    await this.options.availability.recordRouteStatus(
-      pKey,
-      {
-        activeRoute: pKey,
-        usingFreeFallback: false,
-        reason: fallbackReason
-      },
-      usedSecrets
-    )
+    await this.options.availability
+      .recordRouteStatus(
+        pKey,
+        {
+          activeRoute: pKey,
+          usingFreeFallback: false,
+          reason: fallbackReason
+        },
+        usedSecrets
+      )
+      .catch(() => undefined)
     return { text: scrubSearchSecrets(fallbackReason, usedSecrets), isError: true }
   }
 }

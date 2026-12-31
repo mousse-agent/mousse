@@ -241,7 +241,9 @@ export class WebTools {
     const totalLeft = deadlineAt !== undefined ? Math.floor(deadlineAt - now) : undefined
     const firstDeadline =
       totalLeft !== undefined && totalLeft >= 2_000 ? now + Math.floor(totalLeft * 0.6) : deadlineAt
-    const first = await this.searchWith({ provider: 'exa' }, query, args, abort, firstDeadline)
+    const first = await this.searchWith({ provider: 'exa' }, query, args, abort, firstDeadline).catch(
+      (error): WebToolResult => ({ text: error instanceof Error ? error.message : String(error), isError: true })
+    )
     if (!first.isError || abort?.aborted) return { result: first, engine: first.isError ? undefined : 'free:exa' }
     if (deadlineAt !== undefined && deadlineAt - Date.now() <= 0) return { result: first }
     const other = await this.searchWith({ provider: 'parallel' }, query, args, abort, deadlineAt).catch(() => undefined)

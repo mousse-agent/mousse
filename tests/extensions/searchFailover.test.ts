@@ -40,7 +40,7 @@ import { ExtensionSecrets } from '../../src/mms/extensions/extensionSecrets'
 import { ExtensionStateStore } from '../../src/mms/extensions/ExtensionStateStore'
 import { SearchAvailabilityStore, searchProviderKey } from '../../src/mms/extensions/SearchAvailabilityStore'
 import { computeFreeFallbackReserveMs, SearchFailoverRouter } from '../../src/mms/extensions/SearchFailoverRouter'
-import { McpManager } from '../../src/mms/integrations/mcp/McpManager'
+import { McpManager, type InjectedMcpClient } from '../../src/mms/integrations/mcp/McpManager'
 import { McpRegistry } from '../../src/mms/integrations/mcp/McpRegistry'
 import { WebTools } from '../../src/mms/orchestrator/WebTools'
 import { webSearchSites } from '../../src/renderer/chat/components/agent-elements/tools/mousse-tools'
@@ -133,8 +133,9 @@ async function createFailoverHarness(options: {
   localProvider?: boolean
   manifestOverride?: ExtensionManifest
   legacyCreds?: Record<string, unknown>
-  freeAnswer?: (url: string) => Response
+  freeAnswer?: (url: string, init?: RequestInit) => Response | Promise<Response>
   exhaustionRetryMs?: number
+  clientFactory?: { connect: (...args: any[]) => Promise<InjectedMcpClient> }
 }): Promise<FailoverHarness> {
   const root = await mkdtemp(join(tmpdir(), 'mousse-search-failover-'))
   let nowMs = Date.parse('2026-12-31T12:00:00.000Z')
@@ -186,7 +187,9 @@ async function createFailoverHarness(options: {
     }
   } as unknown as McpRegistry
   mcpRegistry.setExtensionServerProvider(bridge)
-  mcp = new McpManager({ ...extensionOnly, context }, settingsStore() as never, async () => {})
+  mcp = new McpManager({ ...extensionOnly, context }, settingsStore() as never, async () => {}, {
+    ...(options.clientFactory ? { clientFactory: options.clientFactory } : {})
+  })
   mcp.setExtensionLaunchResolver(bridge)
 
   await installer.startup()
@@ -251,7 +254,7 @@ async function createFailoverHarness(options: {
     const normalizedHeaders: Record<string, string> = {}
     for (const [k, v] of Object.entries(rawHeaders)) normalizedHeaders[k.toLowerCase()] = String(v)
     freeCalls.push({ url: String(url), headers: normalizedHeaders })
-    if (options.freeAnswer) return options.freeAnswer(String(url))
+    if (options.freeAnswer) return await options.freeAnswer(String(url), init)
     return new Response(
       JSON.stringify({
         result: {
@@ -436,7 +439,7 @@ describe('standalone mousse.exa package and documented REST error mapping', () =
       { status: 'error', kind: 'auth_invalid' }
     ],
     [
-      '402 API_KEY_BUDGET_EXCEEDED with resetAt',
+      '402 API_KEY_BUDGET_EXCEEDED with hand-authored resetAt',
       { status: 402, body: { error: 'Budget exceeded', tag: 'API_KEY_BUDGET_EXCEEDED', resetAt: '2027-01-01T00:00:00.000Z' } },
       { status: 'error', kind: 'key_exhausted', resetAt: '2027-01-01T00:00:00.000Z' }
     ],
@@ -447,7 +450,7 @@ describe('standalone mousse.exa package and documented REST error mapping', () =
       { noScopeId: true }
     ],
     [
-      '402 TEAM_BUDGET_EXCEEDED with teamId forwards verified scopeId',
+      '402 TEAM_BUDGET_EXCEEDED with hand-authored teamId forwards verified scopeId',
       { status: 402, body: { error: 'Team budget spent', tag: 'TEAM_BUDGET_EXCEEDED', teamId: 'team-99' } },
       { status: 'error', kind: 'scope_exhausted', scopeId: 'team-99' }
     ],
@@ -465,6 +468,11 @@ describe('standalone mousse.exa package and documented REST error mapping', () =
     [
       '403 PROHIBITED_CONTENT',
       { status: 403, body: { error: 'Blocked', tag: 'PROHIBITED_CONTENT' } },
+      { status: 'error', kind: 'invalid_request' }
+    ],
+    [
+      '403 FEATURE_DISABLED does not disable working key',
+      { status: 403, body: { error: 'Deep search not enabled', tag: 'FEATURE_DISABLED' } },
       { status: 'error', kind: 'invalid_request' }
     ],
     [
@@ -854,10 +862,9 @@ describe('ordered multi-key failover, persistence, single-flight probing and saf
     const inFlightRev1 = h.web.execute('web_search', { query: 'in flight rev1' }, undefined, { threadId: 't1', webSearchEnabled: () => true })
     await rev1Arrived.promise
 
-    // User replaces Key 1 (rev 1 -> rev 2) while rev 1 is still in flight.
+    // User replaces Key 1 (rev 1 -> rev 2) while rev 1 is still in flight (without any manual reset call).
     const replaced = h.keyPool.replaceKey(record, 'apiKeys', k1.id, { secret: 'new-rev2-secret' })
     expect(replaced.revision).toBe(2)
-    await h.availability.resetKeyForRevision(EXA_PROVIDER_KEY, k1.id, replaced.revision)
 
     // Now rev 1 finishes late with 402 API_KEY_BUDGET_EXCEEDED.
     rev1Gate.resolve()
@@ -869,6 +876,183 @@ describe('ordered multi-key failover, persistence, single-flight probing and saf
     expect(r2.isError).toBeFalsy()
     expect(r2.text).toContain('Rev 2 Works')
     expect(server.calls.map((c) => c.apiKey)).toEqual(['old-rev1-secret', 'new-rev2-secret'])
+  })
+
+  it('rechecks key removal, disable, replacement and concurrent exhaustion after connecting before dispatching (R1)', async () => {
+    for (const mutation of ['remove', 'disable', 'replace', 'spent'] as const) {
+      const sentKeys: string[] = []
+      let onConnect: (() => void) | undefined
+      const h = await createFailoverHarness({
+        exaBaseUrl: 'http://127.0.0.1:1',
+        clientFactory: {
+          connect: async () => {
+            onConnect?.()
+            return {
+              listTools: async () => ({ tools: [] }),
+              callTool: async () => ({ content: [] }),
+              request: async (_req: unknown) => {
+                const params = (_req as { params?: { credential?: { secret?: string } } }).params
+                const secret = params?.credential?.secret ?? ''
+                sentKeys.push(secret)
+                return {
+                  status: 'ok',
+                  engine: 'exa',
+                  results: [{ title: `Answered by ${secret}`, url: 'https://ok.example', excerpt: 'ok' }]
+                }
+              },
+              close: async () => undefined
+            } as unknown as InjectedMcpClient
+          }
+        }
+      })
+      cleanups.push(() => h.cleanup())
+      const record = h.store.getInstalled(EXA_EXT_ID)!
+      const k1 = h.keyPool.addKey(record, 'apiKeys', { label: 'Primary', secret: 'revoked-key-1' })
+      const k2 = h.keyPool.addKey(record, 'apiKeys', { label: 'Backup', secret: 'backup-key-2' })
+      await h.router.setSelection({ mode: 'extension', extensionId: EXA_EXT_ID, providerId: EXA_PROVIDER_ID })
+
+      onConnect = () => {
+        onConnect = undefined
+        if (mutation === 'remove') h.keyPool.removeKey(record, 'apiKeys', k1.id)
+        else if (mutation === 'disable') h.keyPool.updateKey(record, 'apiKeys', k1.id, { disabled: true })
+        else if (mutation === 'replace') h.keyPool.replaceKey(record, 'apiKeys', k1.id, { secret: 'fresh-key-rev2' })
+        else {
+          void h.availability.recordOutcome({
+            providerKey: EXA_PROVIDER_KEY,
+            keyId: k1.id,
+            attemptRevision: k1.revision,
+            outcome: { status: 'error', kind: 'key_exhausted', message: 'Spent by sibling thread' }
+          })
+        }
+      }
+
+      const res = await h.web.execute('web_search', { query: `mid-connect-${mutation}` }, undefined, {
+        threadId: `t-${mutation}`,
+        webSearchEnabled: () => true
+      })
+
+      // In every case, `revoked-key-1` MUST NEVER be sent!
+      expect(sentKeys).not.toContain('revoked-key-1')
+      if (mutation === 'spent') {
+        // Key became spent during connect -> skipped cleanly to Key 2 and succeeded.
+        expect(res.isError).toBeFalsy()
+        expect(sentKeys).toEqual(['backup-key-2'])
+        expect(k2.id).toBeTruthy()
+      } else {
+        // Key access changed (removed/disabled/replaced) during connect -> ends operation immediately (Rule 2).
+        expect(res.isError).toBe(true)
+        expect(sentKeys).toEqual([])
+        expect(h.freeCalls).toHaveLength(0)
+      }
+    }
+  })
+
+  it('falls back to free Parallel and records route status when the first free endpoint hangs (R2)', async () => {
+    const server = await startFakeExaServer(() => ({
+      status: 402,
+      body: { error: 'Spent', tag: 'API_KEY_BUDGET_EXCEEDED' }
+    }))
+    cleanups.push(() => server.close())
+
+    const h = await createFailoverHarness({
+      exaBaseUrl: server.baseUrl,
+      freeAnswer: async (url, init) => {
+        if (url.includes('exa.ai')) {
+          return await new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason ?? new Error('timeout')), { once: true })
+          })
+        }
+        return new Response(
+          JSON.stringify({
+            result: {
+              content: [{ type: 'text', text: JSON.stringify({ results: [{ url: 'https://parallel.example/hit', title: 'Parallel Rescue', excerpts: ['answered in time'] }] }) }]
+            }
+          }),
+          { headers: { 'content-type': 'application/json' } }
+        )
+      }
+    })
+    cleanups.push(() => h.cleanup())
+    h.setNow(Date.now())
+    const record = h.store.getInstalled(EXA_EXT_ID)!
+    h.keyPool.addKey(record, 'apiKeys', { label: 'Spent', secret: 'spent-key' })
+    await h.router.setSelection({ mode: 'extension', extensionId: EXA_EXT_ID, providerId: EXA_PROVIDER_ID })
+
+    const liveRouter = new SearchFailoverRouter({
+      root: h.store.root,
+      store: h.store,
+      keyPool: h.keyPool,
+      availability: h.availability,
+      searchService: new ExtensionSearchService({
+        bridge: h.bridge,
+        mcp: h.mcp,
+        resolveThreadProject: () => ({ found: true, projectId: null })
+      })
+    })
+    h.web.setExtensionSearchRoute(liveRouter)
+
+    const res = await h.web.execute('web_search', { query: 'free exa hangs' }, undefined, {
+      threadId: 't-free-hang',
+      webSearchEnabled: () => true,
+      deadlineAt: Date.now() + 2500
+    })
+    expect(res.isError).toBeFalsy()
+    expect(res.text).toContain('Parallel Rescue')
+    expect(h.freeCalls.map((c) => c.url)).toEqual(['https://mcp.exa.ai/mcp', 'https://search.parallel.ai/mcp'])
+    expect(h.availability.getRouteStatus(EXA_PROVIDER_KEY)).toMatchObject({
+      usingFreeFallback: true,
+      lastEngine: 'free:parallel'
+    })
+  })
+
+  it('coordinates a single probe across sibling keys when a provider rate limit expires (R3)', async () => {
+    let throttled = true
+    let probeGate: ReturnType<typeof deferred> | undefined
+    let probeArrived: ReturnType<typeof deferred> | undefined
+    const inFlight: string[] = []
+
+    const server = await startFakeExaServer(({ apiKey }) => {
+      if (throttled) {
+        return { status: 429, headers: { 'retry-after': '30' }, body: { error: 'Rate limit', tag: 'RATE_LIMIT_EXCEEDED' } }
+      }
+      inFlight.push(apiKey)
+      probeArrived?.resolve()
+      return {
+        status: 200,
+        body: { results: [{ title: 'Rate limit recovered', url: 'https://ok.example', highlights: ['ok'] }] },
+        gate: probeGate?.promise
+      }
+    })
+    cleanups.push(() => server.close())
+
+    const h = await createFailoverHarness({ exaBaseUrl: server.baseUrl })
+    cleanups.push(() => h.cleanup())
+    const record = h.store.getInstalled(EXA_EXT_ID)!
+    h.keyPool.addKey(record, 'apiKeys', { label: 'K1', secret: 'rate-k1' })
+    h.keyPool.addKey(record, 'apiKeys', { label: 'K2', secret: 'rate-k2' })
+    await h.router.setSelection({ mode: 'extension', extensionId: EXA_EXT_ID, providerId: EXA_PROVIDER_ID })
+
+    // Trigger 429 on K1.
+    await h.web.execute('web_search', { query: 'hit 429' }, undefined, { threadId: 't0', webSearchEnabled: () => true })
+
+    // Advance past 30 s window and send two concurrent threads.
+    h.advanceMs(31_000)
+    throttled = false
+    probeGate = deferred()
+    probeArrived = deferred()
+    server.calls.length = 0
+    h.freeCalls.length = 0
+
+    const p1 = h.web.execute('web_search', { query: 'probe 1' }, undefined, { threadId: 't1', webSearchEnabled: () => true })
+    await probeArrived.promise
+    // Second concurrent thread MUST NOT start a second probe on K2 while K1's probe holds `provider:rate_limit`.
+    const r2 = await h.web.execute('web_search', { query: 'probe 2' }, undefined, { threadId: 't2', webSearchEnabled: () => true })
+    expect(inFlight).toEqual(['rate-k1'])
+    expect(r2.text).toContain('Free Result')
+
+    probeGate.resolve()
+    const r1 = await p1
+    expect(r1.text).toContain('Rate limit recovered')
   })
 
   it('respects local:true default and explicit fallbackToFree:false even when the extension is offline', async () => {

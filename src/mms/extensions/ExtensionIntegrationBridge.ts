@@ -25,7 +25,6 @@ import { splitSkillMarkdown } from '../integrations/skills/yamlFrontmatter'
 import { allowedAccounts, type ExtensionStateStore, type ProjectOverrides, type ThreadMutes } from './ExtensionStateStore'
 import { onlyAccounts } from './extensionAccounts'
 import { isRecordRunning } from './ExtensionInstallerService'
-import { declaredSecretSlots } from './extensionSecrets'
 
 const EXTENSION_ROOT_PREFIX = '${extensionRoot}/'
 
@@ -444,10 +443,6 @@ function extensionIdOfSkill(skill: Pick<SkillDescriptor, 'id' | 'source' | 'meta
 /** The key of its `accounts` setting (a manifest has at most one). */
 function accountsKey(record: InstalledExtensionRecord): string | undefined {
   return record.manifest.contributes?.settings?.find((setting) => setting.kind === 'accounts')?.key
-}
-
-function secretSlots(record: InstalledExtensionRecord): string[] {
-  return declaredSecretSlots(record)
 }
 
 function envSecretSlots(record: InstalledExtensionRecord): string[] {
