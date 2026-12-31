@@ -193,9 +193,9 @@ it('a quote picked before its message was forgotten and sent after goes as its w
   expect(message.quotes).toEqual([quotes[1]])
 })
 
-it.each(['plum-harbour-88', 'Q7x'])('a live draft cannot bring a forgotten password back in quote context (%s)', async (secret) => {
+it.each(['plum-harbour-88', 'Q7x', 'plum*harbour-88'])('a live draft cannot bring a forgotten password back in quote context (%s)', async (secret) => {
   const before = `Use ${secret} then `
-  const quoted = await answered('How?', 'q1', before + 'retry the build.')
+  const quoted = await answered('How?', 'q1', before.replace('*', '\\*') + 'retry the build.')
   const other = await answered('And there?', 'q2', 'Now retry the build.')
   const memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now, timeZone: () => 'UTC' })
   const saved = memory.save(botId, { lane: 'chat', kind: 'owner', text: 'Router password', secret }) as { id: string }

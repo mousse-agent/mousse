@@ -1553,6 +1553,9 @@ export class BotChatService {
       if (row?.botId !== botId || (this.options.memory && this.store.messageForgotten(botId, source.messageId))) return []
       const { before, after, ...place } = source
       if (this.options.memory && this.store.quoteContextForgotten(botId, source.messageId)) return [place]
+      // Rendered Markdown can spell a forgotten password differently from the raw text scanned at Forget.
+      // Keep the location, but never copy draft context we cannot verify against the current source.
+      if (!row.text.includes(before ?? '') || !row.text.includes(after ?? '')) return [place]
       return [[row.text, before ?? '', after ?? ''].every((text) => maskMemoryCredentials(hide(text)) === text) ? source : place]
     })
   }
