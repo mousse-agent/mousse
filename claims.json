@@ -45,6 +45,18 @@
       "expiresAt": "2026-12-31T06:53:01.456Z"
     },
     {
+      "task": "groups-bot-setup",
+      "session": "pc-edd4ed-7515e8",
+      "machine": "pc-edd4ed",
+      "branch": "groups-bot-setup",
+      "paths": [
+        "src/mms/groups/setup",
+        "src/shared/groupSetup.ts"
+      ],
+      "claimedAt": "2026-12-31T11:58:21.602Z",
+      "expiresAt": "2026-12-31T13:58:21.602Z"
+    },
+    {
       "task": "groups-formatted-messages",
       "session": "pc-0db3bc-fbd471",
       "machine": "pc-0db3bc",
