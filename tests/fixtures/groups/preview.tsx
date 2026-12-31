@@ -28,6 +28,8 @@ import { atlasChat, posterChat, posterReplies } from './chat'
 import { ReplyWorkspace, sampleReplies } from './replies'
 import { permissionLog, permissions, type Person } from './permissions'
 import { enableJoin, exampleInvite } from './join'
+import { sampleSetup } from './setup'
+import { BotGroupSetupCard } from '../../../src/renderer/components/bots/BotGroupSetupCard'
 
 const params = new URLSearchParams(location.search)
 const mode = params.get('view') ?? 'channel'
@@ -180,6 +182,7 @@ Object.assign(window, {
         if (chat && method.startsWith('groups.')) return chat.request(method, input)
         if (method === 'groups.bots.notes') return { bots: [] }
         if (method === 'groups.handoffs.read') return { routes: [], requests: [] }
+        if (method === 'groups.setup.list') return { setups: mode === 'setup' ? [sampleSetup(params.get('state') === 'stopped' ? 'stopped' : 'ask')] : [] }
         if (method === 'groups.reporting.read') return params.has('reporting') ? sampleReporting(params.get('reporting')) : {}
         if (method.startsWith('groups.responders.') || method.startsWith('groups.rollups.')) return sampleBots.request(method, input)
         if (method === 'bots.personal.list') return { bots: [] }
@@ -308,7 +311,9 @@ createRoot(document.getElementById('root')!).render(
       <ChatsSidebar />
     </div>
     {chat && <SampleChat />}
-    {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
+    {/* `view=setup`: the card for a whole Group, alone. `state=stopped`: halfway, at a refusal. */}
+    {mode === 'setup' ? <main style={{ flex: 1, padding: 32, maxWidth: 760 }}><BotGroupSetupCard botId="atlas" botName="Atlas" /></main>
+      : replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
     <ChatDialogsHost />
   </div>
 )
