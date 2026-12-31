@@ -2,10 +2,11 @@ import type { ChannelInfo, GroupInfo } from '../../../shared/groups'
 import {
   GROUP_ITEM_STATES, isGroupItemDue, isGroupItemNote, isGroupItemNumber, isGroupItemTitle, isGroupItemUnit, MAX_GROUP_ITEMS,
   type GroupItem, type GroupItemActor, type GroupItemAsk, type GroupItemChange, type GroupItemEdit, type GroupItemMeasure, type GroupItemNew,
-  type GroupItemPage, type GroupItemQuery, type GroupItemView, type GroupTargetsPort
+  type GroupItemPage, type GroupItemQuery, type GroupItemTurn, type GroupItemView, type GroupTargetsPort
 } from '../../../shared/groupTargets'
 import type { SecretCodec } from '../../providers/secretCodec'
 import { refusal } from '../bots/responderWire'
+import type { CreatorProof } from '../creator/GroupCreators'
 import type { GroupService } from '../GroupService'
 import { digest, TargetsStore, type KeptItem, type KeptTargets } from './targetsStore'
 
@@ -26,6 +27,8 @@ export interface GroupTargetsDeps {
   /** The one channel a bot of this computer answers in. */
   home: (groupId: string, botId: string) => string | undefined
   manages: ManagesPort
+  /** `GroupCreators.check`: whether that bot made the Group and has its owner's say there. Asked only when the owner began the turn. */
+  creator?: (groupId: string, botId: string) => Promise<CreatorProof | undefined>
   now?: () => number
 }
 
@@ -54,6 +57,8 @@ const ID = /^[a-f0-9]{32}$/
  * - A bot reads the items of the channel it answers in, as everyone there may hear them. Those of another channel it reads
  *   only through a view, and only `setUp` makes one. No tool or protocol method reaches `setUp`.
  * - A bot moves its own items and adds tasks for itself. For another bot, the reporting lines decide (`manages`).
+ * - The bot that made the Group for its owner (`creator`) reads, adds and changes those of all their bots there, without a
+ *   view or a reporting line, but only in a turn that the owner's own words began. It does so as itself, never as them.
  * - Its place in the Group is read again for each call. Everything that decides is looked at once more in the same step
  *   that writes, so nothing goes on under an account, a line or an item that changed meanwhile.
  */
@@ -65,27 +70,27 @@ export class GroupTargets implements GroupTargetsPort {
     this.store = new TargetsStore(deps.root, deps.profileId, deps.codec)
   }
 
-  async read(by: string, { groupId, itemId }: { groupId: string; itemId: string }): Promise<GroupItem> {
-    const reader = await this.reader(by, groupId)
+  async read(by: string, { groupId, itemId }: { groupId: string; itemId: string }, turn?: GroupItemTurn): Promise<GroupItem> {
+    const reader = await this.reader(by, groupId, turn)
     const kept = reader.kept()
     return reader.shown(kept, reader.find(kept, itemId))
   }
 
-  async list(by: string, { groupId, channelId, botId, after = 0 }: GroupItemQuery): Promise<GroupItemPage> {
-    const reader = await this.reader(by, groupId)
+  async list(by: string, { groupId, channelId, botId, after = 0 }: GroupItemQuery, turn?: GroupItemTurn): Promise<GroupItemPage> {
+    const reader = await this.reader(by, groupId, turn)
     const kept = reader.kept()
     const items = kept.items.filter((item) => reader.reads(kept, item.channelId) && item.changedAt > after &&
       (channelId === undefined || item.channelId === channelId) && (botId === undefined || item.botId === botId))
     return { version: kept.version, items: items.map((item) => reader.shown(kept, item)) }
   }
 
-  async create(by: string, asked: GroupItemNew): Promise<{ itemId: string } | GroupItemAsk> {
+  async create(by: string, asked: GroupItemNew, turn?: GroupItemTurn): Promise<{ itemId: string } | GroupItemAsk> {
     const { opId, groupId, kind, botId, title, parentId, due, measure } = asked
     if (!opId || !ID.test(botId) || (kind !== 'target' && kind !== 'task') || !isGroupItemTitle(title) ||
         (due !== undefined && !isGroupItemDue(due)) || (measure !== undefined && !validMeasure(measure))) throw refusal('invalid_params')
     const itemId = digest(groupId, by, opId).slice(0, 32)
     const made = digest(kind, botId, title, parentId ?? null, due ?? null, measure ? [measure.goal, measure.now, measure.unit] : null)
-    const reader = await this.reader(by, groupId)
+    const reader = await this.reader(by, groupId, turn)
     const already = (kept: KeptTargets) => {
       const item = kept.items.find((one) => one.itemId === itemId)
       if (item && item.made !== made) throw refusal('id_conflict')
@@ -93,7 +98,10 @@ export class GroupTargets implements GroupTargetsPort {
     }
     if (already(reader.kept())) return { itemId }
     let still = () => true
-    if (botId === by) {
+    if (reader.says()) {
+      await this.theirs(groupId, reader.memberId, { botId, channelId: this.deps.home(groupId, botId) })
+      still = reader.says
+    } else if (botId === by) {
       // A bot's target is given to it. What it does for one is its own to plan.
       if (kind === 'target') throw refusal('access_denied')
     } else {
@@ -113,17 +121,20 @@ export class GroupTargets implements GroupTargetsPort {
     return { itemId }
   }
 
-  async change(by: string, edit: GroupItemEdit): Promise<{ item: GroupItem } | GroupItemAsk> {
+  async change(by: string, edit: GroupItemEdit, turn?: GroupItemTurn): Promise<{ item: GroupItem } | GroupItemAsk> {
     const { opId, groupId, itemId, expectedRevision, state, note, now, title, due } = edit
     if (!opId || !Number.isSafeInteger(expectedRevision) || [state, note, now, title, due].every((one) => one === undefined) ||
         (state !== undefined && !GROUP_ITEM_STATES.includes(state)) || (note !== undefined && !isGroupItemNote(note)) ||
         (now !== undefined && !isGroupItemNumber(now)) || (title !== undefined && !isGroupItemTitle(title)) ||
         (due !== undefined && !isGroupItemDue(due))) throw refusal('invalid_params')
     const request = digest(by, expectedRevision, state ?? null, note ?? null, now ?? null, title ?? null, due ?? null)
-    const reader = await this.reader(by, groupId)
+    const reader = await this.reader(by, groupId, turn)
     const first = reader.find(reader.kept(), itemId)
     let still = () => true
-    if (first.botId !== by) {
+    if (reader.says()) {
+      await this.theirs(groupId, reader.memberId, first)
+      still = reader.says
+    } else if (first.botId !== by) {
       const permit = await this.managed(by, groupId, first.kind, first.botId)
       if ('ask' in permit) return permit
       still = permit.still
@@ -216,7 +227,7 @@ export class GroupTargets implements GroupTargetsPort {
   }
 
   /** What a bot may read now. `kept` reads the file anew, and with it the views, right before they are used. */
-  private async reader(by: string, groupId: string) {
+  private async reader(by: string, groupId: string, turn?: GroupItemTurn) {
     const account = this.mine()
     const kept = () => {
       if (this.mine() !== account) throw refusal('unavailable')
@@ -227,14 +238,19 @@ export class GroupTargets implements GroupTargetsPort {
     }
     const home = this.deps.home(groupId, by)
     if (!home) throw refusal('access_denied')
-    const { memberId, views } = kept()
-    const viewed = views.filter(({ botId }) => botId === by).map(({ channelId }) => channelId)
+    const { memberId, views, items } = kept()
+    const proof = turn?.ownerBegan() === true ? await this.creatorOf(groupId, by) : undefined
+    // Read at each use: the turn and the proof can end while a call runs.
+    const says = () => proof?.still() === true && turn?.ownerBegan() === true
+    const viewed = [...views.filter(({ botId }) => botId === by), ...(proof ? items : [])].map(({ channelId }) => channelId)
     const { bots, channels } = await this.working(groupId, memberId, [{ botId: by, channelId: home }], viewed)
     if (!bots.has(by)) throw refusal('access_denied')
     const reads = (now: KeptTargets, channelId: string) =>
-      channelId === home || (channels.has(channelId) && now.views.some((view) => view.botId === by && view.channelId === channelId))
+      channelId === home || (channels.has(channelId) && (says() || now.views.some((view) => view.botId === by && view.channelId === channelId)))
     return {
       kept,
+      memberId,
+      says,
       reads,
       find: (now: KeptTargets, itemId: string): KeptItem => {
         const item = now.items.find((one) => one.itemId === itemId)
@@ -247,6 +263,21 @@ export class GroupTargets implements GroupTargetsPort {
         return structuredClone({ ...item, ...(parent && reads(now, parent.channelId) ? { parentId } : {}) })
       }
     }
+  }
+
+  /** No answer to it is never a yes: the bot then has what any other has. */
+  private async creatorOf(groupId: string, by: string): Promise<CreatorProof | undefined> {
+    try {
+      return await this.deps.creator?.(groupId, by)
+    } catch (error) {
+      console.warn('[groups] whether a bot made its Group could not be told', { code: (error as { code?: unknown } | null)?.code ?? 'unknown' })
+      return undefined
+    }
+  }
+
+  /** The owner's say reaches their own bots alone, each while it works in its channel. */
+  private async theirs(groupId: string, memberId: string, { botId, channelId }: { botId: string; channelId?: string }): Promise<void> {
+    if (!channelId || !(await this.working(groupId, memberId, [{ botId, channelId }], [])).bots.has(botId)) throw refusal('not_available')
   }
 
   /** Whether a bot may give another one an item: a task also to one beside it, which it can't change afterwards. */
