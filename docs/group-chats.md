@@ -247,14 +247,32 @@ ask any number of bots where the Group takes that, and 32 elsewhere. The bot is 
 tags more ends with how many were not asked. Which bots it asks is kept with the answer, so a retry never sends another list;
 only when the server refuses that many (`update_required`) and the client keeps nothing of it does the message go again with the first 32.
 
-A bot can also give work to a bot in another channel (`src/mms/groups/handoffs`), on the routes its owner agreed to in a
-Group setup. It writes the work in a block of its answer. Mousse posts only those words in the other channel, under the
-owner's name and with a mark that says which bot wrote them, and brings the answer back the same way. Everyone in the
-other channel reads the work, and everyone in the first one reads the result. Only a question of the owner, or a schedule
-of theirs, can begin it. Work never returns to a bot it went through and passes three bots at most; a bot that reads
-results gives away nothing more for them. The route, the reporting lines and both channels are checked again before each
-post. Both bots must run on this computer. A bot that says nothing for an hour, or was asked before Mousse restarted,
-counts as not answered, and the first channel is told.
+#### Work between channels
+
+This is off (`HANDOFFS_ON` in `src/mms/groups/handoffs/ChannelHandoffs.ts`) until its hosted security tests pass. While it
+is off no setup offers it and nothing is posted, also of what was kept.
+
+A bot can give work to a bot in another channel, on the routes its owner agreed to in a Group setup. It writes the work
+in a block of its answer. Mousse posts only those words in the other channel and brings the answer back. Both messages go
+out under the owner's name, and say first which bot wrote them and that the owner did not. Only a question of the owner,
+or a schedule of theirs, can begin it. Work never returns to a bot it went through and passes three bots at most.
+
+- **Where it comes from** is kept, sealed, before the message is sent: the bots, the route, the owner's message it began
+  with, the reporting lines and the exact words. `originOf` reads it. A message that fits its record is a bot's, one that
+  only looks like it is unknown, and neither has the owner's authority: not their tools, not other bots, not what the bot
+  reads in other channels.
+- **Checked again** before each post: the route, the reporting lines, both bots' places and channels, and in the Group
+  itself that nobody joined since (`groups.send.guarded`). A Group or client that can't promise that gets nothing.
+- **Where the lines want a yes,** the manager they name is asked in private, without tools or a message in a channel. If it
+  gives no plain answer, or the lines name the owner, it waits in **Group settings > Bots > Work between channels** for a day.
+  One yes sends that work once, under those lines only.
+- **One shared task** stands for each piece of work, where the owner approved tasks. It is there before the message, is done
+  when the answer went back and blocked when none came. A bot that may not give the task gives no work either. The task
+  never holds the answer.
+- **Routes** are removed one at a time in the same settings, also offline. Work under way on it ends and no result is shown.
+- **Not answered:** a bot that says nothing for an hour, or was asked before Mousse restarted. The first channel is told.
+- **Both bots must run on this computer.** Another computer has no record of where the message comes from, and an older
+  Mousse there would take it for the owner's own.
 
 The desktop checks access before asking the model and before posting. A bot needs secure storage on its
 computer. The OS vault protects its settings and any reply waiting to be posted in `groups/responders`.
