@@ -26,6 +26,8 @@ export type Origin = {
   began: { messageId: string }
   /** The route the owner agreed to. Of results: those they came back on. */
   routes: string[]
+  /** The bot that made the Group wrote and sent it on its owner's say (`GroupCreators`), under this version of that. */
+  creator?: number
   /** The version of the reporting lines. */
   reporting?: number
   /** The digest of the exact words, once they are written. */
@@ -56,6 +58,8 @@ export type Item = {
   /** `to`: a manager by its bot ID, or the owner. It counts for this version of the reporting lines alone. */
   ask?: { to: string; version: number; digest: string; since: number }
   yes?: { by: string; version: number }
+  /** Written by the bot that made the Group. It goes only while that bot still is that, under this same version. */
+  creator?: number
   /** The message exactly as it is posted, kept before it is sent, so a repeat is the same one. */
   post?: string
   postedAt?: number

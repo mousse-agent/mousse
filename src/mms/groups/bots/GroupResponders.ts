@@ -315,8 +315,8 @@ export class GroupResponders {
   }
 
   /** The bots this computer runs for whoever is signed in, and their Groups. */
-  here(): { groupId: string; botId: string }[] {
-    return [...this.runs.values()].map(({ kept: { groupId, botId } }) => ({ groupId, botId }))
+  here(): { groupId: string; botId: string; channelId: string }[] {
+    return [...this.runs.values()].map(({ kept: { groupId, botId, channelId } }) => ({ groupId, botId, channelId }))
   }
 
   /** The personal bot that runs here in that channel (`ChannelTools`). */
@@ -1459,7 +1459,7 @@ export class GroupResponders {
     const question = questionOf(run, mention)
     let reply = ''
     try {
-      const work = this.deps.handoffs?.note(question, allowed.info)
+      const work = await this.deps.handoffs?.note(question, allowed.info)
       const settings = { ...settingsOf(run.kept), instructions: [allowed.instructions ?? run.kept.instructions, allowed.note, work].filter(Boolean).join('\n') }
       reply = await untilStopped((async () => {
         const attached = files && await this.withFiles(run, mention, files, allowed.still, signal, (images) => (turn ? this.deps.turnPictures : this.deps.models.pictures)?.(settings, images) === true)
