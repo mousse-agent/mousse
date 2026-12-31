@@ -1095,6 +1095,51 @@ describe('going on with results, without another word of the owner', () => {
     expect(sentTo(SITE)).toBe(1)
   })
 
+  it('is over for good once somebody else signed in, also for the same owner later', async () => {
+    const q = await begin()
+    const proof = may()!
+    // One follow-up waits for the Group, and one is not written yet.
+    group.before = (method) => { if (method === 'groups.send') throw no('offline') }
+    await answer(q, block(SITE, 'WAITING WORDS'))
+    account = 'other'
+    await restart()
+    account = 'acc'
+    group.before = () => undefined
+    await restart()
+    expect([proof.still(), may({ messageId: q.messageId, text: q.text })]).toEqual([false, undefined])
+    expect(sentTo(SITE)).toBe(0)
+    expect((await answer(q, block(SITE, 'x'))).said).toContain('Not given to Site')
+    // The next word of the owner begins anew.
+    await answer(question(CEO, { text: 'Go on' }), block(SITE, 'Put it online'))
+    expect(sentTo(SITE)).toBe(1)
+  })
+
+  it('goes on after the same owner was only away for a moment, with a new proof', async () => {
+    await begin()
+    const proof = may()!
+    handoffs.stop()
+    handoffs.start()
+    expect(proof.still()).toBe(false)
+    expect(may()!.pin).toBe(proof.pin)
+    expect(may()!.still()).toBe(true)
+  })
+
+  it('is no more once its record is gone or not whole', async () => {
+    const q = await begin()
+    const store = new HandoffStore(root, 'p1', () => vault)
+    const kept = store.load('acc', GROUP)!
+    for (const change of [(one: typeof kept) => { for (const from of one.origins) delete from.chain }, (one: typeof kept) => { for (const from of one.origins) delete from.creator }, (one: typeof kept) => { one.origins = [] }]) {
+      const less = structuredClone(kept)
+      change(less)
+      store.save(less)
+      expect(may({ messageId: q.messageId, text: q.text })).toBeUndefined()
+      expect((await answer(q, block(SITE, 'x'))).said).toContain('Not given to Site')
+    }
+    store.save(kept)
+    expect(may({ messageId: q.messageId, text: q.text })).toBeDefined()
+    expect(sentTo(SITE)).toBe(0)
+  })
+
   it('gives one follow-up for a result that is read twice', async () => {
     const q = await begin()
     await answer(q, block(SITE, 'Put it online'))
