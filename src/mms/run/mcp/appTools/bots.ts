@@ -1629,11 +1629,15 @@ export function botTools(deps?: () => BotAppToolDeps | undefined): MousseTool[] 
           if (isOutcome(call)) return call
           const setups = call.deps.host.groupSetups
           if (!setups || call.lane !== 'chat') return error(GROUP_SETUPS_OFF)
+          // In a Group, only on what the owner began there. The service checks that this bot made it.
+          const turn = call.deps.host.groupTurn?.(ctx.caller.threadId)
+          if (turn && !turn.begun?.still()) return error('Only your owner can have you change this Group. Tell them in your answer what you would propose.')
+          const from = turn && { groupId: turn.groupId, by: turn.by, still: turn.begun!.still }
           try {
-            if (name === GROUP_SETUP_READ_TOOL) return json(await setups.read(call.botId))
+            if (name === GROUP_SETUP_READ_TOOL) return json(await setups.read(call.botId, from))
             const { clientRequestId: _, ...plan } = args
-            const { setupId } = await setups.propose(call.botId, plan)
-            return json({ status: 'proposed', setupId, note: 'Your owner sees the whole plan on a card in this chat. Nothing is made until they agree there. Say in a few words what it sets up, and end your turn.' })
+            const { setupId } = await setups.propose(call.botId, plan, from)
+            return json({ status: 'proposed', setupId, note: from ? 'The whole plan is on a card in your private chat with your owner. Nothing changes until they agree there. In this Group say only that you asked your owner, not what is on the card.' : 'Your owner sees the whole plan on a card in this chat. Nothing is made until they agree there. Say in a few words what it sets up, and end your turn.' })
           } catch (failure) {
             return error(failure instanceof Error ? failure.message : String(failure))
           }

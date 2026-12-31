@@ -203,6 +203,7 @@ import { ReportingOnServer } from './groups/reporting/ReportingOnServer'
 import { ReportingStore } from './groups/reporting/reportingStore'
 import { GroupTargets } from './groups/targets/GroupTargets'
 import { GROUP_TARGET_TOOLS } from '../shared/groupTargets'
+import { BOT_GROUP_SETUP_TOOLS } from '../shared/bots/personal/manifest'
 import { createToolsSection } from './groups/tools/section'
 import { ChannelTools } from './groups/tools/ChannelTools'
 import { mcpGroupTools } from './groups/tools/mcpTools'
@@ -2316,7 +2317,11 @@ export class MmsProfileServices {
       reads: this.channelReads,
       tools: this.channelTools,
       // Its owner's targets there. They decide each call themselves, and need no grant.
-      ownTools: (groupId) => (this.groupTargets.has(groupId) ? GROUP_TARGET_TOOLS : []),
+      ownTools: (groupId, botId) => [
+        ...(this.groupTargets.has(groupId) ? GROUP_TARGET_TOOLS : []),
+        // They only put a card before the owner, in their private chat.
+        ...(this.groupCreators.is(groupId, botId) ? BOT_GROUP_SETUP_TOOLS : [])
+      ],
       guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
       reporting: (groupId) => this.reportingLines.bounds(groupId),
@@ -2475,8 +2480,8 @@ export class MmsProfileServices {
         })
       })
       bots.tools.groupSetups = {
-        read: (botId) => setups.forBot(botId),
-        propose: (botId, plan) => setups.propose(botId, plan)
+        read: (botId, from) => setups.forBot(botId, from),
+        propose: (botId, plan, from) => setups.propose(botId, plan, from)
       }
       this.platform.onDispose(() => setups.stop(true))
     }

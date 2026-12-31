@@ -61,6 +61,16 @@ export class GroupCreators {
     return { version: kept.version, still: holds }
   }
 
+  /** Whether it is kept as that bot, for what a turn is offered. It allows nothing: `check` does. */
+  is(groupId: string, botId: string): boolean {
+    const account = this.deps.owner()
+    try {
+      return account !== undefined && this.load(account, groupId)?.creator?.botId === botId
+    } catch {
+      return false
+    }
+  }
+
   /** The step of an approved setup that made this Group. The same step again changes nothing, also after it was ended. */
   give(input: { account: string; groupId: string; memberId: string; botId: string; mousseBotId: string; opId: string }, still: () => boolean, now = Date.now()): void {
     const { account, groupId, memberId, botId, mousseBotId, opId } = input

@@ -15077,6 +15077,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     ownerAsks: this.ownerAskTools,
     viewChatAttachment: (botId, activationId, path) => this.service.viewChatAttachment(botId, activationId, path),
     activationOf: (threadId) => this.activationOf(threadId),
+    groupTurn: (threadId) => this.groupTurn(threadId),
     schedules: {
       // An automation the bot creates is on at once, with no step for the owner; the turn's message shows it as a card
       // with Pause and Open, so the owner sees each one and can stop it there.

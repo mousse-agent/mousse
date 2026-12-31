@@ -398,9 +398,12 @@ describe('what goes wrong on the way', () => {
 
 describe('the bot that makes a Group', () => {
   const given: unknown[] = []
+  const MADE = hex(200)
+  let holds = true
   beforeEach(() => {
     given.length = 0
-    creators = { give: (input) => void given.push(input) }
+    creators = { give: (input) => void given.push(input), check: async (_group, botId) => (botId === MADE ? { version: 1, still: () => holds } : undefined) }
+    holds = true
     start()
   })
   const say = (shown: { lines: { title: string }[] }) => shown.lines.some(({ title }) => title === 'Your say in this Group')
@@ -409,6 +412,29 @@ describe('the bot that makes a Group', () => {
     expect(say(await setups.propose('ceo', plan()))).toBe(true)
     expect((await agree()).state).toBe('done')
     expect(given).toMatchObject([{ groupId: GROUP, memberId: ME, mousseBotId: 'ceo', botId: world.bots.find((b) => b.mousseBotId === 'ceo')!.botId }])
+  })
+
+  it('proposes changes from inside its Group, about that one alone, and only while it has the say', async () => {
+    world.exists = true
+    const change = plan({ group: { groupId: GROUP }, channels: [{ key: 'new', name: 'new' }], bots: [] })
+    const from = { groupId: GROUP, by: MADE, still: () => true }
+    expect((await setups.propose('ceo', change, from)).state).toBe('proposed')
+    expect(world.writes).toEqual([])
+    await expect(setups.propose('ceo', plan(), from)).rejects.toThrow('only propose changes to that Group')
+    await expect(setups.propose('ceo', change, { ...from, by: hex(201) })).rejects.toThrow('Only the bot that made')
+    await expect(setups.forBot('ceo', { ...from, by: hex(201) })).rejects.toThrow('Only the bot that made')
+    await expect(setups.propose('ceo', change, { ...from, still: () => false })).rejects.toThrow()
+    holds = false
+    await expect(setups.propose('ceo', change, from)).rejects.toThrow('Only the bot that made')
+  })
+
+  it('reads nothing of its owner’s other Groups there', async () => {
+    const call = world.groups.call
+    world.groups.call = async (method: string, input: any) => method !== 'groups.list' ? call(method, input) : {
+      groups: [GROUP, hex(9)].map((groupId) => ({ groupId, name: groupId === GROUP ? 'Acme' : 'Secret family', role: 'owner', membersCanAddChannels: true, channels: [] }))
+    }
+    expect(JSON.stringify(await setups.forBot('ceo'))).toContain('Secret family')
+    expect(JSON.stringify(await setups.forBot('ceo', { groupId: GROUP, by: MADE, still: () => true }))).not.toContain('Secret family')
   })
 
   it('gets none in a Group that was there before, or that it isn’t in, and can’t name another bot for it', async () => {
