@@ -632,6 +632,13 @@ ALTER TABLE bot_owner_ask_launches DROP COLUMN device_json;
 ALTER TABLE bot_messages ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0 CHECK(waiting IN (0, 1));
 CREATE INDEX bot_messages_waiting ON bot_messages(bot_id, seq) WHERE waiting = 1;
 `
+  },
+  {
+    // A chat turn's words post as they are written: no reply is kept back as a draft any more.
+    version: 33,
+    sql: `
+DELETE FROM bot_memory_state WHERE key GLOB 'draft:*';
+`
   }
 ]
 
@@ -1370,6 +1377,12 @@ const isApart = (value: object): boolean => (value as { wordsApart?: unknown }).
 /** The `bot_messages` rows that are no chat Group's: neither a mention nor what its turn said (`isGroupTurnKey`). */
 export const NOT_OF_GROUP = String.raw`id NOT LIKE 'bm\_botmsg\_group-%' ESCAPE '\'
   AND NOT EXISTS (SELECT 1 FROM bot_activations mention WHERE mention.id = bot_messages.activation_id AND mention.idempotency_key LIKE 'botmsg:group-%')`
+
+/**
+ * The places left free above each message of the owner's, for words of the bot they read before it that are posted after
+ * it (`placeAbove`): a turn's unposted texts, one or two as a rule.
+ */
+const PLACES_ABOVE_OWNER = 8
 
 /** The chat rows only the list above the message box has: not brought up yet (`waiting`), with a question still open. */
 const LISTED_MESSAGE = `(waiting = 1 AND EXISTS (SELECT 1 FROM bot_questions asked WHERE asked.message_id = bot_messages.id AND asked.status = 'open'))`
@@ -3107,14 +3120,16 @@ export class BotStore {
 
   /**
    * Inserts a chat row; inside the caller's transaction, so its journal row joins it. False when a
-   * row with the same id or client request id exists already.
+   * row with the same id or client request id exists already. A row takes the next `seq`, or the one given (`placeAbove`).
+   * The owner's leaves `PLACES_ABOVE_OWNER` free before its own.
    */
-  insertMessage(row: Omit<BotMessageRow, 'seq' | 'tell' | 'tellAt' | 'toldAt'>): boolean {
+  insertMessage(row: Omit<BotMessageRow, 'seq' | 'tell' | 'tellAt' | 'toldAt'>, seq: number | null = null): boolean {
     // A tool's chip can quote what was asked. No window shows a Group turn's row, so it keeps none.
     const group = isGroupMentionRow(row.id) || this.ofGroup(row.activationId) !== undefined
+    if (row.author === 'owner' && !group) seq = this.nextSeq() + PLACES_ABOVE_OWNER
     const inserted = this.run(
-      'INSERT INTO bot_messages(id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
-      row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
+      'INSERT INTO bot_messages(seq, id, bot_id, at, author, kind, text, chips_json, ask_id, error_json, activation_id, attachments_json, client_request_id, reply_to, question_id, cards_json, spoken) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+      seq, row.id, row.botId, row.at, row.author, row.kind, group ? '' : row.text, JSON.stringify(group ? [] : row.chips), row.askId, row.error ? JSON.stringify(row.error) : null,
       row.activationId, row.attachments ? JSON.stringify(row.attachments) : null, row.clientRequestId, row.replyTo ?? null, row.questionId ?? null,
       row.cards?.length ? JSON.stringify(row.cards) : null, row.spoken && row.author === 'owner' ? 1 : 0
     ) > 0
@@ -3205,7 +3220,7 @@ export class BotStore {
   }
 
   private cutGroupWordsInTx(botId: string, cut: (text: string) => string): void {
-    for (const { key, value } of this.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB 'draft:*' OR key GLOB '${WAITING_FILES_KEY}*')`, botId)) {
+    for (const { key, value } of this.all(`SELECT key, value FROM bot_memory_state WHERE bot_id = ? AND (key GLOB 'group-words:*' OR key GLOB 'group-question:*' OR key GLOB '${WAITING_FILES_KEY}*')`, botId)) {
       const place = String(key)
       const kept = (JSON.parse(String(value)) as { words?: unknown }).words
       if (!isProtectedWords(kept)) continue
@@ -3215,7 +3230,7 @@ export class BotStore {
         if (opened.unreadable === 'away') this.run('UPDATE bot_memory_state SET value = ? WHERE bot_id = ? AND key = ?', JSON.stringify({ words: LOST_WORDS }), botId, place)
         continue
       }
-      // A question or a draft is JSON: only the words in it are cut.
+      // A question is JSON: only the words in it are cut.
       const text = place.startsWith(GROUP_WORDS_PREFIX) ? cut(opened.text) : cutJson(opened.text, cut)
       if (text !== opened.text) this.keepWords(botId, place, text)
     }
@@ -3288,7 +3303,12 @@ export class BotStore {
     return row && this.messageOf(row)
   }
 
-  /** The messages held while the owner types (`held`), of one bot or of every bot, oldest first. */
+  /** When the oldest message held for `botId`'s owner (`held`) was written; undefined when none is. */
+  heldSince(botId: string): string | undefined {
+    return str(this.get('SELECT MIN(at) AS at FROM bot_messages INDEXED BY bot_messages_held WHERE bot_id = ? AND held IS NOT NULL', botId)?.at) ?? undefined
+  }
+
+  /** The messages held for the owner (`held`), of one bot or of every bot, oldest first. */
   heldMessages(botId?: string): BotMessageRow[] {
     return (botId === undefined
       ? this.all('SELECT * FROM bot_messages WHERE held IS NOT NULL ORDER BY seq')
@@ -3315,10 +3335,27 @@ export class BotStore {
     return this.atEnd((seq) => this.run('UPDATE bot_messages SET seq = ?, at = ?, waiting = 0, tell = NULL, tell_at = NULL WHERE id = ? AND waiting = 1', seq, at, id))
   }
 
+  /**
+   * Where words of the bot that began to show at `since` stand: above the first message its owner sent after that, in
+   * one of the places that message left free (`insertMessage`). Undefined when they sent none, or no place is left.
+   */
+  placeAbove(botId: string, since: string): { seq: number; at: string } | undefined {
+    const next = this.get(`SELECT seq, at FROM bot_messages WHERE bot_id = ? AND author = 'owner' AND at > ? AND ${SHOWN_MESSAGE} ORDER BY seq LIMIT 1`, botId, since)
+    if (!next) return undefined
+    const first = Number(next.seq) - PLACES_ABOVE_OWNER
+    const seq = Math.max(first, Number(this.get('SELECT MAX(seq) AS seq FROM bot_messages WHERE seq < ?', Number(next.seq))?.seq ?? 0) + 1)
+    return seq < Number(next.seq) ? { seq, at: String(next.at) } : undefined
+  }
+
+  /** The next `seq`: from the counter every new row's comes from, never handed out twice, deleted rows included. */
+  private nextSeq(): number {
+    return Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
+      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
+  }
+
   /** Runs `move` with the next `seq`, which counts as handed out once a row took it. */
   private atEnd(move: (seq: number) => number): boolean {
-    const seq = Number(this.get(`SELECT MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'bot_messages'), 0),
-      COALESCE((SELECT MAX(seq) FROM bot_messages), 0)) + 1 AS seq`)!.seq)
+    const seq = this.nextSeq()
     if (!move(seq)) return false
     this.run("UPDATE sqlite_sequence SET seq = ? WHERE name = 'bot_messages' AND seq < ?", seq, seq)
     return true

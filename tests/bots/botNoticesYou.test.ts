@@ -1,7 +1,7 @@
 /**
  * The bot notices its owner (docs/plans/bot-one-person.md, "The bot notices you"; rules 8 and 9 of #3620), over a real
  * engine and a real `bots.db`: while the owner types (`bots.chat.typing`), the bot's updates wait and post right after
- * the owner's message, in the order written and each once; what needs the owner, and the reply they watched stream, show
+ * the answer to the owner's message (`botRepliesStay.test.ts`), in the order written and each once; what needs the owner, and the reply they watched stream, show
  * at once; the hold ends `BOT_TYPING_HOLD_MS` after the last signal, and at a restart. Updates that come while the owner
  * is away make one notification, and what a schedule or a reminder they set brought is never a quiet line.
  *
@@ -67,7 +67,7 @@ async function typingTimer() {
 }
 const unread = () => f.bots.service.list().bots.find((bot) => bot.id === botId)!.unread
 
-it('while the owner types, reports wait, then post right after their message, in the order written, each once', async () => {
+it('while the owner types, reports wait, then post right after the answer to their message, in the order written, each once', async () => {
   const prices = await job('Prices', 'p')
   const trains = await job('Trains', 't')
   await typing()
@@ -77,10 +77,12 @@ it('while the owner types, reports wait, then post right after their message, in
   expect(texts()).not.toContain('Prices: the V15 is cheapest.')
   expect(texts()).not.toContain('Trains: the 08:12 gets you there.')
   expect(told).toEqual([])
-  await f.bots.service.chatSend({ botId, text: 'And book it', clientRequestId: 'sent' })
+  const { message } = await f.bots.service.chatSend({ botId, text: 'And book it', clientRequestId: 'sent' })
   await flush()
-  expect(texts().slice(-3)).toEqual(['And book it', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
-  expect(told.map((message) => message.text).slice(0, 3)).toEqual(['And book it', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
+  expect(texts().at(-1)).toBe('And book it')
+  await finish(f, (await start(f, message.activationId!)).payload, 'completed', { text: 'Booked.' })
+  expect(texts().slice(-4)).toEqual(['And book it', 'Booked.', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
+  expect(told.map((row) => row.text).filter((text, index, all) => all.indexOf(text) === index)).toEqual(['And book it', 'Booked.', 'Prices: the V15 is cheapest.', 'Trains: the 08:12 gets you there.'])
   expect(texts().filter((text) => text.startsWith('Prices:'))).toHaveLength(1)
 })
 

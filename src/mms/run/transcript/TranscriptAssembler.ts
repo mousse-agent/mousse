@@ -301,8 +301,6 @@ export class TranscriptAssembler {
   private readonly writingCalls = new Set<string>()
   /** Reply rows a `complete` text event closed this turn, oldest first. Cleared on `reset()`. */
   private readonly closedReplyIds: string[] = []
-  /** A call started after the last reply row closed: that row was a note before the call. */
-  private callAfterReply = false
   private readonly callToMessage: Map<string, string>
   private readonly streams = new Map<string, ItemStream>()
   private readonly textStreams = new Map<string, TextStream>()
@@ -325,7 +323,6 @@ export class TranscriptAssembler {
     this.closeOpenTools('stop')
     this.callToMessage.clear()
     this.closedReplyIds.length = 0
-    this.callAfterReply = false
     this.state.activeToolCallMessageIds.clear()
     this.writingCalls.clear()
     this.blockedOnWait = false
@@ -364,7 +361,6 @@ export class TranscriptAssembler {
     this.state.lastCompletedAssistantContent = event.content
     this.state.activeAssistantMessageId = null
     if (this.closedReplyIds.at(-1) !== messageId) this.closedReplyIds.push(messageId)
-    this.callAfterReply = false
   }
 
   /** The reply rows a `complete` closed this turn, oldest first (a row since removed is left out). */
@@ -373,14 +369,6 @@ export class TranscriptAssembler {
       const message = this.hooks.getMessage(id)
       return message ? [message] : []
     })
-  }
-
-  /**
-   * The reply the turn had written when it read a steer (the steer's read closes the open row first): the last row
-   * closed, unless a call started after it, which makes that row a note before the call.
-   */
-  replyBeforeSteer(): ChatMessage | undefined {
-    return this.callAfterReply ? undefined : this.closedReplies().at(-1)
   }
 
   thinking(event: StreamingLlmThinkingEvent): void {
@@ -426,7 +414,6 @@ export class TranscriptAssembler {
         if (!event.writing) this.writingCalls.delete(event.callId)
         const parsed = parseProviderToolCall(event)
         const written: ChatMessage = { ...open, toolCall: this.startToolCall(event, parsed), activity: this.startItem(open.id, event, parsed) }
-        this.callAfterReply = true
         this.hooks.updateMessage(written)
         this.hooks.emitUpdated(written)
         this.hooks.persist(false)
@@ -439,7 +426,6 @@ export class TranscriptAssembler {
       }
       const parsed = parseProviderToolCall(event)
       const message = this.addTimeline(kind, this.startToolCall(event, parsed), (id) => this.startItem(id, event, parsed))
-      this.callAfterReply = true
       if (event.writing) this.writingCalls.add(event.callId)
       this.state.activeToolCallMessageIds.set(event.callId, message.id)
       this.callToMessage.set(event.callId, message.id)

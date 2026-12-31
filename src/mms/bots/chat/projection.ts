@@ -4,7 +4,7 @@ import { readableActionTitle, type ActionRow } from '../actions/BotActions'
 import type { BotActionCard } from '../../../shared/bots/personal/chat'
 import type { BotScheduleWhen } from '../../../shared/scheduleLabel'
 import { workWaitLine, parkedNeedsOwner } from '../activation/workWaiting'
-import { isGroupMentionRow, isGroupTurn, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
+import { BOT_MESSAGE_ROW_PREFIX, isGroupMentionRow, isGroupTurn, isGroupTurnKey } from '../../../shared/bots/personal/botMessages'
 import { hiddenChatActivity, noticeClass, ownAccord, unattendedChatTurn } from '../activation/unattended'
 import { showChatOnly } from '../../../shared/chatOnly'
 import { replyPreviewText } from '../../../shared/threadPreview'
@@ -14,7 +14,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { askText, READ_OUTSIDE_ASK_NOTE } from '../../../shared/bots/personal/askText'
 import { settingChanges, settingValueText, type SettingChanged, type SettingKind } from '../../../shared/bots/personal/mousseSettings'
-import { BOT_VISIT_GAP_MS, launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
+import { BOT_VISIT_GAP_MS, CUT_WORDS_MARK, launchedActive, waitsOnOwner, withAppletNames, type BotAskCard, type BotAskStatus, type BotBrowserAskCard, type BotChatApplet, type BotChatMessage, type BotChatQuote, type BotLaunchedThread, type BotTaskItem, type BotWatcherItem, type BotWorkItem, type BotChip, type BotDetail, type BotError, type BotMessageKind, type BotPermissionItem, type BotReminderItem, type BotRunItem, type BotSummary } from '../../../shared/bots/personal/chat'
 import { BOT_MODEL_SLOT_KEYS, type BotDefinition, type BotLane, type BotManifest } from '../../../shared/bots/personal/definition'
 import { isPinned, limitOnPick, slotsOf, stuckRowsOf } from '../../../shared/bots/personal/modelSlots'
 import { askFingerprint, BOT_BUDGET_WALL_KEYS, isCommandAsk, isPasswordAsk, isSettingsAsk, isSpecialAsk, mcpAskTools, type BotAskRequest, type BotEscalationStatus, type BotPermissionRequest } from '../../../shared/bots/personal/escalation'
@@ -152,6 +152,11 @@ export interface PostInput {
   transcriptMessageId?: string
   /** The message this one answers. */
   replyTo?: string
+  /**
+   * When the words of a chat turn its owner reads as they are written began to show: the message stands above anything the
+   * owner sent after that, where they read it (`BotStore.placeAbove`).
+   */
+  since?: string
   /** The owner said it in voice chat. */
   spoken?: true
   /** A bot's message: the question it carries (its bubble). The owner's: the question it answered. */
@@ -333,10 +338,12 @@ export class BotChatProjection {
     tasks?(botId: string, now: number): BotTaskItem[]
     /** The browser human-handoff card attached to a chat message, if any. */
     browserAsk?(messageId: string): BotBrowserAskCard | undefined
-    /** Whether each bot's owner is typing to it now (`BotTypingHolds`): its messages wait (`post`). */
-    typing?: { holds(botId: string): boolean; stop(botId: string): void }
-    /** Messages held while the owner typed posted (`releaseHeld`): the bots' summaries changed. */
-    released?(botIds: readonly string[]): void
+    /** Whether a bot's updates wait now (`post`): its owner types to it, or it is answering them. */
+    holds?(botId: string): boolean
+    /** An update of the bot was held; or, `wrote`, its owner's message is in the chat. */
+    held?(botId: string, wrote?: true): void
+    /** Messages that were held posted (`releaseHeld`): the bots' summaries changed. */
+    released?(botId: string): void
     /** A bot's files folder, and the keeping of a picture there that `row` shows (`keepBotPicture`). */
     pictures?: { folder(botId: string): string; keep(row: BotMessageRow, path: string): Promise<string | undefined> }
   }) {}
@@ -412,11 +419,12 @@ export class BotChatProjection {
    * Writes a chat row and its journal row in one transaction (joining the caller's, if any), then
    * emits `bots.message`. A row whose id or request id exists already is returned as it was.
    *
-   * The one place a bot's message is held (docs/plans/bot-one-person.md, "The bot notices you"): while its owner types
-   * (`typing`), an update they have not seen (a job's report, a notice, a wake-up's words) is kept but not shown
-   * (`held`). What shows at once: what needs the owner (`waitsOnOwner`), and the reply of a chat turn they watched
-   * stream (`streamedTurn`), so it never vanishes and comes back. What was held posts right after the owner's next
-   * message, in order, each once, or when the hold runs out (`releaseHeld`). A row the chat never shows
+   * The one place a bot's message is held (docs/plans/bot-one-person.md, "The bot notices you"): while its owner types,
+   * and from their message until its answer is in the chat (`holds`), an update they have not seen (a job's report, a
+   * notice, a wake-up's words) is kept but not shown (`held`), so nothing comes between a message and its answer. What
+   * shows at once: what needs the owner (`waitsOnOwner`), the words of a chat turn they watched stream (`streamedTurn`)
+   * and the bot's message such a turn answers, a reminder or a schedule's line at its time, and Mousse's own quiet
+   * lines. What was held posts after the answer, in order, each once (`releaseHeld`). A row the chat never shows
    * (`outOfSightRow`) is neither held nor ends a hold.
    *
    * What the bot asks of its own accord (`ownAccord`) does not post: it waits on the list above the message box
@@ -428,17 +436,18 @@ export class BotChatProjection {
       const existing = this.store.message(id) ?? (input.clientRequestId ? this.store.messageByRequest(input.clientRequestId) : undefined)
       if (existing) return { row: existing, inserted: false }
       const shownBot = input.author === 'bot' && !outOfSightRow(input.kind, id) && !this.ofGroup({ id, activationId: input.activationId })
-      const typing = shownBot && this.options.typing?.holds(input.botId) === true
-      const holding = typing && !this.streamedTurn(input.activationId)
+      const update = shownBot && !this.streamedTurn(input.activationId) && !isServiceLine(id) && !input.scheduleLine && !['bm_rem_', BOT_MESSAGE_ROW_PREFIX].some((prefix) => id.startsWith(prefix))
+      const holding = update && this.options.holds?.(input.botId) === true
       // An answer to something that waits brings it up first, so the chat reads question, then answer.
       if (input.author === 'owner' && input.replyTo) this.bringUp(input.botId, input.replyTo)
       // A hold that ran out posts what it held before this, so the chat keeps their order.
-      if (shownBot && !typing) this.releaseHeld(input.botId)
+      if (update && !holding) this.releaseHeld(input.botId)
       if (input.unlessLatest) {
         const latest = this.store.lastMessage(input.botId)
         if (latest && latest.author === input.author && latest.kind === input.kind && latest.text === input.text) return { row: latest, inserted: false }
       }
-      const at = this.store.now()
+      const place = input.since && !update ? this.store.placeAbove(input.botId, input.since) : undefined
+      const at = place?.at ?? this.store.now()
       // A question's bubble is journaled with its card and its answers as text, so the chat pack, search and Forget see
       // A reply that asks carries each of its questions the same way (`questionIds`), their answers numbered as its words.
       const carriedIds = input.author === 'bot' ? input.questionIds ?? (input.questionId ? [input.questionId] : []) : []
@@ -462,7 +471,7 @@ export class BotChatProjection {
         ...(input.spoken ? { spoken: true as const } : {}),
         ...(input.questionId ?? carriedIds[0] ? { questionId: input.questionId ?? carriedIds[0] } : {}),
         ...(shown.cards.length ? { cards: shown.cards } : {})
-      })
+      }, place?.seq)
       if (input.askId) this.store.setEscalationMessage(input.askId, id)
       // Its follow-up counts from when the owner sees it.
       for (const question of asked) this.store.setQuestionMessage(question.id, id, this.options.followUpAt?.(question, at) ?? null)
@@ -501,25 +510,20 @@ export class BotChatProjection {
       // A held row is emitted as it posts.
       if (!holds && !outOfSightRow(input.kind, id)) this.store.db.afterCommit(() => {
         const row = this.store.message(id)
-        if (row) this.emitMessage(this.toMessage(row), row.botId)
+        if (row) this.emitMessage({ ...this.toMessage(row), ...(input.transcriptMessageId ? { streamedAs: input.transcriptMessageId } : {}) }, row.botId)
       })
       if (!input.external) this.store.db.afterCommit(() => this.keepPictures(id))
-      // The owner's message landed: they no longer type, and what was held while they did posts right after it.
-      if (input.author === 'owner') {
-        this.options.typing?.stop(input.botId)
-        this.releaseHeld(input.botId)
-      }
+      if (holds || input.author === 'owner') this.store.db.afterCommit(() => this.options.held?.(input.botId, ...(holds ? [] : [true as const])))
       return { row: this.store.message(id)!, inserted: true }
     })
     return this.toMessage(row)
   }
 
   /**
-   * Posts the messages held while the owner typed (`post`), of one bot or of every bot (after a restart nobody is
-   * typing): each moves after everything in the chat now, in the order it was written, and is emitted and told as it
-   * posts. Joins the caller's transaction, if any.
+   * Posts the messages held for the owner of `botId` (`post`): each moves after everything in the chat now, in the order
+   * it was written, and is emitted and told as it posts. Joins the caller's transaction, if any.
    */
-  releaseHeld(botId?: string): void {
+  releaseHeld(botId: string): void {
     const rows = this.store.db.transaction(() => {
       const held = this.store.heldMessages(botId)
       const at = this.store.now()
@@ -533,7 +537,7 @@ export class BotChatProjection {
         if (row && !row.held) this.emitMessage(this.toMessage(row), row.botId)
       }
       try {
-        this.options.released?.([...new Set(rows.map((row) => row.botId))])
+        this.options.released?.(botId)
       } catch {
         // A listener never undoes what posted.
       }
@@ -644,14 +648,13 @@ export class BotChatProjection {
     return message
   }
 
-  /** Words a turn said on its way (`BotEngine.postSaid`) are its reply after all: they show its steps, and the owner is told. */
+  /** Words a turn said on its way (`BotEngine.postWritten`) are its reply after all: they show its steps, and the owner is told. */
   lastWord(messageId: string, chips: readonly BotChip[]): void {
     this.store.db.transaction(() => {
-      this.store.run('UPDATE bot_messages SET chips_json = ? WHERE id = ?', JSON.stringify(chips), messageId)
+      this.store.run('UPDATE bot_messages SET chips_json = ? WHERE id = ?', JSON.stringify([...this.store.message(messageId)!.chips, ...chips]), messageId)
       const row = this.store.message(messageId)!
       const tell = this.options.classify?.(this.toMessage(row), {}) ?? null
-      if (row.held) this.store.run('UPDATE bot_messages SET held = ? WHERE id = ?', tell ?? 'quiet', messageId)
-      else this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? this.store.now() : null, messageId)
+      this.store.run('UPDATE bot_messages SET tell = ?, tell_at = ? WHERE id = ?', tell, tell ? this.store.now() : null, messageId)
       this.store.db.afterCommit(() => this.republish(messageId))
     })
   }
@@ -759,6 +762,7 @@ export class BotChatProjection {
       ...(row.author === 'bot' && this.scheduledRow(row, reminder) ? { scheduled: true as const } : {}),
       ...(row.author === 'bot' && this.ownAccord(row.activationId) ? { aside: true as const } : {}),
       ...(row.waiting && carried.some((one) => one.status === 'open') ? { waiting: true as const } : {}),
+      ...(row.activationId && row.id.startsWith(`bm_${row.activationId}${CUT_WORDS_MARK}`) ? { cut: true as const } : {}),
       seq: row.seq,
       id: row.id,
       at: row.at,
@@ -1026,7 +1030,7 @@ export class BotChatProjection {
     const stored = registry?.error?.error
     const error: BotError | undefined = stored ? { ...stored, text: hide(stored.text) } : (stuck[0] ? { text: stuck[0][1].text, action: { kind: 'pick_model', label: 'Pick a model' } } : undefined)
     // Only asks whose card is posted: a chat turn's asks show once its message is complete.
-    const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null)
+    const asks = this.store.openAsks(definition.id).filter((ask) => ask.messageId !== null && !this.ofGroup({ id: ask.messageId, activationId: ask.activationId }))
     // A wake-up's or a thread's notice's turn shows once it runs, so the owner can stop it; waiting, it is not the bot's work yet.
     // A chat Group's that an earlier version saved goes nowhere: the bot is free of it.
     const liveRows = this.store.activationsIn(definition.id, ['queued', 'running', 'waiting_grant']).filter((row) => !isGroupTurn(row) && (!hiddenChatActivity(row) || row.status === 'running'))

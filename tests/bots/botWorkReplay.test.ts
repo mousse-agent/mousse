@@ -9,7 +9,7 @@ import { BotMcp, callForBot } from '../../src/mms/bots/mcp/BotMcp'
 import { getDefaultSettings } from '../../src/shared/settings'
 import { appToolRegistry, appTurn, fakeAppToolHost } from '../run/appToolsFixture'
 import { compactDeclaration } from '../../src/mms/run/mcp/appTools/botCompactSchemas'
-import { botFixture, createBot, finish, flush, payloadOf, runDispatch, start, type BotFixture } from './botFixture'
+import { botFixture, createBot, finish, flush, payloadOf, runDispatch, showUpdatesAtOnce, start, type BotFixture } from './botFixture'
 
 let f: BotFixture
 let botId: string
@@ -18,6 +18,7 @@ const request = { title: 'Compare vacuums', brief: 'Compare three vacuums under 
 const pick = { instanceId: 'pi:openrouter', model: 'some/model' }
 
 beforeEach(async () => {
+  showUpdatesAtOnce()
   f = botFixture()
   memory = new BotMemoryStore({ db: f.store.db, clock: () => f.clock.now })
   f.host.ownerAskMemory = memory

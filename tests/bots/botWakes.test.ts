@@ -210,8 +210,10 @@ describe('a wake-up with nothing to say', () => {
     ['a wake-up', true],
     ['the owner', false]
   ] as const)('work %s started that reports [SILENT] posts nothing only when no person asked for it (%s)', async (_who, fromWake) => {
-    const from = fromWake ? (await wakeUp()).row : (await chat('Research this', 'm2')).activation
+    const asked = fromWake ? undefined : await chat('Research this', 'm2')
+    const from = asked?.activation ?? (await wakeUp()).row
     const { workId } = await f.bots.tools.work.start(botId, from.id, { title: 'Deploy check', brief: 'Check the deploy.', key: 'k1' })
+    if (asked) await finish(f, asked.payload, 'completed', { text: 'On it.' })
     const work = await start(f, workId)
     await finish(f, work.payload, 'completed', { text: 'No response requested.\n\n[SILENT]' })
     expect(f.store.activation(workId)?.status).toBe('done')

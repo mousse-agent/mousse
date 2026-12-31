@@ -169,6 +169,10 @@ export interface BotChatMessage {
    * (`bots.chat.list`'s `open`), until it is brought up (`bots.chat.bringUp`) or its questions close.
    */
   waiting?: true
+  /** The bot was cut off in the middle of these words (a Stop, a failure): the chat says so under them. */
+  cut?: true
+  /** As it posts: the message of the bot's thread its words showed live as (`botLiveReplies`, `FollowedBot`), which it takes the place of. */
+  streamedAs?: string
   seq: number
   id: string
   at: string
@@ -242,11 +246,16 @@ export interface BotChatMessage {
   plainFrom?: number
 }
 
+/** In the id of a chat message whose words the bot was cut off in the middle of (`BotChatMessage.cut`): `bm_<activation>_c_<row>`. */
+export const CUT_WORDS_MARK = '_c_'
+
 /**
- * How long a bot's updates are held after its owner last typed in its message box (`bots.chat.typing`): they post
- * right after the owner's message, or once this passes with no more typing, so a closed laptop never holds a bot.
+ * How long a bot's updates are held after its owner last typed in its message box (`bots.chat.typing`), so a closed
+ * laptop never holds a bot. Once their message is there, they wait for its answer.
  */
 export const BOT_TYPING_HOLD_MS = 10_000
+/** The longest an update of a bot is held, however long its owner types or its answer to them takes. */
+export const BOT_UPDATE_HOLD_MS = 2 * 60_000
 /** With nothing said in the chat for this long, its owner coming to it is a new visit, and the bot may bring one thing up (`bots.chat.bringUp`). */
 export const BOT_VISIT_GAP_MS = 5 * 60_000
 /** How often a window or phone says, at most, that the owner is still typing to a bot (`bots.chat.typing`). */
