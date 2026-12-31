@@ -1,6 +1,9 @@
 import type { GroupAnswerInput, GroupEditMessage, GroupMessage, GroupRemoveMessage } from './groupMessages'
 
-/** What a person does with a message that stands in a channel already. `answer`: with a question, whose answer they choose or take back. */
+/**
+ * What a person does with a message that stands in a channel already. `answer`: with a question, whose answer they choose
+ * or take back.
+ */
 export type GroupChangeRequest =
   | { kind: 'edit'; input: GroupEditMessage }
   | { kind: 'remove'; input: GroupRemoveMessage }

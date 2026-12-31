@@ -45,9 +45,10 @@ const keyOf = (...of: [profileId: string, groupId: string, channelId: string, li
 
 /**
  * Tells the person about new messages in their Groups, from the live updates the windows already have (`groups.watch`):
- * nothing is asked on a timer, and a message from before the watch is never alerted. Of what changes only one thing is: a
- * message of this person was chosen as the answer since Mousse started. A message is read again without marking it read, one at a time; several that come meanwhile in one list are one alert, for the
- * newest. A failed read is not repeated: the message still counts as unread.
+ * nothing is asked on a timer, and a message from before the watch is never alerted. One change is: a message of this
+ * person was chosen as the answer since Mousse started. A message is read again without marking it read, one at a time;
+ * several that come meanwhile in one list are one alert, for the newest. A failed read is not repeated: the message still
+ * counts as unread.
  */
 export class GroupAlerts<Window> {
   private readonly channels = new Map<string, Channel>()
