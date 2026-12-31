@@ -55,6 +55,17 @@
       ],
       "claimedAt": "2026-12-31T06:09:33.938Z",
       "expiresAt": "2026-12-31T08:09:33.938Z"
+    },
+    {
+      "task": "issue-4588-key-pool-failover-exa",
+      "session": "pc-0db3bc-8fd2f5",
+      "machine": "pc-0db3bc",
+      "branch": "issue-4588-key-pool-failover-exa",
+      "paths": [
+        "src/shared/extensions/types.ts"
+      ],
+      "claimedAt": "2026-12-31T19:20:36.610Z",
+      "expiresAt": "2026-12-31T21:20:36.610Z"
     }
   ]
 }
