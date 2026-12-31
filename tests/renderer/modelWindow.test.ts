@@ -324,10 +324,8 @@ describe('Browse all models', () => {
     expect(['ElevenLabs', 'Groq', 'OpenRouter', 'Newcomer'].map((name) => logo(place(name)))).toEqual(['elevenlabs', 'groq', 'openrouter', 'generic'])
     // A computer is no provider.
     expect(['This computer', 'Studio', 'My server'].map((name) => logo(place(name)))).toEqual([undefined, undefined, undefined])
-    await click(place('Connect provider'))
-    const offered = [...dialog()!.querySelectorAll('.sp-connect')]
-    expect(offered.map((entry) => entry.textContent)).toEqual(Object.values(SPEECH_PROVIDERS).filter((name) => !['ElevenLabs', 'Groq', 'Inworld'].includes(name)))
-    expect(offered.map(logo)).toEqual(['cartesia', 'deepgram', 'mistral', 'openai', 'openrouter', 'sarvam', 'soniox', 'together', 'vercel', 'xai'])
+    // With a provider to browse, connecting another one is on the page.
+    expect(place('Connect provider')).toBeUndefined()
   })
 
   it('refreshes a provider’s models on a click, once at a time, and says what went wrong', async () => {
@@ -360,21 +358,5 @@ describe('Browse all models', () => {
       expect(notes().some((note) => said.test(note!))).toBe(true)
       expect(names()).toEqual(['Scribe'])
     }
-  })
-
-  it.each(['dictation', 'readAloud'] as const)('never carries a key typed for one %s provider to another', async (kind) => {
-    await openPage()
-    await opened(kind)
-    const picker = dialog()
-    const choose = (name: string) => click([...picker!.querySelectorAll('button')].find((button) => button.textContent === name))
-    await click(place('Connect provider'))
-    await choose('ElevenLabs')
-    await type(search(), 'fixture-eleven-key')
-    await click(place('Connect provider'))
-    await choose('Vercel AI Gateway')
-    expect(dialog()).toBe(picker)
-    expect(search().type).toBe('password')
-    expect(search().value).toBe('')
-    expect(useAppStore.getState().settingsOpen).toBe(false)
   })
 })

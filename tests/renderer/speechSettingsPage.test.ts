@@ -34,7 +34,7 @@ describe('Settings, Speech', () => {
     expect([...page.querySelectorAll('.settings-item-title')].filter((title) => !title.closest('.settings-group'))).toEqual([])
     expect(menu('Listening')!.textContent).toBe('Choose a model')
     expect(await openMenu('Listening')).toEqual(['  Browse all models'])
-    expect(page.querySelector('.settings-item-desc')).toBeNull()
+    expect([...page.querySelectorAll('.settings-item-desc')].map((text) => text.textContent)).toEqual(['None connected. Downloaded models work without one.'])
   })
 
   it('lists only models that are ready, by where they run, and picking one picks where it runs', async () => {
@@ -174,13 +174,13 @@ describe('Settings, Speech', () => {
     fakes.studio = () => studioOffer({ selection: null })
     await openPage({ studio: 'open', preferences: { readAloudNode: STUDIO }, dictation: { source: 'provider', providerId: 'openrouter', modelId: 'elevenlabs/old', label: 'OpenRouter · ElevenLabs: Old' } })
     const reason = (title: string) => row(title)!.querySelector('.settings-item-desc')?.textContent
-    expect([reason('Speaking'), reason('Listening')]).toEqual(['No model is chosen on Studio.', 'OpenRouter no longer lists this model.'])
+    expect([reason('Speaking'), reason('Listening')]).toEqual(['No model is chosen on Studio.', 'OpenRouter no longer lists this model. Choose another model.'])
   })
 
   it.each([
     ['a computer whose own model was used', { preferences: { readAloudNode: STUDIO } }, 'Kokoro 82MStudio', undefined],
     ['a computer that is gone', { preferences: { readAloudNode: 'node_gone' } }, 'Its own choiceUnavailable computer', 'That computer is no longer connected. Choose another model.'],
-    ['a provider that is signed out', { readAloud: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS-1' } }, 'TTS-1OpenAI', 'OpenAI is not connected.'],
+    ['a provider that is signed out', { readAloud: { source: 'provider', providerId: 'openai', modelId: 'tts-1', label: 'OpenAI · TTS-1' } }, 'TTS-1OpenAI', 'OpenAI is not connected. Choose another model.'],
     ['a model that was deleted', { readAloud: KOKORO }, 'Kokoro 82MThis computer', 'Not on this computer any more. Download it again or choose another model.']
   ] as const)('still shows a choice saved before: %s', async (_case, start, shown, reason) => {
     await openPage({ studio: 'open', ...start } as never)
@@ -294,7 +294,7 @@ describe('Settings, Speech', () => {
   it('opens the model window from the last line of a menu', async () => {
     await openPage()
     await pick('Listening', 'Browse all models')
-    expect(dialog()!.querySelector('h3')!.textContent).toBe('Listening models')
+    expect(dialog()!.querySelector('h3')!.textContent).toBe('Listening models for this device')
     expect(useDictationStore.getState().selection).toBeNull()
   })
 
