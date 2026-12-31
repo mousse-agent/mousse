@@ -3778,8 +3778,7 @@ export class MmsProfileServices {
     // Deletes a stop cut short are finished against their saves, for this profile's worktrees, each under its thread's lease.
     try {
       const outcomes = await finishSweepsAsync(this.worktreeList, (record) => record.owner.profileId === this.profileId, async (record) => {
-        // Only a thread that is there has a lease to take; a deleted one or a dispatch job runs nothing, and only the
-        // repository's is needed.
+        // Only a thread that is there has a lease to take; a deleted one or a dispatch job runs nothing.
         const task = record.owner.kind === 'dispatch' || record.owner.kind === 'deleted-thread' ? undefined : this.threads.lifecycleStore.get(record.owner.threadId)
         if (task?.state !== 'active') return () => undefined
         const lease = tryAcquireExecutionLease(task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE })

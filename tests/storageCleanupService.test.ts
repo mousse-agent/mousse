@@ -11,7 +11,10 @@ import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleSt
 import { IGNORED_COPY_LIMITS } from '../src/mms/worktree/ignoredContent'
 import { StorageCleanupService } from '../src/mms/lifecycle/StorageCleanupService'
 import { StoragePolicyStore } from '../src/mms/lifecycle/StoragePolicyStore'
+import * as dependencyTrim from '../src/mms/worktree/dependencyTrim'
 import { takeTrimNote, trimJournalPath } from '../src/mms/worktree/dependencyTrim'
+import * as verifiedDelete from '../src/mms/lifecycle/verifiedDelete'
+import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
@@ -163,6 +166,24 @@ describe('unused worktrees are saved, removed, and come back', () => {
     expect((await f.list.get('record-task'))!.state.kind).toBe('live')
   }, 60_000)
 
+  it('leaves the repository to others while it trims the dependency folders and while it deletes the worktree', async () => {
+    const f = fixture(); setPolicy(f, unused(14))
+    appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
+    mkdirSync(join(f.worktree, 'node_modules', 'pkg'), { recursive: true }); writeFileSync(join(f.worktree, 'node_modules', 'pkg', 'index.js'), 'x')
+    f.clockState.offset = 40 * DAY
+    // What a new thread in this repository does meanwhile, at the start of each: it gets the lease, or this throws.
+    const identity = resolveRepositoryIdentity(f.repo)
+    const leased: string[] = []
+    const another = async (during: string): Promise<void> => { (await acquireRepositoryLease(identity, { maxWaitMs: 1_000 })).release(); leased.push(during) }
+    const deleteAside = dependencyTrim.deleteAside, deleteVerified = verifiedDelete.deleteVerifiedAsync
+    vi.spyOn(dependencyTrim, 'deleteAside').mockImplementation(async (...args) => { await another('trim'); return deleteAside(...args) })
+    vi.spyOn(verifiedDelete, 'deleteVerifiedAsync').mockImplementation(async (input) => { await another('delete'); return deleteVerified(input) })
+    expect(item(await f.service.run('manual'), 'worktree-unused')).toMatchObject({ outcome: 'removed' })
+    expect(leased).toEqual(['trim', 'delete'])
+    expect(existsSync(f.worktree)).toBe(false)
+    expect(git(f.repo, ['worktree', 'list', '--porcelain'])).not.toContain(f.worktree)
+  }, 60_000)
+
   it('keeps one that cannot be saved where it is, trimmed, with the reason', async () => {
     const f = fixture(); setPolicy(f, { worktrees: { removeDays: 14, trimDays: 3 } })
     appendFileSync(join(f.repo, '.git', 'info', 'exclude'), 'node_modules/\n')
@@ -282,7 +303,7 @@ describe('worktrees whose thread is gone', () => {
     expect(swept).toMatchObject({ kept: expect.any(String) })
     const half = (await f.list.get('record-task'))!
     expect(half.state.kind).toBe('sweeping')
-    // The thread is deleted, and something still holds its folder's lease: the delete needs only the repository's.
+    // The thread is deleted, and something still holds its folder's lease: the delete does not need it.
     const held = tryAcquireExecutionLease(f.location, { source: 'another holder' })!
     f.store.update('task', (record) => { record.state = 'purged' })
     try {

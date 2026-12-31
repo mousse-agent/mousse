@@ -791,8 +791,8 @@ export class StorageCleanupService {
   }
 
   /**
-   * Takes the owner thread's lease, then the repository's (the order a restore takes them), repeats the checks that can
-   * change, trims the dependency folders, then saves the worktree and deletes it against the save (`sweepWorktreeAsync`).
+   * Takes the owner thread's lease, repeats the checks that can change, trims the dependency folders, then saves the
+   * worktree and deletes it against the save (`sweepWorktreeAsync`, which takes the repository's lease only for moments).
    * A turn that wants the thread waits for this and then brings the worktree back. A worktree that cannot be saved stays
    * where it is, trimmed, with the reason.
    */
@@ -805,40 +805,35 @@ export class StorageCleanupService {
     const lease = verdict.task ? tryAcquireExecutionLease(verdict.task.location, { source: STORAGE_CLEANUP_LEASE_SOURCE }) : undefined
     if (verdict.task && !lease) return kept('Thread is in use')
     try {
-      let repositoryLease
-      try { repositoryLease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(record.path, { requireMutationCapability: true }), { signal: AbortSignal.timeout(REPOSITORY_LEASE_WAIT_MS) }) }
-      catch { return kept('Repository is busy') }
-      try {
-        // A deleted thread's or an ended dispatch job's worktree is due whatever the settings say.
-        const settingsChanged = (): string | undefined => policyDigest !== undefined && this.deps.policy.digest() !== policyDigest ? 'Settings changed since check' : undefined
-        let current = await list.get(record.id)
-        if (!current || current.state.kind !== record.state.kind || !samePath(current.path, record.path)) return kept('Worktree changed since check')
-        const changed = settingsChanged()
-        if (changed) return kept(changed)
-        // A manual run evaluates every worktree before it removes the first, so the thread may have been used since. One
-        // due at once has no age to compare, and no Git status runs in it (a dispatch's, where no filter may run).
-        if (!due && (this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
-        const busy = this.listedInUse(current)
-        if (busy) return kept(busy)
-        if (await worktreeLockedAsync(current.path)) return kept(LOCKED_REASON)
-        // Dependency folders go first, so the delete frees space before the save writes anything.
-        const trim = await checkTrimFolders(current.path, mounts, this.extraTrimFolders(current))
-        if (trim.folders.length) {
-          const trimmed = await this.trimFolders(current, trim.folders, verdict.days, mounts, journal, () => settingsChanged() ?? this.listedInUse(current!))
-          if (trimmed.failed || trimmed.gone.length < trim.folders.length) return kept(trimmed.failed ? `A dependency folder could not be deleted (${trimmed.failed})` : trimmed.skipped[0] ?? 'A dependency folder could not be trimmed')
-          current = await list.get(record.id)
-          if (!current) return kept('Worktree changed since check')
-        }
-        const swept = await sweepWorktreeAsync({
-          list, record: current, now: this.now,
-          // Right before the folder is renamed aside, with nothing awaited after it. The rename itself tells files in use.
-          stillDue: () => settingsChanged() ?? this.listedInUse(current!)
-        })
-        if ('saved' in swept) return { ...base, bytes: verdict.measurement.bytes, files: verdict.measurement.files, ...approximate(verdict.measurement), outcome: 'removed', reason: due?.reason ?? unusedReason(verdict.ageDays) }
-        if ('cannot' in swept) return kept(swept.cannot)
-        if ('restored' in swept) return kept('Worktree changed since check')
-        return kept(swept.kept)
-      } finally { repositoryLease.release() }
+      // A deleted thread's or an ended dispatch job's worktree is due whatever the settings say.
+      const settingsChanged = (): string | undefined => policyDigest !== undefined && this.deps.policy.digest() !== policyDigest ? 'Settings changed since check' : undefined
+      let current = await list.get(record.id)
+      if (!current || current.state.kind !== record.state.kind || !samePath(current.path, record.path)) return kept('Worktree changed since check')
+      const changed = settingsChanged()
+      if (changed) return kept(changed)
+      // A manual run evaluates every worktree before it removes the first, so the thread may have been used since. One
+      // due at once has no age to compare, and no Git status runs in it (a dispatch's, where no filter may run).
+      if (!due && (this.now() - await worktreeLastUsed(current)) / DAY_MS < verdict.days) return kept('Thread was used since check')
+      const busy = this.listedInUse(current)
+      if (busy) return kept(busy)
+      if (await worktreeLockedAsync(current.path)) return kept(LOCKED_REASON)
+      // Dependency folders go first, so the delete frees space before the save writes anything.
+      const trim = await checkTrimFolders(current.path, mounts, this.extraTrimFolders(current))
+      if (trim.folders.length) {
+        const trimmed = await this.trimFolders(current, trim.folders, verdict.days, mounts, journal, () => settingsChanged() ?? this.listedInUse(current!))
+        if (trimmed.failed || trimmed.gone.length < trim.folders.length) return kept(trimmed.failed ? `A dependency folder could not be deleted (${trimmed.failed})` : trimmed.skipped[0] ?? 'A dependency folder could not be trimmed')
+        current = await list.get(record.id)
+        if (!current) return kept('Worktree changed since check')
+      }
+      const swept = await sweepWorktreeAsync({
+        list, record: current, now: this.now,
+        // Right before the folder is renamed aside, with nothing awaited after it. The rename itself tells files in use.
+        stillDue: () => settingsChanged() ?? this.listedInUse(current!)
+      })
+      if ('saved' in swept) return { ...base, bytes: verdict.measurement.bytes, files: verdict.measurement.files, ...approximate(verdict.measurement), outcome: 'removed', reason: due?.reason ?? unusedReason(verdict.ageDays) }
+      if ('cannot' in swept) return kept(swept.cannot)
+      if ('restored' in swept) return kept('Worktree changed since check')
+      return kept(swept.kept)
     } catch (error) {
       return kept((error as Error).message)
     } finally { if (lease) releaseExecutionLeaseHandle(lease) }
@@ -1285,7 +1280,6 @@ export class StorageCleanupService {
         this.spaceChanged(path)
         return
       }
-      const repositoryLease = await acquireRepositoryLease(await resolveRepositoryIdentityAsync(path, { requireMutationCapability: true }), { signal: AbortSignal.timeout(REPOSITORY_LEASE_WAIT_MS) })
       let record: WorktreeRecord | undefined
       try {
         const leaveOut = await overLimitFolders(path) ?? []
@@ -1301,7 +1295,7 @@ export class StorageCleanupService {
         // Not saved: the folder stays as it was, and is listed again as one Mousse did not make.
         if (record && (await list.get(record.id))?.state.kind !== 'saved' && (await list.get(record.id))?.state.kind !== 'sweeping') await list.forget(record.id)
         throw error
-      } finally { repositoryLease.release() }
+      }
       this.spaceChanged(path)
       return
     }

@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { assertGitAllowed, decideGitCommand, GitPolicyError, gitPolicyMode } from '../src/mms/git/gitPolicy'
 import { waitAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
@@ -81,12 +80,12 @@ async function provisioned(f: Fixture, store: ResourceLifecycleStore, id: string
 
 /** Saves the thread's worktree and deletes it, as storage cleanup does (`sweepWorktreeAsync`): its folder is gone from disk. */
 async function saveAndDelete(f: Fixture, thread: { location: string; metadata: { worktreePath: string } }) {
-  const taskLease = await waitAcquireExecutionLease(thread.location), repositoryLease = await acquireRepositoryLease(resolveRepositoryIdentity(f.repo))
+  const taskLease = await waitAcquireExecutionLease(thread.location)
   try {
     const list = worktreeListFor(f.home)
     const record = await list.atPath(thread.metadata.worktreePath)
     expect(await sweepWorktreeAsync({ list, record: record!, stillDue: () => undefined })).toMatchObject({ saved: { state: { kind: 'saved' } } })
-  } finally { repositoryLease.release(); releaseExecutionLeaseHandle(taskLease) }
+  } finally { releaseExecutionLeaseHandle(taskLease) }
 }
 
 // ---- Where a new worktree goes ----

@@ -6,6 +6,7 @@
  *   executable bit, a link, `node_modules` (trimmed, never saved)
  * - stops: at every step from the save to `saved` (`stops` below); a file written after the save. What a power loss
  *   leaves of the save itself is in saveOnDisk.test.ts.
+ * - others at the same time: a commit or a staged change during the save, the repository's lease, a second finish
  * - the branch: still at the saved commit (comes back on it), moved on (comes back detached); never deleted
  * - can't save: a merge in progress
  */
@@ -13,6 +14,8 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { afterEach, describe, expect, test, vi } from 'vitest'
+import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
+import { resolveRepositoryIdentityAsync } from '../src/mms/git/RepositoryIdentity'
 import { finishSweepAsync, bringBackSavedAsync, releaseUnusedWorktreeAsync, saveWorktreeAsync, sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
 import { resolveOwnedThreadWorkspace } from '../src/mms/workspace/WorkflowWorkspace'
 import { WorktreeList, worktreeListFor } from '../src/mms/worktree/WorktreeList'
@@ -159,6 +162,41 @@ test.each(stops)('a stop right after %s is finished at the next start, and every
   expect(git(f.path, ['diff', '--cached'])).toBe(staged)
   expect(git(f.path, ['branch', '--show-current'])).toBe('feature')
 }, 60_000)
+
+test.each<[string, (path: string) => void]>([
+  ['a commit', (path) => { git(path, ['add', 'notes']); git(path, ['commit', '-qm', 'made meanwhile']) }],
+  ['a staged change', (path) => { git(path, ['add', 'a.txt']) }],
+  ['another branch', (path) => { git(path, ['checkout', '-q', '-b', 'other']) }]
+])('%s made while the files were being saved, which the save does not hold, keeps the worktree', async (_name, change) => {
+  const f = await fixture()
+  dirty(f.path)
+  const swept = await sweepWorktreeAsync({ list: f.list, record: f.record, stillDue: () => undefined, afterSave: async () => { change(f.path); return undefined } })
+  expect(swept).toEqual({ kept: 'The worktree changed while it was being saved' })
+  expect((await f.list.get(f.record.id))!.state.kind).toBe('live')
+  expect(readFileSync(join(f.path, 'notes', 'todo.md'), 'utf8')).toBe('untracked\n')
+  expect(git(f.repo, ['for-each-ref', 'refs/mousse/saved/'])).toBe('')
+})
+
+test('while the files are deleted, another operation gets the repository, and a second finish of the same worktree is refused', async () => {
+  const f = await fixture()
+  dirty(f.path)
+  const events: string[] = []
+  const identity = await resolveRepositoryIdentityAsync(f.repo)
+  let other: Promise<void> | undefined, second: ReturnType<typeof finishSweepAsync> | undefined
+  const swept = await sweepWorktreeAsync({
+    list: f.list, record: f.record, stillDue: () => undefined,
+    beforeRemove: () => {
+      events.push('removed')
+      other ??= acquireRepositoryLease(identity).then((lease) => { events.push('leased'); setImmediate(() => { events.push('released'); lease.release() }) })
+      second ??= f.list.get(f.record.id).then((record) => finishSweepAsync({ list: f.list, record: record! }))
+    }
+  })
+  await other
+  expect(swept).toHaveProperty('saved')
+  expect(events.indexOf('leased')).toBeGreaterThan(0)
+  expect(events.indexOf('leased')).toBeLessThan(events.lastIndexOf('removed'))
+  expect(await second).toEqual({ kept: 'It is being saved or brought back now' })
+})
 
 test('it comes back detached at the saved commit when its branch moved on, and a merge in progress cannot be saved', async () => {
   const f = await fixture()
