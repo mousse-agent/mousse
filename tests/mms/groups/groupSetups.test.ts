@@ -301,6 +301,23 @@ describe('the owner’s yes', () => {
     await expect(setups.approve({ setupId, digest })).rejects.toMatchObject({ code: 'setup_changed' })
     expect(one()).toMatchObject({ groupName: 'Renamed', state: 'proposed' })
   })
+
+  it('brings back no plan that another one replaced while the Group was read', async () => {
+    world.exists = true
+    const { setupId, digest } = await setups.propose('ceo', plan({ group: { groupId: GROUP } }))
+    let read = () => {}, asked = () => {}
+    const waits = new Promise<void>((resolve) => { read = resolve }), isAsked = new Promise<void>((resolve) => { asked = resolve })
+    world.before = (m) => { if (m === 'groups.info') { world.before = () => undefined; asked(); return waits } }
+    const late = setups.approve({ setupId, digest })
+    late.catch(() => undefined)
+    await isAsked
+    world.name = 'Renamed'
+    const next = await setups.propose('ceo', plan({ group: { groupId: GROUP } }))
+    read()
+    await expect(late).rejects.toMatchObject({ code: 'not_found' })
+    expect(setups.list('ceo').map((one) => one.setupId)).toEqual([next.setupId])
+    expect(world.writes).toEqual([])
+  })
 })
 
 describe('what goes wrong on the way', () => {
@@ -384,6 +401,21 @@ describe('what goes wrong on the way', () => {
     expect(asked).toBe(5)
     expect(one().steps.find((step) => step.id === 'bot:ceo')).toMatchObject({ state: 'uncertain', reason: 'cannot_check' })
     expect(world.bots).toEqual([])
+  })
+
+  it('stops, and says so, in a Group that changes before each write, without any word', async () => {
+    await setups.propose('ceo', plan())
+    let changes = true
+    world.before = (m) => { if (m === 'groups.channels.create' && changes) world.revision++ }
+    await agree()
+    await vi.waitFor(() => expect(one().state).toBe('stopped'))
+    expect(one().steps.find((step) => step.id === 'channel:exec')).toMatchObject({ reason: 'busy' })
+    expect(world.channels).toHaveLength(1)
+    changes = false
+    const { setupId, digest } = one()
+    await setups.approve({ setupId, digest })
+    await vi.waitFor(() => expect(one().state).toBe('done'))
+    expect(world.channels.map((c) => c.name)).toEqual(['general', 'exec', 'design'])
   })
 
   it('waits for the owner’s rights to be told anew, and sends no write before', async () => {
