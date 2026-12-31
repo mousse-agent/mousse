@@ -135,3 +135,13 @@ it('takes the Groups of an account off this computer when it signs out', async (
   await vi.waitFor(() => expect(JSON.parse(readFileSync(journal, 'utf8'))).toEqual({ v: 1, creations: {} }))
   expect(client.asked.filter((op) => op === 'groups.hosted.clear')).toHaveLength(1)
 }, 60_000)
+
+it('asks the real ledger whose words a message holds, and gives a bot no tool that its lines do not allow', () => {
+  const { services } = start()
+  // The profile's own wiring: a stand-in here once took every handoff for the owner's words.
+  const { deps } = services.groupResponders as unknown as { deps: import('../../../src/mms/groups/bots/GroupResponders').GroupRespondersDeps }
+  expect(deps.handoffs).toBe(services.channelHandoffs)
+  expect(deps.tools).toBe(services.channelTools)
+  expect((services.channelTools as unknown as { deps: { reporting?: unknown } }).deps.reporting).toBe(services.reportingLines)
+  expect(deps.handoffs!.originOf({ groupId: hex(2), messageId: hex(3), text: `Do it\n\n(Handoff ${hex(4)})` })).toEqual({ kind: 'unknown' })
+})
