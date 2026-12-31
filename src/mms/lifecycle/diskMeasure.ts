@@ -4,8 +4,10 @@ import { join, resolve } from 'node:path'
 
 export interface MeasureOptions {
   /**
-   * `reclaim` counts only what removing the tree frees: a file with another hard link frees nothing.
+   * `reclaim` counts only what removing the tree frees: a file with a hard link outside the tree frees nothing, and one
+   * whose every link was met in it frees its space once.
    * `usage` counts every file once per `dev:ino` across the shared `seen` set, so shared files are not doubled.
+   * Both count the space the folders take themselves.
    */
   mode: 'reclaim' | 'usage'
   budgetMs: number
@@ -17,6 +19,8 @@ export interface MeasureOptions {
   seen?: Pick<Set<string>, 'has' | 'add'> & { delete?(key: string): boolean }
   /** Folders to leave out, as `skipKey` values: another root measures them. */
   skip?: ReadonlySet<string>
+  /** Leave out the space the folders take themselves, to compare with a size that knows only files (Git's). */
+  filesOnly?: true
   /** Test seams. */
   platform?: NodeJS.Platform
   now?: () => number
@@ -44,14 +48,18 @@ export function skipKey(path: string, platform: NodeJS.Platform = process.platfo
   return platform === 'win32' ? absolute.toLowerCase() : absolute
 }
 
+/** Hard-linked files `reclaim` follows at once. Past it, one more counts as linked from outside, so the figure is only lower. */
+const LINKED_FILES_MAX = 500_000
+
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException | undefined)?.code
 const identity = (stat: Pick<BigIntStats, 'dev' | 'ino'>): string => `${stat.dev}:${stat.ino}`
 
 /**
- * Sizes a tree with `lstat` only. Links and junctions are not followed or counted, and a directory
- * on another device is skipped. POSIX counts allocated blocks (a sparse file counts what it
- * occupies); Windows counts logical size and says so. It yields between directories and stops at
- * the time or entry budget, or when the signal fires, instead of running long.
+ * Sizes a tree with `lstat` only. Links and junctions are not followed, and a directory on another
+ * device is skipped. POSIX counts allocated blocks: a sparse file counts what it occupies, a folder its
+ * own listing, a link the block a long target takes. Windows counts files' logical size and says so. It
+ * yields between directories and stops at the time or entry budget, or when the signal fires, instead
+ * of running long.
  *
  * Nothing is opened, so a file another process has locked is still sized. An entry that disappears
  * during the walk (a cleanup removing it) is skipped without comment; one that cannot be read for
@@ -80,26 +88,42 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
   }
   const bigLstat = (path: string): Promise<BigIntStats> => ops.lstat(path, { bigint: true }) as Promise<BigIntStats>
 
-  /** What one folder adds; kept apart until the folder is confirmed unchanged. */
-  interface Local { bytes: number; files: number; estimated: boolean; added: string[] }
+  /** What one folder adds; kept apart until the folder is confirmed unchanged. `linked`: hard-linked files met in it (reclaim mode). */
+  interface Local { bytes: number; files: number; estimated: boolean; added: string[]; linked: Array<{ id: number | bigint; names: number; bytes: number }> }
+  const start = (bytes = 0): Local => ({ bytes, files: 0, estimated: false, added: [], linked: [] })
+  /** Hard-linked files with names not met yet, and how many (reclaim mode). */
+  const missing = new Map<number | bigint, number>()
   const count = async (stat: Stats, path: string, into: Local): Promise<void> => {
     if (!stat.isFile()) return
+    const bytes = windows ? stat.size : (stat.blocks ?? Math.ceil(stat.size / 512)) * 512
+    if (windows) into.estimated = true
     if (stat.nlink > 1) {
-      if (options.mode === 'reclaim') return
-      let key = `${stat.dev}:${stat.ino}`
-      try { key = identity(await bigLstat(path)) } catch { /* Keep the number-based key. */ }
+      // Asked again only when a plain number cannot hold the file id.
+      const id = Number.isSafeInteger(stat.ino) ? stat.ino : await bigLstat(path).then(({ ino }) => ino, () => stat.ino)
+      if (options.mode === 'reclaim') { into.linked.push({ id, names: stat.nlink, bytes }); return }
+      const key = `${stat.dev}:${id}`
       if (seen.has(key)) return
       seen.add(key)
       into.added.push(key)
     }
     into.files += 1
-    if (windows) { into.bytes += stat.size; into.estimated = true }
-    else into.bytes += (stat.blocks ?? Math.ceil(stat.size / 512)) * 512
+    into.bytes += bytes
   }
   const commit = (local: Local): void => {
     result.bytes += local.bytes
     result.files += local.files
     if (local.estimated) result.estimated = true
+    for (const { id, names, bytes } of local.linked) {
+      const known = missing.get(id)
+      const left = (known ?? names) - 1
+      if (left > 0) {
+        if (known !== undefined || missing.size < LINKED_FILES_MAX) missing.set(id, left)
+        continue
+      }
+      missing.delete(id)
+      result.bytes += bytes
+      result.files += 1
+    }
   }
 
   let rootStat: Stats
@@ -107,7 +131,7 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
   result.entries += 1
   if (rootStat.isSymbolicLink()) return result
   if (!rootStat.isDirectory()) {
-    const local: Local = { bytes: 0, files: 0, estimated: false, added: [] }
+    const local = start()
     await count(rootStat, root, local)
     commit(local)
     return result
@@ -123,7 +147,7 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
     if (before.isSymbolicLink() || !before.isDirectory()) { result.unreadable += 1; result.partial = true; continue }
     let names: string[]
     try { names = await ops.readdir(directory) } catch (error) { fail(error); continue }
-    const local: Local = { bytes: 0, files: 0, estimated: false, added: [] }
+    const local = start(windows || options.filesOnly ? 0 : Number(before.blocks) * 512)
     const subdirectories: string[] = []
     for (let index = 0; index < names.length; index++) {
       if (options.signal?.aborted) { stop('aborted'); break }
@@ -134,8 +158,9 @@ export async function measureTree(root: string, options: MeasureOptions): Promis
       let stat: Stats
       try { stat = await ops.lstat(path) } catch (error) { fail(error); continue }
       result.entries += 1
-      if (stat.isSymbolicLink() || stat.dev !== rootStat.dev) continue
-      if (stat.isDirectory()) subdirectories.push(path)
+      if (stat.dev !== rootStat.dev) continue
+      if (stat.isSymbolicLink()) { if (!windows) local.bytes += stat.blocks * 512 }
+      else if (stat.isDirectory()) subdirectories.push(path)
       else await count(stat, path, local)
     }
     // The folder must still be the one that was approved; otherwise what was read may belong elsewhere.

@@ -427,7 +427,7 @@ async function build(state: RepositoryState, work: Work, current: Awaited<Return
     if (before !== await inputs()) throw new Error('Git\'s settings changed while the spare was built.')
     const count = String(await worktreeGit(files, [...prefix, 'ls-files', '-z'])).split('\0').length - 1
     // A filter can write more than Git knows of.
-    const written = await measureTree(files, { mode: 'usage', budgetMs: 60_000, skip: new Set([skipKey(join(files, '.git'))]) })
+    const written = await measureTree(files, { mode: 'usage', filesOnly: true, budgetMs: 60_000, skip: new Set([skipKey(join(files, '.git'))]) })
     if (written.bytes > SPARE_LIMITS.spareBytes) {
       await assertSize(state, key, written.bytes).catch(() => undefined)
       throw new Error('A filter wrote more than fits a spare.')
