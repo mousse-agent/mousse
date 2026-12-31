@@ -327,16 +327,19 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
     // Who can read the channel is asked before what else its messages were waited for with, whichever place asks first.
     const line = method === 'groups.audience' ? 'audience' : 'waiting'
     if (line === 'waiting') await Promise.resolve()
-    // One question at a time, too. A newer one does not wait for the answer it replaces.
-    while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead[line].push(resolve))
+    const free = () => !ahead.reading || ahead.reading.key === key
+    // One question at a time, too, and who can read beside it. A newer one does not wait for the answer it replaces.
+    while (current() && (ahead.requests || (line === 'waiting' && !free()))) await new Promise<void>((resolve) => ahead[line].push(resolve))
     if (!current()) return
     // No place may ask any more: it was covered, or closed, while this waited.
     if (!asking.has(key)) {
       if (method === 'groups.rights.read') letGo((_, one) => one === key)
       return void owed.add(key)
     }
-    place = ahead
-    place.reading = mine
+    if (free()) {
+      place = ahead
+      place.reading = mine
+    }
     const value = await link(method, input as never)
     if (!current()) return
     forgetRetry(key)

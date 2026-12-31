@@ -225,6 +225,15 @@ it('asks one question at a time, so many of them never fill the client', async (
   expect(most).toBe(1)
 })
 
+it('asks who can read a channel without waiting for another answer, and only that', async () => {
+  const sent: string[] = []
+  const kinds = ['groups.requests.list', 'groups.private.list', 'groups.audience'] as const
+  permissions.linkPermissions(((method: string) => (sent.push(method), new Promise(() => {}))) as never, kinds)
+  const One = ({ method }: { method: (typeof kinds)[number] }) => (permissions.useGroupRead(method, { groupId: 'atlas', channelId: 'design' } as never), null)
+  for (const n of [1, 2, 3]) await act(async () => root.render(kinds.slice(0, n).map((method) => createElement(One, { key: method, method }))))
+  expect(sent).toEqual(['groups.requests.list', 'groups.audience'])
+})
+
 it('shows a revised card in place of the one it was made from, and leaves the others', async () => {
   const card = (approvalId: string, text = approvalId) => ({ approvalId, text }) as never
   permissions.linkPermissions((async () => ({ cards: [card('a'), card('b')], agreements: [] })) as never, ['groups.approvals.list'])
