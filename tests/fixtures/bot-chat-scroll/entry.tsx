@@ -124,7 +124,13 @@ const qa = {
   },
   open: (id: string) => { void openBotMessage('alpha', id) },
   /** A new reply from the bot, a few lines long. */
-  reply: (seq: number) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: [] }),
+  reply: (seq: number, steps = 0) => post({ seq, id: `m${seq}`, at: AT, author: 'bot', kind: 'text', text: prose(seq, 400), chips: Array.from({ length: steps }, (_, index) => ({ icon: 'read', text: `read file ${index + 1}` })) }),
+  /** A reply whose steps are open: its top, its time's and the steps' end, below the chat's top, and how tall the chat is. */
+  steps: (id: string) => {
+    const article = document.querySelector(`[data-turn-key="${id}"]`)!
+    const fold = article.querySelector('.bot-steps-fold')!
+    return { reply: top(article)!, time: top(article.querySelector('.bot-worked'))!, end: top(fold)! + Math.round(fold.getBoundingClientRect().height), chat: transcript().clientHeight }
+  },
   /**
    * A new reply arrives at the end, or a message of the owner's as the bot types: where the message above it is on each
    * frame until the chat has come to rest.

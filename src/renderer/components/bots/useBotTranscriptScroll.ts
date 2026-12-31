@@ -49,10 +49,11 @@ export interface BotTranscriptScrollHandle {
   /** The reader opens or folds something at `element`: it stays where it is, or comes back into view when above it. */
   foldAt(element: HTMLElement): void
   /**
-   * Something the reader opened or closed moves until `rested`. The chat holds what it shows when all of it `fits` in
-   * view, or they had scrolled up; else its end follows, which brings into view what opens there.
+   * What the reader opened or closed under `line` moves until `rested`. The chat holds what it shows when all of it
+   * `fits` in view, or they had scrolled up; else its end follows, which brings into view what opens there, as far as
+   * `line` stays in view too.
    */
-  foldMoves(fits: boolean, rested: Promise<void>): void
+  foldMoves(line: HTMLElement, fits: boolean, rested: Promise<void>): void
 }
 
 const byLane = new WeakMap<Element, BotTranscriptScrollHandle>()
@@ -87,7 +88,7 @@ interface State {
   landing: number
   /** A smooth scroll of ours is running (one the reader's own scroll stops). */
   smooth: boolean
-  /** The reply the end follows, and stops at when it is taller than the view. */
+  /** The reply (or the line steps opened under) the end follows, and stops at when it is taller than the view. */
   followed: HTMLElement | null
   /** Where our last write left the transcript: the scroll event it causes is ours, not the reader's. */
   expected?: number
@@ -172,7 +173,11 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
     const s = state.current
     const lane = () => transcript.current
     const sync = () => {
-      setAway(s.mode !== 'follow' && s.moving !== 'end')
+      const element = lane()
+      const held = s.mode !== 'follow' && s.moving !== 'end'
+      // Near its end the chat does not begin to say so: a fold that moves there only holds it for a moment.
+      const far = !element || fromEnd(element) >= END_SLACK
+      setAway((was) => held && (was || far))
       setUnseen(s.unseen)
       setLanding(s.moving === 'landing')
     }
@@ -448,9 +453,13 @@ export function useBotTranscriptScroll(transcript: RefObject<HTMLDivElement | nu
         foldSettles()
         sync()
       },
-      foldMoves(fits, rested) {
+      foldMoves(line, fits, rested) {
         const element = lane()
-        if (!element || (!fits && s.mode === 'follow')) return
+        if (!element) return
+        if (!fits && s.mode === 'follow') {
+          s.followed = line
+          return
+        }
         interrupt()
         s.mode = 'anchored'
         s.anchor = capture(element) ?? s.anchor

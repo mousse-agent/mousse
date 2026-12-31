@@ -49,6 +49,7 @@ export function BotStepsFold({ open, bubble, onMove, children }: { open: boolean
     told.current(true)
     const full = { height: fold.getBoundingClientRect().height, width: around.getBoundingClientRect().width }
     const lane = fold.closest('.chat-transcript')
+    const line = fold.previousElementSibling as HTMLElement
     const fits = open && !!lane && fold.getBoundingClientRect().bottom <= lane.getBoundingClientRect().bottom
     // Shut, it keeps its last frame until it is gone (below), or it would show once more in full.
     const over = () => {
@@ -57,7 +58,7 @@ export function BotStepsFold({ open, bubble, onMove, children }: { open: boolean
       told.current(false)
     }
     if (motionOff() || typeof fold.animate !== 'function') {
-      botTranscriptScroll(lane)?.foldMoves(fits, Promise.resolve())
+      botTranscriptScroll(lane)?.foldMoves(line, fits, Promise.resolve())
       over()
       return
     }
@@ -82,7 +83,7 @@ export function BotStepsFold({ open, bubble, onMove, children }: { open: boolean
     moves.current = started
     // One that is turned round, or whose message goes, never gets there.
     const rested = new Promise<void>((done) => { void Promise.all(started.map((move) => move.finished)).then(() => { over(); done() }, () => undefined) })
-    botTranscriptScroll(lane)?.foldMoves(fits, rested)
+    botTranscriptScroll(lane)?.foldMoves(line, fits, rested)
   }, [open, bubble])
 
   const shown = useRef(drawn)

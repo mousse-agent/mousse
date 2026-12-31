@@ -71,8 +71,12 @@ function render(px: number) {
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   /** The middle of a reply's bubble, in page pixels, for a real pointer move. */
   point: (id: string) => { article(id).scrollIntoView({ block: 'center' }); const box = article(id).querySelector('.bot-bubble')!.getBoundingClientRect(); return { x: Math.round(box.left + 40), y: Math.round(box.top + box.height / 2) } },
-  /** Opens a reply's steps, under its time. */
-  openSteps: (id: string) => article(id).querySelector<HTMLButtonElement>('.bot-worked')!.click(),
+  /** Opens a reply's steps, under its time, until they rest. */
+  openSteps: async (id: string) => {
+    article(id).querySelector<HTMLButtonElement>('.bot-worked')!.click()
+    for (let index = 0; index < 2; index++) await frame()
+    await Promise.all(article(id).getAnimations({ subtree: true }).map((move) => move.finished))
+  },
   /** With them open: whether they are under the time, and whether the pointer finds a step's Open and each tool from corner to corner. */
   openedSteps: (id: string) => {
     const found = (button: HTMLElement) => { const box = button.getBoundingClientRect(); return [0.15, 0.5, 0.85].every((part) => button.contains(document.elementFromPoint(box.left + box.width * part, box.top + box.height * part))) }
@@ -130,6 +134,8 @@ function render(px: number) {
         }).map((button) => button.getAttribute('aria-label')),
         stepsReachable: (() => { const worked = article(id!).querySelector<HTMLElement>('.bot-worked'); if (!worked) return null; const box = worked.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !!hit && worked.contains(hit) })(),
         hasTime: !!article(id!).querySelector('.bot-bubble-time'),
+        /** How far the time it worked is from the bubble's left. */
+        stepsFrom: (() => { const worked = article(id!).querySelector('.bot-worked'); return worked ? Math.round(worked.getBoundingClientRect().left - article(id!).querySelector('.bot-bubble')!.getBoundingClientRect().left) : null })(),
         unreachable: shown.filter((button) => { const box = button.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !hit || !button.contains(hit) }).map((button) => button.getAttribute('aria-label'))
       } : {})
     }

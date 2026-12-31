@@ -150,10 +150,17 @@ async function main() {
     await until('qa.view().lit.length > 0', 'the newest message lit')
     await settle()
     const landedAtEnd = await view()
-    await execute('qa.reply(163)')
+    await execute('qa.reply(163, 16)')
     await until('Boolean(document.querySelector(\'[data-message-id="m163"]\'))', 'the next reply was drawn')
     await settle()
     const followedAfterLanding = await view()
+    // That reply's steps, opened: with them it is taller than the chat. Then closed.
+    await click('[data-turn-key="m163"] .bot-worked')
+    await settle()
+    const stepsOpen = await execute<{ reply: number; time: number; end: number; chat: number }>('qa.steps("m163")')
+    await click('[data-turn-key="m163"] .bot-worked')
+    await settle()
+    const stepsClosed = await view()
     await execute('qa.open("m9999")')
     await delay(1500)
     await settle()
@@ -197,7 +204,7 @@ async function main() {
     const pageErrors = await execute<string[]>('qa.errors()')
     const landing = { jumping, lit }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, boxed, pageErrors, rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ opened, tall, stopped, posted, postedView, readInto, folded, foldedLater, heading, stoppedEnd, stayedEnd, before, after, both, landed, landing, stayedLanding, reduced, windowed, landedAtEnd, followedAfterLanding, stepsOpen, stepsClosed, failedAtEnd, followedAfterFailed, belowReply, belowQuotes, typedWrap, typedWrapHeight, typedOnThreeLines, glided, glidedView, grown, measured, sent, boxed, pageErrors, rendererErrors }))
   } finally {
     window.destroy()
     server.close()

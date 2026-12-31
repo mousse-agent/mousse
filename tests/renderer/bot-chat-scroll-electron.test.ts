@@ -30,7 +30,7 @@ type Reply = { same: boolean; top: number | null }
 type Evidence = {
   opened: View; tall: Array<{ top: number | null }>; stopped: View; posted: Reply; postedView: View; readInto: Reply; folded: Reply; foldedLater: Reply
   heading: View; stoppedEnd: View; stayedEnd: View; before: { id: string; top: number } | null; after: number | null; both: View
-  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
+  landed: View; landing: { jumping: View; lit: boolean }; stayedLanding: View; reduced: View; windowed: View; landedAtEnd: View; followedAfterLanding: View; stepsOpen: { reply: number; time: number; end: number; chat: number }; stepsClosed: View; failedAtEnd: View; followedAfterFailed: View; belowReply: number; belowQuotes: number; typedWrap: View; typedWrapHeight: number; glided: number[]; glidedView: View; grown: Array<{ shows: number; top: number }>; measured: { tops: number[]; measured: number }; sent: number[]; boxed: number[]; typedOnThreeLines: View; pageErrors: string[]; rendererErrors: string[]
 }
 
 it('keeps a bot chat where its scroll controller puts it: a tall reply at its first line, a fold from below, the reader\'s wheel over Go to latest and a landing, a page above and a reply below together', async () => {
@@ -107,6 +107,13 @@ it('keeps a bot chat where its scroll controller puts it: a tall reply at its fi
       expect(next.fromEnd, all).toBeLessThan(2)
       expect(next.jump, all).toBeNull()
     }
+
+    // A new reply that is taller than the chat with its steps open: the steps are in view, and so is the time they are under.
+    expect(evidence.stepsOpen.reply, all).toBeLessThan(0)
+    expect(evidence.stepsOpen.time, all).toBeGreaterThanOrEqual(0)
+    expect(evidence.stepsOpen.end, all).toBeLessThanOrEqual(evidence.stepsOpen.chat)
+    expect(evidence.stepsClosed.fromEnd, all).toBeLessThan(2)
+    expect(evidence.stepsClosed.jump, all).toBeNull()
 
     // Folded, a message full of quotes leaves no empty space to scroll over under it.
     expect(Math.abs(evidence.belowQuotes - evidence.belowReply), all).toBeLessThanOrEqual(8)
