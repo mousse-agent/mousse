@@ -1,20 +1,20 @@
 /**
- * A bot's work on another computer, over two real daemons linked by Bridge: the bot's turn starts a thread there with its
- * own tools, and what that thread replies reaches the bot here, and through it the owner. Each side's model is scripted;
- * everything past it is the shipped code.
+ * A bot's work on another computer, over two real daemons (`MOUSSE_NET_HELPER=<mousse-helper>` runs it over the real
+ * network helper): the bot's turn starts a thread there with its own tools, and what that thread replies reaches the bot
+ * here, and through it the owner. Each side's model is scripted; everything past it is the shipped code.
  */
 import { randomUUID } from 'node:crypto'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { BotEngineHost } from '../../../../src/mms/bots/activation/BotEngine'
-import { botManifestDigest } from '../../../../src/mms/bots/grants/compile'
-import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../../../src/mms/harness/adapter'
-import { ProviderInstanceService } from '../../../../src/mms/harness/instanceMap'
-import type { MousseMainService } from '../../../../src/mms/MousseMainService'
-import { adapterDriver, testHarness } from '../../../../src/mms/run/testkit/harness'
-import type { BotDefinition } from '../../../../src/shared/bots/personal/definition'
-import { BOT_THREADS_PERMISSION } from '../../../../src/shared/bots/personal/manifest'
-import { callTool, type Mcp } from '../../../run/appToolVendorFixture'
-import { cleanupAll, linked } from './routerFixture'
+import type { BotEngineHost } from '../../../src/mms/bots/activation/BotEngine'
+import { botManifestDigest } from '../../../src/mms/bots/grants/compile'
+import type { AdapterHost, ProviderAdapter, TurnControl, TurnInput, TurnResult, TurnSink } from '../../../src/mms/harness/adapter'
+import { ProviderInstanceService } from '../../../src/mms/harness/instanceMap'
+import type { MousseMainService } from '../../../src/mms/MousseMainService'
+import { adapterDriver, testHarness } from '../../../src/mms/run/testkit/harness'
+import type { BotDefinition } from '../../../src/shared/bots/personal/definition'
+import { BOT_THREADS_PERMISSION } from '../../../src/shared/bots/personal/manifest'
+import { callTool, type Mcp } from '../../run/appToolVendorFixture'
+import { cleanupAll, linked } from '../../net/bridge/routed/routerFixture'
 
 vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 })
 afterEach(cleanupAll)
