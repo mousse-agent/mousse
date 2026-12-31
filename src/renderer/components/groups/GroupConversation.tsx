@@ -691,6 +691,7 @@ function wordsOf(row: HTMLElement): HTMLElement {
   return words?.hasChildNodes() ? words : (row.querySelector<HTMLElement>('.group-files') ?? row)
 }
 
+const NOBODY = { members: [], bots: [] }
 type TranscriptChannel = { groupId: string; channelId: string; name: string; myMemberId: string }
 
 /**
@@ -702,6 +703,7 @@ export function GroupTranscript({
   chatKey,
   channel,
   history,
+  people = NOBODY,
   mentionsOf,
   busy,
   empty,
@@ -720,6 +722,8 @@ export function GroupTranscript({
   chatKey: string
   channel: TranscriptChannel
   history: ShownHistory | undefined
+  /** Who is in the Group, for the words written here before the messages were read. */
+  people?: Pick<GroupInfo, 'members' | 'bots'>
   mentionsOf?: (message: GroupDisplayMessage) => readonly string[] | undefined
   busy?: boolean
   empty?: boolean
@@ -740,6 +744,7 @@ export function GroupTranscript({
   const log = useRef<HTMLDivElement>(null)
   const place = useRef(chat.place())
   const messages = history?.messages
+  const { members, bots } = history ?? people
   const outgoing = useStore(chat.outbox.store, (s) => s.channels.get(chatKey) ?? NONE)
   const written = useStore(chat.outbox.store, (s) => s.written)
   const questions = useMemo(() => groupQuestionsOf(messages ?? []), [messages])
@@ -861,7 +866,7 @@ export function GroupTranscript({
                 chatKey={chatKey}
                 groupId={channel.groupId}
                 channelId={channel.channelId}
-                group={{ myMemberId: channel.myMemberId, members: history?.members ?? [], bots: history?.bots ?? [] }}
+                group={{ myMemberId: channel.myMemberId, members, bots }}
                 message={message}
                 mentions={carried ?? mentionsOf?.(message)}
                 starts={place.starts}
@@ -876,7 +881,7 @@ export function GroupTranscript({
                 drafts={drafts}
                 files={files}
                 onSize={onSize}
-                onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members: history?.members ?? [], bots: history?.bots ?? [] })?.messageId)}
+                onShowQuote={(quote) => showMessageIn(log.current, quotedMessage(quote, visible.slice(0, index).map((r) => r.message), { members, bots })?.messageId)}
               />
             </Fragment>
           )
@@ -1123,6 +1128,7 @@ export function GroupConversation({
         chatKey={id}
         channel={{ groupId: group.groupId, channelId: channel.channelId, name: channel.name, myMemberId: group.myMemberId }}
         history={history && { ...history, members: group.members, bots: group.bots }}
+        people={group}
         mentionsOf={mentionsOf}
         empty={status === 'ready' && !!history}
         onReply={canPost ? handleReply : undefined}

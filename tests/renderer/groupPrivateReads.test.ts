@@ -443,6 +443,7 @@ it('opens a new conversation with the words just sent, before its list was read 
   expect(document.activeElement).toBe(box('Reply privately'))
   expect(lists()).toBe(before + 1)
   const [row] = rows()
+  expect(row!.querySelector('.chat-avatar')?.textContent).toBe('P')
   await listed()
   await until(() => expect(times('groups.private.open atlas')).toBeGreaterThan(0))
   await settle()
@@ -453,6 +454,16 @@ it('opens a new conversation with the words just sent, before its list was read 
   expect(said.filter((text) => text.includes(GONE))).toEqual([])
   // From the first look on, the words were there.
   expect(said.filter((text) => text && !text.includes('Friday at ten?'))).toEqual([])
+})
+
+it('shows who wrote in a channel before its messages were read', async () => {
+  held.set('groups.open atlas', new Promise(() => {}))
+  await start()
+  await openDesign()
+  await type('Message #design', 'Good morning')
+  await enter('Message #design')
+  await until(() => expect(host.querySelector('article')?.textContent).toContain('Good morning'))
+  expect(host.querySelector('article .chat-avatar')?.textContent).toBe('P')
 })
 
 it('names no readers of a new conversation from before they changed', async () => {

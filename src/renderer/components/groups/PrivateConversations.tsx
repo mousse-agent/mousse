@@ -642,6 +642,7 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
         chatKey={id}
         channel={{ groupId, channelId: conversationId, name: channel.name, myMemberId }}
         history={history && { ...history, members: group.members, bots: group.bots }}
+        people={group}
         label="Private messages"
         busy={!page && !failed}
         under={under}
