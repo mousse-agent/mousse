@@ -112,7 +112,12 @@ export function PillVoiceWave({ state, levels, height, mirrored }: {
           last = now
           draw()
         }
-        if (melted && pose === 'muted') return
+        if (melted && pose === 'muted') {
+          // Late frames can leave some light: the picture that stays is the muted one.
+          light.hold([])
+          draw()
+          return
+        }
         if (melted && pose === 'listening') timer = setTimeout(() => { frame = requestAnimationFrame(tick) }, DRIFT_MS - FRAME_MS)
         else frame = requestAnimationFrame(tick)
       }
