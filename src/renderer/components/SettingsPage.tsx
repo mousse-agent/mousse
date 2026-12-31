@@ -128,7 +128,7 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
   const contentRef = useRef<HTMLDivElement>(null)
   const noteRef = useRef<HTMLParagraphElement>(null)
   const needsOptions = activeSection === 'agents' || activeSection === 'labs' || activeSection === 'integrations'
-  const settingsReady = Boolean(settings && (!needsOptions || options))
+  const settingsReady = settings !== null && (!needsOptions || options !== null)
   useEffect(() => {
     const root = contentRef.current
     if (!pendingAnchor || !settingsReady || !root) return
@@ -451,43 +451,23 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
     </nav>
   )
 
-  if (!settings || (needsOptions && !options)) {
-    const error = loadError ?? (needsOptions && optionsFailed ? 'Could not load model choices.' : null)
-    return (
-      <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
-        {settingsOpen && <ChatWallpaper on="page" />}
-        {settingsHeader}
-        <div className="settings-body">
-          {settingsNav}
-          <div className="settings-pane">
-            <div className="settings-status">
-              {error ? (
-                <>
-                  <p className="settings-error">{error}</p>
-                  <button type="button" className="settings-retry-btn" onClick={loadError ? loadSettings : () => setRetry((value) => value + 1)}>
-                    Retry
-                  </button>
-                </>
-              ) : (
-                <DelayedLoader label="Loading settings" />
-              )}
-            </div>
-          </div>
+  const error = loadError ?? (needsOptions && optionsFailed ? 'Could not load model choices.' : null)
+  const pane = !settingsReady
+    ? (
+        <div className="settings-status">
+          {error ? (
+            <>
+              <p className="settings-error">{error}</p>
+              <button type="button" className="settings-retry-btn" onClick={loadError ? loadSettings : () => setRetry((value) => value + 1)}>
+                Retry
+              </button>
+            </>
+          ) : (
+            <DelayedLoader label="Loading settings" />
+          )}
         </div>
-      </div>
-    )
-  }
-
-  return (
-    <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
-      {settingsOpen && <ChatWallpaper on="page" />}
-      {settingsOpen && <ChatWallpaper on="preview" />}
-      {settingsHeader}
-
-      <div className="settings-body">
-        {settingsNav}
-
-        <div className="settings-pane">
+      )
+    : (
         <div className="settings-content" key={activeSection} ref={contentRef}>
           {/* Devices draws its own title row: whose devices these are, and Add a device. */}
           {activeSection !== 'connections' && <SettingsPageTitle title={activeSectionLabel} />}
@@ -582,7 +562,16 @@ function ProfileSettingsPage({ profileId }: { profileId: string }) {
           </section>
           )}
         </div>
-        </div>
+      )
+
+  return (
+    <div data-mousse="settings" data-mousse-guarded={themeGuarded} className="settings-page overlay-page" hidden={!settingsOpen} data-page-hue={activeSectionInfo.hue}>
+      {settingsOpen && <ChatWallpaper on="page" />}
+      {settingsReady && <ChatWallpaper on="preview" />}
+      {settingsHeader}
+      <div className="settings-body">
+        {settingsNav}
+        <div className="settings-pane">{pane}</div>
       </div>
     </div>
   )
