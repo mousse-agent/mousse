@@ -1727,9 +1727,8 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
   }, [bot.id, newestSeq, store, unreachable, loaded])
 
   // Every scroll of the transcript goes through one controller (useBotTranscriptScroll.ts): it follows the end, or
-  // holds the row the reader is looking at through every change above or below it. A message the owner sends from
-  // here always goes to the end, as in a messenger; scrolled up, a new reply leaves the reader where they are and Go to
-  // latest says New message.
+  // holds the row the reader is looking at through every change above or below it. Scrolled up, a message the owner
+  // sends from here and the reply to it leave them where they are, and Go to latest says New message once it is there.
   const newest = messages.at(-1)
   const scroll = useBotTranscriptScroll(transcript, { botId: bot.id, lastSeq, newestReply: newest?.author === 'bot' ? newest.id : undefined, sent: pending.length })
   const { away, unseen, landing, toEnd } = scroll
