@@ -194,6 +194,7 @@ import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
+import { ReportingElsewhere } from './groups/reporting/ReportingElsewhere'
 import { ReportingLines } from './groups/reporting/ReportingLines'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
@@ -501,6 +502,7 @@ export class MmsProfileServices {
   readonly channelSchedules: ChannelSchedules
   /** Who reports to whom among this person's bots in each Group. */
   readonly reportingLines: ReportingLines
+  private readonly reportingElsewhere: ReportingElsewhere
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
   readonly computerResponders: ComputerResponders
   /** What another of the person's computers may ask for here. */
@@ -2045,6 +2047,7 @@ export class MmsProfileServices {
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
       if (reason === 'list' && this.started && !this.requests.stopping) {
         this.groupResponders.wake()
+        void this.reportingElsewhere.refresh()
         this.scheduled.channels.ready()
       }
       this.accountDevices?.handleGroupChanged(reason)
@@ -2067,7 +2070,10 @@ export class MmsProfileServices {
       botAnswers: id => responderAnswerState(harness, personalRoute(id)),
       drafts: answerMemory && profileDrafts(this.profileId, answerMemory, personalRoute, approvalDraftModel(harness)),
       chat: this.personalBots.service,
-      admitted: binding => this.groupResponders.admitted(binding),
+      admitted: async (binding) => {
+        await this.groupResponders.admitted(binding)
+        void this.reportingElsewhere.refresh()
+      },
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {
@@ -2187,7 +2193,11 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       codec: createSecretCodec,
       here: (groupId) => this.groupResponders.here().flatMap((bot) => (bot.groupId === groupId ? [bot.botId] : [])),
-      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+      changed: (groupId, here) => {
+        this.groupResponders.permissionsChanged(groupId)
+        // The owner's other computers read them again.
+        if (here) this.groupsMark.moved()
+      }
     })
     // A remembered owner is enough to hold an unsent draft, but starting a public reply also
     // requires the live sign-in to agree. Nothing from the retired personal bridge is loaded.
@@ -2244,12 +2254,25 @@ export class MmsProfileServices {
       responders: this.groupResponders,
       joined: (spaceId) => this.groups.joinedHere(spaceId),
       // Only of a signed-in person: another computer is theirs by their Mousse ID.
-      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined)
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
+      reporting: (groupId) => this.reportingLines.told(groupId)
     })
     this.computerResponders = new ComputerResponders({
       local: this.groupResponders,
       account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
       computers: () => this.botRouter?.otherComputers?.() ?? [],
+      paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
+      spaceOf: (groupId) => managedHosted.spaceOf(groupId),
+      call: (node, method, params, options) => {
+        if (!this.bridgeService) throw new DomainRpcError('peer_offline', 'Networking is unavailable.')
+        return this.bridgeService.callComputerGroup(node as NodeId, method, params, options)
+      }
+    })
+    this.reportingElsewhere = new ReportingElsewhere({
+      learned: (account, groupId, device, said) => this.reportingLines.learned(account, groupId, device, said),
+      groups: () => [...new Set(this.groupResponders.here().map(({ groupId }) => groupId))],
+      account: () => (spacesTransport.linked() ? groupsOwnerNow() : undefined),
+      computers: () => (this.botRouter?.otherComputers?.() ?? []).map(({ node }) => node),
       paired: (node) => this.netEngine.accountComputerPairing(node as NodeId),
       spaceOf: (groupId) => managedHosted.spaceOf(groupId),
       call: (node, method, params, options) => {
@@ -4583,6 +4606,7 @@ export class MmsProfileServices {
   groupsMovedOn(node: NodeId): boolean {
     if (!this.groupsMark.shared(node)) return false
     this.managedHosted?.heard()
+    void this.reportingElsewhere?.refresh(node)
     this.events.emit({
       channel: 'protocol:event',
       data: { type: 'ui.notify', data: { kind: 'groups.bots', node, profileId: this.profileId } }
