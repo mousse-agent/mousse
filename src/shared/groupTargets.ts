@@ -48,7 +48,8 @@ export type GroupItemChange = { version: number; item: GroupItem; before?: Group
 
 /** `after`: only what changed since that version. */
 export type GroupItemQuery = { groupId: string; channelId?: string; botId?: string; after?: number }
-export type GroupItemPage = { version: number; items: GroupItem[] }
+/** `unread`: it may read other channels too, and could be given nothing of them now. */
+export type GroupItemPage = { version: number; items: GroupItem[]; unread?: true }
 
 /** `opId`: repeated after a lost answer, it makes one item. */
 export type GroupItemNew = {
@@ -81,8 +82,11 @@ export type GroupItemAsk = { ask: string | 'owner' }
  * holds. The bot that made the Group has its owner's say here (`GroupCreators`) in one that the owner's own words began
  * (`owner`), and in one that goes on, within its limits, with the result of work it gave in a chain they or their live
  * schedule began (`continued`). Left out, as when another bot only asks it something: it has not.
+ *
+ * `carries` is called right before anything of another channel is given, also that nothing is there. True: what is made of it
+ * goes out only to the readers it was checked for. False or left out: the bot gets its own channel alone.
  */
-export type GroupItemTurn = { begun?: { by: 'owner' | 'continued'; still(): boolean } }
+export type GroupItemTurn = { begun?: { by: 'owner' | 'continued'; still(): boolean }; carries?(): boolean }
 
 /**
  * For the other parts of a Group setup. `by` is the bot that asks, by its ID in the Group: each call reads again whether

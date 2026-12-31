@@ -64,6 +64,7 @@ const REFUSED: Record<string, string> = {
   limit: 'This Group has as many targets and tasks as it can hold.'
 }
 const NOT_NOW = 'Targets and tasks can’t be read or saved right now. Say so, and do not claim that something was saved.'
+const UNREAD = 'Only this channel’s are here. Those of other channels can’t be read for this answer. If they matter to it, say so.'
 const NEW_ONLY = ['kind', 'botId', 'under', 'measure'] as const
 
 const error = (text: string): ToolOutcome => ({ text, isError: true })
@@ -105,7 +106,7 @@ export function groupTargetTools(source: () => GroupTargetsToolHost | undefined)
       const items = page.items.filter(({ state }) => closed === true || after !== undefined || (state !== 'done' && state !== 'dropped'))
       const from = Math.max(0, Number(skip) || 0)
       const left = items.length - from - ALL
-      return json({ note, you: by, version: page.version, items: items.slice(from, from + ALL), ...(left > 0 ? { left } : {}) })
+      return json({ note, you: by, version: page.version, items: items.slice(from, from + ALL), ...(page.unread ? { unread: UNREAD } : {}), ...(left > 0 ? { left } : {}) })
     }),
     tool('group_targets_save', 'Update targets and tasks', async (args, targets, turn) => {
       const { groupId, by, activationId } = turn

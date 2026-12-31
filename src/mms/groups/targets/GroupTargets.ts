@@ -55,7 +55,8 @@ const ID = /^[a-f0-9]{32}$/
  *
  * - They begin with the owner's yes to a setup (`setUp`). Before that no bot has any here.
  * - A bot reads the items of the channel it answers in, as everyone there may hear them. Those of another channel it reads
- *   only through a view, and only `setUp` makes one. No tool or protocol method reaches `setUp`.
+ *   only through a view, and only `setUp` makes one. No tool or protocol method reaches `setUp`. Whatever lets it read those,
+ *   it gets them only where its answer is held to the readers it was checked for (`GroupItemTurn.carries`).
  * - A bot moves its own items and adds tasks for itself. For another bot, the reporting lines decide (`manages`).
  * - The bot that made the Group for its owner (`creator`) reads, adds and changes those of all their bots there, without a
  *   view or a reporting line, but only in a turn that the owner's own words began, or that is proven to go on with the
@@ -80,9 +81,10 @@ export class GroupTargets implements GroupTargetsPort {
   async list(by: string, { groupId, channelId, botId, after = 0 }: GroupItemQuery, turn?: GroupItemTurn): Promise<GroupItemPage> {
     const reader = await this.reader(by, groupId, turn)
     const kept = reader.kept()
+    const unread = reader.elsewhere(kept) === 'closed'
     const items = kept.items.filter((item) => reader.reads(kept, item.channelId) && item.changedAt > after &&
       (channelId === undefined || item.channelId === channelId) && (botId === undefined || item.botId === botId))
-    return { version: kept.version, items: items.map((item) => reader.shown(kept, item)) }
+    return { version: kept.version, items: items.map((item) => reader.shown(kept, item)), ...(unread ? { unread: true as const } : {}) }
   }
 
   async create(by: string, asked: GroupItemNew, turn?: GroupItemTurn): Promise<{ itemId: string } | GroupItemAsk> {
@@ -222,6 +224,17 @@ export class GroupTargets implements GroupTargetsPort {
     }
   }
 
+  /**
+   * Another one with every change of the views a bot has, and undefined without any. Words made from one go out only while it
+   * is the same. Throws while that can't be told.
+   */
+  pin(groupId: string, botId: string): string | undefined {
+    const account = this.mine()
+    const kept = this.has(groupId) ? this.store.load(account, groupId) : undefined
+    const channels = kept?.views.filter((view) => view.botId === botId).map(({ channelId }) => channelId).sort()
+    return channels?.length ? digest(kept!.memberId, channels) : undefined
+  }
+
   /** This profile left or deleted that Group: all of it goes, whichever account's it is. */
   left(groupId: string): void {
     this.store.deleteGroup(groupId)
@@ -246,13 +259,19 @@ export class GroupTargets implements GroupTargetsPort {
     const viewed = [...views.filter(({ botId }) => botId === by), ...(proof ? items : [])].map(({ channelId }) => channelId)
     const { bots, channels } = await this.working(groupId, memberId, [{ botId: by, channelId: home }], viewed)
     if (!bots.has(by)) throw refusal('access_denied')
-    const reads = (now: KeptTargets, channelId: string) =>
-      channelId === home || (channels.has(channelId) && (says() || now.views.some((view) => view.botId === by && view.channelId === channelId)))
+    const may = (now: KeptTargets, channelId: string) =>
+      channels.has(channelId) && (says() || now.views.some((view) => view.botId === by && view.channelId === channelId))
+    // Asked last, right before what it is asked for is given: from then on the answer is held to its readers.
+    const carries = () => turn?.carries?.() === true
+    const reads = (now: KeptTargets, channelId: string) => channelId === home || (may(now, channelId) && carries())
     return {
       kept,
       memberId,
       says,
       reads,
+      /** Of all other channels at once, as a list also tells what is not there. `none`: it may read no other one. */
+      elsewhere: (now: KeptTargets): 'none' | 'open' | 'closed' =>
+        !says() && !viewed.some((channelId) => channelId !== home && may(now, channelId)) ? 'none' : carries() ? 'open' : 'closed',
       find: (now: KeptTargets, itemId: string): KeptItem => {
         const item = now.items.find((one) => one.itemId === itemId)
         // One it may not read and one that is not there sound the same.
