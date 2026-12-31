@@ -156,7 +156,9 @@ export function speechPlug(id: SpeechProviderId, router: OpenRouterVoices, liste
   const offered = [...live, ...models.filter(({ can }) => !live.some((row) => can.listen ? row.can.listen : row.can.speak))]
   const abilities = new Map(offered.map((model) => [model.id, model.can]))
   // Keep trying saved speaking choices. Send recordings only to models known to transcribe.
-  const unlisted: VoiceAbility = listed && models.some((model) => model.can.speak) ? { speak: UNSAID_VOICE_ABILITY.speak } : {}
+  // ElevenLabs requires a voice ID and shares account voices across its speaking models.
+  const speaker = listed && models.find((model) => model.can.speak)?.can.speak
+  const unlisted: VoiceAbility = speaker ? { speak: id === 'speech-elevenlabs' ? speaker : UNSAID_VOICE_ABILITY.speak } : {}
   const can = (model: string) => abilities.get(model) ?? (id === 'speech-openrouter' ? router.can(model) : unlisted)
   const standard = openAiVoicePlug(can, () => offered)
   return {
