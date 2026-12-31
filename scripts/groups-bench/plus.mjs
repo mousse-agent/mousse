@@ -52,7 +52,9 @@ export class Plus {
   /** `people`: the names of the accounts it has. */
   constructor({ people }) {
     this.issuer = makeIssuer()
-    this.accounts = new Map(people.map((name) => [name, { name, id: randomBytes(16), personRefs: new Map() }]))
+    this.accounts = new Map(people.map((name) => [name, { name, id: randomBytes(16), personRefs: new Map(), revision: 1 }]))
+    /** The pictures of its accounts, by the SHA-256 of their bytes. */
+    this.pictures = new Map()
     this.links = new Map()
     this.endpoints = new Map()
     this.tokens = new Map()
@@ -75,6 +77,9 @@ export class Plus {
       request.on('data', (part) => body.push(part)).on('end', async () => {
         let status = 200
         let answer
+        const picture = this.pictures.get(/^\/v1\/avatars\/([0-9a-f]{64})\.webp$/.exec(request.url)?.[1])
+        // Anybody may load one, as a browser does.
+        if (request.method === 'GET' && picture) return response.writeHead(200, { 'content-type': 'image/webp', 'content-length': picture.length, connection: 'close' }).end(picture)
         try {
           answer = await this.answer(request, Buffer.concat(body))
         } catch (error) {
@@ -116,6 +121,11 @@ export class Plus {
     if (!endpoint) throw new Refused(401, 'unauthorized')
     this.requests.push({ from: endpoint.name, path: url })
     if (method === 'GET' && url === '/v1/account') return map({ 1: 1, 2: 'free', 3: now() + 86_400, 4: endpoint.id, 5: this.endpoints.size, 6: endpoint.account.id })
+    if (method === 'GET' && url === '/v1/account/profile') {
+      const { name, picture, revision } = endpoint.account
+      return map({ 1: name.toLowerCase(), 2: picture ?? this.notChosen, 3: revision })
+    }
+    if (method === 'GET' && url === '/v1/avatars/defaults') return map({ 1: this.notChosen ? [map({ 1: 'lilac', 2: this.notChosen })] : [] })
     if (method === 'GET' && url === '/v1/usage') {
       const pool = map({ 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 })
       return map({ 1: now(), 2: now() + 86_400, 3: pool, 4: pool })
@@ -159,6 +169,19 @@ export class Plus {
     const token = randomBytes(32).toString('base64url')
     this.tokens.set(token, endpoint(record))
     return map({ 1: token, 2: now() + 3600 })
+  }
+
+  /** The address of a picture that is there from now on. */
+  keepPicture(bytes) {
+    const name = sha256(bytes).toString('hex')
+    this.pictures.set(name, bytes)
+    return `${this.url}/v1/avatars/${name}.webp`
+  }
+  /** What a person does on the website: chooses their picture. */
+  choosePicture(person, bytes) {
+    const account = this.accounts.get(person)
+    account.picture = this.keepPicture(bytes)
+    account.revision++
   }
 
   /** What a person does on the website: lets the device that shows this code into their account. */
