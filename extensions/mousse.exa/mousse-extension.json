@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "id": "mousse.exa",
+  "name": "Exa Search",
+  "version": "1.0.0",
+  "publisher": "mousse",
+  "description": "Search the web with Exa using one or more named API keys and automatic failover.",
+  "highlights": [
+    "Powers Mousse's built-in web search with Exa",
+    "Supports multiple named API keys with ordered failover",
+    "Remembers spent keys across threads and app restarts"
+  ],
+  "engines": {
+    "mousse": ">=0.4.2"
+  },
+  "permissions": [
+    "mcp:local-process",
+    "secrets"
+  ],
+  "contributes": {
+    "settings": [
+      {
+        "key": "apiKeys",
+        "label": "API keys",
+        "kind": "secretPool",
+        "description": "Named Exa API keys tried in order. Mousse skips keys whose budget is spent.",
+        "required": true
+      }
+    ],
+    "mcpServers": [
+      {
+        "id": "search",
+        "name": "Exa Search",
+        "transport": "stdio",
+        "private": true,
+        "command": "${extensionRoot}/bin/exa-search.mjs"
+      }
+    ],
+    "searchProviders": [
+      {
+        "id": "exa",
+        "name": "Exa",
+        "server": "search",
+        "protocolVersion": 1,
+        "keyPool": "apiKeys",
+        "local": false,
+        "destinations": [
+          "https://api.exa.ai"
+        ]
+      }
+    ]
+  }
+}

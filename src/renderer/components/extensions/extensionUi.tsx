@@ -91,7 +91,7 @@ export function extensionStatusLine(summary: ExtensionSummary): StatusLine {
   const wrong = problem?.tone === 'bad' ? problem : stoppedAccounts(summary.accounts) ?? problem
   if (wrong) return wrong
   const missing = missingSettingsOf(summary)
-  if (missing.length > 0) return { text: missing.some((setting) => setting.kind === 'accounts' || setting.kind === 'secret') ? 'Not connected yet' : 'Not set up yet' }
+  if (missing.length > 0) return { text: missing.some((setting) => setting.kind === 'accounts' || setting.kind === 'secret' || setting.kind === 'secretPool') ? 'Not connected yet' : 'Not set up yet' }
   const { accounts, record } = summary
   if (accounts.length > 0) return { text: accounts.length === 1 ? accounts[0]!.email : `${accounts.length} accounts` }
   return { text: record.manifest.description ?? `Made by ${summary.publisherName ?? record.manifest.publisher}` }
