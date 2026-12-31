@@ -21,8 +21,6 @@ const brings = (change: GroupChangeRequest, { text, answer }: GroupMessage): boo
   : change.kind === 'answer' && (change.input.answer
     ? answer?.state === 'chosen' && answer.message?.messageId === change.input.answer.messageId
     : answer?.state === 'none')
-/** The Group's own server is behind, which its owner can change at any time. */
-const passes = (code: unknown) => GROUP_SEND_PASSING.has(code) || code === 'server_update_required'
 
 /**
  * Edits and removals of messages, and the answers people choose, from the moment a person asks for one until the
@@ -152,7 +150,7 @@ export class MessageChanges {
       result = await this.send(entry, () => !this.closed && this.owner() === entry.owner)
     } catch (error) {
       const code = (error as { code?: string } | null)?.code
-      if (code === 'withdrawn' || passes(code)) return false
+      if (code === 'withdrawn' || GROUP_SEND_PASSING.has(code)) return false
       this.refuse(entry, code!)
       return true
     } finally {

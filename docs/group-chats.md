@@ -81,8 +81,10 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
 - Once the live updates are back, the details of the Group are read if its revision changed, and its unread counts if
   another of its channels has new messages. After access was refused twice within a minute, Mousse waits until the list
   of Groups changes or the window comes back.
-- A Group whose server is too old for this app is listed as `unreachable` with `server_update_required`. Its row says
-  "Needs an update", what this computer kept of it stays shown, and what was being written or waits to be sent stays too.
+- When the server of a Group is too old for this app, its live updates are refused with `server_update_required`. Its row
+  says "Needs an update" and the channel that its server needs one. What this computer kept of it stays shown. A message
+  waits as long as it takes and goes out by itself after the update. When this app is the older side (`update_required`),
+  the row says "Update Mousse". Both end by themselves when the live updates start.
 - A window also watches the listed Groups it does not show (`src/renderer/stores/otherGroups.ts`), one after another and
   after the one on screen. Each word about one has its unread counts read once.
 - An open ownership offer is looked at when a message arrives, and once when its time is over.
@@ -145,6 +147,8 @@ the other one, and nothing is ever joined together from parts. MMS keeps its cop
   messages** below the Groups, to copy or remove. They never move to another Group, nor to
   a new membership in the same one.
   A message given up in a channel that is not open shows a notice.
+- A message refused because the Group's server needs an update is not given up, nor are those written after it in its
+  channel, however long that and the update take.
 - The server's copy replaces a pending message by its message ID. If the receipt is lost,
   the Groups client checks the messages it reads against the IDs it saved before sending.
   A match confirms delivery even if the original send later times out. The same words
