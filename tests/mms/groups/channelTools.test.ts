@@ -137,6 +137,30 @@ it('gives nothing to another personal bot in its place', async () => {
   expect(await tools.forTurn({ ...bot, mousseBotId: 'other' }, access(), true)).toBeUndefined()
 })
 
+it('takes a tool away without the Group or its server, and gives none that way', async () => {
+  const { version } = await open().save(change({ tools: [plain(READ), plain(SEND)] }))
+  const away = open({ groups: { call: async () => { throw new Error('offline') } } as never })
+  listed = []
+  await expect(away.save(change({ opId: hex(901), expectedVersion: version, tools: [{ ...plain(READ), tool: 'other' }], removing: true }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(away.save(change({ opId: hex(902), expectedVersion: version, tools: [{ ...plain(READ), digest: 'c'.repeat(64) }], removing: true }))).rejects.toMatchObject({ code: 'invalid_params' })
+  await expect(away.save(change({ opId: hex(903), expectedVersion: hex(1), tools: [], removing: true }))).rejects.toMatchObject({ code: 'stale_revision' })
+  expect(away.version(bot)).toBe(version)
+  await away.save(change({ opId: hex(904), expectedVersion: version, tools: [plain(SEND)], removing: true }))
+  listed = [READ, SEND]
+  expect(await holds(open())).toBe(false)
+  expect(await holds(open(), true, SEND)).toBe(true)
+})
+
+it('takes one away under other readers without giving them the rest', async () => {
+  const tools = open()
+  const { version } = await tools.save(change({ tools: [plain(READ), plain(SEND)] }))
+  readers = [ME, ANN]
+  await tools.save(change({ opId: hex(901), expectedVersion: version, tools: [plain(SEND)], removing: true }))
+  expect(await holds(tools, true, SEND)).toBe(false)
+  readers = [ME]
+  expect(await holds(tools, true, SEND)).toBe(true)
+})
+
 it('does a repeated change once, and never brings back what was taken away since', async () => {
   const tools = open()
   const first = await tools.save(change())
@@ -283,5 +307,5 @@ it('is read and changed by a local window alone, and giving a tool needs the sys
   await expect(domains.dispatch(from({}), 'groups.channelTools.save', { ...change(), mousseBotId: 'x' })).rejects.toMatchObject({ code: 'invalid_params' })
   await expect(domains.dispatch(from({}), 'groups.channelTools.save', change())).resolves.toEqual({ version: 'v' })
   expect(needsSystemConsent('groups.channelTools.save', change())).toBe(true)
-  expect(needsSystemConsent('groups.channelTools.save', change({ tools: [] }))).toBe(false)
+  await expect(domains.dispatch(from({}), 'groups.channelTools.save', { ...change(), removing: false })).rejects.toMatchObject({ code: 'invalid_params' })
 })

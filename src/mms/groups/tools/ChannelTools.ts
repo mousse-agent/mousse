@@ -154,7 +154,10 @@ export class ChannelTools {
 
   /** The owner's choice in a local window. */
   async save(change: GroupToolsChange): Promise<{ version: string }> {
-    return this.change(change, () => this.deps.owner() === change.account, () => ({ readers: change.readers, tools: change.tools, expected: change.expectedVersion }))
+    const still = () => this.deps.owner() === change.account
+    // What stays keeps the readers it was given for, whoever reads now.
+    if (change.removing) return this.change(change, still, (kept) => ({ readers: kept?.readers ?? change.readers, tools: change.tools, expected: change.expectedVersion }), true)
+    return this.change(change, still, () => ({ readers: change.readers, tools: change.tools, expected: change.expectedVersion }))
   }
 
   /**
@@ -173,9 +176,10 @@ export class ChannelTools {
   private async change(
     asked: Pick<GroupToolsChange, 'groupId' | 'channelId' | 'memberId' | 'botId' | 'account' | 'opId' | 'tools'>,
     still: () => boolean,
-    next: (kept: Kept | undefined) => { readers: string; tools: Granted[]; expected: string | null }
+    next: (kept: Kept | undefined) => { readers: string; tools: Granted[]; expected: string | null },
+    removing = false
   ): Promise<{ version: string }> {
-    const { bot, access } = await this.at(asked)
+    const { bot, access } = removing ? { bot: this.here(asked), access: undefined } : await this.at(asked)
     if (bot.account !== asked.account) throw refusal('access_denied')
     // Nothing waits from here to the write, so what is checked is what is kept.
     const kept = this.kept(bot)
@@ -193,6 +197,7 @@ export class ChannelTools {
     const agreed = new Set(kept?.readers === readers ? kept.tools.map((tool) => `${nameOf(tool)}::${tool.digest}`) : [])
     const added = tools.filter((tool) => !agreed.has(`${nameOf(tool)}::${tool.digest}`))
     if (added.length) {
+      if (!access) throw refusal('invalid_params')
       if (readers !== readersDigest(readersOf(access))) throw refusal('readers_changed', 'Other people read this channel. Choose its tools in the bot’s settings.')
       for (const tool of added) {
         const live = this.deps.catalogue.find(tool.serverId, tool.tool)
@@ -234,11 +239,16 @@ export class ChannelTools {
     const listed = info.bots.find((one) => one.botId === botId)
     if (info.myMemberId !== memberId || listed?.ownerMemberId !== memberId) throw refusal('access_denied')
     if (!(channel.isGeneral || channel.botIds.includes(botId))) throw refusal('not_found')
+    return { bot: this.here({ groupId, channelId, memberId, botId }), access: { info, channel } }
+  }
+
+  /** The bot as this computer runs it, without asking the Group. */
+  private here({ groupId, channelId, memberId, botId }: Pick<GroupToolsChange, 'groupId' | 'channelId' | 'memberId' | 'botId'>): ToolsBot {
     const bot = this.deps.bot(groupId, channelId, botId)
     // Just added, it may not run here yet.
     if (!bot) throw refusal('cannot_check')
-    if (bot.account !== account || bot.memberId !== memberId) throw refusal('access_denied')
-    return { bot, access: { info, channel } }
+    if (bot.account !== this.deps.owner() || bot.memberId !== memberId) throw refusal('access_denied')
+    return bot
   }
 
   private fileOf({ account, groupId, channelId, botId }: ToolsBot): string {

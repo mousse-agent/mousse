@@ -40,7 +40,9 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
     const ask = ++asks.current
     try {
       const now = await request('groups.channelTools.list', { groupId, channelId, memberId, botId: bot.botId })
-      if (ask === asks.current) setListed(now)
+      if (ask !== asks.current) return
+      setListed(now)
+      setError(undefined)
     } catch (failure) {
       if (ask === asks.current) setError(why((failure as { code?: unknown } | null)?.code))
     }
@@ -51,7 +53,7 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
     return () => void asks.current++
   }, [load, revision, online])
 
-  const save = async (tools: Tools) => {
+  const save = async (tools: Tools, removing?: true) => {
     if (!listed) return
     setBusy(true)
     setError(undefined)
@@ -59,7 +61,7 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
     try {
       await request('groups.channelTools.save', {
         groupId, channelId, memberId, botId: bot.botId, account: listed.account, opId: crypto.randomUUID().replaceAll('-', ''),
-        expectedVersion: listed.bot.version ?? null, readers: listed.readers, tools: plain(tools)
+        expectedVersion: listed.bot.version ?? null, readers: listed.readers, tools: plain(tools), ...(removing ? { removing } : {})
       })
     } catch (failure) {
       failed = why((failure as { code?: unknown } | null)?.code)
@@ -86,7 +88,7 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
       {changed && (
         <div className="group-agent-notice" role="alert">
           <p>Other people read this channel now, so these are off.</p>
-          <button type="button" className="settings-btn" disabled={locked} onClick={() => void save([])}>Remove all</button>
+          <button type="button" className="settings-btn" disabled={busy} onClick={() => void save([], true)}>Remove all</button>
           <button type="button" className="settings-btn" disabled={locked} onClick={() => void save(tools.filter(({ state }) => state === 'on'))}>Turn on again</button>
         </div>
       )}
@@ -98,8 +100,8 @@ export function GroupBotTools({ view, bot, onBack }: { view: GroupView; bot: Gro
           {...(tool.state === 'on' ? {} : { status: { text: tool.state === 'changed' ? 'Changed, add it again' : 'Not available', tone: 'warn' as const } })}
         >
           {!changed && (
-            <button type="button" className="settings-icon-btn" title="Remove" aria-label={`Remove ${tool.tool}`} disabled={locked}
-              onClick={() => void save(tools.filter((one) => one !== tool))}>
+            <button type="button" className="settings-icon-btn" title="Remove" aria-label={`Remove ${tool.tool} of ${tool.serverName}`} disabled={busy}
+              onClick={() => void save(tools.filter((one) => one !== tool), true)}>
               <X size={14} aria-hidden />
             </button>
           )}

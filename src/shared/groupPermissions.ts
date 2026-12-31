@@ -393,10 +393,10 @@ export const GROUP_CONSENT_METHODS: ReadonlySet<string> = new Set([
  * no, or an end, gives nobody anything. Whatever is not exactly that needs it.
  */
 export function needsSystemConsent(method: string, params: unknown): boolean {
-  const { decision, yes, tools } = (params ?? {}) as { decision?: unknown; yes?: unknown; tools?: unknown }
+  const { decision, yes, removing } = (params ?? {}) as { decision?: unknown; yes?: unknown; removing?: unknown }
   if (method === 'groups.approvals.end') return false
-  // Everything is taken away.
-  if (method === 'groups.channelTools.save') return !(Array.isArray(tools) && !tools.length)
+  // The service refuses one that says so and would still give a tool.
+  if (method === 'groups.channelTools.save') return removing !== true
   if (method === 'groups.approvals.decide') return decision !== 'reject'
   if (method === 'groups.requests.confirm' || method === 'groups.rights.agree') return yes !== false
   return GROUP_CONSENT_METHODS.has(method)

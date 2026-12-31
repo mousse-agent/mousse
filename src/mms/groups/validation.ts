@@ -1040,7 +1040,7 @@ const toolsInputs = {
   'groups.channelTools.save': exact({
     ...responderPlace, account, botId: id, opId: id, expectedVersion: (v) => v === null || id(v), readers: digest,
     tools: (v) => Array.isArray(v) && v.length <= MAX_GROUP_TOOLS && v.every(groupTool)
-  })
+  }, { removing: (v) => v === true })
 } satisfies Record<keyof GroupToolsCalls, Rule>
 export const validToolsInput = <M extends keyof GroupToolsCalls>(method: M, value: unknown): value is GroupToolsCalls[M][0] =>
   toolsInputs[method](value)
