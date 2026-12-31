@@ -2188,14 +2188,15 @@ export class BotStore {
 
   /**
    * The newest turn of the bot's own chat, in the order they were made (two made in the same millisecond keep it): none
-   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`). Nor one a usage limit stopped that comes
-   * again another way: a notice (`noticeAgain`), the owner's messages (`BotEngine.answerAfterLimitInTx`).
+   * of a chat Group's, nor a copy an earlier build made of one (`isGroupTurn`). Nor a notice a
+   * usage limit stopped, which comes again by itself (`noticeAgain`), nor a turn of the owner's that is not done: what
+   * else came has not been passed by it (`BotEngine.chatToRetry`).
    */
   newestOwnChatTurn(botId: string): BotActivationRow | undefined {
     const row = this.get(`SELECT * FROM bot_activations WHERE bot_id = ? AND lane = 'chat' AND idempotency_key NOT GLOB 'botmsg:group-*'
       AND NOT (idempotency_key GLOB 'resume:*' AND COALESCE(json_extract(trigger_json, '$.fromBot.botId'), '') GLOB ?)
-      AND NOT (status = 'failed' AND end_reason = 'usage_limit' AND (idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*'
-        OR idempotency_key GLOB 'chat:*' OR idempotency_key GLOB 'answer:*'))
+      AND NOT (status = 'failed' AND end_reason = 'usage_limit' AND (idempotency_key GLOB 'job:*' OR idempotency_key GLOB 'wake:*' OR idempotency_key GLOB '${THREAD_MESSAGE_KEY_PREFIX}*'))
+      AND NOT (status != 'done' AND (idempotency_key GLOB 'chat:*' OR idempotency_key GLOB 'answer:*'))
       AND NOT (status = 'queued' AND (json_extract(trigger_json, '$.noticeAgain') IS NOT NULL OR idempotency_key GLOB 'job:*:again[0-9]*'))
       ORDER BY created_at DESC, rowid DESC LIMIT 1`, botId, `group-${'[0-9a-f]'.repeat(32)}:*`)
     return row ? this.activationOf(row) : undefined

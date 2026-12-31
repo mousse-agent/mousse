@@ -5006,7 +5006,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // that answers it again is still there.
     if (ENDED_ACTIVATION_STATUSES.has(now.status) && ownerChatTurn(row) && !this.ownerMessageOf(row.id) && !this.store.ownerWroteBy(row.botId, now.endedAt)) return
     // The owner pressed Retry before its last words came: the new answer has their place.
-    const retried = now.endReason === 'stopped' && ownerRequest(row) && !this.ownerMessageOf(row.id)
+    const retried = now.endReason === 'stopped' && ownerRequest(row) &&
+      (!this.ownerMessageOf(row.id) || ['chat', 'answer'].some((start) => this.store.activationByKey(`${start}:${RESUME_KEY_PREFIX}${row.id}`)))
     for (const words of written) {
       if ((words.cut && retried) || this.wordsPosted(row.id, words.messageId)) continue
       // What to call the owner is asked after the turn's last reply (`postReply`).
@@ -8859,8 +8860,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
         // A completed chat turn and its reply commit together. Startup never replays a cleared chat from its result.
         const next = this.store.activation(row.id)!
         if (row.lane === 'chat') this.postReply(next, main, text, false)
-        // Retry took away what stood there before: nothing at all in its place says so.
-        if (next.status === 'done' && next.trigger.kind === 'manual' && next.trigger.again?.whole && !this.store.botWrote(row.id))
+        // The owner waited for this answer, and Retry took away what stood there before: nothing at all in its place says so.
+        if (next.status === 'done' && answersAgain(next) && !this.store.botWrote(row.id))
           this.chat.post({ botId: row.botId, author: 'bot', kind: 'text', text: NO_ANSWER_REPLY, activationId: row.id, lane: row.lane })
         return next
       }, row.lane === 'chat')
@@ -14840,8 +14841,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     if (!newest) return undefined
     const line = this.store.stoppedShort(botId, newest.id)
     const action = line?.error?.action?.kind
-    // Stopped before a word, or while a usage limit held it, whose line goes with the pause: no message has it.
-    if (action === 'resume' || (!line && newest.turn?.endReason === 'stopped')) return {}
+    // Stopped before a word (also by a move Mousse was closed in the middle of), or while a usage limit held it, whose
+    // line goes with the pause: no message has it.
+    if (action === 'resume' || (!line && (newest.turn?.endReason === 'stopped' || newest.turn?.endReason === 'bot_transferred'))) return {}
     // Its line has a way out of its own (sign in, pick a model), or nothing says that it ended.
     return line && !action ? { messageId: line.id } : undefined
   }
@@ -19617,6 +19619,10 @@ const TRIES_AGAIN = /\. I'll (?:answer then|try again at [\d:]+)\.$/
 
 /** Messages of the owner's a chat turn ended without answering; no `turn`: it was refused, or is on the computer the bot moved from. */
 interface UnansweredTurn { id: string; turn?: BotActivationRow; messages: BotMessageRow[] }
+
+/** Whether a chat turn answers again what one before it left unanswered (`answerAgainInTx`). */
+const answersAgain = (row: Pick<BotActivationRow, 'lane' | 'idempotencyKey'>): boolean =>
+  ownerRequest(row) && row.idempotencyKey.split(':', 2)[1] === RESUME_KEY_PREFIX.slice(0, -1)
 
 /** Whether a usage limit stopped them: they are answered once it ends, without the owner (`answerAfterLimitInTx`). */
 const stoppedAtLimit = ({ turn }: UnansweredTurn): boolean => turn?.endReason === 'usage_limit'

@@ -258,6 +258,33 @@ describe('a usage limit', () => {
     for (const text of ['What is on today?', 'The login page is down.']) expect(asked.filter((each) => each.includes(text))).toHaveLength(1)
   })
 
+  it('offers Retry when Mousse was closed in the middle of a move', async () => {
+    const message = await owner('Plan the trip')
+    // As the move's first step leaves it, before its line.
+    f.store.moveActivation(message.activationId!, ['running'], 'cancelled', { endReason: 'bot_transferred' })
+    expect(summary().retry).toEqual({})
+    await retry()
+    expect(count(prompt(only().id), 'Plan the trip')).toBe(1)
+  })
+
+  it('another bot\'s message comes again at the limit\'s end also while a newer turn of the owner\'s waits for them', async () => {
+    const until = at(HOUR)
+    const alpha = (await createBot(f, { name: 'Alpha', reply: 'Hello.' })).botId
+    await f.bots.service.chatSend({ botId: alpha, text: 'Tell Penny.', clientRequestId: 'a1' })
+    const sender = await start(f, f.store.laneActivations(alpha, 'chat', ['running'])[0]!.id)
+    await f.bots.sendBotMessage(alpha, sender.payload.activationId, { to: 'Penny', message: 'The login page is down.' })
+    await flush()
+    const incoming = only()
+    const mine = await owner('Look it up')
+    for (let n = 1; f.store.activation(incoming.id)!.status === 'running'; n += 1) await runDispatch(f, incoming.id, n, limit(until))
+    // The owner's turn, sent after it, is at a permission card all along.
+    f.store.run("UPDATE bot_activations SET status = 'waiting_grant', end_reason = NULL, ended_at = NULL WHERE id = ?", mine.activationId!)
+    f.limited.clear()
+    await f.tickSchedules(new Date(Date.parse(until) + MINUTE))
+    const again = f.store.activationByKey(`resume:${incoming.id}`)
+    expect(again).toMatchObject({ status: 'queued' })
+  })
+
   it('takes nothing up while the bot moves to another computer', async () => {
     const until = at(5 * MINUTE)
     await limitedOut((await owner('Any news?')).activationId!, until)
@@ -485,6 +512,22 @@ describe('Stop', () => {
     await retry()
     await runDispatch(f, only().id, 1, { text: '' })
     expect(shown().slice(-2)).toEqual(['Plan the trip', NO_ANSWER_REPLY])
+  })
+
+  it('late words stay away also when the turn had answered an earlier message', async () => {
+    const first = await owner('What does it cost?')
+    const { payload } = await start(f, first.activationId!)
+    await owner('And how long is it?')
+    await finish(f, payload, 'completed', { text: 'Ten.' })
+    const next = await start(f, first.activationId!, 2)
+    const since = at(0)
+    await f.bots.service.chatStop(botId, undefined, 'local')
+    await retry()
+    f.runs.markTerminal(next.payload.runId, 'interrupted', { interruptedBy: 'user' })
+    f.bots.settle(next.payload, { text: 'An ho', written: [{ messageId: 'w-late', text: 'An ho', since, cut: true }] })
+    await flush()
+    expect(shown()).not.toContain('An ho')
+    expect(count(prompt(only().id), 'And how long is it?')).toBe(1)
   })
 
   it('a file it had linked stays, without the words around it', async () => {

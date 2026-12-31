@@ -32,6 +32,7 @@ import type { HandlerContext } from '../../src/mms/protocol/handlers'
 import { DomainRpcError } from '../../src/mms/protocol/domainRegistry'
 import { qualifyId } from '../../src/shared/threadRef'
 import { replyPictureFiles } from '../../src/mms/webPictures/replyWebImage'
+import { NO_ANSWER_REPLY } from '../../src/mms/bots/activation/BotEngine'
 import { botFixture, chatOf, createBot, finish, flush, runDispatch, start, type BotFixture } from './botFixture'
 
 const cleanups: Array<() => void> = []
@@ -252,7 +253,10 @@ describe('personal bot transfer engine', () => {
     expect(there.bots.chat.summary(there.bots.published(botId)).retry).toEqual({ messageId: line.id })
     await there.bots.service.chatRetry(botId)
     await flush()
-    expect(there.store.laneActivations(botId, 'chat', ['running'])[0]?.trigger).toMatchObject({ input: 'Plan the trip' })
+    const [again] = there.store.laneActivations(botId, 'chat', ['running'])
+    expect(again?.trigger).toMatchObject({ input: 'Plan the trip' })
+    await runDispatch(there, again!.id, 1, { text: '' })
+    expect(chatOf(there, botId).at(-1)?.text).toBe(NO_ANSWER_REPLY)
   })
 
   it('shows the pictures of its messages there once their files are gone', async () => {
