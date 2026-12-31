@@ -14,7 +14,9 @@ const RECENT_DAYS = 7
 /** GitHub refuses a search with more. */
 const MAX_TEXT = 200
 
-const PULL_FIELDS = 'number title url state isDraft headRefName updatedAt mergedAt reviewDecision mergeable author{login avatarUrl(size:48)} labels(first:6){nodes{name color}} statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}'
+/** How many checks are in each state, without the checks themselves (`checkCounts` reads it). */
+export const CHECK_COUNT_FIELDS = 'statusCheckRollup{contexts(first:1){checkRunCountsByState{state count} statusContextCountsByState{state count}}}'
+const PULL_FIELDS = `number title url state isDraft headRefName updatedAt mergedAt reviewDecision mergeable author{login avatarUrl(size:48)} labels(first:6){nodes{name color}} ${CHECK_COUNT_FIELDS}`
 /** Whether it may be merged is slow to ask: it doubles the time of a full page. */
 const MERGE_FIELD = ' mergeStateStatus'
 const ISSUE_FIELDS = 'number title url state stateReason createdAt closedAt author{login avatarUrl(size:48)} labels(first:6){nodes{name color}} closedByPullRequestsReferences(first:2){nodes{number url repository{nameWithOwner}}}'
@@ -75,11 +77,11 @@ function listQuery(kind: RepositoryListKind, searches: readonly Search[]): strin
     + '}'
 }
 
-type Fields = Record<string, unknown>
-const text = (value: unknown): string => (typeof value === 'string' ? value : '')
-const count = (value: unknown): number => (typeof value === 'number' ? value : 0)
-const object = (value: unknown): Fields => (value && typeof value === 'object' ? value as Fields : {})
-const nodes = (value: unknown): Fields[] => {
+export type Fields = Record<string, unknown>
+export const text = (value: unknown): string => (typeof value === 'string' ? value : '')
+export const count = (value: unknown): number => (typeof value === 'number' ? value : 0)
+export const object = (value: unknown): Fields => (value && typeof value === 'object' ? value as Fields : {})
+export const nodes = (value: unknown): Fields[] => {
   const list = object(value).nodes
   return Array.isArray(list) ? list.filter((node) => node && typeof node === 'object') : []
 }
@@ -87,7 +89,7 @@ const nodes = (value: unknown): Fields[] => {
 /** GitHub counts the checks by state; a state that is not a conclusion is of a check that has not finished. */
 const UNFINISHED = new Set(['IN_PROGRESS', 'PENDING', 'QUEUED', 'REQUESTED', 'WAITING'])
 
-function checkCounts(rollup: unknown): ListedPullRequest['checkCounts'] {
+export function checkCounts(rollup: unknown): ListedPullRequest['checkCounts'] {
   const contexts = object(object(rollup).contexts)
   const items = (counts: unknown, item: (state: string) => Fields) => (Array.isArray(counts) ? counts : [])
     .flatMap((entry) => Array.from({ length: count(object(entry).count) }, () => item(upper(object(entry).state))))

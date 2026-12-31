@@ -2,6 +2,7 @@ import type { ChildProcess, SpawnOptions } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import { BackgroundJobService, JobInputError, type JobEnd, type JobFinal, type JobInfo, type JobOwner, type JobSocket } from '../background/BackgroundJobService'
 import { MAX_WATCHER_MINUTES } from '../bots/watchers'
+import { threadGitEnv } from '../git/threadPushes'
 import { atomicWriteFile } from '../integrations/atomicWrite'
 import type { MonitorEnd, MonitorEventPayload, MonitorKind } from '../run/types'
 
@@ -283,7 +284,7 @@ export class ThreadMonitors {
         kind: input.kind,
         label: input.description,
         // The thread's environment, as its caller chose it; the service never falls back to this process's.
-        ...(input.command ? { command: input.command, cwd: input.cwd, env: this.deps.env?.() } : {}),
+        ...(input.command ? { command: input.command, cwd: input.cwd, env: this.deps.env && { ...this.deps.env(), ...threadGitEnv(input.threadId) } } : {}),
         ...(input.url ? { url: input.url } : {}),
         stream: input.kind === 'command' || input.kind === 'url',
         limitMs: input.minutes * 60_000,

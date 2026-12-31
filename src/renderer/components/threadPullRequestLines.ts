@@ -12,7 +12,7 @@ export interface PullRequestLine {
   title: string
   /** Null when neither the thread nor the host has said yet. */
   state: PullRequestLineState | null
-  /** Where its checks stand: only for an open pull request whose detail was read and that has checks. */
+  /** Where its checks stand: only for an open pull request that has checks. */
   checks: { tone: PullRequestLineTone; label: string } | null
   /** Where it stands with its reviewers: only for an open pull request the host gave a decision on. */
   review: { tone: PullRequestLineTone; label: string } | null
@@ -51,11 +51,11 @@ export function readsLive(entry: Pick<ThreadPullRequestSummary, 'state'>): boole
   return entry.state === undefined || entry.state === 'open'
 }
 
-function checksOf(detail: PullRequestDetail): PullRequestLine['checks'] {
-  const { failed, pending, total } = detail.checkCounts
-  if (!total) return null
+function checksOf(counts: ThreadPullRequestSummary['checkCounts']): PullRequestLine['checks'] {
+  if (!counts?.total) return null
+  const { failed, pending, waiting } = counts
   if (failed) return { tone: 'failing', label: `${failed} failed` }
-  if (pending) return { tone: 'pending', label: `${pending} running` }
+  if (pending) return { tone: 'pending', label: waiting >= pending ? 'Waiting for approval' : `${pending} running` }
   return { tone: 'passing', label: 'Checks passed' }
 }
 
@@ -73,7 +73,7 @@ export function pullRequestLine(entry: ThreadPullRequestSummary, detail: PullReq
     url: entry.url,
     title: base?.title || entry.title || `Pull request #${entry.number}`,
     state,
-    checks: base && open ? checksOf(base) : null,
+    checks: open ? checksOf((base ?? entry).checkCounts) : null,
     // A draft says Draft once already; a review line that only repeats it is left out.
     review: review && review.tone !== 'neutral' ? { tone: review.tone, label: review.label } : null,
     changedAt: base ? base.mergedAt ?? base.closedAt ?? base.updatedAt ?? null : null

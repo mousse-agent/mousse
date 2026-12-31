@@ -2,6 +2,7 @@ import { spawn, type ChildProcess, type SpawnOptions } from 'node:child_process'
 import { withEnforced, type InstanceEnv } from './env'
 import { killProcessTree } from './processTree.mjs'
 import { childKindOf, trackChildProcess } from '../diagnostics/liveCounts'
+import { threadGitEnv } from '../git/threadPushes'
 
 /**
  * The one way the gateway starts a harness process (probes, version checks, sign-in checks, model
@@ -43,16 +44,18 @@ export function recordHarnessSpawn(spawned: HarnessSpawn): void {
  * `command args…` with the instance's environment, `extraEnv` on top, and its enforced variables last.
  * `onProcess` gets the new process's pid (a bot's supervision, Bot Phase 1 §5.9); when it throws,
  * the process tree is killed and the error is rethrown, so nothing runs unsupervised.
+ * `gitThread`: the thread its commands run for, null when it serves several (`threadGitEnv`).
  */
 export function spawnHarness(
   env: InstanceEnv,
   purpose: string,
   command: string,
   args: string[],
-  options: Omit<SpawnOptions, 'env'> & { extraEnv?: NodeJS.ProcessEnv; onProcess?: (pid: number) => void } = {}
+  options: Omit<SpawnOptions, 'env'> & { extraEnv?: NodeJS.ProcessEnv; onProcess?: (pid: number) => void; gitThread?: string | null } = {}
 ): ChildProcess {
-  const { extraEnv, onProcess, ...spawnOptions } = options
-  const processEnv = withEnforced(extraEnv ? { ...env.env, ...extraEnv } : env.env, env.enforced)
+  const { extraEnv, onProcess, gitThread, ...spawnOptions } = options
+  const git = gitThread === undefined ? {} : threadGitEnv(gitThread, env.env)
+  const processEnv = withEnforced({ ...env.env, ...git, ...extraEnv }, env.enforced)
   recordHarnessSpawn({ instanceId: env.instanceId, purpose, command, args, env: processEnv })
   const child = spawn(command, args, {
     windowsHide: true,

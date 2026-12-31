@@ -51,7 +51,7 @@ import { atomicWriteJsonAsync, atomicWriteJsonSync } from './AtomicFs'
 import { ThreadStorageLayout } from './ThreadStorageLayout'
 import { ResourceLifecycleStore } from '../lifecycle/ResourceLifecycleStore'
 import type { TaskLifecycleRecord } from '../../shared/resourceLifecycle'
-import { pullRequestSummaryFields, summaryOfLink, threadPullRequestsOf, withThreadPullRequest, type GitPullRequestInfo, type ThreadPullRequestLink } from '../../shared/pullRequests'
+import { pullRequestSummaryFields, summaryOfLink, threadPullRequestsOf, withThreadPullRequest, type PullRequestStanding, type ThreadPullRequestLink, type ThreadPullRequestSummary } from '../../shared/pullRequests'
 import type { ThreadGoal } from '../../shared/threadGoal'
 import { registerThreadLifecycleGate, withThreadLifecyclePath, withThreadLifecyclePaths } from '../queue/ThreadLifecycleAdmission'
 import { FileLockBusyError, withFileLock } from '../scheduled/fileLock'
@@ -358,19 +358,26 @@ const STANDALONE_INDEX_KEY = ':index'
 /** How often the search index is reconciled with every listed thread (also once after startup). */
 const SEARCH_INDEX_RECONCILE_MS = 60 * 60 * 1000
 
-/** What the host said about a pull request a link is made for. */
-type PullRequestInfo = Partial<Pick<GitPullRequestInfo, 'title' | 'state' | 'isDraft'>>
+/** The addresses of unlinked pull requests a thread keeps; past it the oldest leaves. */
+const MAX_UNLINKED_PULL_REQUESTS = 50
 
 /**
  * The thread's pull request list after its link is written: a new link joins it (or updates its entry), an unlink takes
- * the unlinked pull request out. A thread linked before the list was kept starts it from its old link.
+ * the unlinked pull request out and remembers it, so what the thread pushed does not list it again. A thread linked
+ * before the list was kept starts it from its old link.
  */
-function linkedPullRequests(base: Thread, link: ThreadPullRequestLink | undefined, info: PullRequestInfo | undefined): Pick<Thread, 'pullRequests'> {
+function linkedPullRequests(base: Thread, link: ThreadPullRequestLink | undefined, standing: PullRequestStanding | undefined): Pick<Thread, 'pullRequests' | 'unlinkedPullRequests'> {
   const list = threadPullRequestsOf(base)
-  if (link) return { pullRequests: withThreadPullRequest(list, { ...summaryOfLink(link), ...pullRequestSummaryFields(info ?? {}) }) }
-  const unlinked = base.pullRequest?.url.toLowerCase()
-  const kept = unlinked ? list.filter((entry) => entry.url.toLowerCase() !== unlinked) : list
-  return { pullRequests: kept.length ? kept : undefined }
+  const address = (link ?? base.pullRequest)?.url.toLowerCase()
+  const unlinked = (base.unlinkedPullRequests ?? []).filter((url) => url !== address)
+  if (!link && address) unlinked.push(address)
+  const kept = link
+    ? withThreadPullRequest(list, { ...summaryOfLink(link), ...(standing ? pullRequestSummaryFields(standing) : {}) })
+    : list.filter((entry) => entry.url.toLowerCase() !== address)
+  return {
+    pullRequests: kept.length ? kept : undefined,
+    unlinkedPullRequests: unlinked.length ? unlinked.slice(-MAX_UNLINKED_PULL_REQUESTS) : undefined
+  }
 }
 
 /** Refuses a conditional change of a thread's model or mode when its settings revision is no longer `ifRevision`. */
@@ -1741,7 +1748,7 @@ export class ThreadDataStore extends EventEmitter {
   updateThreadMeta(
     id: string,
     partial: Partial<Pick<Thread, 'name' | 'titleSource' | 'modelOverride' | 'permissionMode' | 'worktreeEnabled' | 'lineage' | 'createdByThreadId' | 'startedFrom' | 'sentFrom' | 'runsOn' | 'native' | 'workspaceBinding' | 'pullRequest' | 'goal' | 'expiresAt' | 'expiryStopsRun' | 'answeredAsJournaled' | 'firstSendPending'>>,
-    opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestInfo } = {}
+    opts: { touch?: boolean; ifRevision?: number; pullRequestInfo?: PullRequestStanding } = {}
   ): Thread {
     const thread = this.getThread(id)
     if (!thread) {
@@ -1854,32 +1861,45 @@ export class ThreadDataStore extends EventEmitter {
   }
 
   /**
-   * What the host just said about pull requests, kept on every thread whose list holds one of them (matched by URL), so
-   * the sidebar's count shows their state. Threads whose entries already say so are not written. Returns the threads written.
+   * What the host said about pull requests (`CodeHost.onPullRequests`), kept on every thread whose list holds one of them
+   * (matched by URL). Threads whose entries already say so are not written.
    */
-  notePullRequestStates(infos: ReadonlyArray<Pick<GitPullRequestInfo, 'url' | 'title' | 'state' | 'isDraft'>>): string[] {
-    const byUrl = new Map(infos.filter((info) => info.url).map((info) => [info.url.toLowerCase(), info]))
-    if (!byUrl.size) return []
+  notePullRequestStates(standings: readonly PullRequestStanding[]): void {
+    const news = new Map(standings.filter(({ url }) => url).map((standing) => [standing.url.toLowerCase(), standing]))
+    if (!news.size) return
     const written: string[] = []
     for (const thread of this.listAllThreads()) {
-      const list = threadPullRequestsOf(thread)
-      let next = list
-      for (const entry of list) {
-        const info = byUrl.get(entry.url.toLowerCase())
-        if (info) next = withThreadPullRequest(next, { ...summaryOfLink(entry), ...pullRequestSummaryFields(info) })
-      }
-      if (next === list || JSON.stringify(next) === JSON.stringify(list)) continue
+      const said = threadPullRequestsOf(thread).flatMap((entry) => {
+        const standing = news.get(entry.url.toLowerCase())
+        return standing ? [{ ...summaryOfLink(entry), ...pullRequestSummaryFields(standing) }] : []
+      })
       try {
-        const updated = this.writeThreadMeta(thread, (base) => ({ ...base, pullRequests: next }))
-        if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
-        this.patchListCache(updated)
-        written.push(thread.id)
+        if (said.length && this.writePullRequests(thread, said)) written.push(thread.id)
       } catch {
         // A thread that cannot be written now keeps its older state until the next read.
       }
     }
     if (written.length) this.emit('list-changed', written.length === 1 ? { id: written[0] } : {})
-    return written
+  }
+
+  /** Lists pull requests that came from what the thread pushed, except those the person unlinked. The thread's main link stays. Throws when it cannot be written. */
+  addPullRequests(id: string, found: ReadonlyArray<PullRequestStanding & Pick<ThreadPullRequestSummary, 'number' | 'nameWithOwner'>>): void {
+    const thread = this.getThread(id)
+    if (!thread) return
+    const entries = found.map((pullRequest) => ({ ...summaryOfLink(pullRequest), ...pullRequestSummaryFields(pullRequest) }))
+    if (this.writePullRequests(thread, entries)) this.emit('list-changed', { id })
+  }
+
+  /** Writes `entries` into the thread's list, but for what is unlinked there; false when it already says so. */
+  private writePullRequests(thread: Thread, entries: readonly ThreadPullRequestSummary[]): boolean {
+    const listed = ({ unlinkedPullRequests }: Thread, before: ThreadPullRequestSummary[]) =>
+      entries.filter(({ url }) => !unlinkedPullRequests?.includes(url.toLowerCase())).reduce(withThreadPullRequest, before)
+    const before = threadPullRequestsOf(thread)
+    if (listed(thread, before) === before) return false
+    const updated = this.writeThreadMeta(thread, (base) => ({ ...base, pullRequests: listed(base, threadPullRequestsOf(base)) }))
+    if (!updated.projectId) this.updateStandaloneIndexEntry(updated)
+    this.patchListCache(updated)
+    return true
   }
 
   /**
