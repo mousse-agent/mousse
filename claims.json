@@ -16,6 +16,18 @@
       "expiresAt": "2026-12-30T18:53:56.254Z"
     },
     {
+      "task": "mousse/feat-shared-provider-model-discovery-icons",
+      "session": "pc-0db3bc-ff7057",
+      "machine": "pc-0db3bc",
+      "branch": "mousse/feat-shared-provider-model-discovery-icons",
+      "paths": [
+        "src/mms/providers/voice/speechProviders.ts",
+        "tests/speechModelLists.test.ts"
+      ],
+      "claimedAt": "2026-12-31T02:30:16.777Z",
+      "expiresAt": "2026-12-31T04:30:16.777Z"
+    },
+    {
       "task": "mousse/settings-presents-not-holds-state",
       "session": "pc-0db3bc-928ef2",
       "machine": "pc-0db3bc",
