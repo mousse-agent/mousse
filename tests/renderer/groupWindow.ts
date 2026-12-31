@@ -23,15 +23,16 @@ const { setBotsClient } = await import('../../src/renderer/stores/botsStore')
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 export let host: HTMLElement
 export let sample: ReturnType<typeof atlasChat>
+export let api: ReturnType<typeof atlas>
 let root: Root
 let profile = 0
 export const until = (check: () => void) => act(() => vi.waitFor(check, { timeout: 3000, interval: 10 }))
 export const settle = (ms = 30) => act(() => new Promise((resolve) => setTimeout(resolve, ms)))
 export const words = (element: Element | null | undefined) => element?.textContent?.replace(/\s+/g, ' ').trim()
 
-/** `page`: how many messages the server gives at once. */
-export async function open({ messages, role, bots = [], page }: { messages: SampleMessage[]; role?: 'member'; bots?: { botId: string; name: string; ownerMemberId: string }[]; page?: number }) {
-  const api = atlas()
+/** `page`: how many messages the server gives at once. `prepare`: before the app starts. */
+export async function open({ messages, role, bots = [], page, prepare }: { messages: SampleMessage[]; role?: 'member'; bots?: { botId: string; name: string; ownerMemberId: string }[]; page?: number; prepare?: () => void }) {
+  api = atlas()
   sample = atlasChat(api, { messages, page })
   sample.keeping = 'ok'
   if (role) Object.assign(api.group, { role, members: api.group.members.map((one) => ({ ...one, role: one.memberId === 'lee' ? 'owner' : 'member' })) })
@@ -40,6 +41,7 @@ export async function open({ messages, role, bots = [], page }: { messages: Samp
   const fake = fakeBots()
   installPreload(fake, { platformRequest: { request: (method: string, input: never) => sample.request(method, input) }, chats: sample.chats } as never)
   setBotsClient(fake.client)
+  prepare?.()
   await start()
 }
 /** The app with a window of its own, over what this computer keeps. */

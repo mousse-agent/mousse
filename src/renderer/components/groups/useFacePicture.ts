@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect } from 'react'
 import { useStore } from 'zustand'
 import { createGroupPictures, type OwnPicture } from '../../stores/groupPictures'
 import { useGroupsStore } from '../../stores/groupsStore'
@@ -21,10 +21,11 @@ export function useFacePicture(memberId: string, { groupId, myMemberId, members 
   const picture = members.find((m) => m.memberId === memberId)?.picture
   const url = useStore(pictures.store, (s) => (picture === undefined ? undefined : s.urls.get(picture)))
   const missing = picture !== undefined && url === undefined
-  useEffect(() => (missing ? pictures.want({ groupId, memberId, picture }) : undefined), [missing, pictures, groupId, memberId, picture])
-  const [last, setLast] = useState(url)
-  if (url !== undefined && url !== last) setLast(url)
+  useEffect(() => {
+    if (missing) return pictures.want({ groupId, memberId, picture })
+    pictures.shown(groupId, memberId, url)
+  }, [missing, pictures, groupId, memberId, picture, url])
   const own = useOwnChoice(memberId === myMemberId ? groupId : undefined)
   if (own) return own.url ?? undefined
-  return missing ? last : url
+  return missing ? pictures.before(groupId, memberId) : url
 }

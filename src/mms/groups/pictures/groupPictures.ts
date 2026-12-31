@@ -35,9 +35,13 @@ export class GroupPictures {
   private line: Promise<unknown> = Promise.resolve()
   private readonly reading = new Map<string, Promise<string>>()
   /** The Groups that have the Mousse ID's picture as it is now, or are to be left alone. */
-  private readonly done = new Set<string>()
+  private done = new Set<string>()
+  /** A Group was listed since Mousse started. Before that nobody needs the Groups client, and it is not started for this. */
+  private met = false
   private due = false
   private running = false
+  /** It reads the list itself, and looks at all of them. */
+  private listing = false
   private timer?: NodeJS.Timeout
   private closed = false
   /** Mousse ID could not say enough: tried again once it says more. */
@@ -114,13 +118,14 @@ export class GroupPictures {
 
   /** The Mousse ID has another picture, or it is another Mousse ID: every Group is looked at. */
   again(): void {
-    this.done.clear()
+    // A round that is under way goes by the picture from before, and says so of the old set.
+    this.done = new Set()
     this.wake()
   }
 
   /** There may be Groups that were not looked at: new ones, or some that did not answer. */
   wake(): void {
-    if (this.closed) return
+    if (this.closed || !this.met) return
     this.due = true
     if (this.running) return
     this.timer ??= setTimeout(() => {
@@ -138,7 +143,8 @@ export class GroupPictures {
 
   /** The server listed this Group for this person. */
   listed(groupId: string): void {
-    if (!this.done.has(groupId)) this.wake()
+    this.met = true
+    if (!this.listing && !this.done.has(groupId)) this.wake()
   }
 
   close(): void {
@@ -148,19 +154,19 @@ export class GroupPictures {
 
   private async follow(): Promise<void> {
     this.due = false
+    const { done } = this
     const known = await this.id.main().catch(() => undefined)
     this.waitsForId = !known
     if (!known || !this.groups.clientInstalled() || !(await this.takes())) return
     const guard = this.guard()
-    let rest = (await this.mine()).filter((groupId) => !this.done.has(groupId))
-    // These are all there are now, and they are looked at right here.
-    this.due = false
+    this.listing = true
+    let rest = (await this.mine().finally(() => (this.listing = false))).filter((groupId) => !done.has(groupId))
     for (let tries = 0; rest.length && tries < TRIES && guard.still(); tries++) {
       const behind: Own[] = []
       for (const groupId of rest) {
         const own = await this.own(groupId).catch(() => undefined)
         if (!own) continue
-        if (!isBehind(own, known)) this.done.add(groupId)
+        if (!isBehind(own, known)) done.add(groupId)
         else if (await this.takes(groupId)) behind.push(own)
       }
       rest = []
@@ -174,7 +180,7 @@ export class GroupPictures {
         const code = !isBehind(own, main) ? undefined : await this.put(own, put, guard).then(() => undefined, (error: unknown) => codeOf(error) ?? 'unavailable')
         if (code === 'stale_revision') rest.push(own.groupId)
         // It would refuse this picture again.
-        else if (code === undefined || code === 'limit' || code === 'invalid_request') this.done.add(own.groupId)
+        else if (code === undefined || code === 'limit' || code === 'invalid_request') done.add(own.groupId)
       }
     }
   }

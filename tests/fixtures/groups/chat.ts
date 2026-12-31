@@ -1,6 +1,7 @@
 import { World, newChannel } from '../../../scripts/groups-bench/world.mjs'
 import { MessageChanges } from '../../../src/mms/groups/messageChanges'
 import type { GroupMessage } from '../../../src/shared/groupMessages'
+import type { GroupPictureCalls } from '../../../src/shared/groupPictures'
 import type { GroupMethod, GroupSend, GroupWatchEvent } from '../../../src/shared/groups'
 import type { atlas } from './atlas'
 
@@ -85,6 +86,10 @@ export function atlasChat(
     ...group,
     channels: group.channels.map((c) => ({ ...c, ...world.unread(world.channel(group.groupId, c.channelId), me(group.groupId)) }))
   })
+  const become = async (what: string) => {
+    if (what === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
+    else if (what !== 'ok') throw Object.assign(new Error(), { code: what })
+  }
   let live = (_event: GroupWatchEvent) => {}
   let changed = (_what: { profileId: string }) => {}
   let saying = 0
@@ -94,8 +99,7 @@ export function atlasChat(
     'sample',
     () => 'jo',
     async ({ kind, input }) => {
-      if (sample.changing === 'waits') await new Promise<void>((resolve) => waiting.push(resolve))
-      else if (sample.changing !== 'ok') throw Object.assign(new Error(), { code: sample.changing })
+      await become(sample.changing)
       return structuredClone(world.ask(me(input.groupId), `groups.messages.${kind}`, input))
     },
     () => changed({ profileId: sample.profileId }),
@@ -105,6 +109,8 @@ export function atlasChat(
     sending,
     /** What becomes of an edit, a removal or a choice made here, or the code it is refused with. */
     changing: 'ok' as 'ok' | 'waits' | (string & {}),
+    /** The pictures of people, by the name their row has for it, and what becomes of reading one and of choosing one's own. */
+    pictures: { data: {} as Record<string, string>, reading: 'ok' as 'ok' | 'waits' | (string & {}), choosing: 'ok' as 'ok' | 'waits' | (string & {}), main: undefined as GroupPictureCalls['groups.pictures.main'][1] | undefined, asked: [] as string[] },
     profileId: '',
     changes,
     /** Whether a message can be kept on this computer before it is sent. Undefined: the service does not keep any. */
@@ -131,7 +137,7 @@ export function atlasChat(
       world.write(...place('atlas', 'design'), { messageId: `said-${++saying}`, memberId, text, created: Date.now(), committed: Date.now(), version: '0', ...more }) as SampleMessage & { sequence: number },
     async request(method: string, input: never): Promise<unknown> {
       const { groupId, channelId, channelIds } = input as { groupId: string; channelId: string; channelIds: string[] }
-      switch (method as GroupMethod | 'groups.hosted.state' | 'groups.away' | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch') {
+      switch (method as GroupMethod | keyof GroupPictureCalls | 'groups.hosted.state' | 'groups.away' | 'groups.capabilities' | 'groups.watch' | 'groups.unwatch') {
         case 'groups.away':
           return {}
         case 'groups.capabilities':
@@ -155,6 +161,26 @@ export function atlasChat(
         case 'groups.changes.drop':
           changes.drop(input)
           return {}
+        case 'groups.pictures.main':
+          if (!sample.pictures.main) throw Object.assign(new Error(), { code: 'unsupported' })
+          return sample.pictures.main
+        case 'groups.pictures.read': {
+          const { picture } = input as GroupPictureCalls['groups.pictures.read'][0]
+          sample.pictures.asked.push(picture)
+          await become(sample.pictures.reading)
+          return { data: sample.pictures.data[picture] }
+        }
+        case 'groups.pictures.choose': {
+          const { picture } = input as GroupPictureCalls['groups.pictures.choose'][0]
+          await become(sample.pictures.choosing)
+          const { main, data } = sample.pictures
+          const chosen = picture === 'none' ? undefined : picture === 'main' ? main!.data! : picture.data
+          if (chosen) data['p:' + chosen] = chosen
+          api.group.members = api.group.members.map(({ picture: _picture, follows: _follows, ...m }) =>
+            m.memberId !== me(groupId) ? { ...m, ...(_picture ? { picture: _picture } : {}) } : { ...m, ...(chosen ? { picture: 'p:' + chosen } : {}), ...(picture === 'main' ? { follows: main!.mark! } : {}) })
+          api.group.revision = (BigInt(api.group.revision) + 1n).toString()
+          return { revision: api.group.revision, picture: chosen ? 'p:' + chosen : null }
+        }
         case 'groups.unsent.send':
           return sample.request('groups.send', unsent.get((input as GroupSend).clientMessageId) as never)
         case 'groups.list': {

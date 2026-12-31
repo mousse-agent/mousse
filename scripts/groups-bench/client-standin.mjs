@@ -13,7 +13,8 @@ const CAPABILITIES = [
   'groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.send', 'groups.history', 'groups.messages.get',
   'groups.messages.read', 'groups.messages.edit', 'groups.messages.remove', 'groups.messages.answer', 'groups.react',
   'groups.send.recoverable', 'groups.watch', 'groups.unwatch', 'groups.reply.parts', 'groups.audience', 'groups.features',
-  'groups.channels.mute', 'groups.files.begin', 'groups.files.part', 'groups.files.read'
+  'groups.channels.mute', 'groups.files.begin', 'groups.files.part', 'groups.files.read',
+  'groups.picture.set', 'groups.picture.read'
 ]
 
 /** The frames of the client's pipe: a length, the type of a JSON frame, and the JSON. */

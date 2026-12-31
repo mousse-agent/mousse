@@ -23,6 +23,8 @@ export function createGroupPictures(call: Call) {
     /** What this person's Mousse ID gives their pictures (`groups.pictures.main`). Undefined where nobody can have one. */
     main: undefined as GroupPictureCalls['groups.pictures.main'][1] | undefined
   }))
+  /** What each person's face showed last, until their new picture is there. */
+  const last = new Map<string, string>()
   /** The faces on the page that wait for a picture. `turn`: those that came last are asked for first, from the top. */
   const wanted = new Map<string, { of: PictureOf; faces: number; turn: number; state?: 'asked' | 'failed' }>()
   let turn = 0
@@ -64,6 +66,11 @@ export function createGroupPictures(call: Call) {
     store,
     /** Pictures that came with something else. */
     put,
+    shown(groupId: string, memberId: string, url: string | undefined) {
+      if (url === undefined) last.delete(groupId + memberId)
+      else last.set(groupId + memberId, url)
+    },
+    before: (groupId: string, memberId: string) => last.get(groupId + memberId),
     /** A face on the page needs this picture. Returns what to call when it does not any more. */
     want(of: PictureOf): () => void {
       const { picture } = of
@@ -115,6 +122,7 @@ export function createGroupPictures(call: Call) {
     },
     /** Another account signed in, or nobody can say whose Groups these are. */
     forget() {
+      last.clear()
       store.setState({ urls: new Map(), own: new Map(), main: undefined })
     }
   }
