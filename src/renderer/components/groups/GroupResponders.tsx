@@ -12,7 +12,7 @@ import { Select } from '../ui/Select'
 import { parseWireBotLook } from './groupBotLooks'
 import { openBotSheet } from './GroupBotSheet'
 import { useChannelAudience } from './GroupAudience'
-import { readerWords } from './readerWords'
+import { CHECKING, readerWords } from './readerWords'
 import { GroupBotWizard } from './GroupBotWizard'
 import { RosterAvatar } from './GroupEditors'
 import { GroupFact, GroupPane } from './GroupPane'
@@ -206,7 +206,7 @@ export function GroupResponderDialog({
   onClose: () => void
 }) {
   const { group, channel } = view
-  const audience = useChannelAudience(view)
+  const { audience, checking } = useChannelAudience(view)
   // What was sent and never answered is finished first, exactly as it was sent.
   const [sent, setSent] = useState(() => responders.waiting(bot.botId))
   const start = sent ?? bot
@@ -268,7 +268,7 @@ export function GroupResponderDialog({
         about={
           <>
             <GroupFact icon={Eye}>
-              {!audience ? (
+              {checking ? CHECKING : !audience ? (
                 'Can’t check who can read its answers right now.'
               ) : (
                 <>

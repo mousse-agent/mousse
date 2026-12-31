@@ -12,7 +12,7 @@ import { WizardSteps } from '../ui/WizardSteps'
 import { useChannelAudience } from './GroupAudience'
 import { GroupFact } from './GroupPane'
 import { parseWireBotLook } from './groupBotLooks'
-import { readerWords } from './readerWords'
+import { CHECKING, readerWords } from './readerWords'
 import { useGroupBotChoices, useGroupBotComputers } from './useGroupBotChoices'
 import { canAddBot, INSTRUCTIONS_MAX, whyNotThere, type GroupResponders } from './useGroupResponders'
 import '../../styles/chats.css'
@@ -30,7 +30,7 @@ import '../../styles/group-responders.css'
 export function GroupBotWizard({ view, responders, onClose }: { view: GroupView; responders: GroupResponders; onClose: () => void }) {
   const { group, channel } = view
   const place = { groupId: group.groupId, channelId: channel.channelId, memberId: group.myMemberId }
-  const audience = useChannelAudience(view)
+  const { audience, checking } = useChannelAudience(view)
   const looks = group.bots.flatMap((bot) => parseWireBotLook(bot.look) ?? [])
 
   const [step, setStep] = useState(0)
@@ -214,7 +214,7 @@ export function GroupBotWizard({ view, responders, onClose }: { view: GroupView;
                 <GroupFact icon={Eye}>
                   {audience
                     ? `${audience.everyone ? 'Everyone in the Group' : readerWords(audience, group.myMemberId).replace(/^you/, 'You')} can read its answers in #${channel.name}.`
-                    : 'Can’t check who can read its answers right now.'}
+                    : checking ? CHECKING : 'Can’t check who can read its answers right now.'}
                 </GroupFact>
                 <GroupFact icon={Lock}>
                   Its answers can give away what you write here, so leave out anything private.

@@ -1073,7 +1073,7 @@ export const useGroupsStore = create<GroupsState>((set, get) => {
       const reading = port['groups.info']({ groupId })
       const [info, detail] = await Promise.all([
         reading,
-        port['groups.channels.info']({ groupId, channelId: channel.channelId }).catch(async (error) => {
+        port['groups.channels.info']({ groupId, channelId: channel.channelId, shown: true }).catch(async (error) => {
           if (lostAccess(codeOf(error))) {
             // Hidden at once. Whether only the channel is refused is the Group's to say; without its answer it stays hidden.
             if (current()) {

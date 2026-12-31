@@ -112,10 +112,10 @@ let count = 0
  * What this window can't do without: its Groups, their details and their messages. The Groups client takes few requests
  * at a time, and one it refuses has every window read again. So nothing here takes a place while one of those is on its way.
  */
-let ahead: { requests: number; reading?: { key: string }; waiting: (() => void)[] } = { requests: 0, waiting: [] }
+let ahead: { requests: number; reading?: { key: string }; audience: (() => void)[]; waiting: (() => void)[] } = { requests: 0, audience: [], waiting: [] }
 const room = (now: typeof ahead) => {
   // Each looks for itself whether it may go now.
-  for (const go of now.waiting.splice(0)) go()
+  for (const go of [...now.audience.splice(0), ...now.waiting.splice(0)]) go()
 }
 export function goesFirst<T>(request: Promise<T>): Promise<T> {
   const now = ahead
@@ -163,9 +163,9 @@ export function forgetAccount() {
 export function resetPermissions() {
   era++
   // What was on its way for the profile, account or connection before holds nobody up, also if it never ends.
-  const { waiting } = ahead
-  ahead = { requests: 0, waiting: [] }
-  for (const go of waiting) go()
+  const before = ahead
+  ahead = { requests: 0, audience: [], waiting: [] }
+  room(before)
   underway.clear()
   owed.clear()
   clearPendingRights(() => true)
@@ -324,16 +324,22 @@ async function read(key: string, { method, input }: Pick<Entry, 'method' | 'inpu
   const mine = { key }
   let place: typeof ahead | undefined
   try {
-    // One question at a time, too. A newer one does not wait for the answer it replaces.
-    while (current() && (ahead.requests || (ahead.reading && ahead.reading.key !== key))) await new Promise<void>((resolve) => ahead.waiting.push(resolve))
+    // Who can read the channel is asked before what else its messages were waited for with, whichever place asks first.
+    const line = method === 'groups.audience' ? 'audience' : 'waiting'
+    if (line === 'waiting') await Promise.resolve()
+    const free = () => !ahead.reading || ahead.reading.key === key
+    // One question at a time, too, and who can read beside it. A newer one does not wait for the answer it replaces.
+    while (current() && (ahead.requests || (line === 'waiting' && !free()))) await new Promise<void>((resolve) => ahead[line].push(resolve))
     if (!current()) return
     // No place may ask any more: it was covered, or closed, while this waited.
     if (!asking.has(key)) {
       if (method === 'groups.rights.read') letGo((_, one) => one === key)
       return void owed.add(key)
     }
-    place = ahead
-    place.reading = mine
+    if (free()) {
+      place = ahead
+      place.reading = mine
+    }
     const value = await link(method, input as never)
     if (!current()) return
     forgetRetry(key)
@@ -395,23 +401,25 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
 
 const never = () => () => {}
 /**
- * The messages come first. True once those of the Group on screen, as it is now, are there, or where none are shown:
- * in its settings. Until then nobody asks what works there, or in another Group (`groupId`). Another one does not wait
- * where none is open, or for one that can't be read now.
+ * The messages come first. True once those of the channel on screen, as its Group is now, are there, or where none are shown:
+ * in its settings. Until then nobody asks what works there, or in another Group (`groupId`, none for what is of all).
+ * Nobody waits where none is open, and the others not for one that can't be read now.
  */
-function useMessagesIn(groupId: string | undefined): boolean {
+export function useMessagesIn(groupId: string | undefined): boolean {
   const chat = useGroupsStore((s) => s.chat)
   const settings = useGroupsStore((s) => s.panel === 'group')
   const open = useGroupsStore((s) => (s.target ?? s.view?.group)?.groupId)
   const target = useGroupsStore((s) => s.target)
   const unread = useGroupsStore((s) => !!s.channelError)
   const failed = useGroupPermissions((s) => !!target && s.failed === target)
+  const channel = useGroupsStore((s) => (s.target ? s.target.channelId : s.view?.channel.channelId))
   const there = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
     if (!chat) return true
     const { read, told } = chat.store.getState()
-    return !!read && read.group.groupId === open && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
+    // Those of the channel before it do for one whose own can't be read.
+    return !!read && read.group.groupId === open && (read.channel.channelId === channel || unread || failed) && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
   })
-  return there || settings || (open !== groupId && (open === undefined || unread || failed))
+  return there || settings || open === undefined || (open !== groupId && (unread || failed))
 }
 
 /** Reads that show nothing private and keep an open dialog, with what is being written in it, while the word on it is renewed. */
@@ -544,9 +552,12 @@ export function usePrivateList(groupId: string | undefined, channelId: string | 
 const NO_CARDS: ApprovalCard[] = []
 const NO_AGREEMENTS: PendingAgreement[] = []
 const ALL = {}
-/** The cards that wait for this person, as the owner of a bot. The service gives them to nobody else. */
+/**
+ * The cards that wait for this person, as the owner of a bot. The service gives them to nobody else. They are of every
+ * Group and take long to read, so the messages of the one being opened come first.
+ */
 export function useApprovals() {
-  const { value } = useGroupRead('groups.approvals.list', ALL)
+  const { value } = useGroupRead('groups.approvals.list', ALL, useMessagesIn(undefined))
   return { cards: value?.cards ?? NO_CARDS, agreements: value?.agreements ?? NO_AGREEMENTS }
 }
 const NO_REVIEWS: PhoneBotReview[] = []

@@ -104,6 +104,7 @@ function setup() {
     drafts: new Map<string, GroupDraft>(),
     notKept: new Map(),
     live: 'on' as const,
+    read: undefined as typeof view | undefined,
     owner: 'me' as string | undefined
   }))
   const chat = {
@@ -160,6 +161,9 @@ function setup() {
     setClosed: (nextClosed: boolean) => act(() => controls.setClosed(nextClosed)),
     async mount() {
       await act(async () => root.render(createElement(Harness)))
+      // Whether the Group takes files is asked once the channel's messages are there.
+      expect(files.store.getState().offered.has(groupId)).toBe(false)
+      await act(async () => store.setState({ read: view }))
       await until(() => expect(files.store.getState().offered.get(groupId)).toBe(true))
     }
   }
