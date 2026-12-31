@@ -187,7 +187,7 @@ import { stopCost } from '../../run/tools/idempotency'
 import { rollUpChips, type BotChipCall } from '../../../shared/bots/personal/chips'
 import type { BotActivityCalls, BotActivityContext, BotActivitySink, BotChatWork, BotContextProvider, BotDispatchEnd, BotJournal, BotJournalInput, BotMcpListing, BotMemoryAdmin, BotModelChange, BotModelProblem, BotModelResolution, BotModelResolver, BotProcessSupervision, BotToolHost, BotWorkChat, BotWorkList, BotWorkModel, BotWorkNoteOutcome, BotWorkStarted } from '../seams'
 import type { BotSessionStamp } from '../memory/sessionGeneration'
-import { MERGED_END_REASON, deriveBotProvenance, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
+import { MERGED_END_REASON, deriveBotProvenance, isNoticeAgain, workWaits, type BotActivationProvenance, type BotActivationRow, type BotDispatchRow, type BotPauseReason, type BotSubagentSpec, type BotSubagentRunRow, type BotEntryLimit, type BotEscalationRow, type BotGrantRow, type BotMessageRow, type BotModelState, type BotQuestionRow, type BotReminderRow, type BotStore, type BotStoredError, type BotChainHold, type BotThreadKind, GROUPS_THREAD_KEY, NOTICES_THREAD_KEY } from '../store/BotStore'
 import { EXECUTION_THREAD_ARCHIVED } from '../../data/ThreadDataStore'
 import { GroupWordsUnreadable } from '../store/groupWords'
 import { SEVERAL_MESSAGES } from '../../groups/bots/replyMessages'
@@ -3283,12 +3283,13 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * owner's turn (`ownerChatTurn`), then any other that is not a notice (a question's default, a tap). The notices' side:
    * a notice at once, with nothing to wait for (`fastNotice`, a thread the bot started waits on it, first; then the
    * oldest). Those that come while its turn runs reach it at its next step (`steerNext`), or go as one batch next. What
-   * the bot itself waited for waits for the owner's turn that ran when it came (`waitsForOwnerTurn`).
+   * the bot itself waited for waits for the owner's turn that ran when it came (`waitsForOwnerTurn`). A notice given again
+   * after a failed turn (`isNoticeAgain`) waits until no usage limit holds the bot.
    */
   private nextChat(botId: string, side: ChatSide): BotActivationRow | undefined {
     // A held call's result turn waits for Resume while the bot is paused (Resume pumps the chat again).
     const paused = Boolean(this.store.registry(botId)?.pausedReason)
-    const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result') && !this.groupTurnHeld(row))
+    const queued = this.store.laneActivations(botId, 'chat', ['queued']).filter((row) => !(paused && provenanceOf(row) === 'action_result') && !(isNoticeAgain(row) && !this.usageResumable(row)) && !this.groupTurnHeld(row))
     // A message from the owner's own bot reads as the owner's message but runs on the notices' side (`chatSideOf`).
     if (side === 'owner') return queued.find((row) => ownerChatTurn(row) && !unattendedChatTurn(row)) ?? queued.find((row) => !unattendedChatTurn(row))
     // A notice a turn already took in or was offered (a notice turn's batch, or its next step) is answered there, never twice.

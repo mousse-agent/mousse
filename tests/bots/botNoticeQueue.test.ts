@@ -248,9 +248,10 @@ describe('a thread that replies while its subagents still work', () => {
     const { payload } = await start(f, first.id)
     await replies('r2', 'I chose blue.')
     await finish(f, payload, 'failed')
-    const again = noticesOf(jobId!).find((entry) => entry.idempotencyKey.endsWith(':again'))!
+    const again = noticesOf(jobId!).find((entry) => entry.idempotencyKey.endsWith(':again1'))!
     expect(again).toMatchObject({ provenance: first.provenance, readOutside: first.readOutside, grantDigest: first.grantDigest })
-    expect((again.trigger as { issued?: unknown }).issued).toEqual((first.trigger as { issued?: unknown }).issued)
+    // Every mark of the first goes with it: what it was issued for, whose it is, and any limit it was under.
+    expect({ ...again.trigger, input: '' }).toEqual({ ...first.trigger, input: '' })
     const text = prompt(running()[0]!.id)
     expect(text).toContain('Which color?')
     expect(text).toContain('Your turn that was given this failed.')
@@ -259,6 +260,38 @@ describe('a thread that replies while its subagents still work', () => {
     const before = noticesOf(jobId!).length
     f.store.moveActivation(running()[0]!.id, ['running'], 'cancelled', { endReason: 'stopped' })
     expect(noticesOf(jobId!)).toHaveLength(before)
+  })
+
+  it.each(['the same permissions', 'permissions taken back meanwhile'] as const)('a usage limit costs no try: the reply waits for its end, with %s', async (permissions) => {
+    // Wider than the starter permissions, which need no approval.
+    const entry = f.bots.get(botId)
+    const saved = f.bots.save({ ...entry.draft, permissions: { ...entry.published!.permissions, appTools: [...entry.published!.permissions.appTools, BOT_THREADS_PERMISSION] } }, entry.draftHash)
+    f.bots.approve(botId, botManifestDigest(f.bots.publish(botId, saved.draftHash).permissions))
+    const { jobIds: [jobId] } = await handOff([{ threadId: 't1', title: 'Page A' }], 'm1')
+    await replies('r1', 'Which color?')
+    const limit = async () => {
+      const until = new Date(f.clock.now + 3_600_000).toISOString()
+      const { payload } = await start(f, running()[0]!.id)
+      await finish(f, payload, 'failed', { outcome: { error: 'provider_usage_limit', usageLimitUntil: until } })
+      expect(running()).toEqual([])
+      expect(queued()).toHaveLength(1)
+      f.clock.now += 3_600_001
+      f.limited.clear()
+    }
+    // Two limits in a row take nothing from it.
+    await limit()
+    await f.bots.maintain()
+    await limit()
+    if (permissions === 'permissions taken back meanwhile') f.bots.revoke(botId)
+    await f.bots.maintain()
+    await flush()
+    const reads = running().filter((turn) => prompt(turn.id).includes('Which color?'))
+    expect(reads).toHaveLength(permissions === 'the same permissions' ? 1 : 0)
+    if (!reads.length) return
+    // A real failure then ends it: it had its second try.
+    await read(reads[0]!.id, 'failed')
+    expect(running()).toEqual([])
+    expect(noticesOf(jobId!).every((notice) => row(notice.id).status === 'failed')).toBe(true)
   })
 
   it('an end that comes while the bot reads that reply does not hand it over twice', async () => {
