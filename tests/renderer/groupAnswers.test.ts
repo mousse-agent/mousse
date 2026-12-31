@@ -10,6 +10,8 @@ import type { SampleMessage } from '../fixtures/groups/chat'
 import { channel, choose, click, control, editElsewhere, elsewhere, offers, open, panel, row, sample, save, settle, there, until, words } from './groupWindow'
 import { act } from './testAct'
 
+const { openReplies: showReplies } = await import('../../src/renderer/stores/groupReplies')
+
 const OWL = { botId: 'owl', name: 'Owl', ownerMemberId: 'sam' }
 /** Jo asked `asked` and the bot `sheets`, and Sam asked `theirs`. */
 const TALK: SampleMessage[] = [
@@ -144,6 +146,35 @@ it('takes a bot’s answer among the channel’s messages, and leads to it', asy
   await click(row('sheets').querySelector('.group-answer-by'))
   await until(() => expect(row('forty').classList.contains('is-shown')).toBe(true))
   expect(panel()).toBeNull()
+})
+
+it('names the answer in one line over the replies it stands in, which leads to it', async () => {
+  const file = { index: 0, name: 'friday-blue.pdf', type: 'application/pdf', size: '2400000', sha256: 'a'.repeat(64) }
+  const lines = Array.from({ length: 30 }, (_, i) => `Line ${i}`).join('\n\n')
+  await open({ messages: [...TALK, { messageId: 'print', memberId: 'lee', text: '', files: [file], parentId: 'asked' } as SampleMessage, { messageId: 'long', memberId: 'sam', text: lines, parentId: 'asked' }] })
+  await chooseElsewhere('asked', 'long')
+  await openReplies('asked')
+  const line = () => row('asked', panel()).querySelector<HTMLElement>('.group-answer')!
+  expect(line().querySelector('p, .group-message-text')).toBeNull()
+  expect(line().getAttribute('aria-label')).toMatch(/^Answer: Line 0 Line 1 .*, Sam, chosen by you$/)
+  await click(line())
+  await until(() => expect(row('long', panel()).classList.contains('is-shown')).toBe(true))
+  // One without words is its file's name. Under the question in the channel it is the file itself.
+  await click(use('print'))
+  expect(answer('asked', panel())).toBe('friday-blue.pdfLee, chosen by you')
+  expect([line().querySelector('.group-files'), !!row('asked').querySelector('.group-answer .group-files')]).toEqual([null, true])
+})
+
+it('says in the box of the replies whom they answer', async () => {
+  await start()
+  const said: string[] = []
+  for (const id of ['asked', 'theirs', 'forty']) {
+    await act(async () => showReplies({ groupId: 'atlas', channelId: 'design', messageId: id }))
+    said.push(panel()!.querySelector('textarea')!.placeholder)
+  }
+  expect(said).toEqual(['Add a reply', 'Reply to Sam', 'Reply to Owl'])
+  await elsewhere('groups.messages.remove', 'forty', {}, 'sam')
+  await until(() => expect(panel()!.querySelector('textarea')!.placeholder).toBe('Reply in #design'))
 })
 
 it('leads to an answer that is older than the replies it reads first', async () => {

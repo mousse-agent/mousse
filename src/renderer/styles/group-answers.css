@@ -91,6 +91,40 @@
   height: 72px;
 }
 
+/* Among the replies it is there itself, so its first words in one line are enough. */
+.group-answer[data-brief] {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 28px;
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: left;
+}
+.group-answer[data-brief] > .group-answer-mark {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.group-answer[data-brief] > :is(span[dir], small) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-answer[data-brief] > span[dir] {
+  color: var(--text-primary);
+}
+.group-answer[data-brief] > small {
+  flex: none;
+  max-width: 60%;
+  font-size: 12px;
+}
+.group-answer[data-brief]:hover > small {
+  text-decoration: underline;
+}
+
 /* The reply was changed since, or removed. */
 .group-answer[data-state='changed'] > .group-answer-mark {
   color: var(--warning);

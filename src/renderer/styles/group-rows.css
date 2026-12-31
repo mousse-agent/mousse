@@ -6,7 +6,8 @@
   flex-direction: column;
   box-sizing: border-box;
   width: 100%;
-  padding: 16px 8px;
+  /* Over the first row: what can be done with it. */
+  padding: 20px 8px 16px;
   overflow-x: hidden;
 }
 .group-transcript > .group-row {
@@ -190,9 +191,6 @@
   translate: 0 4px;
   pointer-events: none;
   transition: opacity var(--ui-dur-fast) ease-out, translate var(--ui-dur) ease-out;
-}
-.group-transcript > .group-row:first-child > .group-row-tools {
-  top: 2px;
 }
 .group-row:hover > .group-row-tools,
 .group-row-tools:focus-within,

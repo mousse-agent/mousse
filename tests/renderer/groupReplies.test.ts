@@ -303,6 +303,7 @@ it('shows the replies to a message that is no longer kept, which can still be re
     world.tell({ reason: 'reset', group: world.group('atlas'), channel: channelNow })
   })
   await until(() => expect(panel()!.textContent).toContain('An older message that is no longer kept.'))
+  expect(box(panel()).placeholder).toBe('Reply in #design')
   expect(rows(panel())).toEqual(['The crane.', 'On cream paper.', 'Mine too.'])
   expect(words(row('both').querySelector('.group-reply-to'))).toBe('An older message that is no longer kept')
   await reply('Still here.')
@@ -352,7 +353,9 @@ it('reads nothing in the channel while the replies lie over it in a narrow windo
     await settle()
     expect(readIn()).toBe('last')
     expect(badge()).toBe('1')
-    await click(control('Close replies'))
+    // Nothing of the channel shows, so the way out of the replies says where it leads.
+    expect(control('Close replies')).toBeUndefined()
+    await click(control('Back to #design'))
     await until(() => expect(readIn()).toBe(said.messageId))
     expect(channelSays().at(-1)).toBe('Anyone here?')
     await until(() => expect(badge()).toBeUndefined())
