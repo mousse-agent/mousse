@@ -200,6 +200,7 @@ class FakeGroup {
         const before = this.sends.get(input.clientMessageId)
         if (before && before.text !== input.text) throw no('id_conflict')
         if (!before) {
+          if (input.expectedRevision !== undefined && input.expectedRevision !== String(this.revision)) throw no('stale_revision')
           for (const to of input.mentions) this.mention(to, ME, input.text, input.channelId)
           this.sends.set(input.clientMessageId, { text: input.text, messageId: this.feed.at(-1)!.messageId })
         }
@@ -1354,8 +1355,10 @@ describe('work from another channel, on its whole way to a turn', () => {
   const folder = (name: string) => join(root, '..', name)
   const ledgerHere = (on = true) => new ChannelHandoffs({
     on, root: folder('handoffs'), profileId: 'p1', owner: () => account, codec: () => vault,
-    groups: Object.assign(Object.create(group.service as object), { capabilities: async () => ['groups.send.recoverable'] }) as never,
-    permit: async () => ({ decision: { do: 'go' }, version: 1, still: () => true }), mayRead: async () => true, runsHere: () => 'yes'
+    groups: Object.assign(Object.create(group.service as object), { capabilities: async () => ['groups.send.recoverable', 'groups.send.guarded'] }) as never,
+    permit: async () => ({ decision: { do: 'go' }, version: 1, still: () => true }), mayRead: async () => true, mayCarry: async () => true, runsHere: () => 'yes',
+    // The isolated run writes the work. What the bot's own answer says of it never leaves its channel.
+    write: async () => 'Look into the prices'
   })
   const member = { account: 'acc1', groupId: GROUP, memberId: ME }
   async function joined(answer: (question: GroupQuestion, signal: AbortSignal) => Promise<string>) {
@@ -1379,10 +1382,10 @@ describe('work from another channel, on its whole way to a turn', () => {
     return made
   }
   /** The CEO gives work away in its answer to its owner. */
-  const give = async (words = 'Look into the prices') => {
+  const give = async () => {
     const question = { groupId: GROUP, ...CEO, ownerId: ME, memberId: ME, messageId: hex(800), text: 'Plan the launch' }
     const info = await group.service.call('groups.info', { groupId: GROUP })
-    real.done(question, [real.take(question, `[HAND OFF <@${HELPER.botId}>]\n${words}\n[END HAND OFF]`, info)])
+    real.done(question, [real.take(question, `[HAND OFF <@${HELPER.botId}>]\nONLYHERE\n[END HAND OFF]`, info)])
     await real.kick(GROUP)
     await settled()
     return group.feed.at(-1)!
@@ -1407,6 +1410,8 @@ describe('work from another channel, on its whole way to a turn', () => {
     // It came under the owner's name, and that gave it nothing.
     expect(work).toMatchObject({ memberId: ME, channelId: HELP })
     expect(work.from).toBeUndefined()
+    expect(work.text).toContain('Look into the prices')
+    expect(work.text).not.toContain('ONLYHERE')
     expect(asked[1]).toMatchObject({ byBot: { botId: CEO.botId, name: 'CEO' }, text: work.text })
     expect(asked[1]!.granted!.holds('mail', 'read')).toBe(true)
     expect(asked[1]!.granted!.holds('mail', 'secret')).toBe(false)
