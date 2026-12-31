@@ -942,8 +942,8 @@ export class GroupService {
   async phoneRequest(method: string, raw: unknown, peer: PhonePeer) {
     if (!validPhoneProposal(method, raw) || peer.agent !== false || peer.caller.fullControl !== true ||
         peer.caller.starter !== peer.caller.node || peer.lifetime.aborted || !peer.evidence()) throw failure('not_available')
-    const input = structuredClone(raw) as { groupId: string }
-    const { groupId } = input
+    const input = structuredClone(raw) as { memberId: string }
+    const groupId = await this.groupOfMember(input.memberId, peer.lifetime)
     const session = await this.permissionSession(groupId, peer.lifetime)
     if (!session?.still() || !session.roles || !session.rights) throw failure('not_available')
     const reader = await this.privateSession(groupId, peer.lifetime)
@@ -1076,6 +1076,10 @@ export class GroupService {
   private readonly watches = new Map<string, Watch>()
   private readonly passQueues = new Map<Session, { chain: Promise<void>; pending: number }>()
   private readonly discoveredIds = new Set<string>()
+  /** Who the owner is in each Group this device is in, as last listed: not known of one that can't be read. None yet: no whole list was read. */
+  private memberIds?: Map<string, string | undefined>
+  /** The same of a list still being read. */
+  private listing?: Map<string, string | undefined>
   /** The windows (`connection`) that nobody can see now. */
   private readonly away = new Set<string>()
   /** The channel each window (by its lifetime) opened last. */
@@ -1137,6 +1141,24 @@ export class GroupService {
     return found.groupId && this.discoveredIds.has(found.groupId) ? { joining: found.joining } : found
   }
 
+  /**
+   * This device's own Group in which the owner is `memberId`, which their other devices know it by too. It only looks at
+   * what was listed. Before anything was, such as without a window, it reads that list once.
+   */
+  private async groupOfMember(memberId: string, signal: AbortSignal): Promise<string> {
+    let cursor: string | undefined
+    if (!this.memberIds) {
+      do cursor = (await this.call('groups.list', cursor ? { cursor } : {}, signal)).next
+      while (cursor)
+    }
+    const own = [...(this.memberIds ?? [])]
+    const found = own.filter(([, id]) => id === memberId)
+    // A server makes these IDs, so one could copy another's: with two such Groups it is neither.
+    if (found.length === 1) return found[0]![0]
+    // One that can't be read now may be it.
+    throw failure(found.length || !this.memberIds || own.some(([, id]) => !id) ? 'not_available' : 'not_in_group')
+  }
+
   private gate?: () => Promise<void> | undefined
   /**
    * Asked before every request but the clear itself: what the request has to wait for, if anything. When that fails,
@@ -1174,6 +1196,7 @@ export class GroupService {
     this.delegationWakes.invalidate()
     this.readers.clear()
     this.discoveredIds.clear()
+    this.memberIds = this.listing = undefined
     // An ending client tells the windows itself. An idle one keeps running, so they are told here.
     if (!this.inFlight.active && !this.watches.size) return this.changed()
     this.inFlight = { active: 0 }
@@ -1296,10 +1319,13 @@ export class GroupService {
         if (this.listFilter) page.groups = this.listFilter(page.groups)
         const groups = page.groups
         if (signal) this.listedIn.set(signal, this.era)
+        if (!('cursor' in input)) this.listing = new Map()
         for (const group of groups) {
           if (group.discovered) this.discoveredIds.add(group.groupId)
           else this.discoveredIds.delete(group.groupId)
+          if (!group.discovered && group.unreachable !== 'access_denied') this.listing?.set(group.groupId, group.myMemberId)
         }
+        if (!page.next) this.memberIds = this.listing
       }
       this.worked(input)
       this.remember((messages) => messages.answered(method, input as GroupCalls[M][0], result, since))
@@ -2793,7 +2819,10 @@ export class GroupService {
         const { result } = await session.call(op, input, false, valid, guard).catch((error: unknown) => {
           throw error instanceof DomainRpcError ? failure(error.code) : failure()
         })
-        if (clear) this.discoveredIds.clear()
+        if (clear) {
+          this.discoveredIds.clear()
+          this.memberIds = this.listing = undefined
+        }
         return result
       }
       const needsChat = op === 'groups.audience' || permissionOps.some(key => key === op) ||

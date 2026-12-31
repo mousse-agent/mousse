@@ -2907,6 +2907,34 @@ it('watches again after the connection was lost and answers what came meanwhile'
   expect(group.texts()).toEqual(['answer to meanwhile', 'answer to live again'])
 })
 
+it.each<[string, () => void]>([
+  ['the connection ends', () => group.tell({ groupId: GROUP, reason: 'ended', error: 'unavailable' })],
+  ['who may ask can not be read', () => {
+    group.before = (op) => {
+      if (op === 'groups.info') throw no('unavailable')
+    }
+    group.tell({ groupId: GROUP, reason: 'permissions', what: 'rights' })
+  }]
+])('asks its model again, and answers once, when %s during an answer', async (_, happens) => {
+  let finish = (_text: string) => {}
+  think = () => new Promise((resolve) => (finish = resolve))
+  const responders = open()
+  const { botId } = await responders.save(change())
+  group.mention(botId, ANN, 'q')
+  await settled()
+  happens()
+  await settled()
+  finish('too late')
+  await settled()
+  expect(group.texts()).toEqual([])
+  group.before = () => undefined
+  think = async (text) => `answer to ${text}`
+  responders.wake()
+  await settled()
+  expect(requests).toHaveLength(2)
+  expect(group.texts()).toEqual(['answer to q'])
+})
+
 it('does not ask twice after the model failed, says so, and answers the next mention', async () => {
   const responders = open()
   const { botId } = await responders.save(change())

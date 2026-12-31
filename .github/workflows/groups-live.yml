@@ -71,23 +71,21 @@ concurrency:
   group: groups-live-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  # As in ci.yml, whose installed packages these jobs reuse.
+  ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+
 jobs:
   permissions:
     if: github.event_name == 'pull_request'
     name: Group permissions and desktop consent
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    env:
-      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
-      - run: npm ci
+      - uses: ./.github/actions/install
       - run: >-
           npx vitest run --maxWorkers=2
           tests/mms/groups/ tests/cronClockChanges.test.ts tests/renderer/groupSchedules.test.ts tests/renderer/groupChannelReads.test.ts tests/renderer/groupResponders.test.ts tests/guiWindowRoles.test.ts tests/groupConsent.test.ts
@@ -112,10 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
+      - uses: ./.github/actions/install
       # Before the long build: without a keyring the app keeps no file and starts no added bot.
       - name: Start a keyring of the run's own
         run: |
@@ -140,7 +135,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
         run: |
-          (npm ci && npm run build) > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
+          npm run build > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
           node scripts/build-spaces-client.mjs --require
           cd native/spaces-client/source/mousse-spaces
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
@@ -223,10 +218,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
+      - uses: ./.github/actions/install
       # Before the long build: without a keyring the app keeps no file and starts no added bot.
       - name: Start a keyring of the run's own
         run: |
@@ -253,7 +245,7 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
           CARGO_TARGET_DIR: ${{ runner.temp }}/spaces-target
         run: |
-          (npm ci && npm run build) > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
+          npm run build > "$RUNNER_TEMP/app-build.log" 2>&1 & app=$!
           node scripts/build-spaces-client.mjs --require
           cd native/spaces-client/source/mousse-spaces
           cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces
@@ -321,10 +313,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
-        with:
-          node-version: '24.20.0'
-          cache: npm
+      - uses: ./.github/actions/install
       - name: Use the asked commit of mousse-spaces
         if: inputs.spaces
         env:
@@ -339,18 +328,16 @@ jobs:
             [ "$attempt" = 4 ] && exit 1
             sleep $((attempt * 30))
           done
-      - name: Install dependencies, and meanwhile build the Groups client, server, and Net helper
+      - name: Build the Groups client, server, and Net helper
         id: build
         env:
           CARGO_INCREMENTAL: '0'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: |
-          npm ci > "$RUNNER_TEMP/npm-ci.log" 2>&1 & deps=$!
           CARGO_PROFILE_RELEASE_LTO=off CARGO_TARGET_DIR="$RUNNER_TEMP/spaces-target" node scripts/build-spaces-client.mjs --require
           (cd native/spaces-client/source/mousse-spaces && CARGO_PROFILE_RELEASE_LTO=off CARGO_TARGET_DIR="$RUNNER_TEMP/spaces-target" cargo build --release --locked --target x86_64-unknown-linux-gnu -p mousse-spaces)
           CARGO_PROFILE_RELEASE_LTO=thin CARGO_TARGET_DIR="$RUNNER_TEMP/net-target" node scripts/build-net-helper.mjs --require
           sha256sum "$RUNNER_TEMP/spaces-target"/x86_64-unknown-linux-gnu/release/{mousse-spaces,mousse-spaces-client} native/net-helper/target/package/mousse-helper
-          wait "$deps" || { cat "$RUNNER_TEMP/npm-ci.log"; echo '::error::npm ci failed'; exit 1; }
       - name: Run account-devices live check
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |

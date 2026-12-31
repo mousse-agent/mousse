@@ -1,6 +1,6 @@
-import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
+import { useCallback, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent } from 'react'
 import { BotFileMenu } from './botFileMenu'
-import { ChevronLeft, ChevronRight, Download, FolderOpen, Image as ImageIcon } from '../../lib/icons'
+import { Download, FolderOpen, Image as ImageIcon } from '../../lib/icons'
 import { asPictureInfo, pictureBox, type PictureInfo } from '../../../shared/pictureInfo'
 import type { BotChatMessage } from '../../../shared/bots/personal/chat'
 import { useNearViewport } from '../../lib/nearViewport'
@@ -17,6 +17,7 @@ import { UNKNOWN_COMPUTER_NAME } from '../../lib/computers'
 import { botWebOriginalUrl, pictureRequestWidth, remoteBotOriginalUrl, remoteBotPictureUrl, retryRemotePicture, useRemoteBotPicture, useRemoteCopyFailure } from './remoteBotPictures'
 import { useHeldShape, type PictureShape } from './heldShape'
 import { PictureRetry } from './PictureRetry'
+import { PictureCarousel } from '../ui/PictureCarousel'
 
 /**
  * A bot's pictures as a messenger shows them: above the reply's words, one at a good size, several side by side in a
@@ -192,75 +193,6 @@ function PictureButton({ image, images, single, info, infoOf, boxRef, onMenu, ur
   </button>
 }
 
-/** Several pictures side by side: snap scrolling, arrows on hover, Left and Right once focused, a count while they overflow. */
-/** `menuOpen`: a picture's menu is open, and the arrows step aside for it. */
-function Carousel({ images, menuOpen = false, children }: { images: readonly ReplyImage[]; menuOpen?: boolean; children: ReactNode }) {
-  const track = useRef<HTMLDivElement>(null)
-  const [index, setIndex] = useState(0)
-  const [overflows, setOverflows] = useState(false)
-  // Which edges have more pictures past them: those fade out, rather than cut a picture hard.
-  const [more, setMore] = useState({ before: false, after: false })
-  const edges = useCallback(() => {
-    const element = track.current
-    if (!element) return
-    const before = element.scrollLeft > 2
-    const after = element.scrollLeft + element.clientWidth < element.scrollWidth - 2
-    setMore((was) => (was.before === before && was.after === after ? was : { before, after }))
-  }, [])
-  const measure = useCallback(() => {
-    const element = track.current
-    if (element) setOverflows(element.scrollWidth > element.clientWidth + 1)
-    edges()
-  }, [edges])
-  useLayoutEffect(() => {
-    measure()
-    const element = track.current
-    if (!element || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(element)
-    return () => observer.disconnect()
-  }, [measure, images.length])
-  const slides = () => [...(track.current?.children ?? [])] as HTMLElement[]
-  const go = (next: number) => {
-    const target = Math.max(0, Math.min(images.length - 1, next))
-    const slide = slides()[target]
-    const element = track.current
-    if (slide && element) {
-      if (typeof element.scrollTo === 'function') element.scrollTo({ left: slide.offsetLeft, behavior: 'smooth' })
-      else element.scrollLeft = slide.offsetLeft
-    }
-    setIndex(target)
-  }
-  // Which picture is at the start, as the owner scrolls.
-  const scrolled = () => {
-    const element = track.current
-    if (!element) return
-    const all = slides()
-    let nearest = 0
-    all.forEach((slide, at) => { if (Math.abs(slide.offsetLeft - element.scrollLeft) < Math.abs(all[nearest]!.offsetLeft - element.scrollLeft)) nearest = at })
-    // The last pictures can't reach the start: scrolled to the end, the count is at the last.
-    if (all.length && element.scrollLeft + element.clientWidth >= element.scrollWidth - 2) nearest = all.length - 1
-    setIndex(nearest)
-    edges()
-  }
-  const keys = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
-    event.preventDefault()
-    go(index + (event.key === 'ArrowRight' ? 1 : -1))
-  }
-  const fades = `${overflows && more.before ? ' fades-before' : ''}${overflows && more.after ? ' fades-after' : ''}`
-  return <div className={`bot-carousel${overflows ? ' is-overflowing' : ''}${menuOpen ? ' is-menu-open' : ''}`} role="group" aria-roledescription="carousel" aria-label={`${images.length} pictures`} tabIndex={0} onKeyDown={keys}>
-    <div className={`bot-carousel-strip${fades}`}>
-      <div className="bot-carousel-track" ref={track} onScroll={scrolled}>{children}</div>
-      {/* An arrow only where there is more to see. */}
-      {overflows && (index > 0 || more.before) && <button type="button" className="bot-carousel-arrow is-previous" aria-label="Previous picture" tabIndex={-1} onClick={() => go(index - 1)}><ChevronLeft size={16} aria-hidden /></button>}
-      {overflows && more.after && index < images.length - 1 && <button type="button" className="bot-carousel-arrow is-next" aria-label="Next picture" tabIndex={-1} onClick={() => go(index + 1)}><ChevronRight size={16} aria-hidden /></button>}
-    </div>
-    {/* Under the strip, never on a picture. */}
-    {overflows && <span className="bot-carousel-count" aria-live="polite">{index + 1}/{images.length}</span>}
-  </div>
-}
-
 /** A reply's pictures, above its words: one alone, or several in a carousel. */
 export function BotReplyMedia({ images, pictures }: { images: readonly ReplyImage[]; pictures?: BotChatMessage['pictures'] }) {
   const [menu, setMenu] = useState<MenuAt | null>(null)
@@ -273,7 +205,7 @@ export function BotReplyMedia({ images, pictures }: { images: readonly ReplyImag
     : image.web ? <WebPicture key={image.key} image={image} web={image.web} images={images} single={images.length === 1} onMenu={setMenu} />
     : <Picture key={image.key} image={image} images={images} single={images.length === 1} infoOf={infoOf} onMenu={setMenu} />)
   return <div className="bot-reply-media">
-    {images.length === 1 ? shown : <Carousel images={images} menuOpen={menu !== null}>{shown}</Carousel>}
+    {images.length === 1 ? shown : <PictureCarousel count={images.length} label={`${images.length} pictures`} showCount fades menuOpen={menu !== null}>{shown}</PictureCarousel>}
     {menu && <PictureMenu at={menu} onOpen={menu.open} onClose={closeMenu} />}
   </div>
 }

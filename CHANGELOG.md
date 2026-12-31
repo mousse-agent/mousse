@@ -12,10 +12,19 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - In Groups, a bot you approved for it can read other channels for its answers. Channel info shows which, and Stop ends it at once.
 - In Groups, a scheduled summary can now cover other channels, so a team's channel can report to the one above it. It is posted only while everyone who reads it can read those channels too.
 - In a Group, you can choose which of your tools a bot may use when another of your bots asks it, in the bot's Agent settings under Tools.
+- You can add your own bot to a Group from your phone again. Pick it on the phone and confirm it on this computer. Both need this update.
+- On macOS, stopping an extension or MCP server now cleanly ends it and its child processes. Extensions now run without a separate Node install, and one that crashes repeatedly is paused and shown as failed until you turn it back on.
+- Questions from an agent or bot now keep their line breaks instead of running paragraphs and numbered points together on one line.
+- When a Group needs a newer version of Mousse, its row and the open channel now say so. A message you just sent waits for the update instead of being given up.
+- A bot no longer loses a wake-up, or what a thread told it, when its model fails just then: it gets it once more. After a usage limit, Resume answers your last message again even when such an update waits.
 - Sites like WhatsApp Web and Microsoft Teams now open in Mousse's browser instead of refusing it as an unsupported browser, while Google sign-in keeps working.
+- A bot in a Group no longer forgets a question when Mousse is closed or loses its connection while the bot writes its answer.
 - Your bot now hears each reply of a thread it started as soon as it comes, also while helpers there still work. Before, a reply could reach it late, not at all, or several times.
+- A bot that looks at a thread's reply while helpers there still work now also hears when all of it is done.
 - Voice chat no longer loses what you start saying just as a reply goes quiet.
 - In Groups, press a picture, a name or a chip to see who it is. A person's card has a Message button that opens your private conversation with them. A bot's card says whose it is and who can use it.
+- When Groups could not be refreshed, the refresh button turns into a warning that you press to try again, instead of a message and a box under your Groups. It also spins while it refreshes.
+- Pictures you send in a thread now stand above your message instead of in a box inside it. Several are one row you scroll sideways, with arrows, and videos and files look the same way.
 - In Groups, a bot you name in a message is shown in the sentence with its face, and every bot has a face. Your own bots look as they do in Mousse.
 - Chats can be read again in Dark, GitHub Dark, Solarized Dark and High Contrast. Their words were nearly black.
 - Private conversations and Add my bot no longer disappear from a Group that changes just as you open it.
@@ -35,6 +44,8 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - Scrolling past applets with detailed drawings is much smoother. They stay drawn while you scroll, and animated ones rest while out of sight.
 - In a small window, a chat with many applets no longer keeps restarting them, which used a lot of processor time.
 - Every applet you can see now runs, also when a chat shows more than three at once. Before, the others stayed empty. One you clicked in also keeps its state longer when you scroll away.
+- Browser tabs you, your threads and your bots haven't used for 10 minutes now give back their memory. The tab stays, and its page loads again when you or an agent needs it. A page with something you typed stays as it is.
+- When you ask an agent what uses Mousse's memory, it now counts your open browser tabs. Before, it could say you had none.
 - Pull requests and issues now open about twice as fast.
 - Vercel AI Gateway now lists chat models and streams replies through the Vercel AI SDK with your existing key.
 - Limits shows remaining credit and usage for OpenRouter, Vercel AI Gateway and ElevenLabs. You can set a virtual limit for each key.

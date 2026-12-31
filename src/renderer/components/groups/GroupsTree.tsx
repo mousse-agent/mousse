@@ -4,7 +4,7 @@ import { foldText } from '../../commands/paletteRank'
 import { queryWords } from '../../lib/threadFilter'
 import { useChatsStore } from '../../stores/chatsStore'
 import { openPendingGroup, standsFor, useGroupCreations } from '../../stores/groupCreations'
-import { canApprove, canCreate, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
+import { canApprove, canCreate, isBehind, offers, orderedChannels, unreachableWords, useGroupsStore } from '../../stores/groupsStore'
 import { ChatAvatar } from '../chats/ChatAvatar'
 import { Collapse } from '../ui/Collapse'
 import { DelayedLoader } from '../ui/DelayedLoader'
@@ -83,11 +83,11 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
     error,
     listError,
     online,
-    refresh,
     edits,
     requests,
     approvals,
     loadRequests,
+    behind,
     chat
   } = useGroupsStore()
   const pending = useGroupCreations((s) => s.items)
@@ -96,7 +96,9 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
   const groups = pending.length
     ? listed.filter((group) => group.groupId === target?.groupId || !pending.some((item) => standsFor(item, group)))
     : listed
-  const listAlert = listError ?? (error && !target ? error : null)
+  const notice = listError ?? (target ? null : error)
+  // Beside a list that could not be read again, the refresh button above shows it: here it is only read out.
+  const shownAbove = !!listError && groups.length > 0
   // Read each Group's join requests once per connection, so a waiting one shows a count here without asking again.
   useEffect(() => {
     if (!approvals || !online) return
@@ -124,7 +126,8 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
       <GroupDeparture />
       {!filtering && <NeedsYourOk groups={listed} />}
       {filteredGroups.map(({ group, channels }) => {
-        const { groupId, name, discovered, unreachable } = group
+        const { groupId, name, discovered } = group
+        const unreachable = group.unreachable ?? behind.get(groupId)
         // Only offered, or never read here: nothing to unfold.
         const bare = !group.channels.length
         const unfolded = !bare && (filtering || expanded.has(groupId))
@@ -142,7 +145,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
                 aria-label={
                   (discovered ? 'Open ' : bare ? 'Group settings for ' : unfolded ? 'Collapse ' : 'Expand ') +
                   name +
-                  (unreachable ? ', not reachable right now: ' + unreachableWords(unreachable) : '')
+                  (unreachable ? (isBehind(unreachable) ? ', ' : ', not reachable right now: ') + unreachableWords(unreachable) : '')
                 }
                 onClick={() => (bare ? void open(groupId, undefined, discovered ? undefined : 'group') : toggle(groupId))}
               >
@@ -265,14 +268,7 @@ export function GroupsTree({ active, searchQuery = '' }: { active: boolean; sear
         )
       })}
       {chat && !filtering && <UnsentGroupMessages chat={chat} />}
-      {listAlert && (
-        <p role={groups.length ? 'status' : 'alert'}>
-          {listAlert}{' '}
-          <button className="settings-btn" onClick={() => void refresh()}>
-            Retry
-          </button>
-        </p>
-      )}
+      {notice && <p className={shownAbove ? 'sr-only' : 'chat-empty-hint'} role={groups.length ? 'status' : 'alert'}>{notice}</p>}
     </nav>
   )
 }

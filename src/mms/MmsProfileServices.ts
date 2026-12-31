@@ -2102,6 +2102,7 @@ export class MmsProfileServices {
         void this.reportingElsewhere.refresh()
         void this.reportingOnServer.refresh(binding.groupId)
       },
+      seek: () => this.groupResponders.wake(),
       calendarOwner: opts?.groupCalendarOwner && managedCalendarOwner(
         this.installationHome, this.homeDir, this.profileId, opts.groupCalendarOwner),
       choices: async signal => {
@@ -2687,7 +2688,9 @@ export class MmsProfileServices {
     // this event, not from how the thread stands.
     this.orchestrator.on('run-event', (event: ThreadEvent) => {
       const run = event.payload as RunRecord
-      if (event.type !== 'run.status' || !TERMINAL_RUN_STATUSES.has(run.status)) return
+      if (event.type !== 'run.status') return
+      if (run.status === 'running') void this.agentBrowserInstance?.runStarted(event.threadId).catch(() => undefined)
+      if (!TERMINAL_RUN_STATUSES.has(run.status)) return
       const ended = { status: run.status, runId: run.runId, ...(run.completedAt ? { endedAt: run.completedAt } : {}) }
       this.personalBots?.threadRunEnded(event.threadId, ended)
       this.threadWakes.threadRunEnded(event.threadId, ended)
@@ -4292,6 +4295,9 @@ export class MmsProfileServices {
     this.skillsRegistry.setExtensionSkillProvider(bridge)
     this.mcpRegistry.setExtensionServerProvider(bridge)
     this.mcpManager.setExtensionLaunchResolver(bridge)
+    this.mcpManager.setExtensionFailureHandler(async ({ extensionId, generation, code, message }) => {
+      await installer?.markFailed(extensionId, generation, { code, message })
+    })
     // Loading what is already installed changes nothing a client shows: refresh discovery quietly, no event.
     const ready = installer.startup().then(
       async () => {
@@ -4309,6 +4315,7 @@ export class MmsProfileServices {
       this.skillsRegistry.setExtensionSkillProvider(undefined)
       this.mcpRegistry.setExtensionServerProvider(undefined)
       this.mcpManager.setExtensionLaunchResolver(undefined)
+      this.mcpManager.setExtensionFailureHandler(undefined)
       this.mcpManager.setExtensionPanelEventHandler(undefined)
       this.mcpManager.setExtensionSessionResolver(undefined)
       this.mcpManager.setExtensionCallerResolver(undefined)

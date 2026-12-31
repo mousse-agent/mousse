@@ -38,6 +38,7 @@ const UNAVAILABLE: Codes = { code: 'not_available', message: 'This request is un
 /** What the phone is told of a refusal. Every other one says only that it is not available. */
 const TOLD: Readonly<Record<string, string>> = {
   invalid_params: 'The request is not valid.',
+  not_in_group: 'This computer is not in this Group.',
   earlier_access: 'This request belongs to an earlier period of access.',
   id_conflict: 'Another request has this ID.',
   limit: 'Too many requests wait on this computer.',

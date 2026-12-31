@@ -1143,6 +1143,47 @@ it('watches again with backoff after a watch drops, reads nothing until it is ba
   }
 })
 
+it('says by itself in the open channel and on the row that Mousse is too old for the Group, and keeps what is written', async () => {
+  vi.useFakeTimers()
+  try {
+    const { request, open, push, send } = profileClient(undefined, [], { watch: true, revision: () => '9007199254740993' })
+    await mount('profile')
+    await click('Expand Atlas')
+    await click('Open #design')
+    const wait = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)))
+    await wait(20)
+    const said = () => [host.querySelector('.group-history-actions')?.textContent, host.querySelector('section[aria-label="Atlas"] .group-off')?.textContent]
+    const base = request.getMockImplementation()!
+    const opening = open.getMockImplementation()!
+    const old = async () => {
+      throw Object.assign(new Error(), { code: 'update_required' })
+    }
+    request.mockImplementation((async (...call: Parameters<typeof base>) => ((call[0] as string) === 'groups.watch' ? old() : base(...call))) as typeof base)
+    open.mockImplementation(old)
+    send.mockImplementation(old)
+    await push({ groupId: 'atlas', reason: 'ended', error: 'unavailable' })
+    expect(said()).toEqual(['Reconnecting…', undefined])
+    const { chat, view } = useGroupsStore.getState()
+    await act(async () => chat!.outbox.add(chat!.key(view!), { groupId: 'atlas', channelId: 'design', clientMessageId: 'waits', text: 'Written meanwhile', mentions: [] }))
+    await wait(2100)
+    const words = ['This Group needs a newer version of Mousse.', 'Update Mousse']
+    expect(said()).toEqual(words)
+    await wait(20 * 60_000)
+    expect(said()).toEqual(words)
+    expect(host.textContent).toContain('Notes for design')
+    expect(host.textContent).toContain('Written meanwhile')
+    expect(host.textContent).not.toMatch(/not have been sent|Not sent/)
+    await act(async () => void chat!.outbox.park())
+    // The server went back to the version from before.
+    request.mockImplementation(base)
+    open.mockImplementation(opening)
+    await wait(31_000)
+    expect(said()).toEqual([undefined, undefined])
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('pauses watch retries while hidden and resumes immediately when visible again', async () => {
   vi.useFakeTimers()
   const visibility = Object.getOwnPropertyDescriptor(document, 'visibilityState')
@@ -5922,6 +5963,23 @@ it('does not show "No groups" while refreshing or when the Groups refresh failed
   })
   expect(host.textContent).toContain('Could not refresh Groups. Try again.')
   expect(host.textContent).not.toContain('No groups')
+})
+
+it('turns the refresh button into a warning when listed Groups could not be read again, and pressing it tries again', async () => {
+  profileClient()
+  await mount('profile')
+  const button = () => host.querySelector<HTMLButtonElement>('[aria-label="Refresh Groups"]')!
+  expect(button().title).toBe('Refresh Groups')
+  vi.spyOn(api, 'groups.list').mockRejectedValueOnce(Object.assign(new Error('offline'), { code: 'unavailable' }))
+  await click('Refresh Groups')
+  expect(host.textContent).toContain('Atlas')
+  expect(button().title).toBe('Could not refresh Groups. Try again.')
+  expect(button().classList).toContain('groups-refresh-failed')
+  expect(host.querySelector('.groups-tree .chat-empty-hint')).toBeNull()
+  expect(find('Retry')).toBeUndefined()
+  await click('Refresh Groups')
+  expect(button().title).toBe('Refresh Groups')
+  expect(button().classList).not.toContain('groups-refresh-failed')
 })
 
 it('shows a removed bot as Inactive, never Offline', async () => {

@@ -154,6 +154,11 @@ const codeOf = (error: unknown) => (error as { code?: string } | null)?.code
 
 const pageHidden = () => typeof document !== 'undefined' && document.hidden
 
+/** This app is too old for a Group: what a channel says of it. */
+export const BEHIND = { update_required: 'This Group needs a newer version of Mousse.' }
+export type Behind = keyof typeof BEHIND
+export const isBehind = (code: unknown): code is Behind => typeof code === 'string' && Object.hasOwn(BEHIND, code)
+
 /** Plain-word explanation for why a channel could not open, and whether automatic retry makes sense. */
 function channelFailure(code: string | undefined, readingDetails: boolean) {
   if (!readingDetails)
@@ -190,8 +195,8 @@ function channelFailure(code: string | undefined, readingDetails: boolean) {
     return { message: 'This Group changed while opening.', retryable: true, denied: false, malformed: false }
   if (code === 'storage_unavailable')
     return { message: 'Local Group storage is unavailable right now.', retryable: true, denied: false, malformed: false }
-  if (code === 'update_required')
-    return { message: 'This Group needs a newer version of Mousse.', retryable: false, denied: false, malformed: false }
+  if (isBehind(code))
+    return { message: BEHIND[code], retryable: false, denied: false, malformed: false }
   return { message: 'Could not open this channel.', retryable: false, denied: false, malformed: false }
 }
 
@@ -525,6 +530,8 @@ export interface GroupsState {
   limits: ReadonlyMap<string, GroupLimits>
   /** Whether every enrolled device of this owner reads approval cards or personal-bot text past old caps, by Group. */
   uncapped: ReadonlyMap<string, GroupUncapped>
+  /** The Groups whose live updates wait for an update of this app, until those start again. */
+  behind: ReadonlyMap<string, Behind>
   transferOffer(view: GroupView, successorMemberId: string): Promise<TransferOfferResult>
   transferStatus(view: GroupView, opId: string): Promise<TransferOfferResult>
   transferPending(groupId: string): Promise<PendingTransferOffer[]>
@@ -613,6 +620,7 @@ const initial = {
   notLive: new Map(),
   limits: new Map(),
   uncapped: new Map(),
+  behind: new Map(),
   creation: null,
   chat: null,
   edits: null,

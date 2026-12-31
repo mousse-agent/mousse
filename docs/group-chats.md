@@ -135,6 +135,8 @@ loopback address still cannot issue a link.
   messages** below the Groups, to copy or remove. They never move to another Group, nor to
   a new membership in the same one.
   A message given up in a channel that is not open shows a notice.
+- When this Mousse is too old for a Group (`update_required` from its live updates), the open channel and its row say so,
+  and its messages are not given up: they wait for the update as long as it takes.
 - The server's copy replaces a pending message by its message ID. If the receipt is lost,
   the Groups client checks the messages it reads against the IDs it saved before sending.
   A match confirms delivery even if the original send later times out. The same words

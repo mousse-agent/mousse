@@ -147,6 +147,8 @@ type Run = {
 class Lost extends Error {}
 /** The Group no longer has the bot. */
 class Gone extends Error {}
+/** Whether the bot may still answer could not be told while it did: it asks its model again once that can be told. */
+class Untold extends Error {}
 /** Its model can't be used now. */
 class NoModel extends Error {}
 
@@ -1122,9 +1124,8 @@ export class GroupResponders {
         run.watching = false
         run.trouble ??= 'connecting'
         this.tell()
-        if (run.kept.enrolled || event.error === 'access_denied') {
-          run.asking?.stop.abort()
-        }
+        if (event.error === 'access_denied') run.asking?.stop.abort()
+        else if (run.kept.enrolled) run.asking?.stop.abort(new Untold())
         this.later(run)
     }
   }
@@ -1138,7 +1139,7 @@ export class GroupResponders {
     } catch (error) {
       if (run.kept.enrolled || error instanceof Lost || error instanceof Gone) {
         console.warn('[groups] a bot stops answering', { code: codeOf(error) ?? (error as Error)?.name })
-        asking.stop.abort()
+        asking.stop.abort(error instanceof Lost || error instanceof Gone ? undefined : new Untold())
       }
     }
   }
@@ -1552,6 +1553,7 @@ export class GroupResponders {
     } finally {
       run.asking = undefined
     }
+    if (stop.signal.reason instanceof Untold) throw stop.signal.reason
     if (!messagesOf(reply).length) {
       run.failed = !stop.signal.aborted
       this.tell()
