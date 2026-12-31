@@ -24,13 +24,14 @@ const NO_MICROPHONE: Plugin = { name: 'no-microphone', setup(builder) {
   builder.onLoad({ filter: /.*/, namespace: 'no-microphone' }, () => ({ contents: 'export function openMicrophone() { throw new Error("no microphone in this test") }\nexport async function finishMicrophone() { return new Float32Array(0) }', loader: 'js' }))
 } }
 
-type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number; inside?: boolean; underTime?: string[]; overSteps?: string[]; stepsReachable?: boolean | null; hasTime?: boolean; unreachable?: string[] }
+type Measured = { width: number; scrollWidth: number; clientWidth: number; chatScrollWidth: number; chatClientWidth: number; open?: boolean; over?: number; inside?: boolean; underTime?: string[]; overSteps?: string[]; stepsReachable?: boolean | null; hasTime?: boolean; stepsFrom?: number | null; unreachable?: string[] }
 type AppletWidth = { reply: number; applet: number; bubble: number; tableReply: number; table: number }
 type Hits = { total: number; overLater: number; misses: string[] }
 type Evidence = {
   hidden: Measured; hover: Record<string, Measured>; afterHover: Measured
   keyboard: Record<string, { focused: boolean; reached: string[]; measured: Record<string, Measured> }>
   roomy: Measured; narrowed: Measured; pageErrors: string[]; rendererErrors: string[]
+  openedSteps: { under: boolean; open: boolean[]; tools: boolean[] }; openedMeasured: Measured
   appletNarrow: AppletWidth; appletRoomy: AppletWidth; quickReactions: Hits; allReactions: Hits
   typing: Record<string, { shown: boolean; shimmers: number; samples: Measured[]; notice: { text: string; scrollWidth: number; clientWidth: number } | null }>
 }
@@ -92,6 +93,8 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
       expect(evidence.hover[id].inside, `${id}: ${all}`).toBe(true)
       expect(evidence.hover[id].stepsReachable, `${id}: ${all}`).toBe(true)
       expect(evidence.hover[id].hasTime, `${id}: ${all}`).toBe(time)
+      // At its left in both, where it stays as wider steps open.
+      expect(evidence.hover[id].stepsFrom, `${id}: ${all}`).toBeLessThan(20)
     }
     noSidewaysScroll(evidence.afterHover, 'after the pointer left')
     // Open while the pane narrows: the control shows the tools fit at the roomy width, then they move in.
@@ -102,6 +105,14 @@ it('keeps a narrow bot chat free of sideways scroll (tools hidden, shown by poin
     expect(evidence.narrowed.open, all).toBe(true)
     expect(evidence.narrowed.over, all).toBeLessThanOrEqual(0)
     noSidewaysScroll(evidence.narrowed, 'open while it narrowed')
+
+    // Its steps open under its time, and there the tools and a step's Open are each what the pointer finds.
+    expect(evidence.openedMeasured.inside, all).toBe(true)
+    expect(evidence.openedSteps.under, all).toBe(true)
+    expect(evidence.openedSteps.open, all).toEqual([true])
+    expect(evidence.openedSteps.tools.length, all).toBeGreaterThan(0)
+    expect(evidence.openedSteps.tools.every(Boolean), all).toBe(true)
+    noSidewaysScroll(evidence.openedMeasured, 'steps open')
 
     // The reaction row and its full grid lie over the next messages, and every emoji in them is on top: what the pointer
     // finds at its centre is that emoji's button.

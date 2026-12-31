@@ -1,3 +1,4 @@
+import { withoutQuoteSourcesNote } from '../../shared/quoteSources'
 import { commonStarter, readStarter, type Starter } from '../../shared/access'
 import { isThreadStarted } from '../../shared/threadTitle'
 import type { ComputerStatusKind } from '../../shared/netEngine/computerStatus'
@@ -436,7 +437,7 @@ import {
   waitAcquireExecutionLease,
   type ThreadLeaseHandle
 } from '../queue/ThreadExecutionLease'
-import { ThreadSession, isReadOnlyShared, type ActiveTurnControl, type SharedWorkspace } from './ThreadSession'
+import { SessionContext, ThreadSession, isReadOnlyShared, type ActiveTurnControl, type SharedWorkspace } from './ThreadSession'
 import { DeliveryController, noDelivery, type DeliveryExtras } from './DeliveryController'
 import { TURN_STALL_MS, TurnStalledError, watchTurnProgress, type TurnProgressWatch } from './turnStall'
 import { UserQuestionService, withoutStandingRules, type OwnerRelayAnswer } from './UserQuestionService'
@@ -3129,7 +3130,7 @@ export class OrchestratorService extends EventEmitter {
     if (outcome === 'not_active') return { stopped: false, message: `The runtime no longer runs this helper. To stop everything it may still do, stop ${hosting}.` }
     return { stopped: false, message: `runtime_owned: the runtime runs this helper and cannot stop it on its own (agent ${native.agentId}). Stop ${hosting} instead.` }
   }
-  private readonly sessionAls = new AsyncLocalStorage<ThreadSession>()
+  private readonly sessionAls = new SessionContext()
   private persistFn?: (threadId?: string | null) => void
   /** The timed save's (`persist` without `immediate`): sent to the database without blocking the event loop. */
   private persistInBackgroundFn?: (threadId: string) => Promise<void>
@@ -3755,13 +3756,12 @@ export class OrchestratorService extends EventEmitter {
   }
 
   private get session(): ThreadSession {
-    const scoped = this.sessionAls.getStore()
-    if (scoped?.released) {
-      // Backstop: work that kept a released session is moved to the thread's current one.
-      this.residency.noteStaleUse(scoped.threadId)
-      return this.getOrCreateSession(scoped.threadId)
-    }
-    return scoped ?? this.boundSession
+    const scoped = this.sessionAls.current()
+    if (!scoped) return this.boundSession
+    if (scoped.session) return scoped.session
+    // Backstop: work of a thread that was released goes on in the thread's current session.
+    this.residency.noteStaleUse(scoped.threadId)
+    return this.getOrCreateSession(scoped.threadId)
   }
 
   /**
@@ -14112,7 +14112,7 @@ export class OrchestratorService extends EventEmitter {
       console.warn('an idle thread could not be released; it stays loaded', { threadId, error: error instanceof Error ? error.message : String(error) })
       return false
     }
-    session.released = true
+    session.release()
     this.sessions.delete(threadId)
     if (this.measured?.threadId === threadId) this.measured = undefined
     try {
@@ -14261,7 +14261,8 @@ export class OrchestratorService extends EventEmitter {
   queueAsShown(threadId: string, items: QueuedMessage[]): QueuedMessage[] {
     return this.withQueueWait(threadId, items).map((item) => {
       const origin = this.shownOrigin(item)
-      return origin === item.origin ? item : { ...item, origin }
+      const content = withoutQuoteSourcesNote(item.content)
+      return origin === item.origin && content === item.content ? item : { ...item, origin, content }
     })
   }
 

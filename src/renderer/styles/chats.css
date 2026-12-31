@@ -4,6 +4,8 @@
 .chats-sidebar-search:focus-within { border-color: rgba(var(--accent-rgb), 0.45); }
 .chats-sidebar-search-icon { flex: none; color: var(--text-secondary); opacity: 0.8; }
 .chats-sidebar-search-input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text-primary); font: inherit; font-size: 13px; }
+/* The pill carries the fill: the app's focus fill and the light and acrylic themes paint every input. */
+html[data-theme] .chats-sidebar-search .chats-sidebar-search-input { background: transparent; }
 .chats-sidebar-search-input::placeholder { color: var(--text-secondary); opacity: 0.8; }
 .chats-sidebar-search-clear { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 5px; color: var(--text-secondary); }
 .chats-sidebar-search-clear:hover { color: var(--text-primary); background: color-mix(in srgb, var(--text-primary) 8%, transparent); }

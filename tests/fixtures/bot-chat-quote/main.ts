@@ -69,15 +69,16 @@ async function main() {
       return view()
     }
 
-    // One draft that quotes the same words from three places: twice in m140, once in m156.
+    // One draft that quotes the same words from three places: twice in m140, once in m156, the last with the spaces beside
+    // them, as a loose drag takes them.
     await reply('m140', 'retry the build', 1)
     await execute('qa.typed("this one?")')
     await reply('m140', 'retry the build', 0)
-    await reply('m156', 'retry the build')
+    await reply('m156', ' retry the build ')
     const draft = await execute<string>('qa.draft()')
     await execute('qa.send()')
     await until('qa.pills() === 3', 'the three quotes of the sent message can be clicked')
-    const sent = await execute<Array<{ text: string; replyTo?: string }>>('qa.sent()')
+    const sent = await execute<unknown[]>('qa.sent()')
     const second = await jump(pillOf('m161'))
     const again = await jump(pillOf('m161'))
     const first = await jump('[data-message-id="m161"] .bot-you-bubble button.sent-quote-pill:nth-last-of-type(2)')

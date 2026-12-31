@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { AppletRuntimeManager, AppletSlotsBusyError, isAppletWebviewSource, type AppletRuntimeEvent } from '../src/main/applets/AppletRuntimeManager'
+import { inApplet } from '../tests/fixtures/appletWebviews'
 import { exportAppletHtml } from '../src/shared/appletExport'
 
 const directory = process.argv[2]!
@@ -116,21 +117,22 @@ app.whenReady().then(async () => {
     assert.equal(guest.getLastWebPreferences()?.sandbox, true, 'Sandboxed whatever the page asked for')
     assert.equal(guest.getLastWebPreferences()?.contextIsolation, true, 'Context isolated whatever the page asked for')
     assert.equal(guest.getLastWebPreferences()?.webSecurity, true, 'Web security on whatever the page asked for')
-    assert.equal(await guest.executeJavaScript('top===window'), true, 'The applet is its own top window, with no parent to reach')
+    assert.equal(await inApplet(guest, '(()=>{try{return typeof parent.document}catch(e){return e.name}})()'), 'SecurityError', 'The applet cannot reach the page around it')
+    assert.equal(guest.mainFrame.frames[0].osProcessId, guest.getOSProcessId(), 'The applet and the page around it end together')
     assert.equal(await place(src, {}, 'slot-second'), null, 'An address attaches once')
     assert.notEqual(guest.getOSProcessId(), owner.webContents.getOSProcessId(), 'Guest needs an independent process')
     assert(events.some((e) => e.type === 'state' && (e.payload as Record<string, unknown>).node === 'undefined' && (e.payload as Record<string, unknown>).process === 'undefined' && (e.payload as Record<string, unknown>).host === 'undefined' && (e.payload as Record<string, unknown>).rtc === 'undefined'), 'No Node, desktop bridge or RTC')
     await pause(200)
     assert(events.some((e) => e.type === 'state' && (e.payload as Record<string, unknown>).network === 'blocked'), 'Networking blocked')
-    assert.equal(await guest.executeJavaScript('fetch("file:///etc/passwd").then(()=>"leaked",()=>"blocked")'), 'blocked', 'Host file reads are blocked')
-    assert.equal(await guest.executeJavaScript('window.open("https://example.com")'), null, 'Popups blocked')
-    assert.equal(await guest.executeJavaScript('(()=>{const f=document.createElement("iframe");document.body.append(f);let result;try{result=typeof f.contentWindow.RTCPeerConnection}catch(e){result=e.name};f.remove();return result})()'), 'SecurityError', 'Fresh iframe cannot restore forbidden RTC globals')
-    assert.equal(await guest.executeJavaScript('navigator.permissions.query({name:"camera"}).then(s=>s.state,()=>"denied")'), 'denied', 'Device permissions denied')
-    assert.equal(await guest.executeJavaScript('(async()=>{try{localStorage.setItem("k","v");return document.cookie="a=b",String(localStorage.length)}catch(e){return e.name}})()').then(String), 'SecurityError', 'No storage in the opaque sandboxed origin')
-    await guest.executeJavaScript('location.href="https://example.com"').catch(() => {})
+    assert.equal(await inApplet(guest, 'fetch("file:///etc/passwd").then(()=>"leaked",()=>"blocked")'), 'blocked', 'Host file reads are blocked')
+    assert.equal(await inApplet(guest, 'window.open("https://example.com")'), null, 'Popups blocked')
+    assert.equal(await inApplet(guest, '(()=>{const f=document.createElement("iframe");document.body.append(f);let result;try{result=typeof f.contentWindow.RTCPeerConnection}catch(e){result=e.name};f.remove();return result})()'), 'SecurityError', 'Fresh iframe cannot restore forbidden RTC globals')
+    assert.equal(await inApplet(guest, 'navigator.permissions.query({name:"camera"}).then(s=>s.state,()=>"denied")'), 'denied', 'Device permissions denied')
+    assert.equal(await inApplet(guest, '(async()=>{try{localStorage.setItem("k","v");return document.cookie="a=b",String(localStorage.length)}catch(e){return e.name}})()').then(String), 'SecurityError', 'No storage in the opaque sandboxed origin')
+    await inApplet(guest, '(()=>{const a=document.createElement("a");a.href="https://example.com";document.body.append(a);a.click();a.remove()})()')
     await pause(150)
-    assert.equal(guest.getURL(), src, 'The applet cannot navigate away')
-    await guest.executeJavaScript('document.querySelector("button").click()')
+    assert.equal(guest.getURL(), src, 'A link cannot take the applet away')
+    await inApplet(guest, 'document.querySelector("button").click()')
     await pause(50)
     assert(events.some((e) => e.type === 'state' && (e.payload as Record<string, unknown>).count === 1), 'Interaction reports state')
     await page('document.querySelector("webview").focus()')
@@ -162,26 +164,26 @@ app.whenReady().then(async () => {
     await page('menu.hidden=true;tooltip.hidden=true;dialog.close()')
 
     // An unpainted applet shows the chat behind it.
-    await guest.executeJavaScript('document.querySelector("main").style.background="transparent"')
+    await inApplet(guest, 'document.querySelector("main").style.background="transparent"')
     await pause(150)
     pixels = screen()
     assertColor(pixels(450, 300), pixels(50, 300), 'An unpainted applet pixel matches the chat surface', 6)
-    await guest.executeJavaScript('document.querySelector("main").style.background="rgb(0,0,255)"')
+    await inApplet(guest, 'document.querySelector("main").style.background="rgb(0,0,255)"')
 
     // The applet cannot move the conversation.
     await page('scroller.scrollTop=200')
-    await guest.executeJavaScript('document.documentElement.scrollTop=0')
+    await inApplet(guest, 'document.documentElement.scrollTop=0')
     await pause(100)
-    await guest.executeJavaScript('document.getElementById("button").scrollIntoView({block:"start"});document.getElementById("far").scrollIntoView();document.getElementById("button").scrollIntoView()')
+    await inApplet(guest, 'document.getElementById("button").scrollIntoView({block:"start"});document.getElementById("far").scrollIntoView();document.getElementById("button").scrollIntoView()')
     await pause(150)
     assert.equal(await page('scroller.scrollTop'), 200, "The applet's scrollIntoView leaves the conversation where it was")
-    await guest.executeJavaScript('document.getElementById("field").focus()')
+    await inApplet(guest, 'document.getElementById("field").focus()')
     await pause(150)
     assert.equal(await page('scroller.scrollTop'), 200, "The applet's focus() leaves the conversation where it was")
 
     // Scrolling: 120 wheel steps, every frame captured; the applet never goes blank or leaves its name strip.
     await page('scroller.scrollTop=0')
-    await guest.executeJavaScript('document.documentElement.scrollTop=0;document.querySelector("main").style.minHeight="0";document.querySelector("main").style.height="100vh";document.documentElement.style.overflow="hidden"')
+    await inApplet(guest, 'document.documentElement.scrollTop=0;document.querySelector("main").style.minHeight="0";document.querySelector("main").style.height="100vh";document.documentElement.style.overflow="hidden"')
     await pause(150)
     let previous = 0
     for (let step = 0; step < 120; step++) {
@@ -204,28 +206,28 @@ app.whenReady().then(async () => {
     assert(events.some((event) => event.runtimeId === 'working' && event.type === 'wheel'), 'A turn the applet could not use is reported for the conversation')
 
     // Scrolled far away and back, the same page keeps its memory.
-    await guest.executeJavaScript('window.__kept=42')
-    const count = await guest.executeJavaScript('document.querySelector("output").textContent')
+    await inApplet(guest, 'window.__kept=42')
+    const count = await inApplet(guest, 'document.querySelector("output").textContent')
     await page('scroller.scrollTop=5000')
-    manager.setVisible('working', false)
+    manager.setSight('working', 'away')
     await pause(1500)
     await page('scroller.scrollTop=0')
-    manager.setVisible('working', true)
+    manager.setSight('working', 'shown')
     await pause(150)
     assert(!guest.isDestroyed() && guests().length === 1, 'The same guest after scrolling 5,000 px away and back')
-    assert.equal(await guest.executeJavaScript('[document.querySelector("output").textContent,window.__kept].join()'), `${count},42`, 'DOM and memory kept')
+    assert.equal(await inApplet(guest, '[document.querySelector("output").textContent,window.__kept].join()'), `${count},42`, 'DOM and memory kept')
 
     // Zoom: the webview follows the window and its viewport stays in CSS pixels.
     owner.webContents.setZoomFactor(1.25)
     await pause(250)
     assert.equal(guest.getZoomFactor(), 1.25, 'Guest zoom follows the window')
-    assert.equal(await guest.executeJavaScript('innerWidth'), 400, 'Guest viewport remains in CSS pixels at host zoom')
-    await guest.executeJavaScript('document.querySelector("output").textContent="0"')
-    const button = await guest.executeJavaScript('(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()')
+    assert.equal(await inApplet(guest, 'innerWidth'), 400, 'Guest viewport remains in CSS pixels at host zoom')
+    await inApplet(guest, 'document.querySelector("output").textContent="0"')
+    const button = await inApplet(guest, '(()=>{const r=document.querySelector("button").getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()')
     guest.sendInputEvent({ type: 'mouseDown', ...button, button: 'left', clickCount: 1 })
     guest.sendInputEvent({ type: 'mouseUp', ...button, button: 'left', clickCount: 1 })
     await pause(80)
-    assert.equal(await guest.executeJavaScript('document.querySelector("output").textContent'), '1', 'Zoomed guest remains interactive')
+    assert.equal(await inApplet(guest, 'document.querySelector("output").textContent'), '1', 'Zoomed guest remains interactive')
     owner.webContents.setZoomFactor(1)
 
     // Removing the webview ends its process; a new mount is a new process.
@@ -248,9 +250,9 @@ app.whenReady().then(async () => {
     }
     // A transcript applet waits while all three are on screen; main reports it busy, not an error to show.
     assert.throws(() => mount('fifth', { html: '', css: '', js: '' }), AppletSlotsBusyError)
-    manager.setVisible('second', false)
+    manager.setSight('second', 'away')
     await pause(10)
-    manager.setVisible('third', false)
+    manager.setSight('third', 'away')
     assert(await place(mount('fifth', { html: '', css: '', js: '' }), {}, 'slot-d'), 'fifth attaches')
     assert(events.some((e) => e.runtimeId === 'second' && e.type === 'released'), 'Oldest parked guest is released at capacity')
     await pause(100)
@@ -307,7 +309,7 @@ app.whenReady().then(async () => {
     assert.notEqual(restartSrc, src, 'Manager restart never reuses a source URL')
     const stale = await next.session.fetch(src).then((response) => response.status, (error) => String(error))
     assert(stale === 403 || /ERR_|Failed/.test(String(stale)), `Previous document is unavailable (${stale})`)
-    assert.equal(await next.executeJavaScript('document.querySelector("output").textContent'), 'new')
+    assert.equal(await inApplet(next, 'document.querySelector("output").textContent'), 'new')
     manager.destroy()
     console.log('Applet runtime passed: webview guest in its own process and session, minted-address attach only, no host/Node/RTC/storage/network/devices, app UI layered over it, transparent backdrop, conversation scroll untouched by the guest, 120 captured wheel steps, state kept across scrolling, zoom 1.25, process ends on removal/crash/watchdog, three-guest limit.')
     owner.destroy()

@@ -8507,7 +8507,7 @@ it.each([
     readers = ['mina', 'sam']
     await api['groups.channels.update']({ groupId: 'atlas', channelId: 'design', opId: 'o', expectedRevision: api.group.revision, name: 'design', memberIds: readers, botIds: [] })
     if (how === 'word') await push({ groupId: 'atlas', reason: 'revision', revision: api.group.revision })
-    expect(header()).toContain('Can’t check')
+    expect(header()).toContain(how === 'away' ? 'Can’t check' : 'Checking…')
     const said = new Set<string>()
     for (let tick = 0; tick < 400; tick++) {
       await act(async () => vi.advanceTimersByTimeAsync(20))
@@ -8551,7 +8551,7 @@ it('waits for fresh readers when returning to a Group left with a full watch', a
     expect(useGroupsStore.getState().target?.groupId).toBe('second')
     await act(async () => useChatsStore.getState().openGroup('atlas', 'design'))
     await act(async () => vi.advanceTimersByTimeAsync(100))
-    expect(header()).toContain('Can’t check')
+    expect(header()).toContain('Checking…')
     await fresh.release()
     expect(header()).toContain('Sam can read this')
   } finally {

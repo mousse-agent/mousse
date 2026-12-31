@@ -37,7 +37,7 @@ const MESSAGES: BotChatMessage[] = Array.from({ length: 160 }, (_, index) => {
   return { seq, id: `m${seq}`, at: AT, author: seq % 2 ? 'owner' : 'bot', kind: 'text', text: SPECIAL[seq] ?? `${prose(seq, 80 + (seq * 37) % 300)}.`, chips: [] }
 })
 
-const sent: Array<{ text: string; replyTo?: string }> = []
+const sent: Array<{ text: string; replyTo?: string; quotes?: BotChatMessage['quotes'] }> = []
 const client = new Proxy({
   list: async () => [bot],
   get: async () => ({ summary: bot, permissions: [], runs: [] }),
@@ -45,9 +45,10 @@ const client = new Proxy({
     const before = page.beforeSeq === undefined ? MESSAGES : MESSAGES.filter((message) => message.seq < page.beforeSeq!)
     return { messages: before.slice(-(page.limit ?? 50)) }
   },
-  send: async (_botId: string, text: string, clientRequestId: string, _files: unknown, replyTo?: string) => {
-    sent.push({ text, ...(replyTo ? { replyTo } : {}) })
-    const message: BotChatMessage = { seq: MESSAGES.length + 1, id: `m${MESSAGES.length + 1}`, at: AT, author: 'owner', kind: 'text', text, chips: [], clientRequestId }
+  send: async (_botId: string, text: string, clientRequestId: string, _files: unknown, replyTo?: string, options?: { quotes?: BotChatMessage['quotes'] }) => {
+    const quotes = options?.quotes ? { quotes: options.quotes } : {}
+    sent.push({ text, ...(replyTo ? { replyTo } : {}), ...quotes })
+    const message: BotChatMessage = { seq: MESSAGES.length + 1, id: `m${MESSAGES.length + 1}`, at: AT, author: 'owner', kind: 'text', text, chips: [], clientRequestId, ...quotes }
     MESSAGES.push(message)
     return message
   },

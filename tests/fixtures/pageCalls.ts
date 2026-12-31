@@ -39,11 +39,12 @@ const END_MS = 3000
 
 /**
  * Tries one way in a page, and answers what became of it: the error's name when the page refused it, `ended` when
- * Chromium ended the page for it, or `tried`, when only the log says whether anything came of it.
+ * Chromium ended the page for it, or `tried`, when only the log says whether anything came of it. `run` tries it in a
+ * frame of the page instead.
  */
-export async function tryWay(page: WebContents, way: (typeof WAYS)[number], { name = way as string, waitMs = way.startsWith('call') ? END_MS : LOOK_UP_MS } = {}): Promise<string> {
+export async function tryWay(page: WebContents, way: (typeof WAYS)[number], { name = way as string, waitMs = way.startsWith('call') ? END_MS : LOOK_UP_MS, run = (code: string): Promise<unknown> => page.executeJavaScript(code) } = {}): Promise<string> {
   const ended = new Promise<string>((done) => page.once('render-process-gone', () => done('ended')))
-  const answer = page.executeJavaScript(`(async()=>{${IN_PAGE};try{await ways[${JSON.stringify(way)}](${JSON.stringify(name)});return 'tried'}catch(e){return e.name}})()`) as Promise<string>
+  const answer = run(`(async()=>{${IN_PAGE};try{await ways[${JSON.stringify(way)}](${JSON.stringify(name)});return 'tried'}catch(e){return e.name}})()`) as Promise<string>
   return Promise.race([ended, answer.then(async (value) => { if (value === 'tried') await pause(waitMs); return value })])
 }
 

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Settings } from '../lib/icons'
 import { FloatingPortal, usePinnedPopover } from '../lib/floatingLayer'
 import type { ProviderUsage, UsageProxyKeyResult, UsageProxyState } from '../../shared/providerAuth'
@@ -91,15 +91,9 @@ export function needsProxyKey(provider: ProviderUsage): boolean {
   return !!provider.proxy && provider.windows.length === 0 && (provider.proxy.key === 'none' || !!provider.proxy.problem)
 }
 
-/**
- * The gear beside a proxy-read provider's title: its usage source in a small popover, where the
- * key can be entered, changed or removed. The key itself never comes back to this window.
- */
-export function UsageSettingsButton({ provider, onSave, onClear, onSaved }: { provider: ProviderUsage; onSave: SaveProxyKey; onClear: (providerId: string) => Promise<void>; onSaved: () => void }) {
-  const proxy = provider.proxy!
+/** The gear beside a card's title and its small popover. While a field in it is `editing`, Escape is the field's own. */
+export function UsageSettingsPopover({ label, title, editing, onEditing, children }: { label: string; title: string; editing: boolean; onEditing: (editing: boolean) => void; children: (close: () => void) => ReactNode }) {
   const [open, setOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [removing, setRemoving] = useState(false)
   const anchorRef = useRef<HTMLButtonElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const style = usePinnedPopover({ open, anchorRef, contentRef: panelRef, maxHeight: 280, minHeight: 280 })
@@ -107,21 +101,16 @@ export function UsageSettingsButton({ provider, onSave, onClear, onSaved }: { pr
     if (!open) return
     const close = (event: MouseEvent) => {
       const target = event.target as Node
-      if (!panelRef.current?.contains(target) && !anchorRef.current?.contains(target)) { setOpen(false); setEditing(false) }
+      if (!panelRef.current?.contains(target) && !anchorRef.current?.contains(target)) { setOpen(false); onEditing(false) }
     }
     const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !editing) { setOpen(false); anchorRef.current?.focus() }
+      // Handled here, or the same Escape would leave the whole page too.
+      if (event.key === 'Escape' && !editing) { event.preventDefault(); setOpen(false); anchorRef.current?.focus() }
     }
     document.addEventListener('mousedown', close)
     document.addEventListener('keydown', escape)
     return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', escape) }
-  }, [open, editing])
-  const remove = async () => {
-    setRemoving(true)
-    try { await onClear(provider.id) } finally { setRemoving(false) }
-    onSaved()
-  }
-  const working = proxy.key !== 'none' && !proxy.problem && provider.windows.length > 0
+  }, [open, editing, onEditing])
   return <>
     <button
       ref={anchorRef}
@@ -131,31 +120,48 @@ export function UsageSettingsButton({ provider, onSave, onClear, onSaved }: { pr
       aria-label="Usage settings"
       aria-haspopup="dialog"
       aria-expanded={open}
-      title={working ? 'Usage settings · via CLI API proxy' : 'Usage settings'}
-      onClick={() => { setOpen((value) => !value); setEditing(false) }}
+      title={title}
+      onClick={() => { setOpen((value) => !value); onEditing(false) }}
     >
       <Settings size={14} aria-hidden="true" />
     </button>
     {open && <FloatingPortal>
-      <div ref={panelRef} style={style} className="composer-workspace-menu usage-settings-popover settings-scope" role="dialog" aria-label={`${provider.label} usage settings`} data-testid="usage-settings-popover">
-        <div className="usage-settings-row">
-          <span className="usage-settings-label">Proxy</span>
-          <span className="usage-settings-value settings-muted" data-testid="usage-settings-address">{proxy.address}</span>
-        </div>
-        <div className="usage-settings-row">
-          <span className="usage-settings-label">Key</span>
-          {proxy.key === 'environment'
-            ? <span className="usage-settings-value settings-muted" title="CLIPROXY_MANAGEMENT_KEY">From Claude&apos;s environment</span>
-            : proxy.key === 'saved' && !editing
-              ? <span className="usage-settings-value">
-                  <span className="settings-muted" aria-label="Saved key">••••••••</span>
-                  <button type="button" className="usage-text-btn" onClick={() => setEditing(true)}>Change</button>
-                  <button type="button" className="usage-text-btn" disabled={removing} onClick={() => void remove()}>Remove</button>
-                </span>
-              : !editing && <button type="button" className="usage-text-btn" onClick={() => setEditing(true)}>Enter proxy key</button>}
-        </div>
-        {editing && <ProxyKeyForm providerId={provider.id} onSave={onSave} onDone={() => { setEditing(false); setOpen(false); onSaved() }} onCancel={() => setEditing(false)} />}
-      </div>
+      <div ref={panelRef} style={style} className="composer-workspace-menu usage-settings-popover settings-scope" role="dialog" aria-label={label} data-testid="usage-settings-popover">{children(() => { setOpen(false); onEditing(false) })}</div>
     </FloatingPortal>}
   </>
+}
+
+/**
+ * The gear beside a proxy-read provider's title: its usage source in a small popover, where the
+ * key can be entered, changed or removed. The key itself never comes back to this window.
+ */
+export function UsageSettingsButton({ provider, onSave, onClear, onSaved }: { provider: ProviderUsage; onSave: SaveProxyKey; onClear: (providerId: string) => Promise<void>; onSaved: () => void }) {
+  const proxy = provider.proxy!
+  const [editing, setEditing] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const remove = async () => {
+    setRemoving(true)
+    try { await onClear(provider.id) } finally { setRemoving(false) }
+    onSaved()
+  }
+  const working = proxy.key !== 'none' && !proxy.problem && provider.windows.length > 0
+  return <UsageSettingsPopover label={`${provider.label} usage settings`} title={working ? 'Usage settings · via CLI API proxy' : 'Usage settings'} editing={editing} onEditing={setEditing}>{(close) => <>
+    <div className="usage-settings-row">
+      <span className="usage-settings-label">Proxy</span>
+      <span className="usage-settings-value settings-muted" data-testid="usage-settings-address">{proxy.address}</span>
+    </div>
+    <div className="usage-settings-row">
+      <span className="usage-settings-label">Key</span>
+      {proxy.key === 'environment'
+        ? <span className="usage-settings-value settings-muted" title="CLIPROXY_MANAGEMENT_KEY">From Claude&apos;s environment</span>
+        : proxy.key === 'saved' && !editing
+          ? <span className="usage-settings-value">
+              <span className="settings-muted" aria-label="Saved key">••••••••</span>
+              <button type="button" className="usage-text-btn" onClick={() => setEditing(true)}>Change</button>
+              <button type="button" className="usage-text-btn" disabled={removing} onClick={() => void remove()}>Remove</button>
+            </span>
+          : !editing && <button type="button" className="usage-text-btn" onClick={() => setEditing(true)}>Enter proxy key</button>}
+    </div>
+    {editing && <ProxyKeyForm providerId={provider.id} onSave={onSave} onDone={() => { close(); onSaved() }} onCancel={() => setEditing(false)} />}
+  </>}</UsageSettingsPopover>
 }

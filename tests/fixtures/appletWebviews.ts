@@ -1,6 +1,16 @@
 import { webContents, type BrowserWindow, type WebContents } from 'electron'
 import { isAppletWebviewSource, type AppletRuntimeManager } from '../../src/main/applets/AppletRuntimeManager'
 
+/** Runs `code` in the applet itself, in the frame its page holds, once that has loaded. */
+export async function inApplet(guest: WebContents, code: string): Promise<any> {
+  for (let waited = 0; waited < 100; waited++) {
+    const frame = guest.mainFrame.frames[0]
+    if (frame?.url.startsWith('mousse-applet:') && (await frame.executeJavaScript('document.readyState')) !== 'loading') return frame.executeJavaScript(code)
+    await new Promise((done) => setTimeout(done, 50))
+  }
+  throw new Error('the applet never loaded')
+}
+
 /**
  * The window plays the app: it draws each applet in a `<webview>` at a fixed place in its page, routed to the applet
  * manager as the app's main process routes it. The window needs `webviewTag: true`.

@@ -555,10 +555,10 @@ export class ToolRegistry {
   /** Old tools that run as a variant of their new one (`toolVariant`), by old name: never listed, called only as that. */
   private readonly variants = new Map<string, MousseTool>()
   /**
-   * The user MCP tools each run's turn was offered, by the name it was offered them under: a call
-   * resolves from here and never lists again (a new listing may name a tool differently).
+   * The user MCP tools each turn was offered, by the name it was offered them under: a call
+   * resolves from here and never lists again (a new listing may name a tool differently). Gone with the turn.
    */
-  private readonly offeredUserMcp = new Map<string, { turn: AppToolTurn; tools: Map<string, McpToolDescriptor> }>()
+  private readonly offeredUserMcp = new WeakMap<AppToolTurn, Map<string, McpToolDescriptor>>()
   private readonly diagnostics: ToolCallDiagnostics
 
   constructor(private readonly options: ToolRegistryOptions) {
@@ -773,7 +773,7 @@ export class ToolRegistry {
     const readOnly = this.options.readOnlyThread?.(threadId) === true
     const visible = tools.filter((tool) => !this.tools.has(tool.providerName) && !this.serverHidden(threadId, tool))
     const offered = userMcpForReader(visible, turn, readOnly)
-    this.rememberOffered(runId!, turn, offered)
+    this.rememberOffered(turn, offered)
     return offered
   }
 
@@ -788,19 +788,17 @@ export class ToolRegistry {
     }
   }
 
-  /** Keeps what `runId`'s turn was offered (added to an earlier listing of the same turn), and drops ended runs'. */
-  private rememberOffered(runId: string, turn: AppToolTurn, tools: readonly McpToolDescriptor[]): void {
-    for (const [id, entry] of this.offeredUserMcp) if (this.options.turns?.get(id) !== entry.turn) this.offeredUserMcp.delete(id)
-    const current = this.offeredUserMcp.get(runId)
-    const map = current?.turn === turn ? current.tools : new Map<string, McpToolDescriptor>()
-    for (const tool of tools) map.set(tool.providerName, tool)
-    this.offeredUserMcp.set(runId, { turn, tools: map })
+  /** Keeps what `turn` was offered (added to an earlier listing of it). */
+  private rememberOffered(turn: AppToolTurn, tools: readonly McpToolDescriptor[]): void {
+    const offered = this.offeredUserMcp.get(turn) ?? new Map<string, McpToolDescriptor>()
+    for (const tool of tools) offered.set(tool.providerName, tool)
+    this.offeredUserMcp.set(turn, offered)
   }
 
   /** The user MCP tool `name` as the run's current turn was offered it, without listing again. */
-  private offeredTool(runId: string, turn: AppToolTurn, name: string): McpToolDescriptor | undefined {
-    const entry = this.offeredUserMcp.get(runId)
-    if (entry?.turn === hostingTurn(turn)) return entry.tools.get(name)
+  private offeredTool(turn: AppToolTurn, name: string): McpToolDescriptor | undefined {
+    const offered = this.offeredUserMcp.get(hostingTurn(turn))
+    if (offered) return offered.get(name)
     // A definition's tools are fixed for its run: what it was granted, never listed again.
     return turn.definition?.mcpTools?.find((tool) => tool.providerName === name && !this.tools.has(name))
   }
@@ -822,8 +820,7 @@ export class ToolRegistry {
 
   /** The user MCP tools `turn` was offered (`userMcpForTurn`), as its catalogue reads them; none before it listed them. */
   private offeredUserMcpOf(turn: AppToolTurn): McpToolDescriptor[] {
-    const entry = this.offeredUserMcp.get(turn.runId)
-    return entry?.turn === hostingTurn(turn) ? [...entry.tools.values()] : []
+    return [...(this.offeredUserMcp.get(hostingTurn(turn))?.values() ?? [])]
   }
 
   private botListing(threadId: string): { botRole?: 'activation' | 'context' | 'subagent' } {
@@ -1703,7 +1700,7 @@ export class ToolRegistry {
     const { active, turn, request } = at
     const proxy = this.options.userMcp!
     if (turn.bot) return this.callBotMcp(turn.bot, name, args, at, trace)
-    const tool = this.offeredTool(active, turn, name)
+    const tool = this.offeredTool(turn, name)
     // Offered earlier in the turn is not enough: the caller-aware extension policy is read again at dispatch.
     if (!tool || this.serverHidden(at.threadId, tool)) {
       trace.stage = 'unknown_tool'
