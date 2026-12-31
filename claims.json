@@ -57,17 +57,6 @@
       "expiresAt": "2026-12-31T06:53:01.456Z"
     },
     {
-      "task": "group-bot-channel-context",
-      "session": "pc-edd4ed-f5bd9b",
-      "machine": "pc-edd4ed",
-      "branch": "group-bot-channel-context",
-      "paths": [
-        "src/mms/groups/bots"
-      ],
-      "claimedAt": "2026-12-31T04:13:23.553Z",
-      "expiresAt": "2026-12-31T06:13:23.553Z"
-    },
-    {
       "task": "groups-kept-connection",
       "session": "pc-0db3bc-c543ba",
       "machine": "pc-0db3bc",
