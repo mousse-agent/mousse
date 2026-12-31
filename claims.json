@@ -43,18 +43,6 @@
       "expiresAt": "2026-12-30T18:53:56.254Z"
     },
     {
-      "task": "fix-browser-user-agent",
-      "session": "pc-0db3bc-7981d9",
-      "machine": "pc-0db3bc",
-      "branch": "fix-browser-user-agent",
-      "paths": [
-        "src/main/browser/NativeTabs.ts",
-        "tests/nativeBrowserUserAgent.test.ts"
-      ],
-      "claimedAt": "2026-12-31T11:06:57.717Z",
-      "expiresAt": "2026-12-31T13:06:57.717Z"
-    },
-    {
       "task": "fix/phone-voice-waiting-sound",
       "session": "pc-edd4ed-eaa1c4",
       "machine": "pc-edd4ed",
