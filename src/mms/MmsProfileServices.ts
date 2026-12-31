@@ -194,6 +194,7 @@ import { rollupReply } from './groups/rollups/rollupModel'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
 import { ChannelSchedules } from './groups/schedules/ChannelSchedules'
+import { GroupTargets } from './groups/targets/GroupTargets'
 import { GroupsMark } from './groups/groupsMark'
 import { GroupMessageCache } from './groups/messageCache'
 import { MessageVault } from './groups/messageVault'
@@ -496,6 +497,7 @@ export class MmsProfileServices {
   readonly groups: GroupService
   readonly computerGroups: ComputerPersonalClient
   readonly groupResponders: GroupResponders
+  readonly groupTargets: GroupTargets
   readonly channelRollups: ChannelRollups
   readonly channelSchedules: ChannelSchedules
   /** The window's side of Group bots: this computer's, and a new one on another of the person's computers. */
@@ -1565,7 +1567,9 @@ export class MmsProfileServices {
           ownerAsks: personalBots.tools.ownerAsks,
           // A save's or forget's chip, on the caller's current dispatch.
           onAppResult: (at, tool, result) => botActivity.onAppResult({ botId: at.botId, activationId: at.activationId, dispatchId: personalBots.activationOf(at.threadId)?.dispatchId ?? '' }, tool, result)
-        }
+        },
+        // Made further down, once there are Groups.
+        groupTargets: { turn: (threadId) => personalBots.groupTurn(threadId), targets: () => this.groupTargets }
       })
     }
     // Every bot run that ends is settled, whatever path its turn took (no activation stays running).
@@ -2164,6 +2168,16 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       models: { list: () => rollupModels.list(), summarize: (route, lines, signal) => rollupReply(harness, route, lines, signal) }
     })
+    this.groupTargets = new GroupTargets({
+      groups: this.groups,
+      root: join(this.homeDir, 'groups', 'targets'),
+      profileId: this.profileId,
+      owner: groupsOwnerNow,
+      codec: createSecretCodec,
+      home: (groupId, botId) => this.groupResponders.home(groupId, botId),
+      // No bot manages another until its owner approved who reports to whom.
+      manages: async () => ({ decision: { do: 'refuse', code: 'no_seat' }, still: () => true })
+    })
     this.channelSchedules = new ChannelSchedules({
       groups: this.groups,
       jobs: this.scheduled.channels,
@@ -2185,7 +2199,7 @@ export class MmsProfileServices {
       profileId: this.profileId,
       groups: this.groups,
       models: responderModels(harness),
-      turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup(question, signal) : undefined,
+      turn: this.personalBots ? (question, signal) => this.personalBots!.answerInGroup({ ...question, ...(this.groupTargets.has(question.groupId) ? { targets: true as const } : {}) }, signal) : undefined,
       turnPictures: ({ instanceId, model }, images) => images.every((image) => harness.catalog.promptImages(instanceId, model, image.mimeType)),
       asks: async () => {
         const listed = await this.groups.listed()
@@ -4581,6 +4595,7 @@ export class MmsProfileServices {
   groupLeft(groupId: string): void {
     this.groupResponders.left(groupId)
     this.channelSchedules.left(groupId)
+    this.groupTargets.left(groupId)
     this.managedHosted?.left(groupId)
   }
 
