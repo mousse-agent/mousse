@@ -139,6 +139,23 @@ it('makes one alert, for the newest, of what comes in a channel while another me
   expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 1', 'Ana: hello 4'])
 })
 
+it('alerts a message in the channel also when a reply nobody here follows comes right after it', async () => {
+  for (const together of [true, false]) {
+    const t = setup()
+    t.say(1, { replies: REPLIES })
+    t.say(2)
+    t.say(3)
+    t.say(4, { parentId: 'm1' })
+    const release = t.hold('groups.messages.get')
+    t.hear(2)
+    await t.settle()
+    if (together) t.alerts.heard('w1', 'p', { ...wireEvent({ groupId: G, channelId: C }, t.server.messages[2]!, t.server.messages[3]!), known: '2' })
+    else for (const n of [3, 4]) t.hear(n)
+    await release()
+    expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2', 'Ana: hello 3'])
+  }
+})
+
 it.each<[string, (t: ReturnType<typeof setup>) => void]>([
   ['was read on another device', (t) => t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'read', place: 'p', maxRead: '1' })],
   ['was opened here', (t) => { t.person.viewing = C }],

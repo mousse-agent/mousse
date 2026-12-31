@@ -43,6 +43,8 @@ it('takes only the page that was asked for, whole and in order', () => {
   for (const [name, method, input, answer, valid] of [
     ['older ones', 'groups.history', older, page([said(5), said(8)], { from: '5', to: '8', older: true }), true],
     ['one that is not older', 'groups.history', older, page([said(9)]), false],
+    ['none of the older ones, and that there are some', 'groups.history', older, page([], { from: '8', to: '8', older: true }), true],
+    ['the same page for ever', 'groups.history', older, page([], { from: '9', to: '9', older: true }), false],
     ['newer ones', 'groups.history', newer, page([said(5), said(8)], { from: '5' }), true],
     ['one that is not newer', 'groups.history', newer, page([said(4)]), false],
     ['some around a message', 'groups.history', around, page([said(5), said(6)]), true],

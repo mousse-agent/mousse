@@ -84,6 +84,8 @@ function validPage(input: GroupHistoryInput, value: GroupMessagePage): boolean {
   if (parentId !== input.parentId && (at.around === undefined || input.parentId !== undefined)) return false
   if (parent && (parentId === undefined || parent.messageId !== parentId)) return false
   if (BigInt(floor) > BigInt(head) || !ascending(messages)) return false
+  // Who reads back page by page has to come to an end.
+  if (value.older && at.before !== undefined && BigInt(from) >= BigInt(at.before)) return false
   const named = messages.flatMap((m) => m.clientMessageId ?? [])
   return (
     named.every((one) => !!input.clientMessageIds?.includes(one)) &&

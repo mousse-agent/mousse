@@ -325,6 +325,22 @@ it('says when the replies could not be loaded, and loads them on Retry', async (
   expect(panel()!.querySelector('[role="alert"]')).toBeNull()
 })
 
+it('reads what comes into the channel on screen also while the one before it is still being marked', async () => {
+  await open()
+  const { request, world } = sample
+  const held = Promise.withResolvers<void>()
+  sample.request = async (method, input: { channelId?: string } & never) => {
+    if (method === 'groups.messages.read' && input.channelId === 'design') await held.promise
+    return request(method, input)
+  }
+  await act(async () => void sample.say('lee', 'One more.'))
+  await settle()
+  await act(() => useGroupsStore.getState().open('atlas', 'general'))
+  const sent = await act(async () => world.ask('lee', 'groups.send', { groupId: 'atlas', channelId: 'general', clientMessageId: 'a', text: 'Hello.', mentions: [] }))
+  await until(() => expect(world.readTo(world.channel('atlas', 'general'), 'jo')).toBe(Number(sent.sequence)))
+  held.resolve()
+})
+
 it('reads nothing in the channel while the replies lie over it in a narrow window', async () => {
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600)
