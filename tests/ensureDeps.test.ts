@@ -117,6 +117,12 @@ describe('owned dependency setup', () => {
     expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
     expect(existsSync(sentinel)).toBe(false)
     expect(existsSync(receiptOf(dir))).toBe(true)
+
+    // So must a new script that `npm ci` runs.
+    pkg.scripts.prepare = `node -e "require('fs').writeFileSync('prepared', '')"`
+    writeFileSync(join(dir, 'package.json'), `${JSON.stringify(pkg, null, 2)}\n`)
+    expect(runNode(dir, ['scripts/ensure-deps.mjs']).status).toBe(0)
+    expect(existsSync(join(dir, 'prepared'))).toBe(true)
   }, 30_000)
 
   it('stamps full npm ci and refuses receipts for --ignore-scripts, --omit=peer --omit=optional, and --no-optional', () => {

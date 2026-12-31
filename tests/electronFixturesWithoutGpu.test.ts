@@ -377,7 +377,7 @@ function preloadRequire(call: ts.CallExpression): boolean {
  * escape that could spell it, and loads no module by a call.
  */
 function mayReachElectron(source: string): boolean {
-  return /electron|\\[ux0-9\r\n]|\bimport\s*[(/]|[rR]equire/.test(source)
+  return /e\\?l\\?e\\?c\\?t\\?r\\?o\\?n|\\[ux0-9\r\n]|\bimport\s*[(/]|[rR]equire\b/.test(source)
 }
 
 const REPO_ROOT = process.cwd()
@@ -602,6 +602,7 @@ describe('how a file may reach electron', () => {
   it('refuses electron spelled with escapes, or loaded by a call with a comment in it', () => {
     expect(problems("export * from '\\u0065lectron'")).toHaveLength(1)
     expect(problems("export * from '\\x65lectron'")).toHaveLength(1)
+    expect(problems("export * from 'ele\\ctron'")).toHaveLength(1)
     expect(problems("export * from 'elec\\\ntron'")).toHaveLength(1)
     expect(problems('await import /* here */ (name)')).toHaveLength(1)
     expect(problems('await import // here\n(name)')).toHaveLength(1)

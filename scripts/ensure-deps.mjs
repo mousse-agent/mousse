@@ -70,7 +70,7 @@ function depsKey({ pkg, lock }) {
   const manifest = {}
   for (const k of MANIFEST_FIELDS) if (pkg[k] !== undefined) manifest[k] = pkg[k]
   const scripts = {}
-  for (const k of ['preinstall', 'install', 'postinstall']) if (pkg.scripts?.[k] !== undefined) scripts[k] = pkg.scripts[k]
+  for (const k of ['preinstall', 'install', 'postinstall', 'prepare']) if (pkg.scripts?.[k] !== undefined) scripts[k] = pkg.scripts[k]
   if (Object.keys(scripts).length) manifest.scripts = scripts
   return sha256(JSON.stringify({ v: RECEIPT_VERSION, lock: lockHash(lock), manifest: sha256(JSON.stringify(stable(manifest))), platform: process.platform, arch: process.arch, nodeAbi: String(process.versions.modules) }))
 }
