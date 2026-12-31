@@ -5,7 +5,7 @@ import type { AppletAppearance } from '../../shared/appletAppearance'
 import { appletFrameHeight, type AppletSight } from '../../shared/appletRuntime'
 import { readAppletPictures, type AppletPicture } from '../../shared/appletPictures'
 import { webImageAddress } from '../../shared/replyImages'
-import { appletToRelease } from './slots'
+import { appletsToRelease } from './slots'
 import { APPLET_EVENT_PREFIX, APPLET_APPLY_APPEARANCE, appletDocument, type AppletSource } from './document'
 
 /** How long a shown applet may leave a liveness probe unanswered before it is stopped. */
@@ -42,17 +42,8 @@ const denyPermissionRequest: Parameters<Session['setPermissionRequestHandler']>[
 ) => callback(false)
 const denyPermission = () => false
 
-/** Every slot holds an applet on screen; the card waits until one comes free. */
-export class AppletSlotsBusyError extends Error {
-  constructor() {
-    super('Every applet slot is in use')
-  }
-}
-
 export interface AppletMount {
   runtimeId: string
-  /** Where the page shows; the side panel may take a slot from a transcript card that is on screen. */
-  host?: 'transcript' | 'panel'
   threadId: string
   revisionId: string
   source: AppletSource
@@ -98,11 +89,13 @@ interface Runtime {
   wheelEpoch: number
   /** How many presses this process saw go to the page. */
   presses: number
+  /** When the last of them did. */
+  pressedAt?: number
   /** The press the page last handed back text for, and when. */
   added: { press: number; at: number }
   /** The applet's card is on screen in a window that is seen; any other applet is not watched. */
   visible: boolean
-  /** When its card scrolled away; such an applet may be released for a new one. */
+  /** When its card went away from the screen; only the last such applets keep running. */
   parkedAt?: number
   /** Its pictures from the web, by address; each settles once read. */
   pictures: ReadonlyMap<string, Promise<AppletPicture | undefined>>
@@ -142,6 +135,7 @@ export class AppletRuntimeManager {
     // timer throttling (a covered or hidden window, Chromium's intensive throttling) does not delay.
     this.watchdog = setInterval(() => {
       const now = Date.now()
+      this.releaseSpare()
       for (const runtime of [...this.runtimes.values()]) {
         if (runtime.guest && !runtime.visible && !runtime.asleep) this.restIfBusy(runtime, now)
         if (!runtime.guest || !runtime.visible || owner.isDestroyed() || (!options.watchUnshown && (!owner.isVisible() || owner.isMinimized()))) {
@@ -166,15 +160,9 @@ export class AppletRuntimeManager {
     if (this.destroyed) throw new Error('Applet manager is closed')
     this.unmount(input.runtimeId)
     if (this.owner.isDestroyed()) throw new Error('Applet owner is closed')
-    if (this.runtimes.size >= 3) {
-      const released = appletToRelease([...this.runtimes.values()], input)
-      if (!released) throw new AppletSlotsBusyError()
-      this.notify(released, 'released', null)
-      this.unmount(released.mount.runtimeId)
-    }
-    const slot = [0, 1, 2].find(
-      (index) => ![...this.runtimes.values()].some((runtime) => runtime.slot === index)
-    )!
+    const taken = new Set([...this.runtimes.values()].map((runtime) => runtime.slot))
+    let slot = 0
+    while (taken.has(slot)) slot++
     this.isolatedSession(slot)
     const documentUrl = `${APPLET_DOCUMENT_PREFIX}${randomUUID()}`
     const frameUrl = this.options.direct ? documentUrl : `${APPLET_FRAME_PREFIX}${randomUUID()}`
@@ -286,7 +274,9 @@ export class AppletRuntimeManager {
       }
     })
     guest.on('input-event', (_event, input) => {
-      if (PRESSES.has(input.type) && !input.modifiers?.includes('isautorepeat')) runtime.presses++
+      if (!PRESSES.has(input.type) || input.modifiers?.includes('isautorepeat')) return
+      runtime.presses++
+      runtime.pressedAt = Date.now()
     })
     guest.on('console-message', (event) => this.receive(runtime, event.message))
     guest.on('render-process-gone', () => {
@@ -315,6 +305,15 @@ export class AppletRuntimeManager {
     runtime.cpu = undefined
     if (runtime.visible || runtime.busy) this.sleep(runtime, !runtime.visible)
     if (!runtime.visible) this.refreshScroll(runtime)
+    this.releaseSpare()
+  }
+
+  /** Ends the pages away from the screen that need not stay ready; their cards start them again when they come back. */
+  private releaseSpare(): void {
+    for (const spare of appletsToRelease([...this.runtimes.values()], Date.now())) {
+      this.notify(spare, 'released', null)
+      this.unmount(spare.mount.runtimeId)
+    }
   }
 
   async appearance(runtimeId: string, appearance: AppletAppearance): Promise<void> {
@@ -380,9 +379,9 @@ export class AppletRuntimeManager {
   }
 
   /**
-   * Electron retains partition sessions. Three isolated slots are reused instead of allocating an unbounded number as
-   * the user scrolls through a transcript; a new profile manager reuses the owner's slots, the previous one having
-   * detached its handlers when it was destroyed.
+   * Electron retains partition sessions. A slot is reused once its applet ends, so there are only ever as many as ran
+   * at once, not one for each applet the user scrolls past. A new profile manager reuses the owner's slots, the previous
+   * one having detached its handlers when it was destroyed.
    */
   private isolatedSession(slot: number): Session {
     const existing = this.sessions.get(slot)

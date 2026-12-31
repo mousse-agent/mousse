@@ -10,7 +10,7 @@ import { APPLET_SIGHTS, type AppletBotRef, type AppletIdentity, type AppletUiEve
 import { parseQualifiedId } from '../../shared/threadRef'
 import { validateAppletAppearance } from '../../shared/appletAppearance'
 import { readAssetInPieces, type AssetPiece } from '../ipc/assetPieces'
-import { AppletRuntimeManager, AppletSlotsBusyError } from './AppletRuntimeManager'
+import { AppletRuntimeManager } from './AppletRuntimeManager'
 import { logWarn } from '../../mms/log/diag'
 
 type Register = (channel:string, handler:(event:IpcMainInvokeEvent, input:unknown)=>unknown)=>void
@@ -133,10 +133,9 @@ export function registerAppletIpc(register:Register, gui:GuiMmsController, allow
     const state=id.bot?loaded.state:(await gui.request<{state:unknown}>('applets.state.get',{...threadParams(id),profileId:own.profileId})).state
     if(owners.get(event.sender.id)!==own||gui.getWindowBindingForSender(event.sender.id)?.profileId!==own.profileId||gui.getWindowBindingForSender(event.sender.id)?.epoch!==own.epoch)throw new Error('Profile changed while opening applet.')
     const runtimeId=randomUUID();own.entries.set(runtimeId,{...id,...(loaded.readOnly?{readOnly:true as const}:{})})
-    const host=raw.host==='panel'?'panel':'transcript'
     // The same sandboxed page as every applet, whichever computer its source came from.
-    try{return{runtimeId,src:own.manager.mount({runtimeId,host,threadId:id.threadId,revisionId:id.revisionId,source:loaded.bundle.source,state,appearance,pictures:picturesOf(own,id,loaded.bundle.source)}),...(loaded.readOnly?{readOnly:true as const}:{})}}
-    catch(error){own.entries.delete(runtimeId);if(error instanceof AppletSlotsBusyError)return{busy:true};throw error}
+    try{return{runtimeId,src:own.manager.mount({runtimeId,threadId:id.threadId,revisionId:id.revisionId,source:loaded.bundle.source,state,appearance,pictures:picturesOf(own,id,loaded.bundle.source)}),...(loaded.readOnly?{readOnly:true as const}:{})}}
+    catch(error){own.entries.delete(runtimeId);throw error}
   })
   register('applets:appearance',async(event,input)=>{
     const own=owner(event),raw=object(input),runtimeId=string(raw.runtimeId)

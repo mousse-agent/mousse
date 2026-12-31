@@ -6,7 +6,7 @@ import { app, BrowserWindow, nativeImage, webContents, type WebContents } from '
 import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
-import { AppletRuntimeManager, AppletSlotsBusyError, isAppletWebviewSource, type AppletRuntimeEvent } from '../src/main/applets/AppletRuntimeManager'
+import { AppletRuntimeManager, isAppletWebviewSource, type AppletRuntimeEvent } from '../src/main/applets/AppletRuntimeManager'
 import { inApplet } from '../tests/fixtures/appletWebviews'
 import { exportAppletHtml } from '../src/shared/appletExport'
 
@@ -239,25 +239,25 @@ app.whenReady().then(async () => {
     await pause(50)
     assert(events.some((e) => e.runtimeId === 'working' && e.type === 'released'), 'A removed webview releases its applet')
 
-    // Three at once; a parked one gives way to a new one; a fourth with none parked is refused.
-    await page(`for(const id of ['slot-a','slot-b','slot-c','slot-d']){const div=document.createElement('div');div.id=id;div.style.cssText='height:60px;width:300px';document.body.append(div)}`)
-    const slots = ['slot-a', 'slot-b', 'slot-c']
-    for (const [index, id] of ['second', 'third', 'fourth'].entries()) {
+    // As many as are at the screen; of those away from it, the longest away beyond three ends.
+    await page(`for(const id of ['slot-a','slot-b','slot-c','slot-d','slot-e']){const div=document.createElement('div');div.id=id;div.style.cssText='height:60px;width:300px';document.body.append(div)}`)
+    const slots = ['slot-a', 'slot-b', 'slot-c', 'slot-d', 'slot-e'], five = ['second', 'third', 'fourth', 'fifth', 'sixth']
+    for (const [index, id] of five.entries()) {
       const started = Date.now()
       assert(await place(mount(id, { html: '<p>applet</p>', css: '', js: '' }), {}, slots[index]), `${id} attaches`)
       await ready(id)
       console.log(`mount-to-ready ${id}: ${Date.now() - started} ms`)
     }
-    // A transcript applet waits while all three are on screen; main reports it busy, not an error to show.
-    assert.throws(() => mount('fifth', { html: '', css: '', js: '' }), AppletSlotsBusyError)
-    manager.setSight('second', 'away')
-    await pause(10)
-    manager.setSight('third', 'away')
-    assert(await place(mount('fifth', { html: '', css: '', js: '' }), {}, 'slot-d'), 'fifth attaches')
-    assert(events.some((e) => e.runtimeId === 'second' && e.type === 'released'), 'Oldest parked guest is released at capacity')
+    assert.equal(guests().length, 5, 'Every applet at the screen runs')
+    assert.equal(new Set(guests().map((page) => page.session)).size, 5, 'Each in a session of its own')
+    for (const id of five.slice(0, 4)) {
+      manager.setSight(id, 'away')
+      await pause(10)
+    }
+    assert(events.some((e) => e.runtimeId === 'second' && e.type === 'released'), 'The guest longest away is released')
     await pause(100)
-    assert.equal(guests().length, 3, 'Never more than three guest pages')
-    for (const id of ['third', 'fourth', 'fifth']) manager.unmount(id)
+    assert.equal(guests().length, 4, 'Only the last three away from the screen run beside the one at it')
+    for (const id of five) manager.unmount(id)
     await pause(100)
     assert.equal(guests().length, 0, 'Unmount closes the guest')
 
@@ -311,7 +311,7 @@ app.whenReady().then(async () => {
     assert(stale === 403 || /ERR_|Failed/.test(String(stale)), `Previous document is unavailable (${stale})`)
     assert.equal(await inApplet(next, 'document.querySelector("output").textContent'), 'new')
     manager.destroy()
-    console.log('Applet runtime passed: webview guest in its own process and session, minted-address attach only, no host/Node/RTC/storage/network/devices, app UI layered over it, transparent backdrop, conversation scroll untouched by the guest, 120 captured wheel steps, state kept across scrolling, zoom 1.25, process ends on removal/crash/watchdog, three-guest limit.')
+    console.log('Applet runtime passed: webview guest in its own process and session, minted-address attach only, no host/Node/RTC/storage/network/devices, app UI layered over it, transparent backdrop, conversation scroll untouched by the guest, 120 captured wheel steps, state kept across scrolling, zoom 1.25, process ends on removal/crash/watchdog, only the last three away from the screen kept.')
     owner.destroy()
     app.quit()
   } catch (error) {

@@ -153,17 +153,33 @@ async function main() {
     const rest = { animatedInSight: await inSight(animated), stillInSight: await inSight(still), drawnAsleep: (await drawn()) - asleepAt }
     manager.setSight('animated', 'shown')
     await delay(700)
-    // A window nobody sees: its applets rest, and a new one may not take their slots.
-    for (const id of ['animated', 'still']) manager.setSight(id, 'covered')
-    await mount('third', '<p>Third</p>')
-    manager.setSight('third', 'covered')
-    let taken = true
-    try { manager.mount({ runtimeId: 'fourth', threadId: 'thread', revisionId: 'rev-fourth', source: { html: '', css: '', js: '' } }) } catch { taken = false }
-    const covered = { animatedInSight: await inSight(animated), slotTaken: taken }
+    // Near the screen, or in a window nobody sees: it rests.
+    manager.setSight('animated', 'near')
+    const nearInSight = await inSight(animated)
     manager.setSight('animated', 'shown')
     await delay(700)
-    evidence.rest = { ...rest, covered, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
-    for (const id of ['animated', 'still', 'third']) {
+    evidence.rest = { ...rest, nearInSight, backInSight: await inSight(animated), drawsAgain: (await drawn()) > asleepAt + rest.drawnAsleep }
+    for (const id of ['animated', 'still']) {
+      manager.unmount(id)
+      await host.remove(id)
+    }
+
+    // Six applets, all near the screen; then they leave it one after the other, the first of them pressed before.
+    const six = ['a', 'b', 'c', 'd', 'e', 'f']
+    const pages = new Map<string, WebContents>()
+    for (const [index, id] of six.entries()) pages.set(id, await mount(id, `<p>${id}</p>`, '', '', { x: 0, y: index * 100, width: 300, height: 90 }))
+    for (const id of six) manager.setSight(id, 'near')
+    const runningNow = () => six.filter((id) => !pages.get(id)!.isDestroyed()).join('')
+    const nearby = runningNow()
+    await press(pages.get('a')!, 20, 20)
+    for (const id of six) {
+      manager.setSight(id, 'away')
+      await delay(20)
+    }
+    await delay(300)
+    const ended = events.filter((event) => event.type === 'released' && six.includes(event.runtimeId)).map((event) => event.runtimeId).join('')
+    evidence.many = { nearby, away: runningNow(), ended }
+    for (const id of six) {
       manager.unmount(id)
       await host.remove(id)
     }
