@@ -18,10 +18,11 @@ import { browserPartition } from '../../shared/browserPartition'
 import { rmSync, statSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { ensureDownloadDir, pickDownloadPath, safeDownloadFilename } from './downloads'
+import { applyBrowserIdentity } from './browserIdentity'
 import { focusKey } from './focusKey'
 import { CANCEL_PICK, PICK_ELEMENT, PICK_WORLD, elementAt, type PickedRect } from './elementPicker'
 import { pageIcon } from './pageIcon'
-import { BaseWindow, BrowserWindow, WebContentsView, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
+import { BaseWindow, BrowserWindow, WebContentsView, session as electronSession, type ContextMenuParams, type DownloadItem, type NativeImage, type Rectangle, type Session, type WebContents, type WebFrameMain } from 'electron'
 import { isWebUrl, type BrowserSession, type NativeBrowserHistoryAction, type NativeBrowserTab } from '../../shared/nativeBrowser'
 
 /**
@@ -548,6 +549,7 @@ const downloadListeners = new WeakMap<WebContents, (item: DownloadItem) => void>
 function guardSession(session: Session): void {
   if (guardedSessions.has(session)) return
   guardedSessions.add(session)
+  applyBrowserIdentity(session)
   session.setPermissionRequestHandler((_contents, permission, callback) => callback(ALLOWED_PERMISSIONS.has(permission)))
   session.setPermissionCheckHandler((_contents, permission) => ALLOWED_PERMISSIONS.has(permission))
   session.setDevicePermissionHandler(() => false)
@@ -602,10 +604,11 @@ export class NativeTabs {
 
   open(owner: BrowserOwner, options?: { downloadDir?: string }): string {
     if (this.countIn(owner.profileId) >= TABS_PER_PROFILE) throw new BrowserHostTransportError('busy', 'Too many browser tabs are open')
+    const tabSession = electronSession.fromPartition(partition(owner))
+    guardSession(tabSession)
     const view = new WebContentsView({
-      webPreferences: { ...guestPreferences, partition: partition(owner) }
+      webPreferences: { ...guestPreferences, session: tabSession }
     })
-    guardSession(view.webContents.session)
     return this.register(view, copyOwner(owner), undefined, options?.downloadDir)
   }
 
