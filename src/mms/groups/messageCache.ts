@@ -3,6 +3,7 @@ import { emptyCopy, groupList, isBehind, MAIN_LIST, packCopy, raised, trimmed, u
 import type { GroupMessage, GroupMessageCalls, GroupMessagePage, GroupMessagesEvent } from '../../shared/groupMessages'
 import type { GroupCachedPage, GroupCalls, GroupForgotten, GroupInfo, GroupMethod, GroupSummary } from '../../shared/groups'
 import type { MessageVault } from './messageVault'
+import { KeptPictures } from './pictures/keptPictures'
 import { validKept, type AckedChannel } from './validation'
 
 type Kept = {
@@ -28,6 +29,10 @@ export const CACHED_CHANNEL_BYTES = 256 * 1024
 /** The newest messages kept of each list, and how many messages' replies beside the main list: those read last. */
 export const CACHED_MESSAGES = 240
 const CACHED_REPLIES = 8
+/** So many pictures of people come with a channel: of those who wrote last. */
+const FACES = 40
+/** And not many more once they are this large, so the messages don't wait for them. */
+const FACES_BYTES = 1024 * 1024
 /** Live changes of a channel go to disk together. One that is lost comes again, from the place kept with the messages. */
 const WRITE_MS = 1_000
 const LOCAL = 'local'
@@ -65,11 +70,19 @@ export class GroupMessageCache {
   epoch = 0
   /** Told of everything no longer kept here, so no window shows a message whose time nobody watches. */
   onForgotten: (what: GroupForgotten) => void = () => {}
+  /** Told of every Group the server lists for this member. */
+  onListed: (groupId: string) => void = () => {}
+
+  /** The pictures of the people in these Groups. */
+  readonly pictures?: KeptPictures
 
   constructor(
     private readonly vault: MessageVault,
-    private readonly now: () => number = Date.now
-  ) {}
+    private readonly now: () => number = Date.now,
+    pictures?: MessageVault
+  ) {
+    if (pictures) this.pictures = new KeptPictures(pictures, () => this.account)
+  }
 
   /** The Plus account changed. `null`: signed out. `undefined`: signed in to an account not known yet. */
   setAccount(account: string | null | undefined): void {
@@ -78,7 +91,7 @@ export class GroupMessageCache {
     if (next === this.account) {
       // Still the same: what is kept stays, and from now on nobody else's files do.
       this.certain = next !== undefined
-      if (next !== undefined) this.vault.claim(next)
+      if (next !== undefined) this.claim(next)
       return
     }
     if (this.account !== LOCAL) this.access.clear()
@@ -89,7 +102,13 @@ export class GroupMessageCache {
     this.entries = undefined
     this.unwritten.clear()
     this.listings.clear()
-    if (next !== undefined) this.vault.claim(next)
+    this.pictures?.changed()
+    if (next !== undefined) this.claim(next)
+  }
+
+  private claim(account: string) {
+    this.vault.claim(account)
+    this.pictures?.claim(account)
   }
 
   read(groupId: string, channelId: string): GroupCachedPage | null {
@@ -103,7 +122,37 @@ export class GroupMessageCache {
     const left = this.expire(entry)
     if (!left) return null
     const { days: _days, keptUntil: _keptUntil, copy, ...page } = left
-    return structuredClone({ ...page, ...people(access.info ?? left, copy), ...packCopy(copy) })
+    const named = people(access.info ?? left, copy)
+    const pictures = this.faces(groupId, named.members, copy)
+    return structuredClone({ ...page, ...named, ...packCopy(copy), ...(pictures ? { pictures } : {}) })
+  }
+
+  /** The pictures kept of those who wrote last, so their messages show with them at once. */
+  private faces(groupId: string, members: GroupInfo['members'], copy: GroupCopy): Record<string, string> | undefined {
+    if (!this.pictures) return undefined
+    const of = new Map(members.map((m) => [m.memberId, m.picture]))
+    const found: Record<string, string> = {}
+    let left = FACES
+    let bytes = FACES_BYTES
+    for (const message of [...groupList(copy)].reverse())
+      for (const { memberId, botId } of [message, ...(message.replies?.writers ?? [])]) {
+        const picture = botId === undefined ? of.get(memberId) : undefined
+        of.delete(memberId)
+        const data = picture && this.pictures.get(groupId, picture)
+        if (!data) continue
+        found[picture] = data
+        if (!--left || (bytes -= data.length) < 0) return found
+      }
+    return left < FACES ? found : undefined
+  }
+
+  /** A picture kept of somebody in a Group that the server listed for this member since Mousse started. */
+  picture(groupId: string, picture: string): string | undefined {
+    return this.access.has(groupId) ? this.pictures?.get(groupId, picture) : undefined
+  }
+
+  keepPicture(groupId: string, picture: string, data: string): void {
+    if (this.access.has(groupId)) this.pictures?.keep(groupId, picture, data)
   }
 
   /** From where the live updates of a Group's channels go on: what is kept of each has every change up to there. */
@@ -198,6 +247,7 @@ export class GroupMessageCache {
 
   forget(groupId: string): void {
     const had = this.access.delete(groupId)
+    this.pictures?.only(groupId, new Set())
     for (const entry of [...this.load().values()]) if (entry.groupId === groupId) this.drop(groupId, entry.channelId)
     if (!had) return
     this.epoch++
@@ -210,6 +260,7 @@ export class GroupMessageCache {
     this.unwritten.clear()
     this.entries = new Map()
     this.vault.destroy()
+    this.pictures?.wipe()
     this.onForgotten({})
   }
 
@@ -217,6 +268,7 @@ export class GroupMessageCache {
     this.epoch++
     const had = this.access.size
     this.access.clear()
+    this.pictures?.groups(new Set())
     for (const entry of [...this.load().values()]) this.drop(entry.groupId, entry.channelId)
     if (had) this.onForgotten({})
   }
@@ -237,7 +289,10 @@ export class GroupMessageCache {
       if (group.discovered || group.unreachable === 'access_denied') this.forget(group.groupId)
       else {
         // One that cannot be read for another reason says nothing about access.
-        if (!group.unreachable) this.allow(group)
+        if (!group.unreachable) {
+          this.allow(group)
+          this.onListed(group.groupId)
+        }
         seen?.add(group.groupId)
       }
     }
@@ -251,6 +306,7 @@ export class GroupMessageCache {
     }
     // The whole list was read: a Group missing from it is one this member left or was removed from.
     for (const groupId of [...this.access.keys()]) if (!seen.has(groupId)) this.forget(groupId)
+    this.pictures?.groups(seen)
     for (const entry of [...this.load().values()])
       if (!seen.has(entry.groupId)) this.drop(entry.groupId, entry.channelId)
       else this.expire(entry)
@@ -267,6 +323,7 @@ export class GroupMessageCache {
       channels,
       info: info ?? had?.info
     })
+    if (info) this.pictures?.only(group.groupId, new Set(info.members.flatMap((m) => m.picture ?? [])))
     for (const entry of [...this.load().values()]) {
       if (entry.groupId !== group.groupId) continue
       if (!channels.has(entry.channelId) || entry.myMemberId !== group.myMemberId) this.drop(entry.groupId, entry.channelId)
@@ -353,6 +410,7 @@ export class GroupMessageCache {
       if (entry) this.keep(entry, true)
     }
     this.unwritten.clear()
+    this.pictures?.flush()
   }
 
   /** What of a channel is still within its time, and that alone is kept: `undefined` when nothing is. */

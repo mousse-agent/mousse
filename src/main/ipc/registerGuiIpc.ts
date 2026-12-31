@@ -25,6 +25,7 @@ import type { SetVendorSettingInput } from '../../shared/harness/vendorSettings'
 import type { SetModelRouteInput } from '../../shared/harness/modelRoute'
 import { GROUP_CHANGE_METHODS } from '../../shared/groupChanges'
 import { GROUP_FILE_METHODS } from '../../shared/groupFiles'
+import { GROUP_PICTURE_METHODS } from '../../shared/groupPictures'
 import { GROUP_MESSAGE_METHODS } from '../../shared/groupMessages'
 import { RESPONDER_METHODS } from '../../shared/groupResponders'
 import { ROLLUP_METHODS } from '../../shared/groupRollups'
@@ -341,6 +342,7 @@ export const PLATFORM_REQUEST_METHODS: ReadonlySet<PlatformRequestMethod> = new 
   ...GROUP_EDIT_METHODS,
   ...GROUP_CHANGE_METHODS,
   ...GROUP_FILE_METHODS,
+  ...GROUP_PICTURE_METHODS,
   ...GROUP_SERVER_METHODS,
   'groups.server.review',
   'groups.server.trust',

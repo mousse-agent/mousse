@@ -447,6 +447,15 @@ export function useOffered(groupId: string | undefined, when = true): (method: G
   )
 }
 
+/**
+ * It worked here, and with every change of the Group it is asked whether it still does. Meanwhile it is not offered
+ * (`useOffered`), but its button keeps its place, so that none blinks because somebody has a new picture.
+ */
+export function useAskedAgain(groupId: string, method: GroupPermissionMethod): boolean {
+  const { value, behind } = useGroupRead('groups.features', { groupId }, useMessagesIn(groupId))
+  return !!behind && !!value?.methods.includes(method)
+}
+
 const PRIVATE: GroupPermissionMethod = 'groups.private.list'
 function notePrivate(groupId: string, features: Output<'groups.features'>) {
   if (features.private ?? features.methods.includes(PRIVATE)) hadPrivate.add(groupId)

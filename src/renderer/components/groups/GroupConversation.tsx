@@ -31,7 +31,7 @@ import { showToast } from '../ui/Toast'
 import { canSendText, draftReply, draftText, namesIn, sentText, type GroupEdit, type GroupReply, type MessageNames } from './groupMentions'
 import { useGroupMentions } from './useGroupMentions'
 import { GroupBotFace, PersonFace } from './GroupFace'
-import { Who } from './GroupWho'
+import { Who, type GroupPeople } from './GroupWho'
 import { removeUnsent } from './UnsentGroupMessages'
 import { useAskPrivately, useKeptDrafts, useNewPrivate, useUnderMessages } from './PrivateConversations'
 import { filesProblem, filesWarnings, GroupMessageFiles, useComposerFiles, type ComposerFiles } from './GroupMessageFiles'
@@ -187,7 +187,7 @@ function GroupMessageRow({
 }: {
   groupId: string
   channelId: string
-  group: Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
+  group: GroupPeople
   message: GroupDisplayMessage
   /** The first of a run from one sender: it shows who that is. */
   starts: boolean
@@ -265,7 +265,7 @@ function GroupMessageRow({
       <div className="group-row-side">
         {!starts ? time : (
           <Who id={message.botId ?? message.memberId} group={group} face>
-            {message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} />}
+            {message.botId ? <GroupBotFace bot={group.bots.find((b) => b.botId === message.botId) ?? { botId: message.botId }} size={32} /> : <PersonFace person={{ memberId: message.memberId, name: sender }} group={group} />}
           </Who>
         )}
       </div>
@@ -426,6 +426,8 @@ export type ComposerPrivacy = {
   closed: boolean
   /** Absent where a box is always private. */
   toggle?: () => void
+  /** The lock is there and can't be pressed right now (`useAskedAgain`). */
+  held?: true
   /** The readers of exactly this message are known, so it can go. */
   ready: boolean
   sending?: boolean
@@ -662,6 +664,7 @@ export function GroupChatComposer({
               aria-pressed={closed}
               title={closed ? 'Private. Press to write to the channel' : 'Ask privately'}
               aria-label="Private"
+              aria-disabled={privacy.held}
               disabled={disabled}
               onClick={privacy.toggle}
             >
@@ -1021,7 +1024,7 @@ export function GroupTranscript({
                 chatKey={chatKey}
                 groupId={channel.groupId}
                 channelId={channel.channelId}
-                group={{ myMemberId: channel.myMemberId, members, bots }}
+                group={{ groupId: channel.groupId, myMemberId: channel.myMemberId, members, bots }}
                 message={message}
                 starts={place.starts}
                 canReply={!!onReply}

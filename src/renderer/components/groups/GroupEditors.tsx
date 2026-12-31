@@ -6,6 +6,7 @@ import { SettingsRow, Switch } from '../settings/SettingsRow'
 import { Modal } from '../ui/Modal'
 import { readerWords } from './readerWords'
 import { GroupBotFace, PersonFace } from './GroupFace'
+import type { GroupPeople } from './GroupWho'
 
 export function SearchField({
   title,
@@ -52,6 +53,7 @@ type Choice = { id: string; name: string; detail?: string; look?: string; inacti
 
 export function Picker({
   title,
+  group,
   items,
   chosen,
   onChange,
@@ -59,6 +61,7 @@ export function Picker({
   disabled
 }: {
   title: 'People' | 'Bots'
+  group: GroupPeople
   items: Choice[]
   chosen: string[]
   onChange: (ids: string[]) => void
@@ -85,7 +88,7 @@ export function Picker({
           key={id}
           className={inactive ? 'is-inactive' : undefined}
           title={name + (id === locked ? ' (you)' : '')}
-          leading={title === 'Bots' ? <GroupBotFace bot={{ botId: id, look }} /> : <PersonFace person={{ memberId: id, name }} />}
+          leading={title === 'Bots' ? <GroupBotFace bot={{ botId: id, look }} /> : <PersonFace person={{ memberId: id, name }} group={group} />}
           description={detail}
           control={
             <Switch
@@ -204,6 +207,7 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
             . New members can read earlier messages in this channel.
           </p>
           <Picker
+            group={group}
             title="People"
             items={members}
             chosen={people}
@@ -213,6 +217,7 @@ export function ChannelEditor({ view, creating }: { view: GroupView; creating: b
           />
           {showBots && (
             <Picker
+              group={group}
               title="Bots"
               items={agents}
               chosen={bots}

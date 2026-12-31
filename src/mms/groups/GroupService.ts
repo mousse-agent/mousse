@@ -40,7 +40,9 @@ import type { GroupMessageCache } from './messageCache'
 import type { MessageChanges } from './messageChanges'
 import type { UnsentMessages } from './unsentMessages'
 import type { StagedFiles } from './files/stagedFiles'
+import type { GroupPictures } from './pictures/groupPictures'
 import { GROUP_FILE_OPS, type GroupFileCalls, type GroupFileOp } from '../../shared/groupFiles'
+import type { GroupPictureOp } from '../../shared/groupPictures'
 import { chatMethods, methods, type AckedChannel, readChannelAudience, validAudienceInput, validCachedInput, validFileBytes, validInput, validReply, validUploadPart, validUploadStart, validUnwatchReply, validWatchAck, validWatchInput, watchEvent } from './validation'
 
 export type { GroupWatchEvent } from '../../shared/groups'
@@ -120,8 +122,10 @@ const PASSABLE: ReadonlySet<string> = new Set([
   'groups.list', 'groups.info', 'groups.channels.info', 'groups.open', 'groups.history', 'groups.messages.get', 'groups.messages.read', 'groups.audience',
   'groups.features', 'groups.watch', 'groups.approvals.list', 'groups.private.list', 'groups.private.channels', 'groups.owner.session',
   'groups.pending.list', 'groups.bots.list', 'groups.bots.pending', 'groups.personal.list', 'groups.requests.list',
-  'groups.roles.list', 'groups.rights.read', 'groups.receipts.list', 'groups.files.read'
+  'groups.roles.list', 'groups.rights.read', 'groups.receipts.list', 'groups.files.read', 'groups.picture.read'
 ])
+/** Nobody is kept waiting by these: everything else goes first. */
+const LAST: ReadonlySet<string> = new Set(['groups.picture.read'])
 /** So many go ahead in a row while others wait. Then the one that waits longest has its turn. */
 const AHEAD = 8
 
@@ -152,6 +156,7 @@ export type ManagedOp =
   | 'groups.hosted.sync'
   | 'groups.hosted.clear'
   | GroupFileOp
+  | GroupPictureOp
 
 /**
  * `{"ev":"pass.needed"}`: the child wants a Space pass. It never carries a private key or a pass. A join or a joined
@@ -655,6 +660,7 @@ class Session {
    * goes ahead of a waiting change of its own Group, and a change without a Group may be of any.
    */
   private advance() {
+    for (let n = this.queue.length; n > 1 && LAST.has(this.queue[0]!.op) && this.queue.some((one) => !LAST.has(one.op)); n--) this.queue.push(this.queue.shift()!)
     const changing = new Set<string>()
     for (const [at, { op, groupId, channelId }] of this.queue.entries()) {
       if (groupId && !changing.has(groupId) && OF_CHANNEL.has(op) && this.events.onScreen(groupId, channelId)) {
@@ -2037,6 +2043,8 @@ export class GroupService {
 
   /** The files of messages not sent yet, sealed on this computer. */
   files?: StagedFiles
+  /** The pictures of the people in these Groups. */
+  pictures?: GroupPictures
   /** How far the files of each message kept here are uploaded. The server can have more, and says so. */
   private readonly uploads = new Map<string, { uploadId: string; offset: number; done: boolean }[]>()
   private readonly uploading = new Map<string, Promise<GroupFileCalls['groups.files.upload'][1]>>()
@@ -2760,6 +2768,7 @@ export class GroupService {
   async close(): Promise<void> {
     this.disposed = true
     this.changes?.close()
+    this.pictures?.close()
     this.remember((messages) => messages.flush())
     this.stopDrafts()
     this.phoneReviews.clear()

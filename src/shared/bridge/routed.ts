@@ -1833,6 +1833,10 @@ export const ROUTED_LOCAL_METHODS: readonly RoutedLocalRule[] = [
     reason: 'Files of a Group message are sealed on the computer it is written on and read with that computer’s own access; only a local window may add, send or read them.'
   },
   {
+    methods: ['groups.pictures.read', 'groups.pictures.main', 'groups.pictures.choose'],
+    reason: 'Pictures of the people in a Group stay on the computer that read them, and its own person changes theirs; only a local window may do either.'
+  },
+  {
     methods: ['groups.away'],
     reason: 'A local window says whether anyone can see it, which is about its own connection only.'
   },

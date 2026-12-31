@@ -3,7 +3,7 @@ import { useStore } from 'zustand'
 import { joinPrivateHistory, type PrivateHistory } from '../../../shared/privateHistory'
 import type { ApprovalCard, GroupAudience, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
-import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
+import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useAskedAgain, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
@@ -26,6 +26,7 @@ import { useSeen } from './useSeen'
 const never = () => () => {}
 const NOBODY: PrivateWith = { memberIds: [], botIds: [] }
 const NO_REQUESTS: GroupRequest[] = []
+const HELD: ComposerPrivacy = { closed: false, held: true, toggle: () => {}, ready: false, send: () => {} }
 const names = (list: readonly { memberId: string; name: string }[]) =>
   list.length < 2 ? (list[0]?.name ?? '') : `${list.slice(0, -1).map((r) => r.name).join(', ')} and ${list.at(-1)!.name}`
 
@@ -59,6 +60,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   const { channelId } = channel
   const offers = useOffered(groupId)
   const offered = offers('groups.private.start') && offers('groups.private.preview')
+  const askedAgain = useAskedAgain(groupId, 'groups.private.start')
   const has = usePrivateHere(groupId)
   const place = under === undefined ? undefined : 'under:' + under
   const id = place === undefined ? chat.key(view) : chat.privateKey(view, place)
@@ -82,7 +84,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   useEffect(() => setProblem(''), [text, id])
   useEffect(() => setOpening(false), [id])
   // A lock closed by an earlier version of what is offered stays closed: such words never go to the channel.
-  if (!offered && !to) return undefined
+  if (!offered && !to) return askedAgain && under === undefined ? HELD : undefined
 
   async function send() {
     if (!offered || !to || !chosen || !someone || !audience || audience.unconfirmed || sending || !canSendText(text, draftReply(draft))) return
@@ -327,7 +329,7 @@ export function useAskPrivately(chat: ProfileChat | null, view: GroupView): Aski
  * Goes to the private conversation with one person: the one there is with nobody else, or the channel's box with its lock
  * closed for them. Nothing where neither can be.
  */
-export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memberId: string): (() => void) | undefined {
+export function useMessagePerson(chat: ProfileChat, view: GroupView, memberId: string): (() => void) | undefined {
   const { group, channel } = view
   const { groupId, myMemberId } = group
   const { channelId } = channel
@@ -336,7 +338,7 @@ export function useMessagePerson(chat: ProfileChat | null, view: GroupView, memb
   const other = memberId !== myMemberId && here === 'yes'
   const { conversations } = usePrivateList(groupId, channelId, other)
   // Not before it is known whether there is one: a second would be begun.
-  if (!chat || !other || !conversations) return undefined
+  if (!other || !conversations) return undefined
   const there = conversations.find(({ under, audience: { readers, bots } }) => {
     const others = readers.filter((r) => r.memberId !== myMemberId)
     // Who reads along because of an office is there with anybody, also when it is the one to write to.

@@ -1,5 +1,7 @@
 // Groups as their server holds them, with made-up people and one memory for all of them: what each call and live update
 // looks like. The stand-in client program answers from it (`client-standin.mjs`), and so do tests and the preview.
+import { createHash } from 'node:crypto'
+
 const hex = (numbers) => [...numbers].map((n) => n.toString(16).padStart(8, '0')).join('')
 export const newId = () => hex(crypto.getRandomValues(new Uint32Array(4)))
 /** A stable made-up ID for a name. */
@@ -171,10 +173,14 @@ export class World {
     if (input.groupId && this.group(input.groupId).old) throw refuse('server_update_required')
     if (op === 'groups.info') {
       const g = this.group(input.groupId)
-      return { ...summary(g), retentionDays: g.retentionDays, members: g.members, bots: g.bots }
+      // Whose picture somebody follows is told to them alone.
+      return { ...summary(g), retentionDays: g.retentionDays, members: g.members.map((m) => (m.memberId === me ? m : without(m, 'follows'))), bots: g.bots }
     }
-    if (op === 'groups.features') return { groupId: input.groupId, methods: ['groups.audience', 'groups.files.begin', 'groups.files.part', 'groups.files.read'] }
+    if (op === 'groups.features')
+      return this.group(input.groupId).oldFeatures ? { groupId: input.groupId, methods: ['groups.features'] }
+        : { groupId: input.groupId, methods: ['groups.audience', 'groups.files.begin', 'groups.files.part', 'groups.files.read', 'groups.messages.get'] }
     const group = this.group(input.groupId)
+    if (op.startsWith('groups.picture.')) return this.picture(group, me, op, input)
     const channel = this.channel(input.groupId, input.channelId)
     const place = { groupId: input.groupId, channelId: input.channelId }
     const byId = (messageId) => {
@@ -185,7 +191,7 @@ export class World {
     const at = this.now()
     switch (op) {
       case 'groups.audience':
-        return { ...place, revision: String(group.revision), open: channel.isGeneral, readers: group.members.map((m) => ({ ...m, because: ['member', ...(group.bots.some((b) => b.ownerMemberId === m.memberId) ? ['botOwner'] : [])] })), bots: group.bots.map(({ botId, name, ownerMemberId }) => ({ botId, name, ownerMemberId })) }
+        return { ...place, revision: String(group.revision), open: channel.isGeneral, readers: group.members.map((m) => ({ ...without(m, 'picture', 'follows'), because: ['member', ...(group.bots.some((b) => b.ownerMemberId === m.memberId) ? ['botOwner'] : [])] })), bots: group.bots.map(({ botId, name, ownerMemberId }) => ({ botId, name, ownerMemberId })) }
       case 'groups.channels.info':
         return {
           ...place, name: channel.name, isGeneral: channel.isGeneral, ...this.unread(channel, me), revision: String(group.revision), memberIds: group.members.map((m) => m.memberId),
@@ -299,6 +305,29 @@ export class World {
     return saved()
   }
 
+  /** Somebody puts a picture of themselves into a Group or takes it away, or reads that of another. */
+  picture(group, me, op, input) {
+    const at = (picture) => `picture/${group.groupId}/${picture}`
+    if (op === 'groups.picture.read') {
+      const { groupId, memberId, picture } = input
+      if (group.members.find((m) => m.memberId === memberId)?.picture !== picture) throw refuse('gone')
+      return { groupId, memberId, picture, data: this.state.bytes[at(picture)] }
+    }
+    if (input.expectedRevision !== String(group.revision)) throw refuse('stale_revision')
+    const row = group.members.find((m) => m.memberId === me)
+    delete row.picture
+    delete row.follows
+    if (input.picture) {
+      const { data, follows } = input.picture
+      row.picture = createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex')
+      if (follows) row.follows = follows
+      this.state.bytes[at(row.picture)] = data
+    }
+    group.revision++
+    this.tell({ reason: 'revision', group })
+    return { revision: String(group.revision), picture: row.picture ?? null }
+  }
+
   /** What somebody does on another device, by their name: `{ who, to: 'Group #channel', text, … }`. */
   by(who, where, op, input) {
     const [name, channelName] = where.split(' #')
@@ -312,6 +341,7 @@ export class World {
     }
     // Its server is too old for the app from here on, or was updated.
     if (op === 'old') return void (group.old = input.old)
+    if (op === 'picture') return this.picture(group, idOf(who), 'groups.picture.set', { expectedRevision: String(group.revision), picture: input.data ? input : null })
     const change = { opId: newId(), createdAt: this.now() }
     const record = input.messageId && this.find(channel, input.messageId)
     if (op === 'edit') return this.ask(idOf(who), 'groups.messages.edit', { ...place, ...change, seen: record.version, mentions: [], ...input })
@@ -333,7 +363,9 @@ export class World {
     const changed = (channel, records) => event(channel, 'messages', { clock: String(channel.clock), messages: records.map((m) => this.wire(channel, m, me)) })
     const read = (channel, list) => event(channel, 'read', { maxRead: String(this.readTo(channel, me, list)), ...(list ? { parentId: list, unread: this.wire(channel, this.find(channel, list), me).replies?.unread ?? 0 } : {}) })
     const listener = ({ reason, group: of, channel, records, me: who, list }) => {
-      if (of !== group || !watched.includes(channel)) return
+      if (of !== group) return
+      if (reason === 'revision') return deliver({ groupId, reason, revision: String(group.revision) })
+      if (!watched.includes(channel)) return
       if (reason === 'messages') deliver(changed(channel, records))
       else if (reason === 'reset') deliver(event(channel, reason, { cause: 'floor', floor: String(channel.floor) }))
       else if (who === me) deliver(read(channel, list))

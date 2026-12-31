@@ -1,7 +1,8 @@
 import type { GroupMessage, GroupReplies } from '../../../shared/groupMessages'
 import { ChevronRight, Reply } from '../../lib/icons'
 import type { Outgoing } from '../../stores/groupOutbox'
-import { GroupFaces, nameOrYou, type GroupPeople } from './GroupFaces'
+import { GroupFaces, nameOrYou } from './GroupFaces'
+import type { GroupPeople } from './GroupWho'
 
 export const countReplies = (count: number) => (count === 1 ? '1 reply' : `${count.toLocaleString()} replies`)
 
@@ -10,7 +11,7 @@ export function RepliesLine({ replies, outgoing, group, open, onOpen }: {
   replies?: GroupReplies
   /** My replies that the count of the server does not have yet. */
   outgoing: readonly Outgoing[]
-  group: GroupPeople & { myMemberId: string }
+  group: GroupPeople
   open: boolean
   onOpen(): void
 }) {
@@ -39,7 +40,7 @@ export function RepliesLine({ replies, outgoing, group, open, onOpen }: {
 }
 
 /** Over a reply that stands in the channel too: what it replies to, which opens the replies. */
-export function ReplyTo({ parent, words, group, onOpen }: { parent?: Pick<GroupMessage, 'memberId' | 'botId' | 'removed'>; words: string; group: GroupPeople & { myMemberId: string }; onOpen(): void }) {
+export function ReplyTo({ parent, words, group, onOpen }: { parent?: Pick<GroupMessage, 'memberId' | 'botId' | 'removed'>; words: string; group: GroupPeople; onOpen(): void }) {
   return (
     <button type="button" className="group-reply-to" title="Open the replies" onClick={onOpen}>
       <Reply size={13} aria-label="In reply to" role="img" />
