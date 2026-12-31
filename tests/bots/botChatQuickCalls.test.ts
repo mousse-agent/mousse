@@ -9,6 +9,7 @@
  * the owner's servers are a real `BotMcp` over a fake catalogue and connection, and the web a fake provider.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { ChatQuickCalls } from '../../src/mms/bots/activation/chatQuickCalls'
 import { BotMcp } from '../../src/mms/bots/mcp/BotMcp'
 import { botManifestDigest } from '../../src/mms/bots/grants/compile'
 import { claudeBotTools } from '../../src/mms/harness/claude/botTurn'
@@ -166,5 +167,40 @@ describe('budgets, deadlines and the owner writing', () => {
     expect(write).toMatchObject({ code: 'uncertain', fix: 'thread_create', retry: 'never' })
     // The deadline stopped the call; what the server says after it is dropped.
     expect(waiting.get(WRITE)!.signal.aborted).toBe(true)
+  })
+
+  it('passes the actual remaining deadlineAt to callers, including when under 15 s of the turn budget remains', async () => {
+    let mono = 0
+    let wall = 1_700_000_000_000
+    const quick = new ChatQuickCalls({
+      callMs: 15_000,
+      turnMs: 45_000,
+      now: () => mono,
+      wallNow: () => wall,
+      mcpReadOnly: () => true
+    })
+    const seen: number[] = []
+    // First call uses 38 s of the 45 s turn budget (only 7 s left for the next call).
+    await quick.run({
+      tool: 'web_search',
+      readOnly: true,
+      signal: new AbortController().signal,
+      call: async (_signal, deadlineAt) => {
+        seen.push(deadlineAt! - wall)
+        mono += 38_000
+        wall += 38_000
+        return { text: 'first' }
+      }
+    })
+    await quick.run({
+      tool: 'web_search',
+      readOnly: true,
+      signal: new AbortController().signal,
+      call: async (_signal, deadlineAt) => {
+        seen.push(deadlineAt! - wall)
+        return { text: 'second' }
+      }
+    })
+    expect(seen).toEqual([15_000, 7_000])
   })
 })

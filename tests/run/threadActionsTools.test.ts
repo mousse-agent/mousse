@@ -898,6 +898,11 @@ describe('tools that act on other threads (SPEC §15.1)', () => {
           status: 'finished',
           resultText: 'remote done'
         })
+        // Work it began goes on there, now or in a later run already: said, so the reply is not taken for the end.
+        for (const later of [{ more: true }, { more: false, nextRunIds: ['far-run-2'] }]) {
+          waitMock.mockResolvedValueOnce({ status: 'finished', run: { runId: remoteRunId, status: 'completed' }, resultText: 'remote reply', ...later })
+          expect(await result(call('thread_wait', { threadId: qualified, runId: remoteRunId, timeoutMs: 30_000 }))).toMatchObject({ status: 'finished', resultText: 'remote reply', goesOn: true, note: expect.stringContaining('not finished') })
+        }
 
         // Needs input remotely: resolves needs_input first with notification coverage metadata.
         waitMock.mockResolvedValueOnce({ status: 'needs_input', run: { runId: remoteRunId, status: 'running' }, needsInput: { requests: 1 } })
