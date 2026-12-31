@@ -65,8 +65,9 @@ function provision(home: string, extraServerKey?: string) {
 describe.skipIf(!installed)('the staged mousse-spaces-client', () => {
   // Select the contract from the build stamp, never from the methods being tested.
   const staged = () => contractOf(readFileSync(join('native', 'spaces-client', 'target', 'package', 'SPACES_COMMIT'), 'utf8').trim())
-  // Keeps a connection to each Group between requests (#285), and offers exactly what the one before it does.
-  const withKeptConnection = '0dc0b54162bed861d729cee5451123abe35a8c569c4970782d31b67528b5fa67'
+  // Keeps a connection to each Group between requests (#285) and says when messages were written (#287). It offers
+  // exactly what the one before it does.
+  const withKeptConnection = '668c55d3c1f5e7aadd1f8d9134d1883d3d14ae2831a2bc00219619853709d023'
   const contractOf = (commit: string) => (commit === withKeptConnection ? withAbilitiesMarkers : commit)
   const rolesOnly = '19eab8b332b115c8a59b0f87399c49644e29b43ecf4a7be3c394675e87f3fc9b'
   const localOnly = '4eeefc63b4be9b4b0a221bf229c575149687c7e18eda29d62f90978eff766783'

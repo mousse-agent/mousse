@@ -60,6 +60,9 @@ export type GroupPage = Channel & {
     sequence: string
     memberId: string
     text: string
+    /** Unix ms, by the writer's clock and when the server took it. Absent from private conversations and older clients. */
+    created?: number
+    committed?: number
     botId?: string
     mentions?: string[]
     /** One of the `clientMessageIds` asked about: the client matched this message to its own record of that send. */
@@ -176,6 +179,9 @@ export type GroupReceipt = Channel & {
   clientMessageId: string
   messageId: string
   sequence: string
+  /** As in a message. A receipt that an older client saved has no `committed`. */
+  created?: number
+  committed?: number
 }
 /** A message kept until it is confirmed. The names say where it was written once its Group is not listed any more. */
 type UnsentMessage = {

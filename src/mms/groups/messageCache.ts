@@ -10,7 +10,7 @@ import { validCached } from './validation'
  * earliest of them at `at` and the latest at `last`. Those before the first mark are past their time, or were removed.
  */
 export type CachedChannel = GroupCachedPage & {
-  v: 1
+  v: 2
   meta: boolean
   days: number
   keptUntil: number
@@ -244,7 +244,7 @@ export class GroupMessageCache {
     const messages = fitted(history.messages.filter((m) => BigInt(m.sequence) > gone))
     const now = this.now()
     const whole: CachedChannel = {
-      v: 1,
+      v: 2,
       groupId,
       channelId,
       myMemberId: access.memberId,

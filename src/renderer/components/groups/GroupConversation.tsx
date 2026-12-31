@@ -68,9 +68,10 @@ function groupSenderKey(message: GroupDisplayMessage): string {
   return message.botId ? `bot:${message.botId}` : `member:${message.memberId}`
 }
 
-/** When it was sent, if it carries a time that can be read. */
-function sentAt({ at }: GroupDisplayMessage): string | undefined {
-  return at && !Number.isNaN(Date.parse(at)) ? at : undefined
+/** When the server took it, if it carries a time that can be read. */
+function sentAt({ at, committed }: GroupDisplayMessage): string | undefined {
+  const date = new Date(at ?? committed ?? Number.NaN)
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString()
 }
 
 export function formatReplyQuote(sender: string, text: string): string {
