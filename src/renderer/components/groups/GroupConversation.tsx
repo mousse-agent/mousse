@@ -28,7 +28,8 @@ import { botDayLabel, botGroupTime, placeMessages } from '../bots/messageGroups'
 import { ComposerNotice, ComposerNoticeSlot } from '../ComposerNotice'
 import type { ComposerKeyHint } from '../PastedKeyHint'
 import { showToast } from '../ui/Toast'
-import { canSendText, draftMentions, draftReply, draftText, mentionChoices, selectedIds, sentText, type GroupEdit, type GroupReply } from './groupMentions'
+import { canSendText, draftReply, draftText, namesIn, sentText, type GroupEdit, type GroupReply, type MessageNames } from './groupMentions'
+import { useGroupMentions } from './useGroupMentions'
 import { GroupBotFace, PersonFace } from './GroupFace'
 import { Who } from './GroupWho'
 import { removeUnsent } from './UnsentGroupMessages'
@@ -162,7 +163,6 @@ function GroupMessageRow({
   channelId,
   group,
   message,
-  mentions,
   starts,
   canReply,
   questions,
@@ -189,7 +189,6 @@ function GroupMessageRow({
   channelId: string
   group: Pick<GroupInfo, 'myMemberId' | 'members' | 'bots'>
   message: GroupDisplayMessage
-  mentions?: readonly string[]
   /** The first of a run from one sender: it shows who that is. */
   starts: boolean
   canReply: boolean
@@ -259,6 +258,7 @@ function GroupMessageRow({
       className={`chat-participant-message group-row${starts ? ' is-group-start' : ''}${isOwn ? ' is-own' : ''}`}
       data-message-id={message.messageId}
       data-row={rowKey}
+      data-names-me={(!isOwn && (message.everyone || message.people?.includes(group.myMemberId))) || undefined}
       tabIndex={-1}
       aria-label={[isOwn ? 'You' : sender, said, groupLine(ownWords(message, drafts)), message.edited && 'edited', answerWords(message, group)].filter(Boolean).join(', ')}
       onKeyDown={(event) => {
@@ -291,7 +291,7 @@ function GroupMessageRow({
           {message.mark?.earlierTo && <p className="group-mark">Earlier today, to “{message.mark.earlierTo}”</p>}
           {(!editor || editor.newer) && (
             <div className="group-message-text" dir="auto" data-read-aloud-key={isOwn ? undefined : speechKey}>
-              <GroupMessageText text={asked ? asked.lead : text} by={isBot ? 'bot' : isOwn ? 'me' : 'person'} named={mentions} group={group} onShowQuote={onShowQuote} />
+              <GroupMessageText text={asked ? asked.lead : text} by={isBot ? 'bot' : isOwn ? 'me' : 'person'} named={message} group={group} onShowQuote={onShowQuote} />
               {message.edited && <EditedMark at={message.edited} />}
             </div>
           )}
@@ -451,6 +451,8 @@ export function GroupChatComposer({
   lastPrompt,
   files,
   changing,
+  everyone = false,
+  said = NOTHING_SAID,
   notices: more,
   actions
 }: {
@@ -465,8 +467,12 @@ export function GroupChatComposer({
   lastPrompt?: () => string | undefined
   /** Absent where a message carries none: in a private conversation. */
   files?: ComposerFiles
-  /** The message whose words are changed here. It keeps its files, and asks no bot anything. */
-  changing?: Pick<GroupDisplayMessage, 'files' | 'mentions'>
+  /** The message whose words are changed here. It keeps its files, asks no bot anything and tells nobody. */
+  changing?: MessageNames & Pick<GroupDisplayMessage, 'files'>
+  /** Whether `@channel` is offered: not where most of the channel would not see it. */
+  everyone?: boolean
+  /** The messages this box is under. */
+  said?: readonly GroupDisplayMessage[]
   notices?: ReactNode
   /** Before the buttons of the box. */
   actions?: ReactNode
@@ -476,15 +482,16 @@ export function GroupChatComposer({
   const message = useStore(chat.store, (s) => s.drafts.get(chat.key(view)) ?? '')
   const draft = draftText(message)
   const reply = draftReply(message)
-  const { active, bots } = useMemo(() => mentionChoices(view), [view])
-  const selected = selectedIds(message, active)
+  const { composer: groupMentions, names } = useGroupMentions(view, message, (text, edit) => chat.edit(view, text, edit), { onlyBots: closed, everyone, said })
+  const before = changing && namesIn(changing)
+  const added = before && { bot: names.mentions.some((id) => !before.includes(id)), person: namesIn({ ...names, mentions: [] }).some((id) => !before.includes(id)) }
   // Chosen for one box and one set of readers: sending a key privately says nothing about sending one to the channel.
   const box = chat.key(view)
   const keyHint = useMemo<ComposerKeyHint>(() => ({ chat: `group:${closed ? 'private:' : ''}${box}`, text: 'Looks like a key. Whoever reads this message can use it.' }), [closed, box])
   // More than the old limit only where this Group's live watch takes them. Private messages keep it.
   const limits = useGroupsStore((s) => (closed ? undefined : s.limits.get(view.group.groupId)))
   const mentionLimit = groupMentionLimit(limits)
-  const tooMany = !groupMentionsFit(selected.size, limits)
+  const tooMany = !groupMentionsFit(names.mentions.length, limits)
   const composerField = useCallback(
     () => composerArea.current?.querySelector<HTMLTextAreaElement>('textarea') ?? null,
     [composerArea]
@@ -544,11 +551,6 @@ export function GroupChatComposer({
     chat.edit(view, value, replacing.current)
     replacing.current = undefined
   }, [chat, view])
-  const groupMentions = {
-    bots,
-    picked: draftMentions(message),
-    pick: (value: string, edit: GroupEdit) => chat.edit(view, value, edit)
-  }
   const sendPrivately = privacy?.send
   const ready = !!privacy?.ready
   const send = useCallback((anyway?: boolean) => {
@@ -582,15 +584,12 @@ export function GroupChatComposer({
       <ComposerNoticeSlot />
       {privacy?.notices}
       {more}
-      {changing && bots.some((bot) => selected.has(bot.id) && !changing.mentions?.includes(bot.id)) && (
-        <ComposerNotice tone="info" wrap title="A bot does not answer an edited message. To ask it, write a new one." />
-      )}
-      {selected.size > 0 && (!changing || tooMany) && (
+      {added?.bot && <ComposerNotice tone="info" wrap title="A bot does not answer an edited message. To ask it, write a new one." />}
+      {added?.person && <ComposerNotice tone="info" wrap title="Nobody is told about an edit. To tell them, write a new message." />}
+      {tooMany && (
         <ComposerNotice
-          tone={tooMany ? 'error' : 'info'}
-          title={tooMany ? `Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots (${selected.size} picked).` : 'Mentioning ' + bots
-            .filter((bot) => selected.has(bot.id))
-            .map((bot) => bot.description ? `@${bot.name} (${bot.description})` : `@${bot.name}`).join(', ')}
+          tone="error"
+          title={`Mention up to ${mentionLimit ?? GROUP_SEND_MENTIONS} bots (${names.mentions.length} picked).`}
           actions={[{ label: 'Keep as text', disabled, onClick: () => chat.edit(view, draft, { start: 0, end: draft.length }) }]}
         />
       )}
@@ -701,6 +700,7 @@ const sayNoPrivateFiles = () => void showToast({ key: 'groups.files', tone: 'att
 const sayRefused = (message: string) => void showToast({ key: 'groups.reference', tone: 'attention', message })
 
 const never = () => false
+const NOTHING_SAID: readonly GroupDisplayMessage[] = []
 const NONE: readonly Outgoing[] = []
 /** What a transcript needs of the messages on their way: a channel's outbox, or a private conversation's. */
 export type TranscriptOutbox = {
@@ -1009,7 +1009,7 @@ export function GroupTranscript({
       {removed && !earlier && <p className="chat-start-hint">Older messages were removed.</p>}
       {empty && !visible.length && !removed && <p className="chat-start-hint">No messages yet.</p>}
       <ImageGalleryProvider images={pictures}>
-      {visible.map(({ key: rowKey, message, mentions: carried, outgoing: unconfirmed, files: drafts }, index) => {
+      {visible.map(({ key: rowKey, message, outgoing: unconfirmed, files: drafts }, index) => {
           const place = places[index]!
           return (
             <Fragment key={rowKey}>
@@ -1027,7 +1027,6 @@ export function GroupTranscript({
                 channelId={channel.channelId}
                 group={{ myMemberId: channel.myMemberId, members, bots }}
                 message={message}
-                mentions={carried}
                 starts={place.starts}
                 canReply={!!onReply}
                 questions={questions}
@@ -1333,6 +1332,8 @@ export function GroupConversation({
           composerArea={composerArea}
           disabled={closed}
           privacy={privacy}
+          everyone
+          said={history?.messages}
           lastPrompt={lastPrompt}
           notices={changes.notices}
           files={boxFiles}

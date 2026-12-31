@@ -4,7 +4,7 @@ import type { GroupChange, GroupChangeCalls, GroupChangeRequest } from '../../sh
 import type { GroupMessageFile } from '../../shared/groupFiles'
 import type { GroupAnswer, GroupAnswerInput, GroupMessage, GroupMessageCalls } from '../../shared/groupMessages'
 import {
-  canSendText, channelBots, joinDrafts, selectedIds, sentText, draftText, wordsDraft, type GroupDraft
+  canSendText, channelNames, draftNames, draftText, joinDrafts, sameNamesIn, sentText, wordsDraft, type GroupDraft, type MessageNames
 } from '../components/groups/groupMentions'
 import { showToast } from '../components/ui/Toast'
 import type { GroupFiles } from './groupFiles'
@@ -20,7 +20,8 @@ export const isEditBox = (place: string | undefined) => !!place?.startsWith(EDIT
 /** A message as this person sees it. `waits`: what they did with it, or the answer they chose, is not at the server yet. */
 export type SeenMessage = GroupMessage & { waits?: true; answer?: SeenAnswer }
 export type SeenAnswer = GroupAnswer & { waits?: true }
-type Words = Pick<GroupMessage, 'text' | 'mentions' | 'parentId'>
+type Words = Pick<GroupMessage, 'text' | 'parentId'> & MessageNames
+const wordsOf = ({ text, fallback, mentions, people, everyone, parentId }: Words & Pick<GroupMessage, 'fallback'>): Words => ({ text: fallback ? '' : text, mentions, people, everyone, parentId })
 /** A message whose words are being changed. */
 export type Editing = {
   groupId: string
@@ -174,12 +175,12 @@ export function createGroupChanges(port: {
       showToast({ key: 'groups.remove', tone: 'attention', message: why === 'update_required' ? 'Update Mousse to delete messages in this Group.' : 'The message could not be deleted. It is still there for everyone.' })
       return
     }
-    const { groupId, channelId, messageId, text, mentions, seen } = input
+    const { groupId, channelId, messageId, seen } = input
     const open = store.getState().editing.get(messageId)
     if (open?.refused && open.refused !== kept) void drop(open.refused)
     setEditing(messageId, {
       // Words written in that box since began with these.
-      ...(open ?? { groupId, channelId, words: { text, mentions, parentId: message?.parentId }, asked: 0 }),
+      ...(open ?? { groupId, channelId, words: wordsOf({ ...input, parentId: message?.parentId }), asked: 0 }),
       seen: message?.version ?? seen,
       ...(message ? { newer: Date.now() } : {}),
       why,
@@ -261,10 +262,11 @@ export function createGroupChanges(port: {
     boxOf: (view: GroupView, messageId: string) => port.key(view, editBox(messageId)),
     editBox,
     /** Opens the box with the words of a message, or gives it the keyboard when it is open. */
-    edit(view: GroupView, { messageId, version, text, fallback, mentions, parentId }: GroupMessage) {
+    edit(view: GroupView, message: GroupMessage) {
+      const { messageId, version } = message
       const open = store.getState().editing.get(messageId)
       setEditing(messageId, open ? { ...open, asked: open.asked + 1 } : {
-        groupId: view.group.groupId, channelId: view.channel.channelId, seen: version, words: { text: fallback ? '' : text, mentions, parentId }, asked: 1
+        groupId: view.group.groupId, channelId: view.channel.channelId, seen: version, words: wordsOf(message), asked: 1
       })
       this.fill(view)
     },
@@ -272,7 +274,7 @@ export function createGroupChanges(port: {
     fill(view: GroupView) {
       for (const [messageId, one] of store.getState().editing) {
         if (one.drafted || one.groupId !== view.group.groupId || one.channelId !== view.channel.channelId) continue
-        port.setDraft(port.key(view, editBox(messageId)), wordsDraft(one.words, view.group.bots))
+        port.setDraft(port.key(view, editBox(messageId)), wordsDraft(one.words, channelNames(view).values()))
         setEditing(messageId, { ...one, drafted: true })
       }
     },
@@ -295,19 +297,14 @@ export function createGroupChanges(port: {
       const draft = port.draft(port.key(view, editBox(messageId))) ?? ''
       const text = sentText(draftText(draft))
       if (!canSendText(text, undefined, message.files)) return false
-      const mentions = [...selectedIds(draft, channelBots(view))].sort()
+      const names = draftNames(draft, channelNames(view))
       const before = changesOf(store.getState(), view)?.filter((change) => change.kind === 'edit' && change.input.messageId === messageId).at(-1)
       const now = before?.kind === 'edit' ? before.input : message
-      if (text === now.text && mentions.join() === [...(now.mentions ?? [])].sort().join()) return this.cancel(view, messageId), true
+      if (text === now.text && sameNamesIn(now, names)) return this.cancel(view, messageId), true
       close(view, messageId)
-      const people = message.people?.filter((id) => text.includes('@' + view.group.members.find((m) => m.memberId === id)?.name))
       void make({
         kind: 'edit',
-        input: {
-          groupId: one.groupId, channelId: one.channelId, messageId, opId: newId(), createdAt: Date.now(), seen: one.seen, text, mentions,
-          ...(people?.length ? { people } : {}),
-          ...(message.everyone && text.includes('@' + message.everyone) ? { everyone: message.everyone } : {})
-        }
+        input: { groupId: one.groupId, channelId: one.channelId, messageId, opId: newId(), createdAt: Date.now(), seen: one.seen, text, ...names }
       }, false)
       return true
     },
@@ -319,10 +316,9 @@ export function createGroupChanges(port: {
       const message = copy && withChanges(copy, changesOf(store.getState(), view), view.group.myMemberId).messages.get(messageId)
       if (!message || message.removed) return
       if (store.getState().editing.has(messageId)) this.cancel(view, messageId)
-      const { text, fallback, mentions, parentId } = message
       const files: readonly GroupMessageFile[] = (mine && message.files) || []
       const kept = files.length ? port.files.keep({ groupId, channelId, messageId }, files) : Promise.resolve([])
-      if (mine) setRemoved(messageId, { words: { text: fallback ? '' : text, mentions, parentId }, files: kept, named: files.length })
+      if (mine) setRemoved(messageId, { words: wordsOf(message), files: kept, named: files.length })
       const request: GroupChangeRequest = { kind: 'remove', input: { groupId, channelId, messageId, opId: newId(), createdAt: Date.now() } }
       // Once it is gone nobody can read its files any more.
       if (!(await make(request, files.length > 0)) || !files.length) return
@@ -352,7 +348,7 @@ export function createGroupChanges(port: {
       const one = store.getState().removed.get(messageId)
       if (!one) return
       setRemoved(messageId, undefined)
-      const box = toBox(view, one.words.parentId, wordsDraft(one.words, view.group.bots))
+      const box = toBox(view, one.words.parentId, wordsDraft(one.words, channelNames(view).values()))
       void one.files.then((files) => {
         if (files.length) port.files.add(box, { groupId: view.group.groupId, channelId: view.channel.channelId }, port.owner(), files)
         if (files.length < one.named) showToast({ key: 'groups.remove', tone: 'attention', message: 'Not all files of the message could be brought back.' })

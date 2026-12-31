@@ -186,6 +186,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
             composerArea={area}
             disabled={failed === 'access_denied' || failed === 'gone'}
             label={'Reply in #' + channel.name}
+            said={parent ? [parent, ...history.messages] : history.messages}
             lastPrompt={lastPrompt}
             files={files}
             actions={

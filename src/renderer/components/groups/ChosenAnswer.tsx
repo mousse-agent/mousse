@@ -142,7 +142,7 @@ export function ChosenAnswer({ message, group, files, at, actions, onSize }: {
       <div>
         {text && (
           <Short of={text} onSize={onSize}>
-            <GroupMessageText text={text} by={reply!.botId ? 'bot' : reply!.memberId === group.myMemberId ? 'me' : 'person'} named={reply!.mentions} group={group} />
+            <GroupMessageText text={text} by={reply!.botId ? 'bot' : reply!.memberId === group.myMemberId ? 'me' : 'person'} named={reply} group={group} />
           </Short>
         )}
         {files && reply?.files && <GroupMessageFiles files={reply.files.slice(0, MOST_FILES)} source={files} at={{ ...at, messageId: reply.messageId }} onSize={onSize} />}

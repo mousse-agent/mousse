@@ -1,0 +1,77 @@
+/* Whom a message names (`GroupChip`): a bot or a person with their face, this person and everyone with the `@`. */
+.group-names-after {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.bot-tag:is(.is-me, .is-everyone) {
+  --tag-colour: var(--accent);
+  padding-inline: 6px;
+}
+.bot-tag.is-everyone {
+  cursor: inherit;
+}
+.bot-tag.is-everyone:hover {
+  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+}
+/* What names the person who reads it stands out from the rest: the whole row, and the name in it. */
+.bot-tag.is-me,
+.group-row[data-names-me] .bot-tag.is-everyone {
+  --tag-colour: var(--warning);
+}
+.group-row[data-names-me] {
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+.group-row[data-names-me]:is(:hover, :has(> .group-row-tools:focus-within)) {
+  background: color-mix(in srgb, var(--warning) 13%, transparent);
+}
+/* Copied, it is the name that was written. */
+.bot-tag-you {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* A picked name in the message box, on the very letters typed there: nothing here may change how wide they are. */
+.composer-name {
+  --tag-colour: var(--accent);
+  border-radius: 5px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tag-colour) 15%, transparent);
+  color: color-mix(in srgb, var(--tag-colour) 62%, var(--text-primary));
+  background: color-mix(in srgb, var(--tag-colour) 15%, transparent);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.composer-name-face {
+  position: relative;
+  color: transparent;
+}
+.composer-name-face > span {
+  position: absolute;
+  top: 50%;
+  left: calc(50% - 1.5px);
+  display: flex;
+  transform: translate(-50%, -50%);
+}
+.composer-name-face .chat-avatar {
+  width: 13px;
+  height: 13px;
+  font-size: 8px;
+  line-height: 1;
+}
+/* A person has nothing to say beside their name, so every row is one line. */
+.composer-suggestion-row[data-one-line] > .composer-suggestion-text {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+}
+.composer-suggestion-row[data-one-line] .composer-command-suggestion-description {
+  flex: none;
+  max-width: 60%;
+}
+.composer-suggestion-bot > .chat-avatar {
+  width: 18px;
+  height: 18px;
+  font-size: 10px;
+  line-height: 1;
+}

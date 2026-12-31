@@ -38,7 +38,7 @@ import { useGroupsStore, type GroupsState, type GroupView, summaryOf } from './g
 import { afterRevision, otherGroups } from './otherGroups'
 import { passes } from './groupReads'
 import {
-  afterSave, canSendText, channelBots, draftReply, draftText, draftTo, editDraft, joinDrafts, lockDraft, replyDraft, selectedIds, sentText,
+  afterSave, canSendText, channelNames, draftNames, draftReply, draftText, draftTo, editDraft, joinDrafts, lockDraft, replyDraft, sameNamesIn, sentText,
   type GroupDraft, type GroupEdit, type GroupReply
 } from '../components/groups/groupMentions'
 import { isInList, MAIN_LIST } from '../../shared/groupCopy'
@@ -483,17 +483,17 @@ function conversation(
       // A message with files is always kept first: its files are nowhere else.
       if (attached.length && !recovers()) return false
       const words = sentText(text)
-      const mentions = typeof draft === 'string' ? [] : [...selectedIds(draft, channelBots(view))].sort()
+      const names = draftNames(draft, channelNames(view))
       // Past the old limits only where this Group's live watch takes it; MMS checks it again as it sends.
-      if (!groupMentionsFit(mentions.length, state().limits.get(group.groupId))) return false
+      if (!groupMentionsFit(names.mentions.length, state().limits.get(group.groupId))) return false
       const before = tried.get(id)?.input
-      const input: GroupSend = before?.text === words && before.mentions.join() === mentions.join() &&
+      const input: GroupSend = before?.text === words && sameNamesIn(before, names) &&
           (before.files ?? []).map((f) => f.fileId).join() === attached.map((f) => f.fileId).join() && before.alsoInChannel === reply?.alsoInChannel ? before : {
         groupId: group.groupId,
         channelId: channel.channelId,
         clientMessageId: messageId(),
         text: words,
-        mentions,
+        ...names,
         ...reply,
         ...(attached.length ? { files: attached } : {}),
         ...(recovers() ? { createdAt: Date.now() } : {})

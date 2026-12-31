@@ -6,6 +6,7 @@ import { ChatAvatar, chatColour } from '../chats/ChatAvatar'
 import { groupBotLook } from './groupBotLooks'
 import { Who } from './GroupWho'
 import '../../styles/botTag.css'
+import '../../styles/group-names.css'
 
 /** A person, wherever a Group draws one. Their picture goes here once the Group has it; until then it is their letter. */
 export function PersonFace({ person }: { person: { memberId?: string; name: string } }) {
@@ -17,24 +18,46 @@ export function GroupBotFace({ bot, size = 28 }: { bot: { botId: string; look?: 
   return <BotFace look={groupBotLook(bot)} state="idle" size={size} view="head" still />
 }
 
-/** A person or bot that a message names, in its sentence. Nothing for one who is not in the Group any more. */
-export function GroupChip({ id, group }: { id: string; group: Pick<GroupInfo, 'members' | 'bots'> }) {
-  const bot = group.bots.find((b) => b.botId === id)
-  const person = group.members.find((m) => m.memberId === id)
+type Group = Pick<GroupInfo, 'members' | 'bots'> & { myMemberId?: string }
+
+/** How somebody is drawn where words name them: a bot in its own colour, a person in that of their name, and this person like nobody else. */
+export function namedLook(id: string, { members, bots, myMemberId }: Group) {
+  if (id === 'channel' || id === 'here') return { name: id, className: 'is-everyone' }
+  const bot = bots.find((b) => b.botId === id)
+  const person = members.find((m) => m.memberId === id)
   const name = (bot ?? person)?.name
-  if (name === undefined) return null
+  if (name === undefined) return undefined
+  if (id === myMemberId) return { name, className: 'is-me' }
+  return {
+    name,
+    className: person ? chatColour(name) : '',
+    style: { '--tag-colour': bot ? BOT_COLOUR_HEX[groupBotLook(bot).colour] : 'var(--chat-hue)' } as CSSProperties,
+    face: (size: number) => (bot ? <GroupBotFace bot={bot} size={size} /> : <PersonFace person={person!} />)
+  }
+}
+
+/** A person, a bot or everyone that a message names, in its sentence. Nothing for one who is not in the Group any more. */
+export function GroupChip({ id, group }: { id: string; group: Group }) {
+  const look = namedLook(id, group)
+  if (!look) return null
+  const { name, className, style, face } = look
+  if (className === 'is-everyone') return <span className={'bot-tag ' + className}>@{name}</span>
   return (
-    <Who
-      id={id}
-      group={group}
-      className={`bot-tag${bot ? '' : ` ${chatColour(name)}`}`}
-      style={{ '--tag-colour': bot ? BOT_COLOUR_HEX[groupBotLook(bot).colour] : 'var(--chat-hue)' } as CSSProperties}
-    >
-      <span className="bot-tag-face" aria-hidden>
-        {bot ? <GroupBotFace bot={bot} size={16} /> : <PersonFace person={person!} />}
-      </span>
-      <span className="bot-tag-at">@</span>
-      <span className="bot-tag-name">{name}</span>
+    <Who id={id} group={group} className={`bot-tag ${className}`.trim()} style={style}>
+      {face ? (
+        <>
+          <span className="bot-tag-face" aria-hidden>
+            {face(16)}
+          </span>
+          <span className="bot-tag-at">@</span>
+          <span className="bot-tag-name">{name}</span>
+        </>
+      ) : (
+        <>
+          <span className="bot-tag-at">@{name}</span>
+          <span className="bot-tag-you" aria-hidden>@You</span>
+        </>
+      )}
     </Who>
   )
 }

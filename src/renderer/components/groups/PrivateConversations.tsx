@@ -17,7 +17,7 @@ import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, typ
 import { GroupFaces } from './GroupFaces'
 import { GroupMessageText } from './GroupMessageText'
 import { GroupRequestLine } from './GroupRequestLine'
-import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
+import { canSendText, channelBots, draftNames, draftReply, draftText, draftTo, type GroupReply } from './groupMentions'
 import { CANT_CONFIRM, NOT_AVAILABLE, refusedWords } from './groupNotices'
 import { onPanelEscape } from './groupPanel'
 import { PrivatePeople } from './PrivatePeople'
@@ -65,7 +65,7 @@ export function useNewPrivate(chat: ProfileChat, view: GroupView, under?: string
   const draft = useStore(chat.store, (s) => s.drafts.get(id))
   const to = draftTo(draft)
   const text = draft === undefined ? '' : draftText(draft)
-  const mentioned = to && draft !== undefined ? [...selectedIds(draft, channelBots(view))] : []
+  const mentioned = to && draft !== undefined ? draftNames(draft, channelBots(view)).mentions : []
   // A bot mentioned in the words is asked too, so it reads them.
   const chosen = to && { memberIds: [...to.memberIds].sort(), botIds: [...new Set([...to.botIds, ...mentioned])].sort() }
   const someone = !!chosen && chosen.memberIds.length + chosen.botIds.length > 0
@@ -463,7 +463,7 @@ function About({ view, message }: { view: GroupView; message?: GroupDisplayMessa
     <blockquote className="group-private-about" dir="auto">
       <strong>{name ?? 'Former member'}</strong>
       <div className="group-message-text">
-        <GroupMessageText text={message.text} by="bot" named={message.mentions} group={view.group} />
+        <GroupMessageText text={message.text} by="bot" named={message} group={view.group} />
       </div>
     </blockquote>
   )

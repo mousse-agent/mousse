@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import type { PrivateDraft, PrivateDraftBody, PrivateDraftEdit } from '../../shared/groupPrivateDrafts'
 import { groupMessageTooLong } from '../../shared/groups'
 import { pastedSecretShape } from '../../shared/secretShapes'
-import { channelBots, draftMentions, draftReply, draftText, draftTo, sentText, type GroupDraft, type GroupMention } from '../components/groups/groupMentions'
+import { channelBots, draftMentions, draftReply, draftText, draftTo, lockDraft, sentText, wordsDraft, type GroupDraft } from '../components/groups/groupMentions'
 import { isRefusal, onPermissionsForgotten, permissionCall, permissionsChanged, showPermission } from './groupPermissions'
 import type { GroupView } from './groupsStore'
 import type { ProfileChat } from './profileGroups'
@@ -66,7 +66,7 @@ function bodyOf(key: string, draft: GroupDraft | undefined): PrivateDraftBody | 
   return {
     locked: true,
     text,
-    mentions: [...new Set(draftMentions(draft).map((m) => m.botId))].sort(),
+    mentions: [...new Set(draftMentions(draft).flatMap((m) => ('botId' in m ? m.botId : [])))].sort(),
     memberIds: [...(to?.memberIds ?? [])].sort(),
     botIds: [...(to?.botIds ?? [])].sort(),
     // The readers are asked for again wherever it is opened.
@@ -137,32 +137,17 @@ async function save(key: string): Promise<void> {
   }
 }
 
-/** Where a bot was mentioned: the service keeps whom, not where. One whose name is not in the words is not mentioned. */
-function mentionsIn(view: GroupView, { text, mentions }: PrivateDraftBody): GroupMention[] {
-  const bots = channelBots(view)
-  const found: GroupMention[] = []
-  for (const botId of mentions) {
-    const name = bots.get(botId)?.name
-    if (name === undefined) continue
-    for (let start = text.indexOf('@' + name); start >= 0; start = text.indexOf('@' + name, start + 1)) {
-      const end = start + name.length + 1
-      if (found.some((m) => start < m.end && end > m.start) || (start && !/[\s([{"']/u.test(text[start - 1]!)) || /^[\p{L}\p{N}\p{M}_-]/u.test(text.slice(end))) continue
-      found.push({ botId, start, end })
-      break
-    }
-  }
-  return found.sort((a, b) => a.start - b.start)
-}
 function draftOf(view: GroupView, body: PrivateDraftBody): GroupDraft {
-  const mentions = mentionsIn(view, body)
-  if (body.conversationId !== undefined) return mentions.length ? { text: body.text, mentions } : body.text
   const bots = channelBots(view)
+  // The service keeps whom the words mention, not where. One whose name is not in them is not mentioned.
+  const draft = wordsDraft(body, bots.values())
+  if (body.conversationId !== undefined) return draft
   // Somebody who left is not asked any more. Who then reads it is said above the box before it can be sent.
   const to = {
     memberIds: body.memberIds.filter((id) => view.group.members.some((m) => m.memberId === id)),
     botIds: body.botIds.filter((id) => bots.has(id))
   }
-  return { text: body.text, mentions, to }
+  return lockDraft(draft, to)
 }
 
 /** The boxes of the channel shown, brought in step with what is kept. `kept`: a whole and current answer. */

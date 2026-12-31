@@ -1,10 +1,11 @@
 import { createStore } from 'zustand/vanilla'
 import type { GroupDraftFile } from '../../shared/groupFiles'
+import type { GroupMessage } from '../../shared/groupMessages'
 import type { PrivateMessage } from '../../shared/groupPermissions'
 import { GROUP_SEND_MENTIONS, GROUP_SEND_NOT_TAKEN, GROUP_SEND_PASSING, type GroupReceipt, type GroupSend, type GroupUnsentList } from '../../shared/groups'
 
 /** Any message of a transcript. When it was written, and when the server took it; a private one does not say. */
-type Message = PrivateMessage & { created?: number; committed?: number; parentId?: string; alsoInChannel?: true }
+type Message = PrivateMessage & Partial<Pick<GroupMessage, 'created' | 'committed' | 'parentId' | 'alsoInChannel' | 'people' | 'everyone'>>
 
 /**
  * A message written in this window, from the moment it is sent until the channel's own history shows it.
@@ -553,7 +554,6 @@ export type TimelineRow<M extends Message = Message> = {
   /** The same before and after the server's copy replaces the one written here. */
   key: string
   message: M
-  mentions?: readonly string[]
   /** Set while the message is not confirmed. */
   outgoing?: Outgoing
   /** The files of a message written in this window, which it can show without reading them back. */
@@ -569,12 +569,7 @@ export function groupTimeline<M extends Message>(
 ): TimelineRow<M | Message>[] {
   const rows: TimelineRow<M | Message>[] = history.map((message) => {
     const mine = written.get(message.messageId)
-    return {
-      key: mine?.clientMessageId ?? message.messageId,
-      message,
-      mentions: message.mentions ?? mine?.mentions,
-      files: mine?.files
-    }
+    return { key: mine?.clientMessageId ?? message.messageId, message, files: mine?.files }
   })
   const shown = new Set(history.map((m) => m.messageId))
   const at = (sequence: string) => {
@@ -582,15 +577,15 @@ export function groupTimeline<M extends Message>(
     return index < 0 ? rows.length : index
   }
   for (const m of outgoing) {
-    const { clientMessageId: key, text, mentions, files, parentId, alsoInChannel, createdAt: created = m.since } = m.input
-    const written = { memberId: myMemberId, text, created, ...(parentId ? { parentId } : {}), ...(alsoInChannel ? { alsoInChannel } : {}) }
+    const { clientMessageId: key, text, mentions, people, everyone, files, parentId, alsoInChannel, createdAt: created = m.since } = m.input
+    const written = { memberId: myMemberId, text, mentions, people, everyone, created, ...(parentId ? { parentId } : {}), ...(alsoInChannel ? { alsoInChannel } : {}) }
     if (m.state === 'sent') {
       if (shown.has(m.messageId!)) continue
       const message = { ...written, messageId: m.messageId!, sequence: m.sequence! }
-      rows.splice(at(m.sequence!), 0, { key, message, mentions, files })
+      rows.splice(at(m.sequence!), 0, { key, message, files })
       continue
     }
-    const row = { key, message: { ...written, messageId: key, sequence: '' }, mentions, files, outgoing: m }
+    const row = { key, message: { ...written, messageId: key, sequence: '' }, files, outgoing: m }
     if (m.before) rows.splice(at(m.before), 0, row)
     else rows.push(row)
   }
