@@ -37,10 +37,10 @@ export interface ChannelToolsDeps {
 type Seat = { botId: string; channelId: string }
 /**
  * Whose words a message under the owner's name holds, as this computer kept it when it posted the message. `none`: the
- * owner's own. `delegated`: the bot at `from` gave them to the bot at `to`. `unknown`: neither is proven. Only `none` is ever
+ * owner's own. `delegated`: the bot at `origin` gave them to the bot at `to`. `unknown`: neither is proven. Only `none` is ever
  * the owner's authority, whoever's account carried the message.
  */
-export type MessageOrigin = { kind: 'none' } | { kind: 'unknown' } | { kind: 'delegated'; origin: { from: Seat; to: Seat } }
+export type MessageOrigin = { kind: 'none' } | { kind: 'unknown' } | { kind: 'delegated'; origin: Seat; to: Seat }
 export interface MessageOrigins {
   originOf(message: { groupId: string; messageId: string; text: string }): MessageOrigin
 }

@@ -1099,7 +1099,7 @@ describe('a question in the words of another bot of the owner', () => {
     }
   }
   const delegated = (from = BETA, to = hex(404), channelId = HELP) =>
-    ({ originOf: () => ({ kind: 'delegated' as const, origin: { from: { botId: from, channelId: GENERAL }, to: { botId: to, channelId } } }) })
+    ({ originOf: () => ({ kind: 'delegated' as const, origin: { botId: from, channelId: GENERAL }, to: { botId: to, channelId } }) })
   const join = async () => {
     group.asks = true
     group.bots.set(BETA, 'Beta')

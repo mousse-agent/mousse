@@ -1430,8 +1430,8 @@ export class GroupResponders {
     try {
       const said = from ? undefined : this.deps.handoffs?.originOf({ groupId, messageId, text })
       if (said?.kind === 'none') return 'owner'
-      const work = said?.kind === 'delegated' ? said.origin : undefined
-      const origin = from ?? (work?.to.botId === botId && work.to.channelId === channelId ? work.from.botId : undefined)
+      const work = said?.kind === 'delegated' ? said : undefined
+      const origin = from ?? (work?.to.botId === botId && work.to.channelId === channelId ? work.origin.botId : undefined)
       return origin === undefined || origin === botId ? undefined : ownBot(info, origin, memberId)
     } catch (error) {
       console.warn('[groups] a bot answers without its tools: whose words it was asked in is not known', { code: codeOf(error) ?? (error as Error)?.name })
