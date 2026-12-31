@@ -74,25 +74,18 @@ export type ReportingDecision =
   /** `away`: the bot is paused, or lost its place in the Group or its channel. */
   | { do: 'refuse'; code: 'no_seat' | 'not_in_line' | 'away' }
 
-/** `ReportingLines.permit`: asked before a bot does something by itself. */
+/**
+ * `ReportingLines.permit`: asked before a bot does something by itself. It knows only what stands between bots. The say of
+ * the bot that made the Group (`GroupCreators.check`) is asked for apart, by whoever acts on it.
+ */
 export interface ReportingAuthority {
   /** Rejects when it can't be checked now. Nothing is done then. */
-  permit(ask: ReportingQuestion): Promise<ReportingPermit>
+  permit(ask: ReportingAsk & { groupId: string }): Promise<ReportingPermit>
 }
-/**
- * `begun`: whose words began the turn that asks, as its caller proved it (`GroupTurnBegun`), and undefined when it did not.
- * It has to be said each time: only then the bot that made the Group for its owner (`groupCreator.ts`) has their say. For
- * every other bot it changes nothing.
- */
-export type ReportingQuestion = ReportingAsk & { groupId: string; begun: { by: 'owner' | 'continued'; still(): boolean } | undefined }
-/** The turns in which that bot has its owner's say here. One that goes on with another bot's result has not. */
-export const CREATOR_TURNS: ReadonlySet<unknown> = new Set(['owner'])
-/** What the say of the bot that made a Group covers here. Not `tools`, which reach outside the Group. */
-export const CREATOR_POWERS: ReadonlySet<ReportingPower> = new Set(['delegate', 'targets', 'handoff', 'schedule'])
 export type ReportingPermit = {
   decision: ReportingDecision
   version: number
-  /** Asked again right before the effect: false once the lines or the signed-in account changed, or the owner's say it rests on ended. */
+  /** Asked again right before the effect: false once the lines or the signed-in account changed. */
   still(): boolean
 }
 

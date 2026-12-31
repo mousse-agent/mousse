@@ -2224,7 +2224,7 @@ export class MmsProfileServices {
       codec: createSecretCodec,
       home: (groupId, botId) => this.groupResponders.home(groupId, botId),
       // The say of the bot that made the Group is asked for apart, below: here only the lines decide.
-      manages: (ask) => this.reportingLines.permit({ ...ask, begun: undefined }),
+      manages: (ask) => this.reportingLines.permit(ask),
       creator: (groupId, botId) => this.groupCreators.check(groupId, botId)
     })
     this.channelSchedules = new ChannelSchedules({
@@ -2296,7 +2296,6 @@ export class MmsProfileServices {
       groups: this.groups,
       root: reportingRoot,
       server: this.reportingOnServer,
-      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
       profileId: this.profileId,
       owner: groupsOwnerNow,
       codec: createSecretCodec,
