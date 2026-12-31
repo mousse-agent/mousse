@@ -15,6 +15,7 @@ Add one line under Unreleased for each change people will notice. Write plain, s
 - When your speakers drop out while a reply is read aloud, it now goes on where it stopped, or tells you when they stay away. Before, the reply stayed silent and never ended.
 - Bots now ask you one simple thing at a time. The rest waits above the message box, with a button to answer each.
 - A bot's own updates in its chat are now one quiet line each. Click a line to read the rest.
+- Under a bot's reply you now see just the time it worked, like "47s". Click it to see the steps, as before.
 - Messages in Groups now run across the whole channel, with a round picture, the name and the time above them. Groups have a round picture in the sidebar too, and each person keeps one color everywhere.
 - You can now manage the extensions of your other computers from the Extensions page, when they allow this one Full control. Pick a computer at the top, change an extension's settings and accounts there, or install one on several computers at once.
 - "Model changed" now shows above "Working", right under your message, instead of below it.
