@@ -578,7 +578,7 @@ export class ExtensionInstallerService {
         // The current version keeps running unchanged, so its generation (and every lease attached to it) stays valid.
         const record: InstalledExtensionRecord = {
           ...locked,
-          status: locked.status === 'disabled' ? 'disabled' : 'update-pending-approval',
+          status: locked.status === 'disabled' || locked.status === 'failed' ? locked.status : 'update-pending-approval',
           autoUpdate: false,
           pendingUpdate: { ...ref, authorityDiff },
           updatedAt: this.now().toISOString()
@@ -639,7 +639,12 @@ export class ExtensionInstallerService {
         failure: { code: failure.code, message: failure.message },
         updatedAt: this.now().toISOString()
       }
-      await this.store.publishRecord(record.extensionId, record)
+      try {
+        await this.store.publishRecord(record.extensionId, record)
+      } catch (error) {
+        if (isRecordRunning(current)) this.activeGenerations.set(current.extensionId, current.generation)
+        throw error
+      }
       await this.hooks.reconcile?.('failed', [record.extensionId])
       return { record, generation: record.generation }
     })

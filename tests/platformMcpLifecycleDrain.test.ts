@@ -618,4 +618,45 @@ describe('real stdio child and grandchild drain', () => {
     await expect(manager.listTools('inst-echo')).rejects.toThrow(/shutting down/)
     expect(readFileSync(startLog, 'utf8')).toBe(spawnedBefore)
   })
+
+  it.runIf(process.platform === 'linux' || process.platform === 'darwin')(
+    'snapshots descendants before ending stdin so an EOF-exiting server cannot orphan its grandchild on async ps',
+    { timeout: 15_000 },
+    async () => {
+      const root = ownedRoot()
+      const pidsPath = ownedFile(root, 'eof-pids.json')
+      const serverScript = ownedFile(root, 'eof-server.mjs')
+      writeFileSync(
+        serverScript,
+        `import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 60000)'], { stdio: 'ignore' })
+writeFileSync(${JSON.stringify(pidsPath)}, JSON.stringify({ parent: process.pid, grandchild: child.pid }))
+process.stdin.resume()
+process.stdin.on('end', () => process.exit(0))
+`
+      )
+      const transport = new OwnedStdioClientTransport({ command: process.execPath, args: [serverScript] })
+      await transport.start()
+      await waitUntil('eof pid snapshot', () => existsSync(pidsPath))
+      const pids = JSON.parse(readFileSync(pidsPath, 'utf8')) as { parent: number; grandchild: number }
+      const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')
+      try {
+        // Exercise the async `/bin/ps` darwin path directly so any stdin.end()-before-snapshot race is caught on Linux too.
+        if (process.platform === 'linux') {
+          Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true })
+        }
+        const grandchildKey = await readOwnedStartKey(pids.grandchild)
+        expect(grandchildKey).toBeTruthy()
+        const grandchild: OwnedProcessIdentity = { pid: pids.grandchild, startKey: grandchildKey! }
+        expect(await isOwnedIdentityAlive(grandchild)).toBe(true)
+
+        await transport.close()
+        expect(await isOwnedIdentityAlive(grandchild)).toBe(false)
+      } finally {
+        if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform)
+        try { process.kill(pids.grandchild, 'SIGKILL') } catch { /* already gone */ }
+      }
+    }
+  )
 })

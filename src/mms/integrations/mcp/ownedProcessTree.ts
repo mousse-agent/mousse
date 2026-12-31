@@ -361,8 +361,14 @@ function waitForHandleExit(child: ChildProcess, timeoutMs: number): Promise<void
 /**
  * Terminate one exact spawned stdio child and its snapshotted descendants.
  * Never signals a PID after that ChildProcess handle has exited.
+ * `onAfterSnapshot` runs after the initial descendant snapshot (for example, closing `child.stdin`),
+ * so a server that exits promptly on stdin EOF cannot reparent its children before async tree enumeration finishes.
  */
-export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: number): Promise<void> {
+export async function terminateOwnedStdioTree(
+  child: ChildProcess,
+  timeoutMs: number,
+  onAfterSnapshot?: () => void
+): Promise<void> {
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1) {
     throw new Error('Invalid MCP stdio close timeout')
   }
@@ -372,6 +378,7 @@ export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: nu
   const alreadyExited = child.exitCode !== null || child.signalCode !== null
 
   if (!alreadyExited && !isOwnedPid(pid)) {
+    onAfterSnapshot?.()
     await waitForHandleExit(child, remaining())
     return
   }
@@ -380,8 +387,9 @@ export async function terminateOwnedStdioTree(child: ChildProcess, timeoutMs: nu
   if (!alreadyExited && isOwnedPid(pid)) {
     descendants = await snapshotOwnedProcessTree(pid)
   }
+  onAfterSnapshot?.()
 
-  if (!alreadyExited) {
+  if (!alreadyExited && child.exitCode === null && child.signalCode === null) {
     try {
       child.kill('SIGTERM')
     } catch {

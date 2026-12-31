@@ -1386,7 +1386,9 @@ export class McpManager {
           server.source === 'extension' &&
           server.transport === 'stdio' &&
           !(err instanceof ExtensionTransportError) &&
+          !(err instanceof TimeoutError) &&
           classified.category !== 'cancelled' &&
+          classified.category !== 'timeout' &&
           !this.owned.stopping
         ) {
           const tripped = this.recordExtensionCrash(server, formatError(err))

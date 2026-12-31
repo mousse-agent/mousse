@@ -222,7 +222,7 @@ describe('managed integration domain methods', () => {
     registration.dispose()
   })
 
-  // Owned MCP process trees are a Windows and Linux feature; see supportsOwnedMcpTree.
+  // Owned MCP process trees are supported on Windows, Linux and macOS; see supportsOwnedMcpTree.
   it.runIf(supportsOwnedMcpTree())('connects a real fixture MCP server and returns truthful missing-server results', async () => {
     const { a, call } = fixture()
     const created = await call<ManagedMcpRecord>('mcp.create', {

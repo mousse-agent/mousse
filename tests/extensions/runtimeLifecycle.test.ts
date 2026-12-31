@@ -358,4 +358,20 @@ describe('extension stdio runtime, lifecycle and crash-loop protection', () => {
     expect(f.store.getInstalled(EXT_ID)?.status).toBe('ready')
     expect(readFileSync(counter, 'utf8').trim().split('\n').length).toBe(3)
   }, 20_000)
+
+  it('re-arms the running generation if persisting markFailed throws', async () => {
+    const f = await createFixture()
+    fixtures.push(f)
+    const v1 = zipPackage('1.0.0', makeHealthyServer('1.0.0'))
+    const v1File = join(f.root, 'rearm-v1.mousse-ext')
+    await writeFile(v1File, v1.zip)
+    const installed = await f.installer.install({ source: 'local', path: v1File, approvedAuthority: v1.authority })
+
+    const publishSpy = vi.spyOn(f.store, 'publishRecord').mockRejectedValueOnce(new Error('disk full'))
+    await expect(f.installer.markFailed(EXT_ID, installed.generation, { code: 'crash_loop', message: 'boom' })).rejects.toThrow('disk full')
+    publishSpy.mockRestore()
+
+    expect(f.store.getInstalled(EXT_ID)?.status).toBe('ready')
+    expect(f.installer.isGenerationActive(EXT_ID, installed.generation)).toBe(true)
+  })
 })
