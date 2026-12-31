@@ -24,6 +24,9 @@ const USAGE = `Usage:
   node scripts/groups-bench.mjs load [--smoke] [--fault stalls|stray]
       5,000 native clients on one server, one busy Group for half an hour and a quiet one beside it: about 40 minutes.
       --smoke is a small trial of the same in under a minute. It says nothing about the plan's targets.
+  node scripts/groups-bench.mjs requests [--delay <ms>]
+      How long the desktop app takes to open a channel and for a message each way, and every request it makes for that,
+      with the server 35 and 200 ms away (there and back), or as far as --delay says.
 
   --fault breaks one thing on purpose: the run must then fail and say what was missing.
 
@@ -32,13 +35,13 @@ Exit status: 0 every check held, 1 a check failed or an app does not meet a requ
 async function main(argv) {
   let options
   try {
-    options = parseArgs({ args: argv, allowPositionals: true, options: { phone: { type: 'string' }, only: { type: 'string' }, fault: { type: 'string' }, avd: { type: 'string' }, managed: { type: 'boolean' }, sends: { type: 'boolean' }, smoke: { type: 'boolean' }, help: { type: 'boolean' } } })
+    options = parseArgs({ args: argv, allowPositionals: true, options: { phone: { type: 'string' }, only: { type: 'string' }, fault: { type: 'string' }, avd: { type: 'string' }, managed: { type: 'boolean' }, sends: { type: 'boolean' }, smoke: { type: 'boolean' }, delay: { type: 'string' }, help: { type: 'boolean' } } })
   } catch (error) {
     throw new Missing(`${error.message}\n\n${USAGE}`)
   }
   const { values, positionals } = options
   if (values.help) return console.log(USAGE)
-  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd', 'managed', 'sends']], ['joint', ['phone', 'only', 'avd']], ['load', ['smoke', 'fault']]]).get(positionals[0])
+  const taken = new Map([['prepare', ['phone', 'only']], ['run', ['fault', 'avd', 'managed', 'sends']], ['joint', ['phone', 'only', 'avd']], ['load', ['smoke', 'fault']], ['requests', ['delay']]]).get(positionals[0])
   if (!taken || positionals.length > 1 || Object.entries(values).some(([name, value]) => !taken.includes(name) || !value)) throw new Missing(USAGE)
   if (process.platform !== 'linux' || process.arch !== 'x64') throw new Missing('the bench runs on Linux on x86-64 only')
   if (positionals[0] === 'prepare') {
@@ -50,6 +53,7 @@ async function main(argv) {
   // At once: a program that could not be ended must not hold the bench open, and the kernel ends it with the bench.
   if (positionals[0] === 'load') process.exit(await (await import('./groups-bench/load.mjs')).runLoad(values))
   if (positionals[0] === 'joint') process.exit(await (await import('./groups-bench/joint-run.mjs')).runJoint(values))
+  if (positionals[0] === 'requests') process.exit(await (await import('./groups-bench/requests.mjs')).runRequests(values))
   const { runBench } = await import('./groups-bench/run.mjs')
   process.exit(await runBench(values))
 }

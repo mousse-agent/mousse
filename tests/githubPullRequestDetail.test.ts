@@ -260,6 +260,19 @@ describe('image proxies', () => {
     expect(detail.comments.find((comment) => comment.id === '10')?.body).toBe('comment 10')
   })
 
+  it.skipIf(!hasJq)('reads when comments were edited in the request for their images', async () => {
+    const conversation = [{ node_id: 'IC_first', created_at: '2026-10-26T09:50:00Z', updated_at: '2026-10-26T10:15:00Z', body_html: '<img src="https://camo.githubusercontent.com/a" data-canonical-src="https://example.test/a.png">' }]
+    const run = runner({
+      imagePage: async (endpoint, args) => ok(execFileSync('jq', ['-c', args[args.indexOf('--jq') + 1]!], {
+        input: JSON.stringify(endpoint.includes('/issues/7/comments') ? conversation : []), encoding: 'utf8'
+      }))
+    })
+    const detail = await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)
+    expect(detail.comments.find((comment) => comment.id === 'IC_first')?.editedAt).toBe('2026-10-26T10:15:00Z')
+    expect(detail.imageProxies).toEqual({ 'https://example.test/a.png': 'https://camo.githubusercontent.com/a' })
+    expect(run.mock.calls.filter(([, args]) => isIssueCommentsRead(args))).toHaveLength(1)
+  })
+
   it('uses the last REST requests for the PR detail before trying previews', async () => {
     let quota = 2
     const read = runner({
@@ -365,6 +378,20 @@ describe('GitHubCodeHost.getPullRequestDetail', () => {
     expect(isTrustedAssociation(limited.authorAssociation)).toBe(false)
     const garbled = await new GitHubCodeHost(runner({ association: async () => ok('{"message":"nope"}') })).getPullRequestDetail('/repo', 7)
     expect(garbled.authorAssociation).toBe('UNCHECKED')
+  })
+
+  it('asks for the comments and images without waiting for the pull request itself', async () => {
+    const others = new Set<string>()
+    let answer!: () => void
+    const allAsked = new Promise<void>((resolve) => { answer = resolve })
+    const asked = (kind: string) => { if (others.add(kind).size === 4) answer() }
+    const run = runner({
+      // Answered only once the rest was asked for: one that waits for it never ends.
+      view: async () => { await allAsked; return ok(fixture('pr-view')) },
+      page: async () => { asked('line comments'); return ok('[]') },
+      imagePage: async (endpoint) => { asked(endpoint); return ok('[]') }
+    })
+    expect((await new GitHubCodeHost(run).getPullRequestDetail('/repo', 7)).number).toBe(7)
   })
 
   it('merges two pages (100 and 37) and shows them oldest first', async () => {
