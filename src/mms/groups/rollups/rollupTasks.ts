@@ -1,4 +1,5 @@
 import type { GroupItem, GroupTargetsPort } from '../../../shared/groupTargets'
+import { channelsText } from './summaryFormat'
 
 /** The targets and tasks a summary may tell of, and the version they were read at. */
 export type RollupItems = { version: number; items: GroupItem[] }
@@ -82,3 +83,23 @@ export function tasksText(now: RollupItems, told: ToldItems | undefined, names: 
 }
 
 export const TASKS_UNREAD = 'Targets and tasks could not be read for this summary.'
+
+/** The channels whose handed-over work may be missing. `unread`: it can't be told now; `channels` are those known before. */
+export type ToldGap = { channels: string[]; unread?: true }
+
+/** Only ever channels of `from`, whatever is answered. */
+export function readGap(missing: () => string[], from: readonly string[], told: ToldGap | undefined): ToldGap {
+  try {
+    const found = new Set(missing())
+    return { channels: from.filter((channelId) => found.has(channelId)).sort() }
+  } catch {
+    return { channels: told?.channels ?? [], unread: true }
+  }
+}
+
+/** One line, said once for the same channels. It names them and nothing else: not what is missing, whose it is or why. */
+export function gapText(now: ToldGap, told: ToldGap | undefined, names: Readonly<Record<string, string>>): string {
+  if (now.unread) return told?.unread ? '' : 'Some handed-over work may be missing here.'
+  if (!now.channels.length || String(now.channels) === String(told?.channels ?? [])) return ''
+  return `Some work handed to #${channelsText(now.channels.map((channelId) => names[channelId] ?? 'a channel'))} may be missing here.`
+}
