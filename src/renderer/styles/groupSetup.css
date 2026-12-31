@@ -1,5 +1,13 @@
 /* The card of a whole Group setup, in the chat of the bot that proposed it. The card itself is `.cu-setup-card`. */
 
+/* The spacing scale is not global (see settings.css): without it the card has no padding at all. */
+.group-setup-card {
+  --space-4: 4px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+}
+
 .group-setup-lines {
   max-height: min(46vh, 420px);
   margin-top: var(--space-8);

@@ -109,11 +109,13 @@ describe('what goes up', () => {
 
   it('passes on what came up from below, and leaves out what a channel said of itself', async () => {
     const summary = (channel: string) => scheduledSummary({ channel, messages: 1, model: 'M', owner: 'Ann', at: new Date(now) }, 'All fine')
-    group.say(DESIGN, summary('app'))
+    // `due` moves the clock, and the summary names its time.
+    const fromBelow = summary('app')
+    group.say(DESIGN, fromBelow)
     group.say(DESIGN, summary('design'))
     await due()
     await scheduler.tickNow()
-    expect(read[0]!.map(([, text]) => text)).toEqual(['The logo is done', summary('app'), 'The page is live'])
+    expect(read[0]!.map(([, text]) => text)).toEqual(['The logo is done', fromBelow, 'The page is live'])
   })
 
   it('refuses schedules in a circle, its own channel and none, and keeps none of them', async () => {

@@ -64,6 +64,8 @@ app.whenReady().then(async () => {
         await until('!' + has(gone), '"' + gone + '" did not go away')
       }
       await run('document.fonts.ready.then(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true)))))')
+      // As it stands, not halfway through its entrance.
+      await run('document.getAnimations().forEach((one) => { try { one.finish() } catch { /* one without an end */ } })')
       page.debugger.attach()
       const { data } = await page.debugger.sendCommand('Page.captureScreenshot', { format: 'png' })
       writeFileSync(join(out, name + '.png'), Buffer.from(data, 'base64'))

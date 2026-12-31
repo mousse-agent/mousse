@@ -131,6 +131,9 @@ if (toolsShown) {
   if (toolsShown === 'readers') sampleTools.state.readerIds = ['ana', 'sam']
   if (toolsShown === 'refused') sampleTools.state.confirms = false
 }
+// `reporting=…` or `creator=1` in settings: enough bots of this person for everyone's place.
+if (mode === 'settings' && (params.has('reporting') || params.has('creator')))
+  ['Atlas', 'Iris', 'Otto', 'Nova'].forEach((name, i) => api.group.bots.push({ botId: 'own-' + i, name, ownerMemberId: 'mina', online: true }))
 useGroupSection.setState({ section: (params.get('part') ?? 'general') as GroupSection })
 // `settings` with part=people, bots, permissions or advanced opens that part, with every control offered.
 if (mode === 'settings') {
