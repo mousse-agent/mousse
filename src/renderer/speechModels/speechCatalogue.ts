@@ -2,7 +2,8 @@ import { useCallback, useMemo } from 'react'
 import type { DictationSelection } from '../../shared/dictation'
 import { localModelBytes, type LocalModelManifest, type LocalModelState } from '../../shared/localModels'
 import { findLocalTtsModel } from '../../shared/readAloud'
-import type { PhoneSpeechChoice, PhoneSpeechKind, PhoneSpeechOptions } from '../../shared/speechRelay'
+import type { PhoneSpeechChoice, PhoneSpeechKind, PhoneSpeechOptions, PhoneSpeechProviderModel } from '../../shared/speechRelay'
+import type { SpeechConnection } from '../../shared/speechProviders'
 import { listsItsVoiceModels, speaks, type Voice, type VoiceModel } from '../../shared/voiceModels'
 import { useDictationStore } from '../dictation/dictationStore'
 import { THIS_COMPUTER_NAME, useComputers } from '../lib/computers'
@@ -135,8 +136,8 @@ function packFor(packs: readonly ComputerModel[], used: string | undefined, syst
   return packs.find((pack) => pack.id === used) ?? wanted('downloaded') ?? wanted('downloading') ?? packs.find((pack) => pack.id.endsWith(`-${system}`)) ?? packs[0]!
 }
 
-/** The downloadable models of one computer. A model that comes per language is one row. */
-export function computerRows(kind: PhoneSpeechKind, place: { node: string | null; name: string }, models: readonly ComputerModel[], used: string | undefined, system = 'en'): ModelRow[] {
+/** The downloadable models of one computer. A model that comes per language is one row. `recommends`: it says which one to start with. */
+export function computerRows(kind: PhoneSpeechKind, place: { node: string | null; name: string; recommends?: boolean }, models: readonly ComputerModel[], used: string | undefined, system = 'en'): ModelRow[] {
   const { manifests, recommended } = SPEECH_KINDS[kind]
   const manifestOf = (id: string): (LocalModelManifest & { voices?: readonly unknown[] }) | undefined => manifests.find((manifest) => manifest.id === id)
   const perLanguage = models.filter(({ id }) => findLocalTtsModel(id)?.runtime === 'pocket')
@@ -154,7 +155,7 @@ export function computerRows(kind: PhoneSpeechKind, place: { node: string | null
       name: packs.length > 0 ? 'Pocket TTS' : model.label,
       label: shown.label,
       ...(manifest ? { title: `${manifest.description}. ${manifest.license}` } : {}),
-      ...(!place.node && model.id === recommended ? { recommended: true as const } : {}),
+      ...((place.recommends ?? !place.node) && model.id === recommended ? { recommended: true as const } : {}),
       ready: shown.state.status === 'downloaded',
       state: shown.state,
       bytes: shown.bytes,
@@ -190,16 +191,36 @@ export function onlineRows(kind: PhoneSpeechKind, models: readonly VoiceModel[])
  */
 function throughRows(computer: SpeechComputer, offer: PhoneSpeechOptions, here: ReadonlySet<string>, kept: (model: { providerId: string; modelId: string }) => boolean): ModelRow[] {
   const listed = [...offer.providers, ...(offer.onlyWhenPicked ?? [])]
-  return listed.filter((model) => model.providerId.startsWith('local-') || !here.has(model.providerId) || kept(model)).map((model) => ({
-    key: `${computer.node}|${modelKey({ source: 'provider', providerId: model.providerId, modelId: model.modelId })}`,
-    node: computer.node,
-    placeName: computer.name,
-    model: { source: 'provider', providerId: model.providerId, modelId: model.modelId },
-    ...splitMaker(model.providerId, model.label),
-    label: `${model.providerLabel} · ${model.label}`,
-    ready: true,
-    through: model.providerLabel
-  }))
+  return listed
+    .filter((model) => model.providerId.startsWith('local-') || !here.has(model.providerId) || kept(model))
+    .map((model) => ({ ...offeredRow(computer.node, model), placeName: computer.name, through: model.providerLabel }))
+}
+
+/** An online model `node` offers, under its provider. */
+const offeredRow = (node: string, { providerId, providerLabel, modelId, label }: PhoneSpeechProviderModel): ModelRow => ({
+  key: `${node}|${modelKey({ source: 'provider', providerId, modelId })}`,
+  node,
+  placeName: providerLabel,
+  model: { source: 'provider', providerId, modelId },
+  ...splitMaker(providerId, label),
+  label: `${providerLabel} · ${label}`,
+  ready: true
+})
+
+/** Adds each online model to the place of its provider. */
+function addOnlinePlaces(places: ModelPlace[], rows: readonly ModelRow[], listOf: (providerId: string) => VoiceModel['list']): void {
+  for (const row of rows) {
+    const { providerId } = row.model as { providerId: string }
+    const id = `online:${providerId}`
+    const place = places.find((entry) => entry.id === id)
+    if (place) {
+      place.rows.push(row)
+      continue
+    }
+    const list = listOf(providerId)
+    const note = listNote(row.placeName, list)
+    places.push({ id, name: row.placeName, kind: 'online', rows: [row], ...(list ? { list } : {}), ...(note ? { note } : {}) })
+  }
 }
 
 /** Why new models of a provider may be missing. */
@@ -289,18 +310,7 @@ export function buildCatalogue({ kind, computers, online, here, answers, asked, 
     }
     places.push({ id: computer.node, name: computer.name, kind: 'computer', rows: listed, ...(note ? { note } : {}), ...(computer.online ? {} : { offline: true }), ...(computer.online && !answer ? { loading: true } : {}) })
   }
-  for (const row of onlineRows(kind, online ?? [])) {
-    const { providerId } = row.model as { providerId: string }
-    const id = `online:${providerId}`
-    const place = places.find((entry) => entry.id === id)
-    if (place) {
-      place.rows.push(row)
-      continue
-    }
-    const list = online?.find((model) => model.providerId === providerId)?.list
-    const note = listNote(row.placeName, list)
-    places.push({ id, name: row.placeName, kind: 'online', rows: [row], ...(list ? { list } : {}), ...(note ? { note } : {}) })
-  }
+  addOnlinePlaces(places, onlineRows(kind, online ?? []), (providerId) => online?.find((model) => model.providerId === providerId)?.list)
 
   const all = places.flatMap((place) => place.rows)
   const current = currentModel()
@@ -339,8 +349,54 @@ export function buildCatalogue({ kind, computers, online, here, answers, asked, 
     }
     const saved = namesOfSaved(selection)
     const provider = places.find((place) => place.id === `online:${selection.providerId}`)
-    const reason = row || !online ? undefined : provider ? `${provider.name} no longer lists this model.` : `${saved.placeName} is not connected.`
+    const reason = row || !online ? undefined : provider ? notListedText(provider.name) : notConnectedText(saved.placeName)
     return { key: row?.key ?? `|${modelKey(choiceOf(selection))}`, name: row?.name ?? saved.name, placeName: row?.placeName ?? saved.placeName, place: `online:${selection.providerId}`, node: null, ...(reason ? { reason } : {}), ...(row ? { row } : {}) }
+  }
+}
+
+const notConnectedText = (provider: string): string => `${provider} is not connected. Choose another model.`
+const notListedText = (provider: string): string => `${provider} no longer lists this model. Choose another model.`
+
+export interface TheirCatalogueInput {
+  kind: PhoneSpeechKind
+  computer: { node: string; name: string }
+  offer: PhoneSpeechOptions | undefined
+  asked: Record<string, LocalModelState>
+  /** Its speech providers; undefined while they are not known, also when it is too old to say. */
+  connections?: readonly SpeechConnection[]
+  system?: string
+}
+
+/** The models another computer can use itself: its own and those of its providers, and the one it chose. */
+export function buildTheirCatalogue({ kind, computer: { node, name }, offer, asked, connections, system }: TheirCatalogueInput): Catalogue {
+  if (!offer) return { places: [{ id: node, name, kind: 'computer', rows: [], loading: true }], current: null, menu: [] }
+  // Its own model is idle while another computer runs speech for it: choosing one makes it run its own again.
+  const selection = offer.runsElsewhere ? null : (offer.selection as SpeechSelection | null)
+  const chosen = selection && choiceOf(selection)
+  const local = offer.local.map((model) => ({ ...model, state: asked[askedKey(kind, node, model.id)] ?? model.state }))
+  const places: ModelPlace[] = [
+    { id: node, name, kind: 'computer', rows: computerRows(kind, { node, name, recommends: true }, local, chosen?.source === 'local' ? chosen.modelId : undefined, system) }
+  ]
+  addOnlinePlaces(places, [...offer.providers, ...(offer.onlyWhenPicked ?? [])].map((model) => offeredRow(node, model)), (providerId) => connections?.find(({ id }) => id === providerId)?.list)
+  const all = places.flatMap((place) => place.rows)
+  const row = chosen ? all.find((entry) => isUsed(entry, node, chosen)) : undefined
+  const picked = ({ model }: ModelRow): boolean => model.source === 'provider' && offer.picked?.some((entry) => entry.providerId === model.providerId && entry.modelId === model.modelId) === true
+  return { places, current: currentModel(), menu: all.filter((entry) => entry.ready && (entry.model.source === 'local' || entry === row || picked(entry))) }
+
+  function currentModel(): CurrentModel | null {
+    if (!selection || !chosen) return null
+    const key = row?.key ?? `${node}|${modelKey(chosen)}`
+    if (selection.source === 'local') {
+      const { status } = local.find(({ id }) => id === selection.modelId)?.state ?? MISSING
+      const reason = status === 'downloaded' ? undefined : status === 'downloading' ? 'Downloading.' : `Not on ${name} any more. Download it again or choose another model.`
+      return { key, name: row?.name ?? selection.label, placeName: name, place: node, node, ...(reason ? { reason } : {}), ...(row ? { row } : {}) }
+    }
+    const { providerId } = selection
+    const saved = namesOfSaved(selection)
+    // A person's own server is only listed there with the models it says can listen or speak.
+    const gone = connections && !providerId.startsWith('local-') && !connections.some(({ id }) => id === providerId)
+    const reason = row ? undefined : gone ? notConnectedText(saved.placeName) : `This model is not ready on ${name}. Choose another model.`
+    return { key, name: row?.name ?? saved.name, placeName: row?.placeName ?? saved.placeName, place: `online:${providerId}`, node, ...(reason ? { reason } : {}), ...(row ? { row } : {}) }
   }
 }
 
@@ -409,13 +465,15 @@ export function pickRow(kind: PhoneSpeechKind, row: ModelRow): void {
 
 /** Uses another language of a model that comes per language, downloaded first when it is not there. */
 export async function switchLanguage(kind: PhoneSpeechKind, row: ModelRow, pack: LanguagePack): Promise<void> {
-  if (pack.state.status !== 'downloaded') {
-    const before = choiceNow(kind)
-    const state = await downloadModel(kind, row.node, pack.id, row.bytes ?? 0)
-    // Another model chosen meanwhile stays chosen.
-    if (state.status !== 'downloaded' || choiceNow(kind) !== before) return
-  }
-  saveChoice(kind, { node: row.node, model: { source: 'local', modelId: pack.id }, label: pack.label })
+  if (await packReady(kind, row, pack, () => choiceNow(kind))) saveChoice(kind, { node: row.node, model: { source: 'local', modelId: pack.id }, label: pack.label })
+}
+
+/** Downloads a language when it is not there; whether it can be used now. Another model chosen meanwhile (`chosen`) stays chosen. */
+export async function packReady(kind: PhoneSpeechKind, row: ModelRow, pack: LanguagePack, chosen: () => string): Promise<boolean> {
+  if (pack.state.status === 'downloaded') return true
+  const before = chosen()
+  const state = await downloadModel(kind, row.node, pack.id, row.bytes ?? 0)
+  return state.status === 'downloaded' && chosen() === before
 }
 
 function choiceNow(kind: PhoneSpeechKind): string {

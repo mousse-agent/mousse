@@ -37,7 +37,7 @@ import { enhanceProvidersWithOpenAiCompatibleFetch } from './openAiCompatibleMod
 import { publicModelLists, type PublicModelLists } from './publicModelLists'
 import { getProviderDisplayName as getProductProviderDisplayName } from './providerMetadata'
 import { AppError } from '../../shared/errors'
-import { isSpeechProvider, SPEECH_PROVIDERS, type SpeechProviderId } from '../../shared/speechProviders'
+import { isSpeechProvider, SPEECH_PROVIDERS, speechUse, type SpeechConnection, type SpeechConnections, type SpeechProviderId } from '../../shared/speechProviders'
 import { readElevenVoices } from './voice/elevenVoices'
 import { hasModelList, SpeechModelLists } from './voice/speechModelLists'
 import { routerBaseUrl, speechConnection, speechPlug } from './voice/speechProviders'
@@ -742,7 +742,7 @@ export class ProviderAuthService {
         if (Boolean(current) !== replace) {
           throw new AppError({
             code: 'speech_key_conflict',
-            message: current ? 'Already connected. Select the provider to replace its key.' : 'This provider was disconnected. Connect it again.',
+            message: current ? 'Already connected. Replace its key in Settings, Speech.' : 'This provider was disconnected. Connect it again.',
             errorInfo: { category: 'conflict', retryable: false }
           })
         }
@@ -788,6 +788,26 @@ export class ProviderAuthService {
     })
   }
 
+  /** The providers that can listen or speak here: those with a speech key, then the ones of `providers` that also can. */
+  speechConnections(providers: readonly LlmProviderOption[]): SpeechConnections {
+    const own = this.speechKeys.listProviderIds().filter(isSpeechProvider)
+    const shared = new Map<string, { label: string; listen: boolean; speak: boolean }>()
+    for (const { providerId, providerLabel, can, unsaid } of this.voiceModels(providers)) {
+      // A server that doesn't say what its models do is no speech provider yet.
+      if (isSpeechProvider(providerId) || unsaid) continue
+      const before = shared.get(providerId)
+      shared.set(providerId, { label: providerLabel, listen: Boolean(before?.listen || can.listen), speak: Boolean(before?.speak || can.speak) })
+    }
+    const connections: SpeechConnection[] = [
+      ...own.map((id) => ({ id, label: SPEECH_PROVIDERS[id], use: speechUse(id), own: true as const })),
+      ...[...shared].map(([id, { label, listen, speak }]) => ({ id, label, use: listen && speak ? ('both' as const) : listen ? ('listen' as const) : ('speak' as const) }))
+    ].map((connection) => {
+      const list = this.listState(connection.id)
+      return list ? { ...connection, list } : connection
+    })
+    return { connections, version: this.voiceSignature() }
+  }
+
   /** Where a provider's OpenAI-style endpoints are; OpenRouter also lists models at an address of another kind. */
   private openAiBaseUrl(providerId: string, modelId?: string): string | undefined {
     const models = this.models.getModels(providerId)
@@ -799,7 +819,7 @@ export class ProviderAuthService {
     const label = this.getProviderDisplayName(providerId)
     if (isSpeechProvider(providerId)) {
       const key = this.speechKey(providerId)
-      if (!key) throw new Error(`Reconnect ${label} in the speech model picker.`)
+      if (!key) throw new Error(`Reconnect ${label} in Settings, Speech.`)
       return speechConnection(providerId, key, fetchImpl)
     }
     if (providerId.startsWith('local-')) {

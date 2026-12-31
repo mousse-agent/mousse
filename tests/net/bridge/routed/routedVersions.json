@@ -729,6 +729,21 @@
     "digest": "1f37255be0f0859c",
     "security": "2455464eaace895f"
   },
+  "providers.refreshSpeechModels": {
+    "version": 1,
+    "digest": "624ab8fa9beede6c",
+    "security": "6f4539c345ae2836"
+  },
+  "providers.setSpeechKey": {
+    "version": 1,
+    "digest": "514437148a83c1b5",
+    "security": "6f4539c345ae2836"
+  },
+  "providers.speechConnections": {
+    "version": 1,
+    "digest": "e1b2634dfa7c5469",
+    "security": "2455464eaace895f"
+  },
   "providers.instances.add": {
     "version": 1,
     "digest": "3b66affe3ee20f84",

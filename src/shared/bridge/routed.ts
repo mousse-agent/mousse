@@ -307,7 +307,8 @@ export const ROUTED_SECRET_KEYS: Readonly<Record<string, readonly string[]>> = O
   'secrets.requests.answer': ['value'],
   'extensions.setSecret': ['value'],
   'extensions.accounts.connectAppPassword': ['appPassword'],
-  'extensions.accounts.answerGoogleSignIn': ['code']
+  'extensions.accounts.answerGoogleSignIn': ['code'],
+  'providers.setSpeechKey': ['apiKey']
 })
 
 /**
@@ -1143,6 +1144,11 @@ export const ROUTED_METHODS: Readonly<Record<string, RoutedRow>> = Object.freeze
   'providers.instances.addPreview': read('computer', ['driver', 'config'], KEYS, { required: ['driver'] }),
   // Whether that computer's own copy of an agent is installed and signed in, for Add provider there. Version 2 names the agent.
   'providers.instances.computerSignIns': read('computer', ['driver'], KEYS, { required: ['driver'], version: 2, since: { driver: 2 } }),
+  // The speech providers of that computer (Settings, Speech): which are connected, never a key. A key travels in
+  // `setSpeechKey` only and is saved there; `apiKey: null` disconnects.
+  'providers.speechConnections': read('computer', [], KEYS),
+  'providers.setSpeechKey': write('computer', ['providerId', 'apiKey', 'replace'], KEYS, { required: ['providerId', 'apiKey'] }),
+  'providers.refreshSpeechModels': write('computer', ['providerId'], KEYS, { required: ['providerId'] }),
   // Local model servers of that computer, found on its own loopback; a server's key travels in `connect` only.
   'providers.local.detect': read('computer', [], KEYS),
   // `hosted` (2): a hosted OpenAI-compatible API (Add provider → OpenAI-compatible API), not a server that loads models.

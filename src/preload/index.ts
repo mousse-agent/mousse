@@ -22,6 +22,7 @@ import type { RemoteOpenResult, RemoteRoute } from '../shared/remoteEditor'
 import type { CommandId, CommandRun } from '../shared/commands'
 import type { ProjectIconChoice, ProjectIconImage } from '../shared/projectIcon'
 import type { StoredWallpaperInfo, WallpaperPieceResult } from '../shared/themes/wallpaperImage'
+import type { SpeechConnections } from '../shared/speechProviders'
 import type { LocalTtsModelId, LocalTtsModelStatus, NativeSpeechResult, ProviderSpeechRequest, ProviderSpeechResult } from '../shared/readAloud'
 import type { LocalSttModelId, LocalSttModelStatus, ProviderTranscriptionRequest, ProviderTranscriptionResult } from '../shared/dictation'
 import type { WindowResizeEdge } from '../shared/windowResize'
@@ -1705,6 +1706,8 @@ const api = {
       invoke('webTools:clearApiKey', service)
   },
   providers: {
+    /** The providers this computer can use for speech, never their keys. */
+    speechConnections: (): Promise<SpeechConnections> => invoke('providers:speechConnections'),
     setSpeechKey: (providerId: string, apiKey: string | null, replace: boolean): Promise<void> =>
       invoke('providers:setSpeechKey', providerId, apiKey, replace),
     /** Reads a provider's list of speech models again now. How it went comes with the voice models (`VoiceModel.list`). */
