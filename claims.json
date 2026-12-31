@@ -71,17 +71,6 @@
       "expiresAt": "2026-12-31T03:54:24.874Z"
     },
     {
-      "task": "open-pr-pages-faster",
-      "session": "pc-0db3bc-b8d6ef",
-      "machine": "pc-0db3bc",
-      "branch": "open-pr-pages-faster",
-      "paths": [
-        "src/mms/git/GitHubCodeHost.ts"
-      ],
-      "claimedAt": "2026-12-31T03:30:58.206Z",
-      "expiresAt": "2026-12-31T05:30:58.206Z"
-    },
-    {
       "task": "quote-sources-for-agents",
       "session": "pc-0db3bc-5790ee",
       "machine": "pc-0db3bc",
