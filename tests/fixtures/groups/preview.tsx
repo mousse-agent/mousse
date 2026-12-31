@@ -21,8 +21,7 @@ import { responders } from './responders'
 import { schedules } from './schedules'
 import { phoneBotReview } from './phoneBot'
 import { useGroupSection, type GroupSection } from '../../../src/renderer/components/groups/groupSection'
-import { atlasChat, posterChat, posterReplies } from './chat'
-import { ReplyWorkspace, sampleReplies } from './replies'
+import { atlasChat, posterChat } from './chat'
 import { permissionLog, permissions, type Person } from './permissions'
 import { enableJoin, exampleInvite } from './join'
 
@@ -56,18 +55,15 @@ if (mode === 'requests') {
   api['groups.pending.decide'] = async () => ({ revision: api.group.revision })
   api['groups.commands.status'] = async ({ opId }) => ({ opId, state: 'committed', result: { revision: '1' } })
 }
-// A conversation in #design through the app's own store and outbox. `times=none` as a real Group sends it today;
-// `sending=waits` (each until a `sampleChat.release()`) or `fails` for a message written here.
+// A conversation in #design through the app's own store and outbox. `sending=waits` (each until a `sampleChat.release()`) or `fails` for a message written here.
 const sending = params.get('sending')
 const now = Date.now()
-const timed = (messages: ReturnType<typeof posterChat>) =>
-  messages.map(({ at, ...message }) => (params.get('times') === 'none' ? message : { ...message, at }))
 // Who can ask and who can read, as one of the plan's people: `view=permissions&as=priya` (ana, leo, sam or kim).
 const allowed = mode === 'permissions'
 const chat = allowed
   ? atlasChat(api, { messages: permissionLog(now) })
   : mode === 'chat'
-  ? atlasChat(api, { messages: timed(posterChat(now)), sending: sending === 'waits' || sending === 'fails' ? sending : 'ok' })
+  ? atlasChat(api, { messages: posterChat(now), sending: sending === 'waits' || sending === 'fails' ? sending : 'ok' })
   : undefined
 const asked = allowed ? permissions(api, (params.get('as') ?? 'priya') as Person, now) : undefined
 // `ask=passing`: Leo’s own question waits for a yes before Sam’s bot is asked. `ask=other`: a draft from another device.
@@ -89,7 +85,6 @@ if (asked && params.has('nobots')) api.group.bots = []
 // `phone=1`: this person asked for one of their bots on their phone.
 if (asked && params.has('phone')) asked.reviews.push(phoneBotReview(asked, now + 9 * 60_000))
 if (asked && params.has('unread')) asked.held.get('p-prices')!.conversation.unread = Number(params.get('unread'))
-const replies = chat && !allowed && sampleReplies(chat, timed(posterReplies(now)))
 // The sample service of Group bots: `bots` shows each state, `bot-add` and `bot-edit` open the dialog, `many=1` fills it.
 // `bot-add` with step=about shows its second step, and with computers=1 another computer to run it on.
 const sampleBots = responders(api)
@@ -259,7 +254,7 @@ createRoot(document.getElementById('root')!).render(
       <ChatsSidebar />
     </div>
     {chat && <SampleChat />}
-    {replies ? <ReplyWorkspace replies={replies} /> : <ChatWorkspace />}
+    <ChatWorkspace />
     <ChatDialogsHost />
   </div>
 )

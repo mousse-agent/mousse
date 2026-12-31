@@ -7,9 +7,10 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fakeBots, installPreload } from './fakeBotsClient'
-import type { GroupPage } from '../../src/shared/groups'
+import type { GroupMessage } from '../../src/shared/groupMessages'
 import { groupQuestionText } from '../../src/shared/groupQuestions'
 import { atlas } from '../fixtures/groups/atlas'
+import { wireMessage, wirePage } from '../fixtures/groups/messages'
 
 vi.mock('../../src/renderer/dictation/microphone', () => ({}))
 vi.mock('../../src/renderer/components/editors/MarkdownPreview', () => ({ MarkdownPreview: () => null }))
@@ -29,12 +30,12 @@ let host: HTMLElement
 let root: Root
 let api: ReturnType<typeof atlas>
 /** The channel, as the server keeps it. */
-let log: GroupPage['messages']
+let log: GroupMessage[]
 let me: string
 let profile = 0
 
 const post = (message: { memberId: string; text: string; botId?: string; mentions?: string[] }) =>
-  void log.push({ messageId: String(log.length + 1).padStart(32, '0'), sequence: String(log.length + 1), ...message })
+  void log.push(wireMessage({ sequence: String(log.length + 1), ...message }))
 const ask = (over = {}) => post({ memberId: mina, botId: 'notes', text: groupQuestionText({ ...question, ...over }, 'Happy to.') })
 const settle = (name: string, answer: string, botId: string | undefined = 'notes') =>
   post({ memberId: mina, ...(botId ? { botId } : {}), text: `> ${question.question}\n\nAnswered by ${name}: ${answer}` })
@@ -81,10 +82,7 @@ beforeEach(() => {
     }
     if (method === 'groups.info') return { ...(await api['groups.info'](input)), ...self() }
     if (method === 'groups.channels.info') return api['groups.channels.info'](input)
-    if (method === 'groups.open') {
-      const { after } = input as { after?: string }
-      return { groupId: 'atlas', channelId: 'general', head: String(log.length), messages: log.filter((m) => Number(m.sequence) > Number(after ?? 0)) }
-    }
+    if (method === 'groups.open') return wirePage(input, log)
     throw Object.assign(new Error(method), { code: 'unavailable' })
   }
   const bots = fakeBots()

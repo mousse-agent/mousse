@@ -1,34 +1,36 @@
 import { expect, it, vi } from 'vitest'
 import { GroupAlerts, notificationBody } from '../src/main/notifications/groupAlerts'
+import type { GroupMessage } from '../src/shared/groupMessages'
+import { wireEvent, wireMessage } from './fixtures/groups/messages'
 
 /**
- * What decides whether a Group message is alerted: who wrote it, mute, how far it was read (here or on another device),
- * what is on screen, the person's setting, access that ends, the order of events, and reads that fail.
+ * What decides whether a Group message is alerted: whether it is new, who wrote it, whether it is a reply and its replies
+ * are followed, mute, how far it was read (here or on another device), what is on screen, the person's setting, access
+ * that ends, the order of events, and reads that fail.
  */
 const G = 'a'.repeat(32), C = 'b'.repeat(32), D = 'c'.repeat(32)
-type Message = { messageId: string; sequence: string; memberId: string; text: string; botId?: string }
+
+const REPLIES = { count: 1, lastSequence: '1', lastAt: 1, writers: [] }
 
 function setup() {
   const server = {
-    capabilities: ['groups.history', 'groups.messages.meta'],
+    capabilities: ['groups.messages.get'],
     muted: false,
     unread: 1,
+    unreadReplies: 0,
     maxRead: undefined as string | undefined,
     listed: true,
-    messages: [] as Message[]
+    messages: [] as GroupMessage[]
   }
   const person = { wants: true, viewing: '' }
   const gate = { method: '', wait: Promise.resolve() as Promise<unknown> }
   const request = vi.fn(async (_window: string, method: string, params: object): Promise<unknown> => {
     if (method === gate.method) await gate.wait
     if (method === 'groups.capabilities') return { capabilities: server.capabilities }
-    if (method === 'groups.channels.info') return { name: 'general', muted: server.muted, unread: server.unread }
-    if (method === 'groups.history') {
-      const before = BigInt((params as { before: string }).before)
-      return { maxRead: server.maxRead, messages: server.messages.filter((m) => BigInt(m.sequence) < before) }
-    }
+    if (method === 'groups.channels.info') return { name: 'general', muted: server.muted, unread: server.unread, unreadReplies: server.unreadReplies }
+    if (method === 'groups.messages.get') return { messages: server.messages.filter((m) => (params as { messageIds: string[] }).messageIds.includes(m.messageId)) }
     if (method === 'groups.info')
-      return { name: 'Design', myMemberId: 'me', channels: server.listed ? [C, D].map((channelId) => ({ channelId, unread: server.unread, maxRead: server.maxRead })) : [], members: [{ memberId: 'me', name: 'Me' }, { memberId: 'ana', name: 'Ana' }], bots: [{ botId: 'bot', name: 'Helper' }] }
+      return { name: 'Design', myMemberId: 'me', channels: server.listed ? [C, D].map((channelId) => ({ channelId, unread: server.unread, unreadReplies: server.unreadReplies, maxRead: server.maxRead })) : [], members: [{ memberId: 'me', name: 'Me' }, { memberId: 'ana', name: 'Ana' }], bots: [{ botId: 'bot', name: 'Helper' }] }
     throw new Error('unexpected ' + method)
   })
   const shown: { window: string; title: string; body: string; channelId: string }[] = []
@@ -38,10 +40,13 @@ function setup() {
     viewing: (_profile, _group, channelId) => person.viewing === channelId,
     show: (window, _profile, { title, body, channelId }) => void shown.push({ window, title, body, channelId })
   })
-  const say = (sequence: number, more: Partial<Message> = {}) =>
-    void server.messages.push({ messageId: 'm' + sequence, sequence: String(sequence), memberId: 'ana', text: 'hello ' + sequence, ...more })
-  const hear = (sequence: number, window = 'w1', channelId = C) =>
-    alerts.heard(window, 'p', { groupId: G, channelId, reason: 'message', head: String(sequence) })
+  const say = (sequence: number, more: Partial<GroupMessage> = {}) =>
+    void server.messages.push(wireMessage({ messageId: 'm' + sequence, sequence: String(sequence), memberId: 'ana', text: 'hello ' + sequence, ...more }))
+  /** A change of this message is told. `known`: the channel's newest number before it, so without one the message is new. */
+  const hear = (sequence: number, window = 'w1', channelId = C, known = sequence - 1) => {
+    const message = server.messages.find((m) => m.sequence === String(sequence)) ?? wireMessage({ messageId: 'm' + sequence, sequence: String(sequence), memberId: 'ana' })
+    alerts.heard(window, 'p', { ...wireEvent({ groupId: G, channelId }, message), known: String(known) })
+  }
   const settle = () => new Promise((resolve) => setTimeout(resolve))
   /** Holds the answers to `method` until the returned function is called. */
   const hold = (method: string) => {
@@ -76,7 +81,10 @@ it.each<[string, (t: ReturnType<typeof setup>) => void, number]>([
   ['another channel on screen', (t) => { t.say(1); t.person.viewing = D }, 1],
   ['alerts switched off', (t) => { t.say(1); t.person.wants = false }, 0],
   ['a message that is gone, though older ones are left', (t) => t.say(0), 0],
-  ['a client that cannot tell a bot from its owner', (t) => { t.say(1); t.server.capabilities = ['groups.history'] }, 0]
+  ['a message that was removed', (t) => t.say(1, { text: '', removed: { by: 'ana', at: 1 } }), 0],
+  ['a reply where the replies are followed', (t) => { t.say(0, { replies: { ...REPLIES, following: true, unread: 1 } }); t.say(1, { parentId: 'm0' }); t.server.unread = 0; t.server.unreadReplies = 1 }, 1],
+  ['a reply where they are not', (t) => { t.say(0, { replies: REPLIES }); t.say(1, { parentId: 'm0' }); t.server.unreadReplies = 1 }, 0],
+  ['a reply that stands in the channel too', (t) => { t.say(0, { replies: REPLIES }); t.say(1, { parentId: 'm0', alsoInChannel: true }) }, 1]
 ])('%s', async (_name, prepare, count) => {
   const t = setup()
   prepare(t)
@@ -109,7 +117,7 @@ it('alerts a message once for two windows, and an older or repeated event not at
 
 it('makes one alert, for the newest, of what comes in a channel while another message is read', async () => {
   const t = setup()
-  const release = t.hold('groups.history')
+  const release = t.hold('groups.messages.get')
   for (const n of [1, 2, 3, 4]) {
     t.say(n)
     t.hear(n)
@@ -119,7 +127,7 @@ it('makes one alert, for the newest, of what comes in a channel while another me
 })
 
 it.each<[string, (t: ReturnType<typeof setup>) => void]>([
-  ['was read on another device', (t) => t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'read', maxRead: '1' })],
+  ['was read on another device', (t) => t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'read', place: 'p', maxRead: '1' })],
   ['was opened here', (t) => { t.person.viewing = C }],
   ['is of a channel that was muted here', (t) => t.alerts.hush('p', G, C)],
   ['is of a Group whose access ended, as the service says', (t) => t.alerts.hush('p', G)],
@@ -130,7 +138,7 @@ it.each<[string, (t: ReturnType<typeof setup>) => void]>([
   ['is of a Group that refused this device', (t) => t.alerts.heard('w1', 'p', { groupId: G, reason: 'ended', error: 'access_denied' })],
   ['is of a channel this person was taken out of', (t) => t.alerts.heard('w1', 'p', { groupId: G, reason: 'revision', revision: '2', channelsRemoved: [C] })]
 ])('shows nothing of a message that %s while it was being read', async (_name, happen) => {
-  for (const method of ['groups.channels.info', 'groups.history']) {
+  for (const method of ['groups.channels.info', 'groups.messages.get']) {
     const t = setup()
     t.say(1)
     const release = t.hold(method)
@@ -142,10 +150,10 @@ it.each<[string, (t: ReturnType<typeof setup>) => void]>([
   }
 })
 
-it('says nothing of the messages a channel had when its watch began, and alerts the next one', async () => {
+it('says nothing of a message that only changed, and alerts the next one', async () => {
   const t = setup()
-  t.say(1)
-  t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'message', head: '1', begins: true })
+  t.say(1, { edited: 1 })
+  t.hear(1, 'w1', C, 1)
   await t.settle()
   expect(t.request).not.toHaveBeenCalled()
   t.say(2)
@@ -157,7 +165,7 @@ it('says nothing of the messages a channel had when its watch began, and alerts 
 it('still alerts a message when another channel, Group or profile is muted, and later ones of a channel unmuted again', async () => {
   const t = setup()
   t.say(1)
-  const release = t.hold('groups.history')
+  const release = t.hold('groups.messages.get')
   t.hear(1)
   t.alerts.hush('p', G, D)
   t.alerts.hush('p', 'd'.repeat(32))
@@ -169,18 +177,6 @@ it('still alerts a message when another channel, Group or profile is muted, and 
   t.hear(2)
   await t.settle()
   expect(t.shown).toHaveLength(2)
-})
-
-it('alerts the message that waited, not the later one a new watch of its channel began at', async () => {
-  const t = setup()
-  t.say(1)
-  const release = t.hold('groups.history')
-  t.hear(1, 'w1', D)
-  t.hear(1)
-  t.say(2)
-  t.alerts.heard('w1', 'p', { groupId: G, channelId: C, reason: 'message', head: '2', begins: true })
-  await release()
-  expect(t.shown.map((s) => [s.channelId, s.body])).toEqual([[D, 'Ana: hello 1'], [C, 'Ana: hello 1']])
 })
 
 it('goes on after a read that failed, and does not repeat it', async () => {
@@ -200,12 +196,15 @@ it('goes on after a read that failed, and does not repeat it', async () => {
   expect(t.shown.map((s) => s.body)).toEqual(['Ana: hello 2'])
 })
 
-it('alerts again after a server went back to an earlier state', async () => {
+it.each<[string, (t: ReturnType<typeof setup>) => void]>([
+  ['the end of its watch', (t) => t.alerts.heard('w1', 'p', { groupId: G, reason: 'ended', error: 'reset_required' })],
+  ['the next watch', (t) => t.alerts.heard('w1', 'p', { groupId: G, reason: 'coverage', channels: [{ channelId: C, place: 'p', head: '2' }] })]
+])('alerts again after a server went back to an earlier state, as %s says', async (_name, happen) => {
   const t = setup()
   t.say(5)
   t.hear(5)
   await t.settle()
-  t.alerts.heard('w1', 'p', { groupId: G, reason: 'ended', error: 'reset_required' })
+  happen(t)
   t.server.messages = []
   t.say(3)
   t.hear(3)

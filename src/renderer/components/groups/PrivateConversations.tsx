@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useStore } from 'zustand'
-import { joinGroupHistory, type GroupHistory } from '../../../shared/groupHistory'
+import { joinPrivateHistory, type PrivateHistory } from '../../../shared/privateHistory'
 import type { ApprovalCard, GroupAudience, GroupReplier, GroupRequest, PrivateConversation, PrivateWith } from '../../../shared/groupPermissions'
 import { ArrowLeft, Lock, UserPlus, X } from '../../lib/icons'
 import { changePermissions, isRefusal, permissionCall, permissionsChanged, useApprovals, useGroupRead, useMessagesIn, useOffered, usePrivateHere, usePrivateList } from '../../stores/groupPermissions'
 import type { GroupView } from '../../stores/groupsStore'
 import { keepDrafts, swapDraft, takeOverDrafts, useOtherDrafts } from '../../stores/privateDrafts'
 import { forgetChanged, openPrivate, privateChat, startPrivate, usePrivate } from '../../stores/privateConversations'
-import { pageHidden, type ProfileChat } from '../../stores/profileGroups'
+import { pageHidden } from '../../stores/groupHistory'
+import type { ProfileChat } from '../../stores/profileGroups'
 import { BotFace } from '../bots/face/BotFace'
 import { ChatAvatar } from '../chats/ChatAvatar'
 import { ComposerNotice } from '../ComposerNotice'
@@ -525,9 +526,9 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
   const away = useServerAway()
   const audience = away || !current || conversation.audience.unconfirmed ? undefined : conversation.audience
   // Older pages read here. A newer page that does not join them is another history, or later words only: it stands alone.
-  const [older, setOlder] = useState<GroupHistory>()
+  const [older, setOlder] = useState<PrivateHistory>()
   const [reading, setReading] = useState(false)
-  const history = page && ((older && joinGroupHistory(older, page)) || page)
+  const history = page && ((older && joinPrivateHistory(older, page)) || page)
   const first = history?.messages[0]
   // `history.floor` carries max(retentionFloor, readsFrom - 1) from native/MMS; fall back to `readsFrom.at - 1` if omitted.
   const floor = BigInt(history?.floor ?? '0')
@@ -546,7 +547,7 @@ function Conversation({ chat, view, conversation, current, seen, about }: { chat
     setReading(true)
     try {
       const before = await permissionCall('groups.private.history', { groupId, conversationId, before: first!.sequence })
-      setOlder(joinGroupHistory(before, history!) ?? undefined)
+      setOlder(joinPrivateHistory(before, history!) ?? undefined)
     } catch {
       /* The button stays, to try again. */
     } finally {

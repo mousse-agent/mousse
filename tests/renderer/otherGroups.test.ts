@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { GroupInfo } from '../../src/shared/groups'
 import { otherGroups } from '../../src/renderer/stores/otherGroups'
+import { wireEvent, wireMessage } from '../fixtures/groups/messages'
 
 const group = (groupId: string) => ({ groupId, channelIds: [groupId + '-1'] })
 const refusal = (code: string) => Object.assign(new Error(code), { code })
+const word = (sequence = '2') => ({ ...wireEvent({ groupId: 'a', channelId: 'a-1' }, wireMessage({ sequence })), known: '1' })
 const settle = () => vi.advanceTimersByTimeAsync(0)
 
 function setup() {
@@ -58,10 +60,9 @@ it('reads again for a word that came during a read, and shows only the later ans
   t.read.mockClear()
   const old = Promise.withResolvers<GroupInfo>()
   t.read.mockReturnValueOnce(old.promise)
-  const word = { groupId: 'a', channelId: 'a-1', reason: 'message', head: '2' } as const
-  t.others.changed(word)
-  t.others.changed(word)
-  t.others.changed(word)
+  t.others.changed(word())
+  t.others.changed(word())
+  t.others.changed(word())
   old.resolve({ groupId: 'a', name: 'old' } as GroupInfo)
   await settle()
   expect(t.read).toHaveBeenCalledTimes(2)
@@ -238,7 +239,7 @@ it.each([
   t.others.read('a')
   await settle()
   for (let second = 0; second < 29; second++) {
-    t.others.changed({ groupId: 'a', channelId: 'a-1', reason: 'message', head: String(second + 1) })
+    t.others.changed(word(String(second + 1)))
     if (second === 5) t.others.wake()
     await vi.advanceTimersByTimeAsync(1_000)
   }
