@@ -170,11 +170,11 @@ async function main() {
 
     // Drawings shown a few at a time: the applet hides one of them and copies another while they wait.
     const drawing = (id: string) => `<svg id="${id}" width="20" height="20"><clipPath id="clip-${id}"><rect width="20" height="20"/></clipPath><rect width="20" height="20" clip-path="url(#clip-${id})"/></svg>`
-    const staged = await mount('staged', Array.from({ length: 12 }, (_, index) => drawing(`d${index}`)).join(''), '',
-      "addEventListener('DOMContentLoaded',()=>{window.atStart=[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').length;document.getElementById('d11').style.visibility='hidden';const copy=document.getElementById('d10').cloneNode(true);copy.id='copy';document.body.append(copy)})")
-    // By frames, not by time: an off-screen window on a busy computer draws few.
+    const staged = await mount('staged', Array.from({ length: 4 }, (_, index) => drawing(`d${index}`)).join(''), '',
+      "addEventListener('DOMContentLoaded',()=>{window.atStart=[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').length;document.getElementById('d3').style.visibility='hidden';const copy=document.getElementById('d2').cloneNode(true);copy.id='copy';document.body.append(copy)})")
+    // They appear by frames, and this off-screen window draws about one a second.
     const drawings = () => inApplet(staged, "({atStart,hidden:[...document.querySelectorAll('svg')].filter(node=>getComputedStyle(node).visibility==='hidden').map(node=>node.id),drawings:document.querySelectorAll('svg').length})") as Promise<{ hidden: string[] }>
-    for (const start = Date.now(); Date.now() - start < 10000 && (await drawings()).hidden.length > 1;) await delay(100)
+    for (const start = Date.now(); Date.now() - start < 20000 && (await drawings()).hidden.length > 1;) await delay(100)
     evidence.staged = await drawings()
     manager.unmount('staged')
     await host.remove('staged')

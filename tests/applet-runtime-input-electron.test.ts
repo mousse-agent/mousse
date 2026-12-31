@@ -145,7 +145,7 @@ describe('an applet out of sight', () => {
 
 describe('detailed drawings shown a few at a time', () => {
   it('are all shown in the end, except one the applet hid itself', () => {
-    expect(evidence.staged).toEqual({ atStart: 12, hidden: ['d11'], drawings: 13 })
+    expect(evidence.staged).toEqual({ atStart: 4, hidden: ['d3'], drawings: 5 })
   })
 })
 
