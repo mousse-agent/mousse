@@ -226,7 +226,8 @@ describe('an answer that was on its way when Mousse was updated', () => {
     group.before = () => undefined
     const kept = store().load('acc1')[0]!
     const { version: _, first: _first, read: _read, ...pending } = kept.pending!
-    store().save({ ...kept, pending } as Kept)
+    // It kept the numbers of the questions.
+    store().save({ ...kept, cursor: '0', pending: { ...pending, cursor: '1' } } as Kept)
     asked = []
     think = async (text) => `new answer to ${text}`
     return q
@@ -277,6 +278,22 @@ describe('an answer that was on its way when Mousse was updated', () => {
     await settled()
     expect([group.texts(), asked]).toEqual([['Monday'], []])
   })
+})
+
+it('goes on with what is asked after the server was restored from a backup, and answers nothing twice', async () => {
+  for (const text of ['One', 'Two', 'Three']) {
+    group.mention(bot, ANN, text)
+    await settled()
+  }
+  // The backup has the first two, and the answer to the first alone.
+  group.restore(2)
+  delete group.feed[1]!.kept.answer
+  group.mention(bot, ANN, 'Four')
+  await settled()
+  group.mention(bot, ANN, 'Five')
+  await settled()
+  expect(asked.map(({ text }) => text.split('\n').at(-1))).toEqual(['One', 'Two', 'Three', 'Four', 'Five'])
+  expect(store().load('acc1')[0]!.cursor).toBe(group.placeOf(4))
 })
 
 describe('what a personal bot does outside the Group', () => {

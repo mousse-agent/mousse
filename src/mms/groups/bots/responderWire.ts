@@ -27,6 +27,8 @@ const shape = (value: unknown, required: Fields, optional: Fields = {}): boolean
 
 const id: Rule = (v) => typeof v === 'string' && /^[a-f0-9]{32}$/.test(v)
 const count: Rule = (v) => typeof v === 'string' && /^(0|[1-9]\d{0,18})$/.test(v) && BigInt(v) <= 0x7fffffffffffffffn
+/** How far a bot has read, as the client gave it out: kept and given back as it is. A number is one too, as an earlier Mousse kept it. */
+const readTo: Rule = (v) => typeof v === 'string' && /^[0-9a-f]{1,4096}$/.test(v)
 const token: Rule = (v) => typeof v === 'string' && /^[A-Za-z0-9_:.-]{1,128}$/.test(v)
 const owner: Rule = (v) => typeof v === 'string' && /^[a-z0-9]{1,64}$/.test(v)
 const route: Rule = (v) => typeof v === 'string' && v.length >= 1 && v.length <= 200 && !/[\p{Cc}\p{Cs}]/u.test(v)
@@ -82,12 +84,14 @@ export type Kept = Omit<ResponderChange, 'botId' | 'look'> & {
   /** Once enrolled, local settings can never authorize an answer again. */
   enrolled?: true
   personal?: import('../runtime/livePersonal').PersonalBinding
-  /** The last mention that is done with. Missing: mentions up to now are not answered (`prime`). */
+  /** The place of the last mention that is done with. Missing: mentions up to now are not answered. */
   cursor?: string
   /** The mention being answered. */
   pending?: Pending
 }
-type Pending = Pick<Mention, 'cursor' | 'messageId' | 'memberId' | 'botId' | 'askerId' | 'parentId'> & {
+type Pending = Pick<Mention, 'messageId' | 'memberId' | 'botId' | 'askerId' | 'parentId'> & {
+  /** Its place: where the bot goes on once this is done. */
+  cursor: string
   asks: number
   proof?: { grant: string; textDigest: string; filesDigest?: string }
   reply?: string
@@ -108,7 +112,7 @@ const chain = (value: unknown) => {
   return (botId === undefined) === (askerId === undefined)
 }
 const pending: Rule = (v) =>
-  shape(v, { cursor: count, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, {
+  shape(v, { cursor: readTo, messageId: id, memberId: id, asks: (n) => Number.isSafeInteger(n) }, {
     version: token,
     parentId: id,
     first: id,
@@ -127,7 +131,7 @@ export const validKept = (value: unknown): value is Kept =>
     { botId: id, everyone, followUp: id, personal: p => shape(p, {
       groupId: id, channelId: id, botId: id, memberId: id, mousseBotId: token, opId: token,
       epoch: token, owner: token, admission: a => !!a && typeof a === 'object'
-    }), enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: count, pending }
+    }), enrolled: (e) => e === true, unfinished: (v) => v === true, cursor: readTo, pending }
   ) && oneRule(value) && notItself(value)
 
 function unboundRoute(value: unknown): Fields {
@@ -158,7 +162,10 @@ export type Read = [messageId: string, version: string]
  * the person whose message began it all. `memberId` is then the owner of the bot that wrote it, who asked nothing.
  */
 export type Mention = {
+  /** Its number among the bot's mentions. Only good for comparing: after the server was restored from a backup they begin again lower. */
   cursor: string
+  /** What is given back once it is done, to go on after it. */
+  place: string
   channelId: string
   messageId: string
   memberId: string
@@ -181,25 +188,28 @@ export type Mention = {
   files?: GroupMessageFile[]
   fallback?: true
 }
-export type Mentions = { head: string; mentions: Mention[] }
+/** `place`: where the whole list is now. `reset`: the server was restored from a backup from before the place that was asked from. */
+export type Mentions = { head: string; place: string; reset?: true; mentions: Mention[] }
 
-/** A page of the bot's mentions: its own, and each after the one before it. Other bots' only when they were asked for. */
-export function mentionsPage(value: unknown, groupId: string, botId: string, after?: string, bots = false): Mentions {
-  let last = after === undefined ? undefined : BigInt(after)
+/** A page of the bot's mentions: its own, each after the one before it. Other bots' only when they were asked for. */
+export function mentionsPage(value: unknown, groupId: string, botId: string, bots = false): Mentions {
+  let last: bigint | undefined
   const mention: Rule = (v) => {
     const fields = {
       cursor: count, channelId: id, messageId: id, memberId: id, sequence: count, version: token, created: Number.isSafeInteger, committed: Number.isSafeInteger,
       text: (t: unknown) => typeof t === 'string'
     }
     const other: Fields = bots ? { botId: (b) => id(b) && b !== botId, askerId: id } : {}
-    if (!shape(v, fields, { parentId: id, people: (p) => Array.isArray(p) && p.every(id), answered: (a) => a === true, truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true, ...other }) || !chain(v)) return false
+    if (!shape(v, fields, { place: readTo, parentId: id, people: (p) => Array.isArray(p) && p.every(id), answered: (a) => a === true, truncated: (t) => t === true, allowed: (a) => typeof a === 'boolean', files: validMessageFiles, fallback: (f) => f === true, ...other }) || !chain(v)) return false
     const cursor = BigInt((v as Mention).cursor)
     const later = last === undefined || cursor > last
     last = cursor
     return later
   }
-  const mentions: Rule = (v) => Array.isArray(v) && v.length <= 12 && v.every(mention)
-  return strict(value, shape(value, { groupId: (v) => v === groupId, botId: (v) => v === botId, start: count, head: count, mentions }))
+  const given = { groupId: (g: unknown) => g === groupId, botId: (b: unknown) => b === botId, start: count, head: count, mentions: (m: unknown) => Array.isArray(m) && m.every(mention) }
+  const page = strict<Mentions>(value, shape(value, given, { place: readTo, reset: (r) => r === true }))
+  // The packed client gives no places yet: its numbers do until it does.
+  return { ...page, place: page.place ?? page.head, mentions: page.mentions.map((row) => ({ ...row, place: row.place ?? row.cursor })) }
 }
 
 export const posted = (value: unknown) => strict<{ messageId: string; sequence: string }>(value, shape(value, { messageId: id, sequence: count }))

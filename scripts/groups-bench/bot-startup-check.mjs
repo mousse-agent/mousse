@@ -463,6 +463,59 @@ async function runDefaultScenario() {
     return seen
   })
 
+  const writes = ({ ask }, text, more = {}) => ask('groups.send', { channelId: designId, clientMessageId: id(), text, mentions: [], ...more })
+  const asksBot = (jo, text, more = {}) => writes(jo, `@${BOT} ${text}`, { mentions: [botId], ...more })
+  /** What the bot says in the channel, or in the replies to a message, after `question`. */
+  const saysAfter = async ({ ask }, question, parentId) =>
+    (await ask('groups.history', { channelId: designId, ...(parentId ? { parentId } : {}) })).messages.filter((m) => m.botId === botId && BigInt(m.sequence) > BigInt(question.sequence)).map((m) => m.text)
+
+  await check('a question that is edited while the model answers it is read again and answered once, and an edit after that is told at the answer', async () => {
+    const held = model.holdAnswersTo('Which hour is free?')
+    await as(GROUP, 'jo', async (jo) => {
+      const question = await asksBot(jo, 'Which hour is free?')
+      const edit = async (text) => {
+        const { messages: [{ version }] } = await jo.ask('groups.messages.get', { channelId: designId, messageIds: [question.messageId] })
+        const { state } = await jo.ask('groups.messages.edit', { channelId: designId, messageId: question.messageId, opId: id(), createdAt: Date.now(), seen: version, text: `@${BOT} ${text}`, mentions: [botId] })
+        must(state === 'saved', `the edit is ${state}`)
+      }
+      await until('the model has the question', 30_000, () => held.waiting.length === 1 || undefined)
+      await edit('Which day is free?')
+      await until('the question of now is answered', 45_000, async () => (await saysAfter(jo, question)).length || undefined)
+      must(held.ended === 1, 'the model went on with the words of before')
+      model.letGo()
+      await edit('Which week is free?')
+      await until('the app says so at the answer', 15_000, () => desktop.js(`document.querySelector('.group-row-note')?.innerText === 'Answered before the question was edited' || undefined`))
+      await sleep(4000)
+      const said = await saysAfter(jo, question)
+      must(said.length === 1 && said[0].includes('Which day is free?'), `the bot said ${JSON.stringify(said)}`)
+    })
+    await picture('edited-question')
+  })
+
+  await check('a question in the replies to a message is answered there, by a bot that got that message and its replies', async () => {
+    await as(GROUP, 'jo', async (jo) => {
+      const parent = await writes(jo, 'We bake 40 loaves on Monday.')
+      const { messageId: parentId } = parent
+      await writes(jo, 'Make it 55.', { parentId })
+      const question = await asksBot(jo, 'How many is it now?', { parentId })
+      const [said] = await until('the bot answers in the replies', 45_000, async () => {
+        const all = await saysAfter(jo, question, parentId)
+        return all.length ? all : undefined
+      })
+      must(said.includes('How many is it now?'), `the bot said ${JSON.stringify(said)}`)
+      must(['40 loaves', 'Make it 55.'].every((words) => model.last.given.includes(words)), `the model got ${JSON.stringify(model.last.given)}`)
+      must(!(await saysAfter(jo, parent)).length, 'it answered in the channel too')
+    })
+  })
+
+  await check('a question as long as the app sends one is answered, all of it read', async () => {
+    await as(GROUP, 'jo', async (jo) => {
+      const question = await asksBot(jo, 'flour, '.repeat(2300) + 'which oven?')
+      await until('the bot answers', 45_000, async () => (await saysAfter(jo, question)).length || undefined)
+      must(model.last.text.endsWith('which oven?') && model.last.text.length > 16_000, 'the model did not get all of it')
+    })
+  })
+
   const OTHER = 'Oven helper'
   if (!asking.offered) console.log('skipped  a bot that asks another: the Groups client passes no such question on yet')
   else await check('a bot asks another by its tag: each answers once, and it ends when it comes back', async () => {

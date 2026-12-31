@@ -178,6 +178,7 @@ function GroupMessageRow({
   reactions,
   changes,
   answers,
+  outdated,
   drafts,
   files,
   onSize,
@@ -210,6 +211,8 @@ function GroupMessageRow({
   changes?: RowChanges
   /** Absent where nobody chooses an answer: in a private conversation. */
   answers?: RowAnswers
+  /** A bot's answer to earlier words of its question, said once for all its messages. */
+  outdated: boolean
   /** The files of a message this window wrote, until it is read back. */
   drafts?: readonly GroupDraftFile[]
   files?: GroupFiles
@@ -275,6 +278,7 @@ function GroupMessageRow({
           </div>
         )}
         {about}
+        {outdated && <p className="group-row-note">Answered before the question was edited</p>}
         <div ref={content} tabIndex={-1} data-mousse={isOwn ? 'user-message' : 'assistant-message'} className="group-row-content">
           {files && (message.files || drafts) && (
             <GroupMessageFiles files={message.files} drafts={drafts} source={files} at={{ groupId, channelId, messageId: message.messageId }} onSize={onSize} />
@@ -1007,6 +1011,7 @@ export function GroupTranscript({
                 reactions={reactions}
                 changes={changes}
                 answers={answers}
+                outdated={!!message.question?.changed && (place.starts || visible[index - 1]!.message.question?.messageId !== message.question.messageId)}
                 drafts={drafts}
                 files={files}
                 onSize={onSize}

@@ -127,7 +127,6 @@ const DOUBT_MS = 30_000
 const ANSWER_MS = 5 * 60_000
 /** One that may use tools takes longer. */
 const TURN_MS = 10 * 60_000
-/** Answers that wait for one bot to follow up. Any more are passed over. */
 /** Once more after Mousse stopped during an answer, and then no more. */
 const ASKS = 2
 /** A window that opens waits no longer for a suggestion. */
@@ -170,8 +169,6 @@ const mayAsk = ({ info, channel }: Access, memberId: string) =>
 /** Whether nobody else is in the Group. Anyone who joins changes its revision, which ends an answer under way. */
 const onlyReader = ({ info, channel }: Access, memberId: string) =>
   info.members.length === 1 && info.members[0]!.memberId === memberId && channel.memberIds.every((id) => id === memberId)
-
-/** Whom the owner lets ask. Whether they are in the channel now is `mayAsk`. */
 
 /** What the model is told of one bot. */
 const settingsOf = ({ name, instructions, instanceId, model, allowed, everyone }: Kept): ResponderSettings =>
@@ -947,7 +944,7 @@ export class GroupResponders {
       if (!run.authority?.still()) await this.authority(run)
     }
     if (run.restoreOwner) await this.restoreOwner(run)
-    if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).head, pending: undefined })
+    if (run.kept.cursor === undefined) this.commit(run, { cursor: (await this.mentions(run)).place, pending: undefined })
     for (;;) {
       try {
         if (!(await this.answers(run))) return
@@ -962,21 +959,22 @@ export class GroupResponders {
   /** Posts what waits, and answers the next page of questions. False when there are none. */
   private async answers(run: Run): Promise<boolean> {
     if (run.kept.pending?.reply !== undefined) await this.post(run, true)
-    const page = await this.mentions(run, run.kept.cursor)
+    const from = run.kept.cursor
+    const page = await this.mentions(run, from)
     // Written from here on is answered.
     run.listening = true
     run.begin()
     this.tell()
-    if (BigInt(page.head) < BigInt(run.kept.cursor!)) throw refusal('cannot_check')
-    if (run.since) run.since.head ??= page.head
+    // Numbers from before the server was restored say nothing of those after it.
+    if (run.since) run.since.head = page.reset ? page.head : (run.since.head ?? page.head)
     let passed = false
     for (const mention of page.mentions) {
       const answered = await this.answer(run, mention)
-      if (!answered) run.kept = { ...run.kept, cursor: mention.cursor, pending: undefined }
+      if (!answered) run.kept = { ...run.kept, cursor: mention.place, pending: undefined }
       passed = !answered
     }
     if (passed) this.commit(run, {})
-    return page.mentions.length > 0
+    return run.kept.cursor !== from
   }
 
   private async restoreOwner(run: Run) {
@@ -1115,7 +1113,7 @@ export class GroupResponders {
    * A saved or interrupted answer must still have the exact grant it started with. Throws `Changed` when the words that it
    * answers, or the earlier ones that the bot was given, are others by now.
    */
-  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'cursor' | 'botId' | 'askerId' | 'parentId'> & { version?: string }, textDigest?: string, files = filesDigest((question as Mention).files)) {
+  private async permitted(run: Run, question: Pick<Mention, 'memberId' | 'messageId' | 'botId' | 'askerId' | 'parentId'> & { version?: string }, textDigest?: string, files = filesDigest((question as Mention).files)) {
     const { memberId, messageId, version, parentId, botId: from, askerId = memberId } = question
     if (version === undefined) throw refusal('cannot_check')
     for (let attempt = 0; attempt < TRIES; attempt++) {
@@ -1131,7 +1129,7 @@ export class GroupResponders {
       const still = () => this.alive(run) && run.seen === seen && run.authority === authority && authority.still()
       if (!still()) continue
       if (!run.watching) throw refusal('cannot_check')
-      if (old && (!old.proof || old.cursor !== question.cursor || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return this.passed('another question')
+      if (old && (!old.proof || old.memberId !== memberId || old.botId !== from || old.askerId !== question.askerId || (textDigest && textDigest !== old.proof.textDigest))) return this.passed('another question')
       const hash = textDigest ?? old?.proof?.textDigest
       if (!hash) return this.passed('no question')
       // Asked again for a kept answer, the question is known by what was kept of it.
@@ -1142,15 +1140,15 @@ export class GroupResponders {
       // between the roster and rights reads, both at the same Group revision.
       const page = await this.mentions(run, run.kept.cursor)
       if (!still()) continue
-      const row = page.mentions.find(m => m.cursor === question.cursor)
-      const edited = row?.messageId === messageId && row.version !== version
+      const row = page.mentions.find((one) => one.messageId === messageId)
+      const edited = !!row && row.version !== version
       // The Group takes the answer whatever its question says by now: the bot acted for these words, or began to answer.
       const goesOn = old?.acted || old?.first
       if (edited && !goesOn) throw new Changed()
-      if (row ? !edited && (row.channelId !== channelId || row.messageId !== messageId || row.memberId !== memberId ||
+      if (row ? !edited && (row.channelId !== channelId || row.memberId !== memberId ||
           row.botId !== from || row.askerId !== question.askerId || row.parentId !== parentId ||
           row.truncated || createHash('sha256').update(row.text).digest('hex') !== hash || filesDigest(row.files) !== attached) : !goesOn) return this.passed(row ? 'the question changed' : 'the question is not listed')
-      if (row && row.allowed === undefined) return this.unsure(run, question, !!old)
+      if (row && row.allowed === undefined) return this.unsure(run, row, !!old)
       if (row && row.allowed !== true) return this.passed('not allowed')
       if (old?.read && !goesOn) {
         await this.sameWords(run, old.read)
@@ -1306,7 +1304,7 @@ export class GroupResponders {
       throw error
     }
     this.mustLive(run)
-    const page = mentionsPage(reply, groupId, botId, after, bots)
+    const page = mentionsPage(reply, groupId, botId, bots)
     if (!guard.still()) throw refusal('cannot_check')
     // A personal row without a decision cannot become a fresh question if
     // a grant is added later. Other rows in this page can still be answered.
@@ -1326,7 +1324,7 @@ export class GroupResponders {
   /** False when the mention is passed over: nothing is saved then. */
   private async answer(run: Run, mention: Mention): Promise<boolean> {
     this.mustLive(run)
-    const { cursor, messageId, version, memberId, botId, askerId, parentId, text, files } = mention
+    const { place: cursor, messageId, version, memberId, botId, askerId, parentId, text, files } = mention
     const { pending, channelId } = run.kept
     // What it did outside for the words of before was a try too.
     const asks = isOf(pending, mention) || (pending?.messageId === messageId && pending.acted) ? pending!.asks : 0

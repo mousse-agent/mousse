@@ -87,9 +87,25 @@ export class FakeGroup {
   mention(botId: string, memberId: string, text: string, channelId = HELP, by: { from?: string; askerId?: string; parentId?: string } = {}) {
     const n = this.feed.length + 1
     const sequence = String(this.history.length + n)
-    this.feed.push({ botId, cursor: String(n), channelId, messageId: hex(1000 + n), memberId, sequence, text, version: '0', ...by, kept: {} })
-    this.told(sequence, channelId, { messageId: hex(1000 + n), memberId, text, mentions: [botId], ...(by.parentId ? { parentId: by.parentId } : {}) })
-    return hex(1000 + n)
+    const messageId = hex(1000 + ++this.made)
+    this.feed.push({ botId, cursor: String(n), channelId, messageId, memberId, sequence, text, version: '0', ...by, kept: {} })
+    this.told(sequence, channelId, { messageId, memberId, text, mentions: [botId], ...(by.parentId ? { parentId: by.parentId } : {}) })
+    return messageId
+  }
+  private made = 0
+  private life = { run: 0, from: 0 }
+  /** The server is restored from a backup that has the first `n` questions. The next ones get their numbers again. */
+  restore(n: number) {
+    this.feed.length = n
+    this.life = { run: this.life.run + 1, from: n }
+  }
+  /** What a bot keeps of how far it has read. */
+  placeOf = (cursor: string | number) => Buffer.from(`${this.life.run}:${cursor}`).toString('hex')
+  /** The number to go on after: from another run of the server, the last one that both know. */
+  private goOn(after = '0') {
+    if (/^\d{1,3}$/.test(after)) return { after: Number(after) }
+    const [run, cursor] = Buffer.from(after, 'hex').toString().split(':').map(Number) as [number, number]
+    return run === this.life.run ? { after: cursor } : { after: Math.min(cursor, this.life.from), reset: true as const }
   }
   private edits = 0
   /** Its writer edits a question. `names`: the new words still name the bot. */
@@ -198,14 +214,15 @@ export class FakeGroup {
       case 'groups.bots.mentions': {
         if (!this.bots.has(input.botId)) throw no('access_denied')
         const head = String(this.feed.length)
-        const page = { groupId: GROUP, botId: input.botId, start: '0', head, mentions: [] as unknown[] }
+        const { after, ...reset } = this.goOn(input.after as string | undefined)
+        const page = { groupId: GROUP, botId: input.botId, start: '0', head, place: this.placeOf(head), ...reset, mentions: [] as unknown[] }
         if (!this.started.has(input.botId)) return this.started.add(input.botId), page
         page.mentions = this.feed
-          .filter((row) => (input.bots || !row.from) && row.botId === input.botId && BigInt(row.cursor) > BigInt(input.after ?? '0') && !row.kept.dropped && !row.kept.removed && !this.rootOf(row).kept.removed)
+          .filter((row) => (input.bots || !row.from) && row.botId === input.botId && Number(row.cursor) > after && !row.kept.dropped && !row.kept.removed && !this.rootOf(row).kept.removed)
           .slice(0, 12)
           .map((one) => {
             const { botId: _, from, kept, ...rest } = one
-            const row = { ...rest, version: this.rootOf(one).version, created: 1, committed: 1, ...(from ? { botId: from } : {}), ...(kept.answer ? { answered: true } : {}) }
+            const row = { ...rest, place: this.placeOf(one.cursor), version: this.rootOf(one).version, created: 1, committed: 1, ...(from ? { botId: from } : {}), ...(kept.answer ? { answered: true } : {}) }
             return this.allowed === undefined ? row : { ...row, allowed: this.permits(row.memberId) && this.permits(row.askerId ?? row.memberId) }
           })
         return page

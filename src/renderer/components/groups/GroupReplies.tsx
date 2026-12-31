@@ -100,7 +100,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
   )
   const about = useCallback(
     (message: GroupDisplayMessage) =>
-      message.alsoInChannel ? <p className="group-also-in">Also in #{channel.name}</p> : null,
+      message.alsoInChannel ? <p className="group-row-note">Also in #{channel.name}</p> : null,
     [channel.name]
   )
 

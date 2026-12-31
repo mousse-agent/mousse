@@ -236,7 +236,8 @@ export function answerItems(message: GroupDisplayMessage, answers: RowAnswers | 
 }
 
 /** What a row says of its answer to who does not see it. */
-export function answerWords({ answer }: GroupDisplayMessage, group: People): string | undefined {
+export function answerWords({ answer, question }: GroupDisplayMessage, group: People): string | undefined {
+  if (question?.changed) return 'answered before the question was edited'
   if (answer?.state === 'changed') return 'answer changed'
   return answer?.state === 'chosen' && answer.message ? `answer from ${senderName(answer.message, group)}: ${groupLine(ownWords(answer.message))}` : undefined
 }
