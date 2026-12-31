@@ -2077,6 +2077,7 @@ export class MmsProfileServices {
     this.groups = new GroupService(this.profileId, this.homeDir, (reason) => {
       if (reason === 'list' && this.started && !this.requests.stopping) {
         this.groupResponders.wake()
+        this.channelHandoffs.recheck()
         void this.reportingElsewhere.refresh()
         this.reportingWithServer()
         this.scheduled.channels.ready()

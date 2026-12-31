@@ -68,7 +68,7 @@ export interface GroupRespondersDeps {
    * Work that its bots give to bots of other channels, and what comes back. It alone tells the owner's own questions from
    * those a bot asks under the owner's name. Absent: none is known as the owner's own.
    */
-  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done' | 'originOf'>
+  handoffs?: Pick<ChannelHandoffs, 'note' | 'take' | 'done' | 'originOf'> & Partial<Pick<ChannelHandoffs, 'recheck'>>
   /** Who reports to whom among this person's bots there (`ReportingLines.bounds`). Throws while that can't be read. */
   reporting?: (groupId: string) => ReportingBounds | undefined
   /** The bots this computer runs in that Group are not as they were: a window that shows them reads them again. */
@@ -1096,6 +1096,7 @@ export class GroupResponders {
       case 'revision':
         if (event.reason === 'revision' && BigInt(event.revision) > run.revision) run.revision = BigInt(event.revision)
         run.seen++
+        this.deps.handoffs?.recheck?.(run.kept.groupId)
         void this.recheck(run)
         void this.kick(run)
         return

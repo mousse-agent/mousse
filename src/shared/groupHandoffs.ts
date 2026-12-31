@@ -11,8 +11,11 @@ export type HandoffRequest = HandoffRoute & { id: string; digest: string; text: 
 export type GroupHandoffCalls = {
   /** `unreadable`: something is kept that can't be opened now. Nothing crosses then. */
   'groups.handoffs.read': [{ groupId: string }, { account?: string; routes: KeptHandoffRoute[]; requests: HandoffRequest[]; unreadable?: true }]
-  /** One yes sends this work once, after everything is checked again. */
+  /** One yes sends this work once, after everything is checked again. It needs the system's own check; a no does not. */
   'groups.handoffs.answer': [{ groupId: string; account: string; id: string; digest: string; allow: boolean }, Record<string, never>]
   /** Takes one route away, with the work under way on it. Without `id`: all of it, only while it can't be read. */
   'groups.handoffs.remove': [{ groupId: string; account: string; id?: string }, Record<string, never>]
 }
+export const GROUP_HANDOFF_METHODS = [
+  'groups.handoffs.read', 'groups.handoffs.answer', 'groups.handoffs.remove'
+] as const satisfies readonly (keyof GroupHandoffCalls)[]

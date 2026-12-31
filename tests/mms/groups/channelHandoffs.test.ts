@@ -33,7 +33,7 @@ class FakeGroup {
   sent = new Map<string, { channelId: string; text: string; mentions: string[]; messageId: string }>()
   before: (method: string) => unknown = () => undefined
   after: (method: string) => unknown = () => undefined
-  info = () => ({ groupId: GROUP, revision: this.revision, myMemberId: ME, members: [{ memberId: ME, name: 'Me', role: 'owner' as const }], bots: this.bots })
+  info = () => ({ channels: [...this.places.keys()].map((channelId) => ({ channelId })), groupId: GROUP, revision: this.revision, myMemberId: ME, members: [{ memberId: ME, name: 'Me', role: 'owner' as const }], bots: this.bots })
   /** What was written in a channel before. */
   history = new Map<string, string[]>()
   offers = ['groups.send.recoverable', 'groups.send.guarded']
@@ -504,12 +504,81 @@ describe('the task that stands for the work', () => {
     expect(await tasks()).toEqual([task])
   })
 
-  it('is left out when it may not be given any more once the work is out, which is not sent again', async () => {
-    manages = async () => refuse('not_in_line')
+  const missing = () => handoffs.missingIn(GROUP, [SITE.channelId, DESIGN.channelId, DESIGN.channelId])
+  const posts = () => group.list().filter((one) => one.channelId === DESIGN.channelId).length
+
+  it.each<[string, () => () => void]>([
+    ['refused', () => (manages = async () => refuse('not_in_line'), () => { manages = async () => GO })],
+    ['left to somebody else', () => (manages = async () => escalate('owner'), () => { manages = async () => GO })],
+    ['away at each try', () => {
+      const spy = vi.spyOn(targets!, 'create').mockRejectedValue(no('outcome_uncertain'))
+      return () => spy.mockRestore()
+    }]
+  ])('is known to be missing while making it is %s, also after a restart, and is one once that is over', async (_, fail) => {
+    const mend = fail()
+    const create = vi.spyOn(targets!, 'create')
     await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect([missing(), await tasks()]).toEqual([[DESIGN.channelId], []])
+    const tried = create.mock.calls.length
+    expect(tried).toBeLessThanOrEqual(3)
+    // No other work and no time tries it again, only word that something changed.
     await handoffs.kick(GROUP)
-    expect(await tasks()).toEqual([])
-    expect(group.list().map((one) => one.channelId)).toEqual([DESIGN.channelId])
+    expect(create).toHaveBeenCalledTimes(tried)
+    await handoffs.reconcile(GROUP)
+    expect(create.mock.calls.length).toBeGreaterThan(tried)
+    await restart()
+    await handoffs.reconcile(GROUP)
+    expect(missing()).toEqual([DESIGN.channelId])
+    create.mockRestore()
+    mend()
+    handoffs.recheck(GROUP)
+    await handoffs.kick(GROUP)
+    expect(await tasks()).toHaveLength(1)
+    expect((await tasks())[0]!.madeBy).toEqual({ botId: CEO.botId })
+    expect([missing(), posts()]).toEqual([[], 1])
+  })
+
+  it('stays missing when its giver may never give it, and is made for it by nobody else', async () => {
+    manages = async () => refuse('not_in_line')
+    const create = vi.spyOn(targets!, 'create')
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    await answer(asQuestion(DESIGN), 'Done')
+    await handoffs.reconcile(GROUP)
+    expect(missing()).toEqual([DESIGN.channelId])
+    expect(new Set(create.mock.calls.map(([by]) => by))).toEqual(new Set([CEO.botId]))
+    expect(posts()).toBe(1)
+    // Its channel is gone, and with it every summary it could be missing from.
+    group.places.delete(DESIGN.channelId)
+    await handoffs.reconcile(GROUP)
+    expect(missing()).toEqual([])
+  })
+
+  it('is one when it was made and the answer was lost, and says how the work ended', async () => {
+    const real = targets!.create.bind(targets!)
+    const spy = vi.spyOn(targets!, 'create').mockImplementation(async (by, item) => {
+      await real(by, item)
+      throw no('unavailable')
+    })
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect([missing(), (await tasks()).length]).toEqual([[DESIGN.channelId], 1])
+    spy.mockRestore()
+    await answer(asQuestion(DESIGN), 'Done')
+    await handoffs.reconcile(GROUP)
+    expect(await tasks()).toMatchObject([{ state: 'done' }])
+    expect([missing(), posts()]).toEqual([[], 1])
+  })
+
+  it('is missing in no channel before the Group has the message, and can not be told while the ledger is closed', async () => {
+    expect(missing()).toEqual([])
+    group.before = (method) => { if (method === 'groups.send') throw no('offline') }
+    await answer(question(CEO), block(DESIGN, 'Draw'))
+    expect(missing()).toEqual([])
+    const locked = new ChannelHandoffs({
+      groups: group as never, root, profileId: 'p1', owner: () => account, permit: async () => GO, mayRead: async () => true, mayCarry: async () => true, write: async () => undefined, on: true, runsHere: () => 'yes', codec: () => osVault('someone else')
+    })
+    expect(() => locked.missingIn(GROUP, [DESIGN.channelId])).toThrow()
+    account = undefined
+    expect(missing).toThrow()
   })
 
   /** Every item the shared tasks ever told of, which is all that a rollup or a check-in can hear. */
@@ -601,12 +670,14 @@ describe('the task that stands for the work', () => {
       return made
     })
     await answer(asQuestion(DESIGN), 'Done')
-    const [stale] = await tasks()
-    expect(stale).toMatchObject({ state: 'working', note: 'Half done' })
-    await handoffs.kick(GROUP)
-    await handoffs.kick(GROUP)
+    // Written once, though the word of it was lost: so it is not known to be up to date yet.
+    const [done] = await tasks()
+    expect(done).toMatchObject({ state: 'done', note: expect.stringContaining('Answered') })
+    expect(missing()).toEqual([DESIGN.channelId])
+    await handoffs.reconcile(GROUP)
     expect(calls).toBe(2)
-    expect(await tasks()).toMatchObject([{ state: 'done', revision: stale!.revision + 1 }])
+    expect(await tasks()).toEqual([done])
+    expect(missing()).toEqual([])
     // Trouble with the task posted nothing again.
     expect(group.list()).toHaveLength(2)
   })

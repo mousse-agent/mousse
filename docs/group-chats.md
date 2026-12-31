@@ -280,6 +280,9 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
 - **One shared task** stands for each piece of work, where the owner approved tasks. It is made only once the Group has the
   message, so work that is dropped leaves no title behind. It is done when the answer went back and blocked when none came.
   Its title is from the work, and it never holds the answer.
+  When it can't be made or kept up, the work stands and is not sent again. Mousse remembers the task as missing and tries
+  again when rights, reporting lines or people of the Group change, when it starts, and when the Groups can be reached
+  again. Only the bot that gave the work can make it. `missingIn` tells a summary which channels that concerns, and no more.
 - **Routes** are removed one at a time in the same settings, also offline. Work under way on it ends and no result is shown.
 - **Not answered:** a bot that says nothing for an hour, or was asked before Mousse restarted. The first channel is told.
 - **Both bots must run on this computer.** Another computer has no record of where the message comes from, and an older
