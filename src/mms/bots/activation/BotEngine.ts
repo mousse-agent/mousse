@@ -8952,7 +8952,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     // The thread's message this reply is, when its words are that message's (not an earlier turn's).
     const named = this.replyRows.get(key)
     this.replyRows.delete(key)
-    const replyRow = row.lane === 'chat' && named && text === named.text ? named : undefined
+    const replyRow = row.lane === 'chat' && named && text?.startsWith(named.text) ? named : undefined
     // The chat turn goes on after this (the owner wrote again, its model changed): its last reply is what they are told of.
     const goesOn = row.lane === 'chat' && row.status === 'running'
     // The questions a chat turn asked (`question_ask`) are in its reply: their words end it and their answers show with
@@ -10972,7 +10972,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   /** Whether the reply of `dispatch` has the turn's words. One posted before they came shows a card or a question alone. */
   private replySays(row: BotActivationRow, dispatch: BotDispatchRow, written: readonly BotTurnWords[]): boolean {
     const reply = this.store.message(`bm_${row.id}_d${dispatch.n}`)
-    return reply !== undefined && (reply.streamedAs !== undefined || written.some((words) => reply.text.includes(words.text)))
+    const last = written.at(-1)
+    // One of an older build names no row (`streamedAs`): it begins with the turn's last words.
+    return reply !== undefined && (reply.streamedAs !== undefined || (last !== undefined && reply.text.startsWith(last.text)))
   }
 
   private recoverWords(row: BotActivationRow, main: BotDispatchRow, run: RunRecord): string | undefined {
@@ -11022,9 +11024,9 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     const capped = run.status === 'failed' && isProviderTurnCap(run.outcome?.error)
     const late = dispatch.endedAt !== null && !this.pendingReplies.has(key) && !this.settling.has(row.id) && !this.heldAdvance.has(row.id)
     // Startup recovers no words of a stopped or paused turn whose end is on record, so they are in the chat before that: a
-    // crash until the executor hands them over loses none. Words with an applet wait for the executor.
+    // crash until the executor hands them over loses none. A turn cut short publishes no applet after its run ended.
     if (outcome.runOnly && ownerSideTurn(row) && (row.status === 'cancelled' || row.status === 'paused'))
-      this.postWritten(row, dispatch.n, this.host.threadWords?.(dispatch.threadId, run.runId) ?? [])
+      this.postWritten(row, dispatch.n, this.host.threadWords?.(dispatch.threadId, run.runId) ?? [], true)
     const text = this.settleWords(row, dispatch, run, outcome, late)
     if (dispatch.endedAt !== null) {
       // A capped turn's words that arrive after its end: its work already went on (its next message carries them), or

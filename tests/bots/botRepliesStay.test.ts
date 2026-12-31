@@ -39,6 +39,8 @@ function listen() {
   f.bots.events.on('message', (event: { botId: string; message: BotChatMessage }) => { if (event.botId === botId) told.push(event.message) })
 }
 
+/** A reply with an applet, as its runtime writes it. */
+const APPLET = `The sheet:\n\n\`\`\`mousse-applet\n${JSON.stringify({ schemaVersion: 1, title: 'Flat', description: 'Free', html: '<p>Free</p>', css: '', js: '' })}\n\`\`\``
 const now = () => new Date(f.clock.now).toISOString()
 let sent = 0
 async function owner(text: string) {
@@ -337,12 +339,14 @@ describe('a turn that is cut short', () => {
     for (const cut of [() => f.bots.service.chatStop(botId, undefined, 'local'), () => f.bots.pauseBot(botId)]) {
       const running = await turn((await owner('Plan?')).activationId!)
       running.says('Checking.')
+      running.says(APPLET)
+      running.steps()
       running.begins('Ten')
       await cut()
       f.runs.markTerminal(running.payload.runId, 'interrupted', { interruptedBy: 'user' })
       f.bots.settleRun(running.payload.runId)
       const kept = chat()
-      expect(kept.slice(-3)).toEqual(['O: Plan?', 'B: Checking. → Plan?', 'B: Ten (cut) → Plan?'])
+      expect(kept.slice(-4).map((line) => line.split('\n')[0])).toEqual(['O: Plan?', 'B: Checking. → Plan?', 'B: The sheet:', 'B: Ten (cut) → Plan?'])
       await f.restart({ crashed: true })
       expect(chat()).toEqual(kept)
     }
@@ -420,6 +424,8 @@ describe('a turn that is cut short', () => {
 describe('what an answer carries stays with it', () => {
   it.each(['late', 'after a crash'])('words that come %s stand beside the permission card shown without them', async (how) => {
     const running = await turn((await owner('Tidy my threads')).activationId!)
+    // A word the card's own title has too.
+    running.says('threads')
     running.says('May I tidy them?')
     f.bots.raiseWall(running.activationId, { dispatchN: 1, kind: 'gate', permission: { tool: 'threads' }, reason: 'Tidy' })
     f.runs.markTerminal(running.payload.runId, 'interrupted', { interruptedBy: 'bot_wall' })
@@ -429,9 +435,9 @@ describe('what an answer carries stays with it', () => {
     await flush()
     expect(chatOf(f, botId).at(-1)!.ask?.status).toBe('open')
     expect(rows('May I tidy them?')).toEqual([])
-    if (how === 'late') f.bots.settle(running.payload, { text: 'May I tidy them?', written: [{ messageId: 't-1-1', text: 'May I tidy them?', since: now() }] })
+    if (how === 'late') f.bots.settle(running.payload, { text: 'May I tidy them?', written: f.host.threadWords!(running.payload.threadId, running.payload.runId) })
     for (let start = 0; start < 2; start += 1) await f.restart({ crashed: true })
-    expect(rows('May I tidy them?')).toHaveLength(1)
+    expect([rows('threads'), rows('May I tidy them?')]).toEqual([[expect.anything()], [expect.anything()]])
     expect(chatOf(f, botId).filter((row) => row.ask)).toHaveLength(1)
   })
 
@@ -464,9 +470,8 @@ describe('what an answer carries stays with it', () => {
   })
 
   it('an applet is published as its turn ends: its reply posts whole then, still above the message sent after it', async () => {
-    const applet = `The sheet:\n\n\`\`\`mousse-applet\n${JSON.stringify({ schemaVersion: 1, title: 'Flat', description: 'Free', html: '<p>Free</p>', css: '', js: '' })}\n\`\`\``
     const running = await turn((await owner('Make a sheet')).activationId!)
-    running.says(applet)
+    running.says(APPLET)
     await owner('thanks')
     running.reads()
     expect(chat()).toEqual(['O: Make a sheet', 'O: thanks'])
@@ -478,11 +483,10 @@ describe('what an answer carries stays with it', () => {
   })
 
   it('words after a reply with an applet wait with it, so the chat reads in the order they were written', async () => {
-    const applet = `The sheet:\n\n\`\`\`mousse-applet\n${JSON.stringify({ schemaVersion: 1, title: 'Flat', description: 'Free', html: '<p>Free</p>', css: '', js: '' })}\n\`\`\``
     const running = await turn((await owner('Make a sheet')).activationId!)
     running.says('On it.')
     running.steps()
-    running.says(applet)
+    running.says(APPLET)
     running.steps()
     running.says('Now the rent.')
     running.steps()
