@@ -84,6 +84,7 @@ import { RunEngine } from './run/RunEngine'
 import type { BotEngine } from './bots/activation/BotEngine'
 import { pullRequestStateOf, wakeThreadState, type WakeThreadDeps } from './bots/wakeSources'
 import { RemoteWakeThreads } from './bots/remoteWakeThreads'
+import { RemoteWorkRuns } from './bots/remoteWorkRuns'
 import { isQualifiedId } from '../shared/threadRef'
 import { answeredAsJournalRow, answeredAsPreamble } from './bots/answeredAs'
 import { wakeEventLabel } from '../shared/bots/personal/wakes'
@@ -681,6 +682,14 @@ export class MmsProfileServices {
     ended: (threadId, ended) => this.personalBots?.threadRunEnded(threadId, ended)
   })
 
+  /** Follows the runs of bots' work on other computers, so each end reaches its bot (`RemoteWorkRuns`). */
+  private readonly remoteBotWork = new RemoteWorkRuns({
+    reads: () => this.orchestrator.remoteWakeSource().reads(),
+    computer: (node, remoteThreadId) => this.orchestrator.remoteWakeSource().describe(node, remoteThreadId).computer,
+    open: (jobId, runId) => this.personalBots?.openRemoteWork(jobId, runId),
+    ended: (work, end) => this.personalBots?.remoteWorkEnded(work, end)
+  })
+
   threadAnswerBot(botId: string) {
     const row = this.botStore?.registry(botId)
     if (!row || row.deletedAt) return undefined
@@ -1131,6 +1140,7 @@ export class MmsProfileServices {
       // One on another computer is followed there (`remoteBotWakes`) and answered from what was last seen there.
       wakeThread: (from, threadId, runId, settled) => isQualifiedId(threadId) ? this.remoteBotWakes.state(threadId, runId) : wakeThreadState(this.wakeThreadDeps((caller, id) => !('refused' in botThreadReach(this.orchestrator.mcpToolHost(), this.runEngine, caller, id))), from, threadId, runId, settled),
       remoteWakeThread: (threadId, starter) => this.remoteBotWakes.prime(threadId, starter),
+      followRemoteWork: (work) => this.remoteBotWork.follow(work),
       pullRequestState: (repo, number, fresh) => this.wakePullRequestState(repo, number, fresh),
       // The threads a bot started (`startedByBotHere`: from its threads now, or naming it), hidden ones too, and how each
       // stands: the bot is busy while any of them works. Of those done, only the ones not archived and updated in the last
@@ -3633,6 +3643,7 @@ export class MmsProfileServices {
     this.monitors.close()
     this.threadWakes.close()
     this.remoteBotWakes.stop()
+    this.remoteBotWork.stop()
     this.webhooksClosed = true
     if (this.webhookRetryTimer) clearTimeout(this.webhookRetryTimer)
     this.webhookRetryTimer = null

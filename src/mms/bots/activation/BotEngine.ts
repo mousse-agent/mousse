@@ -54,6 +54,7 @@ import { botIdentityLine, type BotFacePicture, type BotProfileFacts } from '../p
 import { BOT_COMMANDS_OPEN, BOT_HELD_POWER_TEXT, subagentHold, type BotHeldPower, type BotRuntimeHold, type BotSubagentHold } from '../../../shared/bots/personal/subagentHold'
 import type { BotAuthority, BotCheck, BotCheckDenied, BotMcpTool, BotOwnerWait, BotSubagents, BotSubagentView, BotThreadRole, BotThreads, BotWaitingFile, NormalisedCall, WallReason } from '../../../shared/bots/personal/authority'
 import { BOT_UPDATE_HOLD_MS, CUT_WORDS_MARK, launchedActive, type BotBrowserAskCard, type BotChatMessage, type BotChip, type BotError, type BotLaunchedThread, type BotPermissionItem, type BotThreadSender } from '../../../shared/bots/personal/chat'
+import type { RemoteWork, RemoteWorkEnd } from '../remoteWorkRuns'
 import { askWork, endedLine, jobAskerOf, jobStateOf, jobStep, runOwners, workOf, type JobThreadView, type RunOwner, type WorkClaim } from '../jobs'
 import { BOT_JOB_ENDED, jobLine, jobNoticeInput, jobNoticeLabel, relatedJobsLine, THREAD_MESSAGE_KEY_PREFIX, threadMessageInput, type BotJob, type BotJobState, type JobSetupFailure } from '../../../shared/bots/personal/jobs'
 import { threadLink } from '../../../shared/threadLink'
@@ -479,6 +480,8 @@ export interface BotEngineHost {
    * Absent: no wakes on threads on other computers here.
    */
   remoteWakeThread?(threadId: string, starter: Starter): Promise<WakeThreadState & { problem?: string }>
+  /** Follows the runs that do bots' work on other computers; each end comes back through `remoteWorkEnded`. */
+  followRemoteWork?(work: readonly RemoteWork[]): void
   /**
    * A pull request's state, read through a project of the owner's whose repository is `repo` ("owner/name"). `none` when
    * no project is; `problem` when it could not be read. `fresh`: as read from then on. Absent: no wakes on pull requests here.
@@ -14067,7 +14070,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       }
     },
     settle: (botId, from, launch, result) => {
-      const job = this.store.db.transaction(() => {
+      const attach = () => {
         if (!this.ownerAsks.settle(botId, launch.key, result)) return undefined
         if (result.uncertain || result.failure) return undefined
         const memory = this.host.ownerAskMemory
@@ -14085,7 +14088,14 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
           threadId: result.threadId, title: result.title ?? '', sent: result.sent, project: result.project, ownerAsk: launch.ask,
           key: launch.key, runId: result.runId
         })
+      }
+      const job = this.store.db.transaction(() => {
+        const attached = attach()
+        const row = attached && this.store.job(attached.jobId)
+        if (row && !row.endedAt && result.threadId && isQualifiedId(result.threadId) && result.runId) this.store.followRemoteRun(row, result.runId)
+        return attached
       })
+      this.host.followRemoteWork?.(this.remoteWork())
       this.changed({ botId })
       return job
     },
@@ -14242,6 +14252,41 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
   }
 
+  /** The bots' open work on other computers whose run there is known: what is followed (`BotEngineHost.followRemoteWork`). */
+  remoteWork(): RemoteWork[] {
+    return this.store.openJobs().flatMap((job) => {
+      const work = isQualifiedId(job.threadId) ? this.remoteWorkOf(job) : undefined
+      return work ? [work] : []
+    })
+  }
+
+  /** Work `jobId` while it is open and still waits for run `runId`. */
+  openRemoteWork(jobId: string, runId: string): RemoteWork | undefined {
+    const job = this.store.job(jobId)
+    const work = job && !job.endedAt && !this.store.registry(job.botId)?.deletedAt ? this.remoteWorkOf(job) : undefined
+    return work?.runId === runId ? work : undefined
+  }
+
+  private remoteWorkOf(job: BotJob): RemoteWork | undefined {
+    const runId = this.store.remoteRunOf(job)?.run ?? (job.ownerAsk ? this.ownerAsks.runOn(job.ownerAsk, job.threadId) : undefined)
+    return runId ? { jobId: job.id, threadId: job.threadId, runId, starter: this.starterOfId(job.activationId) } : undefined
+  }
+
+  /**
+   * The run that did a bot's work on another computer ended there: the bot is told as of a thread here, with what it
+   * replied. Nothing is told, and the job just ends, when a wake of the bot tells it of the same end, or for work handed
+   * on before Mousse followed such runs: its end may be weeks old.
+   */
+  remoteWorkEnded(work: RemoteWork, end: RemoteWorkEnd): void {
+    const job = this.store.job(work.jobId)
+    if (!job || !this.openRemoteWork(work.jobId, work.runId)) return
+    const since = this.store.remoteRunOf(job)?.at
+    const seen: JobThreadView = { ...end, title: job.title, runId: work.runId, elsewhere: true }
+    if (since !== undefined && !this.store.wakeTellsOf(job.botId, job.threadId, work.runId, since)) return this.stepJob(job, seen)
+    const line = endedLine(seen)
+    if (this.store.moveJob(job.id, job.state, end.status, line ? { line } : {})) this.changed({ botId: job.botId })
+  }
+
   /** Every job not ended looks at its thread: after a restart, and on each upkeep pass, so a missed change is caught. */
   private checkOpenJobs(): void {
     let jobs: BotJob[]
@@ -14251,6 +14296,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       return
     }
     for (const threadId of new Set(jobs.map((job) => job.threadId))) this.checkJobs(threadId)
+    this.host.followRemoteWork?.(this.remoteWork())
   }
 
   /**
@@ -14313,7 +14359,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
     }
     const next: BotJob = { ...job, state, ...(line ? { line } : {}), ...(seen.title?.trim() ? { title: jobLine(seen.title, 200) } : {}) }
     const told = BOT_JOB_ENDED.has(state) && seen.runId !== undefined && this.store.replyGiven(job.id, seen.runId)
-    const input = jobNoticeInput(next, state === 'running' || BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(told ? { told } : {}), ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
+    const input = jobNoticeInput(next, state === 'running' || BOT_JOB_ENDED.has(state) ? { result: seen.result, ...(told ? { told } : {}), ...(seen.elsewhere ? { elsewhere: true } : {}), ...(seen.setupFailure ? { setupFailure: seen.setupFailure } : {}), ...(seen.stoppedBy ? { stoppedBy: seen.stoppedBy } : {}) } : { asks: seen.asks, onHold: seen.status === 'on_hold' })
     const paused = registry.pausedReason === 'usage_limit'
     if (paused && state === 'running') return
     const activationId = newActivationId()

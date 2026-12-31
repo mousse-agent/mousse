@@ -1390,6 +1390,8 @@ type Param = string | number | null
 
 /** The `bot_memory_state` rows that tie an open job to its requests and runs (`BotStore.bindJob`): `job-binding:<job>:<key or run>`. */
 export const JOB_BINDING_KEY = 'job-binding:'
+/** `bot_memory_state`: the run on another computer a job follows and since when, `remote-work:<job>` (`BotStore.followRemoteRun`). */
+const REMOTE_WORK_KEY = 'remote-work:'
 
 /** The `bot_memory_state` rows that hold what a Group's turns were asked and said (`GroupWords`), by where it belongs. */
 export const GROUP_WORDS_PREFIX = 'group-words:'
@@ -2781,8 +2783,29 @@ export class BotStore {
     return !bound.length || (runId !== undefined && bound.some((entry) => entry.runId === runId))
   }
 
+  /** Job `job`, on another computer, follows run `runId` there from now on: its end is news for the bot. */
+  followRemoteRun(job: Pick<BotJob, 'id' | 'botId'>, runId: string): void {
+    this.run('INSERT INTO bot_memory_state(bot_id, key, value) VALUES(?, ?, ?) ON CONFLICT(bot_id, key) DO UPDATE SET value = excluded.value', job.botId, `${REMOTE_WORK_KEY}${job.id}`, JSON.stringify({ run: runId, at: this.now() }))
+  }
+
+  /** The run `followRemoteRun` kept for the job; undefined for work from before Mousse followed it. */
+  remoteRunOf(job: Pick<BotJob, 'id' | 'botId'>): { run: string; at: string } | undefined {
+    const value = this.get('SELECT value FROM bot_memory_state WHERE bot_id = ? AND key = ?', job.botId, `${REMOTE_WORK_KEY}${job.id}`)?.value
+    return value === undefined ? undefined : JSON.parse(String(value)) as { run: string; at: string }
+  }
+
+  /**
+   * Whether a wake of the bot tells it of thread `threadId`'s work handed on at `since`: one still waits on the thread's
+   * turn `runId` or on its being done, or one set since then fired with what the thread did.
+   */
+  wakeTellsOf(botId: string, threadId: string, runId: string, since: string): boolean {
+    return this.all("SELECT * FROM bot_reminders WHERE bot_id = ? AND wake = 1 AND status <> 'cancelled' AND json_extract(event_json, '$.threadId') = ?", botId, threadId).map(reminderOf).some((wake) =>
+      wake.event?.kind === 'thread' && wake.event.on !== 'archived' && (wake.event.runId === undefined || wake.event.runId === runId)
+      && (wake.fired ? wake.fired.kind === 'thread' && wake.createdAt >= since : wake.status === 'waiting'))
+  }
+
   private unbindJob(job: Pick<BotJob, 'id' | 'botId'>): void {
-    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND key >= ? AND key < ?', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`)
+    this.run('DELETE FROM bot_memory_state WHERE bot_id = ? AND ((key >= ? AND key < ?) OR key = ?)', job.botId, `${JOB_BINDING_KEY}${job.id}:`, `${JOB_BINDING_KEY}${job.id};`, `${REMOTE_WORK_KEY}${job.id}`)
   }
 
   /**

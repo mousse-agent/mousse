@@ -26,6 +26,8 @@ export interface JobThreadView {
   setupFailure?: JobSetupFailure
   /** With `status` `stopped`: who or what stopped its last run (`jobStopCauseOf`), when that is known. */
   stoppedBy?: BotJobStopCause
+  /** Set when it runs on another computer: that its subagents may still work there can't be seen from here. */
+  elsewhere?: true
   /** Once its turn ended: the run it ended with, which a notice of that end is issued for. */
   runId?: string
 }

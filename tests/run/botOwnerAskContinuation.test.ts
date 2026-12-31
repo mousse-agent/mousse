@@ -23,6 +23,7 @@ import { wakeThreads } from '../../src/mms/run/delegation/wake'
 import { jobStopCauseOf } from '../../src/shared/bots/personal/jobs'
 import { BOT_THREADS_NOT_OWNER_TEXT } from '../../src/shared/bots/personal/walls'
 import type { Thread } from '../../src/shared/types'
+import type { RemoteWork } from '../../src/mms/bots/remoteWorkRuns'
 import { botFixture, createBot, finish, flush, start, type BotFixture } from '../bots/botFixture'
 import { appToolRegistry, appTurn, fakeAppToolHost, refusalOf } from './appToolsFixture'
 
@@ -494,6 +495,100 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect((await finished.call('thread_send', { threadId, content: 'Now run the tests.' })).isError).toBeFalsy()
     expect(w.remoteSends).toHaveLength(4)
     expect(w.f.store.jobsOfOwnerAsk(w.botId, ask)).toHaveLength(1)
+  })
+
+  /** The owner's ask goes to a thread on the Mac, which starts a run there; what is followed there, as the host is told. */
+  async function onTheMac() {
+    const w = await world()
+    let followed: readonly RemoteWork[] = []
+    w.f.host.followRemoteWork = (work) => { followed = work }
+    const threadId = `${REMOTE_NODE}:t1`
+    const owner = await w.ownerTurn('Build it on the Mac.')
+    const [saved] = (await owner.call('asks_save', { asks: ['Build it on the Mac'] })).data!.asks as Array<{ ask: string }>
+    const send = async (turn: typeof owner, content: string) => { expect((await turn.call('thread_send', { threadId, ask: saved!.ask, content })).isError).toBeFalsy() }
+    await send(owner, 'Build it.')
+    const [job] = w.f.store.jobsOfOwnerAsk(w.botId, saved!.ask)
+    const notices = () => w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith('job:')).map((row) => (row.trigger as { input: string }).input)
+    return { w, threadId, owner, send, jobId: job!.id, notices, followed: () => followed }
+  }
+
+  it('the end of the bot\'s run on another computer reaches it once, with the reply, and for that run only', async () => {
+    const { w, threadId, owner, send, jobId, notices, followed } = await onTheMac()
+    expect(followed()).toEqual([{ jobId, threadId, runId: 'remote-run-1', starter: 'local' }])
+    // More work there before the first run ended: the job waits for the newer run.
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const more = await w.ownerTurn('Test it too.')
+    await send(more, 'Test it too.')
+    const [work] = followed()
+    expect(work).toMatchObject({ jobId, runId: 'remote-run-2' })
+    await finish(w.f, more.turn.payload, 'completed', { text: 'Sent.' })
+    w.f.bots.remoteWorkEnded({ ...work!, runId: 'remote-run-1' }, { status: 'done', result: 'Built.' })
+    expect(notices()).toEqual([])
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Built and tested.' })
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Built and tested.' })
+    await flush()
+    expect(notices()).toHaveLength(1)
+    expect(notices()[0]).toContain('Built and tested.')
+    expect(notices()[0]).toContain('can\'t see from here whether its subagents still work there')
+    expect(w.f.store.job(jobId)).toMatchObject({ state: 'done', line: 'Built and tested.' })
+    // Nothing is left to follow, or kept.
+    await w.f.bots.maintain()
+    expect(followed()).toEqual([])
+    expect(w.f.store.all("SELECT key FROM bot_memory_state WHERE key LIKE 'remote-work:%'")).toEqual([])
+  })
+
+  it.each(['still waiting', 'fired already'] as const)('a wake of the bot on that thread, %s, tells it of the end: the job ends without a notice', async (wake) => {
+    const { w, threadId, owner, jobId, notices, followed } = await onTheMac()
+    const now = new Date(w.f.clock.now).toISOString()
+    w.f.store.insertReminder({ id: 'rem_w', botId: w.botId, dueAt: new Date(w.f.clock.now + 3_600_000).toISOString(), text: 'Look at the build.', work: null, replyTo: null, createdAt: now, wake: true, event: { kind: 'thread', threadId, on: 'settled' }, starter: 'local' })
+    if (wake === 'fired already') w.f.store.run("UPDATE bot_reminders SET fired_json = ?, status = 'delivered' WHERE id = 'rem_w'", JSON.stringify({ kind: 'thread', status: 'completed' }))
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Built.' })
+    await flush()
+    expect(notices()).toEqual([])
+    expect(w.f.store.job(jobId)).toMatchObject({ state: 'done', line: 'Built.' })
+  })
+
+  it('a wake that was cancelled, or gave up waiting, tells nothing: the notice goes', async () => {
+    const { w, threadId, owner, notices, followed } = await onTheMac()
+    const now = new Date(w.f.clock.now).toISOString()
+    for (const [id, change] of [['rem_a', "status = 'cancelled'"], ['rem_b', `status = 'delivered', fired_json = '${JSON.stringify({ kind: 'ended', reason: 'expired' })}'`]]) {
+      w.f.store.insertReminder({ id: id!, botId: w.botId, dueAt: now, text: 'Look at the build.', work: null, replyTo: null, createdAt: now, wake: true, event: { kind: 'thread', threadId, on: 'settled' }, starter: 'local' })
+      w.f.store.run(`UPDATE bot_reminders SET ${change} WHERE id = ?`, id!)
+    }
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    w.f.bots.remoteWorkEnded(followed()[0]!, { status: 'done', result: 'Built.' })
+    await flush()
+    expect(notices()).toHaveLength(1)
+  })
+
+  it('work from before Mousse followed it ends quietly; followed again after a restart, newer work is still told', async () => {
+    const { w, owner, jobId, notices, followed } = await onTheMac()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const [work] = followed()
+    await w.f.restart()
+    let again: readonly RemoteWork[] = []
+    w.f.host.followRemoteWork = (next) => { again = next }
+    await w.f.bots.reconcileOnStartup()
+    await w.f.bots.maintain()
+    expect(again).toEqual([work])
+    // As an older build left it: no record of the run it follows but the ask's launch.
+    w.f.store.run("DELETE FROM bot_memory_state WHERE key LIKE 'remote-work:%'")
+    expect(w.f.bots.remoteWork()).toEqual([work])
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Built weeks ago.' })
+    await flush()
+    expect(notices()).toEqual([])
+    expect(w.f.store.job(jobId)).toMatchObject({ state: 'done', line: 'Built weeks ago.' })
+  })
+
+  it('a bot deleted meanwhile is told nothing, and its work is let go', async () => {
+    const { w, owner, notices, followed } = await onTheMac()
+    await finish(w.f, owner.turn.payload, 'completed', { text: 'Started.' })
+    const [work] = followed()
+    await w.f.bots.service.delete(w.botId, 'local')
+    expect(w.f.bots.openRemoteWork(work!.jobId, work!.runId)).toBeUndefined()
+    w.f.bots.remoteWorkEnded(work!, { status: 'done', result: 'Built.' })
+    expect(notices()).toEqual([])
   })
 
   it('a send there that was not confirmed keeps its row and key, and the next try reaches the same send', async () => {

@@ -2258,7 +2258,10 @@ export function threadTools(host: AppToolHost, engine: RunEngine, bots?: () => B
       // Who or what stopped it there, as that computer recorded it: a restart there is never told as the owner's Stop.
       const text = (value: unknown): string | undefined => typeof value === 'string' ? value : undefined
       const stoppedBy = jobStopCauseOf({ status: result.run.status, outcome: { interruptedBy: text(result.run.interruptedBy), restartCause: text(result.run.restartCause) } })
-      owner?.policy.remoteEnded(owner.botId, threadId, result.continuedFrom ?? result.run.runId, status, stoppedBy)
+      const endedRun = result.continuedFrom ?? result.run.runId
+      // This turn has the answer now: the notice of the same end goes with it.
+      if (owner) bots?.()?.host.resultRead?.(owner.botId, owner.activationId, { runId: endedRun })
+      owner?.policy.remoteEnded(owner.botId, threadId, endedRun, status, stoppedBy)
     }
     const needsInputCovered = result.status === 'needs_input' && mayNotify && result.run?.runId
       ? remoteNotificationFor(engine, host, ctx.caller.threadId, target, result.run.runId, result.continuedFrom, result.ancestorRunIds)
