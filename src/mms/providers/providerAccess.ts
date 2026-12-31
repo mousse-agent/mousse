@@ -22,7 +22,7 @@ export class ProviderRemovedError extends AppError {
 /** The calls `providerAccess` guards; `ProviderAuthService` knows keys, not which entries the profile lists. */
 export type ProviderCalls = Pick<
   ProviderAuthService,
-  'synthesizeSpeech' | 'transcribeAudio' | 'getSubscriptionUsage' | 'getUsage' | 'getProviderDisplayName' | 'getConfiguredProviders'
+  'synthesizeSpeech' | 'transcribeAudio' | 'getSubscriptionUsage' | 'getUsage' | 'getProviderDisplayName' | 'usageProviders'
 >
 
 /** What `providerAccess` asks the profile's instance map. */
@@ -71,7 +71,7 @@ export function createProviderAccess(auth: ProviderCalls, instances: ProfileInst
     },
     // A removed provider's usage is not read at all (no request is sent).
     usage: () => auth.getUsage((providerId) => !removed(providerId)),
-    usageSlots: () => auth.getConfiguredProviders().filter((provider) => !removed(provider.id) && !disabled(provider.id)).map((provider) => ({ id: provider.id, label: provider.label, authType: provider.authType, instanceId: piInstanceId(provider.id) })),
+    usageSlots: () => auth.usageProviders().filter((provider) => !removed(provider.id) && !disabled(provider.id)).map((provider) => ({ id: provider.id, label: provider.label, authType: provider.authType, instanceId: piInstanceId(provider.id) })),
     usageFor: async (providerId) => (removed(providerId) || disabled(providerId) ? undefined : (await auth.getUsage((id) => id === providerId)).providers[0])
   }
 }

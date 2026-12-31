@@ -116,6 +116,11 @@ html[data-acrylic='true'] .app .usage-rail-page {
   font-variant-numeric: tabular-nums;
 }
 
+/* An amount without a limit: no bar, so its figure takes the bar's column too. */
+.usage-window-meta.is-wide {
+  grid-column: 2 / -1;
+}
+
 .usage-window-used {
   flex: none;
   font-variant-numeric: tabular-nums;
@@ -390,6 +395,22 @@ html[data-theme='high-contrast'] .usage-stale-reason {
   min-width: 140px;
 }
 
+/* A virtual limit: a few digits, so the field and its buttons share one line of the popover. */
+.usage-limit-form {
+  padding: var(--space-4) 0;
+}
+
+.usage-limit-form .settings-input {
+  min-width: 96px;
+  height: var(--settings-control-h);
+  padding: 0 var(--space-8);
+  font-size: var(--settings-fs-small);
+}
+
+.usage-limit-form .settings-input::-webkit-inner-spin-button {
+  display: none;
+}
+
 .usage-proxy-error {
   flex-basis: 100%;
   font-size: var(--settings-fs-small);
@@ -420,6 +441,10 @@ html[data-theme='high-contrast'] .usage-stale-reason {
   gap: var(--space-8);
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+.usage-settings-hint {
+  margin: var(--space-4) 0 0;
 }
 
 /* Thinner bars: the summary strip's 7px, a table cell's 5px. */
@@ -635,7 +660,7 @@ html[data-theme='high-contrast'] .usage-stale-reason {
   margin-left: var(--space-4);
 }
 
-/* Other usage and Needs attention: compact lists under one header row each; a background, no border. */
+/* Needs attention: a compact list under one header row; a background, no border. */
 .usage-section {
   margin-top: var(--space-16);
   border-radius: var(--ui-card-radius);
@@ -795,10 +820,6 @@ html[data-theme='high-contrast'] .usage-stale-reason {
   font-variant-numeric: tabular-nums;
 }
 
-.usage-slim-bar {
-  width: 64px;
-}
-
 /* Needs attention reads quieter than the rest, the whole card at one strength whatever the pointer or the
    motion is doing. */
 .usage-section.is-dimmed {
@@ -869,7 +890,7 @@ html[data-theme='high-contrast'] .usage-stale-reason {
   }
 }
 
-/* A row's "…": there on hover or focus, and while its menu is open. */
+/* A row's or an API key card's "…": there on hover or focus, and while its menu is open. */
 .usage-row-menu-btn {
   display: inline-flex;
   align-items: center;
@@ -888,6 +909,8 @@ html[data-theme='high-contrast'] .usage-stale-reason {
 
 .usage-slim-row:hover .usage-row-menu-btn,
 .usage-slim-row:focus-within .usage-row-menu-btn,
+.usage-provider:hover .usage-row-menu-btn,
+.usage-provider:focus-within .usage-row-menu-btn,
 .usage-row-menu-btn[aria-expanded='true'] {
   opacity: 1;
 }
@@ -907,8 +930,9 @@ html[data-theme='high-contrast'] .usage-stale-reason {
   padding: 4px;
 }
 
-/* Hidden rows, shown on request: dimmed. */
-.usage-row-slot.is-hidden {
+/* Hidden rows and cards, shown on request: dimmed. */
+.usage-row-slot.is-hidden,
+.usage-provider.is-hidden {
   opacity: 0.5;
 }
 
