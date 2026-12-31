@@ -16,6 +16,7 @@ import { AudienceLine, PrivateReaders, ReaderRows, useServerAway } from './Group
 import { readerWords } from './readerWords'
 import { GroupApprovalCard } from './GroupApprovalCard'
 import { formatReplyQuote, GroupChatComposer, GroupTranscript, lastOwnWords, type ComposerPrivacy, type GroupDisplayMessage, type UnderMessage } from './GroupConversation'
+import { GroupMessageText } from './GroupMessageText'
 import { GroupRequestLine } from './GroupRequestLine'
 import { parseWireBotLook } from './groupBotLooks'
 import { canSendText, draftReply, draftText, draftTo, selectedIds, channelBots, type GroupReply } from './groupMentions'
@@ -473,7 +474,9 @@ function About({ view, message }: { view: GroupView; message?: GroupDisplayMessa
   return (
     <blockquote className="group-private-about" dir="auto">
       <strong>{name ?? 'Former member'}</strong>
-      <span>{message.text}</span>
+      <div className="group-message-text">
+        <GroupMessageText text={message.text} by="bot" />
+      </div>
     </blockquote>
   )
 }

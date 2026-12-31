@@ -100,7 +100,15 @@ loopback address still cannot issue a link.
 - The message being read stays in place when others arrive or are removed. New
   messages scroll into view only at the end of the channel, or after sending one
   from this window.
-- Send plain text with Enter or the send button. Shift+Enter adds a line break.
+- A message shows as formatted text (Markdown): bold, italic, struck out, code, lists,
+  quotes, links and tables. Marks nobody means as such stay as typed, such as
+  `my_file_v2.pdf`, `5*3*2`, `24. December` and `>5`. Copy gives the words as they were
+  written. Notifications and quotes show the words on one line, without marks.
+- The words come from other people and their bots, so showing them loads nothing from the
+  internet: a picture is a link, and links have no site icon. HTML shows as typed.
+  Diagrams, formulas and boxes such as `[!WARNING]` are not drawn. Only links to websites
+  can be pressed, and one whose words are not its address shows the site after them.
+- Send with Enter or the send button. Shift+Enter adds a line break.
   Messages must fit in 16 KiB of UTF-8 and contain at least one character
   outside Unicode White_Space. Valid text is sent without trimming or normalization.
   Admin-only channels hide the composer for members.

@@ -65,6 +65,14 @@ it('alerts a new message with its writer, Group and channel, and never by a call
   expect(t.request.mock.calls.map(([, method]) => method)).not.toContain('groups.open')
 })
 
+it('says what a message says without its marks, and keeps the marks of names and numbers', async () => {
+  const t = setup()
+  t.say(1, { text: '**Copy Corner**: [30 copies](https://shop.example)\n1. my_draft_v2.pdf' })
+  t.hear(1)
+  await t.settle()
+  expect(t.shown[0]!.body).toBe('Ana: Copy Corner: 30 copies 1. my_draft_v2.pdf')
+})
+
 it.each<[string, (t: ReturnType<typeof setup>) => void, number]>([
   ['the person’s own message, sent from another device', (t) => t.say(1, { memberId: 'me' }), 0],
   ['a message of the person’s own bot', (t) => t.say(1, { memberId: 'me', botId: 'bot' }), 1],
