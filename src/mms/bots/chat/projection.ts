@@ -669,7 +669,7 @@ export class BotChatProjection {
   }
 
   /** Whether a row is what a chat Group's turn was asked or said: that Group's alone, never shown in the private chat. */
-  ofGroup(row: { id: string; activationId?: string }): boolean {
+  ofGroup(row: { id: string; activationId?: string | null }): boolean {
     return isGroupMentionRow(row.id) || isGroupTurnKey((row.activationId && this.store.activation(row.activationId)?.idempotencyKey) || '')
   }
 
@@ -1074,7 +1074,7 @@ export class BotChatProjection {
       ? `${typeof approvalMetadata.actionTitle === 'string' ? approvalMetadata.actionTitle : typeof approvalMetadata.title === 'string' ? approvalMetadata.title : readableActionTitle(JSON.parse(String(approval!.target_json)).tool)} · ${typeof approvalMetadata.serverName === 'string' ? approvalMetadata.serverName : 'Your service'}`
       : String(approval?.text ?? 'Send this action?').split('\n')[0]
     const waitingOn = this.store.waitingQuestions(definition.id)
-    const chatQuestions = this.store.openChatQuestions(definition.id)
+    const chatQuestions = this.store.openChatQuestions(definition.id).filter((question) => !this.ofGroup(question))
     const held = this.store.heldChainSteps(definition.id)
     const chainHold = held[0] ? {
       holdId: held[0].holdId,

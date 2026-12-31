@@ -18,6 +18,7 @@ import { keepReplyCard } from '../../src/mms/bots/chat/replyCards'
 import { BOT_UPDATE_HOLD_MS, type BotChatMessage } from '../../src/shared/bots/personal/chat'
 import type { ChatMessage } from '../../src/shared/types'
 import { botFixture, chatOf, createBot, finish, flush, start, type BotFixture } from './botFixture'
+import { earlierMention, mentionId } from './earlierGroupTurns'
 
 let f: BotFixture
 let botId: string
@@ -410,4 +411,16 @@ describe('updates come after the answer', () => {
     await f.bots.deliverDueReminders()
     expect(chatOf(f, botId).at(-1)!.text).toContain('Take your pill')
   })
+})
+
+it.each(['question', 'permission'])('a Group’s %s stays out of the private chat and its open cards', async (kind) => {
+  const id = await earlierMention(f, botId, 'Private', mentionId('a'))
+  const { payload, prepared } = await start(f, id)
+  if (kind === 'question') f.bots.askOwner(botId, id, [{ spec: { question: 'Which?', choices: [{ label: 'A' }, { label: 'B' }], other: false } }])
+  else prepared.authority.escalate!({ permission: { tool: 'threads' }, reason: 'Check' })
+  await finish(f, payload, 'completed', { text: 'Group reply' })
+  await f.restart({ crashed: true })
+  expect(chat()).toEqual([])
+  expect(f.bots.service.summary(botId).state).not.toBe('needs_you')
+  expect(f.bots.service.openMessages(botId)).toEqual([])
 })
