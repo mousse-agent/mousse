@@ -192,6 +192,7 @@ import { responderAnswerState, responderModels } from './groups/bots/responderMo
 import { ChannelReads } from './groups/access/ChannelReads'
 import { ChannelRollups } from './groups/rollups/ChannelRollups'
 import { rollupReply } from './groups/rollups/rollupModel'
+import { rollupTasks } from './groups/rollups/rollupTasks'
 import { ScheduledRollups } from './groups/rollups/ScheduledRollups'
 import { createSecretCodec } from './providers/secretCodec'
 import { ChannelHandoffs } from './groups/handoffs/ChannelHandoffs'
@@ -2221,6 +2222,10 @@ export class MmsProfileServices {
       rollups: new ScheduledRollups({
         rollups: this.channelRollups,
         label: ({ instanceId, model }) => rollupModels.list().find((m) => m.instanceId === instanceId && m.model === model)?.label,
+        tasks: rollupTasks({
+          homes: (groupId, channelId) => this.groupResponders.homes(groupId, channelId),
+          list: (botId, query) => this.groupTargets.list(botId, query)
+        }),
         root: join(this.homeDir, 'groups', 'rollups'),
         codec: createSecretCodec
       })

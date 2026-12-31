@@ -363,6 +363,16 @@ projects can report to their department, and departments to the CEO's channel:
 - Mousse posts it only while everyone who reads this channel may read each of the others: its members, and the owners of
   bots in it. It reads that from the Group before the model gets a message and again right before the summary goes out.
   Otherwise nothing is posted and the schedule pauses until you resume it.
+- The Group's server takes the summary only while the Group is as it was at that last check (`expectedRevision`). When it
+  changed, nothing was posted, and Mousse checks again and sends the same words, a few times at once. After that the
+  summary waits like one whose Group can't be reached: until the list of Groups or the account changes, Mousse starts
+  again, or its next time comes. A change inside a Group alone does not wake it. Where the client or the server can't
+  promise this, no other channel is read and that time is skipped.
+- It also tells the targets and tasks of those channels: what changed since the last summary, and what is still blocked.
+  Mousse writes that part, not the model. It is read with the rights of your bots that answer in this channel, so it holds
+  only what a setup's card let them tell there. Without such a bot or view the summary has messages alone. It is read
+  right before each try to send. Words of an earlier try that tell of something the bot may not read any more are never
+  sent again. When the tasks can't be read, the summary says so (`rollupTasks.ts`).
 - Each channel has the same share of the limit, and its own place where the next summary goes on.
 - A channel's summary of itself is left out, as its messages are read anyway. One that came up from another channel is
   read, so what a project reports reaches those above its department. Schedules of yours that would sum each other up in
