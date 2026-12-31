@@ -33,9 +33,9 @@ type Progress = { through?: Through; tasks?: ToldItems; last?: Last }
 /**
  * A summary of other channels has a `draft` first: what the model wrote. Its `text` is made from that and the targets and
  * tasks right before it goes out, and is then the one that every try sends. `shown`: the items in it. `cut`: it is not
- * what an earlier try sent, as that one told of something that may not be told any more.
+ * what an earlier try sent, as that one told of something that may not be told any more. `from`: the channels it was made of.
  */
-type Last = { at: string; through: Through; text?: string; draft?: Draft; told?: ToldItems; shown?: string[]; cut?: true }
+type Last = { at: string; from?: readonly string[]; through: Through; text?: string; draft?: Draft; told?: ToldItems; shown?: string[]; cut?: true }
 type Draft = { channels: string[]; messages: number; partial?: true; model: string; body: string }
 
 export type RollupWords = { text: string } | { nothing: true }
@@ -74,7 +74,8 @@ export class ScheduledRollups {
    */
   async words(jobId: string, at: string, request: RollupRequest & { from?: readonly string[] }, names: Pick<RollupNames, 'channel' | 'owner'>, still: () => boolean): Promise<RollupWords | { drafted: true }> {
     const progress = this.load(jobId)
-    if (progress.last?.at === at) {
+    // Words of other channels than it reads now were checked for those, not for these: they are never sent again.
+    if (progress.last?.at === at && String(progress.last.from) === String(request.from)) {
       const { draft, text } = progress.last
       if (draft) return { drafted: true }
       if (text !== undefined) return { text }
@@ -91,7 +92,7 @@ export class ScheduledRollups {
       const draft: Draft = 'nothing' in rollup
         ? { channels: [], messages: 0, model: label, body: '' }
         : { channels: rollup.channels, messages: rollup.messages, model: label, body: rollup.text, ...(rollup.partial ? { partial: true as const } : {}) }
-      this.save(jobId, { ...progress, last: { at, through, draft } })
+      this.save(jobId, { ...progress, last: { at, from, through, draft } })
       return { drafted: true }
     }
     const rollup = await this.deps.rollups.create(own, this.over.signal, { after: typeof before === 'string' ? before : undefined, still })
@@ -110,7 +111,7 @@ export class ScheduledRollups {
   async ready(jobId: string, at: string, { groupId, channelId, from }: { groupId: string; channelId: string; from: readonly string[] }, names: RollupNames): Promise<RollupWords> {
     const progress = this.load(jobId)
     const { last } = progress
-    if (last?.at !== at || !last.draft) throw refusal('storage_unavailable')
+    if (last?.at !== at || !last.draft || String(last.from) !== String(from)) throw refusal('storage_unavailable')
     const { draft, text: before, shown = [] } = last
     if (before !== undefined && !shown.length) return { text: before }
     let now: RollupItems | undefined
@@ -138,7 +139,7 @@ export class ScheduledRollups {
     this.save(jobId, {
       ...progress,
       last: {
-        at, through: last.through, draft, text,
+        at, from, through: last.through, draft, text,
         // Every item that was read counts as shown: the count of those that did not fit tells of them too.
         ...(now && tasks ? { told: { version: now.version, channels: [...new Set(now.items.map((item) => item.channelId))] }, shown: now.items.map((item) => item.itemId) } : {}),
         ...(before === undefined ? {} : { cut: true as const })

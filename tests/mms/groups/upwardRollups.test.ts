@@ -209,6 +209,21 @@ describe('posted once', () => {
     expect(read.slice(1)).toEqual([[['site', 'Said meanwhile']]])
   })
 
+  it('sends no words of a channel that was taken out of it before the retry', async () => {
+    await due()
+    group.before = (method) => { if (method === 'groups.send') throw no('unavailable') }
+    await scheduler.tickNow()
+    group.before = () => undefined
+    // Ann may not read that channel any more, so its owner takes it out.
+    group.channels[DESIGN]!.memberIds = [ME]
+    const { id, revision } = await only()
+    await schedules.saveRollup(change({ change: { id, revision }, from: [SITE] }))
+    scheduler.channels.ready()
+    await scheduler.tickNow()
+    expect(read).toEqual([[['design', 'The logo is done'], ['site', 'The page is live']], [['site', 'The page is live']]])
+    expect(group.posts).toEqual([expect.stringMatching(/^Scheduled summary of #site for [^]*Summary 2/)])
+  })
+
   it('waits when one channel can’t be reached, and sums up all of them later', async () => {
     await due()
     group.before = (method, { channelId }) => { if (method === 'groups.history' && channelId === SITE) throw no('disconnected') }
