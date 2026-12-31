@@ -1485,3 +1485,80 @@ describe('the waiting sound', () => {
     expect(mocks.waits.on).toBe(true)
   })
 })
+
+describe('speech that began over a reply that then went quiet', () => {
+  async function askFirst(): Promise<VoiceSession> {
+    const s = await start()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('First question.')
+    frames(12, 0.9)
+    frames(25, 0)
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First question.']))
+    await turned()
+    expect(s.snapshot.state).toBe('thinking')
+    return s
+  }
+
+  async function replyPlays(s: VoiceSession): Promise<void> {
+    chat.reply('Let me look at that right now.', 'reply-1')
+    audio.onPlaying?.()
+    await afterFlush()
+    expect(s.snapshot.state).toBe('speaking')
+  }
+
+  it('is heard and sent once when the reply goes quiet before the speech is long enough to interrupt it', async () => {
+    const s = await askFirst()
+    await replyPlays(s)
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('Not that one.')
+    // Confirmed as speech (5 frames), but short of the quarter second that interrupts a playing reply.
+    frames(5, 0.9)
+    expect(s.snapshot.state).toBe('speaking')
+    audio.onIdle?.()
+    await vi.waitFor(() => expect(s.snapshot.state).toBe('hearing'), { timeout: 2_000 })
+    frames(25, 0)
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First question.', 'Not that one.']), { timeout: 1_500 })
+    // The reply it was said over does not play again.
+    const speakers = mocks.startStreamingSpeaker.mock.calls.length
+    chat.reply('Let me look at that right now. More of it.', 'reply-1')
+    expect(mocks.startStreamingSpeaker.mock.calls.length).toBe(speakers)
+  })
+
+  it('still drops a sound too short to be speech that began over the reply (the speakers\' own echo)', async () => {
+    const s = await askFirst()
+    await replyPlays(s)
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('No.')
+    frames(3, 0.9)
+    audio.onIdle?.()
+    await vi.waitFor(() => expect(s.snapshot.state).toBe('thinking'), { timeout: 2_000 })
+    frames(25, 0)
+    await turned()
+    expect(sentWords()).toEqual(['First question.'])
+  })
+
+  it('sends nothing when muted before the reply went quiet', async () => {
+    const s = await askFirst()
+    await replyPlays(s)
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('Should not send.')
+    frames(5, 0.9)
+    s.setMuted(true)
+    audio.onIdle?.()
+    await turned()
+    frames(25, 0)
+    await turned()
+    expect(s.snapshot.state).toBe('muted')
+    expect(track.enabled).toBe(false)
+    expect(sentWords()).toEqual(['First question.'])
+  })
+
+  it('is heard and sent once when a spoken notice ends under it', async () => {
+    const s = await askFirst()
+    chat.setStatus({ stalled: 'paused' })
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    await turned()
+    mocks.transcribeLocalSamples.mockResolvedValueOnce('Use the backup option.')
+    frames(5, 0.9)
+    notices[0]!.finish()
+    await vi.waitFor(() => expect(s.snapshot.state).toBe('hearing'), { timeout: 2_000 })
+    frames(25, 0)
+    await vi.waitFor(() => expect(sentWords()).toEqual(['First question.', 'Use the backup option.']), { timeout: 1_500 })
+  })
+})
