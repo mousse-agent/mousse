@@ -121,8 +121,8 @@ export class ChannelSchedules implements ScheduledChannelRunner {
   /** By job, how often the occurrence due at `at` could not reach its Group. */
   private readonly tried = new Map<string, { at: string; times: number }>()
 
-  /** By job, the occurrence that is held for its bot, and until when. */
-  private readonly held = new Map<string, { at: string; until: number; timer: NodeJS.Timeout }>()
+  /** By job, the occurrence that is held for its bot. `over`: it was held long enough. */
+  private readonly held = new Map<string, { at: string; over: boolean; timer?: NodeJS.Timeout }>()
   /** Since when a bot here can have listened. */
   private readonly began: number
 
@@ -258,6 +258,7 @@ export class ChannelSchedules implements ScheduledChannelRunner {
     }
     const { jobs } = this.deps
     if (!(input.paused ? jobs.pause(input.id) : jobs.resume(input.id, 'local'))) throw refusal('not_found')
+    if (input.paused) this.unhold(input.id)
     return {}
   }
 
@@ -290,17 +291,19 @@ export class ChannelSchedules implements ScheduledChannelRunner {
 
   // ---------- a run ----------
 
-  /** Whether an occurrence still waits for its bot. `GroupResponders` tells when that bot listens; the timer only ends the wait. */
+  /** Whether an occurrence still waits for its bot. `GroupResponders` tells when that bot listens. Only the timer ends the wait: the clock can be set back or forward meanwhile. */
   private holds(jobId: string, at: string): boolean {
-    let hold = this.held.get(jobId)
-    if (hold?.at !== at) {
-      this.unhold(jobId)
-      const timer = setTimeout(() => this.deps.jobs.ready(), HOLD_MS + 100)
-      timer.unref()
-      hold = { at, until: this.now() + HOLD_MS, timer }
-      this.held.set(jobId, hold)
-    }
-    return this.now() < hold.until
+    const before = this.held.get(jobId)
+    if (before?.at === at) return !before.over
+    this.unhold(jobId)
+    const hold: { at: string; over: boolean; timer?: NodeJS.Timeout } = { at, over: false }
+    hold.timer = setTimeout(() => {
+      hold.over = true
+      this.deps.jobs.ready()
+    }, HOLD_MS)
+    hold.timer.unref()
+    this.held.set(jobId, hold)
+    return true
   }
 
   private unhold(jobId: string): void {
