@@ -5616,6 +5616,10 @@ async function dispatchOwnedMethod(ctx: HandlerContext, method: string, params: 
     }
     case 'providers.speechConnections': {
       requireSpeechOwner(ctx)
+      // The local Settings page follows provider events. Routed reads still refresh the other computer.
+      if (isObject(params) && params.view === 'cached') {
+        return ctx.mms.providerAuth.speechConnections(ctx.mms.harness?.listedLlmProviders({ kind: 'device' }) ?? [])
+      }
       await ctx.mms.providerAuth.init()
       return ctx.mms.providerAuth.speechConnections((await ctx.mms.harness?.llmProviders({ kind: 'device' })) ?? [])
     }

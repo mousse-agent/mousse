@@ -71,9 +71,10 @@ describe.skipIf(process.platform === 'win32')('a new profile', () => {
     expect((await shown(other)).entries).toEqual({ claude: 'signed_in' })
 
     // Neither provider listing (including bot eligibility) may start checks on a Settings visit.
-    const context = { mms: other, globalSequence: () => 0 } as unknown as HandlerContext
+    const context = { mms: other, connection: { clientType: 'gui' }, globalSequence: () => 0 } as unknown as HandlerContext
     const options = async (view?: string) => (await dispatchMethod(context, 'settings.getOptions', { view }) as { options: import('../src/shared/settings').SettingsOptions }).options
     const full = await options()
+    const connections = await dispatchMethod(context, 'providers.speechConnections', {})
     expect(full.llmProviders.length).toBeGreaterThan(0)
     const checks = vi.spyOn(other.harness!, 'llmProviders')
     const snapshots = vi.spyOn(other.harness!.instances, 'snapshots')
@@ -82,6 +83,7 @@ describe.skipIf(process.platform === 'win32')('a new profile', () => {
       expect(cached.llmProviders).toEqual(full.llmProviders)
       expect(cached.botProviders).toEqual(full.botProviders)
       expect((await options('speech')).voiceModels).toEqual(full.voiceModels)
+      expect(await dispatchMethod(context, 'providers.speechConnections', { view: 'cached' })).toEqual(connections)
       expect(checks).not.toHaveBeenCalled()
       expect(snapshots).not.toHaveBeenCalled()
     } finally {
