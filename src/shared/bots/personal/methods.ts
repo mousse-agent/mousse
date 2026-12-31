@@ -315,7 +315,7 @@ export interface BotsPersonalV2Api {
      */
     result: { messages: BotChatMessage[]; live?: { activationId: string; chip?: BotChip; status?: string }; stale?: true; open?: BotChatMessage[] }
   }
-  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true; questionId?: string }; result: { message: BotChatMessage } }
+  'bots.chat.send': { params: { botId: string; text: string; attachments?: BotChatAttachment[]; clientRequestId: string; replyTo?: string; spoken?: true }; result: { message: BotChatMessage } }
   'bots.chat.stop': { params: { botId: string; activationId?: string }; result: Record<string, never> }
   /** Stops one piece of work (or a scheduled run) of the bot; the chat goes on. `stopped` is false when it had ended. */
   'bots.work.stop': { params: { botId: string; workId: string }; result: { stopped: boolean } }
@@ -361,10 +361,11 @@ export interface BotsPersonalV2Api {
    */
   'bots.chainHold.answer': { params: { botId: string; holdId: string; answer: 'continue' | 'stop' }; result: { sent: number; stopped: number; failed: number } }
   /**
-   * The owner's tap on one of a question's answers (`choice`), or their answers to a card of a thread's questions
-   * (`answers`, one per question in its order, sent together: docs/plans/owner-answer-relay.md).
+   * The owner's answer to one question, given on it: a tap on one of its answers (`choice`), their own words (`text`), or
+   * their answers to a card of a thread's questions (`answers`, one per question in its order, sent together:
+   * docs/plans/owner-answer-relay.md).
    */
-  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
+  'bots.questions.answer': { params: { botId: string; questionId: string; choice?: string; text?: string; answers?: BotCardAnswer[]; clientRequestId: string }; result: { message: BotChatMessage; question?: BotChatMessage } }
   /**
    * The owner's Skip on a question in the chat's needs-you slot: it closes with no answer (or the bot's named default),
    * and what asked carries on. `question`: its bubble as it is now ("Skipped").

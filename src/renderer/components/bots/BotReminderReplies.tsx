@@ -31,5 +31,5 @@ export function BotReminderReplies({ reminder, onSnooze }: {
     { label: `Tomorrow ${botGroupTime(tomorrow.toISOString())}`, choice: 'tomorrow' }
   ] as const
   return <BotQuestionReplies question={{ questionId: 'snooze', status: 'open', choices: choices.map(({ label }) => ({ label })), other: false }}
-    onAnswer={(label) => onSnooze(choices.find((item) => item.label === label)!.choice)} onOther={() => {}} />
+    onAnswer={(answer) => onSnooze(choices.find(({ label }) => 'choice' in answer && label === answer.choice)!.choice)} />
 }

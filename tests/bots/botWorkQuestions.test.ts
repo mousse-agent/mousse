@@ -184,6 +184,24 @@ describe('work that asks', () => {
     expect(f.store.listActivations(botId).filter((row) => row.lane === 'chat')).toHaveLength(chatTurns + 1)
   })
 
+  it('one reply to the message that asked several answers them all: the work goes on once, told each question and the reply once', async () => {
+    const DAY = 'Which day suits you?'
+    const { workId } = await handOff('Flat hunt', 'several')
+    const work = await start(f, workId)
+    await tool('question_ask', work.prepared, work.payload.threadId, { questions: [FLATS, { question: DAY, choices: ['Saturday', 'Sunday'] }] })
+    const bubble = chatOf(f, botId).find((message) => message.questions && message.activationId === workId)!
+    await endTurn(work)
+    const chatTurns = f.store.listActivations(botId).filter((row) => row.lane === 'chat').length
+    const words = 'Flat B, and\nSunday if they can'
+    await f.bots.service.chatSend({ botId, text: words, clientRequestId: 'both', replyTo: bubble.id })
+    await flush()
+    expect(chatOf(f, botId).find((message) => message.id === bubble.id)?.questions?.map((question) => question.status)).toEqual(['answered', 'answered'])
+    expect(f.store.listActivations(botId).filter((row) => row.lane === 'chat')).toHaveLength(chatTurns)
+    const prompt = mainDispatches(workId).at(-1)!.prompt.text
+    expect(prompt).toContain(`1. "${FLATS.question}"\n2. "${DAY}"\nTheir reply: ${words}. Carry on where you left off.`)
+    for (const once of [FLATS.question, DAY, 'Sunday if they can']) expect(prompt.split(once)).toHaveLength(2)
+  })
+
   it('Skip carries the work on without an answer: it hears it was skipped, and nothing is written as the owner’s', async () => {
     const { workId, work, questionId } = await workThatAsks()
     await endTurn(work)

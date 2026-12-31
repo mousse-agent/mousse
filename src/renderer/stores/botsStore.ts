@@ -357,7 +357,7 @@ interface BotsState {
   answerAction(botId: string, actionId: string, digest: string, answer: 'send' | 'not_now'): Promise<BotActionRefusal | null>
   /** The owner's Continue or Stop on what the bot holds for them (`BotSummary.chainHold`). Rejects with why it did nothing. */
   answerChainHold(botId: string, holdId: string, answer: 'continue' | 'stop'): Promise<void>
-  answerQuestion(botId: string, questionId: string, choice: string | BotCardAnswer[]): Promise<boolean>
+  answerQuestion(botId: string, questionId: string, answer: BotCardAnswer | BotCardAnswer[]): Promise<boolean>
   /** Skip in the needs-you slot: the question closes with no answer; true once it went through. */
   skipQuestion(botId: string, questionId: string): Promise<boolean>
   /**
@@ -1433,9 +1433,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
       let attempt: (() => Promise<BotChatMessage>) | undefined
       try {
         const files = await Promise.all(attachments.map(attachmentOf))
-        // "Other…" under one of the questions a message asked together says which one the words answer.
-        const sendOptions = { ...(options?.spoken ? { spoken: true as const } : {}), ...(replyTo?.questionId ? { questionId: replyTo.questionId } : {}) }
-        attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(Object.keys(sendOptions).length ? [sendOptions] as const : []))
+        attempt = () => bots().send(botId, text, admission.clientRequestId, files, replyTo?.id, ...(options?.spoken ? [{ spoken: true as const }] as const : []))
         // Sent again with the same request id while no answer comes, and ended in a bounded time (`botSendRetry.ts`).
         // A message with files is sent again only after an attempt failed, never beside one still going up.
         const message = settleSent(owner, botId, shown, previews, await sendUntilSettled(admission.clientRequestId, attempt, { overlap: files.length === 0 }))
@@ -1585,12 +1583,12 @@ export const useBotsStore = create<BotsState>((set, get) => {
         if (owner === epoch) { void get().loadChat(botId); void get().refresh() }
       }
     },
-    async answerQuestion(botId, questionId, choice) {
+    async answerQuestion(botId, questionId, answer) {
       const owner = epoch
       set({ error: null })
       try {
-        // A tap is sent once: a second tap while it is on its way is the component's to hold off.
-        const { message, question } = await bots().answerQuestion(botId, questionId, choice, crypto.randomUUID())
+        // An answer is sent once: a second one while it is on its way is the component's to hold off.
+        const { message, question } = await bots().answerQuestion(botId, questionId, answer, crypto.randomUUID())
         if (owner !== epoch) return false
         putMessages(botId, question ? [question, message] : [message])
         void get().refresh()
@@ -1716,7 +1714,7 @@ export const useBotsStore = create<BotsState>((set, get) => {
         return { memoryOpen: null, drafts: { ...state.drafts, [botId]: insertQuoteToken(draft, draft.length, draft.length, token).value } }
       })
       window.requestAnimationFrame(() => {
-        const field = document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')
+        const field = document.querySelector<HTMLTextAreaElement>('.bot-input-area .composer-input')
         field?.focus()
         field?.setSelectionRange(field.value.length, field.value.length)
       })

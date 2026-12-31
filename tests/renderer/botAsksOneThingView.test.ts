@@ -163,12 +163,33 @@ it('answers picked for a card and not sent yet are there again after another thi
   expect(pick('Shapes')!.getAttribute('aria-pressed')).toBe('true')
 })
 
+it('words typed under a question and not sent yet are there again after another thing, and another chat, was looked at', async () => {
+  await openChat([owner(1), waits(3, 'Is the tile right?', 'Looks good'), waits(4, 'Keep the old name?', 'Keep it')])
+  const field = () => slot().querySelector<HTMLTextAreaElement>('.bot-answer textarea')!
+  const other = async () => {
+    await act(async () => more()!.click())
+    await act(async () => rows()[0]!.querySelector<HTMLButtonElement>('.bot-needs-you-row')!.click())
+    await settle()
+  }
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field(), 'Only for'); field().dispatchEvent(new Event('input', { bubbles: true })) })
+  await other()
+  expect(field().value).toBe('')
+  await other()
+  expect(field().value).toBe('Only for')
+  await act(async () => root.render(null))
+  await act(async () => root.render(createElement(ChatWorkspace)))
+  await act(async () => useChatsStore.getState().openBot('pip'))
+  await settle()
+  if (slot().querySelector('.bot-needs-you-words')?.textContent !== 'Keep the old name?') await other()
+  expect(field().value).toBe('Only for')
+})
+
 it('a row\'s own button answers it from the list, which stays open for the next', async () => {
   await openChat([owner(1), waits(3, 'Is the tile right?', 'Looks good'), waits(4, 'Keep the old name?', 'Keep it'), waits(5, 'Ship it?', 'Ship')])
   await act(async () => more()!.click())
   await act(async () => rows()[0]!.querySelector<HTMLButtonElement>('.bot-needs-you-quick')!.click())
   await settle()
-  expect(fake.calls).toContainEqual(['answerQuestion', 'pip', 'q_4', 'Keep it'])
+  expect(fake.calls).toContainEqual(['answerQuestion', 'pip', 'q_4', { choice: 'Keep it' }])
   expect(rows().map((row) => row.textContent)).toEqual(['Is the tile right?Looks good'])
 })
 
