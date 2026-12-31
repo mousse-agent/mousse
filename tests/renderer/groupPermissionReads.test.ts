@@ -258,10 +258,12 @@ it('asks for the approvals at once where no channel is open, and else after its 
   const shown = (target?: object) => act(async () => useGroupsStore.setState({ chat: { store } as never, target: (target ?? null) as never, view: null }))
   await shown({ groupId: 'atlas', channelId: 'design' })
   await act(async () => root.render(createElement(Cards)))
-  expect(asked).toBe(0)
-  read = { group }
-  await act(async () => told.forEach((listener) => listener()))
-  expect(asked).toBe(1)
+  // Those of the channel before it do not count.
+  for (const [channelId, times] of [['general', 0], ['design', 1]] as const) {
+    read = { group, channel: { channelId } }
+    await act(async () => told.forEach((listener) => listener()))
+    expect(asked).toBe(times)
+  }
   await act(async () => root.render(null))
   read = undefined
   permissions.resetPermissions()

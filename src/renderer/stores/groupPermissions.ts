@@ -401,7 +401,7 @@ export function useGroupRead<M extends GroupPermissionMethod>(method: M, input: 
 
 const never = () => () => {}
 /**
- * The messages come first. True once those of the Group on screen, as it is now, are there, or where none are shown:
+ * The messages come first. True once those of the channel on screen, as its Group is now, are there, or where none are shown:
  * in its settings. Until then nobody asks what works there, or in another Group (`groupId`, none for what is of all).
  * Nobody waits where none is open, and the others not for one that can't be read now.
  */
@@ -412,10 +412,12 @@ function useMessagesIn(groupId: string | undefined): boolean {
   const target = useGroupsStore((s) => s.target)
   const unread = useGroupsStore((s) => !!s.channelError)
   const failed = useGroupPermissions((s) => !!target && s.failed === target)
+  const channel = useGroupsStore((s) => (s.target ? s.target.channelId : s.view?.channel.channelId))
   const there = useSyncExternalStore(chat?.store.subscribe ?? never, () => {
     if (!chat) return true
     const { read, told } = chat.store.getState()
-    return !!read && read.group.groupId === open && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
+    // Those of the channel before it do for one whose own can't be read.
+    return !!read && read.group.groupId === open && (read.channel.channelId === channel || unread || failed) && !(told?.groupId === open && BigInt(told.revision) > BigInt(read.group.revision))
   })
   return there || settings || open === undefined || (open !== groupId && (unread || failed))
 }
