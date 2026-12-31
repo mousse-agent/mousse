@@ -19,7 +19,6 @@ import { claudeCodeDriver, type SettingsResolver } from '../../src/mms/harness/d
 import { instanceEnv } from '../../src/mms/harness/env'
 import { createHarnessGateway, type HarnessGatewayEvent } from '../../src/mms/harness/gateway'
 import { InstanceVault } from '../../src/mms/harness/vault'
-import { InstanceVault } from '../../src/mms/harness/vault'
 import { UserQuestionService } from '../../src/mms/orchestrator/UserQuestionService'
 import { ClaudeSubscriptionProviderService } from '../../src/mms/harness/vendors/claude/ClaudeSubscriptionProviderService'
 import { LoginSession } from '../../src/mms/providers/LoginSession'
