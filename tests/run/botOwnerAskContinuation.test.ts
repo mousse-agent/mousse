@@ -402,10 +402,13 @@ describe('continuing an owner ask (issue #2541)', () => {
   })
 
   it.each([
-    ['while its subagent works', 'in the same turn', true],
-    ['while its subagent works', 'after that turn failed', true],
-    ['with nothing more to come', 'in the same turn', false]
-  ] as const)('a reply the bot reads with thread_wait %s, the end %s', async (_name, when, goesOn) => {
+    ['while its subagent works', 'in the same turn', 'subagents'],
+    ['while its subagent works', 'after that turn failed', 'subagents'],
+    ['while its subagent waits for a person', 'in the same turn', 'needs_input'],
+    ['while its subagent is on hold', 'in the same turn', 'on_hold'],
+    ['with nothing more to come', 'in the same turn', undefined]
+  ] as const)('a reply the bot reads with thread_wait %s, the end %s', async (_name, when, status) => {
+    const goesOn = status !== undefined
     const w = await world()
     const { ask, threadId, firstRun, jobId } = await launched(w)
     const { runs } = w.f
@@ -414,7 +417,7 @@ describe('continuing an owner ask (issue #2541)', () => {
     // As in production (`jobThreadIn`): the turn ended, and a subagent of the thread still works.
     w.f.host.jobThread = (id, run) => {
       const seen = jobThread(id, run)
-      return seen?.status === 'done' && task && runs.delegations.get(task)?.status === 'running' ? { ...seen, status: 'subagents' } : seen
+      return seen?.status === 'done' && task && runs.delegations.get(task)?.status === 'running' ? { ...seen, status: status! } : seen
     }
     const reader = await w.ownerTurn('How is it going?')
     if (goesOn) {
@@ -429,13 +432,16 @@ describe('continuing an owner ask (issue #2541)', () => {
     expect.soft(read.text.includes('not finished')).toBe(goesOn)
     await w.jobEnded(threadId)
     const notices = () => w.f.store.listActivations(w.botId).filter((row) => row.idempotencyKey.startsWith(`job:${jobId}:`))
-    expect(notices()).toHaveLength(1)
+    // One tells of the reply; one more, that a person is waited for, runs whatever was read.
+    const ofReply = () => notices().filter((row) => (row.trigger as { issued?: { run?: string } }).issued?.run === firstRun)
+    expect(ofReply()).toHaveLength(1)
+    expect(notices()).toHaveLength(status === 'needs_input' || status === 'on_hold' ? 2 : 1)
     await finish(w.f, reader.turn.payload, when === 'after that turn failed' ? 'failed' : 'completed', { text: 'A reviewer looks at it.' })
     await flush()
     // The reply it read is told again only when the turn that read it came to nothing.
-    expect(notices()[0]!.status === 'cancelled').toBe(when === 'in the same turn')
+    expect(ofReply()[0]!.status === 'cancelled').toBe(when === 'in the same turn')
     if (goesOn) {
-      expect(w.f.store.job(jobId)?.state).toBe('running')
+      expect(w.f.store.job(jobId)?.endedAt).toBeFalsy()
       // The subagent ends, and the thread has nothing to add.
       runs.delegations.publish(runs.delegations.get(task!)!, { runStatus: 'completed', text: 'Fine.' } as never)
       await w.jobEnded(threadId)

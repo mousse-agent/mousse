@@ -3358,7 +3358,7 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
   }
 
   /**
-   * Whether work of the bot that ended its turn on run `runId` here goes on, as its subagents still work: as its job sees
+   * Whether work of the bot that ended its turn on run `runId` here goes on, as its subagents still work or wait for a person: as its job sees
    * it, which its notices tell of, so other people's work in the thread never counts. A job that ended was told of, or is.
    */
   private workGoesOn(botId: string, runId: string): boolean {
@@ -3370,7 +3370,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       const work = seen && this.workOn(threadId)
       return seen !== undefined && jobs.some((job) => {
         const own = this.jobSeen(job, seen, work)
-        return own?.status === 'subagents' && (own.runId === undefined || own.runId === runId)
+        if (!own || BOT_JOB_ENDED.has(jobStateOf(own.status) ?? 'running')) return false
+        return own.runId === undefined ? this.store.jobFollows(job, runId) : own.runId === runId
       })
     } catch {
       // Not known: the end is told, once more at worst.
