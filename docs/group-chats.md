@@ -260,6 +260,11 @@ or a schedule of theirs, can begin it. Work never returns to a bot it went throu
 - **The work is written apart** (`ChannelHandoffs.write`). The bot's answer was made with all that the bot reads, so not a
   word of it is kept or passed on: it only picks bots, one time each. A separate request to its model, without tools, memory,
   instructions or an earlier session, writes the work from the question and the other channel's own messages.
+- **The bot that made the Group** for its owner (`GroupCreators`) has the owner's say over this. In answer to the owner's own
+  question it gives work to any of their bots there, without a route, a line or a yes, and writes the words itself, also
+  for people who can't read what it read. Exactly the words it puts there cross. Its say is checked again right before the
+  post; words that were kept are dropped once it ended. No bot it gives work to has it, and nobody else who asks it does.
+  A result comes back to it only under the rules below. The rest of this list is for every other bot.
 - **The question counts** only when everyone in the other channel may read where it was asked. An owner's question can be
   private too, and agreeing to a route is no yes to what is asked later. Otherwise the work is refused, and the owner is told
   to give the words in that channel. The question's words are never kept on disk: work that was not written before Mousse
