@@ -107,20 +107,6 @@
       ],
       "claimedAt": "2026-12-31T14:36:19.432Z",
       "expiresAt": "2026-12-31T16:36:19.432Z"
-    },
-    {
-      "task": "phone-asks-for-a-bot",
-      "session": "pc-0db3bc-840bfd",
-      "machine": "pc-0db3bc",
-      "branch": "phone-asks-for-a-bot",
-      "paths": [
-        "src/mms/groups/runtime/phoneRequests.ts",
-        "src/mms/groups/runtime/phoneList.ts",
-        "src/shared/bridge/phoneGroups.ts",
-        "src/mms/groups/GroupService.ts"
-      ],
-      "claimedAt": "2026-12-31T15:19:54.904Z",
-      "expiresAt": "2026-12-31T17:19:54.904Z"
     }
   ]
 }
