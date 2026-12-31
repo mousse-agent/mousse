@@ -91,7 +91,7 @@ const qa = {
   post: () => {
     clearInterval(streaming)
     for (const listener of events.updated) listener({ threadId: 'home1', message: { id: 'r1', role: 'assistant', content: streamed, timestamp: AT, streaming: false } } as never)
-    post({ seq: 161, id: 'm161', at: AT, author: 'bot', kind: 'text', text: streamed.trim(), chips: [], activationId: 'act1' })
+    post({ seq: 161, id: 'm161', at: AT, author: 'bot', kind: 'text', text: streamed.trim(), chips: [], activationId: 'act1', streamedAs: 'r1' })
     render(idle)
   },
   /** The posted reply: whether it is the live bubble's own element, and its top. */
