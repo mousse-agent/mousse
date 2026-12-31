@@ -432,6 +432,10 @@ agents' schedule tools, Automations and your other devices do not reach it. The 
   lets the bot answer. When you or the bot lost the channel, the schedule pauses until you resume it. When only admins can
   post, nobody may ask the bot yet, or someone else is signed in, that one time is skipped.
 - The message's ID comes from the schedule and the time it was due, so a restart or a lost answer never posts it twice.
+- After Mousse starts, a bot answers only what is asked once it listens in its channel. A question that is due before that is
+  held until the bot listens, for at most 2 minutes. Then it is posted all the same, and the list says that the bot may not
+  have answered. It says so too when Mousse stopped right after it had posted a question. A bot that another computer runs
+  is not waited for, as this one can't tell.
 - A Group that cannot be reached is tried again when the connection or the Groups change, or at the next time.
 - Leaving or deleting the Group deletes its schedules on this computer (`src/mms/groups/schedules/ChannelSchedules.ts`).
 
