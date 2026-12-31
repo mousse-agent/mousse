@@ -23,14 +23,13 @@ import { providerComputers } from '../../lib/netDevices'
 import { useComputersStore } from '../../lib/computers'
 import { showToast } from '../ui/Toast'
 import { CopyButton } from '../../chat/components/agent-elements/copy-button'
-import { ReadAloudButton } from '../../readAloud/ReadAloudButton'
 import type { SpeechAttachments } from '../../readAloud/speechText'
 import { withDraftAppended } from '../../hooks/useThreadQueue'
 import { useMotionScale } from '../../lib/motion'
 import { watchOffscreen } from '../../lib/offscreenMotion'
 import { BotFace, type BotFaceState } from './face/BotFace'
 import type { VoiceSessionState } from '../../voice/VoiceSession'
-import { BubbleTime, clampBotTools, DayLine, ReplyButton, useReclampOpenTools, WorkedToggle } from './BotBubbleParts'
+import { BubbleTime, DayLine, ReplyButton, WorkedToggle } from './BotBubbleParts'
 import { BotSettingsLine } from './BotSettingsLine'
 import { BotSteps } from './BotSteps'
 import { KeepSelection } from '../../lib/transcriptSelection'
@@ -42,7 +41,8 @@ import { copiedLinkText } from '../../../shared/linkPreview'
 import { BotAppletPane, BotMessageApplets, type BotOpenApplet } from './BotApplets'
 import { shownApplets } from '../../../shared/bots/personal/remoteApplets'
 import { BotPictureActions, BotReplyMedia } from './BotReplyMedia'
-import { BotReactionBadge, BotReactionBar } from './BotReactions'
+import { BotReactionBadge } from './BotReactions'
+import { BotMessageMenu } from './BotMessageMenu'
 import { messageFiles, replyImages } from './botReplyImages'
 import { firstPreviews, previewFiles } from './botFileKinds'
 import { BotFilePreviews, BotSameFilesContext, type BotSameFiles } from './BotFilePreviews'
@@ -615,8 +615,8 @@ function ownWords(row: BotChatMessage, answering: boolean): BotChatMessage {
  * A bot's message as a messenger shows it in a one-to-one chat: a bubble on the left, with no face or name (the header
  * says who it is), the time in its corner. A report reads as any reply that quotes the request; a list of keys and
  * values reads as a small card; the files it names are chips, its pictures a picture message above its words (the
- * ones a tool handed it among them). Every chip of its work folds behind "Worked for", none dropped. Read aloud, Copy and
- * Reply show beside it on hover; its applets sit under it; an open ask is quick replies under it. A message another of
+ * ones a tool handed it among them). Every chip of its work folds behind "Worked for", none dropped. An arrow in its
+ * corner opens its menu (`BotMessageMenu`); its applets sit under it; an open ask is quick replies under it. A message another of
  * the owner's bots sent it reads as in a group chat: that bot's face beside the bubble, its name on top, its colour.
  */
 const BotMessage = memo(
@@ -672,8 +672,6 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
   const pictures = shownImages.length > 0
   // The owner's reaction: one per message, set, replaced or removed here; the bot is told on its next chat turn.
   const react = (emoji: string | null) => void store().react(bot.id, message.id, emoji)
-  // After a pick the bar goes, and stays gone while the pointer stays on the message; the focus goes to the bubble.
-  const [reacted, setReacted] = useState(false)
   const bubble = useRef<HTMLDivElement>(null)
   const article = useRef<HTMLElement>(null)
   const leaving = live?.leaving
@@ -682,26 +680,15 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
   const resize = useEasedHeight(bubble, wasLive.current, followHere)
   useGrowIn(article, Boolean(live) && !inPlace, followHere)
   useFoldAway(article, leaving, followHere)
-  // The tools hang off the bubble's right edge: beside a wide bubble they move left, inside the transcript.
-  const tools = useRef<HTMLSpanElement>(null)
-  // Its time on its last line where that line has room (bubbleTime.ts), clear of its tools when they sit inside. Before
-  // the bubble's new height is read: a time still on a line of its own counts as 18 px the bubble then loses again.
-  useBubbleTime(bubble, tools)
+  // Its time on its last line where that line has room (bubbleTime.ts). Before the bubble's new height is read: a time
+  // still on a line of its own counts as 18 px the bubble then loses again.
+  useBubbleTime(bubble)
   // After every change of a bubble that was live (its posted message replacing its live words among them).
   // Not while its steps open or close, which move it themselves: it only learns the height they leave it.
   const stepsMoving = useRef(false)
   useLayoutEffect(() => { if (wasLive.current) resize(stepsMoving.current) })
-  const picked = () => {
-    setReacted(true)
-    bubble.current?.focus({ preventScroll: true })
-  }
-  // A service without reactions (an older one) shows no bar; nor does a bot whose computer is away.
-  // While a picture's menu is open, the tools beside the bubble step aside for it.
-  const [menuOpen, setMenuOpen] = useState(false)
-  const clampTools = () => { if (tools.current) clampBotTools(tools.current) }
   const stepsMove = (moving: boolean) => {
     stepsMoving.current = moving
-    clampTools()
     if (!moving) resize(true)
   }
   // Another bot's message shows its words alone: who sent it is its name and face, not a header.
@@ -720,7 +707,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
     }
   }, [applets, shownImages.length, shownFiles.length])
   const line = <div className="bot-message-line">
-    <div ref={bubble} tabIndex={-1} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
+    <div ref={bubble} data-mousse="assistant-message" className={`bot-bubble${pictures ? ' has-media' : ''}${pictures && !words && !lostChips.length && !cards ? ' is-media-only' : ''}`}>
       {from && <span className="bot-from-name">
         {senderName(from, sender)}
         {from.offered && <span className="bot-from-meta">{from.computer ? ` on ${from.computer}` : ''} · sent by you</span>}
@@ -729,7 +716,7 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
         <ThreadChip botId={bot.id} threadId={chatThreadId(fromThread.threadId, bot.id, remote, false)} sender={fromThread} />
       </div>}
       {quoted && <BotReplyQuote botId={bot.id} quote={message.replyTo!} botName={bot.name} source={asked} />}
-      <BotReplyMedia images={shownImages} pictures={message.pictures} onMenuOpen={setMenuOpen} />
+      <BotReplyMedia images={shownImages} pictures={message.pictures} />
       {live ? <BotTurnBody botId={bot.id} botName={bot.name} live={live} activationId={message.activationId} onSize={resize} follow={followHere} /> : message.action ? <BotActionCard card={message.action} botId={bot.id} botName={bot.name} messageId={message.id} readOnly compact /> : message.actionSentAt ? <p className="bot-question-settled" role="note" data-find-text data-message-id={message.id} data-part-index="0">Sent · <time dateTime={message.actionSentAt}>{botGroupTime(message.actionSentAt)}</time></p> : words && <BotMessageFold id={message.id} measureKey={words} expanded={expanded} onToggle={onToggleExpand}><div className="bot-find-text" data-find-text data-message-id={message.id} data-part-index="0" data-read-aloud-key={`bot:${message.id}`} data-read-aloud-alias={message.activationId ? `bot-voice:${bot.id}:${message.activationId}` : undefined}><BotMarkdown text={words} className="bot-markdown" messageId={message.author === 'bot' ? message.id : undefined} pictures={message.pictures} /></div></BotMessageFold>}
       {cards && <BotCards cards={cards} botId={bot.id} messageId={row.id} seq={row.seq} at={row.at} remote={remote} />}
       {lostChips.length > 0 && <p className="bot-picture-chips">{lostChips.map((image) => <BotPathChip key={image.key} path={image.path!} />)}</p>}
@@ -744,23 +731,12 @@ function BotMessage({ bot, message: row, onAction, settled, quote, quiet, starts
       </div>}
       {hasSteps && <BotStepsFold open={stepsOpen} bubble={bubble} onMove={stepsMove}><BotSteps rail botId={bot.id} chips={steps} commands={commands} /></BotStepsFold>}
       {message.reaction && <BotReactionBadge emoji={message.reaction} onRemove={() => { if (!away) react(null) }} />}
+      {/* While its bot's computer is away there is nothing to react to or answer. */}
+      {!live && <BotMessageMenu speechKey={`bot:${message.id}`} botId={bot.id} words={words} attachments={readAloudAttachments} copied={copied} reaction={message.reaction} {...(away ? {} : { onReact: react, onReply: () => onReply(message) })} />}
     </div>
-    {/* As beside a thread's reply: read it aloud, copy it as written, reply to it. Anchored to the bubble's lower
-        right edge and taking no width of its own, so the bubble is as wide with them as without. */}
-    {!live && <span ref={tools} className="bot-message-tools">
-      {!away && <BotReactionBar current={message.reaction} onReact={react} onPicked={picked} onFocus={() => setReacted(false)} />}
-      <span className="bot-message-actions">
-        {(words || readAloudAttachments) && (
-          <ReadAloudButton speechKey={`bot:${message.id}`} markdown={words} botId={bot.id} attachments={readAloudAttachments} />
-        )}
-        {copied && <CopyButton text={copied} />}
-        {!away && <ReplyButton onReply={() => onReply(message)} />}
-      </span>
-    </span>}
   </div>
-  return <article ref={article} className={`chat-participant-message from-agent bot-message${from ? ' is-from-bot' : ''}${quiet ? ' is-quiet' : ''}${starts ? ' is-group-start' : ''}${reacted ? ' is-react-quiet' : ''}${message.reaction ? ' has-reaction' : ''}${menuOpen ? ' is-menu-open' : ''}${live ? ' bot-turn' : wasLive.current ? ' was-live' : ''}`} {...(live ? {} : { 'data-message-id': message.id, 'data-turn-key': message.id })}
-    style={from ? { '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(sender?.look).colour] } as CSSProperties : undefined}
-    onMouseEnter={clampTools} onFocus={clampTools} onMouseLeave={reacted ? () => setReacted(false) : undefined}>
+  return <article ref={article} className={`chat-participant-message from-agent bot-message${from ? ' is-from-bot' : ''}${quiet ? ' is-quiet' : ''}${starts ? ' is-group-start' : ''}${message.reaction ? ' has-reaction' : ''}${live ? ' bot-turn' : wasLive.current ? ' was-live' : ''}`} {...(live ? {} : { 'data-message-id': message.id, 'data-turn-key': message.id })}
+    style={from ? { '--from-colour': BOT_COLOUR_HEX[normalizeBotLook(sender?.look).colour] } as CSSProperties : undefined}>
     {/* As in a group chat: the sender's face at the foot of its bubble. */}
     {from ? <div className="bot-from-row"><BotFace look={sender?.look ?? DEFAULT_BOT_LOOK} state="idle" size={28} view="head" still className="bot-from-face" />{line}</div> : line}
     {saved && <button type="button" className="bot-memory-tag" title="Open it in Memory" onClick={() => store().openMemory(bot.id, saved.title?.startsWith('Put away:\n') ? saved.highlight?.replace(/ · put away \d+$/, '') : saved.highlight)}>
@@ -1524,7 +1500,6 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     return () => window.removeEventListener(SECFORM_OPEN_EVENT, open)
   }, [bot.id])
   const transcript = useRef<HTMLDivElement>(null)
-  useReclampOpenTools(transcript)
   const messages = chat?.messages ?? EMPTY
   // What the bot is doing now, as its service decided it: the chat's one live bubble stands for its lead (its chat turn,
   // or the job the owner asked for), with "+N more" for the rest. Nothing runs on a computer that is away.
@@ -1831,6 +1806,12 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
     store().setReplyingTo(bot.id, { ...quoteOf(message), ...(questionId ? { questionId } : {}) })
     window.requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('.bot-input-area textarea')?.focus())
   }, [bot.id, store])
+  // Only a posted message, and none while the bot's computer is away: where its menu has Reply.
+  const replyToRow = (row: Element) => {
+    const message = unreachable ? undefined : byId.get(row.getAttribute('data-message-id') ?? '')
+    if (message) reply(message)
+    return Boolean(message)
+  }
   // Up in an empty composer brings back the owner's last message, as in a thread.
   const lastPrompt = useCallback(() => [...pending, ...messages].reverse().find((message) => message.author === 'owner' && message.text)?.text, [pending, messages])
   // The preview steps through every picture of this chat that has loaded, read only when one opens.
@@ -2022,7 +2003,7 @@ export function BotChatView({ bot }: { bot: BotSummary }) {
       </header>
       {find.barProps && <div className="bot-find-anchor"><FindInThreadBar {...find.barProps} /></div>}
       <div className="bot-transcript-area">
-      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={() => {
+      <div data-mousse="transcript" className="chat-transcript" data-applet-scroller data-quote-source data-speech-bot={bot.id} {...replyOnDoubleClick(replyToRow)} ref={transcript} role="log" aria-label={`${bot.name} messages`} onScroll={() => {
         const { following, down } = scroll.onScroll()
         measure()
         // Back at the end, only the newest rows are drawn again; away from it, the rows drawn hold still. A scroll up

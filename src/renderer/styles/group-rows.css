@@ -132,10 +132,8 @@
   border-radius: 7px;
   color: var(--text-secondary);
 }
-.group-row-tools > button,
-.group-row-tools > .bot-react-bar {
+.group-row-tools > button {
   opacity: 1;
-  pointer-events: auto;
 }
 /* Copy and Read aloud bring a fainter colour of their own. */
 .group-row-tools > button svg {

@@ -48,6 +48,10 @@ window.addEventListener('unhandledrejection', (event) => errors.push(String(even
 const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()))
 const transcript = () => document.querySelector<HTMLElement>('.bot-conversation .chat-transcript')!
 const article = (id: string) => document.querySelector<HTMLElement>(`[data-message-id="${id}"]`)!
+const arrow = (id: string) => article(id).querySelector<HTMLElement>('.bot-message-arrow')!
+const middle = (element: Element) => { const box = element.getBoundingClientRect(); return { x: Math.round(box.left + box.width / 2), y: Math.round(box.top + box.height / 2) } }
+/** Whether the pointer finds a button from corner to corner. */
+const found = (button: Element) => { const box = button.getBoundingClientRect(); return [0.15, 0.5, 0.85].every((part) => button.contains(document.elementFromPoint(box.left + box.width * part, box.top + box.height * part))) }
 let width = 0
 /** The bot as the chat is given it: its chat's turn running once `qa.typing` starts one. */
 let shownBot = bot
@@ -65,9 +69,9 @@ function render(px: number) {
     await useBotsStore.getState().loadChat(bot.id)
   },
   render,
-  /** A fresh chat at `px`: no reply's tools keep a move from an earlier step. */
+  /** A fresh chat at `px`: nothing open from an earlier step. */
   remount: (px: number) => { shownBot = bot; flushSync(() => root.render(<></>)); render(px) },
-  ready: () => MESSAGES.every((message) => article(message.id)?.querySelector('.bot-bubble, .bot-you-bubble')) && WIDE.every((id) => article(id).querySelector('.bot-message-tools button')),
+  ready: () => MESSAGES.every((message) => article(message.id)?.querySelector('.bot-bubble, .bot-you-bubble')) && WIDE.every((id) => article(id).querySelector('.bot-message-arrow')),
   frames: async (count: number) => { for (let index = 0; index < count; index++) await frame() },
   /** The middle of a reply's bubble, in page pixels, for a real pointer move. */
   point: (id: string) => { article(id).scrollIntoView({ block: 'center' }); const box = article(id).querySelector('.bot-bubble')!.getBoundingClientRect(); return { x: Math.round(box.left + 40), y: Math.round(box.top + box.height / 2) } },
@@ -77,18 +81,30 @@ function render(px: number) {
     for (let index = 0; index < 2; index++) await frame()
     await Promise.all(article(id).getAnimations({ subtree: true }).map((move) => move.finished))
   },
-  /** With them open: whether they are under the time, and whether the pointer finds a step's Open and each tool from corner to corner. */
+  /** How far a reply's time it worked is from its bubble's left. */
+  stepsFrom: (id: string) => Math.round(article(id).querySelector('.bot-worked')!.getBoundingClientRect().left - article(id).querySelector('.bot-bubble')!.getBoundingClientRect().left),
+  /** With them open: whether they are under the time, and whether the pointer finds a step's Open. */
   openedSteps: (id: string) => {
-    const found = (button: HTMLElement) => { const box = button.getBoundingClientRect(); return [0.15, 0.5, 0.85].every((part) => button.contains(document.elementFromPoint(box.left + box.width * part, box.top + box.height * part))) }
     const steps = article(id).querySelector<HTMLElement>('.bot-steps-fold')!
+    return { under: steps.getBoundingClientRect().top >= article(id).querySelector('.bot-worked')!.getBoundingClientRect().bottom, open: Array.from(steps.querySelectorAll('.bot-step-open'), found) }
+  },
+  /** The middle of a reply's arrow (with the pointer on it, it shows) and of the open menu's "+". */
+  arrow: (id: string) => { article(id).scrollIntoView({ block: 'nearest' }); return middle(arrow(id)) },
+  more: () => middle(document.querySelector('.row-menu [aria-label="More reactions"]')!),
+  /** A reply's open menu: whether it is inside the transcript and beside the bubble, what of it (and the arrow) the pointer does not find, and where the focus is. */
+  menu: (id: string) => {
+    const panel = document.querySelector<HTMLElement>('.row-menu')
+    if (!panel) return null
+    const box = panel.getBoundingClientRect(), lane = transcript().getBoundingClientRect()
+    const buttons = [...panel.querySelectorAll('button')]
     return {
-      under: steps.getBoundingClientRect().top >= article(id).querySelector('.bot-worked')!.getBoundingClientRect().bottom,
-      open: Array.from(steps.querySelectorAll<HTMLElement>('.bot-step-open'), found),
-      tools: Array.from(article(id).querySelectorAll<HTMLElement>('.bot-message-actions button'), found)
+      buttons: buttons.length,
+      inside: box.left >= lane.left && box.right <= lane.right && box.top >= lane.top && box.bottom <= lane.bottom,
+      beside: box.left >= article(id).querySelector('.bot-bubble')!.getBoundingClientRect().right,
+      missed: [arrow(id), ...buttons].filter((button) => !found(button)).map((button) => button.getAttribute('aria-label') ?? button.textContent),
+      focused: panel.contains(document.activeElement)
     }
   },
-  /** Keyboard focus on a reply's Copy. */
-  focusCopy: (id: string) => { article(id).querySelector<HTMLButtonElement>('.bot-message-tools button[aria-label="Copy"]')!.focus(); return document.activeElement?.getAttribute('aria-label') },
   /** Focus on the last control before a reply, so that the next Tab enters it. */
   focusBefore: (id: string) => {
     const target = article(id)
@@ -99,66 +115,17 @@ function render(px: number) {
   },
   /** The focused control's label while the focus is in reply `id`, else null. */
   focusedIn: (id: string) => (article(id).contains(document.activeElement) ? document.activeElement!.getAttribute('aria-label') ?? document.activeElement!.tagName : null),
-  /** The transcript's sideways overflow, and where a reply's tools are when shown. */
-  measure: (id?: string) => {
+  /** The transcript's sideways overflow. */
+  measure: () => {
     const lane = transcript()
-    const edge = lane.getBoundingClientRect().left + lane.clientWidth
-    const tools = id ? article(id).querySelector<HTMLElement>('.bot-message-tools') : null
-    const shown = tools ? Array.from(tools.querySelectorAll<HTMLElement>('button')).filter((button) => Number(getComputedStyle(button.closest('.bot-react-bar, .bot-message-actions') ?? button).opacity) > 0.5) : []
     return {
       width,
       scrollWidth: lane.scrollWidth,
       clientWidth: lane.clientWidth,
       // The whole chat, with its header and composer.
       chatScrollWidth: document.querySelector<HTMLElement>('.bot-conversation')!.scrollWidth,
-      chatClientWidth: document.querySelector<HTMLElement>('.bot-conversation')!.clientWidth,
-      ...(tools ? {
-        open: tools.getBoundingClientRect().width > 0 && shown.length > 0,
-        // The rightmost visible tool's right edge, against the transcript's.
-        over: Math.max(...shown.map((button) => button.getBoundingClientRect().right)) - edge,
-        // Moved into the bubble's corner, beside the reply's time.
-        inside: tools.hasAttribute('data-inside'),
-        // Shown tools the time is drawn over (a time still showing), and shown tools the pointer does not find at their centre.
-        underTime: shown.filter((button) => {
-          const time = article(id!).querySelector<HTMLElement>('.bot-bubble-time')
-          if (!time || Number(getComputedStyle(time).opacity) <= 0.3) return false
-          const a = button.getBoundingClientRect(), b = time.getBoundingClientRect()
-          return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-        }).map((button) => button.getAttribute('aria-label')),
-        // Shown tools over the reply's Steps button, which stays in reach.
-        overSteps: shown.filter((button) => {
-          const worked = article(id!).querySelector<HTMLElement>('.bot-worked')
-          if (!worked) return false
-          const a = button.getBoundingClientRect(), b = worked.getBoundingClientRect()
-          return a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
-        }).map((button) => button.getAttribute('aria-label')),
-        stepsReachable: (() => { const worked = article(id!).querySelector<HTMLElement>('.bot-worked'); if (!worked) return null; const box = worked.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !!hit && worked.contains(hit) })(),
-        hasTime: !!article(id!).querySelector('.bot-bubble-time'),
-        /** How far the time it worked is from the bubble's left. */
-        stepsFrom: (() => { const worked = article(id!).querySelector('.bot-worked'); return worked ? Math.round(worked.getBoundingClientRect().left - article(id!).querySelector('.bot-bubble')!.getBoundingClientRect().left) : null })(),
-        unreachable: shown.filter((button) => { const box = button.getBoundingClientRect(); const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2); return !hit || !button.contains(hit) }).map((button) => button.getAttribute('aria-label'))
-      } : {})
+      chatClientWidth: document.querySelector<HTMLElement>('.bot-conversation')!.clientWidth
     }
-  },
-  /** Opens a reply's reaction row ("Add reaction"), or widens it to every emoji ("More reactions"). */
-  openReactions: (id: string) => article(id).querySelector<HTMLButtonElement>('button[aria-label="Add reaction"]')!.click(),
-  moreReactions: (id: string) => article(id).querySelector<HTMLButtonElement>('button[aria-label="More reactions"]')!.click(),
-  /** What the pointer finds at the centre of each choice in a reply's open reaction menu: its own button, or something
-   *  else drawn over it. `overLater` counts the centres that lie over a later message, which shows there is something to cover. */
-  hitReactions: (id: string) => {
-    const buttons = Array.from(article(id).querySelectorAll<HTMLButtonElement>('.bot-react-grid[role="menu"] button'))
-    const later = Array.from(document.querySelectorAll<HTMLElement>('[data-message-id]')).filter((element) => article(id).compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)
-    const misses: string[] = []
-    let overLater = 0
-    for (const button of buttons) {
-      const box = button.getBoundingClientRect()
-      const x = box.left + box.width / 2
-      const y = box.top + box.height / 2
-      if (later.some((element) => { const r = element.getBoundingClientRect(); return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom })) overLater++
-      const hit = document.elementFromPoint(x, y)
-      if (!hit || !button.contains(hit)) misses.push(hit ? `${hit.tagName}.${hit.className}` : 'nothing')
-    }
-    return { total: buttons.length, overLater, misses }
   },
   /** The reply's width, its applet's, a bubble that fills its width (the long text reply), and the wide table reply's, which may take the whole width. */
   addApplet: async () => { shown = [...MESSAGES, WITH_APPLET]; await useBotsStore.getState().loadChat(bot.id) },

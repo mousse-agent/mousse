@@ -11,7 +11,7 @@ app.on('window-all-closed', () => {})
 setTimeout(() => app.exit(1), 60000).unref()
 const delay = (ms: number) => new Promise(done => setTimeout(done, ms))
 
-/** The replies whose bubbles fill their width (the last two with a Steps button, one without its time), and the pane widths: narrow, and wide enough for the tools. */
+/** The replies whose bubbles fill their width (the last two with a Steps button, one without its time), and the pane widths: narrow, and with room beside a short reply. */
 const WIDE = ['m2', 'm4', 'm8', 'm9']
 const NARROW = 600
 const ROOMY = 1000
@@ -39,9 +39,19 @@ async function main() {
     try { return await window.webContents.executeJavaScript(code) }
     catch (error) { throw new Error(`Renderer script failed: ${code}; ${String(error)}; ${rendererErrors.join(';')}`, { cause: error }) }
   }
-  // A few frames, and the tools' fade (.12s) done.
+  // A few frames, and the arrow's fade (.12s) done.
   const settle = async () => { await execute('qa.frames(4)'); await delay(150) }
   const pointer = (x: number, y: number) => window.webContents.sendInputEvent({ type: 'mouseMove', x, y })
+  const press = async (at: { x: number; y: number }) => {
+    pointer(at.x, at.y)
+    await settle()
+    for (const type of ['mouseDown', 'mouseUp'] as const) window.webContents.sendInputEvent({ type, ...at, button: 'left', clickCount: 1 })
+    await settle()
+  }
+  const key = async (keyCode: string) => {
+    for (const type of ['keyDown', ...(keyCode === 'Enter' ? ['char' as const] : []), 'keyUp'] as const) window.webContents.sendInputEvent({ type, keyCode })
+    await settle()
+  }
   try {
     await window.loadURL(`http://127.0.0.1:${(server.address() as { port: number }).port}`)
     for (let index = 0; index < 150 && !(await execute<boolean>('Boolean(window.qa)')); index++) await delay(20)
@@ -57,68 +67,46 @@ async function main() {
     // A hidden offscreen page never has focus, so focus moves without its events: let it behave as a focused window.
     window.webContents.debugger.attach('1.3')
     await window.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
-    // Nothing hovered or focused: every reply's tools hidden.
     const hidden = await execute('qa.measure()')
-    // A real pointer on each wide reply, then off it.
-    const hover: Record<string, unknown> = {}
-    for (const id of WIDE) {
-      const { x, y } = await execute<{ x: number; y: number }>(`qa.point(${JSON.stringify(id)})`)
-      pointer(x, y)
-      await settle()
-      hover[id] = await execute(`qa.measure(${JSON.stringify(id)})`)
-      pointer(ROOMY - 4, 4)
-      await settle()
-    }
-    const afterHover = await execute('qa.measure()')
-    // The keyboard: Tab into each wide reply, in a fresh chat, through its tools to Copy and Reply.
-    const keyboard: Record<string, { focused: boolean; reached: string[]; measured: Record<string, unknown> }> = {}
-    for (const id of WIDE) {
-      await execute(`qa.remount(${NARROW})`)
-      await settle()
-      const focused = await execute<boolean>(`qa.focusBefore(${JSON.stringify(id)})`)
-      const reached: string[] = []
-      const measured: Record<string, unknown> = {}
-      for (let index = 0; index < 20 && !reached.includes('Reply'); index++) {
-        window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' })
-        window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' })
+    // Each reply's menu, opened with a real pointer on the arrow in its bubble, then widened to every emoji.
+    const menus: Record<string, unknown> = {}
+    for (const [px, ids] of [[NARROW, WIDE], [ROOMY, ['m5']]] as const) {
+      for (const id of ids) {
+        await execute(`qa.remount(${px})`)
         await settle()
-        const label = await execute<string | null>(`qa.focusedIn(${JSON.stringify(id)})`)
-        if (label === null) break
-        reached.push(label)
-        if (label === 'Copy' || label === 'Reply') measured[label] = await execute(`qa.measure(${JSON.stringify(id)})`)
+        await press(await execute(`qa.arrow(${JSON.stringify(id)})`))
+        const quick = await execute(`qa.menu(${JSON.stringify(id)})`)
+        await press(await execute('qa.more()'))
+        menus[`${id} at ${px}`] = { quick, all: await execute(`qa.menu(${JSON.stringify(id)})`), measured: await execute('qa.measure()') }
       }
-      keyboard[id] = { focused, reached, measured }
     }
-    // Tools left open (the focus in them) while the pane narrows. Focused in a fresh chat at the roomy width, where they need no move.
-    await execute(`qa.remount(${ROOMY})`)
+    // The keyboard: Tab into a reply to its arrow, Enter opens the menu, and Escape closes it.
+    await execute(`qa.remount(${NARROW})`)
     await settle()
-    await execute(`qa.focusCopy(${JSON.stringify(WIDE[1])})`)
-    await settle()
-    const roomy = await execute(`qa.measure(${JSON.stringify(WIDE[1])})`)
-    await execute(`qa.render(${NARROW})`)
-    await settle()
-    const narrowed = await execute(`qa.measure(${JSON.stringify(WIDE[1])})`)
-    if (process.env.MOUSSE_BOT_CHAT_WIDTH_CAPTURE) writeFileSync(join(directory, 'narrowed.png'), (await window.webContents.capturePage()).toPNG())
-    // A wide reply's steps opened under its time, the pointer still on it: its tools inside the bubble cover no step.
+    const id = JSON.stringify(WIDE.at(-1))
+    const focused = await execute<boolean>(`qa.focusBefore(${id})`)
+    const reached: (string | null)[] = []
+    for (let index = 0; index < 20 && reached.at(-1) !== 'Message actions'; index++) {
+      await key('Tab')
+      reached.push(await execute(`qa.focusedIn(${id})`))
+    }
+    await key('Enter')
+    const opened = await execute(`qa.menu(${id})`)
+    await key('Escape')
+    const keyboard = { focused, reached, opened, closed: await execute(`qa.menu(${id})`), after: await execute(`qa.focusedIn(${id})`) }
+    // A wide reply's steps opened under its time, the pointer still on it.
     await execute(`qa.remount(${NARROW})`)
     await settle()
     const last = await execute<{ x: number; y: number }>(`qa.point(${JSON.stringify(WIDE.at(-1))})`)
     pointer(last.x, last.y)
     await settle()
+    const stepsFrom = [await execute(`qa.stepsFrom('m8')`), await execute(`qa.stepsFrom('m9')`)]
     await execute(`qa.openSteps(${JSON.stringify(WIDE.at(-1))})`)
+    stepsFrom.push(await execute(`qa.stepsFrom(${JSON.stringify(WIDE.at(-1))})`))
     await settle()
     const openedSteps = await execute(`qa.openedSteps(${JSON.stringify(WIDE.at(-1))})`)
-    const openedMeasured = await execute(`qa.measure(${JSON.stringify(WIDE.at(-1))})`)
+    const openedMeasured = await execute('qa.measure()')
     pointer(ROOMY - 4, 4)
-    // The first wide reply's reaction row, opened over the messages below it, then widened to every emoji.
-    await execute(`qa.remount(${ROOMY})`)
-    await settle()
-    await execute(`qa.openReactions(${JSON.stringify(WIDE[0])})`)
-    await settle()
-    const quickReactions = await execute(`qa.hitReactions(${JSON.stringify(WIDE[0])})`)
-    await execute(`qa.moreReactions(${JSON.stringify(WIDE[0])})`)
-    await settle()
-    const allReactions = await execute(`qa.hitReactions(${JSON.stringify(WIDE[0])})`)
     // A reply with an applet, in a fresh chat at each width.
     await execute('qa.addApplet()')
     await execute(`qa.remount(${NARROW})`)
@@ -166,7 +154,7 @@ async function main() {
       }
     }
     await execute('qa.unmount()')
-    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ typing, hidden, quickReactions, allReactions, appletNarrow, appletRoomy, hover, afterHover, keyboard, roomy, narrowed, openedSteps, openedMeasured, pageErrors: await execute('qa.errors()'), rendererErrors }))
+    writeFileSync(join(directory, 'evidence.json'), JSON.stringify({ typing, hidden, menus, appletNarrow, appletRoomy, keyboard, openedSteps, openedMeasured, stepsFrom, pageErrors: await execute('qa.errors()'), rendererErrors }))
   } finally {
     window.destroy()
     server.close()
