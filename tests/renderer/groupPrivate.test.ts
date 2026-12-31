@@ -628,7 +628,7 @@ it('keeps a locked draft locked in a Group without private conversations, and sa
   expect([open, sent('groups.private.start')]).toEqual([[], []])
 })
 
-it('shows picked bot mentions in an existing private conversation and lets Keep as text keep the reply and words', async () => {
+it('shows a picked bot in the box of a private conversation, and asks it with the reply', async () => {
   await start('priya')
   await until(() => expect(replies()).toBeTruthy())
   await openReplies()
@@ -641,12 +641,10 @@ it('shows picked bot mentions in an existing private conversation and lets Keep 
     const { chat: profileChat, view } = useGroupsStore.getState()
     profileChat!.edit(view!, '@Ledger check', { start: 0, end: 7, botId: 'ledger' }, 'p-prices')
   })
-  await until(() => expect(area.textContent).toContain('Mentioning @Ledger'))
-  await press('Keep as text')
-  await until(() => expect(area.textContent).not.toContain('Mentioning @Ledger'))
+  await until(() => expect(area.querySelector('.composer-name')?.textContent).toBe('@Ledger'))
   expect(area.querySelector('.composer-reply-text')!.textContent).toBe(quoted)
   expect(box('Reply privately')!.value).toBe('@Ledger check')
   await enter('Reply privately')
-  await until(() => expect(sent('groups.private.send')).toMatchObject([{ conversationId: 'p-prices', mentions: [] }]))
+  await until(() => expect(sent('groups.private.send')).toMatchObject([{ conversationId: 'p-prices', mentions: ['ledger'] }]))
   expect(open).toEqual([])
 })

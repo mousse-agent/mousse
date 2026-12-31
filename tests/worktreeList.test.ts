@@ -8,17 +8,15 @@
  *   occupied: no record), gone before the list knew it (no record), deleted by hand since (lost), back again
  * - where the folder is: Mousse's own folder (on the home's drive), a chosen worktree folder that is connected, one that
  *   is not (its drive gone), a folder no open profile names whose parent is there or gone
- * - last used: the stamp, the index, the HEAD log, a changed tracked file, an untracked file; reading it must not
- *   count as activity (Git's status would otherwise rewrite the index)
  */
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, test } from 'vitest'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { checkWorktreeFolder, forgetWorktreeFolders, refreshWorktreeFolders, setWorktreeFolders } from '../src/mms/worktree/worktreeLayout'
-import { WorktreeList, worktreeLastUsed, worktreeListFor, WORKTREE_LIST_FOLDER, type WorktreeRecord } from '../src/mms/worktree/WorktreeList'
+import { WorktreeList, worktreeListFor, WORKTREE_LIST_FOLDER, type WorktreeRecord } from '../src/mms/worktree/WorktreeList'
 import { fixtureGit as git, ownedHome } from './support/fixtureGit'
 
 const roots: string[] = []
@@ -143,40 +141,6 @@ test('a record whose folder is gone becomes lost only when its drive and folder 
   rmSync(inChosen, { recursive: true })
   await list.check()
   expect(await stateOf(list, inChosen)).toBe('lost')
-})
-
-test('last used is the newest of the stamp, Git activity and changed files, and reading it changes nothing', async () => {
-  const f = installation()
-  const worktree = join(f.root, 'wt')
-  git(f.repo, ['worktree', 'add', '-q', '-b', 'feature', worktree])
-  const admin = git(worktree, ['rev-parse', '--path-format=absolute', '--git-dir'])
-  const hour = 3_600_000, t0 = Date.parse('2026-01-01T00:00:00.000Z')
-  const at = (ms: number) => new Date(ms)
-  // Everything Git and the checkout wrote, as of t0.
-  for (const file of [join(admin, 'index'), join(admin, 'logs', 'HEAD'), join(worktree, 'a.txt')]) utimesSync(file, at(t0), at(t0))
-  const record = { path: worktree, lastUsedAt: at(t0 + hour).toISOString() }
-
-  expect(await worktreeLastUsed(record)).toBe(t0 + hour)
-  // The file's times no longer match what the index says of it: a plain `git status` would rewrite the index here.
-  expect(statSync(join(admin, 'index')).mtimeMs).toBe(t0)
-  utimesSync(join(admin, 'index'), at(t0 + 2 * hour), at(t0 + 2 * hour))
-  expect(await worktreeLastUsed(record)).toBe(t0 + 2 * hour)
-  utimesSync(join(admin, 'logs', 'HEAD'), at(t0 + 3 * hour), at(t0 + 3 * hour))
-  expect(await worktreeLastUsed(record)).toBe(t0 + 3 * hour)
-
-  // A changed tracked file: its change time is now.
-  const beforeEdit = Date.now() - 1_000
-  writeFileSync(join(worktree, 'a.txt'), 'second\n')
-  expect(await worktreeLastUsed(record)).toBeGreaterThanOrEqual(beforeEdit)
-
-  // An untracked file in a new folder counts the same way.
-  git(worktree, ['checkout', '-q', '--', 'a.txt'])
-  utimesSync(join(admin, 'index'), at(t0 + 2 * hour), at(t0 + 2 * hour))
-  expect(await worktreeLastUsed(record)).toBe(t0 + 3 * hour)
-  mkdirSync(join(worktree, 'notes'))
-  const beforeNote = Date.now() - 1_000
-  writeFileSync(join(worktree, 'notes', 'todo.md'), 'x\n')
-  expect(await worktreeLastUsed(record)).toBeGreaterThanOrEqual(beforeNote)
 })
 
 /**

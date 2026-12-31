@@ -1,9 +1,10 @@
-import { STORAGE_WORKTREE_GROUPS, formatBytes, type StorageLastCheck, type StorageWorktreeGroup, type StorageWorktreeRow } from '../../shared/storage'
+import { STORAGE_WORKTREE_GROUPS, formatBytes, type StorageLastCheck, type StorageWorktreeGroup, type StorageWorktreeList, type StorageWorktreeRow } from '../../shared/storage'
 import { formatAgo } from './formatAgo'
 
 /** The heading of each state on the Storage page's worktree list. */
 export const WORKTREE_GROUP_TITLES: Record<StorageWorktreeGroup, string> = {
   live: 'In use or recent',
+  due: 'Due for cleanup',
   trimmed: 'Trimmed',
   saved: 'Saved',
   lost: 'Lost',
@@ -49,10 +50,19 @@ export function rowDetail(row: StorageWorktreeRow, now: number): string {
   return [row.reason, rowSize(row), when && `used ${when}`].filter(Boolean).join(' · ')
 }
 
-/** "Last check 21 Dec, 10:02: trimmed 2 (310 MB), removed 1 (1.2 GB)." */
+/** What deleting the folders would free: what is left of saved and lost worktrees is in Git, not in a folder. */
+export function totalLine(list: Pick<StorageWorktreeList, 'rows' | 'totalBytes' | 'cacheBytes'>): string {
+  const onDisk = list.rows.filter((row) => row.group !== 'saved' && row.group !== 'lost')
+  const folders = `${onDisk.length} ${onDisk.length === 1 ? 'folder' : 'folders'}`
+  const unmeasured = onDisk.filter((row) => row.bytes === undefined).length
+  if (unmeasured && unmeasured === onDisk.length) return `${folders}, not measured yet.`
+  return `${unmeasured ? 'At least ' : ''}${formatBytes(list.totalBytes)} in ${folders}, ${formatBytes(list.cacheBytes)} of it dependencies and builds.`
+}
+
+/** "Checked 21 Dec, 10:02. Last 30 days: trimmed 2 (310 MB), removed 1 (1.2 GB)." */
 export function lastCheckLine(check: StorageLastCheck | undefined): string {
   if (!check) return 'Cleanup has not run yet.'
   const at = new Date(check.at).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   const part = (count: number, bytes: number) => count ? `${count} (${formatBytes(bytes)})` : '0'
-  return `Last check ${at}: trimmed ${part(check.trimmed.count, check.trimmed.bytes)}, removed ${part(check.removed.count, check.removed.bytes)}.`
+  return `Checked ${at}. Last 30 days: trimmed ${part(check.trimmed.count, check.trimmed.bytes)}, removed ${part(check.removed.count, check.removed.bytes)}.`
 }

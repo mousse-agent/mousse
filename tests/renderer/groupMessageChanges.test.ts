@@ -135,7 +135,7 @@ it('removes my message for everyone at once, and gives me its words back', async
   await click(control('Write it again'))
   expect(box().value).toBe('Ask @Owl at noon')
   // The bot is asked again, not only named.
-  expect(words(channel().querySelector('.group-composer-notices'))).toContain('Mentioning @Owl')
+  expect(words(channel().querySelector('.composer-name'))).toBe('@Owl')
   expect(says()[0]).toBe('Fine by me')
 })
 

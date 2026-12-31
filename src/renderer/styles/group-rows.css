@@ -38,7 +38,7 @@
   justify-content: flex-end;
   align-items: flex-start;
 }
-.group-row-side > .chat-avatar {
+.group-row-side .chat-avatar {
   width: 32px;
   height: 32px;
   font-size: 13px;
@@ -113,12 +113,6 @@
   --an-tool-color: var(--text-primary);
   --an-tool-color-muted: var(--text-secondary);
   white-space: normal;
-}
-.group-names-after {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin-top: 4px;
 }
 .group-message-text .sent-quote-pill:not(:last-child) {
   margin-block-end: 4px;

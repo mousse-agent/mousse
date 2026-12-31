@@ -37,8 +37,9 @@ const { useBotsStore, setBotsClient } = await import('../../src/renderer/stores/
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 let host: HTMLElement, root: Root, api: ReturnType<typeof atlas>
 let profile = 0
+// A name in a list or a message opens the card of who it is: it is never the control that a test means.
 const find = (label: string) =>
-  [...document.body.querySelectorAll('button')].find(
+  [...document.body.querySelectorAll<HTMLButtonElement>('button:not(.group-who)')].find(
     (b) => (b.getAttribute('aria-label') ?? b.textContent?.trim()) === label
   )
 const button = (label: string) => {
@@ -6303,13 +6304,13 @@ it('addresses only the bot picked in this channel, even with duplicate names and
   )
   await api['groups.channels.update']({ groupId: 'atlas', channelId: 'design', opId: 'before', expectedRevision: api.group.revision, name: 'design', memberIds: ['mina', 'jo'], botIds: ['notes', 'other', 'gone'] })
   await openDesign()
-  await typeMessage('@')
+  await typeMessage('@No')
   const options = [...host.querySelectorAll('[role="listbox"] [role="option"]')]
-  expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining('Mina'), expect.stringContaining('Jo')])
+  expect(options.map((o) => o.textContent)).toEqual([expect.stringContaining('Your bot'), expect.stringContaining('Jo’s bot')])
   await composerKey('ArrowDown')
   expect(host.querySelector('textarea')!.getAttribute('aria-activedescendant')).toBe(options[1]!.id)
   await composerKey('Enter', true)
-  expect(box()).toBe('@')
+  expect(box()).toBe('@No')
   await composerKey('Enter')
   expect(box()).toBe('@Notes ')
   await typeMessage('Hi @Notes ')
@@ -6330,7 +6331,7 @@ it('addresses only the bot picked in this channel, even with duplicate names and
   expect(send.mock.lastCall![0]).toMatchObject({ text: '@Notes ', mentions: [] })
 
   // Backspacing just the space after a pick must not offer the first namesake to Enter again.
-  await typeMessage('@')
+  await typeMessage('@No')
   await composerKey('ArrowDown')
   await composerKey('Enter')
   await typeMessage('@Notes')
@@ -6342,7 +6343,7 @@ it('drops a pick when the same words are pasted over it, or the bot is gone when
   const { send } = profileClient()
   await openDesign()
   const pick = async () => {
-    await typeMessage('@')
+    await typeMessage('@No')
     await act(async () => host.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"]')!.click())
     expect(box()).toBe('@Notes ')
   }
@@ -6398,7 +6399,7 @@ it('keeps a new choice made while the same words are being saved as plain text',
   const saved = held<void>()
   mms.state.before = (method) => method === 'groups.unsent.save' ? saved.promise : Promise.resolve()
   await composeMessage('@Notes ')
-  await typeMessage('@')
+  await typeMessage('@No')
   await composerKey('Tab')
   await saved.release()
   await settle()
@@ -6713,7 +6714,7 @@ it('gives a draft, its mentions and its notice to nobody when the first account 
   await act(async () => useGroupsStore.getState().chat!.edit(useGroupsStore.getState().view!, '@Notes hello', { start: 0, end: 6, botId: 'notes' }))
   await composerKey('Enter')
   expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['@Notes hello', [], false, false])
-  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.composer-name')!.textContent).toBe('@Notes')
   expect(host.querySelector('.group-composer-notices')!.textContent).toContain('can’t save this message right now')
   expect(find('Try again')).toBeDefined()
   expect([mms.saves, send.mock.calls]).toEqual([[], []])
@@ -6726,7 +6727,7 @@ it('gives a draft, its mentions and its notice to nobody when the first account 
   const { store } = useGroupsStore.getState().chat!
   expect([box(), said(), losing(), store.getState().drafts.size, store.getState().notKept.size]).toEqual(['', [], false, 0, 0])
   expect(onScreen()).not.toContain('@Notes hello')
-  expect(onScreen()).not.toContain('Mentioning @Notes')
+  expect(host.querySelector('.composer-name')).toBeNull()
   expect(host.querySelector('.composer-notice')).toBeNull()
   expect([mms.saves, send.mock.calls]).toEqual([[], []])
 })
@@ -6741,7 +6742,7 @@ it('keeps an unavailable draft and its notice when the same verified account ret
   await act(async () => useGroupsStore.getState().chat!.edit(useGroupsStore.getState().view!, '@Notes hello', { start: 0, end: 6, botId: 'notes' }))
   await composerKey('Enter')
   expect([box(), said(), losing(), !!find('Send anyway')]).toEqual(['@Notes hello', [], false, false])
-  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.composer-name')!.textContent).toBe('@Notes')
   expect(host.querySelector('.group-composer-notices')!.textContent).toContain('can’t save this message right now')
   expect(find('Try again')).toBeDefined()
   expect(mms.saves).toHaveLength(1)
@@ -6759,7 +6760,7 @@ it('keeps an unavailable draft and its notice when the same verified account ret
   await relist()
   await settle()
   expect([box(), said(), losing()]).toEqual(['@Notes hello', [], false])
-  expect(host.querySelector('.group-composer-notices')!.textContent).toContain('Mentioning @Notes')
+  expect(host.querySelector('.composer-name')!.textContent).toBe('@Notes')
   expect(host.querySelector('.group-composer-notices')!.textContent).toContain('can’t save this message right now')
   expect(find('Try again')).toBeDefined()
   expect(mms.saves).toHaveLength(1)

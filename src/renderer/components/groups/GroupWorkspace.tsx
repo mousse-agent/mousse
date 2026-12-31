@@ -11,7 +11,8 @@ import { GroupBotSettings } from './GroupBotSettings'
 import { closeBotSettings, GroupBotSheet, useBotSettingsOpen } from './GroupBotSheet'
 import { GroupPhoneBot } from './GroupPhoneBot'
 import { ChannelEditor } from './GroupEditors'
-import { PersonFace } from './GroupFace'
+import { GroupCard } from './GroupCard'
+import { whoRow } from './GroupFace'
 import { GroupInvitationDialog } from './GroupInvitationDialog'
 import { ChannelErrorBar, GroupChannelPreview, GroupConversation } from './GroupConversation'
 import { GroupBots, useBotSetup } from './GroupResponders'
@@ -98,8 +99,7 @@ function InfoPanel({ view }: { view: GroupView }) {
             return (
               <SettingsRow
                 key={reader.memberId}
-                leading={<PersonFace person={reader} />}
-                title={reader.name + (reader.memberId === group.myMemberId ? ' (you)' : '')}
+                {...whoRow(group, reader, reader.name + (reader.memberId === group.myMemberId ? ' (you)' : ''))}
                 control={because(reader, audience.bots) || (role === 'member' ? null : role)}
               />
             )
@@ -111,8 +111,7 @@ function InfoPanel({ view }: { view: GroupView }) {
           {members.map((m) => (
             <SettingsRow
               key={m.memberId}
-              leading={<PersonFace person={m} />}
-              title={m.name + (m.memberId === group.myMemberId ? ' (you)' : '')}
+              {...whoRow(group, m, m.name + (m.memberId === group.myMemberId ? ' (you)' : ''))}
               control={m.role === 'member' ? null : m.role}
             />
           ))}
@@ -397,6 +396,7 @@ function GroupWorkspaceContent({
       )}
       {panel === 'invite' && <GroupInvitationDialog view={view} />}
       <GroupBotSheet view={view} />
+      <GroupCard view={view} chat={chat} show={show} />
       <GroupPhoneBot view={view} />
     </main>
   )

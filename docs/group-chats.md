@@ -203,6 +203,27 @@ safely (`groups.send.recoverable`). With an older client messages stay in memory
   before if that one is back, also after a switch of profile, and to nobody otherwise: the app then
   says that a message may not have been sent. After a lost connection such a message needs **Retry**.
 
+### Naming people, bots and everyone
+
+Type `@` in a message box for one list of the people who can read the channel and the bots in it. Whose name fits best comes
+first, then who wrote there last. You are not in it yourself, and it shows the best 50. Typing goes on into a second
+name, as in "@anna b". Enter, Tab or a click picks. The name is then marked in the box, as it will be in the message: with
+the face, in its colour. Change a letter of it and it is only a word.
+
+- A person is also named when you type the whole name and go on, as long as nobody else there has that name. A bot is not:
+  it starts to work when it is named, so only a pick asks it. A pasted name names nobody.
+- `@channel` stands for everyone who can read the channel. It is offered only in the channel's own box: a reply is not
+  seen by all of them, and an edit tells nobody. `@here` is shown when another app sends it, and offered once Mousse
+  can show who is online.
+- A message that names you, or everyone, stands out in the channel, and your name in it reads "@You".
+- Who is named under a message follows its replies from then on, and they count as unread.
+- Every new message has a notification. When several come at once there is one for the newest, and one more for each that
+  names you. A muted channel stays silent, also when you are named there.
+- In a private conversation only bots are offered. Who reads it is said above its box.
+
+The names go beside the words as IDs (`mentions`, `people`, `everyone`), so a name can change later. The code is in
+`src/renderer/components/groups/useGroupMentions.tsx` and `groupMentions.ts`.
+
 ### Editing and deleting
 
 **More** on a message has **Edit** and **Delete for everyone**. `E` on a message edits it, and so does Up in an empty
@@ -210,10 +231,10 @@ box, for your last message. You edit what you wrote. You delete that, what your 
 message. The Group's server decides (`groups.messages.edit`, `groups.messages.remove`).
 
 - The words are changed where they stand, and say "(edited)" with the time after them. Nobody is alerted, nothing
-  becomes unread, and a bot named in an edit is not asked, which the box says.
+  becomes unread, and a bot named in an edit is not asked, which the box says. It says too that a person you add is not told.
 - A deleted message goes for everyone at once, with its files and reactions. Where others replied, "Message removed"
   stays over the replies. Whoever deleted their own message sees "You removed a message" with **Write it again**, which
-  puts the words, the bots picked and the files back into the box. Only the window it was deleted in has them, in
+  puts the words, whom they name and the files back into the box. Only the window it was deleted in has them, in
   memory: files are read before the removal goes out, for up to 10 seconds. A copy
   somebody made, and a device that never comes back online, keep what they have.
 - Both show at once and are with MMS from then on (`src/mms/groups/messageChanges.ts`), in the profile's

@@ -15,7 +15,7 @@ import {
   draftReply,
   draftText,
   editDraft,
-  selectedIds,
+  draftNames,
   sentText,
   type GroupDraft,
   type GroupEdit
@@ -135,7 +135,7 @@ function setup() {
       const ready = files.ready(BOX) ?? []
       sent.push({
         text: sentText(text, draftReply(current)),
-        mentions: [...selectedIds(current, channelBots(view as never))],
+        mentions: draftNames(current, channelBots(view as never)).mentions,
         fileIds: ready.map((one) => one.fileId)
       })
     }
@@ -376,7 +376,7 @@ it('removes the inline chip and keeps mention offsets when Remove removes a warn
   await act(async () => button('Remove')!.click())
   expect(s.files.list(BOX)).toEqual([])
   expect(draftText(currentDraft(s.store))).toBe('Look at @Helper')
-  expect([...selectedIds(currentDraft(s.store), channelBots(view as never))]).toEqual([botId])
+  expect(draftNames(currentDraft(s.store), channelBots(view as never)).mentions).toEqual([botId])
   // Sending must not expand a stale chip to the removed file's name.
   await act(async () => button('Send message')!.click())
   expect(s.sent).toEqual([{ text: 'Look at @Helper', mentions: [botId], fileIds: [] }])

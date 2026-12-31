@@ -4,8 +4,8 @@ import type { GroupMessage } from '../src/shared/groupMessages'
 import { wireEvent, wireMessage } from './fixtures/groups/messages'
 
 /**
- * What decides whether a Group message is alerted: whether it is new, who wrote it, whether it is a reply and its replies
- * are followed, mute, how far it was read (here or on another device), what is on screen, the person's setting, access
+ * What decides whether a Group message is alerted: whether it is new, who wrote it, whom it names, whether it is a reply and
+ * its replies are followed, mute, how far it was read (here or on another device), what is on screen, the person's setting, access
  * that ends, the order of events, and reads that fail.
  */
 const G = 'a'.repeat(32), C = 'b'.repeat(32), D = 'c'.repeat(32)
@@ -68,6 +68,22 @@ it('alerts a new message with its writer, Group and channel, and never by a call
   await t.settle()
   expect(t.shown).toEqual([{ window: 'w1', title: 'Design · general', body: 'Ana: line one line two', channelId: C }])
   expect(t.request.mock.calls.map(([, method]) => method)).not.toContain('groups.open')
+})
+
+it('tells of a message that names this person also when others came after it', async () => {
+  const t = setup()
+  const release = t.hold('groups.capabilities')
+  t.say(1)
+  t.hear(1)
+  // While that one is read, four more come.
+  t.say(2, { text: '@Me are you there?', people: ['me'] })
+  t.say(3, { text: '@Bo are you there?', people: ['bo'] })
+  t.say(4, { text: '@channel lunch', everyone: 'channel' })
+  t.say(5, { text: 'Bye' })
+  for (const sequence of [2, 3, 4, 5]) t.hear(sequence)
+  await release()
+  await t.settle()
+  expect(t.shown.map(({ body }) => body).sort()).toEqual(['Ana: @Me are you there?', 'Ana: @channel lunch', 'Ana: Bye', 'Ana: hello 1'])
 })
 
 it('says what a message says without its marks, and keeps the marks of names and numbers', async () => {

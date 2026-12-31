@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { acquireRepositoryLease } from '../src/mms/git/RepositoryLease'
 import { resolveRepositoryIdentity } from '../src/mms/git/RepositoryIdentity'
 import { assertGitAllowed, decideGitCommand, GitPolicyError, gitPolicyMode } from '../src/mms/git/gitPolicy'
 import { waitAcquireExecutionLease, releaseExecutionLeaseHandle } from '../src/mms/queue/ThreadExecutionLease'
@@ -11,6 +10,7 @@ import { registerThreadLifecycleGate } from '../src/mms/queue/ThreadLifecycleAdm
 import { ResourceLifecycleStore } from '../src/mms/lifecycle/ResourceLifecycleStore'
 import { worktreeListFor } from '../src/mms/worktree/WorktreeList'
 import { sweepWorktreeAsync } from '../src/mms/worktree/worktreeSave'
+import { deleteTrimLeftovers, TrimJournal } from '../src/mms/worktree/dependencyTrim'
 import { ThreadWorkspaceManager } from '../src/mms/workspace/ThreadWorkspaceManager'
 import { WorkspaceResolver } from '../src/mms/workspace/WorkspaceResolver'
 import { WorktreeManager } from '../src/mms/worktree/WorktreeManager'
@@ -81,12 +81,12 @@ async function provisioned(f: Fixture, store: ResourceLifecycleStore, id: string
 
 /** Saves the thread's worktree and deletes it, as storage cleanup does (`sweepWorktreeAsync`): its folder is gone from disk. */
 async function saveAndDelete(f: Fixture, thread: { location: string; metadata: { worktreePath: string } }) {
-  const taskLease = await waitAcquireExecutionLease(thread.location), repositoryLease = await acquireRepositoryLease(resolveRepositoryIdentity(f.repo))
+  const taskLease = await waitAcquireExecutionLease(thread.location)
   try {
     const list = worktreeListFor(f.home)
     const record = await list.atPath(thread.metadata.worktreePath)
     expect(await sweepWorktreeAsync({ list, record: record!, stillDue: () => undefined })).toMatchObject({ saved: { state: { kind: 'saved' } } })
-  } finally { repositoryLease.release(); releaseExecutionLeaseHandle(taskLease) }
+  } finally { releaseExecutionLeaseHandle(taskLease) }
 }
 
 // ---- Where a new worktree goes ----
@@ -219,6 +219,20 @@ test("an empty mount point, or another drive at the same path, is not the folder
   // A connected folder with nothing of Mousse's left in it and no record naming it may be forgotten.
   const empty = await checkWorktreeFolder(join(f.other, 'Empty'), f.home)
   expect(await worktreeFolderStillNeeded(empty, [a.metadata.worktreePath])).toBe(false)
+})
+
+test('what a trim left renamed aside on a drive that is away is deleted once the drive is back', async () => {
+  const f = await fixture()
+  await f.choose(f.entry)
+  const aside = join(f.folder, 'shop', 'main', `node_modules.mousse-trim-${'0'.repeat(12)}`)
+  mkdirSync(join(aside, 'pkg'), { recursive: true }); writeFileSync(join(aside, 'pkg', 'index.js'), 'x')
+  const journal = new TrimJournal(join(f.root, 'journal.json')); journal.add(aside)
+  renameSync(f.folder, `${f.folder}-unplugged`)
+  expect(await deleteTrimLeftovers(journal)).toBe(0)
+  renameSync(`${f.folder}-unplugged`, f.folder)
+  expect(await deleteTrimLeftovers(journal)).toBe(1)
+  expect(existsSync(aside)).toBe(false)
+  expect(journal.list()).toEqual([])
 })
 
 test("another repository at a worktree's recorded path is never used as the thread's worktree, and Mousse's Git is refused there", async () => {

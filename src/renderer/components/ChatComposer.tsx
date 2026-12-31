@@ -1,5 +1,5 @@
 import { searchedFolders, useFilesChanged } from '../lib/filesChanged'
-import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { SECFORM_COMMAND } from '../../shared/secform'
 import type { ComponentProps, CSSProperties, ReactNode } from 'react'
 import { File as FileIcon, IconPhoto, MessageSquare, Mic, RefreshCw, Reply, X } from '../lib/icons'
@@ -144,6 +144,7 @@ import {
   registerBotChip,
   type TaggableBot
 } from '../lib/composerBotChips'
+import type { ComposerNames, NameRow } from '../lib/composerNames'
 import { DEFAULT_BOT_LOOK, BOT_COLOUR_HEX, normalizeBotLook, type BotLook } from '../../shared/bots/personal/look'
 import { BotFace } from './bots/face/BotFace'
 
@@ -350,12 +351,8 @@ export interface ChatComposerProps {
    * by Up becomes its chip too.
    */
   mentionBots?: readonly TaggableBot[]
-  /** A Group pick inserts plain text and records its ID separately. Pasting or typing a name never picks it. */
-  groupMentions?: {
-    bots: readonly TaggableBot[]
-    picked: readonly { start: number; end: number }[]
-    pick(value: string, edit: { start: number; end: number; botId: string }): void
-  }
+  /** A Group: whom `@` names there, in place of bots to tag. */
+  groupMentions?: ComposerNames
   /** A bot's chat: `@Name` typed for one of `mentionBots`, then a space or a new line, becomes its chip as a pick would. */
   chipTypedBots?: boolean
   /**
@@ -444,10 +441,11 @@ export interface ComposerReviewProps {
   onSubmit: () => void
 }
 
-/** A row of the `@` list: a file or folder, a bot to tag, or a model. Skills are offered by `/`, not here. */
+/** A row of the `@` list: a file or folder, a bot to tag, somebody in a Group, or a model. Skills are offered by `/`, not here. */
 type ComposerMention =
   | FileMentionItem
   | { kind: 'bot'; bot: TaggableBot }
+  | { kind: 'name'; row: NameRow }
   | { kind: 'model'; row: Exclude<ReviewMenuRow, { kind: 'head' }> }
 
 /** Model rows the `@` list shows: a few while nothing is typed, more once a query narrows them. */
@@ -753,6 +751,8 @@ export function ChatComposer({
   threadTagsOnRef.current = threadTagRefusal !== undefined
   const reviewOnRef = useRef(false)
   reviewOnRef.current = review !== undefined
+  const groupMentionsRef = useRef(groupMentions)
+  groupMentionsRef.current = groupMentions
   const setCaret = useCallback((next: number, value = inputValueRef.current) => {
     caretRef.current = next
     const inQuery = (at: number) =>
@@ -760,7 +760,8 @@ export function ChatComposer({
       findSlashQueryAtCaret(value, at) !== null ||
       findEmojiQueryAtCaret(value, at) !== null ||
       (threadTagsOnRef.current && findThreadTagQueryAtCaret(value, at) !== null) ||
-      (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null)
+      (reviewOnRef.current && findModelMentionAtCaret(value, at) !== null) ||
+      !!groupMentionsRef.current?.further(value, at)
     if (!inQuery(next) && !inQuery(mentionCaretRef.current)) return
     if (next === mentionCaretRef.current) return
     mentionCaretRef.current = next
@@ -935,7 +936,7 @@ export function ChatComposer({
   // stored search belongs to the current thread, project and query, so a pick can never choose a
   // row from an earlier query or another thread.
   const mentionQuery = !disabled && !readOnly && skillsPickerQuery === null
-    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : null)
+    ? findMentionQueryAtCaret(input, caret) ?? (review ? findModelMentionAtCaret(input, caret) : groupMentions?.further(input, caret) ?? null)
     : null
   const mentionScopeKey = mentionScope?.scopeKey
   currentMentionRef.current = { scopeKey: mentionScopeKey ?? '', query: mentionQuery?.query ?? '' }
@@ -948,12 +949,15 @@ export function ChatComposer({
     ? fileMentionSuggestions(mentionResult.results, { limit: MENTION_ROW_LIMIT })
     : []
   // Bots to tag come first, when this composer offers any (a bot's chat, a thread's).
-  // Moving back over a choice (or deleting its trailing space) must not pick another bot with the same name.
+  const botMentions = mentionQuery && mentionBots?.length ? matchTaggableBots(mentionBots, mentionQuery.query) : []
+  // Moving back over a choice (or deleting its trailing space) must not pick another one with the same name.
   const picked = mentionQuery && groupMentions?.picked.some((span) => mentionQuery.index >= span.start && mentionQuery.index < span.end)
-  const offeredBots = groupMentions?.bots ?? mentionBots
-  const botMentions = mentionQuery && !picked && offeredBots?.length
-    ? matchTaggableBots(offeredBots, mentionQuery.query, groupMentions?.bots.length)
-    : []
+  const nameMentions = useMemo(
+    () => (mentionQuery && !picked && groupMentions?.offer(mentionQuery.query)) || [],
+    // Only for what is typed: the row under the hand stays that row.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mentionQuery?.index, mentionQuery?.query, picked]
+  )
   // Models to review with come first, where the thread offers reviews (Favorites and Recent ones before the rest); a
   // model with several accounts opens to them with Right or its chevron, or when the query names one.
   const [modelMentionsOpen, setModelMentionsOpen] = useState<ReadonlySet<string>>(() => new Set())
@@ -967,6 +971,7 @@ export function ChatComposer({
   const mentionItems: ComposerMention[] = [
     ...modelMentions,
     ...botMentions.map((bot) => ({ kind: 'bot' as const, bot })),
+    ...nameMentions.map((row) => ({ kind: 'name' as const, row })),
     ...fileMentions
   ]
   const mentionFooter = mentionResult?.failed
@@ -1759,6 +1764,13 @@ export function ChatComposer({
     requestAnimationFrame(() => composerInputRef.current?.focus())
   }
 
+  // A whole name typed to its end, which the character after it says, is picked as from the list.
+  const nameTyped = ({ inputType, data }: InputEvent, { value, selectionStart }: HTMLTextAreaElement) => {
+    if (!groupMentions || !/^insert(Text|LineBreak)$/.test(inputType) || !/^[\s.,;:!?)\]}]$/.test(data ?? '\n')) return
+    const named = groupMentions.typed(value, selectionStart - 1)
+    if (named) commitEdit({ value: `${value.slice(0, named.start)}@${named.name}${value.slice(named.end)}`, caret: selectionStart }, (text) => groupMentions.pick(text, named, named.id))
+  }
+
   // Picks a row of the `@` list. Text from an input method that is still composing is never replaced.
   const pickMention = (item: ComposerMention | undefined) => {
     if (!item || !mentionQuery || composingRef.current) return
@@ -1792,13 +1804,16 @@ export function ChatComposer({
     // A bot leaves its chip in place of the `@query`, and a space after it unless the text goes on with one.
     if (item.kind === 'bot') {
       const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
-      if (groupMentions) {
-        const next = applyMentionPick(input, range, `@${item.bot.name}${gap}`)
-        if (input[range.end] === ' ') next.caret++
-        commitEdit(next, (value) => groupMentions.pick(value, { start: range.index, end: range.end, botId: item.bot.id }))
-      } else {
-        commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
-      }
+      commitEdit(applyMentionPick(input, range, `${registerBotChip({ botId: item.bot.id, name: item.bot.name })}${gap}`))
+      setSuggestionsDismissed(true)
+      setSelectedSuggestion(0)
+      return
+    }
+    if (item.kind === 'name') {
+      const gap = /^[\s.,;:!?)\]}]/.test(input.slice(range.end)) ? '' : ' '
+      const next = applyMentionPick(input, range, `@${item.row.name}${gap}`)
+      if (input[range.end] === ' ') next.caret++
+      commitEdit(next, (value) => groupMentions?.pick(value, { start: range.index, end: range.end }, item.row.id))
       setSuggestionsDismissed(true)
       setSelectedSuggestion(0)
       return
@@ -1992,6 +2007,7 @@ export function ChatComposer({
   // Skill and quote tokens are painted as pills behind the text that spells them.
   const skillIndex = skillToken?.index
   const skillLength = skillToken?.length
+  const names = groupMentions?.picked
   const inputBackdrop = useMemo(() => {
     const spot = dictationSpot(input)
     const words = liveWords && { ...insertTranscript(input, spot.start, spot.end, liveWords.settled + liveWords.open), open: liveWords.open.trim().length }
@@ -2026,13 +2042,13 @@ export function ChatComposer({
     return (
       <>
         {renderMarkdownBackdrop(
-          text, placed(chip ? [chip] : [])[0] ?? null, placed(quotes), placed(threads), placed(attachments), placed(bots), placed(reviews),
+          text, placed(chip ? [chip] : [])[0] ?? null, placed(quotes), placed(threads), placed(attachments), placed(bots), placed(reviews), placed([...(names ?? [])]),
           words && { start: words.caret - words.open, end: words.caret }
         )}
         {text.endsWith('\n') ? '\u200B' : null}
       </>
     )
-  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, chipHover, liveWords, dictationSpot])
+  }, [input, skillIndex, skillLength, quoteSpans, threadChips, attachmentChips, botChips, reviewChips, mentionBots, names, chipHover, liveWords, dictationSpot])
 
   // Shift+Enter (or a picker-free new line) on a list item starts the next item, as the textarea's own
   // typing would: undo and the input event stay native.
@@ -2550,6 +2566,7 @@ export function ChatComposer({
                 pendingChipRef.current = { start: at, end: at }
             }
             onInputChange(e.target.value)
+            nameTyped(typed, e.target)
           }}
           onMouseMove={onChipPointer}
           onMouseLeave={() => setChipHover(null)}
@@ -2616,7 +2633,7 @@ export function ChatComposer({
 
       {showMentionPicker && (
         <ComposerSuggestionList
-          ariaLabel={groupMentions ? 'Mention a bot' : modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
+          ariaLabel={groupMentions ? 'Mention somebody' : modelMentions.length ? 'Models, bots and files' : botMentions.length && !fileMentions.length ? 'Bots to tag' : 'File and folder suggestions'}
           rows={mentionItems.map(
             (item): SuggestionRow => item.kind === 'model'
               ? item.row.kind === 'model'
@@ -2647,6 +2664,8 @@ export function ChatComposer({
                   }
               : item.kind === 'bot'
               ? { key: `bot:${item.bot.id}`, content: <BotMentionRow bot={item.bot} query={mentionQuery?.query} /> }
+              : item.kind === 'name'
+              ? { key: `name:${item.row.id}`, content: <NamedRow {...item.row} oneLine query={mentionQuery?.query} /> }
               : { key: `${item.kind}:${item.path}`, content: <MentionRowContent item={item} /> }
           )}
           selected={selectedSuggestion}
@@ -2906,10 +2925,11 @@ function renderMarkdownBackdrop(
   attachments: Array<{ start: number; end: number; kind: AttachmentChipEntry['kind']; hover: boolean }> = [],
   bots: Array<{ start: number; end: number; look?: BotLook }> = [],
   reviews: Array<{ start: number; end: number }> = [],
+  names: Array<{ start: number; end: number; draw(words: string): ReactNode }> = [],
   /** Live words that may still change. The live words end where they do. */
   open: { start: number; end: number } | null = null
 ): ReactNode[] {
-  const cuts = [...(chip ? [chip.start, chip.end] : []), ...(open ? [open.start, open.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews].flatMap((token) => [token.start, token.end])]
+  const cuts = [...(chip ? [chip.start, chip.end] : []), ...(open ? [open.start, open.end] : []), ...[...quotes, ...threads, ...attachments, ...bots, ...reviews, ...names].flatMap((token) => [token.start, token.end])]
   const nodes: ReactNode[] = []
   for (const span of composerMarkdownSpans(text)) {
     const bounds = [...new Set([span.start, ...cuts.filter((cut) => cut > span.start && cut < span.end), span.end])].sort((a, b) => a - b)
@@ -2920,6 +2940,11 @@ function renderMarkdownBackdrop(
       const bot = bots.find((item) => start >= item.start && end <= item.end)
       if (bot) {
         if (start === bot.start) nodes.push(<ComposerBotChip key={start} token={text.slice(bot.start, bot.end)} look={bot.look} />)
+        continue
+      }
+      const name = names.find((item) => start >= item.start && end <= item.end)
+      if (name) {
+        if (start === name.start) nodes.push(<Fragment key={start}>{name.draw(text.slice(name.start, name.end))}</Fragment>)
         continue
       }
       // The review chip is drawn whole: `@Model`, and the account beside it quieter.
@@ -3004,14 +3029,17 @@ function BotMentionRow({ bot, query = '' }: { bot: TaggableBot; query?: string }
   const where = bot.computer ? (bot.offline ? `${bot.computer} · offline` : bot.computer) : undefined
   // A bot of another computer not shared with this one: the message goes there, to be picked up.
   const line = [where, bot.via ?? (bot.across ? 'goes to your other computer' : undefined), bot.description].filter(Boolean).join(' · ')
+  return <NamedRow name={bot.name} description={line} query={query} offline={bot.offline} face={<BotFace look={bot.look} state="idle" size={18} view="head" still away={bot.offline === true} />} />
+}
+
+/** A bot, a person or everyone in the `@` list. */
+function NamedRow({ face, name, description, query = '', offline, oneLine }: { face: ReactNode; name: string; description?: string; query?: string; offline?: boolean; oneLine?: boolean }) {
   return (
-    <span className="composer-suggestion-row" {...(bot.offline ? { 'data-offline': '' } : {})}>
-      <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">
-        <BotFace look={bot.look} state="idle" size={18} view="head" still away={bot.offline === true} />
-      </span>
+    <span className="composer-suggestion-row" data-offline={offline ? '' : undefined} data-one-line={oneLine ? '' : undefined}>
+      <span className="composer-suggestion-icon composer-suggestion-bot" aria-hidden="true">{face}</span>
       <span className="composer-suggestion-text">
-        <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(bot.name, query)} /></span>
-        {line ? <span className="composer-command-suggestion-description">{line}</span> : null}
+        <span className="composer-command-suggestion-name"><MarkedText segments={markQuery(name, query)} /></span>
+        {description ? <span className="composer-command-suggestion-description">{description}</span> : null}
       </span>
     </span>
   )

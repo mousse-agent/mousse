@@ -146,6 +146,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
           chatKey={id}
           channel={{ groupId, channelId, name: channel.name, myMemberId }}
           history={history}
+          people={group}
           busy={!messages}
           own={own}
           parent={{
@@ -185,6 +186,7 @@ function Replies({ chat, view, at }: { chat: ProfileChat; view: GroupView; at: R
             composerArea={area}
             disabled={failed === 'access_denied' || failed === 'gone'}
             label={'Reply in #' + channel.name}
+            said={() => [...(copy ? groupList(copy) : []), ...(parent ? [parent] : []), ...history.messages]}
             lastPrompt={lastPrompt}
             files={files}
             actions={
