@@ -407,6 +407,21 @@ describe('what an answer carries stays with it', () => {
     expect(posted.map((row) => row.text.slice(0, 10))).toEqual(['Make a she', 'The sheet:', 'thanks', 'Any time.'])
     expect(posted[1]!.text).toContain('mousse-applet')
   })
+
+  it('words after a reply with an applet wait with it, so the chat reads in the order they were written', async () => {
+    const applet = `The sheet:\n\n\`\`\`mousse-applet\n${JSON.stringify({ schemaVersion: 1, title: 'Flat', description: 'Free', html: '<p>Free</p>', css: '', js: '' })}\n\`\`\``
+    const running = await turn((await owner('Make a sheet')).activationId!)
+    running.says('On it.')
+    running.steps()
+    running.says(applet)
+    running.steps()
+    running.says('Now the rent.')
+    running.steps()
+    expect(chat()).toEqual(['O: Make a sheet', 'B: On it. → Make a sheet'])
+    running.says('Both done.')
+    await running.ends()
+    expect(chat().map((line) => line.split(/[.:\n] ?/)[1])).toEqual(['Make a sheet', 'On it', 'The sheet', 'Now the rent', 'Both done'])
+  })
 })
 
 describe('updates come after the answer', () => {

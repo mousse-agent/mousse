@@ -4923,7 +4923,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
    * What the owner's chat turn wrote (`written`), each finished text once, as a message of its own where it was read
    * (`PostInput.since`), so words the owner saw never change, move or go. It comes as a step begins, as the owner's next
    * message reaches the turn, and as the turn ends, for all but the reply it ends on (`postReply`); the owner is told of
-   * that one, and of none of these. An applet is published as the turn ends (`over`): words that carry one wait for that.
+   * that one, and of none of these. An applet is published as the turn ends (`over`): words that carry one wait for that,
+   * and the words after them wait too, so the chat keeps the order they were written in.
    */
   private postWritten(row: BotActivationRow, n: number, written: readonly BotTurnWords[], over?: true): void {
     const dispatch = this.store.dispatch(row.id, n)
@@ -4935,7 +4936,8 @@ export class BotEngine implements BotTurnDispatcher, BotThreads {
       if (this.wordsPosted(row.id, words.messageId)) continue
       // What to call the owner is asked after the turn's last reply (`postReply`).
       const text = readSilentReply(readAskComplete(takeNameQuestion(withoutRuntimePlaceholder(words.text).text).text).text).text.trim()
-      if (!text || (!over && extractAppletParts(text, true).some((part) => part.type !== 'text'))) continue
+      if (!text) continue
+      if (!over && extractAppletParts(text, true).some((part) => part.type !== 'text')) return
       try {
         const sent = this.withFiles(row, text)
         const replyTo = this.answeredOwnerMessageOf(row.id, words.since)
