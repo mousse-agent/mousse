@@ -13,6 +13,11 @@ export interface ReportingOnServerDeps {
   owner(): string | undefined
   /** What the lines kept on this computer let each bot ask, and nobody for one that lost its place. */
   wanted(groupId: string): { version: number; limits: ReportingLimits }
+  /**
+   * The bot that made the Group and has its owner's say there now. It gets no limit meanwhile, and the server is told
+   * nothing of it. Rejects while that can't be told: nothing is sent then.
+   */
+  creator?(groupId: string): Promise<string | undefined>
   /** The server holds the bots of that Group to something else now. */
   changed(groupId: string): void
 }
@@ -36,6 +41,8 @@ const sorted = (ids: readonly string[]) => [...new Set(ids)].sort()
  *   by another of their computers stands: an old computer never puts back what it once sent.
  * - A limit is widened only from what the owner had before them. When it is another one by then, both together count, and
  *   the owner can approve it again.
+ * - The bot that made the Group has no limit while it has its owner's say. Once that ended, the one of its seat is missing
+ *   on the server, and is sent like any other that is.
  * - A server that lost a limit is told it again. Nothing asks on a timer: each word that the Group or its rights changed,
  *   or can be reached again, tries what is left.
  */
@@ -57,7 +64,8 @@ export class ReportingOnServer {
     const account = this.mine()
     const offered = this.offers.get(keyOf(account, groupId))
     if (offered === false) return 'older'
-    return this.deps.wanted(groupId).version !== (this.of(account, groupId)?.done ?? 0) ? 'waiting' : undefined
+    const kept = this.of(account, groupId)
+    return kept?.pending || this.deps.wanted(groupId).version !== (kept?.done ?? 0) ? 'waiting' : undefined
   }
 
   /**
@@ -71,6 +79,18 @@ export class ReportingOnServer {
       this.keep({ ...(now ?? this.empty(account, groupId)), pending: { from: now?.limits ?? {} } })
     } catch (error) {
       console.warn('[groups] what a bot may ask can only be narrowed on the server', { code: codeOf(error) })
+    }
+    void this.refresh(groupId)
+  }
+
+  /** The say of the bot that made the Group ended: what is told now can only narrow. Never throws, like `approved`. */
+  ended(groupId: string): void {
+    try {
+      const account = this.mine()
+      const now = this.of(account, groupId)
+      if (!now?.pending) this.keep({ ...(now ?? this.empty(account, groupId)), pending: { from: {} } })
+    } catch (error) {
+      console.warn('[groups] the server is told of the end of a say later', { code: codeOf(error) })
     }
     void this.refresh(groupId)
   }
@@ -135,12 +155,14 @@ export class ReportingOnServer {
     const { version, limits: wanted } = this.deps.wanted(groupId)
     const open = Object.entries(wanted).filter(([botId]) => !limits[botId] || pending || done !== version)
     if (!open.length) return []
+    const creator = await this.deps.creator?.(groupId)
+    if (!still()) throw refusal('withdrawn')
     const info = await this.deps.groups.call('groups.info', { groupId })
     if (!still()) throw refusal('withdrawn')
     const there = new Set(info.bots.map(({ botId }) => botId))
     const own = new Set(info.bots.filter(({ ownerMemberId }) => ownerMemberId === info.myMemberId).map(({ botId }) => botId))
     return open.flatMap(([botId, all]) => {
-      if (!own.has(botId)) return []
+      if (!own.has(botId) || botId === creator) return []
       const now = limits[botId]
       const want = sorted(all.filter((id) => there.has(id)))
       const from = pending?.from[botId]

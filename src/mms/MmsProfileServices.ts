@@ -2222,7 +2222,8 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       codec: createSecretCodec,
       home: (groupId, botId) => this.groupResponders.home(groupId, botId),
-      manages: (ask) => this.reportingLines.permit(ask)
+      // Nobody proves here yet whose words began the turn, so each counts as somebody else's.
+      manages: (ask) => this.reportingLines.permit({ ...ask, begun: undefined })
     })
     this.channelSchedules = new ChannelSchedules({
       groups: this.groups,
@@ -2249,6 +2250,10 @@ export class MmsProfileServices {
       profileId: this.profileId,
       owner: groupsOwnerNow,
       wanted: (groupId) => this.reportingLines.wanted(groupId),
+      creator: async (groupId) => {
+        const botId = this.groupCreators.shown(groupId).creator?.botId
+        return botId !== undefined && (await this.groupCreators.check(groupId, botId)) ? botId : undefined
+      },
       changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
     })
     this.channelHandoffs = new ChannelHandoffs({
@@ -2279,12 +2284,16 @@ export class MmsProfileServices {
       owner: groupsOwnerNow,
       groups: this.groups,
       personal: (groupId, botId) => this.groupResponders.personalOf(groupId, botId),
-      changed: (groupId) => this.groupResponders.permissionsChanged(groupId)
+      changed: (groupId) => {
+        this.groupResponders.permissionsChanged(groupId)
+        this.reportingOnServer.ended(groupId)
+      }
     })
     this.reportingLines = new ReportingLines({
       groups: this.groups,
       root: reportingRoot,
       server: this.reportingOnServer,
+      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
       profileId: this.profileId,
       owner: groupsOwnerNow,
       codec: createSecretCodec,
@@ -2318,6 +2327,7 @@ export class MmsProfileServices {
       guarded: async () => (await this.groups.listed()).includes('groups.bots.reply.guarded'),
       rights: groupId => this.groups.responderRights(groupId),
       reporting: (groupId) => this.reportingLines.bounds(groupId),
+      creator: (groupId, botId) => this.groupCreators.check(groupId, botId),
       root: join(this.homeDir, 'groups', 'responders'),
       profileId: this.profileId,
       groups: this.groups,
