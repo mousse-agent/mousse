@@ -452,6 +452,7 @@ computers don't have them. People in a channel read only what a bot says there. 
 | In its own channel | Read the targets and tasks of every bot of yours there |
 | For another channel | Read them only when your card said so. It can then tell them to everyone in its own channel |
 | Its own | Change the state, note and count, and add tasks for itself. Not its targets, nor the title or day it was given |
+| Those of a bot with the same manager | Add a task, when it may pass work on. It can't change it afterwards |
 | Those of a bot that reports to it | Add tasks and targets, as far as the reporting lines you approved let it. To change one it must be able to read it |
 
 - No bot can let itself or another one read more: only your approved card does.

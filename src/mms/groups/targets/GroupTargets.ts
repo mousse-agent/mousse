@@ -9,8 +9,8 @@ import { refusal } from '../bots/responderWire'
 import type { GroupService } from '../GroupService'
 import { digest, TargetsStore, type KeptItem, type KeptTargets } from './targetsStore'
 
-/** `ReportingLines.permit`: whether a bot may do this to one that reports to it. */
-export type ManagesPort = (ask: { groupId: string; by: string; power: 'targets' | 'delegate'; to: string }) => Promise<{
+/** `ReportingLines.permit`: whether a bot may do this to one that reports to it, or (`handoff`) that has the same manager. */
+export type ManagesPort = (ask: { groupId: string; by: string; power: 'targets' | 'delegate' | 'handoff'; to: string }) => Promise<{
   decision: { do: 'go' } | { do: 'escalate'; to: string | 'owner' } | { do: 'refuse'; code: string }
   still(): boolean
 }>
@@ -97,7 +97,7 @@ export class GroupTargets implements GroupTargetsPort {
       // A bot's target is given to it. What it does for one is its own to plan.
       if (kind === 'target') throw refusal('access_denied')
     } else {
-      const permit = await this.managed(by, groupId, kind, botId)
+      const permit = await this.given(by, groupId, kind, botId)
       if ('ask' in permit) return permit
       still = permit.still
     }
@@ -249,8 +249,20 @@ export class GroupTargets implements GroupTargetsPort {
     }
   }
 
-  private async managed(by: string, groupId: string, kind: GroupItem['kind'], to: string): Promise<{ still(): boolean } | GroupItemAsk> {
-    const { decision, still } = await this.deps.manages({ groupId, by, power: kind === 'target' ? 'targets' : 'delegate', to })
+  /** Whether a bot may give another one an item: a task also to one beside it, which it can't change afterwards. */
+  private async given(by: string, groupId: string, kind: GroupItem['kind'], to: string): Promise<{ still(): boolean } | GroupItemAsk> {
+    if (kind === 'target') return this.managed(by, groupId, kind, to)
+    const { decision, still } = await this.deps.manages({ groupId, by, power: 'delegate', to })
+    if (decision.do === 'refuse' && decision.code === 'not_in_line') return this.managed(by, groupId, kind, to, 'handoff')
+    return this.settled(decision, still)
+  }
+
+  private async managed(by: string, groupId: string, kind: GroupItem['kind'], to: string, power: 'targets' | 'delegate' | 'handoff' = kind === 'target' ? 'targets' : 'delegate'): Promise<{ still(): boolean } | GroupItemAsk> {
+    const { decision, still } = await this.deps.manages({ groupId, by, power, to })
+    return this.settled(decision, still)
+  }
+
+  private settled(decision: Awaited<ReturnType<ManagesPort>>['decision'], still: () => boolean): { still(): boolean } | GroupItemAsk {
     if (decision.do === 'escalate') return { ask: decision.to }
     if (decision.do === 'refuse') throw refusal(decision.code === 'away' ? 'not_available' : 'access_denied')
     return { still }
